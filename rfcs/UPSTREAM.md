@@ -142,3 +142,18 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Extended numeric literal syntax](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-number-literals.md) | 2021-05-03 | |
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
+
+## Backported from upstream (3)
+
+Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
+the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
+runs without a flag still name upstream's flag, so a later sync can find what it replaces.
+
+| Feature | Upstream version | Upstream FFlag | Luwu FFlag | Reason |
+| --- | --- | --- | --- | --- |
+
+| Lazy restore locations stay lazy in conditional spills | 0.742 | `LuauCodegenScopedSpillKeepLazy` | none | Native code wrote a value to its lazy VM register only inside a write barrier's slow path, then reloaded it from that register on the path that skipped the barrier. Two inlined class constructions stored a class pointer tagged as an object, which corrupted the heap. The classes fuzzer found it at O2 with native code. |
+
+| Exit sync restores arguments before overwriting their registers | 0.742 | `LuauCodegenExitSyncUpdate` | none | A VM exit's stores could overwrite the register a pending value was restored from, so the exit wrote the new value in place of the old one. The same change makes running out of registers fall back to the interpreter instead of emitting code with no register. |
+
+| Ints spilled to the stack are reloaded from the stack | 0.740 ([#2987](https://github.com/luau-lang/luau/pull/2987)) | `LuauCodegenX64IntSpillRestore` | none | An int spilled to a stack slot was reloaded by converting the double in its VM register, which may hold a different value by then. A buffer index reloaded that way after its range check could read or write out of bounds. |
