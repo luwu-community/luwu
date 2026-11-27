@@ -103,6 +103,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuauDirectFieldGet)
@@ -4891,6 +4892,20 @@ TEST_CASE("TryExpressions")
     runConformance("try_variants.luwu");
     runConformance("try_inlined.luwu");
     runConformance("try_errors.luwu");
+}
+
+TEST_CASE("OkOperators")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    runConformance("ok_operators.luwu");
 }
 
 TEST_CASE("OptionAndResult")

@@ -229,6 +229,19 @@ struct CostVisitor : AstVisitor
             // Luwu try expressions: wrapping the value and jumping over the handler
             return model(expr->expr) + 3;
         }
+        // Luwu ok operators: OKTEST and a jump, and a chain's move to its target
+        else if (AstExprOkStep* expr = node->as<AstExprOkStep>())
+        {
+            return model(expr->expr) + 2;
+        }
+        else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
+        {
+            return model(expr->expr) + 1;
+        }
+        else if (AstExprOkCoalesce* expr = node->as<AstExprOkCoalesce>())
+        {
+            return model(expr->left) + model(expr->right) + 2;
+        }
         else
         {
             LUAU_ASSERT(!"Unknown expression type");
@@ -362,6 +375,16 @@ struct CostVisitor : AstVisitor
         }
 
         return false;
+    }
+
+    bool visit(AstStatOkAssign* node) override
+    {
+        assign(node->var);
+
+        // the test and its jump, and an extra table operation when lhs isn't a local
+        result += node->var->is<AstExprLocal>() ? 2 : 4;
+
+        return true;
     }
 
     bool visit(AstStatCompoundAssign* node) override

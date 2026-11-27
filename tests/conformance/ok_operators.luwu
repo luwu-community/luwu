@@ -1,0 +1,280 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing ok operators")
+
+-- `nil` and `none` aren't ok, and every other primitive is: `false` included, unlike `or`
+do
+    assert((nil ? 1) == 1)
+    assert((none ? 2) == 2)
+    assert((false ? 3) == false)
+    assert((0 ? 4) == 0)
+    assert(("" ? 5) == "")
+
+    const t = {}
+    assert((t ? 6) == t)
+end
+
+-- the right side only runs when the left isn't ok, and `?` groups to the right, testing each value once
+do
+    local calls = 0
+    local function count(v: unknown): unknown
+        calls += 1
+        return v
+    end
+
+    assert((1 ? count(2)) == 1)
+    assert(calls == 0)
+
+    assert((count(nil) ? count(nil) ? count("c")) == "c")
+    assert(calls == 3)
+
+    -- `?` binds looser than `or`
+    assert((nil or false ? "x") == false)
+    assert((nil or nil ? "x") == "x")
+end
+
+-- a failed step skips the rest of its chain, calls and their arguments included, and the chain gives the value it tested
+do
+    local ran = false
+    local function mark(): number
+        ran = true
+        return 1
+    end
+
+    const t = { a = { b = { c = 3 } }, f = function(self, n) return n * 2 end }
+    const missing = nil
+
+    assert(t?.a?.b.c == 3)
+    assert(t?.a.b?.c == 3)
+    assert(t?["a"]?.b.c == 3)
+    assert(t?:f(4) == 8)
+    assert(missing?.a.b.c == nil)
+    assert(missing?:f(mark()) == nil)
+    assert(missing?[mark()] == nil)
+    assert(not ran)
+
+    -- a later step's failure gives that step's value
+    assert(t?.nothere?.b.c == nil)
+    assert(t.a?.zzz?.c == nil)
+
+    const n = none
+    assert(n?.a == none)
+
+    -- parentheses end a chain
+    assert(not pcall(function()
+        return (missing?.a).b
+    end))
+
+    -- a chain is one value, even when it ends in a call
+    local function two(): (number, number)
+        return 1, 2
+    end
+    const holder = { two = two }
+    assert(select("#", holder?.two()) == 1)
+end
+
+-- chains and `?` in conditions, loops, tables and arguments
+do
+    const config = { port = 80 }
+    const empty = nil
+
+    if config?.port then
+        assert(true)
+    else
+        assert(false)
+    end
+
+    assert(not empty?.port)
+
+    local count = 0
+    const items = { { v = 1 }, nil, { v = 3 } }
+    for i = 1, 3 do
+        count += (items[i])?.v ? 0
+    end
+    assert(count == 4)
+
+    const built = { config?.port ? 1, empty?.port ? 2 }
+    assert(built[1] == 80 and built[2] == 2)
+end
+
+-- `?=` assigns only when the target isn't ok, and evaluates the target's table and key once
+do
+    local x = nil
+    x ?= 1
+    x ?= 2
+    assert(x == 1)
+
+    local flag = false
+    flag ?= true
+    assert(flag == false)
+
+    local keys = 0
+    local function key(): string
+        keys += 1
+        return "k"
+    end
+
+    const t = {}
+    t[key()] ?= "first"
+    t[key()] ?= "second"
+    assert(t.k == "first")
+    assert(keys == 2)
+
+    t.n ?= none
+    t.n ?= 5
+    assert(t.n == 5)
+
+    local evaluated = false
+    local y = 0
+    y ?= (function()
+        evaluated = true
+        return 1
+    end)()
+    assert(y == 0 and not evaluated)
+
+    -- an upvalue
+    local cached = nil
+    local function get(): string
+        cached ?= "made"
+        return cached
+    end
+    assert(get() == "made")
+    cached = "changed"
+    assert(get() == "changed")
+end
+
+-- a class decides with `__ok`, a boolean field or a method, which `?` reads even when it's private
+class Request
+    public done = false
+    private __ok = false
+
+    public function finish(self)
+        self.__ok = true
+    end
+
+    public function response(self): string
+        return "response"
+    end
+end
+
+class Even(public const n: number)
+    public function __ok(self): boolean
+        return self.n % 2 == 0
+    end
+end
+
+class NotOk
+    static __ok = false
+end
+
+local countedtests = 0
+class Counted
+    public function __ok(self): boolean
+        countedtests += 1
+        return true
+    end
+
+    public function get(self): number
+        return 7
+    end
+end
+
+do
+    const request = Request()
+    assert((request ? "fallback") == "fallback")
+    assert(request?:response() == request)
+
+    request:finish()
+    assert((request ? "fallback") == request)
+    assert(request?:response() == "response")
+
+    assert((Even(2) ? "odd") ~= "odd")
+    assert((Even(3) ? "odd") == "odd")
+
+    -- an object method `__ok` tests objects, not the class value
+    assert((Even ? "class") == Even)
+
+    -- the class value reads its static member, and its objects have no `__ok`
+    assert((NotOk ? "class") == "class")
+    const object = NotOk()
+    assert((object ? "object") == object)
+
+    -- a function `__ok` is called once for each test
+    assert(Counted()?:get() == 7)
+    assert(countedtests == 1)
+end
+
+-- an `__ok` that isn't a boolean or a function returning one is an error
+class BadField
+    public __ok = 1
+end
+
+class BadMethod
+    public function __ok(self)
+        return 1
+    end
+end
+
+do
+    local ok, message = pcall(function()
+        return BadField() ? 1
+    end)
+    assert(not ok and string.find(message, "'__ok' must be a boolean or a function, got number", 1, true))
+
+    ok, message = pcall(function()
+        return BadMethod() ? 1
+    end)
+    assert(not ok and string.find(message, "'__ok' must return a boolean, got number", 1, true))
+end
+
+-- a userdata decides with its metatable's `__ok`, and a table's `__ok` is never read
+do
+    const proxy = newproxy(true)
+    getmetatable(proxy).__ok = false
+    assert((proxy ? "fallback") == "fallback")
+
+    getmetatable(proxy).__ok = function(self)
+        return self == proxy
+    end
+    assert((proxy ? "fallback") == proxy)
+
+    const t = setmetatable({}, { __ok = false })
+    assert((t ? "fallback") == t)
+end
+
+-- an `Err` and the error variants aren't ok, so `?` reads a result
+do
+    const function parse(text: string): number
+        return tonumber(text) or error("not a number")
+    end
+
+    assert(((try parse("12")) ? "fallback").value == 12)
+    assert(((try parse("x")) ? "fallback") == "fallback")
+    assert((try parse("12"))?.value == 12)
+    assert(class.isinstance((try parse("x"))?.value, Err))
+
+    assert((Error.NotFound("path") ? "fallback") == "fallback")
+    assert((Some(1) ? "fallback") ~= "fallback")
+end
+
+-- the operators in a hot loop, which native code runs
+do
+    const values = { 1, nil, 3, nil, 5 }
+    local sum = 0
+    for _ = 1, 100 do
+        for i = 1, 5 do
+            sum += values[i] ? 10
+        end
+    end
+    assert(sum == 2900)
+
+    const request = Request()
+    local misses = 0
+    for _ = 1, 100 do
+        if request?:response() == request then
+            misses += 1
+        end
+    end
+    assert(misses == 100)
+end
+
+return "OK"

@@ -113,6 +113,7 @@ void initFunctions(NativeContext& context)
     context.executeGETQUALIFIED = executeGETQUALIFIED;
     context.executeTABLEBUNDLE = executeTABLEBUNDLE;
     context.executeSETQUALIFIED = executeSETQUALIFIED;
+    context.executeOKTEST = executeOKTEST;
     context.executeGETVARARGSMultRet = executeGETVARARGSMultRet;
     context.executeGETVARARGSConst = executeGETVARARGSConst;
     context.executeDUPCLOSURE = executeDUPCLOSURE;

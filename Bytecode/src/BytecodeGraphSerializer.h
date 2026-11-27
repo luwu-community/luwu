@@ -606,6 +606,8 @@ struct BytecodeGraphSerializer
         // Luwu try expressions: the parser refuses functions with protected ranges
         case LOP_WRAPRESULT:
         case LOP_RESULTGET:
+        // Luwu ok operators: the parser refuses functions using `?`
+        case LOP_OKTEST:
         case LOP__COUNT:
             LUAU_UNREACHABLE();
         }

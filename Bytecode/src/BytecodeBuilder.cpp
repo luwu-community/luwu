@@ -11,6 +11,7 @@
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAGVARIABLE(LuauVirtualBcBuilder)
 
@@ -1616,6 +1617,10 @@ uint8_t BytecodeBuilder::getVersion()
     if (FFlag::LuwuClasses || FFlag::DebugLuwuTryExpressions)
         return LWBC_VERSION_WIP;
 
+    // Luwu ok operators: LOP_OKTEST is WIP bytecode too
+    if (FFlag::DebugLuwuOkOperators)
+        return LWBC_VERSION_WIP;
+
     return LWBC_VERSION_TARGET;
 }
 
@@ -2160,6 +2165,11 @@ void BytecodeBuilder::validateInstructions() const
             LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_RESULTGET_ERR);
             VREG(LUAU_INSN_A(insn));
             VREG(LUAU_INSN_B(insn) + LBC_TRYRESULT_OKFLAG);
+            break;
+
+        case LOP_OKTEST:
+            VREG(LUAU_INSN_A(insn));
+            VREG(LUAU_INSN_B(insn));
             break;
 
         case LOP_GETQUALIFIED:
@@ -3047,6 +3057,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         formatAppend(
             result, "RESULTGET R%d R%d %s\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn) == LBC_RESULTGET_ERR ? "ERR" : "OK"
         );
+        break;
+
+    case LOP_OKTEST:
+        formatAppend(result, "OKTEST R%d R%d\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn));
         break;
 
     case LOP_GETTABLEBUNDLE:

@@ -69,6 +69,8 @@ const char* const luaT_eventname[] = {
     "__concat",
     "__type",
     "__metatable",
+
+    "__ok",
 };
 // clang-format on
 

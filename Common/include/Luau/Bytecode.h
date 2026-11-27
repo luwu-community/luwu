@@ -78,6 +78,7 @@
 //   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost: a varint count,
 //   then per range the varints start pc, end pc (exclusive) and handler pc, and a byte for the target register.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
+//   Luwu ok operators: OKTEST.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -643,6 +644,13 @@ enum LuauOpcode
     // C: register holding the trait
     // AUX: the field's name as a constant string
     LOP_SETQUALIFIED,
+
+    // OKTEST: Luwu ok operators: whether a value is ok, for `?`, `?=` and the `?.`, `?:` and `?[` chain steps. `nil` and
+    // `none` aren't. An object, a class value or a userdata is ok unless its `__ok` says otherwise: a boolean, or a
+    // function called with the value that returns one. Any other value is ok.
+    // A: target register (a boolean)
+    // B: register holding the value
+    LOP_OKTEST,
 
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT

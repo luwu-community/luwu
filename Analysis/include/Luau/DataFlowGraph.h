@@ -168,6 +168,7 @@ private:
     ControlFlow visit(AstStatForIn* f);
     ControlFlow visit(AstStatAssign* a);
     ControlFlow visit(AstStatCompoundAssign* c);
+    ControlFlow visit(AstStatOkAssign* o);
     ControlFlow visit(AstStatFunction* f);
     ControlFlow visit(AstStatLocalFunction* l);
     ControlFlow visit(AstStatTypeAlias* t);
@@ -199,6 +200,9 @@ private:
     DataFlowResult visitExpr(AstExprInterpString* i);
     DataFlowResult visitExpr(AstExprInstantiate* i);
     DataFlowResult visitExpr(AstExprTry* t);
+    DataFlowResult visitExpr(AstExprOkStep* o);
+    DataFlowResult visitExpr(AstExprOkChain* o);
+    DataFlowResult visitExpr(AstExprOkCoalesce* o);
     DataFlowResult visitExpr(AstExprError* error);
 
     void visitLValue(AstExpr* e, DefId incomingDef);

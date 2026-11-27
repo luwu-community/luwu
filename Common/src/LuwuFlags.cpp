@@ -22,6 +22,12 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuBuiltinClasses)
 // which holds the protected ranges.
 LUAU_FASTFLAGVARIABLE(DebugLuwuTryExpressions)
 
+// Luwu ok operators: `a ? b`, `x ?= v` and the `?.`, `?:` and `?[` chain steps, which test a value's `__ok`. A Debug
+// flag while it's in progress: the operators are part of the error handling work that DebugLuwuTryExpressions gates, and
+// their syntax and semantics can still change. The parser gates the syntax, and while it is on the compiler emits WIP
+// bytecode (version 200) with OKTEST.
+LUAU_FASTFLAGVARIABLE(DebugLuwuOkOperators)
+
 // Luwu bundles: the `bundle` library, its classes, and the compiler's fastcalls and unfolding for it. A prototype whose
 // API can still change. Needs LuwuClasses.
 LUAU_FASTFLAGVARIABLE(DebugLuwuBundles)
