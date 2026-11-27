@@ -18,7 +18,8 @@ enum class ClassMemberNameKind : uint8_t
     Metamethod,
     // a metamethod of tables that a class or trait can't define, like `__index`
     ForbiddenMetamethod,
-    // `__ok`, the field that tells the `?` operators whether a value is ok
+    // `__ok`, the field that tells the `?` operators whether a value is ok. Luwu ok operators: `__ok` can also be a method
+    // that `?` calls with the value.
     Field,
     // a function the compiler writes for the VM to call, like `__defaults` or `__traitinit`. No one can declare one.
     Internal,
