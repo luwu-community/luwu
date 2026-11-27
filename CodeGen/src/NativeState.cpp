@@ -117,6 +117,7 @@ void initFunctions(NativeContext& context)
     context.executePUSH = executePUSH;
     context.executePOP = executePOP;
     context.executeWRAPRESULT = executeWRAPRESULT;
+    context.executeOKTEST = executeOKTEST;
     context.executeGETVARARGSMultRet = executeGETVARARGSMultRet;
     context.executeGETVARARGSConst = executeGETVARARGSConst;
     context.executeDUPCLOSURE = executeDUPCLOSURE;

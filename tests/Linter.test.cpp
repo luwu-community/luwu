@@ -3690,6 +3690,33 @@ return f
     CHECK_EQ(warningsWithCode(part, LintWarning::Code_OneLineGuard).size(), 1);
 }
 
+// Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): reading a comprehension's `it` that hides a binding
+// named `it` around it, and nothing for an `it` that isn't read or a loop variable that hides the comprehension's
+TEST_CASE_FIXTURE(Fixture, "LocalShadowComprehensionTable")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    LintResult result = lint(R"(
+local it = { 1, 2 }
+local copy = { for _, v in it give v }
+local lengths = { for i = 1, 3 give #it + i }
+local names = { for _, it in copy give it }
+return copy, lengths, names
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_LocalShadow);
+    REQUIRE_EQ(warnings.size(), 2);
+    CHECK_EQ(warnings[0].text, "This table comprehension implicitly defines a const 'it' binding that shadows local 'it' on line 2");
+    CHECK_EQ(warnings[0].location, Location{{3, 37}, {3, 39}});
+    REQUIRE(warnings[0].noteLocation);
+    CHECK_EQ(*warnings[0].noteLocation, Location{{3, 18}, {3, 21}});
+    CHECK_EQ(warnings[1].text, "Variable 'it' shadows previous declaration at line 2");
+    CHECK_EQ(warnings[1].location.begin.line, 4);
+}
+
 TEST_CASE_FIXTURE(Fixture, "MultiLineStatementSeesWhenChains")
 {
     ScopedFastFlag sffs[] = {

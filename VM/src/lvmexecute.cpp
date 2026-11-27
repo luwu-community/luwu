@@ -144,7 +144,8 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_GETOBJECTMEMBER), VM_DISPATCH_OP(LOP_SETOBJECTMEMBER), VM_DISPATCH_OP(LOP_INITTRAITS), VM_DISPATCH_OP(LOP_PRESIZETABLE), \
         VM_DISPATCH_OP(LOP_APPENDTABLE), VM_DISPATCH_OP(LOP_WRAPRESULT), VM_DISPATCH_OP(LOP_RESULTGET), VM_DISPATCH_OP(LOP_GETQUALIFIED), \
         VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), VM_DISPATCH_OP(LOP_JUMPXTYPE), \
-        VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP),
+        VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
+        VM_DISPATCH_OP(LOP_OKTEST),
 
 #if defined(__GNUC__) || defined(__clang__)
 #define VM_USE_CGOTO 1
@@ -4391,6 +4392,27 @@ reentry:
                 int c = LUAU_INSN_C(insn);
 
                 VM_PROTECT(luaV_getpositional(L, rb, c, ra));
+                VM_NEXT();
+            }
+
+            VM_CASE(LOP_OKTEST)
+            {
+                // Luwu ok operators: `?`, `?=` and the chain steps
+                Instruction insn = *pc++;
+                StkId ra = VM_REG(LUAU_INSN_A(insn));
+                StkId rb = VM_REG(LUAU_INSN_B(insn));
+
+                // only these can have an `__ok`
+                bool mayHaveHook = ttisobject(rb) || ttisclass(rb) || ttisuserdata(rb);
+                if (LUAU_LIKELY(!mayHaveHook))
+                {
+                    setbvalue(ra, !ttisnil(rb) && !ttissymnone(rb));
+                    VM_NEXT();
+                }
+
+                bool ok = false;
+                VM_PROTECT(ok = luaV_isok(L, rb));
+                setbvalue(VM_REG(LUAU_INSN_A(insn)), ok);
                 VM_NEXT();
             }
 

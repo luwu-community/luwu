@@ -22,6 +22,7 @@ LUAU_FASTINTVARIABLE(LuauRecursionLimit, 1000)
 LUAU_FASTINTVARIABLE(LuauTypeLengthLimit, 1000)
 LUAU_FASTINTVARIABLE(LuauParseErrorLimit, 100)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
+LUAU_FASTFLAG(DebugLuwuOkOperators)
 
 // Warning: If you are introducing new syntax, ensure that it is behind a separate
 // flag so that we don't break production games by reverting syntax changes.
@@ -135,6 +136,7 @@ const LuwuFeature kDefaultArgumentsFeature{"default arguments", /* plural= */ tr
 // them behind LuauExportValueSyntax, which its library and Roblox leave off, so they're Luwu's. `export type` is ordinary
 // Luau.
 const LuwuFeature kExportsFeature{"exported values", /* plural= */ true, "LuauExportValueSyntax"};
+const LuwuFeature kOkOperatorsFeature{"'?' operators", /* plural= */ true, "DebugLuwuOkOperators"};
 const LuwuFeature kTryExpressionsFeature{"'try' expressions", /* plural= */ true, "DebugLuwuTryExpressions"};
 const LuwuFeature kErrorHintsFeature{"error hints", /* plural= */ true, "DebugLuwuTryExpressions"};
 const LuwuFeature kIntegersFeature{"integers", /* plural= */ true, "DebugLuwuIntegers"};
@@ -782,6 +784,7 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
     nameSelf = names.getOrAdd("self");
     nameSelfClass = names.getOrAdd("Self");
     nameOf = names.getOrAdd("of");
+    nameIt = names.getOrAdd("it");
     nameClass = names.getOrAdd("class");
     nameType = names.getOrAdd("type");
     nameIsinstance = names.getOrAdd("isinstance");
@@ -1197,6 +1200,36 @@ AstStat* Parser::parseStat()
         if (AstStatAssign* assign = node->as<AstStatAssign>())
             assign->attributes = commentAttributes;
         return node;
+    }
+
+    // Luwu ok operators: `x ?= v`, and a chain that ends in a call, `file?:close()`
+    if (okAssignFollows())
+    {
+        reportStatementAttributes(commentAttributes);
+        return parseOkAssign(expr);
+    }
+
+    AstExprOkChain* chain = expr->as<AstExprOkChain>();
+    if (chain && chain->expr->is<AstExprCall>())
+    {
+        reportStatementAttributes(commentAttributes);
+        return allocator.alloc<AstStatExpr>(expr->location, expr);
+    }
+
+    // Luwu ok operators: `n ?` while `?=` is being typed, or `a ? b` as a statement. The `?` and a value after it on its
+    // line belong to this incomplete statement instead of starting the next one.
+    if (!expr->is<AstExprError>() && okCoalesceFollows())
+    {
+        Position opPosition = lexer.current().location.begin;
+        unsigned int line = opPosition.line;
+        nextLexeme();
+
+        bool valueFollows = lexer.current().location.begin.line == line && !blockFollow(lexer.current()) && lexer.current().type != ';';
+        if (valueFollows)
+        {
+            AstExpr* right = parseExpr();
+            expr = allocator.alloc<AstExprOkCoalesce>(Location(expr->location, right->location), expr, right, opPosition);
+        }
     }
 
     // if the next token is a compound assignment operator, it's a compound assignment (these don't support multiple variables)
@@ -5774,8 +5807,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 }
                 else if (special && special->kind == ClassMemberNameKind::ForbiddenMetamethod)
                     report(name.location, "%s cannot define '%s' as a metamethod", isTrait ? "Traits" : "Classes", name.name.value);
-                // Luwu: not while the parameter list is missing, which is how a special name being typed (`__ini`) reads
-                else if (!(special && special->kind == ClassMemberNameKind::Metamethod) && body->argLocation)
+                // Luwu: not while the parameter list is missing, which is how a special name being typed (`__ini`) reads.
+                // Luwu ok operators: `__ok` may be a method that `?` calls with the value.
+                else if (!(special && (special->kind == ClassMemberNameKind::Metamethod || special->kind == ClassMemberNameKind::Field)) && body->argLocation)
                     report(name.location, "Cannot use '%s' as a method name: names starting with '__' are reserved", name.name.value);
             }
 
@@ -9146,6 +9180,12 @@ AstExpr* Parser::parseBinaryTail(AstExpr* expr, const Location& start, unsigned 
         incrementRecursionCounter("expression");
     }
 
+    // Luwu ok operators: `a ? b` binds looser than every binary operator, `or` included, so `a or b ? c` is `(a or b) ? c`.
+    // It groups to the right: `a ? b ? c` tests `a` once, then `b`. It's parsed before the counter is restored, so each
+    // `?` in a long run counts towards the recursion limit.
+    if (limit == 0 && okCoalesceFollows())
+        expr = parseOkCoalesce(start, expr);
+
     recursionCounter = oldRecursionCount;
 
     return expr;
@@ -9304,6 +9344,7 @@ AstExpr* Parser::parsePrimaryExpr(bool asStatement)
     Position start = lexer.current().location.begin;
 
     AstExpr* expr = parsePrefixExpr();
+    bool hasOkSteps = false;
 
     unsigned int oldRecursionCount = recursionCounter;
 
@@ -9346,6 +9387,12 @@ AstExpr* Parser::parsePrimaryExpr(bool asStatement)
         {
             expr = parseIndexExpr(start, expr);
         }
+        // Luwu ok operators: the `?` of `x?.y`, `x?:m()` and `x?[k]`. The next iteration parses the step itself.
+        else if (okStepFollows())
+        {
+            expr = parseOkStep(start, expr);
+            hasOkSteps = true;
+        }
         else if (lexer.current().type == ':')
         {
             expr = parseMethodCall(start, expr);
@@ -9380,7 +9427,82 @@ AstExpr* Parser::parsePrimaryExpr(bool asStatement)
 
     recursionCounter = oldRecursionCount;
 
+    if (hasOkSteps)
+        return allocator.alloc<AstExprOkChain>(Location(start, expr->location.end), expr);
+
     return expr;
+}
+
+// Luwu ok operators: a `?` right before a step's `.`, `:` or `[`. `.5` is one number token: `x ?.5` stays `x ? .5`.
+bool Parser::okStepFollows()
+{
+    if (lexer.current().type != '?')
+        return false;
+
+    const Lexeme& next = lexer.lookahead();
+    bool stepFollows = next.type == '.' || next.type == ':' || next.type == '[';
+    return stepFollows && next.location.begin == lexer.current().location.end;
+}
+
+bool Parser::okCoalesceFollows()
+{
+    return lexer.current().type == '?';
+}
+
+// Luwu ok operators: `?=` is two tokens: in a type, `number?=` is an optional type and then `=`
+bool Parser::okAssignFollows()
+{
+    if (lexer.current().type != '?')
+        return false;
+
+    const Lexeme& next = lexer.lookahead();
+    return next.type == '=' && next.location.begin == lexer.current().location.end;
+}
+
+AstExpr* Parser::parseOkStep(Position start, AstExpr* expr)
+{
+    Location question = lexer.current().location;
+    checkLuwuFeature(question, kOkOperatorsFeature, FFlag::DebugLuwuOkOperators);
+    nextLexeme();
+
+    return allocator.alloc<AstExprOkStep>(Location(start, question.end), expr);
+}
+
+AstExpr* Parser::parseOkCoalesce(const Location& start, AstExpr* left)
+{
+    Position opPosition = lexer.current().location.begin;
+    checkLuwuFeature(lexer.current().location, kOkOperatorsFeature, FFlag::DebugLuwuOkOperators);
+    nextLexeme();
+
+    AstExpr* right = parseExpr();
+
+    return allocator.alloc<AstExprOkCoalesce>(Location(start, right->location), left, right, opPosition);
+}
+
+AstStat* Parser::parseOkAssign(AstExpr* initial)
+{
+    if (!isExprLValue(initial))
+        initial = reportLValueError(initial);
+
+    Position opPosition = lexer.current().location.begin;
+    checkLuwuFeature(Location(opPosition, lexer.lookahead().location.end), kOkOperatorsFeature, FFlag::DebugLuwuOkOperators);
+    nextLexeme(); // `?`
+    nextLexeme(); // `=`
+
+    AstExpr* value = parseExpr();
+
+    // the read of the old value, a copy of the target's node that shares its children
+    AstExpr* read = initial;
+    if (AstExprLocal* local = initial->as<AstExprLocal>())
+        read = allocator.alloc<AstExprLocal>(*local);
+    else if (AstExprGlobal* global = initial->as<AstExprGlobal>())
+        read = allocator.alloc<AstExprGlobal>(*global);
+    else if (AstExprIndexName* index = initial->as<AstExprIndexName>())
+        read = allocator.alloc<AstExprIndexName>(*index);
+    else if (AstExprIndexExpr* index = initial->as<AstExprIndexExpr>())
+        read = allocator.alloc<AstExprIndexExpr>(*index);
+
+    return allocator.alloc<AstStatOkAssign>(Location(initial->location, value->location), initial, read, value, opPosition);
 }
 
 LUAU_NOINLINE AstExpr* Parser::parseIndexExpr(Position start, AstExpr* expr)
@@ -9444,6 +9566,12 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
         bool dotArguments = afterName == '.' && (afterDot == '{' || afterDot == '(');
         if (FFlag::LuwuTraits && index.name != nameError && (afterName == ':' || afterName == '.') && !dotArguments)
             trait = nameExpr(index);
+
+        if (trait && afterName == '.')
+        {
+            if (AstExpr* staticRead = parseQualifiedTraitPath(start, expr, trait))
+                return staticRead;
+        }
     }
 
     AstExprIndexName* func = nullptr;
@@ -9510,6 +9638,51 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
         call->typeArguments = typeArguments;
 
     return expr;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `obj:mod.Trait:name(...)` qualifies with a dotted path, written like a class after
+// `is`. Without a `:` after the path, the first name is the trait and the next one its static: `Class:Trait.name.field`
+// indexes the static `name`. Returns that static read, or null once `trait` holds the whole path and a `:` follows.
+AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait)
+{
+    struct PathName
+    {
+        Name name;
+        Position dot;
+    };
+    std::vector<PathName> names;
+
+    while (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+    {
+        Position dot = lexer.current().location.begin;
+        nextLexeme();
+        names.push_back({parseIndexName("method name", dot), dot});
+    }
+
+    // `Class:Trait.` with no name yet is the caller's to report
+    if (names.empty())
+        return nullptr;
+
+    if (lexer.current().type == ':')
+    {
+        for (const PathName& part : names)
+            trait = allocator.alloc<AstExprIndexName>(
+                Location(trait->location.begin, part.name.location.end), trait, part.name.name, part.name.location, part.dot, '.'
+            );
+        return nullptr;
+    }
+
+    const PathName& member = names[0];
+    AstExprIndexName* read =
+        allocator.alloc<AstExprIndexName>(Location(start, member.name.location.end), object, member.name.name, member.name.location, member.dot, '.');
+    read->qualifiedTrait = trait;
+
+    AstExpr* result = read;
+    for (size_t i = 1; i < names.size(); ++i)
+        result = allocator.alloc<AstExprIndexName>(
+            Location(start, names[i].name.location.end), result, names[i].name.name, names[i].name.location, names[i].dot, '.'
+        );
+    return result;
 }
 
 // asexp -> simpleexp [`::' Type]
@@ -10619,6 +10792,17 @@ AstExpr* Parser::parseTableComprehension(const Location& start, const MatchLexem
 
     std::vector<Clause> clauses;
     unsigned int localsBegin = saveLocals();
+    AstLocal* table = nullptr;
+
+    // `it` is bound right before the first clause's loop variables, after its source
+    auto bindTable = [&](const Location& forLocation)
+    {
+        if (!clauses.empty())
+            return;
+
+        table = pushLocal(Binding(Name(nameIt, forLocation), nullptr, {0, 0}, /* isConst= */ true));
+        table->isComprehensionTable = true;
+    };
     unsigned int loopDepthBefore = functionStack.back().loopDepth;
 
     // A `give` in this comprehension never writes to an enclosing comprehension's table
@@ -10666,6 +10850,7 @@ AstExpr* Parser::parseTableComprehension(const Location& start, const MatchLexem
                 clause.step = parseExpr();
             }
 
+            bindTable(clause.forLocation);
             clause.var = pushLocal(varname);
 
             if (options.storeCstData)
@@ -10700,6 +10885,7 @@ AstExpr* Parser::parseTableComprehension(const Location& start, const MatchLexem
             parseExprList(values, options.storeCstData ? &valuesCommaPositions : nullptr);
             clause.values = copy(values);
 
+            bindTable(clause.forLocation);
             clause.vars = pushLoopLocals(names, patterns, clause.fields, clause.destructure);
 
             if (options.storeCstData)
@@ -10827,6 +11013,7 @@ AstExpr* Parser::parseTableComprehension(const Location& start, const MatchLexem
     AstExprTableComprehension* node =
         allocator.alloc<AstExprTableComprehension>(Location(start, end), inner, item, unsigned(clauses.size()));
     node->luwuOnly = true;
+    node->it = table;
 
     // the item's `[`, `]` and `=`, in the table constructor's own CST shape
     if (options.storeCstData)

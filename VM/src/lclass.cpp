@@ -3505,7 +3505,11 @@ static bool luaR_isvalidnativemember(const luaR_NativeMember& member)
     if (!member.method)
         return special->kind == Luau::ClassMemberNameKind::Field;
 
+    // Luwu ok operators: `__ok` can be a method of objects
     bool placed = (member.flags & LBC_CLASSMEMBER_STATIC) != 0;
+    if (special->kind == Luau::ClassMemberNameKind::Field)
+        return !placed;
+
     return special->kind == Luau::ClassMemberNameKind::Metamethod && (!placed || special->onValues);
 }
 #endif

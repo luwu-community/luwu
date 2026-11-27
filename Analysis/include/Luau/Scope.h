@@ -73,8 +73,9 @@ struct Scope
 
     std::optional<TypeFun> lookupType(const Name& name) const;
     std::optional<TypeFun> lookupImportedType(const Name& moduleAlias, const Name& name) const;
-    // Luwu Traits (rfcs/classes/traits.md): the type an `implements` or `needs` entry names (`Trait`, `mod.Trait`, or a local
-    // holding a trait value), which need not be a trait
+    // Luwu Traits (rfcs/classes/traits.md): the type an `implements` or `needs` entry names (`Trait`, `mod.Trait`, a local
+    // holding a trait value, or a path through tables like `entities.Trait`), which need not be a trait. A path's first name
+    // is read from the scope's bindings, whose types are solved only after the module is.
     std::optional<TypeFun> lookupTraitRef(const AstClassTraitRef& ref) const;
 
     std::unordered_map<Name, TypePackId> privateTypePackBindings;
@@ -146,6 +147,12 @@ bool subsumes(Scope* left, Scope* right);
 // Luwu Destructuring (rfcs/destructuring.md): for an alias desugared from `type .{List} = mod`, the type function
 // `mod.List` when it is generic. The alias stands for that type function whole, generics included.
 std::optional<TypeFun> importedGenericOfDestructuredAlias(const Scope& scope, const AstStatTypeAlias* alias);
+
+// Luwu Traits (rfcs/classes/traits.md): the first name of a path `a.b.c`, or `path` itself when it isn't an index
+AstExpr* pathRoot(AstExpr* path);
+// Luwu Traits (rfcs/classes/traits.md): the objects of the class or trait value that `path` reads through table fields, given
+// `root`, the type of the path's first name
+std::optional<TypeFun> objectsThroughTables(TypeId root, AstExprIndexName* path);
 
 inline Scope* max(Scope* left, Scope* right)
 {

@@ -4986,10 +4986,10 @@ TEST_CASE_FIXTURE(ClassesFixture, "implements_and_needs_entries_that_are_not_tra
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(6, result);
-    CHECK_EQ("Expected this to be a trait, but got 'nil'", toString(result.errors[0]));
+    CHECK_EQ("A trait named 'Nope' is not in scope here", toString(result.errors[0]));
     CHECK_EQ(result.errors[0].location, Location{{5, 22}, {5, 26}});
     CHECK_EQ("This is a class, traits are not allowed to depend on classes (only other traits)", toString(result.errors[1]));
-    CHECK_EQ("Expected this to be a trait, but got 'nil'", toString(result.errors[2]));
+    CHECK_EQ("A trait named 'Nope2' is not in scope here", toString(result.errors[2]));
     CHECK_EQ("This is a class, classes can only implement traits (not other classes)", toString(result.errors[3]));
     CHECK_EQ("Expected this to be a trait, but got 'none'", toString(result.errors[4]));
     CHECK_EQ("Expected this to be a trait, but got 'none'", toString(result.errors[5]));
@@ -6605,6 +6605,108 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_names_read_as_members_suggest_a_colon")
     CHECK(toString(result.errors[2]).find(hint) == std::string::npos);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait qualifier that names no variable suggests the path to the trait the
+// receiver implements under that name
+TEST_CASE_FIXTURE(ClassesFixture, "unknown_trait_qualifiers_suggest_the_path_to_the_trait")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuTraits, true}, {FFlag::LuauExportValueSyntax, true}, {FFlag::LuauExportValueTypecheck, true}};
+
+    fileResolver.source["game/A"] = R"(
+        export trait Json
+            scoped function encode(self): string
+                return "{}"
+            end
+            scoped shared format = "json"
+        end
+    )";
+
+    fileResolver.source["game/B"] = R"(
+        local mod = require(game.A)
+
+        class Cat() implements mod.Json
+        end
+
+        local cat = Cat()
+        local a = cat:Json:encode()
+        local b = Cat:Json.format
+        local c: string = cat:mod.Json:encode()
+    )";
+
+    CheckResult result = getFrontend().check("game/B");
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+
+    const UnknownSymbol* call = get<UnknownSymbol>(result.errors[0]);
+    REQUIRE(call);
+    CHECK_EQ(result.errors[0].location, Location{{7, 22}, {7, 26}});
+    REQUIRE(call->traitQualifier);
+    CHECK_EQ(call->traitQualifier->receiver, "cat");
+    CHECK(!call->traitQualifier->receiverIsClass);
+    CHECK_EQ(call->traitQualifier->access, ":encode()");
+    CHECK_EQ(call->traitQualifier->path, "mod.Json");
+
+    const UnknownSymbol* read = get<UnknownSymbol>(result.errors[1]);
+    REQUIRE(read);
+    REQUIRE(read->traitQualifier);
+    CHECK_EQ(read->traitQualifier->receiver, "Cat");
+    CHECK(read->traitQualifier->receiverIsClass);
+    CHECK_EQ(read->traitQualifier->access, ".format");
+    CHECK_EQ(read->traitQualifier->path, "mod.Json");
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a class implements traits named by a path through plain tables
+TEST_CASE_FIXTURE(ClassesFixture, "traits_named_through_plain_tables_are_implemented")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Animal
+            function speak(self): string
+                return "..."
+            end
+            scoped function describe(self): string
+                return "animal"
+            end
+        end
+        trait Entity
+            id = 0
+        end
+
+        local entities = { Animal = Animal, nested = { Entity = Entity } }
+
+        class Cat() implements entities.Animal, entities.nested.Entity
+        end
+
+        local cat = Cat()
+        local a: string = cat:speak()
+        local b: number = cat.id
+        local c: string = cat:entities.Animal:describe()
+        local d: string = cat:Animal:describe()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): an unknown trait qualifier that no local leads to still gets the trait wording
+TEST_CASE_FIXTURE(ClassesFixture, "unknown_trait_qualifiers_without_a_path")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        class Cat()
+        end
+
+        local cat = Cat()
+        local a = cat:Json:encode()
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const UnknownSymbol* error = get<UnknownSymbol>(result.errors[0]);
+    REQUIRE(error);
+    REQUIRE(error->traitQualifier);
+    CHECK(error->traitQualifier->path.empty());
+    CHECK(toString(result.errors[0]).find("Help (trait not in scope)") != std::string::npos);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): typing scoped writes, `obj:[expr]` and class methods doesn't cascade
 TEST_CASE_FIXTURE(ClassesFixture, "typing_scoped_writes_dynamic_traits_and_class_methods")
 {
@@ -6621,6 +6723,16 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_scoped_writes_dynamic_traits_and_class
     checkTypewriting(*this, before, "cat:Animal.species = \"dog\"", kTraitTypewriterAfter);
     checkTypewriting(*this, before, "Cat:Animal.count = 1", kTraitTypewriterAfter);
     checkTypewriting(*this, before, "local species = cat:[traits.animal].species", kTraitTypewriterAfter);
+    const char* inModule = "trait Animal\n"
+                           "    scoped function describe(self): string\n"
+                           "        return \"cat\"\n"
+                           "    end\n"
+                           "end\n"
+                           "local mod = { Animal = Animal }\n"
+                           "class Cat implements Animal\n"
+                           "end\n"
+                           "local cat = Cat()\n";
+    checkTypewriting(*this, inModule, "local description = cat:mod.Animal:describe()", kTraitTypewriterAfter);
 
     const char* classMethod = "class Button\n"
                               "    static count = 0\n"

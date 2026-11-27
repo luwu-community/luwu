@@ -118,6 +118,9 @@ struct AstLocal
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): bound by `case name` in a `match` arm, which binds
     // the subject's value. A name there that's already taken was usually meant as a test (`case is Cat`).
     bool isCaseBinding = false;
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the `it` a table comprehension binds to the
+    // table it builds. No statement declares it.
+    bool isComprehensionTable = false;
 
     AstType* annotation;
 
@@ -965,6 +968,50 @@ public:
     AstExpr* expr;
 };
 
+// Luwu ok operators: `x?` before the `.`, `:` or `[` of a chain step (`x?.y`, `x?:m()`, `x?[k]`). The step runs only
+// when x is ok (its `__ok`); otherwise the whole AstExprOkChain around it evaluates to x.
+class AstExprOkStep : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprOkStep)
+
+    AstExprOkStep(const Location& location, AstExpr* expr);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* expr;
+};
+
+// Luwu ok operators: a chain with AstExprOkStep steps in it, `a?.b.c` or `a?:m()?.x`. A failed step skips the rest of
+// the chain. Parentheses end a chain: `(a?.b).c` indexes whatever `a?.b` gave.
+class AstExprOkChain : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprOkChain)
+
+    AstExprOkChain(const Location& location, AstExpr* expr);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* expr;
+};
+
+// Luwu ok operators: `left ? right`, left when it's ok and right otherwise. right only runs when left isn't ok.
+class AstExprOkCoalesce : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprOkCoalesce)
+
+    AstExprOkCoalesce(const Location& location, AstExpr* left, AstExpr* right, const Position& opPosition);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* left;
+    AstExpr* right;
+    // where the `?` is
+    Position opPosition;
+};
+
 // f<<T>>
 class AstExprInstantiate : public AstExpr
 {
@@ -1420,6 +1467,26 @@ public:
     Location opLocation;
     // The last value may be a call or `...`, which pushes all of its values.
     AstArray<AstExpr*> values;
+};
+
+// Luwu ok operators: `var ?= value` assigns value to var when var isn't ok. var is evaluated once, and value only runs
+// when it's assigned.
+class AstStatOkAssign : public AstStat
+{
+public:
+    LUAU_RTTI(AstStatOkAssign)
+
+    AstStatOkAssign(const Location& location, AstExpr* var, AstExpr* read, AstExpr* value, const Position& opPosition);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* var;
+    // Analysis types this node as the read of var's old value and var as the write. It's a copy of var that shares var's
+    // children. Visitors don't visit it, and the compiler ignores it.
+    AstExpr* read;
+    AstExpr* value;
+    // where the `?=` is
+    Position opPosition;
 };
 
 class AstStatFunction : public AstStat
@@ -2374,6 +2441,9 @@ public:
     class AstStatComprehensionItem* item;
     // The number of `for` clauses, 1 unless the comprehension flattens nested loops.
     unsigned clauseCount;
+    // `it`, the table being built. It's in scope from the first clause's loop variables on, so the first clause's
+    // source still reads an enclosing `it`.
+    AstLocal* it = nullptr;
 };
 
 // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `<-container` removes the last element of `container` (or
@@ -2671,6 +2741,18 @@ public:
     {
         return visit(static_cast<AstExpr*>(node));
     }
+    virtual bool visit(class AstExprOkStep* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprOkChain* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprOkCoalesce* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
     virtual bool visit(class AstExprError* node)
     {
         return visit(static_cast<AstExpr*>(node));
@@ -2746,6 +2828,10 @@ public:
         return visit(static_cast<AstStat*>(node));
     }
     virtual bool visit(class AstStatPush* node)
+    {
+        return visit(static_cast<AstStat*>(node));
+    }
+    virtual bool visit(class AstStatOkAssign* node)
     {
         return visit(static_cast<AstStat*>(node));
     }

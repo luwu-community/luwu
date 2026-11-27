@@ -287,10 +287,26 @@ std::vector<AnalyzeDiagnostic> collectModuleDiagnostics(
     }
     addNotes(std::nullopt);
 
+    // Luwu: a lint's note (LintWarning::noteLocation) follows the lint
+    auto addLint = [&](const Luau::LintWarning& warning, DiagnosticSeverity severity)
+    {
+        diagnostics.push_back(describeLint(humanReadableName, warning, severity));
+        if (!warning.noteLocation)
+            return;
+
+        AnalyzeDiagnostic note;
+        note.moduleName = humanReadableName;
+        note.location = *warning.noteLocation;
+        note.severity = DiagnosticSeverity::Note;
+        note.kind = "Note";
+        note.message = warning.noteText;
+        diagnostics.push_back(std::move(note));
+    };
+
     for (const Luau::LintWarning& error : result.lintResult.errors)
-        diagnostics.push_back(describeLint(humanReadableName, error, DiagnosticSeverity::Error));
+        addLint(error, DiagnosticSeverity::Error);
     for (const Luau::LintWarning& warning : result.lintResult.warnings)
-        diagnostics.push_back(describeLint(humanReadableName, warning, DiagnosticSeverity::Warning));
+        addLint(warning, DiagnosticSeverity::Warning);
 
     return diagnostics;
 }

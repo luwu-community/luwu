@@ -159,6 +159,25 @@ static void emitWarning(LintContext& context, LintWarning::Code code, const Loca
     context.result.push_back(warning);
 }
 
+// Luwu: a warning that also points at `noteLocation`, with `noteText` there
+static void emitWarningWithNote(
+    LintContext& context,
+    LintWarning::Code code,
+    const Location& location,
+    std::string message,
+    const Location& noteLocation,
+    std::string noteText
+)
+{
+    if (!context.warningEnabled(code))
+        return;
+
+    LintWarning warning = {code, location, std::move(message)};
+    warning.noteLocation = noteLocation;
+    warning.noteText = std::move(noteText);
+    context.result.push_back(std::move(warning));
+}
+
 static bool similar(AstExpr* lhs, AstExpr* rhs)
 {
     if (lhs->classIndex != rhs->classIndex)
@@ -263,6 +282,9 @@ static bool similar(AstExpr* lhs, AstExpr* rhs)
     CASE(AstExprPop) return false;
     // Luwu try expressions: `try` runs its expression to catch what it raises, so two are never the same check
     CASE(AstExprTry) return false;
+    CASE(AstExprOkStep) return similar(le->expr, re->expr);
+    CASE(AstExprOkChain) return similar(le->expr, re->expr);
+    CASE(AstExprOkCoalesce) return similar(le->left, re->left) && similar(le->right, re->right);
     else
     {
         LUAU_ASSERT(!"Unknown expression type");
@@ -1179,6 +1201,8 @@ private:
         // Luwu: "Parameter" for a named local function's parameter, reported when it's never read (a callback often has
         // to take ones it ignores, so only these)
         const char* unusedKind = nullptr;
+        // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): a comprehension's `it`, where it's first read
+        std::optional<Location> firstUse;
     };
 
     struct Global
@@ -1227,6 +1251,12 @@ private:
             // test, which says more than the binding being unused or shadowing
             if (l.first->isCaseBinding && reportCaseBindingShadow(l.first))
                 continue;
+
+            if (l.first->isComprehensionTable)
+            {
+                reportComprehensionTableShadow(l.first, l.second);
+                continue;
+            }
 
             bool shadowsClass = l.second.defined && reportClassShadow(l.first);
 
@@ -1358,6 +1388,40 @@ private:
         }
     }
 
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the binding `local` hides, past the `it`s of
+    // comprehensions around it, which nothing declares
+    static AstLocal* declaredShadow(AstLocal* local)
+    {
+        AstLocal* shadow = local->shadow;
+        while (shadow && shadow->isComprehensionTable)
+            shadow = shadow->shadow;
+        return shadow;
+    }
+
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): reading a comprehension's `it` where a
+    // binding named `it` is in scope around the comprehension. Reported at the first read, since an `it` that is never
+    // read hides nothing.
+    void reportComprehensionTableShadow(AstLocal* table, const Local& info)
+    {
+        AstLocal* shadow = declaredShadow(table);
+        if (!shadow || !info.firstUse)
+            return;
+
+        std::string message = format(
+            "This table comprehension implicitly defines a const 'it' binding that shadows %s 'it' on line %d",
+            shadow->isConst ? "const" : "local",
+            shadow->location.begin.line + 1
+        );
+        emitWarningWithNote(
+            *context,
+            LintWarning::Code_LocalShadow,
+            *info.firstUse,
+            std::move(message),
+            table->location,
+            "'it' is the table this comprehension builds"
+        );
+    }
+
     void reportUsedLocal(AstLocal* local, const Local& info)
     {
         // Luwu Destructuring (rfcs/destructuring.md): a `_` is only used through its pattern (`for _, _.{x} in t`), and
@@ -1365,7 +1429,11 @@ private:
         if (local->name == context->placeholder)
             return;
 
-        if (AstLocal* shadow = local->shadow)
+        // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): a comprehension's `it` that a loop variable
+        // hides can't be read, so the shadow that matters is the binding around the comprehension
+        AstLocal* shadow = declaredShadow(local);
+
+        if (shadow)
         {
             // LintDuplicateFunctions will catch this.
             Local* shadowLocal = locals.find(shadow);
@@ -1550,6 +1618,10 @@ private:
             l.softUsed = true;
         else
             l.used = true;
+
+        bool firstRead = !l.firstUse || node->location.begin < l.firstUse->begin;
+        if (node->local->isComprehensionTable && firstRead)
+            l.firstUse = node->location;
 
         return true;
     }
@@ -3142,6 +3214,15 @@ private:
     {
         visitAssign(node->name);
         node->func->visit(this);
+
+        return false;
+    }
+
+    // Luwu ok operators: `local cache; cache ?= {}` reads the nil on purpose
+    bool visit(AstStatOkAssign* node) override
+    {
+        visitAssign(node->var);
+        node->value->visit(this);
 
         return false;
     }
@@ -6712,6 +6793,12 @@ struct AssignmentTargetVisitor : AstVisitor
         assigned(node->var);
         return true;
     }
+
+    bool visit(AstStatOkAssign* node) override
+    {
+        assigned(node->var);
+        return true;
+    }
 };
 
 // A short name for a value in a lint message (`x`, `t.value`, `obj:method`), or nullopt when it has none.
@@ -8654,6 +8741,12 @@ private:
             return true;
         }
 
+        bool visit(AstStatOkAssign* node) override
+        {
+            found = found || isConditionLocal(node->var);
+            return true;
+        }
+
         // Reading an element of a table leaves its length alone; any other use of it might not
         bool visit(AstExprIndexExpr* node) override
         {
@@ -8892,6 +8985,13 @@ private:
                 writes.emplace_back(node, local);
             return true;
         }
+
+        bool visit(AstStatOkAssign* node) override
+        {
+            if (AstLocal* local = loopVariable(node->var))
+                writes.emplace_back(node, local);
+            return true;
+        }
     };
 
     // Whether `local` is read after `after` ends, within `body`
@@ -9005,6 +9105,13 @@ private:
         }
 
         bool visit(AstStatCompoundAssign* node) override
+        {
+            if (writesOtherKey(node->var))
+                writes.push_back(node);
+            return true;
+        }
+
+        bool visit(AstStatOkAssign* node) override
         {
             if (writesOtherKey(node->var))
                 writes.push_back(node);

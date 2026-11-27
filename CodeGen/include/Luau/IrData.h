@@ -1109,6 +1109,12 @@ enum class IrCmd : uint8_t
     // C: int (LBC_WRAPRESULT_OK or LBC_WRAPRESULT_ERR)
     FALLBACK_WRAPRESULT,
 
+    // Luwu ok operators: LOP_OKTEST, whether a value is ok. May call the value's `__ok`.
+    // A: unsigned int (bytecode instruction index)
+    // B: Rn (target, written)
+    // C: Rn (value)
+    FALLBACK_OKTEST,
+
     // Instruction that passes value through, it is produced by constant folding and users substitute it with the value
     // A: operand of any type
     SUBSTITUTE,

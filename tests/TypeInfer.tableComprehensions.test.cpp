@@ -176,6 +176,29 @@ const char* const kTypewriterBefore = R"(local function maybe(): number?
 end
 local nums = {1, 2, 3}
 )";
+TEST_CASE_FIXTURE(BuiltinsFixture, "it_has_the_type_of_the_table_being_built")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local words = { "ant", "bee" }
+        local groups = {
+            for _, w in words do
+                local group = it[w] or {}
+                table.insert(group, w)
+                give [w] = group
+        }
+        local fib: { number } = { for i = 1, 10 give if i <= 2 then 1 else it[i - 1] + it[i - 2] }
+        local typed: { [string]: { string } } = groups
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_table_comprehensions")
 {
     ScopedFastFlag sffs[] = {
@@ -206,6 +229,12 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_table_comprehensions")
         *this,
         kTypewriterBefore,
         "local tally = {\n    for i, v in nums do\n        local n = maybe()\n        give [i] = 0 if not n\n        give [i] += v + n\n}",
+        kTypewriterAfter
+    );
+    checkTypewriting(
+        *this,
+        kTypewriterBefore,
+        "local groups = {\n    for _, v in nums do\n        local group = it[v] or {}\n        table.insert(group, v)\n        give [v] = group\n}",
         kTypewriterAfter
     );
 }

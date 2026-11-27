@@ -584,6 +584,13 @@ ControlFlow TypeChecker::check(const ScopePtr& scope, const AstStat& program)
         return check(scope, *assign);
     else if (auto push = program.as<AstStatPush>())
         return check(scope, *push);
+    else if (auto assign = program.as<AstStatOkAssign>())
+    {
+        // Luwu ok operators: only the new solver types them
+        checkExpr(scope, *assign->var);
+        checkExpr(scope, *assign->value);
+        return ControlFlow::None;
+    }
     else if (program.is<AstStatFunction>())
         ice("Should not be calling two-argument check() on a function statement", program.location);
     else if (program.is<AstStatLocalFunction>())
@@ -2227,6 +2234,23 @@ WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExp
         checkExpr(scope, *a->expr);
         result = WithPredicate{anyType};
     }
+    // Luwu ok operators: only the new solver types them
+    else if (auto a = expr.as<AstExprOkStep>())
+    {
+        checkExpr(scope, *a->expr);
+        result = WithPredicate{anyType};
+    }
+    else if (auto a = expr.as<AstExprOkChain>())
+    {
+        checkExpr(scope, *a->expr);
+        result = WithPredicate{anyType};
+    }
+    else if (auto a = expr.as<AstExprOkCoalesce>())
+    {
+        checkExpr(scope, *a->left);
+        checkExpr(scope, *a->right);
+        result = WithPredicate{anyType};
+    }
     else
         ice("Unhandled AstExpr?");
 
@@ -3624,7 +3648,10 @@ void TypeChecker::checkMatch(const ScopePtr& scope, const Location& location, co
 // the loop is checked, and the expression is `any`.
 WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExprTableComprehension& expr)
 {
-    check(childScope(scope, expr.location), *expr.loop);
+    ScopePtr loopScope = childScope(scope, expr.location);
+    if (expr.it)
+        loopScope->bindings[expr.it] = {anyType, expr.it->location};
+    check(loopScope, *expr.loop);
     return WithPredicate{anyType};
 }
 

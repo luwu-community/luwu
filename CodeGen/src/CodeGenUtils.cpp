@@ -1363,6 +1363,19 @@ const Instruction* executePOP(lua_State* L, const Instruction* pc, StkId base, T
     return pc;
 }
 
+// Luwu ok operators: LOP_OKTEST for native code (see FALLBACK_OKTEST). VM_CASE(LOP_OKTEST) in lvmexecute.cpp tests the
+// values without an `__ok` inline first.
+const Instruction* executeOKTEST(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+
+    bool ok = false;
+    VM_PROTECT(ok = luaV_isok(L, VM_REG(LUAU_INSN_B(insn))));
+    setbvalue(VM_REG(LUAU_INSN_A(insn)), ok);
+    return pc;
+}
+
 // Luwu try expressions: LOP_WRAPRESULT for native code (see FALLBACK_WRAPRESULT). Kept in step with
 // VM_CASE(LOP_WRAPRESULT) in lvmexecute.cpp.
 const Instruction* executeWRAPRESULT(lua_State* L, const Instruction* pc, StkId base, TValue* k)

@@ -606,6 +606,15 @@ private:
     bool positionIndexFollows();
     AstExpr* parsePositionIndex(Position start, AstExpr* expr);
     AstExpr* parseMethodCall(Position start, AstExpr* expr);
+    AstExpr* parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait);
+
+    // Luwu ok operators: `x?.y`, `x?:m()` and `x?[k]` steps, `a ? b` and `x ?= v`
+    bool okStepFollows();
+    bool okCoalesceFollows();
+    bool okAssignFollows();
+    AstExpr* parseOkStep(Position start, AstExpr* expr);
+    AstExpr* parseOkCoalesce(const Location& start, AstExpr* left);
+    AstStat* parseOkAssign(AstExpr* initial);
 
     // asexp -> simpleexp [`::' Type]
     AstExpr* parseAssertionExpr();
@@ -1135,6 +1144,7 @@ private:
     AstName nameSelf;
     AstName nameSelfClass;
     AstName nameOf;
+    AstName nameIt;
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the globals and functions `is` / `implements`
     // call, and a `match` subject's hidden name
     AstName nameClass;

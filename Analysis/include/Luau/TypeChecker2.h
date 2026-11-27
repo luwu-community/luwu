@@ -270,6 +270,7 @@ private:
     void visit(AstStatPush* stat);
     void visit(AstExprPop* expr);
     std::optional<TypeId> pushedOrPoppedElement(TypeId containerTy, const struct PushPopOperator& op, const Location& location);
+    void visit(AstStatOkAssign* stat);
     void visit(AstStatFunction* stat);
     void visit(AstStatLocalFunction* stat);
     void visit(const AstTypeList* typeList);
@@ -512,6 +513,7 @@ private:
     std::unique_ptr<UnknownVariableExplainer> unknownVariables;
     UnknownVariableExplainer& unknownVariableExplainer();
     void reportUnknownVariable(const AstExprGlobal* expr, NotNull<Scope> scope);
+    void reportUnknownTraitQualifier(const AstExprIndexName* indexName, const AstExprGlobal* trait);
 
     void suggestAnnotations(AstExprFunction* expr, TypeId ty);
 
