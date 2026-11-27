@@ -2837,7 +2837,7 @@ TEST_CASE_FIXTURE(LoweringFixture, "TableNodeLoadStoreProp5")
                    R"(
 local function test(t: { w: number, h: number, data: {vector} }, uv: vector)
     uv *= vector.create(t.w, t.h)
-    uv -= vector.create(.5,.5)
+    uv -= vector.create(0.5,0.5)
     local uv0 = vector.floor(uv)
     local uv1 = vector.ceil(uv)
     local a = uv - uv0
