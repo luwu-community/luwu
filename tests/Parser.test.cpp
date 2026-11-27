@@ -5987,6 +5987,48 @@ TEST_CASE_FIXTURE(Fixture, "qualified_writes_and_dynamic_traits_parse")
     matchParseError("local x = cat:[t]", "Expected '.' or ':' after the trait in brackets, got <eof>");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a dotted path names the trait before a `:`, and otherwise the first name is the
+// trait and the next its static
+TEST_CASE_FIXTURE(Fixture, "dotted_trait_qualifiers_parse")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        local a = cat:mod.formats.Json:encode()
+        local b = Cat:Json.species.size
+    )");
+    REQUIRE(block);
+    REQUIRE(block->body.size == 2);
+
+    AstStatLocal* call = block->body.data[0]->as<AstStatLocal>();
+    REQUIRE(call);
+    AstExprCall* callExpr = call->values.data[0]->as<AstExprCall>();
+    REQUIRE(callExpr);
+    AstExprIndexName* method = callExpr->func->as<AstExprIndexName>();
+    REQUIRE(method);
+    CHECK_EQ(method->op, ':');
+    CHECK_EQ(std::string(method->index.value), "encode");
+    AstExprIndexName* path = method->qualifiedTrait ? method->qualifiedTrait->as<AstExprIndexName>() : nullptr;
+    REQUIRE(path);
+    CHECK_EQ(std::string(path->index.value), "Json");
+    AstExprIndexName* formats = path->expr->as<AstExprIndexName>();
+    REQUIRE(formats);
+    CHECK_EQ(std::string(formats->index.value), "formats");
+    CHECK(formats->expr->is<AstExprGlobal>());
+
+    AstStatLocal* local = block->body.data[1]->as<AstStatLocal>();
+    REQUIRE(local);
+    AstExprIndexName* size = local->values.data[0]->as<AstExprIndexName>();
+    REQUIRE(size);
+    CHECK(!size->qualifiedTrait);
+    CHECK_EQ(std::string(size->index.value), "size");
+    AstExprIndexName* species = size->expr->as<AstExprIndexName>();
+    REQUIRE(species);
+    CHECK_EQ(std::string(species->index.value), "species");
+    REQUIRE(species->qualifiedTrait);
+    CHECK(species->qualifiedTrait->is<AstExprGlobal>());
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a first parameter named `Self` makes a class method, and is const like `self`
 // Luwu Traits (rfcs/classes/traits.md): a class value's own `__tostring` takes `Self`, a trait value's own is `traitonly`, and
 // either can sit next to the objects' one

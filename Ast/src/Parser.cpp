@@ -7430,6 +7430,12 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
         Lexeme::Type afterName = lexer.current().type;
         if (FFlag::LuwuTraits && index.name != nameError && (afterName == ':' || afterName == '.'))
             trait = nameExpr(index);
+
+        if (trait && afterName == '.')
+        {
+            if (AstExpr* staticRead = parseQualifiedTraitPath(start, expr, trait))
+                return staticRead;
+        }
     }
 
     AstExprIndexName* func = nullptr;
@@ -7496,6 +7502,51 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
         call->typeArguments = typeArguments;
 
     return expr;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `obj:mod.Trait:name(...)` qualifies with a dotted path, written like a class after
+// `is`. Without a `:` after the path, the first name is the trait and the next one its static: `Class:Trait.name.field`
+// indexes the static `name`. Returns that static read, or null once `trait` holds the whole path and a `:` follows.
+AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait)
+{
+    struct PathName
+    {
+        Name name;
+        Position dot;
+    };
+    std::vector<PathName> names;
+
+    while (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+    {
+        Position dot = lexer.current().location.begin;
+        nextLexeme();
+        names.push_back({parseIndexName("method name", dot), dot});
+    }
+
+    // `Class:Trait.` with no name yet is the caller's to report
+    if (names.empty())
+        return nullptr;
+
+    if (lexer.current().type == ':')
+    {
+        for (const PathName& part : names)
+            trait = allocator.alloc<AstExprIndexName>(
+                Location(trait->location.begin, part.name.location.end), trait, part.name.name, part.name.location, part.dot, '.'
+            );
+        return nullptr;
+    }
+
+    const PathName& member = names[0];
+    AstExprIndexName* read =
+        allocator.alloc<AstExprIndexName>(Location(start, member.name.location.end), object, member.name.name, member.name.location, member.dot, '.');
+    read->qualifiedTrait = trait;
+
+    AstExpr* result = read;
+    for (size_t i = 1; i < names.size(); ++i)
+        result = allocator.alloc<AstExprIndexName>(
+            Location(start, names[i].name.location.end), result, names[i].name.name, names[i].name.location, names[i].dot, '.'
+        );
+    return result;
 }
 
 // asexp -> simpleexp [`::' Type]
