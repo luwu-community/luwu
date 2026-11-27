@@ -8763,6 +8763,12 @@ bool TypeChecker2::testPotentialLiteralIsSubtype(AstExpr* expr, TypeId expectedT
         return passes;
     }
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm's value, like an if-else expression's branches
+    // Luwu ok operators: an ok value skips the arms of `x ? case ...` and is the match's value, so the whole type is
+    // checked
+    else if (auto match = expr->as<AstExprMatch>(); match && match->okPosition)
+    {
+        return testIsSubtype(exprType, expectedType, expr->location);
+    }
     else if (auto match = expr->as<AstExprMatch>())
     {
         bool passes = true;

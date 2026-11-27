@@ -577,6 +577,36 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ok_guards_narrow_and_arms_see_what_isnt_ok")
     CHECK(failed.find("Err<string>") != std::string::npos);
 }
 
+// Luwu ok operators: an ok value skips the arms of `x ? case ...` and is the match's value, so a return type that only
+// fits the arms is an error
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_ok_match_value_includes_the_ok_part")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function describe(r: Result<number, string>): string
+            return r ? case _failed then "failed"
+        end
+        local function unwrapped(r: Result<number, string>): number | string
+            return r:ok() ? case _failed then "failed"
+        end
+        return describe, unwrapped
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+}
+
 // Luwu ok operators: after `x ?= v`, x is its old value's ok part or v, and v is checked like `x = v`
 TEST_CASE_FIXTURE(BuiltinsFixture, "ok_assignment_narrows_its_target")
 {
