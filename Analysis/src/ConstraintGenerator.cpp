@@ -6675,14 +6675,18 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTry* tryExpr)
 
 TypeId ConstraintGenerator::refineOk(const ScopePtr& scope, const Location& location, TypeId ty, bool ok)
 {
+    const BuiltinTypeFunctions& functions = *builtinTypes->typeFunctions;
     if (ok)
     {
         TypeId notNone = arena->addType(NegationType{builtinTypes->noneType});
-        return createTypeFunctionInstance(builtinTypes->typeFunctions->refineFunc, {ty, builtinTypes->notNilType, notNone}, {}, scope, location);
+        TypeId something = createTypeFunctionInstance(functions.refineFunc, {ty, builtinTypes->notNilType, notNone}, {}, scope, location);
+        return createTypeFunctionInstance(functions.okpartFunc, {something}, {}, scope, location);
     }
 
-    TypeId notOk = arena->addType(UnionType{{builtinTypes->nilType, builtinTypes->noneType}});
-    return createTypeFunctionInstance(builtinTypes->typeFunctions->refineFunc, {ty, notOk}, {}, scope, location);
+    TypeId nothing = arena->addType(UnionType{{builtinTypes->nilType, builtinTypes->noneType}});
+    TypeId empty = createTypeFunctionInstance(functions.refineFunc, {ty, nothing}, {}, scope, location);
+    TypeId notOk = createTypeFunctionInstance(functions.notokpartFunc, {ty}, {}, scope, location);
+    return makeUnion({empty, notOk});
 }
 
 // Luwu ok operators: `x?` is x's ok part, and the chain around it can give the rest

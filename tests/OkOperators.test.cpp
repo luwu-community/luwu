@@ -14,6 +14,9 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTINT(LuauRecursionLimit)
 
 TEST_SUITE_BEGIN("OkOperators");
@@ -301,6 +304,41 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_nil_and_none")
     CHECK_EQ(toString(requireType("chained")), "number?");
     CHECK_EQ(toString(requireType("defaulted")), "number");
     CHECK_EQ(toString(requireType("upper")), "string?");
+}
+
+// Luwu ok operators: an `Err`'s `__ok` is `false`, so `?` lets only the `Ok` through and a chain gives the `Err` back.
+// A `__ok` that's a function or a `boolean` narrows neither way.
+TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_values_whose_ok_is_false")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Maybe
+            public function __ok(self): boolean
+                return true
+            end
+        end
+        local function f(r: Result<number, string>, m: Maybe)
+            local coalesced = r ? 0
+            local chained = r?.value
+            local kept = m ? 0
+            return coalesced, chained, kept
+        end
+        local coalesced, chained, kept = f(Ok(1), Maybe())
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("coalesced")), "Ok<number> | number");
+    CHECK_EQ(toString(requireType("chained")), "Err<string> | number");
+    CHECK_EQ(toString(requireType("kept")), "Maybe | number");
 }
 
 // Luwu ok operators: after `x ?= v`, x is its old value's ok part or v, and v is checked like `x = v`
