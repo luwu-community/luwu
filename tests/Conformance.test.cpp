@@ -5268,7 +5268,7 @@ return function(some, ok, err)
 end
 )";
         size_t bytecodeSize = 0;
-        char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
         int loadResult = luau_load(L, "=OptionAndResultCApi", bytecode, bytecodeSize, 0);
         free(bytecode);
         REQUIRE(loadResult == 0);
