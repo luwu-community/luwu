@@ -6064,7 +6064,7 @@ TEST_CASE("ClassesNativeData")
     {
         const char* source = "return Handle()";
         size_t bytecodeSize = 0;
-        char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
         int loadResult = luau_load(L, "=ClassesNativeData", bytecode, bytecodeSize, 0);
         free(bytecode);
         REQUIRE(loadResult == 0);
@@ -6172,7 +6172,7 @@ TEST_CASE("ClassesNativeMembersFollowTheRegistry")
     )";
 
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
     REQUIRE(luau_load(L, "=native", bytecode, bytecodeSize, 0) == 0);
     free(bytecode);
 
@@ -6217,7 +6217,7 @@ TEST_CASE("ClassesNativeStaticMethodsAreTheClassValues")
     )";
 
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
     REQUIRE(luau_load(L, "=native", bytecode, bytecodeSize, 0) == 0);
     free(bytecode);
 
