@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 255 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 257 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -36,7 +36,7 @@ or the features still under heavy work: integers, builtin classes and bundles, t
 batched buffer reads and writes, and luwon. A flag that only exists on a branch joins its preset when the branch lands.
 The Preset column below says which preset it will join.
 
-## Luwu's flags (57)
+## Luwu's flags (59)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -53,6 +53,7 @@ upstream hasn't taken.
 | `DebugLuwuIntegers` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-24 |  | `integers` | Enables integer literals such as `7int` and `255u8`, integer arithmetic and the `integer` library (in progress). |
 | `DebugLuwuLuauClassCompat` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-12 |  | `luau-class-compat` | Lets `.luau` modules use upstream Luau's class syntax and `class.classof`, with Luwu classes running underneath. |
 | `DebugLuwuMatchExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-16 | WorkInProgress | `expressive-control-flow` | Enables `match` expressions and the `is`, `is not` and `implements` patterns, and emits WIP bytecode for their jumps (in progress). |
+| `DebugLuwuOkOperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-26 | WorkInProgress | `ok-operators` | Enables `a ? b`, `x ?= v`, the `?.`, `?:` and `?[` chain steps and the `x?` test, which read a value's `__ok`, using the WIP bytecode `OKTEST`. |
 | `DebugLuwuPoperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-10 | WorkInProgress | `push-pop-operators` | Enables the push operator `target <+ values` and the pop operator `<-container`, with `__push` and `__pop` metamethods (in progress). |
 | `DebugLuwuTryExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-30 | WorkInProgress | `try-expressions` | Enables `try` expressions, which give an `Ok` or an `Err`, and the `Ok`, `Err`, `Some` and `None` globals, using WIP bytecode protected ranges. |
 | `DebugLuwuUserDefinedRefinements` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-01 | WorkInProgress | `traits` | Enables `@[truthy(param, Type)]`, so a function that returns truthy refines that argument to `Type` at the call site (an MVP). |
@@ -70,6 +71,7 @@ upstream hasn't taken.
 | `LuwuCompileInlineCallCost` | FInt = 3 | Compiler | Limit | Dev Chrysalis Dalal | 2026-10-28 |  | `adjust-inlining-model` | Cost the inliner's model gives a call, which is the saving an inline weighs against the body's cost (default 3, as upstream). |
 | `LuwuCompileInlineFewCallSites` | FInt = 6 | Compiler | Limit | Dev Chrysalis Dalal | 2026-10-28 |  | `adjust-inlining-model` | A loop-free function with fewer call sites than this gets its inline threshold scaled by this value over its call count, where 1 disables it (default 6). |
 | `LuwuCompileInlineNativeCallCost` | FInt = 16 | Compiler | Limit | Dev Chrysalis Dalal | 2026-10-28 |  | `adjust-inlining-model` | Call cost used instead for functions compiled to native code, where a call costs more relative to the surrounding code (default 16). |
+| `LuwuDecimalsNeedLeadingZero` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-27 |  | `leading-zero-decimals` | Makes a number literal that starts with `.` (`.5`) a syntax error in Luwu modules, suggesting `0.5`. On by default; embedders can turn it off for compatibility. |
 | `LuwuDeclareStatements` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-09-29 | New | `declare-statements` | Allows `declare` statements, including `export declare`, in ordinary source files instead of only in definition files. |
 | `LuwuDefaultArguments` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-09-13 | New | master | Enables default values for function parameters (`function f(x = 1)`). |
 | `LuwuDestructuring` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-29 | New | `destructuring` | Enables `.{x, y}` and `.(a, b)` destructuring patterns in Luwu modules and emits WIP bytecode for positional reads. |
