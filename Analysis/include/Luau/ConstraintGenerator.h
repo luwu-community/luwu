@@ -375,6 +375,7 @@ private:
     // names (`needs Base<T>`), on `traitType`
     void recordNeededTypeArguments(AstStatClass* trait, const AstClassTraitRef& ref, TypeId needed, ExternType* traitType);
     // Luwu Traits (rfcs/classes/traits.md): the trait an `implements`/`needs` entry names, as its object type, or nullptr.
+    std::optional<TypeFun> lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref);
     TypeId resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref);
     // Luwu Traits (rfcs/classes/traits.md): type calling `class<Trait>` from the trait's expected `__init` signature.
     void bindTraitImplementorConstructor(ClassDeclRecord* traitRecord, TypeId initSignature);
