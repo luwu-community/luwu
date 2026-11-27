@@ -4037,6 +4037,47 @@ return succ, result, x, y
     CHECK(found[2].text.find("discarding 1 or more values") != std::string::npos);
 }
 
+// Luwu: only the last call in an argument list, a table constructor or a list of values keeps all its values
+TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedValuesReportsCallsBeforeTheLastValue")
+{
+    LintResult result = lint(R"(
+local function two(): (number, string)
+    return 1, "a"
+end
+local function one(): number
+    return 1
+end
+local function use(...: any) end
+use(two(), 1)
+use((two()), 1)
+use(1, two())
+use(one(), 1)
+local t = { two(), 1 }
+local u = { 1, two() }
+local v = { two(), x = 1 }
+local a, b = two(), 1
+local c = two(), 1
+a, b = two(), 1
+return two(), t, u, v, a, b, c
+)");
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : result.warnings)
+        if (warning.code == LintWarning::Code_DiscardedValues)
+            found.push_back(warning);
+
+    // parentheses, the last value, a call giving one value, and `local c = two(), 1` (whose `c` takes only one) aren't
+    // reported
+    REQUIRE_EQ(found.size(), 6);
+    CHECK_EQ(found[0].text, "A value after this call truncates it to its first return, discarding 1 value. Wrap in parentheses to silence");
+    CHECK_EQ(found[0].location, Location({8, 4}, {8, 9}));
+    CHECK_EQ(found[1].location.begin.line, 12);
+    CHECK_EQ(found[2].location.begin.line, 14);
+    CHECK_EQ(found[3].location.begin.line, 15);
+    CHECK_EQ(found[4].location.begin.line, 17);
+    CHECK_EQ(found[5].location.begin.line, 18);
+}
+
 // The warnings of `code` in `result`, in order
 static std::vector<LintWarning> warningsOf(const LintResult& result, LintWarning::Code code)
 {
