@@ -366,7 +366,7 @@ TEST_CASE_FIXTURE(IntegersFixture, "integer_library_and_methods")
         local number = integer.tonumber(size)
         local biggest = integer.max(1int, 2int, 3int)
         local overflow = Error.Overflow
-        local kind: Error.Overflow? = nil
+        local kind: Error.Overflow<int, integer.Mode>? = nil
         local data = buffer.create(8)
         buffer.writeinteger(data, 0, size)
         local header: integer = buffer.readinteger(data, 0, integer.u64)
