@@ -458,6 +458,7 @@ private:
     std::unique_ptr<UnknownVariableExplainer> unknownVariables;
     UnknownVariableExplainer& unknownVariableExplainer();
     void reportUnknownVariable(const AstExprGlobal* expr, NotNull<Scope> scope);
+    void reportUnknownTraitQualifier(const AstExprIndexName* indexName, const AstExprGlobal* trait);
 
     void suggestAnnotations(AstExprFunction* expr, TypeId ty);
 

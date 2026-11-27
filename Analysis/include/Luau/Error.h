@@ -173,6 +173,26 @@ struct UnknownSymbol
     Name meant;
     std::optional<Location> definition;
 
+    // Luwu Traits (rfcs/classes/traits.md): the unknown name qualifies a trait-scoped access, `Json` in `cat:Json:encode()`
+    struct TraitQualifier
+    {
+        // `cat` as written, or the class's name when the receiver isn't a name
+        Name receiver;
+        bool receiverIsClass = false;
+        // What follows the qualifier: `:encode()` or `.species`
+        Name access;
+        // `mod.Json` when a local in scope holds the trait the receiver implements under that name
+        Name path;
+
+        bool operator==(const TraitQualifier& rhs) const
+        {
+            return receiver == rhs.receiver && receiverIsClass == rhs.receiverIsClass && access == rhs.access && path == rhs.path;
+        }
+    };
+    std::optional<TraitQualifier> traitQualifier;
+    // Luwu: whether the message carries help (see Helpifier)
+    bool showHelp = true;
+
     bool operator==(const UnknownSymbol& rhs) const;
 };
 

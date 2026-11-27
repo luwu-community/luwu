@@ -569,6 +569,7 @@ private:
     bool positionIndexFollows();
     AstExpr* parsePositionIndex(Position start, AstExpr* expr);
     AstExpr* parseMethodCall(Position start, AstExpr* expr);
+    AstExpr* parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait);
 
     // asexp -> simpleexp [`::' Type]
     AstExpr* parseAssertionExpr();
