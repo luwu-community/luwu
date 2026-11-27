@@ -7528,8 +7528,8 @@ public:
 private:
     LintContext* context;
 
-    static constexpr const char* kIfElse = "An if-else expression truncates this call to its first return";
-    static constexpr const char* kValueAfter = "A value after this call truncates it to its first return";
+    // The longest string literal the message quotes; a longer one is "another value"
+    static constexpr size_t kMaxQuotedString = 20;
 
     // A builtin whose values past the first are seldom used, so keeping only the first is how it's called:
     // `string.gsub(string.gsub(s, " ", ""), "-", "")` drops the counts on purpose
@@ -7572,11 +7572,40 @@ private:
         return discarded;
     }
 
-    // Reports `expr` when it's a call giving several values. `truncation` is the warning's start, which says what keeps only
-    // the first value.
-    void check(AstExpr* expr, const char* truncation)
+    // `expr` as the message quotes it (`b`, `t.x`, `1`, `"a"`, `two()`, `string.find(...)`), or nullopt when it's too long
+    static std::optional<std::string> quoted(AstExpr* expr)
     {
-        AstExprCall* call = expr->as<AstExprCall>();
+        if (std::optional<std::string> name = shortExprName(expr))
+            return name;
+
+        if (AstExprCall* call = expr->as<AstExprCall>())
+        {
+            std::optional<std::string> function = shortExprName(call->func);
+            if (!function)
+                return std::nullopt;
+
+            return *function + (call->args.size == 0 ? "()" : "(...)");
+        }
+
+        if (AstExprConstantNumber* number = expr->as<AstExprConstantNumber>())
+            return format("%.14g", number->value);
+        if (AstExprConstantBool* boolean = expr->as<AstExprConstantBool>())
+            return std::string(boolean->value ? "true" : "false");
+        if (expr->is<AstExprConstantNil>())
+            return std::string("nil");
+
+        AstExprConstantString* text = expr->as<AstExprConstantString>();
+        bool shortString = text && text->value.size <= kMaxQuotedString;
+        if (shortString)
+            return "\"" + std::string(text->value.data, text->value.size) + "\"";
+
+        return std::nullopt;
+    }
+
+    // An if-else expression gives one value, so a branch that's a call keeps only its first
+    void checkBranch(AstExpr* branch)
+    {
+        AstExprCall* call = branch->as<AstExprCall>();
         std::string discarded = call ? discardedValues(call) : "";
         if (discarded.empty())
             return;
@@ -7585,9 +7614,32 @@ private:
             *context,
             LintWarning::Code_DiscardedValues,
             call->location,
-            "%s, discarding %s. Wrap in parentheses to silence",
-            truncation,
+            "An if-else expression truncates this call to its first return, discarding %s. Wrap in parentheses to silence",
             discarded.c_str()
+        );
+    }
+
+    // `expr` comes before `next` in a list, so a call there keeps only its first value
+    void checkBefore(AstExpr* expr, AstExpr* next)
+    {
+        AstExprCall* call = expr->as<AstExprCall>();
+        bool discards = call && !discardedValues(call).empty();
+        if (!discards)
+            return;
+
+        std::optional<std::string> callText = quoted(call);
+        std::optional<std::string> nextText = quoted(next);
+        std::string after = nextText ? "expression '" + *nextText + "'" : std::string("another value");
+        std::string wrap = callText ? "'" + *callText + "'" : std::string("the call");
+
+        emitWarning(
+            *context,
+            LintWarning::Code_DiscardedValues,
+            call->location,
+            "This call is truncated to its first value at runtime because %s is used directly after it in a list of values. "
+            "If this is intentional, wrap %s in parentheses to silence",
+            after.c_str(),
+            wrap.c_str()
         );
     }
 
@@ -7596,13 +7648,13 @@ private:
     void checkList(const AstArray<AstExpr*>& list, size_t kept)
     {
         for (size_t i = 0; i + 1 < list.size && i + 1 < kept; ++i)
-            check(list.data[i], kValueAfter);
+            checkBefore(list.data[i], list.data[i + 1]);
     }
 
     bool visit(AstExprIfElse* node) override
     {
-        check(node->trueExpr, kIfElse);
-        check(node->falseExpr, kIfElse);
+        checkBranch(node->trueExpr);
+        checkBranch(node->falseExpr);
         return true;
     }
 
@@ -7619,7 +7671,7 @@ private:
         {
             const AstExprTable::Item& item = node->items.data[i];
             if (item.kind == AstExprTable::Item::Kind::List)
-                check(item.value, kValueAfter);
+                checkBefore(item.value, node->items.data[i + 1].value);
         }
         return true;
     }
