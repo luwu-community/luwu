@@ -4038,7 +4038,11 @@ return two(), t, u, v, a, b, c
     // parentheses, the last value, a call giving one value, `local c = two(), 1` (whose `c` takes only one), and `gsub`
     // and `utf8.len`, whose second values are seldom used, aren't reported
     REQUIRE_EQ(found.size(), 6);
-    CHECK_EQ(found[0].text, "A value after this call truncates it to its first return, discarding 1 value. Wrap in parentheses to silence");
+    CHECK_EQ(
+        found[0].text,
+        "This call is truncated to its first value at runtime because expression '1' is used directly after it in a list of "
+        "values. If this is intentional, wrap 'two()' in parentheses to silence"
+    );
     CHECK_EQ(found[0].location, Location({8, 4}, {8, 9}));
     CHECK_EQ(found[1].location.begin.line, 12);
     CHECK_EQ(found[2].location.begin.line, 14);
