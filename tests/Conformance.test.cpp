@@ -1380,7 +1380,7 @@ TEST_CASE("StringExtensionsFlagDisabled")
     // split ignores a third argument, as upstream's does
     const char* source = "return #string.split('a,b,c', ',', 2)";
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
     REQUIRE(luau_load(L, "=split", bytecode, bytecodeSize, 0) == 0);
     free(bytecode);
     REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
@@ -1392,7 +1392,7 @@ TEST_CASE("StringExtensionsFlagDisabled")
     char* fastcallBytecode = nullptr;
     {
         ScopedFastFlag compileWithExtensions{FFlag::LuwuStringExtensions, true};
-        fastcallBytecode = luau_compile(fastcallSource.data(), fastcallSource.size(), nullptr, &bytecodeSize);
+        fastcallBytecode = luwu_compile(fastcallSource.data(), fastcallSource.size(), nullptr, &bytecodeSize);
     }
     REQUIRE(luau_load(L, "=fastcall", fastcallBytecode, bytecodeSize, 0) == 0);
     free(fastcallBytecode);
