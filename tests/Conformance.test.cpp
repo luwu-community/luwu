@@ -4881,13 +4881,13 @@ assert(class.classof(p) == Point)
 return "OK"
 )";
 
-    lua_CompileOptions options = {};
+    luwu_CompileOptions options = {};
     options.optimizationLevel = 1;
     options.debugLevel = 1;
     options.language = LUA_LANGUAGE_LUAU;
 
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(source, strlen(source), &options, &bytecodeSize);
+    char* bytecode = luwu_compile(source, strlen(source), &options, &bytecodeSize);
     int loadResult = luau_load(L, "=LuauClassCompat", bytecode, bytecodeSize, 0);
     free(bytecode);
 
