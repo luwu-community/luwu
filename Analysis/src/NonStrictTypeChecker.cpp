@@ -304,6 +304,8 @@ struct NonStrictTypeChecker
             return visit(s);
         else if (auto s = stat->as<AstStatPush>())
             return visit(s);
+        else if (auto s = stat->as<AstStatOkAssign>())
+            return visit(s);
         else if (auto s = stat->as<AstStatFunction>())
             return visit(s);
         else if (auto s = stat->as<AstStatLocalFunction>())
@@ -495,6 +497,14 @@ struct NonStrictTypeChecker
         return {};
     }
 
+    NonStrictContext visit(AstStatOkAssign* okAssign)
+    {
+        visit(okAssign->var, ValueContext::LValue);
+        visit(okAssign->value, ValueContext::RValue);
+
+        return {};
+    }
+
     NonStrictContext visit(AstStatFunction* statFn)
     {
         return visit(statFn->func, ValueContext::RValue);
@@ -642,6 +652,12 @@ struct NonStrictTypeChecker
         else if (auto e = expr->as<AstExprPop>())
             return visit(e);
         else if (auto e = expr->as<AstExprTry>())
+            return visit(e);
+        else if (auto e = expr->as<AstExprOkStep>())
+            return visit(e->expr, ValueContext::RValue);
+        else if (auto e = expr->as<AstExprOkChain>())
+            return visit(e->expr, ValueContext::RValue);
+        else if (auto e = expr->as<AstExprOkCoalesce>())
             return visit(e);
         else
         {
@@ -1013,6 +1029,14 @@ struct NonStrictTypeChecker
     NonStrictContext visit(AstExprTry* tryExpr)
     {
         visit(tryExpr->expr, ValueContext::RValue);
+        return {};
+    }
+
+    // Luwu ok operators: like `or`, nothing the right side needs is required. It only runs when the left isn't ok.
+    NonStrictContext visit(AstExprOkCoalesce* coalesce)
+    {
+        visit(coalesce->left, ValueContext::RValue);
+        visit(coalesce->right, ValueContext::RValue);
         return {};
     }
 
