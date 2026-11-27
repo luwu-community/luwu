@@ -7325,9 +7325,6 @@ private:
     }
 };
 
-// Luwu: a call giving more than one value where only one value is kept: a branch of an if-else expression. An if-else
-// expression gives exactly one value, so the rest are dropped: `local ok, err = if c then pcall(f) else nil, nil` sets `err` to the
-// second `nil`, never to what `pcall` gives. Parentheses around the branch say the truncation is meant.
 // Luwu: `any` in a type, which turns off type checking for everything it touches. AnyCast reports `x :: any` without a
 // comment saying why, on its line or the line above; a stub whose whole body is `return nil :: any` is left alone.
 // AnyAnnotation reports `any` as a parameter's, local's or property's whole annotation, except for `self` and `this`.
@@ -7606,6 +7603,10 @@ private:
     }
 };
 
+// Luwu: a call giving more than one value where only its first is kept. An if-else expression gives exactly one value, so
+// `local ok, err = if c then pcall(f) else nil, nil` sets `err` to the second `nil`, never to what `pcall` gives. In an argument
+// list, a bundle, a table constructor or a list of values, only the last call keeps every value: `foo(a(), b)` passes one
+// value of `a()`. Parentheses around the call say the truncation is meant.
 class LintDiscardedValues : AstVisitor
 {
 public:
@@ -7620,17 +7621,20 @@ public:
 private:
     LintContext* context;
 
-    void check(AstExpr* branch)
+    static constexpr const char* kIfElse = "An if-else expression truncates this call to its first return";
+    static constexpr const char* kValueAfter = "A value after this call truncates it to its first return";
+
+    // How many values past the first a call gives, as the warning says it, or "" when it may give only one
+    std::string discardedValues(AstExprCall* call)
     {
-        AstExprCall* call = branch->as<AstExprCall>();
-        const TypePackId* pack = call && context->module ? context->module->astTypePacks.find(call) : nullptr;
+        const TypePackId* pack = context->module ? context->module->astTypePacks.find(call) : nullptr;
         if (!pack)
-            return;
+            return "";
 
         // A call whose values past the first are all a variadic or generic tail may well give exactly one.
         auto [values, tail] = flatten(*pack);
         if (values.size() < 2)
-            return;
+            return "";
 
         size_t count = values.size() - 1;
         std::string discarded = std::to_string(count);
@@ -7638,20 +7642,76 @@ private:
             discarded += " or more values";
         else
             discarded += count == 1 ? " value" : " values";
+        return discarded;
+    }
+
+    // Reports `expr` when it's a call giving several values. `truncation` is the warning's start, which says what keeps only
+    // the first value.
+    void check(AstExpr* expr, const char* truncation)
+    {
+        AstExprCall* call = expr->as<AstExprCall>();
+        std::string discarded = call ? discardedValues(call) : "";
+        if (discarded.empty())
+            return;
 
         emitWarning(
             *context,
             LintWarning::Code_DiscardedValues,
             call->location,
-            "An if-else expression truncates this call to its first return, discarding %s. Wrap in parentheses to silence",
+            "%s, discarding %s. Wrap in parentheses to silence",
+            truncation,
             discarded.c_str()
         );
     }
 
+    // Every item of `list` but the last, which keeps all its values. `kept` is how many of the values are used, like a
+    // declaration's names: a call whose extra values would go past them loses nothing.
+    void checkList(const AstArray<AstExpr*>& list, size_t kept)
+    {
+        for (size_t i = 0; i + 1 < list.size && i + 1 < kept; ++i)
+            check(list.data[i], kValueAfter);
+    }
+
     bool visit(AstExprIfElse* node) override
     {
-        check(node->trueExpr);
-        check(node->falseExpr);
+        check(node->trueExpr, kIfElse);
+        check(node->falseExpr, kIfElse);
+        return true;
+    }
+
+    bool visit(AstExprCall* node) override
+    {
+        checkList(node->args, node->args.size);
+        return true;
+    }
+
+    bool visit(AstExprTable* node) override
+    {
+        // only a list item can keep several values, and only as the constructor's last item
+        for (size_t i = 0; i + 1 < node->items.size; ++i)
+        {
+            const AstExprTable::Item& item = node->items.data[i];
+            if (item.kind == AstExprTable::Item::Kind::List)
+                check(item.value, kValueAfter);
+        }
+        return true;
+    }
+
+    bool visit(AstStatLocal* node) override
+    {
+        checkList(node->values, node->vars.size);
+        return true;
+    }
+
+    bool visit(AstStatAssign* node) override
+    {
+        checkList(node->values, node->vars.size);
+        return true;
+    }
+
+    bool visit(AstStatReturn* node) override
+    {
+        checkList(node->list, node->list.size);
         return true;
     }
 };
