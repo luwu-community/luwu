@@ -4403,7 +4403,7 @@ reentry:
                 StkId rb = VM_REG(LUAU_INSN_B(insn));
 
                 // only these can have an `__ok`
-                bool mayHaveHook = ttisobject(rb) || ttisclass(rb) || ttisuserdata(rb);
+                bool mayHaveHook = ttisobject(rb) || ttisclass(rb) || ttisuserdata(rb) || (ttistable(rb) && hvalue(rb)->metatable);
                 if (LUAU_LIKELY(!mayHaveHook))
                 {
                     setbvalue(ra, !ttisnil(rb) && !ttissymnone(rb));

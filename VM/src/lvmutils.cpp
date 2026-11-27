@@ -1146,16 +1146,17 @@ static const TValue* findclassok(lua_State* L, const TValue* v)
     return &classdef->staticmembers[memberoffset - classdef->numberofinstancemembers];
 }
 
-bool luaV_isok(lua_State* L, const TValue* v)
+// An int, not a bool, so native code reads the whole result register
+int luaV_isok(lua_State* L, const TValue* v)
 {
     if (ttisnil(v) || ttissymnone(v))
         return false;
 
-    // A table's `__ok` is never read: only nil and none fail the test
+    // A table or a userdata reads its metatable's `__ok`
     const TValue* ok = luaO_nilobject;
     if (FFlag::LuwuClasses && (ttisobject(v) || ttisclass(v)))
         ok = findclassok(L, v);
-    else if (ttisuserdata(v))
+    else if (ttisuserdata(v) || ttistable(v))
         ok = luaT_gettmbyobj(L, v, TM_OK);
 
     if (ttisnil(ok))

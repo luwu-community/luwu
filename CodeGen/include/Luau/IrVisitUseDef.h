@@ -40,6 +40,9 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         visitor.use(OP_A(inst));
         visitor.use(OP_B(inst));
         break;
+    case IrCmd::OK_TEST:
+        visitor.use(OP_A(inst));
+        break;
     case IrCmd::CMP_TAG:
         visitor.maybeUse(OP_A(inst));
         break;
@@ -258,10 +261,6 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
     case IrCmd::FALLBACK_WRAPRESULT:
         // the ERR form also reads where the error was raised
         visitor.useRange(vmRegOp(OP_B(inst)), function.intOp(OP_C(inst)) == LBC_WRAPRESULT_ERR ? 4 : 1);
-        visitor.def(OP_B(inst));
-        break;
-    case IrCmd::FALLBACK_OKTEST:
-        visitor.use(OP_C(inst));
         visitor.def(OP_B(inst));
         break;
     case IrCmd::FALLBACK_NEWCLASSMEMBER:

@@ -122,7 +122,7 @@ inline bool canInvalidateSafeEnv(IrCmd cmd)
     case IrCmd::FALLBACK_SETQUALIFIED:
     case IrCmd::FALLBACK_PUSH:
     case IrCmd::FALLBACK_POP:
-    case IrCmd::FALLBACK_OKTEST:
+    case IrCmd::OK_TEST:
         return true;
     default:
         break;
@@ -158,7 +158,8 @@ inline bool hasSideEffects(IrCmd cmd)
 
 inline bool producesDirtyHighRegisterBits(IrCmd cmd)
 {
-    return cmd == IrCmd::NUM_TO_UINT || cmd == IrCmd::INVOKE_FASTCALL || cmd == IrCmd::INVOKE_FAST_METHOD || cmd == IrCmd::CMP_ANY;
+    return cmd == IrCmd::NUM_TO_UINT || cmd == IrCmd::INVOKE_FASTCALL || cmd == IrCmd::INVOKE_FAST_METHOD || cmd == IrCmd::CMP_ANY ||
+           cmd == IrCmd::OK_TEST;
 }
 
 // Returns a condition that for 'a op b' will result in '!(a op b)'

@@ -2947,6 +2947,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::CMP_INT64:
         break;
     case IrCmd::CMP_ANY:
+    case IrCmd::OK_TEST:
         state.invalidateUserCall();
         break;
     case IrCmd::CMP_TAG:
@@ -3588,11 +3589,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
     case IrCmd::FALLBACK_SETQUALIFIED:
         // writes an object's or a class's memory, like FALLBACK_SETTABLEKS
-        state.invalidateUserCall();
-        break;
-    case IrCmd::FALLBACK_OKTEST:
-        // writes the boolean, and can call `__ok`
-        state.invalidate(OP_B(inst));
         state.invalidateUserCall();
         break;
     case IrCmd::FALLBACK_NEWOBJECT:
