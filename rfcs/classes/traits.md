@@ -385,7 +385,7 @@ arity differences when an object that implements the trait is narrowed via `clas
 
 Instead, for now, we allow traits to introduce *trait-qualified* members. A trait qualified member is defined with the `scoped` modifier, and may only
 be called on an object by specifying its trait explicitly: `payment:Json:encode()` vs `payment:Csv:encode()`,  `cat:Screaming:meow()` vs
-`cat:Whispers:meow()`.
+`cat:Whispers:meow()`. You can also name the trait by a dotted path like a class after `is`: `payment:formats.Json:encode()`.
 
 The advantage of standardized, trait-qualified syntax is so traits that expect users to implement multiple specializations of the trait on a concrete
 class, especially but not limited to serialization frameworks, can `expect` a single member signature but still allow users to access specific
