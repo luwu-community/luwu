@@ -1133,6 +1133,28 @@ struct Printer
             writer.keyword("try");
             visualize(*a->expr);
         }
+        // Luwu ok operators: the step's `.`, `:` or `[` is its parent's
+        else if (const auto& a = expr.as<AstExprOkStep>())
+        {
+            visualize(*a->expr);
+            writer.symbol("?");
+        }
+        else if (const auto& a = expr.as<AstExprOkTest>())
+        {
+            visualize(*a->expr);
+            writer.symbol("?");
+        }
+        else if (const auto& a = expr.as<AstExprOkChain>())
+        {
+            visualize(*a->expr);
+        }
+        else if (const auto& a = expr.as<AstExprOkCoalesce>())
+        {
+            visualize(*a->left);
+            advance(a->opPosition);
+            writer.symbol("?");
+            visualize(*a->right);
+        }
         else if (const auto& a = expr.as<AstExprInterpString>())
         {
             const auto* cstNode = lookupCstNode<CstExprInterpString>(a);
@@ -1542,6 +1564,13 @@ struct Printer
                 valueComma();
                 visualize(*value);
             }
+        }
+        else if (const auto& a = program.as<AstStatOkAssign>())
+        {
+            visualize(*a->var);
+            advance(a->opPosition);
+            writer.symbol("?=");
+            visualize(*a->value);
         }
         else if (const auto& a = program.as<AstStatCompoundAssign>())
         {
