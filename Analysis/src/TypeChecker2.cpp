@@ -1010,6 +1010,8 @@ void TypeChecker2::visit(AstStat* stat)
         return visit(s);
     else if (auto s = stat->as<AstStatPush>())
         return visit(s);
+    else if (auto s = stat->as<AstStatOkAssign>())
+        return visit(s);
     else if (auto s = stat->as<AstStatFunction>())
         return visit(s);
     else if (auto s = stat->as<AstStatLocalFunction>())
@@ -1930,6 +1932,16 @@ void TypeChecker2::visit(AstStatCompoundAssign* stat)
     TypeId varTy = lookupType(stat->var);
 
     testIsSubtype(*resultTy, varTy, stat->location);
+}
+
+// Luwu ok operators: `var ?= value` checks value like `var = value`. The read of var's old value isn't visited: its
+// children are var's.
+void TypeChecker2::visit(AstStatOkAssign* stat)
+{
+    AstExpr* vars[] = {stat->var};
+    AstExpr* values[] = {stat->value};
+    AstStatAssign assign{stat->location, AstArray<AstExpr*>{vars, 1}, AstArray<AstExpr*>{values, 1}};
+    visit(&assign);
 }
 
 void TypeChecker2::visit(AstStatFunction* stat)
@@ -3413,6 +3425,16 @@ void TypeChecker2::visit(AstExpr* expr, ValueContext context)
         return visit(e->classOf, context);
     else if (auto e = expr->as<AstExprTry>())
         return visit(e->expr, ValueContext::RValue);
+    else if (auto e = expr->as<AstExprOkStep>())
+        return visit(e->expr, ValueContext::RValue);
+    else if (auto e = expr->as<AstExprOkChain>())
+        return visit(e->expr, ValueContext::RValue);
+    else if (auto e = expr->as<AstExprOkCoalesce>())
+    {
+        visit(e->left, ValueContext::RValue);
+        visit(e->right, ValueContext::RValue);
+        return;
+    }
     else if (auto e = expr->as<AstExprError>())
         return visit(e);
     else
@@ -4864,6 +4886,12 @@ struct SelfAliasCollector : AstVisitor
     }
 
     bool visit(AstStatCompoundAssign* node) override
+    {
+        markWritten(node->var);
+        return true;
+    }
+
+    bool visit(AstStatOkAssign* node) override
     {
         markWritten(node->var);
         return true;

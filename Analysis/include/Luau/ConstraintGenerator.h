@@ -186,6 +186,9 @@ struct ConstraintGenerator
     };
     std::vector<RaisedErrors> raisedErrors;
 
+    // Luwu ok operators: for each chain being checked, innermost last, the types its failed steps give
+    std::vector<std::vector<TypeId>> okChainFallbacks;
+
     // The private scope of type aliases for which the type parameters belong to.
     DenseHashMap<const AstStatTypeAlias*, ScopePtr> astTypeAliasDefiningScopes{nullptr};
 
@@ -538,6 +541,7 @@ private:
     ControlFlow visit(const ScopePtr& scope, AstStatAssign* assign);
     ControlFlow visit(const ScopePtr& scope, AstStatCompoundAssign* assign);
     ControlFlow visit(const ScopePtr& scope, AstStatPush* push);
+    ControlFlow visit(const ScopePtr& scope, AstStatOkAssign* assign);
     ControlFlow visit(const ScopePtr& scope, AstStatIf* ifStatement);
 
     // The scopes of a branch with a condition: `chain` for a `when` chain's bindings (null without one), `body` for
@@ -635,6 +639,12 @@ private:
     Inference check(const ScopePtr& scope, AstExprInterpString* interpString);
     Inference check(const ScopePtr& scope, AstExprInstantiate* explicitTypeInstantiation);
     Inference check(const ScopePtr& scope, AstExprTry* tryExpr);
+    Inference check(const ScopePtr& scope, AstExprOkStep* step);
+    Inference check(const ScopePtr& scope, AstExprOkChain* chain);
+    Inference check(const ScopePtr& scope, AstExprOkCoalesce* coalesce, std::optional<TypeId> expectedType);
+    // Luwu ok operators: the part of `ty` that's ok (`ok`), or the part that isn't. Only `nil` and `none` count as not
+    // ok: an `__ok` is read at runtime.
+    TypeId refineOk(const ScopePtr& scope, const Location& location, TypeId ty, bool ok);
     Inference check(const ScopePtr& scope, AstExprTable* expr, std::optional<TypeId> expectedType);
     std::tuple<TypeId, TypeId, RefinementId> checkBinary(
         const ScopePtr& scope,

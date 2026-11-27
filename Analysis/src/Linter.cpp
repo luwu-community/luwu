@@ -282,6 +282,9 @@ static bool similar(AstExpr* lhs, AstExpr* rhs)
     CASE(AstExprPop) return false;
     // Luwu try expressions: `try` runs its expression to catch what it raises, so two are never the same check
     CASE(AstExprTry) return false;
+    CASE(AstExprOkStep) return similar(le->expr, re->expr);
+    CASE(AstExprOkChain) return similar(le->expr, re->expr);
+    CASE(AstExprOkCoalesce) return similar(le->left, re->left) && similar(le->right, re->right);
     else
     {
         LUAU_ASSERT(!"Unknown expression type");
@@ -3213,6 +3216,15 @@ private:
     {
         visitAssign(node->name);
         node->func->visit(this);
+
+        return false;
+    }
+
+    // Luwu ok operators: `local cache; cache ?= {}` reads the nil on purpose
+    bool visit(AstStatOkAssign* node) override
+    {
+        visitAssign(node->var);
+        node->value->visit(this);
 
         return false;
     }
@@ -6766,6 +6778,12 @@ struct AssignmentTargetVisitor : AstVisitor
         assigned(node->var);
         return true;
     }
+
+    bool visit(AstStatOkAssign* node) override
+    {
+        assigned(node->var);
+        return true;
+    }
 };
 
 // A short name for a value in a lint message (`x`, `t.value`, `obj:method`), or nullopt when it has none.
@@ -8708,6 +8726,12 @@ private:
             return true;
         }
 
+        bool visit(AstStatOkAssign* node) override
+        {
+            found = found || isConditionLocal(node->var);
+            return true;
+        }
+
         // Reading an element of a table leaves its length alone; any other use of it might not
         bool visit(AstExprIndexExpr* node) override
         {
@@ -8946,6 +8970,13 @@ private:
                 writes.emplace_back(node, local);
             return true;
         }
+
+        bool visit(AstStatOkAssign* node) override
+        {
+            if (AstLocal* local = loopVariable(node->var))
+                writes.emplace_back(node, local);
+            return true;
+        }
     };
 
     // Whether `local` is read after `after` ends, within `body`
@@ -9059,6 +9090,13 @@ private:
         }
 
         bool visit(AstStatCompoundAssign* node) override
+        {
+            if (writesOtherKey(node->var))
+                writes.push_back(node);
+            return true;
+        }
+
+        bool visit(AstStatOkAssign* node) override
         {
             if (writesOtherKey(node->var))
                 writes.push_back(node);
