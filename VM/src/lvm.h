@@ -48,6 +48,8 @@ LUAI_FUNC void luaV_presizetable(lua_State* L, LuaTable* t, const TValue* rb, in
 LUAI_FUNC void luaV_push(lua_State* L, StkId container, StkId values, int count);
 LUAI_FUNC void luaV_pop(lua_State* L, StkId ra, StkId container);
 
+// Luwu ok operators: whether `v` is ok, which may call its `__ok`
+LUAI_FUNC bool luaV_isok(lua_State* L, const TValue* v);
 LUAI_FUNC void luau_execute(lua_State* L);
 LUAI_FUNC void luau_finishop(lua_State* L);
 LUAI_FUNC int luau_precall(lua_State* L, struct lua_TValue* func, int nresults);
