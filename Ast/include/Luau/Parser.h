@@ -508,6 +508,7 @@ private:
     AstExpr* parsePrimaryExpr(bool asStatement);
     AstExpr* parseIndexExpr(Position start, AstExpr* expr);
     AstExpr* parseMethodCall(Position start, AstExpr* expr);
+    AstExpr* parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait);
 
     // Luwu ok operators: `x?.y`, `x?:m()` and `x?[k]` steps, `a ? b` and `x ?= v`
     bool okStepFollows();

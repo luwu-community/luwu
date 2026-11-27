@@ -815,6 +815,34 @@ static std::optional<std::string> missingUnionPropertyHelp(const MissingUnionPro
     return Helpifier{e.showHelp}("telling variants apart", views.data(), views.size());
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `Json` in `cat:Json:encode()` names no variable
+static std::string unknownTraitQualifierMessage(const UnknownSymbol& e, const UnknownSymbol::TraitQualifier& qualifier)
+{
+    const std::string& receiver = qualifier.receiver;
+    const std::string trait = "'" + e.name + "'";
+    const char* kind = qualifier.receiverIsClass ? "class" : "object";
+    std::string message = format(
+        "Attempt to trait-qualify %s '%s' with %s, which should be a trait '%s' implements but is an unknown variable",
+        kind,
+        receiver.c_str(),
+        trait.c_str(),
+        receiver.c_str()
+    );
+
+    const std::string written = receiver + ":" + e.name + qualifier.access;
+    const std::string qualifies = "'" + written + "' trait-qualifies '" + receiver + "' with local variable " + trait;
+    std::string remedy;
+    if (qualifier.path.empty())
+        remedy = "Consider importing " + trait + " above ('const " + e.name + " = module." + e.name +
+                 "') or use dynamic trait-qualifying syntax ('" + receiver + ":[traits[\"" + e.name + "\"]]" + qualifier.access + "')";
+    else
+        remedy = "Consider importing " + trait + " above ('const " + e.name + " = " + qualifier.path + "') or qualify with its path ('" +
+                 receiver + ":" + qualifier.path + qualifier.access + "')";
+
+    Helpifier{e.showHelp}.appendTo(message, "trait not in scope", {qualifies, remedy});
+    return message;
+}
+
 struct ErrorConverter
 {
     FileResolver* fileResolver = nullptr;
@@ -1023,6 +1051,8 @@ struct ErrorConverter
         switch (e.context)
         {
         case UnknownSymbol::Binding:
+            if (e.traitQualifier && e.unbound == UnknownSymbol::Unbound::NotDefined)
+                return unknownTraitQualifierMessage(e, *e.traitQualifier);
             return unknownVariableMessage(e);
         case UnknownSymbol::Type:
             switch (e.qualifier)
@@ -2290,7 +2320,8 @@ bool TypeMismatch::Explained::operator==(const Explained& rhs) const
 
 bool UnknownSymbol::operator==(const UnknownSymbol& rhs) const
 {
-    return name == rhs.name && qualifier == rhs.qualifier && unbound == rhs.unbound && meant == rhs.meant && definition == rhs.definition;
+    return name == rhs.name && qualifier == rhs.qualifier && unbound == rhs.unbound && meant == rhs.meant && definition == rhs.definition &&
+           traitQualifier == rhs.traitQualifier && showHelp == rhs.showHelp;
 }
 
 // Luwu (helpful subtyping errors): the type names in scope at `scope`, nearest first.
