@@ -1917,7 +1917,7 @@ std::optional<ConstraintGenerator::TraitInstantiation> ConstraintGenerator::inst
     if (!FFlag::LuwuGenericNominals || ref.typeArguments.size == 0)
         return std::nullopt;
 
-    std::optional<TypeFun> traitFun = scope->lookupTraitRef(ref);
+    std::optional<TypeFun> traitFun = lookupTraitRef(scope, ref);
     if (!traitFun || traitFun->typeParams.empty())
         return std::nullopt;
 
@@ -2027,9 +2027,26 @@ Property ConstraintGenerator::instantiateTraitProperty(
     return result;
 }
 
+std::optional<TypeFun> ConstraintGenerator::lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref)
+{
+    if (std::optional<TypeFun> found = scope->lookupTraitRef(ref))
+        return found;
+
+    // A local isn't solved yet, so a path through tables (`entities.Trait`) starts from the one value assigned to the local
+    // that the entry reads, `{ Trait = Trait }`. A local assigned more than one value isn't followed.
+    AstExprIndexName* path = ref.trait->as<AstExprIndexName>();
+    AstExprLocal* root = path ? pathRoot(path)->as<AstExprLocal>() : nullptr;
+    std::optional<TypeId> local = root ? scope->lookup(dfg->getDef(root)) : std::nullopt;
+    const TypeIds* assigned = local ? localTypes.find(*local) : nullptr;
+    if (!assigned || assigned->size() != 1)
+        return std::nullopt;
+
+    return objectsThroughTables(*assigned->begin(), path);
+}
+
 TypeId ConstraintGenerator::resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref)
 {
-    std::optional<TypeFun> traitFun = scope->lookupTraitRef(ref);
+    std::optional<TypeFun> traitFun = lookupTraitRef(scope, ref);
     if (!traitFun)
         return nullptr;
 
@@ -2690,7 +2707,7 @@ void ConstraintGenerator::checkTraitArguments(const ScopePtr& initializerScope, 
 
         // Each argument is the value of the parameter's field, and is checked against its type. A generic trait's field
         // types mention its own generic parameters, which the arguments aren't checked against.
-        std::optional<TypeFun> traitFun = initializerScope->lookupTraitRef(ref);
+        std::optional<TypeFun> traitFun = lookupTraitRef(initializerScope, ref);
         bool isGeneric = traitFun && (!traitFun->typeParams.empty() || !traitFun->typePackParams.empty());
 
         for (size_t i = 0; i < ref.args.size; ++i)
@@ -6415,8 +6432,11 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* in
     {
         check(scope, indexName->expr);
 
-        // `obj:[expr].name` is typed through `expr`'s type once it's known
-        if (indexName->dynamicTrait)
+        // `obj:[expr].name` and a path that names no imported trait (`obj:formats.Json:name()`) are typed through the trait
+        // value's type once it's known
+        TypeId trait = indexName->dynamicTrait ? nullptr : resolveTraitRef(scope, qualifierTraitRef(indexName->qualifiedTrait));
+        bool typedByValue = indexName->dynamicTrait || (!trait && indexName->qualifiedTrait->is<AstExprIndexName>());
+        if (typedByValue)
         {
             TypeId traitValue = check(scope, indexName->qualifiedTrait).ty;
             TypeId name = arena->addType(SingletonType{StringSingleton{indexName->index.value}});
@@ -6424,7 +6444,6 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* in
             return Inference{member};
         }
 
-        TypeId trait = resolveTraitRef(scope, qualifierTraitRef(indexName->qualifiedTrait));
         const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
         if (traitType && traitType->traitInfo)
         {

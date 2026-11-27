@@ -148,6 +148,43 @@ std::optional<TypeFun> Scope::lookupType(const Name& name) const
     }
 }
 
+AstExpr* pathRoot(AstExpr* path)
+{
+    while (AstExprIndexName* index = path->as<AstExprIndexName>())
+        path = index->expr;
+    return path;
+}
+
+// The type of the field `path` reads, through the table types under `root`, the type of the path's first name
+static std::optional<TypeId> fieldThroughTables(TypeId root, AstExpr* path)
+{
+    AstExprIndexName* index = path->as<AstExprIndexName>();
+    if (!index)
+        return root;
+
+    std::optional<TypeId> container = fieldThroughTables(root, index->expr);
+    const TableType* table = container ? get<TableType>(follow(*container)) : nullptr;
+    if (!table)
+        return std::nullopt;
+
+    auto prop = table->props.find(index->index.value);
+    if (prop == table->props.end())
+        return std::nullopt;
+
+    return prop->second.readTy;
+}
+
+std::optional<TypeFun> objectsThroughTables(TypeId root, AstExprIndexName* path)
+{
+    std::optional<TypeId> value = fieldThroughTables(root, path);
+    const ExternType* valueType = value ? get<ExternType>(follow(*value)) : nullptr;
+    const Obj* objects = valueType && valueType->relation ? get_if<Obj>(&*valueType->relation) : nullptr;
+    if (!objects)
+        return std::nullopt;
+
+    return TypeFun{objects->ty};
+}
+
 std::optional<TypeFun> Scope::lookupTraitRef(const AstClassTraitRef& ref) const
 {
     if (AstExprGlobal* global = ref.trait->as<AstExprGlobal>())
@@ -175,12 +212,23 @@ std::optional<TypeFun> Scope::lookupTraitRef(const AstClassTraitRef& ref) const
     if (!index)
         return std::nullopt;
 
+    std::optional<TypeFun> imported;
     if (AstExprLocal* moduleLocal = index->expr->as<AstExprLocal>())
-        return lookupImportedType(moduleLocal->local->name.value, index->index.value);
-    if (AstExprGlobal* moduleGlobal = index->expr->as<AstExprGlobal>())
-        return lookupImportedType(moduleGlobal->name.value, index->index.value);
+        imported = lookupImportedType(moduleLocal->local->name.value, index->index.value);
+    else if (AstExprGlobal* moduleGlobal = index->expr->as<AstExprGlobal>())
+        imported = lookupImportedType(moduleGlobal->name.value, index->index.value);
 
-    return std::nullopt;
+    if (imported)
+        return imported;
+
+    AstExpr* root = pathRoot(index);
+    std::optional<TypeId> rootValue;
+    if (AstExprLocal* local = root->as<AstExprLocal>())
+        rootValue = lookup(local->local);
+    else if (AstExprGlobal* global = root->as<AstExprGlobal>())
+        rootValue = lookup(global->name);
+
+    return rootValue ? objectsThroughTables(*rootValue, index) : std::nullopt;
 }
 
 std::optional<TypeFun> Scope::lookupImportedType(const Name& moduleAlias, const Name& name) const

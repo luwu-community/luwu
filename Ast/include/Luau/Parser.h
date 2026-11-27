@@ -527,6 +527,7 @@ private:
     AstExpr* parsePrimaryExpr(bool asStatement);
     AstExpr* parseIndexExpr(Position start, AstExpr* expr);
     AstExpr* parseMethodCall(Position start, AstExpr* expr);
+    AstExpr* parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait);
 
     // asexp -> simpleexp [`::' Type]
     AstExpr* parseAssertionExpr();
