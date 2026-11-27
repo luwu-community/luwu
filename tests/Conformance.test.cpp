@@ -4686,7 +4686,7 @@ TEST_CASE("TraitsDebugger")
     static int breakhits = 0;
     breakhits = 0;
 
-    lua_CompileOptions copts = defaultOptions();
+    luwu_CompileOptions copts = defaultOptions();
     copts.debugLevel = 2;
     copts.optimizationLevel = 0;
 
@@ -5205,7 +5205,7 @@ return Component, Card, Ace(), Plain(), Ace
 )";
 
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
     int loadResult = luau_load(L, "=TraitsCApi", bytecode, bytecodeSize, 0);
     free(bytecode);
     REQUIRE(loadResult == 0);
@@ -5283,7 +5283,7 @@ return function(some, ok, err)
 end
 )";
         size_t bytecodeSize = 0;
-        char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
         int loadResult = luau_load(L, "=OptionAndResultCApi", bytecode, bytecodeSize, 0);
         free(bytecode);
         REQUIRE(loadResult == 0);
@@ -6226,7 +6226,7 @@ TEST_CASE("ClassesNativeData")
     {
         const char* source = "return Handle()";
         size_t bytecodeSize = 0;
-        char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
         int loadResult = luau_load(L, "=ClassesNativeData", bytecode, bytecodeSize, 0);
         free(bytecode);
         REQUIRE(loadResult == 0);
@@ -6334,7 +6334,7 @@ TEST_CASE("ClassesNativeMembersFollowTheRegistry")
     )";
 
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
     REQUIRE(luau_load(L, "=native", bytecode, bytecodeSize, 0) == 0);
     free(bytecode);
 
@@ -6379,7 +6379,7 @@ TEST_CASE("ClassesNativeStaticMethodsAreTheClassValues")
     )";
 
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
     REQUIRE(luau_load(L, "=native", bytecode, bytecodeSize, 0) == 0);
     free(bytecode);
 
@@ -6605,10 +6605,10 @@ traitSum = Summing.sum
 bagSum = Bag.sum
 )";
 
-    lua_CompileOptions compileOptions = {};
+    luwu_CompileOptions compileOptions = {};
     compileOptions.optimizationLevel = 2;
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(source, strlen(source), &compileOptions, &bytecodeSize);
+    char* bytecode = luwu_compile(source, strlen(source), &compileOptions, &bytecodeSize);
     int loadResult = luau_load(L, "=TraitsSameFileDefaultsCompileNatively", bytecode, bytecodeSize, 0);
     free(bytecode);
     REQUIRE(loadResult == 0);
@@ -6657,10 +6657,10 @@ TEST_CASE("TraitsCopiedFromAnotherChunkShareNativeCode")
 
     auto run = [&](const char* name, const char* source, bool native)
     {
-        lua_CompileOptions compileOptions = {};
+        luwu_CompileOptions compileOptions = {};
         compileOptions.optimizationLevel = 2;
         size_t bytecodeSize = 0;
-        char* bytecode = luau_compile(source, strlen(source), &compileOptions, &bytecodeSize);
+        char* bytecode = luwu_compile(source, strlen(source), &compileOptions, &bytecodeSize);
         int loadResult = luau_load(L, name, bytecode, bytecodeSize, 0);
         free(bytecode);
         REQUIRE(loadResult == 0);
