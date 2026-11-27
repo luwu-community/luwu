@@ -7493,9 +7493,29 @@ private:
     static constexpr const char* kIfElse = "An if-else expression truncates this call to its first return";
     static constexpr const char* kValueAfter = "A value after this call truncates it to its first return";
 
+    // A builtin whose values past the first are seldom used, so keeping only the first is how it's called:
+    // `string.gsub(string.gsub(s, " ", ""), "-", "")` drops the counts on purpose
+    static bool keepsOnlyFirstUsually(AstExprCall* call)
+    {
+        AstExprIndexName* index = call->func->as<AstExprIndexName>();
+        if (!index)
+            return false;
+
+        if (call->self)
+            return index->index == "gsub";
+
+        AstExprGlobal* library = index->expr->as<AstExprGlobal>();
+        bool isGsub = library && library->name == "string" && index->index == "gsub";
+        bool isUtf8Len = library && library->name == "utf8" && index->index == "len";
+        return isGsub || isUtf8Len;
+    }
+
     // How many values past the first a call gives, as the warning says it, or "" when it may give only one
     std::string discardedValues(AstExprCall* call)
     {
+        if (keepsOnlyFirstUsually(call))
+            return "";
+
         const TypePackId* pack = context->module ? context->module->astTypePacks.find(call) : nullptr;
         if (!pack)
             return "";
