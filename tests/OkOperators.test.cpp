@@ -17,6 +17,8 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTINT(LuauRecursionLimit)
 
 TEST_SUITE_BEGIN("OkOperators");
@@ -213,6 +215,105 @@ TEST_CASE_FIXTURE(Fixture, "ok_operators_are_gated_and_luwu_only")
     CHECK_EQ(result.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: '?' operators");
 }
 
+// Luwu ok operators: the right side of `?` takes the leave forms `or` takes, and `case` or `when` arms start a match on
+// a value that isn't ok
+TEST_CASE_FIXTURE(Fixture, "ok_guards_and_arms_parse")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    ParseResult result = tryParse(R"(
+        local function f(x, r)
+            local a = x ? return 1
+            x ? return
+            ;
+            x ? (return 1, 2)
+            local b = r ? case e then e
+            local c = r ?
+                case e is nil then 1
+                case other then 2
+            local d = x ? when true then 1 else 2
+            for _ = 1, 2 do
+                local n = x ? continue
+                local m = x ? break
+            end
+        end
+    )");
+    REQUIRE(result.errors.empty());
+
+    AstStatLocalFunction* local = result.root->body.data[0]->as<AstStatLocalFunction>();
+    REQUIRE(local);
+    AstStatBlock* body = local->func->body;
+    REQUIRE(body->body.size >= 6);
+
+    AstExprOkCoalesce* guard = localValue(body, 0) ? localValue(body, 0)->as<AstExprOkCoalesce>() : nullptr;
+    REQUIRE(guard);
+    CHECK(asOkLeave(guard));
+
+    AstStatExpr* statement = body->body.data[1]->as<AstStatExpr>();
+    REQUIRE(statement);
+    CHECK(asOkLeave(statement->expr));
+
+    for (size_t i : {3, 4, 5})
+    {
+        AstExpr* value = localValue(body, i);
+        AstExprMatch* match = value ? value->as<AstExprMatch>() : nullptr;
+        REQUIRE(match);
+        CHECK(match->okPosition);
+        CHECK(match->subject.declaration);
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture, "ok_coalescing_takes_no_else")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    matchParseError("local a = x ? else 1", "Remove this 'else': 'x ? v' already gives v when x isn't ok");
+    matchParseError("local a = x?\n    case e then e", "Put a space before '?' to match on a value that isn't ok: 'x ? case ...'");
+}
+
+// Luwu ok operators: `x ? case bad then v` that never uses `bad` is `x ? v`, and for a Result, `x:ok() ? v` unwraps the Ok
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_unused_ok_arm_binding_suggests_the_fallback")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+        local function f(x: number?, r: Result<number, string>)
+            local a = x ? case bad then 0
+            local b = r ? case bad then 0
+            local c = x ? case used then used
+            return a, b, c
+        end
+        return f
+    )");
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code == LintWarning::Code_LocalUnused)
+            found.push_back(warning);
+    }
+
+    REQUIRE_EQ(found.size(), 2);
+    CHECK_EQ(found[0].text, "Write 'x ? 0': the arm never uses 'bad'");
+    CHECK_EQ(found[1].location.begin.line, 3);
+    CHECK(found[1].text.find("'r:ok() ? 0' gives its value") != std::string::npos);
+}
+
 TEST_CASE("prettyPrint_ok_operators")
 {
     ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
@@ -224,6 +325,21 @@ TEST_CASE("prettyPrint_ok_operators")
         t.k  ?=  2
     )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    std::string guards = R"(
+        local function f(x)
+            local a = x ? return 1
+            x ? (return 1, 2)
+            return x ?
+                case e then e
+        end
+    )";
+    CHECK_EQ(guards, prettyPrint(guards, {}, true).code);
 }
 
 static std::string compileOkFunction(const char* source)
@@ -420,6 +536,47 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "the_ok_test_narrows_both_ways")
     CHECK_EQ(toString(requireType("ok")), "boolean");
 }
 
+// Luwu ok operators: after `x ? return`, x is ok, and the arms of `x ? case ...` see only the part of x that isn't
+TEST_CASE_FIXTURE(BuiltinsFixture, "ok_guards_narrow_and_arms_see_what_isnt_ok")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function guarded(x: number?, r: Result<number, string>)
+            x ? (return)
+            local sure: number = x
+            r ? (return)
+            local value: number = r.value
+            print(sure, value)
+        end
+        local function arms(r: Result<number, string>)
+            local failed = r ? case e then e
+            return failed
+        end
+        local failed = arms(Ok(1))
+        local function wrong(x: number?): number
+            local v = x ? return "no"
+            return v
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 15);
+    std::string failed = toString(requireType("failed"));
+    CHECK(failed.find("Ok<number>") != std::string::npos);
+    CHECK(failed.find("Err<string>") != std::string::npos);
+}
+
 // Luwu ok operators: after `x ?= v`, x is its old value's ok part or v, and v is checked like `x = v`
 TEST_CASE_FIXTURE(BuiltinsFixture, "ok_assignment_narrows_its_target")
 {
@@ -510,6 +667,23 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_ok_operators")
     checkTypewriting(*this, before, "local c = t?[\"a\"]?.b", after);
     checkTypewriting(*this, before, "local d = n? and t?", after);
     checkTypewriting(*this, before, "if n? then print(1) end", after);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_ok_guards_and_arms")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+    const char* before = "local function f(n: number?)\n";
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated + 1)\nend\n";
+
+    checkTypewriting(*this, before, "local v = n ? (return)", after);
+    checkTypewriting(*this, before, "n ? (return)", after);
+    checkTypewriting(*this, before, "local w = n ? case e then 1", after);
+    checkTypewriting(*this, before, "local x = n ? when true then 1 else 2", after);
 }
 
 TEST_SUITE_END();
