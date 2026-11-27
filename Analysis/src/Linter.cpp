@@ -7773,12 +7773,51 @@ private:
         );
     }
 
-    // Every item of `list` but the last, which keeps all its values. `kept` is how many of the values are used, like a
-    // declaration's names: a call whose extra values would go past them loses nothing.
+    // `operator` gives one value, so a call as its operand keeps only its first
+    void checkOperand(AstExpr* operand, const char* operatorName)
+    {
+        AstExprCall* call = operand->as<AstExprCall>();
+        bool discards = call && !discardedValues(call).empty();
+        if (!discards)
+            return;
+
+        std::optional<std::string> callText = quoted(call);
+        std::string wrap = callText ? "'" + *callText + "'" : std::string("the call");
+
+        emitWarning(
+            *context,
+            LintWarning::Code_DiscardedValues,
+            call->location,
+            "This call is truncated to its first value at runtime because %s gives one value. If this is intentional, wrap %s in "
+            "parentheses to silence",
+            operatorName,
+            wrap.c_str()
+        );
+    }
+
+    // The last value of a list, where a call keeps every value: `return x or f()` gives only f's first, unlike `return f()`.
+    // Only the right operand is checked, since `string.find(s, ",") or #s + 1` tests the left one's first value on purpose.
+    void checkLast(AstExpr* expr)
+    {
+        AstExprBinary* binary = expr->as<AstExprBinary>();
+        if (binary && binary->op == AstExprBinary::Or)
+            checkOperand(binary->right, "'or'");
+        else if (binary && binary->op == AstExprBinary::And)
+            checkOperand(binary->right, "'and'");
+    }
+
+    // An argument list, a return or a table constructor uses every value its last item gives
+    static constexpr size_t kEveryValue = ~size_t(0);
+
+    // Every item of `list`. `kept` is how many of the values are used, like a declaration's names: a call whose extra
+    // values would go past them loses nothing.
     void checkList(const AstArray<AstExpr*>& list, size_t kept)
     {
         for (size_t i = 0; i + 1 < list.size && i + 1 < kept; ++i)
             checkBefore(list.data[i], list.data[i + 1]);
+
+        if (list.size != 0 && kept > list.size)
+            checkLast(list.data[list.size - 1]);
     }
 
     bool visit(AstExprIfElse* node) override
@@ -7790,7 +7829,7 @@ private:
 
     bool visit(AstExprCall* node) override
     {
-        checkList(node->args, node->args.size);
+        checkList(node->args, kEveryValue);
         return true;
     }
 
@@ -7803,6 +7842,9 @@ private:
             if (item.kind == AstExprTable::Item::Kind::List)
                 checkBefore(item.value, node->items.data[i + 1].value);
         }
+
+        if (node->items.size != 0 && node->items.data[node->items.size - 1].kind == AstExprTable::Item::Kind::List)
+            checkLast(node->items.data[node->items.size - 1].value);
         return true;
     }
 
@@ -7820,7 +7862,7 @@ private:
 
     bool visit(AstStatReturn* node) override
     {
-        checkList(node->list, node->list.size);
+        checkList(node->list, kEveryValue);
         return true;
     }
 };
