@@ -591,7 +591,7 @@ class type StackOverflow
     public function __tostring(self): string
 end
 
-class type InvalidArgument(public const value: unknown, public const message: string?, public const position: number?, public const functionname: string?)
+class type InvalidArgument<T = nil>(public const value = T, public const message = string?, public const position = number?, public const functionname = string?)
     public function __tostring(self): string
 end
 
@@ -603,11 +603,11 @@ class type AssertionFailed(public const message: string?)
     public function __tostring(self): string
 end
 
-class type Overflow(public const value: unknown, public const info: unknown)
+class type Overflow<T, Info = nil>(public const value: T, public const info = Info)
     public function __tostring(self): string
 end
 
-class type Underflow(public const value: unknown, public const info: unknown)
+class type Underflow<T, Info = nil>(public const value: T, public const info = Info)
     public function __tostring(self): string
 end
 
@@ -631,19 +631,19 @@ class type Unsupported(public const message: string?)
     public function __tostring(self): string
 end
 
-class type NotFound(public const what: unknown, public const message: string?)
+class type NotFound<T = nil>(public const what = T, public const message = string?)
     public function __tostring(self): string
 end
 
-class type AlreadyExists(public const what: unknown, public const message: string?)
+class type AlreadyExists<T = nil>(public const what = T, public const message = string?)
     public function __tostring(self): string
 end
 
-class type PermissionDenied(public const what: unknown, public const message: string?)
+class type PermissionDenied<T = nil>(public const what = T, public const message = string?)
     public function __tostring(self): string
 end
 
-class type OutOfRange(public const value: unknown, public const min: unknown, public const max: unknown)
+class type OutOfRange<T>(public const value: T, public const min = T?, public const max = T?)
     public function __tostring(self): string
 end
 
