@@ -1000,8 +1000,17 @@ AstExprBinary* asLeaveEitherWay(AstExpr* expr)
     return left && left->op == AstExprBinary::And ? left : nullptr;
 }
 
+AstExprOkCoalesce* asOkLeave(AstExpr* expr)
+{
+    AstExprOkCoalesce* coalesce = expr->as<AstExprOkCoalesce>();
+    return coalesce && asLeave(coalesce->right) ? coalesce : nullptr;
+}
+
 bool isLeaveStatement(AstExpr* expr)
 {
+    if (asOkLeave(expr))
+        return true;
+
     AstExprBinary* binary = expr->as<AstExprBinary>();
     while (binary && (binary->op == AstExprBinary::Or || binary->op == AstExprBinary::And))
     {
@@ -1113,6 +1122,18 @@ AstExprOkStep::AstExprOkStep(const Location& location, AstExpr* expr)
 }
 
 void AstExprOkStep::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+        expr->visit(visitor);
+}
+
+AstExprOkTest::AstExprOkTest(const Location& location, AstExpr* expr)
+    : AstExpr(ClassIndex(), location)
+    , expr(expr)
+{
+}
+
+void AstExprOkTest::visit(AstVisitor* visitor)
 {
     if (visitor->visit(this))
         expr->visit(visitor);

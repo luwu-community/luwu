@@ -576,7 +576,7 @@ TEST_CASE("method_definitions")
 
 TEST_CASE("spaces_between_keywords_even_if_it_pushes_the_line_estimation_off")
 {
-    const std::string code = R"( if math.abs(raySlope) < .01 then return 0 end )";
+    const std::string code = R"( if math.abs(raySlope) < 0.01 then return 0 end )";
     CHECK_EQ(code, prettyPrint(code).code);
 }
 

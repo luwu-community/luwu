@@ -609,11 +609,21 @@ private:
     AstExpr* parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait);
 
     // Luwu ok operators: `x?.y`, `x?:m()` and `x?[k]` steps, `a ? b` and `x ?= v`
+    bool okQuestionTouchesValue();
+    bool okStepTokenFollows(bool touching);
     bool okStepFollows();
+    bool spacedOkStepFollows();
+    bool okTestFollows();
     bool okCoalesceFollows();
     bool okAssignFollows();
     AstExpr* parseOkStep(Position start, AstExpr* expr);
+    AstExpr* parseOkTest(Position start, AstExpr* expr);
+    void reportOkFallbackSpacing(const Location& question);
     AstExpr* parseOkCoalesce(const Location& start, AstExpr* left);
+    // Luwu ok operators: what follows a `?`: a value, a leave (`? return v`, `? break`, `? continue`) or `case` arms
+    bool okLeaveFollows();
+    bool okArmFollows();
+    AstExpr* parseOkRight(const Location& start, AstExpr* left, Position opPosition);
     AstStat* parseOkAssign(AstExpr* initial);
 
     // asexp -> simpleexp [`::' Type]
@@ -736,13 +746,13 @@ private:
         PatternBindingsFrame outer
     );
     bool matchExpressionFollows();
-    AstExpr* parseMatchExpr(AstExprTry* tried = nullptr);
+    AstExpr* parseMatchExpr(AstExprTry* tried = nullptr, AstExpr* okSubject = nullptr, std::optional<Position> okPosition = std::nullopt);
     // Luwu try expressions: set while a `match` subject is parsed, so a `try` there leaves the `case` arms to the `match`
     bool inMatchSubject = false;
     AstStat* parseMatchStat(AstExprTry* tried = nullptr);
     bool matchStatementFollows();
     bool matchArmFollows();
-    AstMatchSubject parseMatchSubject(const Location& start, AstExprTry* tried = nullptr);
+    AstMatchSubject parseMatchSubject(const Location& start, AstExprTry* tried = nullptr, AstExpr* okSubject = nullptr);
     AstMatchArm parseMatchArmHead(AstLocal* subject);
     AstExpr* parseMatchArmValue(const char* introducer, bool& isContinue);
     AstStatBlock* parseMatchArmBlock();

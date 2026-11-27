@@ -1007,7 +1007,18 @@ struct Printer
         }
         else if (const auto& a = expr.as<AstExprMatch>())
         {
-            visualizeMatchSubject(a->subject);
+            // Luwu ok operators: `value ? case ...`
+            if (a->okPosition)
+            {
+                visualize(*a->subject.value);
+                advance(*a->okPosition);
+                writer.symbol("?");
+            }
+            else
+            {
+                visualizeMatchSubject(a->subject);
+            }
+
             for (const AstMatchArm& arm : a->arms)
             {
                 visualizeMatchArmHead(arm);
@@ -1138,6 +1149,11 @@ struct Printer
         }
         // Luwu ok operators: the step's `.`, `:` or `[` is its parent's
         else if (const auto& a = expr.as<AstExprOkStep>())
+        {
+            visualize(*a->expr);
+            writer.symbol("?");
+        }
+        else if (const auto& a = expr.as<AstExprOkTest>())
         {
             visualize(*a->expr);
             writer.symbol("?");

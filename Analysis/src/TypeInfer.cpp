@@ -2240,6 +2240,11 @@ WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExp
         checkExpr(scope, *a->expr);
         result = WithPredicate{anyType};
     }
+    else if (auto a = expr.as<AstExprOkTest>())
+    {
+        checkExpr(scope, *a->expr);
+        result = WithPredicate{booleanType};
+    }
     else if (auto a = expr.as<AstExprOkChain>())
     {
         checkExpr(scope, *a->expr);

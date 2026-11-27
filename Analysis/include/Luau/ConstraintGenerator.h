@@ -124,6 +124,8 @@ struct ConstraintGenerator
     // whole value (or a declaration's or assignment's value) is such an expression applies it to the code after it
     // (applyOrLeaveRefinements).
     DenseHashMap<const AstExpr*, RefinementId> orLeaveRefinements{nullptr};
+    // Luwu ok operators: the ok part of the left side of each `x ? <leave>`, which `x` has once the guard passes
+    DenseHashMap<const AstExprOkCoalesce*, TypeId> okLeaveTypes{nullptr};
     void applyOrLeaveRefinements(const ScopePtr& scope, const AstArray<AstExpr*>& values);
 
     // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the comprehensions being checked, innermost last. The
@@ -641,11 +643,13 @@ private:
     Inference check(const ScopePtr& scope, AstExprInstantiate* explicitTypeInstantiation);
     Inference check(const ScopePtr& scope, AstExprTry* tryExpr);
     Inference check(const ScopePtr& scope, AstExprOkStep* step);
+    Inference check(const ScopePtr& scope, AstExprOkTest* test);
     Inference check(const ScopePtr& scope, AstExprOkChain* chain);
     Inference check(const ScopePtr& scope, AstExprOkCoalesce* coalesce, std::optional<TypeId> expectedType);
-    // Luwu ok operators: the part of `ty` that's ok (`ok`), or the part that isn't. Only `nil` and `none` count as not
-    // ok: an `__ok` is read at runtime.
+    // Luwu ok operators: the part of `ty` that's ok (`ok`), or the part that isn't. `nil`, `none` and values whose
+    // `__ok` is `false` aren't ok. A value whose `__ok` is a function or a `boolean` can be either.
     TypeId refineOk(const ScopePtr& scope, const Location& location, TypeId ty, bool ok);
+    TypeId narrowOkMatchSubject(const ScopePtr& scope, AstExprMatch* match);
     Inference check(const ScopePtr& scope, AstExprTable* expr, std::optional<TypeId> expectedType);
     std::tuple<TypeId, TypeId, RefinementId> checkBinary(
         const ScopePtr& scope,

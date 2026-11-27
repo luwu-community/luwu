@@ -3529,6 +3529,13 @@ static void luaR_addnativemethod(lua_State* L, LuauClass* classdef, const char* 
     luaR_addclassmember(L, classdef, luaS_new(L, name), &value);
 }
 
+int luaR_falsemember(lua_State* L)
+{
+    // never called: luaR_newnativeclass stores `false` in the member instead
+    LUAU_ASSERT(false);
+    return 0;
+}
+
 int luaR_builtinclasstostring(lua_State* L)
 {
     // the class value's metatable only calls it with that class
@@ -3633,6 +3640,13 @@ LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_Native
             incr_top(L);
             luaR_addvaluemetamethod(L, classdef, luaS_new(L, members[idx].name), L->top - 1);
             L->top--;
+            continue;
+        }
+
+        if (members[idx].method == luaR_falsemember)
+        {
+            uint32_t offset = uint32_t(nvalue(luaR_classvalueoffset(classdef, luaS_new(L, members[idx].name))));
+            setbvalue(&classdef->staticmembers[offset - classdef->numberofinstancemembers], false);
             continue;
         }
 

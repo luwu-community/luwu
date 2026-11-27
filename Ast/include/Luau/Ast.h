@@ -982,6 +982,20 @@ public:
     AstExpr* expr;
 };
 
+// Luwu ok operators: `x?` written against x, which is true when x isn't ok (its `__ok`), the way a type `X?` adds the
+// values that aren't ok: `if x? then return end`
+class AstExprOkTest : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprOkTest)
+
+    AstExprOkTest(const Location& location, AstExpr* expr);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* expr;
+};
+
 // Luwu ok operators: a chain with AstExprOkStep steps in it, `a?.b.c` or `a?:m()?.x`. A failed step skips the rest of
 // the chain. Parentheses end a chain: `(a?.b).c` indexes whatever `a?.b` gave.
 class AstExprOkChain : public AstExpr
@@ -2377,6 +2391,9 @@ public:
 
     AstMatchSubject subject;
     AstArray<AstMatchArm> arms;
+    // Luwu ok operators: the `?` of `value ? case ...`, which matches on a value that isn't ok. An ok value skips the
+    // arms and is the match's value.
+    std::optional<Position> okPosition;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match subject case ... then block ... end`. The first arm
@@ -2416,8 +2433,12 @@ class AstExprBinary* asOrLeave(AstExpr* expr);
 // never completes: its left side is never truthy, so the right side always runs.
 class AstExprBinary* asLeaveEitherWay(AstExpr* expr);
 
+// Luwu ok operators: `expr` as `x ? <leave>` (asLeave), or null. As a whole statement, or as a declaration's or
+// assignment's value, it only completes when `x` is ok.
+class AstExprOkCoalesce* asOkLeave(AstExpr* expr);
+
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): can `expr` be a statement? It can when it is a leave guard
-// (asLeaveGuard), or an `or` or `and` whose right operand can be one: `x or y and continue`.
+// (asLeaveGuard or asOkLeave), or an `or` or `and` whose right operand can be one: `x or y and continue`.
 bool isLeaveStatement(AstExpr* expr);
 
 // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): `{ for ... in ... when ... give item }`, a table built by
@@ -2742,6 +2763,10 @@ public:
         return visit(static_cast<AstExpr*>(node));
     }
     virtual bool visit(class AstExprOkStep* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprOkTest* node)
     {
         return visit(static_cast<AstExpr*>(node));
     }

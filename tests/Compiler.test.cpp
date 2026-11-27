@@ -1445,7 +1445,7 @@ TEST_CASE("AndOrChainCodegen")
 {
     const char* source = R"(
     return
-        (1 - verticalGradientTurbulence < waterLevel + .015 and Enum.Material.Sand)
+        (1 - verticalGradientTurbulence < waterLevel + 0.015 and Enum.Material.Sand)
         or (sandbank>0 and sandbank<1 and Enum.Material.Sand)--this for canyonbase sandbanks
         or Enum.Material.Sandstone
     )";
@@ -3351,7 +3351,7 @@ TEST_CASE("AndOrOptimizations")
         "\n" + compileFunction(
                    R"(
 local function advancedRidgedFilter(value, cutoff)
-    local cutoff = cutoff or .5
+    local cutoff = cutoff or 0.5
     value = value - cutoff
     return 1 - (value < 0 and -value or value) * 1 / (1 - cutoff)
 end
@@ -3379,7 +3379,7 @@ RETURN R3 1
         "\n" + compileFunction(
                    R"(
 function thinSurface(surfaceGradient, surfaceThickness)
-    return surfaceGradient > .5 - surfaceThickness*.4 and surfaceGradient < .5 + surfaceThickness*.4
+    return surfaceGradient > 0.5 - surfaceThickness*0.4 and surfaceGradient < 0.5 + surfaceThickness*0.4
 end
 )",
                    0
@@ -3404,7 +3404,7 @@ L1: RETURN R2 1
         "\n" + compileFunction(
                    R"(
 function thickSurface(surfaceGradient, surfaceThickness)
-    return surfaceGradient < .5 - surfaceThickness*.4 or surfaceGradient > .5 + surfaceThickness*.4
+    return surfaceGradient < 0.5 - surfaceThickness*0.4 or surfaceGradient > 0.5 + surfaceThickness*0.4
 end
 )",
                    0
@@ -3519,7 +3519,7 @@ local function getPerlin(x, y, z, seed, scale, raw)
 local seed = seed or 0
 local scale = scale or 1
 if not raw then
-return math.noise(x / scale + (seed * 17) + masterSeed, y / scale - masterSeed, z / scale - seed*seed)*.5 + .5 --accounts for bleeding from interpolated line
+return math.noise(x / scale + (seed * 17) + masterSeed, y / scale - masterSeed, z / scale - seed*seed)*0.5 + 0.5 --accounts for bleeding from interpolated line
 else
 return math.noise(x / scale + (seed * 17) + masterSeed, y / scale - masterSeed, z / scale - seed*seed)
 end

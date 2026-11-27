@@ -5040,10 +5040,20 @@ static void bindFreeType(TypeId a, TypeId b)
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): every value of a statement runs, so after a value that is `x or return`
 // (asLeaveGuard), `x` is truthy, and after `x and return`, falsy.
+// Luwu ok operators: after `x ? return` (asOkLeave), `x` is ok.
 void ConstraintGenerator::applyOrLeaveRefinements(const ScopePtr& scope, const AstArray<AstExpr*>& values)
 {
     for (AstExpr* value : values)
     {
+        if (AstExprOkCoalesce* okLeave = asOkLeave(value))
+        {
+            const RefinementKey* key = dfg->getRefinementKey(okLeave->left);
+            TypeId* okTy = okLeaveTypes.find(okLeave);
+            if (key && okTy)
+                updateRValueRefinements(scope, key->def, *okTy);
+            continue;
+        }
+
         AstExprBinary* guard = asLeaveGuard(value);
         if (!guard)
             continue;
@@ -7269,6 +7279,8 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExpr* expr, std::
         result = check(scope, tryExpr);
     else if (auto step = expr->as<AstExprOkStep>())
         result = check(scope, step);
+    else if (auto test = expr->as<AstExprOkTest>())
+        result = check(scope, test);
     else if (auto chain = expr->as<AstExprOkChain>())
         result = check(scope, chain);
     else if (auto coalesce = expr->as<AstExprOkCoalesce>())
@@ -7839,10 +7851,34 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprMatch* match,
     ScopePtr matchScope = childScope(match, scope);
     checkMatchSubject(matchScope, match->subject);
 
+    // Luwu ok operators: the arms of `x ? case ...` see only the part of x that isn't ok, and the rest is the match's value
+    std::optional<TypeId> okTy;
+    if (match->okPosition)
+        okTy = narrowOkMatchSubject(matchScope, match);
+
     Inference result = checkMatchArms(matchScope, match, 0, expectedType);
 
     scope->inheritAssignments(matchScope);
+    if (okTy)
+        return Inference{makeUnion(scope, match->location, *okTy, result.ty)};
     return result;
+}
+
+// Luwu ok operators: narrows the subject of `x ? case ...` to the part of x that isn't ok, and gives the part that is
+TypeId ConstraintGenerator::narrowOkMatchSubject(const ScopePtr& scope, AstExprMatch* match)
+{
+    // The parser gives these matches a hidden local for their subject (parseMatchSubject)
+    AstLocal* subject = match->subject.local;
+    if (!subject)
+        return builtinTypes->errorType;
+
+    DefId def = dfg->getDef(subject);
+    std::optional<TypeId> subjectTy = scope->lookup(def);
+    if (!subjectTy)
+        return builtinTypes->errorType;
+
+    updateRValueRefinements(scope, def, refineOk(scope, match->location, *subjectTy, /* ok= */ false));
+    return refineOk(scope, match->location, *subjectTy, /* ok= */ true);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the union of `match->arms[index]`'s value and the values of
@@ -8143,14 +8179,18 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTry* tryExpr)
 
 TypeId ConstraintGenerator::refineOk(const ScopePtr& scope, const Location& location, TypeId ty, bool ok)
 {
+    const BuiltinTypeFunctions& functions = *builtinTypes->typeFunctions;
     if (ok)
     {
         TypeId notNone = arena->addType(NegationType{builtinTypes->noneType});
-        return createTypeFunctionInstance(builtinTypes->typeFunctions->refineFunc, {ty, builtinTypes->notNilType, notNone}, {}, scope, location);
+        TypeId something = createTypeFunctionInstance(functions.refineFunc, {ty, builtinTypes->notNilType, notNone}, {}, scope, location);
+        return createTypeFunctionInstance(functions.okpartFunc, {something}, {}, scope, location);
     }
 
-    TypeId notOk = arena->addType(UnionType{{builtinTypes->nilType, builtinTypes->noneType}});
-    return createTypeFunctionInstance(builtinTypes->typeFunctions->refineFunc, {ty, notOk}, {}, scope, location);
+    TypeId nothing = arena->addType(UnionType{{builtinTypes->nilType, builtinTypes->noneType}});
+    TypeId empty = createTypeFunctionInstance(functions.refineFunc, {ty, nothing}, {}, scope, location);
+    TypeId notOk = createTypeFunctionInstance(functions.notokpartFunc, {ty}, {}, scope, location);
+    return makeUnion({empty, notOk});
 }
 
 // Luwu ok operators: `x?` is x's ok part, and the chain around it can give the rest
@@ -8162,6 +8202,17 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkStep* step)
         okChainFallbacks.back().push_back(refineOk(scope, step->location, ty, /* ok= */ false));
 
     return Inference{refineOk(scope, step->location, ty, /* ok= */ true)};
+}
+
+// Luwu ok operators: `x?` is a boolean. When it's true, x is the part that isn't ok, and otherwise its ok part.
+Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkTest* test)
+{
+    TypeId ty = check(scope, test->expr).ty;
+
+    TypeId okTy = refineOk(scope, test->location, ty, /* ok= */ true);
+    TypeId notOkTy = refineOk(scope, test->location, ty, /* ok= */ false);
+    RefinementId refinement = refinementArena.proposition(dfg->getRefinementKey(test->expr), notOkTy, okTy);
+    return Inference{builtinTypes->booleanType, refinement};
 }
 
 // Luwu ok operators: a chain is the type of its last step, or what any failed step gives
@@ -8192,7 +8243,11 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkCoalesce* c
     TypeId leftTy = check(scope, coalesce->left).ty;
     TypeId rightTy = check(scope, coalesce->right, expectedType).ty;
 
-    return Inference{makeUnion({refineOk(scope, coalesce->location, leftTy, /* ok= */ true), rightTy})};
+    TypeId okTy = refineOk(scope, coalesce->location, leftTy, /* ok= */ true);
+    if (asLeave(coalesce->right))
+        okLeaveTypes[coalesce] = okTy;
+
+    return Inference{makeUnion({okTy, rightTy})};
 }
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprInstantiate* explicitTypeInstantiation)

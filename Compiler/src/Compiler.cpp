@@ -8007,6 +8007,16 @@ struct Compiler
         return jumpLabel;
     }
 
+    // Luwu ok operators: `x?` as a boolean, true when x isn't ok
+    void compileExprOkTest(AstExprOkTest* expr, uint8_t target)
+    {
+        RegScope rs(this);
+        uint8_t reg = allocReg(expr, 1u);
+        compileExprTemp(expr->expr, reg);
+        bytecode.emitABC(LOP_OKTEST, reg, reg, 0);
+        bytecode.emitABC(LOP_NOT, target, reg, 0);
+    }
+
     // Luwu ok operators: `x?` in a chain. compileExprOkChain moves a failed step's value into the chain's target at the
     // chain's end.
     void compileExprOkStep(AstExprOkStep* expr, uint8_t target)
@@ -8516,6 +8526,26 @@ struct Compiler
         compileMatchSubject(expr->subject);
 
         std::vector<size_t> endJumps;
+
+        // Luwu ok operators: an ok subject of `x ? case ...` is the match's value, and only the other values reach the arms
+        if (expr->okPosition)
+        {
+            // a subject the compiler folded to a constant has no register
+            int subjectReg = getLocalReg(expr->subject.local);
+            uint8_t subject = subjectReg >= 0 ? uint8_t(subjectReg) : allocReg(expr, 1u);
+            if (subjectReg < 0)
+            {
+                AstExprLocal read(expr->subject.value->location, expr->subject.local, /* upvalue= */ false);
+                compileExprTemp(&read, subject);
+            }
+
+            size_t notOkLabel = compileOkTestJump(expr, subject, /* jumpWhenOk= */ false);
+            bytecode.emitABC(LOP_MOVE, target, subject, 0);
+            endJumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMP, 0, 0);
+            patchJump(expr, notOkLabel, bytecode.emitLabel());
+        }
+
         for (const AstMatchArm& arm : expr->arms)
         {
             auto compileValue = [&]()
@@ -10323,6 +10353,10 @@ struct Compiler
         {
             compileExprOkStep(expr, target);
         }
+        else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
+        {
+            compileExprOkTest(expr, target);
+        }
         else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
         {
             compileExprOkChain(expr, target, targetTemp);
@@ -11041,6 +11075,24 @@ struct Compiler
 
         AstStatIf guard(stat->location, condition, body, nullptr, std::nullopt, std::nullopt, stat->location);
         compileStatIf(&guard);
+    }
+
+    // Luwu ok operators: `x ? return v` as a statement runs the leave when x isn't ok
+    void compileStatOkLeave(AstExprOkCoalesce* expr)
+    {
+        AstExprDo* leave = asLeave(expr->right);
+        LUAU_ASSERT(leave);
+
+        size_t okLabel = 0;
+        {
+            RegScope rs(this);
+            uint8_t reg = allocReg(expr, 1u);
+            compileExprTemp(expr->left, reg);
+            okLabel = compileOkTestJump(expr, reg, /* jumpWhenOk= */ true);
+        }
+
+        compileStat(leave->body);
+        patchJump(expr, okLabel, bytecode.emitLabel());
     }
 
     void compileStatWhile(AstStatWhile* stat)
@@ -12457,6 +12509,10 @@ struct Compiler
                     compileAssertIsinstanceRecheck(fusedIsinstance, assertSkip);
                     patchJumps(stat, assertSkip, bytecode.emitLabel());
                 }
+            }
+            else if (AstExprOkCoalesce* okLeave = asOkLeave(stat->expr))
+            {
+                compileStatOkLeave(okLeave);
             }
             else if (isLeaveStatement(stat->expr))
             {

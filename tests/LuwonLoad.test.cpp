@@ -106,7 +106,7 @@ TEST_CASE("luwon_load_reports_errors_with_the_chunk_name")
 static std::string run(lua_State* L, const std::string& code)
 {
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(code.data(), code.size(), nullptr, &bytecodeSize);
+    char* bytecode = luwu_compile(code.data(), code.size(), nullptr, &bytecodeSize);
     int loaded = luau_load(L, "=test", bytecode, bytecodeSize, 0);
     free(bytecode);
     if (loaded != 0 || lua_pcall(L, 0, 1, 0) != 0)

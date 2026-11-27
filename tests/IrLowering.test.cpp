@@ -153,7 +153,7 @@ public:
     }
 
     Luau::CompileOptions compilationOptions = {};
-    lua_CompileOptions compilationOptionsC = {};
+    luwu_CompileOptions compilationOptionsC = {};
 
     Luau::CodeGen::AssemblyOptions assemblyOptions = {};
 
@@ -256,7 +256,7 @@ public:
         assemblyOptions.includeIrTypes = includeIrTypes;
 
         size_t bytecodeSize = 0;
-        char* bytecode = luau_compile(source, strlen(source), &compilationOptionsC, &bytecodeSize);
+        char* bytecode = luwu_compile(source, strlen(source), &compilationOptionsC, &bytecodeSize);
         REQUIRE(bytecode);
 
         std::unique_ptr<lua_State, void (*)(lua_State*)> globalState(luaL_newstate(), lua_close);
@@ -2833,7 +2833,7 @@ TEST_CASE_FIXTURE(LoweringFixture, "TableNodeLoadStoreProp5")
                    R"(
 local function test(t: { w: number, h: number, data: {vector} }, uv: vector)
     uv *= vector.create(t.w, t.h)
-    uv -= vector.create(.5,.5)
+    uv -= vector.create(0.5,0.5)
     local uv0 = vector.floor(uv)
     local uv1 = vector.ceil(uv)
     local a = uv - uv0

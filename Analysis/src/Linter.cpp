@@ -283,6 +283,7 @@ static bool similar(AstExpr* lhs, AstExpr* rhs)
     // Luwu try expressions: `try` runs its expression to catch what it raises, so two are never the same check
     CASE(AstExprTry) return false;
     CASE(AstExprOkStep) return similar(le->expr, re->expr);
+    CASE(AstExprOkTest) return similar(le->expr, re->expr);
     CASE(AstExprOkChain) return similar(le->expr, re->expr);
     CASE(AstExprOkCoalesce) return similar(le->left, re->left) && similar(le->right, re->right);
     else
@@ -1225,6 +1226,8 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `none` in a pattern, which is the primitive whatever a
     // local named `none` holds
     std::vector<AstExprGlobal*> nonePatterns;
+    // Luwu ok operators: the name in `x ? case bad then v`, a match whose one arm takes every value
+    DenseHashMap<AstLocal*, AstExprMatch*> okArmBindings{nullptr};
 
     LintLocalHygiene()
         : locals(NULL)
@@ -1510,11 +1513,68 @@ private:
         {
             emitWarning(*context, LintWarning::Code_ImportUnused, local->location, "Import '%s' is never used; prefix with '_' to silence", local->name.value);
         }
+        else if (AstExprMatch** okMatch = okArmBindings.find(local))
+        {
+            reportUnusedOkArmBinding(local, *okMatch);
+        }
         else
         {
             emitWarning(*context, LintWarning::Code_LocalUnused, local->location, "Variable '%s' is never used; prefix with '_' to silence", local->name.value);
         }
 
+    }
+
+    // Luwu ok operators: `x ? case bad then v` that never reads `bad` is `x ? v`. A Result's Ok passes through `?` as it
+    // is, which `x:ok() ? v` doesn't.
+    void reportUnusedOkArmBinding(AstLocal* local, AstExprMatch* match)
+    {
+        // A suggestion longer than this names the parts instead of quoting them
+        constexpr size_t kMaxSuggestionLength = 80;
+
+        const AstMatchArm& arm = match->arms.data[0];
+        std::string subject = toString(match->subject.value);
+        std::string value = toString(arm.value);
+        bool quote = subject.size() + value.size() + 3 <= kMaxSuggestionLength;
+        std::string rewrite = quote ? subject + " ? " + value : "x ? <value>";
+        std::string unwrap = quote ? subject + ":ok() ? " + value : "x:ok() ? <value>";
+
+        if (isResult(match->subject.value))
+            emitWarning(
+                *context,
+                LintWarning::Code_LocalUnused,
+                local->location,
+                "Write '%s': the arm never uses '%s'. An Ok passes through '?' as it is; '%s' gives its value",
+                rewrite.c_str(),
+                local->name.value,
+                unwrap.c_str()
+            );
+        else
+            emitWarning(
+                *context,
+                LintWarning::Code_LocalUnused,
+                local->location,
+                "Write '%s': the arm never uses '%s'",
+                rewrite.c_str(),
+                local->name.value
+            );
+    }
+
+    // Luwu ok operators: whether `expr` is typed as a Result or Ok, whose ok values are wrapped
+    bool isResult(AstExpr* expr)
+    {
+        std::optional<TypeId> ty = context->getType(expr);
+        if (!ty)
+            return false;
+
+        auto isOk = [](TypeId option)
+        {
+            const ExternType* extern_ = get<ExternType>(follow(option));
+            return extern_ && extern_->name == "Ok";
+        };
+
+        if (const UnionType* options = get<UnionType>(follow(*ty)))
+            return std::any_of(options->options.begin(), options->options.end(), isOk);
+        return isOk(*ty);
     }
 
     bool isRequireCall(AstExpr* expr)
@@ -1623,6 +1683,14 @@ private:
         if (node->local->isComprehensionTable && firstRead)
             l.firstUse = node->location;
 
+        return true;
+    }
+
+    bool visit(AstExprMatch* node) override
+    {
+        bool oneCatchAll = node->okPosition && node->arms.size == 1 && node->arms.data[0].catchAll && node->arms.data[0].binding;
+        if (oneCatchAll)
+            okArmBindings[node->arms.data[0].binding] = node;
         return true;
     }
 
@@ -2049,6 +2117,10 @@ private:
 
         if (AstExprMatch* match = expr->as<AstExprMatch>())
         {
+            // Luwu ok operators: an ok value skips the arms of `x ? case ...`
+            if (match->okPosition)
+                return false;
+
             for (const AstMatchArm& arm : match->arms)
             {
                 if (!collectBranchReturns(arm.value, returns))
@@ -5277,6 +5349,10 @@ private:
 
         AstStatExpr* statExpr = stat->as<AstStatExpr>();
         if (!statExpr || !isLeaveStatement(statExpr->expr))
+            return;
+
+        // Luwu ok operators: `x ? return v` is the guard `?` exists for, and its several values are parenthesized
+        if (asOkLeave(statExpr->expr))
             return;
 
         // `x or y and continue` and `x and continue or break` have no single leave on the right

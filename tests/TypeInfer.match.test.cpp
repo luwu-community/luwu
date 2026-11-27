@@ -714,6 +714,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_match_expressions")
     checkTypewriting(*this, kTypewriterBefore, "local n = maybe()\nlocal ok = n is number", kTypewriterAfter);
     checkTypewriting(*this, kTypewriterBefore, "local n = maybe()\nlocal ok = n is 1 | 2 | nil", kTypewriterAfter);
     checkTypewriting(*this, kTypewriterBefore, "local LIMITS = { low = 1 }\nlocal n = maybe()\nlocal ok = n is not LIMITS.low | nil", kTypewriterAfter);
+    // an `else` typed at the end of a one-line match's last arm
+    checkTypewriting(*this, kTypewriterBefore, "local n = maybe()\nlocal label = match n case is nil then 1 else 2", kTypewriterAfter);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "typing_implements_alternatives")

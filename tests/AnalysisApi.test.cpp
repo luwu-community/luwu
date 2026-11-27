@@ -67,7 +67,7 @@ struct AnalysisApiFixture
 static int refLuaFunction(lua_State* L, const char* source)
 {
     size_t bytecodeSize = 0;
-    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
     int loaded = luau_load(L, "resolver", bytecode, bytecodeSize, 0);
     free(bytecode);
     REQUIRE(loaded == 0);
