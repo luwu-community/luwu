@@ -499,8 +499,8 @@ const char* getCmdName(IrCmd cmd)
         return "FALLBACK_TABLEBUNDLE";
     case IrCmd::FALLBACK_SETQUALIFIED:
         return "FALLBACK_SETQUALIFIED";
-    case IrCmd::FALLBACK_OKTEST:
-        return "FALLBACK_OKTEST";
+    case IrCmd::OK_TEST:
+        return "OK_TEST";
     case IrCmd::SUBSTITUTE:
         return "SUBSTITUTE";
     case IrCmd::MARK_USED:

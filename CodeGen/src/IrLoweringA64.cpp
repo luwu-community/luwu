@@ -1505,6 +1505,32 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         }
         break;
     }
+    case IrCmd::OK_TEST:
+    {
+        CODEGEN_ASSERT(OP_A(inst).kind == IrOpKind::VmReg);
+
+        inst.regA64 = regs.allocReg(KindA64::w, index);
+
+        // The result register is reserved, so it can be freed and kept out of the spill sequence
+        regs.freeReg(inst.regA64);
+
+        size_t spills = regs.spill(index);
+
+        build.mov(x0, rState);
+        build.add(x1, rBase, uint16_t(vmRegOp(OP_A(inst)) * sizeof(TValue)));
+        build.ldr(x2, mem(rNativeContext, offsetof(NativeContext, luaV_isok)));
+        build.blr(x2);
+
+        if (inst.regA64 != w0)
+            build.mov(inst.regA64, w0);
+
+        inst.regA64 = regs.takeReg(inst.regA64, index);
+
+        emitUpdateBase(build);
+
+        regs.restore(spills);
+        break;
+    }
     case IrCmd::CMP_ANY:
     {
         CODEGEN_ASSERT(OP_A(inst).kind == IrOpKind::VmReg && OP_B(inst).kind == IrOpKind::VmReg);
@@ -3740,13 +3766,6 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         regs.spill(index);
         emitFallback(build, offsetof(NativeContext, executeSETQUALIFIED), uintOp(OP_A(inst)));
-        break;
-    case IrCmd::FALLBACK_OKTEST:
-        CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
-        CODEGEN_ASSERT(OP_C(inst).kind == IrOpKind::VmReg);
-
-        regs.spill(index);
-        emitFallback(build, offsetof(NativeContext, executeOKTEST), uintOp(OP_A(inst)));
         break;
     case IrCmd::FALLBACK_INITTRAITS:
         CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);

@@ -168,9 +168,6 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
         if (function.intOp(OP_F(inst)) == 0)
             invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), 1);
         break;
-    case IrCmd::FALLBACK_OKTEST:
-        invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), 1);
-        break;
 
         // Make sure all VmReg referencing instructions are handled explicitly (only register reads here)
     case IrCmd::FALLBACK_NEWCLASSMEMBER:
@@ -182,6 +179,7 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
     case IrCmd::LOAD_FLOAT:
     case IrCmd::LOAD_TVALUE:
     case IrCmd::CMP_ANY:
+    case IrCmd::OK_TEST:
     case IrCmd::CMP_TAG:
     case IrCmd::JUMP_IF_TRUTHY:
     case IrCmd::JUMP_IF_FALSY:

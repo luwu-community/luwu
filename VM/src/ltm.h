@@ -36,7 +36,7 @@ typedef enum
     TM_TYPE,
     TM_METATABLE,
 
-    // Luwu ok operators: whether an object, class value or userdata is ok. A table's isn't read (luaV_isok).
+    // Luwu ok operators: whether an object, class value, userdata or table is ok (luaV_isok)
     TM_OK,
 
     TM_N // number of elements in the enum

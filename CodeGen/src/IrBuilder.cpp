@@ -845,7 +845,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         break;
 
     case LOP_OKTEST:
-        inst(IrCmd::FALLBACK_OKTEST, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_B(*pc)));
+        translateInstOkTest(*this, pc, i);
         break;
 
     case LOP_GETOBJECTMEMBER:

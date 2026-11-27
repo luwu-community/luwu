@@ -26,6 +26,7 @@ void initFunctions(NativeContext& context)
     memcpy(context.luauF_table, luauF_table, sizeof(luauF_table));
 
     context.luaV_lessthan = luaV_lessthan;
+    context.luaV_isok = luaV_isok;
     context.luaV_lessequal = luaV_lessequal;
     context.luaV_equalval = luaV_equalval;
 
@@ -113,7 +114,6 @@ void initFunctions(NativeContext& context)
     context.executeGETQUALIFIED = executeGETQUALIFIED;
     context.executeTABLEBUNDLE = executeTABLEBUNDLE;
     context.executeSETQUALIFIED = executeSETQUALIFIED;
-    context.executeOKTEST = executeOKTEST;
     context.executeGETVARARGSMultRet = executeGETVARARGSMultRet;
     context.executeGETVARARGSConst = executeGETVARARGSConst;
     context.executeDUPCLOSURE = executeDUPCLOSURE;

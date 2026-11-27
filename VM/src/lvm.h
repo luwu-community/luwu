@@ -41,7 +41,7 @@ LUAI_FUNC void luaV_callTM(lua_State* L, int nparams, int res);
 LUAI_FUNC int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop);
 
 // Luwu ok operators: whether `v` is ok, which may call its `__ok`
-LUAI_FUNC bool luaV_isok(lua_State* L, const TValue* v);
+LUAI_FUNC int luaV_isok(lua_State* L, const TValue* v);
 LUAI_FUNC void luau_execute(lua_State* L);
 LUAI_FUNC void luau_finishop(lua_State* L);
 LUAI_FUNC int luau_precall(lua_State* L, struct lua_TValue* func, int nresults);

@@ -60,6 +60,8 @@ static bool isUnsafeToSink(IrCmd cmd)
 
     // Can execute user metamethods via luaV_equalval/luaV_lessthan/luaV_lessequal
     case IrCmd::CMP_ANY:
+    // Luwu ok operators: can call `__ok`
+    case IrCmd::OK_TEST:
 
     // Branch operand targets a fallback block: can't appear in an exit sync sequence
     case IrCmd::TRY_NUM_TO_INDEX:
@@ -1274,6 +1276,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         // This group of instructions can trigger GC assist internally
         // For GC to work correctly, all values containing a GCO have to be stored on stack - otherwise a live reference might be missed
     case IrCmd::CMP_ANY:
+    case IrCmd::OK_TEST:
     case IrCmd::DO_ARITH:
     case IrCmd::DO_LEN:
     case IrCmd::GET_TABLE:
@@ -1298,7 +1301,6 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
     case IrCmd::FALLBACK_GETQUALIFIED:
     case IrCmd::FALLBACK_TABLEBUNDLE:
     case IrCmd::FALLBACK_SETQUALIFIED:
-    case IrCmd::FALLBACK_OKTEST:
         if (state.hasGcoToClear)
             state.flushGcoRegs();
 
@@ -1331,6 +1333,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         // These instructions can perform an indirect Luau function call through metamethods
         // Creating new native execution frames can invalidate shared extended spill area
     case IrCmd::CMP_ANY:
+    case IrCmd::OK_TEST:
     case IrCmd::DO_ARITH:
     case IrCmd::DO_LEN:
     case IrCmd::GET_TABLE:
@@ -1351,7 +1354,6 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
     case IrCmd::FALLBACK_GETQUALIFIED:
     case IrCmd::FALLBACK_TABLEBUNDLE:
     case IrCmd::FALLBACK_SETQUALIFIED:
-    case IrCmd::FALLBACK_OKTEST:
         // CALL directly executes a Luau function on the same native stack frame
     case IrCmd::CALL:
         // These instructions use lowering that is not aware of register allocator and demand no active values to exist
