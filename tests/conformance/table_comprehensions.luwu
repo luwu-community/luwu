@@ -516,4 +516,51 @@ do
     assert(boxes[1][1] == -math.huge)
 end
 
+-- `it` is the table being built
+do
+    const words = { "ant", "bee", "asp", "cat", "bat" }
+    const groups = {
+        for _, w in words do
+            const first = string.sub(w, 1, 1)
+            const group = it[first] or {}
+            table.insert(group, w)
+            give [first] = group
+    }
+    assert(same(groups.a, { "ant", "asp" }) and same(groups.b, { "bee", "bat" }) and same(groups.c, { "cat" }))
+
+    const firsts = { for _, w in words when not it[string.sub(w, 1, 1)] give [string.sub(w, 1, 1)] = w }
+    assert(firsts.a == "ant" and firsts.b == "bee" and firsts.c == "cat")
+
+    -- an array comprehension that reads `it` appends after whatever the table holds
+    const fib = { for i = 1, 10 give if i <= 2 then 1 else it[i - 1] + it[i - 2] }
+    assert(fib[10] == 55)
+
+    const mixed = {
+        for i = 1, 3 do
+            table.insert(it, -i)
+            give i
+    }
+    assert(same(mixed, { -1, 1, -2, 2, -3, 3 }))
+
+    -- `#` builds the table when the items read it
+    assert(#{ for i = 1, 5 give #it + 1 } == 5)
+
+    -- the first clause's source reads the `it` around the comprehension
+    local it = { 1, 2, 3 }
+    const copy = { for _, v in it give v }
+    assert(same(copy, { 1, 2, 3 }))
+
+    -- a closure keeps the finished table
+    const lengths = { for i = 1, 3 give function() return #it end }
+    assert(lengths[1]() == 3 and lengths[3]() == 3)
+
+    -- a nested comprehension's `it` is its own table
+    const nested = { for i = 1, 2 give { for j = 1, i give #it } }
+    assert(same(nested[1], { 0 }) and same(nested[2], { 0, 1 }))
+
+    -- a constant range that reads `it` isn't folded to a literal
+    const doubled = { for i = 1, 4 give if i == 1 then 1 else it[i - 1] * 2 }
+    assert(same(doubled, { 1, 2, 4, 8 }))
+end
+
 return "OK"

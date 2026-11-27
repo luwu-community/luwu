@@ -759,6 +759,7 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
     nameSelf = names.getOrAdd("self");
     nameSelfClass = names.getOrAdd("Self");
     nameOf = names.getOrAdd("of");
+    nameIt = names.getOrAdd("it");
     nameClass = names.getOrAdd("class");
     nameType = names.getOrAdd("type");
     nameIsinstance = names.getOrAdd("isinstance");
@@ -8757,6 +8758,17 @@ AstExpr* Parser::parseTableComprehension(const Location& start, const MatchLexem
 
     std::vector<Clause> clauses;
     unsigned int localsBegin = saveLocals();
+    AstLocal* table = nullptr;
+
+    // `it` is bound right before the first clause's loop variables, after its source
+    auto bindTable = [&](const Location& forLocation)
+    {
+        if (!clauses.empty())
+            return;
+
+        table = pushLocal(Binding(Name(nameIt, forLocation), nullptr, {0, 0}, /* isConst= */ true));
+        table->isComprehensionTable = true;
+    };
     unsigned int loopDepthBefore = functionStack.back().loopDepth;
 
     // A `give` in this comprehension never writes to an enclosing comprehension's table
@@ -8797,6 +8809,7 @@ AstExpr* Parser::parseTableComprehension(const Location& start, const MatchLexem
                 clause.step = parseExpr();
             }
 
+            bindTable(clause.forLocation);
             clause.var = pushLocal(varname);
 
             if (options.storeCstData)
@@ -8831,6 +8844,7 @@ AstExpr* Parser::parseTableComprehension(const Location& start, const MatchLexem
             parseExprList(values, options.storeCstData ? &valuesCommaPositions : nullptr);
             clause.values = copy(values);
 
+            bindTable(clause.forLocation);
             TempVector<AstLocal*> vars(scratchLocal);
             for (const Binding& name : names)
                 vars.push_back(pushLocal(name));
@@ -8958,6 +8972,7 @@ AstExpr* Parser::parseTableComprehension(const Location& start, const MatchLexem
     AstExprTableComprehension* node =
         allocator.alloc<AstExprTableComprehension>(Location(start, end), inner, item, unsigned(clauses.size()));
     node->luwuOnly = true;
+    node->it = table;
 
     // the item's `[`, `]` and `=`, in the table constructor's own CST shape
     if (options.storeCstData)

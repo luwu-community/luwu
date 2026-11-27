@@ -114,6 +114,9 @@ struct AstLocal
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): bound by `case name` in a `match` arm, which binds
     // the subject's value. A name there that's already taken was usually meant as a test (`case is Cat`).
     bool isCaseBinding = false;
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the `it` a table comprehension binds to the
+    // table it builds. No statement declares it.
+    bool isComprehensionTable = false;
 
     AstType* annotation;
 
@@ -2185,6 +2188,9 @@ public:
     class AstStatComprehensionItem* item;
     // The number of `for` clauses, 1 unless the comprehension flattens nested loops.
     unsigned clauseCount;
+    // `it`, the table being built. It's in scope from the first clause's loop variables on, so the first clause's
+    // source still reads an enclosing `it`.
+    AstLocal* it = nullptr;
 };
 
 class AstExprError : public AstExpr

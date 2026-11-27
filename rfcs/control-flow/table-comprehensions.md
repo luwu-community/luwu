@@ -109,21 +109,44 @@ const renamed = {
 }
 ```
 
+### `it`
+
+Every comprehension binds `it`, a const local holding the table being built. You can read and write its slots in a `do` block and pass it around
+like any other table:
+
+```luwu
+const groups = {
+    for _, word in words do
+        const first = string.sub(word, 1, 1)
+        const group = it[first] or {}
+        table.insert(group, word)
+        give [first] = group
+}
+
+const unique = { for _, v in values when not it[v] give [v] = true }
+```
+
+`it` is in scope from the first clause's loop variables on, so the first clause's source still reads a binding named `it` around the
+comprehension. Reading the comprehension's `it` while such a binding is in scope is a `LocalShadow` warning. A nested comprehension's `it` is its
+own table. An array comprehension that reads `it` appends each item after whatever the table holds, the way `table.insert` does, so writes
+through `it` and the comprehension's own items don't overwrite each other.
+
 ### Evaluation
 
-A comprehension runs exactly like the loop it's written as. Its bindings aren't visible after the comprehension. The item can't read the table while
-it's built.
+A comprehension runs exactly like the loop it's written as. Its bindings aren't visible after the comprehension.
 
 The compiler presizes the table from the source when it can. A numeric range gives the trip count, and a table source gives its capacity. A
 filtering comprehension that kept fewer elements than it reserved shrinks its array part afterwards to at most twice what it uses.
-`#{ for ... }` counts the elements without building the table. At `--!optimize 2`, an array comprehension over a constant range whose item and
-conditions fold to constants compiles to the table literal it builds.
+`#{ for ... }` counts the elements without building the table unless the comprehension reads `it`. At `--!optimize 2`, an array
+comprehension over a constant range whose item and conditions fold to constants compiles to the table literal it builds.
 
 ### Type system
 
 An array comprehension of items of type `T` has type `{T}` with `nil` removed from `T`. A map comprehension's `{ [K]: V }` joins the key and value
 types of every item that writes a key. `..=` adds `string` to the value type: an absent key stores the first value as is. When the comprehension
 has an expected type (an annotation or a parameter), each item is checked against the expected indexer the way a table literal's items are.
+`it` has the comprehension's table type. An item whose type depends on earlier items through `it` (`it[i - 1] + it[i - 2]`) needs an annotation
+on the comprehension.
 
 ## Compatibility
 

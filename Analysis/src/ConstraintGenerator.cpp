@@ -6832,7 +6832,17 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTableComprehe
 
     comprehensionContexts.push_back(context);
 
+    // `it` has the table's type while the loop runs; the indexer is filled in once the items are checked
+    TypeId ty = arena->addType(TableType{TableState::Sealed, TypeLevel{}, scope.get()});
     ScopePtr loopScope = childScope(comprehension, scope);
+    if (AstLocal* it = comprehension->it)
+    {
+        loopScope->bindings[it] = Binding{ty, it->location};
+        DefId def = dfg->getDef(it);
+        loopScope->lvalueTypes[def] = ty;
+        updateRValueRefinements(loopScope, def, ty);
+    }
+
     visit(loopScope, comprehension->loop);
 
     ComprehensionContext checked = comprehensionContexts.back();
@@ -6870,7 +6880,6 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTableComprehe
             valueType = makeUnion(scope, item->value->location, valueType, builtinTypes->stringType);
     }
 
-    TypeId ty = arena->addType(TableType{TableState::Sealed, TypeLevel{}, scope.get()});
     TableType* ttv = getMutable<TableType>(ty);
     LUAU_ASSERT(ttv);
 

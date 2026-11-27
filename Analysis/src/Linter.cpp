@@ -150,6 +150,25 @@ static void emitWarning(LintContext& context, LintWarning::Code code, const Loca
     context.result.push_back(warning);
 }
 
+// Luwu: a warning that also points at `noteLocation`, with `noteText` there
+static void emitWarningWithNote(
+    LintContext& context,
+    LintWarning::Code code,
+    const Location& location,
+    std::string message,
+    const Location& noteLocation,
+    std::string noteText
+)
+{
+    if (!context.warningEnabled(code))
+        return;
+
+    LintWarning warning = {code, location, std::move(message)};
+    warning.noteLocation = noteLocation;
+    warning.noteText = std::move(noteText);
+    context.result.push_back(std::move(warning));
+}
+
 static bool similar(AstExpr* lhs, AstExpr* rhs)
 {
     if (lhs->classIndex != rhs->classIndex)
@@ -1149,6 +1168,8 @@ private:
         // Luwu: "Parameter" for a named local function's parameter, reported when it's never read (a callback often has
         // to take ones it ignores, so only these)
         const char* unusedKind = nullptr;
+        // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): a comprehension's `it`, where it's first read
+        std::optional<Location> firstUse;
     };
 
     struct Global
@@ -1193,6 +1214,12 @@ private:
             // test, which says more than the binding being unused or shadowing
             if (l.first->isCaseBinding && reportCaseBindingShadow(l.first))
                 continue;
+
+            if (l.first->isComprehensionTable)
+            {
+                reportComprehensionTableShadow(l.first, l.second);
+                continue;
+            }
 
             bool shadowsClass = l.second.defined && reportClassShadow(l.first);
 
@@ -1324,9 +1351,47 @@ private:
         }
     }
 
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the binding `local` hides, past the `it`s of
+    // comprehensions around it, which nothing declares
+    static AstLocal* declaredShadow(AstLocal* local)
+    {
+        AstLocal* shadow = local->shadow;
+        while (shadow && shadow->isComprehensionTable)
+            shadow = shadow->shadow;
+        return shadow;
+    }
+
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): reading a comprehension's `it` where a
+    // binding named `it` is in scope around the comprehension. Reported at the first read, since an `it` that is never
+    // read hides nothing.
+    void reportComprehensionTableShadow(AstLocal* table, const Local& info)
+    {
+        AstLocal* shadow = declaredShadow(table);
+        if (!shadow || !info.firstUse)
+            return;
+
+        std::string message = format(
+            "This table comprehension implicitly defines a const 'it' binding that shadows %s 'it' on line %d",
+            shadow->isConst ? "const" : "local",
+            shadow->location.begin.line + 1
+        );
+        emitWarningWithNote(
+            *context,
+            LintWarning::Code_LocalShadow,
+            *info.firstUse,
+            std::move(message),
+            table->location,
+            "'it' is the table this comprehension builds"
+        );
+    }
+
     void reportUsedLocal(AstLocal* local, const Local& info)
     {
-        if (AstLocal* shadow = local->shadow)
+        // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): a comprehension's `it` that a loop variable
+        // hides can't be read, so the shadow that matters is the binding around the comprehension
+        AstLocal* shadow = declaredShadow(local);
+
+        if (shadow)
         {
             // LintDuplicateFunctions will catch this.
             Local* shadowLocal = locals.find(shadow);
@@ -1509,6 +1574,10 @@ private:
             l.softUsed = true;
         else
             l.used = true;
+
+        bool firstRead = !l.firstUse || node->location.begin < l.firstUse->begin;
+        if (node->local->isComprehensionTable && firstRead)
+            l.firstUse = node->location;
 
         return true;
     }

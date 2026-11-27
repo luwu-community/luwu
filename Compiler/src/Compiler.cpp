@@ -6981,7 +6981,7 @@ struct Compiler
         // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): nothing can observe the table in `#{ for ... }`, so only
         // its length is computed and the table is never built
         AstExprTableComprehension* counted = expr->op == AstExprUnary::Op::Len ? expr->expr->as<AstExprTableComprehension>() : nullptr;
-        if (counted && !counted->item->isMap())
+        if (counted && !counted->item->isMap() && !comprehensionReadsTable(counted))
             return compileComprehensionCount(counted, target);
 
         uint8_t re = compileExprAuto(expr->expr, rs);
@@ -7487,7 +7487,8 @@ struct Compiler
     // table grown one element at a time.
     void compileExprTableComprehension(AstExprTableComprehension* expr, uint8_t target, bool targetTemp)
     {
-        if (options.optimizationLevel >= 2 && tryCompileConstantComprehension(expr, target))
+        bool readsTable = comprehensionReadsTable(expr);
+        if (options.optimizationLevel >= 2 && !readsTable && tryCompileConstantComprehension(expr, target))
             return;
 
         RegScope rs(this);
@@ -7531,15 +7532,52 @@ struct Compiler
             bytecode.emitABC(LOP_LOADN, counter, 0, 0);
         }
 
-        comprehensionFrames.push_back({table, counter, presizeLoop});
+        size_t localsBefore = localStack.size();
+        if (readsTable)
+            pushLocal(expr->it, table, kDefaultAllocPc);
+
+        comprehensionFrames.push_back({table, counter, presizeLoop, /* appendsByLength= */ readsTable && !isMap});
         compileStat(expr->loop);
         comprehensionFrames.pop_back();
 
-        if (!isMap && sized)
+        closeLocals(localsBefore);
+        popLocals(localsBefore);
+
+        // the counter only knows the length while APPENDTABLE is the only writer
+        if (!isMap && sized && !readsTable)
             bytecode.emitABC(LOP_PRESIZETABLE, table, counter, LBC_PRESIZE_TRIM);
 
         if (table != target)
             bytecode.emitABC(LOP_MOVE, target, table, 0);
+    }
+
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): whether the comprehension reads `it`, the table it builds
+    static bool comprehensionReadsTable(AstExprTableComprehension* expr)
+    {
+        struct Visitor : AstVisitor
+        {
+            AstLocal* table = nullptr;
+            bool found = false;
+
+            bool visit(AstNode*) override
+            {
+                return !found;
+            }
+
+            bool visit(AstExprLocal* node) override
+            {
+                found = found || node->local == table;
+                return false;
+            }
+        };
+
+        if (!expr->it)
+            return false;
+
+        Visitor visitor;
+        visitor.table = expr->it;
+        expr->loop->visit(&visitor);
+        return visitor.found;
     }
 
     // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the trip count of a numeric for whose bounds and step are
@@ -7753,7 +7791,7 @@ struct Compiler
         uint8_t key = stat->key ? compileExprAuto(stat->key, rs) : kInvalidReg;
         uint8_t value = compileExprAuto(stat->value, rs);
 
-        if (!stat->key)
+        if (!stat->key && !frame.appendsByLength)
         {
             bytecode.emitABC(LOP_APPENDTABLE, frame.table, value, frame.counter);
             return;
@@ -7763,7 +7801,15 @@ struct Compiler
         bytecode.emitAD(LOP_JUMPXEQKNIL, value, 0);
         bytecode.emitAux(0);
 
-        if (stat->accumulate)
+        if (!stat->key)
+        {
+            // `it` can change the table's length, so the next element goes after whatever is there (table.insert's rule)
+            uint8_t index = allocReg(stat, 1u);
+            bytecode.emitABC(LOP_LENGTH, index, frame.table, 0);
+            emitAddOne(stat, index, index);
+            bytecode.emitABC(LOP_SETTABLE, value, frame.table, index);
+        }
+        else if (stat->accumulate)
             compileComprehensionAccumulate(stat, frame.table, key, value);
         else
             bytecode.emitABC(LOP_SETTABLE, value, frame.table, key);
@@ -7792,24 +7838,30 @@ struct Compiler
             bytecode.emitAux(0);
         }
 
+        emitAddOne(stat, counter, counter);
+
+        if (!knownValue)
+            patchJump(stat, skipLabel, bytecode.emitLabel());
+    }
+
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): `target = source + 1`
+    void emitAddOne(AstNode* node, uint8_t target, uint8_t source)
+    {
         int32_t one = bytecode.addConstantNumber(1.0);
         if (one < 0)
-            CompileError::raise(stat->location, "Exceeded constant limit; simplify the code to compile");
+            CompileError::raise(node->location, "Exceeded constant limit; simplify the code to compile");
 
         if (one <= 255)
         {
-            bytecode.emitABC(LOP_ADDK, counter, counter, uint8_t(one));
+            bytecode.emitABC(LOP_ADDK, target, source, uint8_t(one));
         }
         else
         {
             RegScope rs(this);
-            uint8_t step = allocReg(stat, 1u);
+            uint8_t step = allocReg(node, 1u);
             bytecode.emitABC(LOP_LOADN, step, 1, 0);
-            bytecode.emitABC(LOP_ADD, counter, counter, step);
+            bytecode.emitABC(LOP_ADD, target, source, step);
         }
-
-        if (!knownValue)
-            patchJump(stat, skipLabel, bytecode.emitLabel());
     }
 
     // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): `[key] op= value`. The key's current value is combined
@@ -12009,6 +12061,9 @@ struct Compiler
         uint8_t counter;
         // The loop whose header sizes the table with PRESIZETABLE, or null when the table isn't sized at runtime.
         AstStat* presizeLoop;
+        // An array comprehension that reads `it` appends at `#it + 1` instead of through `counter`, which only
+        // APPENDTABLE would keep up to date.
+        bool appendsByLength = false;
     };
     std::vector<ComprehensionFrame> comprehensionFrames;
 

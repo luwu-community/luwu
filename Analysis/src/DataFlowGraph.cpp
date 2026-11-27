@@ -1591,6 +1591,15 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTableComprehension* c)
     DfgScope* inner = makeChildScope();
     {
         PushScope ps{scopeStack, inner};
+
+        if (c->it)
+        {
+            DefId def = defArena->freshCell(c->it, c->it->location);
+            graph.localDefs[c->it] = def;
+            currentScope()->bindings[c->it] = def;
+            captures[c->it].allVersions.push_back(def);
+        }
+
         visit(c->loop);
     }
 

@@ -3614,7 +3614,10 @@ void TypeChecker::checkMatch(const ScopePtr& scope, const Location& location, co
 // the loop is checked, and the expression is `any`.
 WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExprTableComprehension& expr)
 {
-    check(childScope(scope, expr.location), *expr.loop);
+    ScopePtr loopScope = childScope(scope, expr.location);
+    if (expr.it)
+        loopScope->bindings[expr.it] = {anyType, expr.it->location};
+    check(loopScope, *expr.loop);
     return WithPredicate{anyType};
 }
 

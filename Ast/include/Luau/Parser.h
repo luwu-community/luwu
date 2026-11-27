@@ -960,6 +960,7 @@ private:
     AstName nameSelf;
     AstName nameSelfClass;
     AstName nameOf;
+    AstName nameIt;
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the globals and functions `is` / `implements`
     // call, and a `match` subject's hidden name
     AstName nameClass;

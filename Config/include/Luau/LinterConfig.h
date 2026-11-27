@@ -4,6 +4,7 @@
 #include "Luau/Location.h"
 
 #include <bitset>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -127,6 +128,9 @@ struct LintWarning
     // Luwu: report it quietly. An editor shows it with the lowest severity (an LSP hint) and leaves it out of its list of
     // problems.
     bool hint = false;
+    // Luwu: a second location the warning is about, which an editor shows as information there with `noteText`
+    std::optional<Location> noteLocation;
+    std::string noteText;
 
     static const char* getName(Code code);
     static Code parseName(const char* name);
