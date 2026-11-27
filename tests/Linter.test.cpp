@@ -3984,7 +3984,8 @@ local smth = math.random() > 0.5
 local succ, result = if smth then pcall(f, 1, 2) else nil, nil
 local x = if smth then one() elseif succ then three() else (three())
 local y = if smth then rest() else nil
-return succ, result, x, y
+local z = if smth then string.gsub("a", "a", "b") elseif succ then ("a"):gsub("a", "b") else utf8.len("a")
+return succ, result, x, y, z
 )");
 
     std::vector<LintWarning> found;
@@ -3992,7 +3993,8 @@ return succ, result, x, y
         if (warning.code == LintWarning::Code_DiscardedValues)
             found.push_back(warning);
 
-    // `one()` gives one value, and the parentheses around the last `three()` silence it
+    // `one()` gives one value, the parentheses around the last `three()` silence it, and `gsub` and `utf8.len` are called
+    // for their first values
     REQUIRE_EQ(found.size(), 3);
     CHECK_EQ(
         found[0].text,
