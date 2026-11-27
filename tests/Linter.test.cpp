@@ -3984,6 +3984,48 @@ return two(), t, u, v, a, b, c
     CHECK_EQ(found[5].location.begin.line, 19);
 }
 
+// Luwu: `and` and `or` give one value, so a call on the right of one keeps only its first where the last value of a list would
+// keep them all
+TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedValuesReportsCallsOnTheRightOfAndOr")
+{
+    LintResult result = lint(R"(
+local function two(): (number, string)
+    return 1, "a"
+end
+local function use(...: any) end
+local cached: number? = nil
+use(cached or two())
+use(cached and two())
+use(cached or (two()))
+use(two() or 1)
+use(cached or two(), 1)
+local a = cached or two()
+local b, c = cached or two()
+local t = { cached or two() }
+local u = { cached or two(), 1 }
+local i = string.find("a,b", ",") or 4
+return cached or two(), a, b, c, t, u, i
+)");
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : result.warnings)
+        if (warning.code == LintWarning::Code_DiscardedValues)
+            found.push_back(warning);
+
+    // parentheses, a call on the left, a value with a name for only one value, and a binary expression before another value
+    // (which keeps one value anyway) aren't reported
+    REQUIRE_EQ(found.size(), 4);
+    CHECK_EQ(
+        found[0].text,
+        "This call is truncated to its first value at runtime because 'or' gives one value. If this is intentional, wrap 'two()' in "
+        "parentheses to silence"
+    );
+    CHECK_EQ(found[0].location, Location({6, 14}, {6, 19}));
+    CHECK(found[1].text.find("because 'and' gives one value") != std::string::npos);
+    CHECK_EQ(found[2].location.begin.line, 12);
+    CHECK_EQ(found[3].location.begin.line, 13);
+}
+
 // The warnings of `code` in `result`, in order
 static std::vector<LintWarning> warningsOf(const LintResult& result, LintWarning::Code code)
 {
