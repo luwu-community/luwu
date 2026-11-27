@@ -511,10 +511,16 @@ private:
     AstExpr* parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait);
 
     // Luwu ok operators: `x?.y`, `x?:m()` and `x?[k]` steps, `a ? b` and `x ?= v`
+    bool okQuestionTouchesValue();
+    bool okStepTokenFollows(bool touching);
     bool okStepFollows();
+    bool spacedOkStepFollows();
+    bool okTestFollows();
     bool okCoalesceFollows();
     bool okAssignFollows();
     AstExpr* parseOkStep(Position start, AstExpr* expr);
+    AstExpr* parseOkTest(Position start, AstExpr* expr);
+    void reportOkFallbackSpacing(const Location& question);
     AstExpr* parseOkCoalesce(const Location& start, AstExpr* left);
     AstStat* parseOkAssign(AstExpr* initial);
 

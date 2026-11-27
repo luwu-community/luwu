@@ -201,6 +201,7 @@ private:
     DataFlowResult visitExpr(AstExprInstantiate* i);
     DataFlowResult visitExpr(AstExprTry* t);
     DataFlowResult visitExpr(AstExprOkStep* o);
+    DataFlowResult visitExpr(AstExprOkTest* o);
     DataFlowResult visitExpr(AstExprOkChain* o);
     DataFlowResult visitExpr(AstExprOkCoalesce* o);
     DataFlowResult visitExpr(AstExprError* error);

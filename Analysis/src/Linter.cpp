@@ -241,6 +241,7 @@ static bool similar(AstExpr* lhs, AstExpr* rhs)
     // Luwu try expressions: `try` runs its expression to catch what it raises, so two are never the same check
     CASE(AstExprTry) return false;
     CASE(AstExprOkStep) return similar(le->expr, re->expr);
+    CASE(AstExprOkTest) return similar(le->expr, re->expr);
     CASE(AstExprOkChain) return similar(le->expr, re->expr);
     CASE(AstExprOkCoalesce) return similar(le->left, re->left) && similar(le->right, re->right);
     else

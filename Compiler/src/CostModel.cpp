@@ -234,6 +234,10 @@ struct CostVisitor : AstVisitor
         {
             return model(expr->expr) + 2;
         }
+        else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
+        {
+            return model(expr->expr) + 1;
+        }
         else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
         {
             return model(expr->expr) + 1;

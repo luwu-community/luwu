@@ -552,6 +552,7 @@ private:
     Inference check(const ScopePtr& scope, AstExprInstantiate* explicitTypeInstantiation);
     Inference check(const ScopePtr& scope, AstExprTry* tryExpr);
     Inference check(const ScopePtr& scope, AstExprOkStep* step);
+    Inference check(const ScopePtr& scope, AstExprOkTest* test);
     Inference check(const ScopePtr& scope, AstExprOkChain* chain);
     Inference check(const ScopePtr& scope, AstExprOkCoalesce* coalesce, std::optional<TypeId> expectedType);
     // Luwu ok operators: the part of `ty` that's ok (`ok`), or the part that isn't. `nil`, `none` and values whose

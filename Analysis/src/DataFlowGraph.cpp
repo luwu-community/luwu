@@ -1102,6 +1102,8 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
             return visitExpr(t);
         else if (auto o = e->as<AstExprOkStep>())
             return visitExpr(o);
+        else if (auto o = e->as<AstExprOkTest>())
+            return visitExpr(o);
         else if (auto o = e->as<AstExprOkChain>())
             return visitExpr(o);
         else if (auto o = e->as<AstExprOkCoalesce>())
@@ -1391,6 +1393,13 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTry* t)
 
 // Luwu ok operators: nothing refines through a chain or a `?`
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprOkStep* o)
+{
+    visitExpr(o->expr);
+
+    return {defArena->freshCell(Symbol{}, o->location), nullptr};
+}
+
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprOkTest* o)
 {
     visitExpr(o->expr);
 

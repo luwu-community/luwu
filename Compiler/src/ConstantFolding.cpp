@@ -1092,6 +1092,10 @@ struct ConstantVisitor : AstVisitor
         {
             analyze(expr->expr);
         }
+        else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
+        {
+            analyze(expr->expr);
+        }
         else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
         {
             analyze(expr->expr);

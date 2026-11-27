@@ -6982,6 +6982,16 @@ struct Compiler
         return jumpLabel;
     }
 
+    // Luwu ok operators: `x?` as a boolean, true when x isn't ok
+    void compileExprOkTest(AstExprOkTest* expr, uint8_t target)
+    {
+        RegScope rs(this);
+        uint8_t reg = allocReg(expr, 1u);
+        compileExprTemp(expr->expr, reg);
+        bytecode.emitABC(LOP_OKTEST, reg, reg, 0);
+        bytecode.emitABC(LOP_NOT, target, reg, 0);
+    }
+
     // Luwu ok operators: `x?` in a chain. compileExprOkChain moves a failed step's value into the chain's target at the
     // chain's end.
     void compileExprOkStep(AstExprOkStep* expr, uint8_t target)
@@ -8336,6 +8346,10 @@ struct Compiler
         else if (AstExprOkStep* expr = node->as<AstExprOkStep>())
         {
             compileExprOkStep(expr, target);
+        }
+        else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
+        {
+            compileExprOkTest(expr, target);
         }
         else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
         {

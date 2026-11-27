@@ -591,6 +591,18 @@ struct AstJsonEncoder : public AstVisitor
         );
     }
 
+    void write(class AstExprOkTest* node)
+    {
+        writeNode(
+            node,
+            "AstExprOkTest",
+            [&]()
+            {
+                PROP(expr);
+            }
+        );
+    }
+
     void write(class AstExprOkChain* node)
     {
         writeNode(
@@ -1486,6 +1498,12 @@ struct AstJsonEncoder : public AstVisitor
     }
 
     bool visit(class AstExprOkStep* node) override
+    {
+        write(node);
+        return false;
+    }
+
+    bool visit(class AstExprOkTest* node) override
     {
         write(node);
         return false;

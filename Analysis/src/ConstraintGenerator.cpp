@@ -6146,6 +6146,8 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExpr* expr, std::
         result = check(scope, tryExpr);
     else if (auto step = expr->as<AstExprOkStep>())
         result = check(scope, step);
+    else if (auto test = expr->as<AstExprOkTest>())
+        result = check(scope, test);
     else if (auto chain = expr->as<AstExprOkChain>())
         result = check(scope, chain);
     else if (auto coalesce = expr->as<AstExprOkCoalesce>())
@@ -6698,6 +6700,17 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkStep* step)
         okChainFallbacks.back().push_back(refineOk(scope, step->location, ty, /* ok= */ false));
 
     return Inference{refineOk(scope, step->location, ty, /* ok= */ true)};
+}
+
+// Luwu ok operators: `x?` is a boolean. When it's true, x is the part that isn't ok, and otherwise its ok part.
+Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkTest* test)
+{
+    TypeId ty = check(scope, test->expr).ty;
+
+    TypeId okTy = refineOk(scope, test->location, ty, /* ok= */ true);
+    TypeId notOkTy = refineOk(scope, test->location, ty, /* ok= */ false);
+    RefinementId refinement = refinementArena.proposition(dfg->getRefinementKey(test->expr), notOkTy, okTy);
+    return Inference{builtinTypes->booleanType, refinement};
 }
 
 // Luwu ok operators: a chain is the type of its last step, or what any failed step gives

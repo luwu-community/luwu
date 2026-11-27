@@ -856,6 +856,11 @@ struct Printer
             visualize(*a->expr);
             writer.symbol("?");
         }
+        else if (const auto& a = expr.as<AstExprOkTest>())
+        {
+            visualize(*a->expr);
+            writer.symbol("?");
+        }
         else if (const auto& a = expr.as<AstExprOkChain>())
         {
             visualize(*a->expr);

@@ -7381,6 +7381,26 @@ AstExpr* Parser::parsePrimaryExpr(bool asStatement)
             expr = parseOkStep(start, expr);
             hasOkSteps = true;
         }
+        else if (spacedOkStepFollows())
+        {
+            const Lexeme& step = lexer.lookahead();
+            report(
+                Location(lexer.current().location, step.location),
+                "Remove the space after '?': a chain step is written 'x?%c'",
+                char(step.type)
+            );
+            expr = parseOkStep(start, expr);
+            hasOkSteps = true;
+        }
+        // Luwu ok operators: `x?` written against x, the test for a value that isn't ok. A chain before it ends there, so `a?.b?` tests what
+        // the whole chain gives.
+        else if (okTestFollows())
+        {
+            if (hasOkSteps)
+                expr = allocator.alloc<AstExprOkChain>(Location(start, expr->location.end), expr);
+            hasOkSteps = false;
+            expr = parseOkTest(start, expr);
+        }
         else if (lexer.current().type == ':')
         {
             expr = parseMethodCall(start, expr);
@@ -7421,15 +7441,67 @@ AstExpr* Parser::parsePrimaryExpr(bool asStatement)
     return expr;
 }
 
-// Luwu ok operators: a `?` right before a step's `.`, `:` or `[`. `.5` is one number token: `x ?.5` stays `x ? .5`.
+// Luwu ok operators: spacing decides what a `?` is. Written against the value before it, `x?` is postfix: the ok test, or
+// with `.`, `:` or `[` against it a chain step (`x?.y`). With a space before it, `x ? y` is the fallback.
+bool Parser::okQuestionTouchesValue()
+{
+    return lexer.current().type == '?' && lexer.current().location.begin == lexer.previousLocation().end;
+}
+
+// Luwu ok operators: the `.`, `:` or `[` of a chain step after the `?`, written against it (`touching`) or after a space.
+// `.5` is one number token, so `x?.5` isn't a step.
+bool Parser::okStepTokenFollows(bool touching)
+{
+    const Lexeme& next = lexer.lookahead();
+    bool stepToken = next.type == '.' || next.type == ':' || next.type == '[';
+    bool touches = next.location.begin == lexer.current().location.end;
+    return stepToken && touches == touching;
+}
+
 bool Parser::okStepFollows()
 {
-    if (lexer.current().type != '?')
-        return false;
+    return okQuestionTouchesValue() && okStepTokenFollows(/* touching= */ true);
+}
 
+// Luwu ok operators: `x? .y`, a chain step with a space in it
+bool Parser::spacedOkStepFollows()
+{
+    return okQuestionTouchesValue() && okStepTokenFollows(/* touching= */ false);
+}
+
+// Luwu ok operators: `x?` as the ok test. `x?= v` is the ok assignment, like `x ?= v`.
+bool Parser::okTestFollows()
+{
     const Lexeme& next = lexer.lookahead();
-    bool stepFollows = next.type == '.' || next.type == ':' || next.type == '[';
-    return stepFollows && next.location.begin == lexer.current().location.end;
+    bool assignment = next.type == '=' && next.location.begin == lexer.current().location.end;
+    return okQuestionTouchesValue() && !assignment;
+}
+
+// Luwu ok operators: whether `l` starts a value, so `x?y` was meant as the fallback `x ? y`
+static bool startsOkFallback(const Lexeme& l)
+{
+    switch (int(l.type))
+    {
+    case Lexeme::Name:
+    case Lexeme::Number:
+    case Lexeme::QuotedString:
+    case Lexeme::RawString:
+    case Lexeme::InterpStringBegin:
+    case Lexeme::InterpStringSimple:
+    case Lexeme::ReservedNil:
+    case Lexeme::ReservedTrue:
+    case Lexeme::ReservedFalse:
+    case Lexeme::ReservedNot:
+    case Lexeme::ReservedFunction:
+    case Lexeme::Dot3:
+    case '(':
+    case '{':
+    case '-':
+    case '#':
+        return true;
+    default:
+        return false;
+    }
 }
 
 bool Parser::okCoalesceFollows()
@@ -7456,11 +7528,58 @@ AstExpr* Parser::parseOkStep(Position start, AstExpr* expr)
     return allocator.alloc<AstExprOkStep>(Location(start, question.end), expr);
 }
 
+// Luwu ok operators: `x?` is true when x isn't ok
+AstExpr* Parser::parseOkTest(Position start, AstExpr* expr)
+{
+    Location question = lexer.current().location;
+    checkLuwuFeature(question, kOkOperatorsFeature, FFlag::DebugLuwuOkOperators);
+    nextLexeme();
+
+    // `x?y`: the fallback has spaces on both sides of its `?`, as `x or y` does
+    const Lexeme& next = lexer.current();
+    if (next.location.begin == question.end && startsOkFallback(next))
+    {
+        report(question, "Put spaces around '?' to give a fallback: 'x ? y'");
+        AstExpr* right = parseExpr();
+        return allocator.alloc<AstExprOkCoalesce>(Location(start, right->location.end), expr, right, question.begin);
+    }
+
+    return allocator.alloc<AstExprOkTest>(Location(start, question.end), expr);
+}
+
+// Luwu ok operators: reports what follows the fallback `?` at `question` when it's written like a postfix one: a chain
+// step after it (`x ?.y`, `x ? .y`), which it skips, or a value against it (`x ?y`)
+void Parser::reportOkFallbackSpacing(const Location& question)
+{
+    const Lexeme& next = lexer.current();
+    bool touches = next.location.begin == question.end;
+
+    // `x ? .(a, b)` is a fallback with a bundle
+    bool stepToken = next.type == '.' || next.type == ':' || next.type == '[';
+    bool bundleFollows = next.type == '.' && (lexer.lookahead().type == '(' || lexer.lookahead().type == '{');
+    if (stepToken && !bundleFollows)
+    {
+        report(
+            Location(question, next.location),
+            "%s: a chain step is written 'x?%c'",
+            touches ? "Remove the space before '?'" : "Remove the spaces around '?'",
+            char(next.type)
+        );
+        nextLexeme();
+        return;
+    }
+
+    if (touches && startsOkFallback(next))
+        report(question, "Put a space after '?' to give a fallback: 'x ? y'");
+}
+
 AstExpr* Parser::parseOkCoalesce(const Location& start, AstExpr* left)
 {
-    Position opPosition = lexer.current().location.begin;
-    checkLuwuFeature(lexer.current().location, kOkOperatorsFeature, FFlag::DebugLuwuOkOperators);
+    Location question = lexer.current().location;
+    Position opPosition = question.begin;
+    checkLuwuFeature(question, kOkOperatorsFeature, FFlag::DebugLuwuOkOperators);
     nextLexeme();
+    reportOkFallbackSpacing(question);
 
     AstExpr* right = parseExpr();
 
@@ -7675,6 +7794,10 @@ AstExpr* Parser::parseAssertionExpr()
 {
     Location start = lexer.current().location;
     AstExpr* expr = parseSimpleExpr();
+
+    // Luwu ok operators: the ok test of a literal or a function (`nil?`), which parsePrimaryExpr's suffixes don't see
+    if (okTestFollows())
+        expr = parseOkTest(start.begin, expr);
 
     if (lexer.current().type == Lexeme::DoubleColon)
     {

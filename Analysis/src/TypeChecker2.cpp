@@ -3087,6 +3087,8 @@ void TypeChecker2::visit(AstExpr* expr, ValueContext context)
         return visit(e->expr, ValueContext::RValue);
     else if (auto e = expr->as<AstExprOkStep>())
         return visit(e->expr, ValueContext::RValue);
+    else if (auto e = expr->as<AstExprOkTest>())
+        return visit(e->expr, ValueContext::RValue);
     else if (auto e = expr->as<AstExprOkChain>())
         return visit(e->expr, ValueContext::RValue);
     else if (auto e = expr->as<AstExprOkCoalesce>())

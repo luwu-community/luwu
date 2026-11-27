@@ -282,9 +282,9 @@ do
     const pick = true
     assert((nil ? if pick then "yes" else "no") == "yes")
 
-    -- `x ?.5` is a coalesce with the number `.5`, and `x ?[[a]]` one with a long string
-    assert((nil ?.5) == 0.5)
-    assert((nil ?[[a]]) == "a")
+    -- a fallback that's a number or a long string
+    assert((nil ? 0.5) == 0.5)
+    assert((nil ? [[a]]) == "a")
 
     -- a method call on a coalesced value needs parentheses
     const word = "abc"
@@ -572,6 +572,32 @@ do
         end
     end
     assert(misses == 100)
+end
+
+-- `x?` written against its value is true when the value isn't ok
+class FalseOk
+    public __ok = false
+end
+
+do
+    assert(nil? == true)
+    assert(none? == true)
+    assert(1? == false)
+    assert(false? == false)
+    assert(FalseOk()? == true)
+    assert((Err("e"))? == true)
+    assert(Ok(1)? == false)
+
+    const t = { a = { b = nil } }
+    assert(t?.a? == false)
+    assert(t?.a?.b? == true)
+
+    local calls = 0
+    local function count(): number
+        calls += 1
+        return calls
+    end
+    assert(not count()? and calls == 1)
 end
 
 return "OK"

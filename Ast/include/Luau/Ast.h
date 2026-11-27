@@ -896,6 +896,20 @@ public:
     AstExpr* expr;
 };
 
+// Luwu ok operators: `x?` written against x, which is true when x isn't ok (its `__ok`), the way a type `X?` adds the
+// values that aren't ok: `if x? then return end`
+class AstExprOkTest : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprOkTest)
+
+    AstExprOkTest(const Location& location, AstExpr* expr);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* expr;
+};
+
 // Luwu ok operators: a chain with AstExprOkStep steps in it, `a?.b.c` or `a?:m()?.x`. A failed step skips the rest of
 // the chain. Parentheses end a chain: `(a?.b).c` indexes whatever `a?.b` gave.
 class AstExprOkChain : public AstExpr
@@ -2166,6 +2180,10 @@ public:
         return visit(static_cast<AstExpr*>(node));
     }
     virtual bool visit(class AstExprOkStep* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprOkTest* node)
     {
         return visit(static_cast<AstExpr*>(node));
     }

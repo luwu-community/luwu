@@ -665,6 +665,18 @@ void AstExprOkStep::visit(AstVisitor* visitor)
         expr->visit(visitor);
 }
 
+AstExprOkTest::AstExprOkTest(const Location& location, AstExpr* expr)
+    : AstExpr(ClassIndex(), location)
+    , expr(expr)
+{
+}
+
+void AstExprOkTest::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+        expr->visit(visitor);
+}
+
 AstExprOkChain::AstExprOkChain(const Location& location, AstExpr* expr)
     : AstExpr(ClassIndex(), location)
     , expr(expr)

@@ -77,7 +77,7 @@ TEST_CASE_FIXTURE(Fixture, "coalescing_binds_looser_than_or_and_groups_to_the_ri
     AstStatBlock* block = parse(R"(
         local a = x or y ? z
         local b = x ? y ? z
-        local c = x ?.5
+        local c = x ? 0.5
         local d = -x ? 1
     )");
     REQUIRE(block);
@@ -91,7 +91,6 @@ TEST_CASE_FIXTURE(Fixture, "coalescing_binds_looser_than_or_and_groups_to_the_ri
     CHECK(b->left->is<AstExprGlobal>());
     CHECK(b->right->is<AstExprOkCoalesce>());
 
-    // `.5` is a number, so this isn't a step
     AstExprOkCoalesce* c = localValue(block, 2)->as<AstExprOkCoalesce>();
     REQUIRE(c);
     CHECK(c->right->is<AstExprConstantNumber>());
@@ -99,6 +98,50 @@ TEST_CASE_FIXTURE(Fixture, "coalescing_binds_looser_than_or_and_groups_to_the_ri
     AstExprOkCoalesce* d = localValue(block, 3)->as<AstExprOkCoalesce>();
     REQUIRE(d);
     CHECK(d->left->is<AstExprUnary>());
+}
+
+// Luwu ok operators: written against its value, `x?` is the ok test or a chain step; with a space before it, the fallback
+TEST_CASE_FIXTURE(Fixture, "spacing_decides_what_a_question_mark_is")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    AstStatBlock* block = parse(R"(
+        local a = x?
+        local b = not x? and y?
+        local c = t?.a?
+        local d = x ? y
+        x?= 1
+    )");
+    REQUIRE(block);
+
+    CHECK(localValue(block, 0)->is<AstExprOkTest>());
+
+    AstExprBinary* b = localValue(block, 1)->as<AstExprBinary>();
+    REQUIRE(b);
+    AstExprUnary* notX = b->left->as<AstExprUnary>();
+    REQUIRE(notX);
+    CHECK(notX->expr->is<AstExprOkTest>());
+    CHECK(b->right->is<AstExprOkTest>());
+
+    // the test is of the whole chain before it
+    AstExprOkTest* c = localValue(block, 2)->as<AstExprOkTest>();
+    REQUIRE(c);
+    CHECK(c->expr->is<AstExprOkChain>());
+
+    CHECK(localValue(block, 3)->is<AstExprOkCoalesce>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_question_mark_spaced_on_one_side_is_an_error")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    matchParseError("local a = x?y", "Put spaces around '?' to give a fallback: 'x ? y'");
+    matchParseError("local a = x ?y", "Put a space after '?' to give a fallback: 'x ? y'");
+    matchParseError("local a = x ?.5", "Put a space after '?' to give a fallback: 'x ? y'");
+    matchParseError("local a = x? .y", "Remove the space after '?': a chain step is written 'x?.'");
+    matchParseError("local a = x ?.y", "Remove the space before '?': a chain step is written 'x?.'");
+    matchParseError("local a = x ? .y", "Remove the spaces around '?': a chain step is written 'x?.'");
+    matchParseError("local a = x ? [1]", "Remove the spaces around '?': a chain step is written 'x?['");
 }
 
 TEST_CASE_FIXTURE(Fixture, "ok_assignments_and_chain_calls_are_statements")
@@ -341,6 +384,42 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_values_whose_ok_is_
     CHECK_EQ(toString(requireType("kept")), "Maybe | number");
 }
 
+// Luwu ok operators: `x?` is a boolean that narrows x like a truthiness test: to the part that isn't ok when it's true,
+// and to the ok part when it's false
+TEST_CASE_FIXTURE(BuiltinsFixture, "the_ok_test_narrows_both_ways")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function f(x: number?, r: Result<number, string>)
+            local ok = x?
+            if x? then
+                local empty: nil = x
+            else
+                local sure: number = x
+            end
+            if r? then
+                local failed: Err<string> = r
+                return
+            end
+            local value: number = r.value
+            print(ok)
+        end
+        local ok = (nil :: number?)?
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("ok")), "boolean");
+}
+
 // Luwu ok operators: after `x ?= v`, x is its old value's ok part or v, and v is checked like `x = v`
 TEST_CASE_FIXTURE(BuiltinsFixture, "ok_assignment_narrows_its_target")
 {
@@ -429,6 +508,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_ok_operators")
     checkTypewriting(*this, before, "print(t?.a ? 3)", after);
     checkTypewriting(*this, before, "print(s?:upper())", after);
     checkTypewriting(*this, before, "local c = t?[\"a\"]?.b", after);
+    checkTypewriting(*this, before, "local d = n? and t?", after);
+    checkTypewriting(*this, before, "if n? then print(1) end", after);
 }
 
 TEST_SUITE_END();
