@@ -7749,6 +7749,38 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "unreachable_and_todo_return_never")
     LUAU_REQUIRE_ERROR_COUNT(1, needsMessage);
 }
 
+// Luwu structured runtime errors: a variant that carries a value is generic over it, so `Error.NotFound(path)` is an
+// `Error.NotFound<string>`, and its trailing positions can be left out
+TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local missing = Error.NotFound("a.txt")
+        local anything = Error.NotFound()
+        local overflow = Error.Overflow(300, "u8")
+        local full = Error.Overflow(true)
+        local range = Error.OutOfRange(10, 1, 3)
+        local typed: Error.NotFound<string> = missing
+        local wrong: Error.NotFound<number> = missing
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+    CHECK_EQ(toString(requireType("missing")), "NotFound<string>");
+    CHECK(toString(requireType("anything")).find("NotFound<") == 0);
+    CHECK_EQ(toString(requireType("overflow")), "Overflow<number, string>");
+    CHECK(toString(requireType("full")).find("Overflow<boolean, ") == 0);
+    CHECK_EQ(toString(requireType("range")), "OutOfRange<number>");
+}
+
 // Luwu try expressions: `try expr` is a Result of expr's type, with an unknown error
 TEST_CASE_FIXTURE(BuiltinsFixture, "try_expression_is_a_result")
 {
