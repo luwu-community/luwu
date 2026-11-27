@@ -186,14 +186,14 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "it_has_the_type_of_the_table_being_built")
     CheckResult result = check(R"(
         --!strict
         local words = { "ant", "bee" }
-        local groups = {
+        local groups: { [string]: { string } } = {
             for _, w in words do
                 local group = it[w] or {}
                 table.insert(group, w)
                 give [w] = group
         }
         local fib: { number } = { for i = 1, 10 give if i <= 2 then 1 else it[i - 1] + it[i - 2] }
-        local typed: { [string]: { string } } = groups
+        local first: { string }? = groups.ant
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
