@@ -5614,6 +5614,7 @@ local v = { two(), x = 1 }
 local a, b = two(), 1
 local c = two(), 1
 a, b = two(), 1
+use(string.gsub(string.gsub("a b", " ", ""), "-", ""), ("a"):gsub("a", "b"), utf8.len("a"), 1)
 return two(), t, u, v, a, b, c
 )");
 
@@ -5622,8 +5623,8 @@ return two(), t, u, v, a, b, c
         if (warning.code == LintWarning::Code_DiscardedValues)
             found.push_back(warning);
 
-    // parentheses, the last value, a call giving one value, and `local c = two(), 1` (whose `c` takes only one) aren't
-    // reported
+    // parentheses, the last value, a call giving one value, `local c = two(), 1` (whose `c` takes only one), and `gsub`
+    // and `utf8.len`, whose second values are seldom used, aren't reported
     REQUIRE_EQ(found.size(), 6);
     CHECK_EQ(found[0].text, "A value after this call truncates it to its first return, discarding 1 value. Wrap in parentheses to silence");
     CHECK_EQ(found[0].location, Location({8, 4}, {8, 9}));
@@ -5631,7 +5632,7 @@ return two(), t, u, v, a, b, c
     CHECK_EQ(found[2].location.begin.line, 14);
     CHECK_EQ(found[3].location.begin.line, 15);
     CHECK_EQ(found[4].location.begin.line, 17);
-    CHECK_EQ(found[5].location.begin.line, 18);
+    CHECK_EQ(found[5].location.begin.line, 19);
 }
 
 // The warnings of `code` in `result`, in order
