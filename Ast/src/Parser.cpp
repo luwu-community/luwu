@@ -9706,7 +9706,14 @@ AstStatBlock* Parser::parseMatchArmBlock()
 bool Parser::skipArmBeingTyped(bool report, const char* message)
 {
     const Lexeme& next = lexer.current();
-    if (next.type != Lexeme::Name || next.location.begin.line <= lexer.previousLocation().end.line)
+    if (next.type != Lexeme::Name)
+        return false;
+
+    // The keyword starts a later line, or ends the line the last arm is on: `then 1 el` while `else` is typed
+    bool startsLine = next.location.begin.line > lexer.previousLocation().end.line;
+    const Lexeme& after = lexer.lookahead();
+    bool endsLine = after.type == Lexeme::Eof || after.location.begin.line > next.location.end.line;
+    if (!startsLine && !endsLine)
         return false;
 
     std::string_view typed = next.name;
