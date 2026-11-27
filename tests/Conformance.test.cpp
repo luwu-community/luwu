@@ -6788,7 +6788,7 @@ return filled, after_filled, after_empty, after_collected, after_abandoned_mark
         lua_setglobal(L, "step");
 
         size_t bytecodeSize = 0;
-        char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+        char* bytecode = luwu_compile(source.data(), source.size(), nullptr, &bytecodeSize);
         int result = luau_load(L, "=TablePresizing", bytecode, bytecodeSize, 0);
         free(bytecode);
         REQUIRE(result == LUA_OK);
