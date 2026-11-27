@@ -339,6 +339,43 @@ TEST_CASE_FIXTURE(Fixture, "ok_assignment_initializes_a_local")
     CHECK(result.warnings.empty());
 }
 
+// `?` and chains give one value, so a call keeping only its first where the last value of a list would keep them all is
+// DiscardedValues
+TEST_CASE_FIXTURE(BuiltinsFixture, "coalescing_and_chains_truncate_calls_in_a_lint")
+{
+    ScopedFastFlag ok{FFlag::DebugLuwuOkOperators, true};
+
+    LintResult result = lint(R"(
+local function two(): (number, string)
+    return 1, "a"
+end
+local t = { two = two }
+local res: number? = nil
+local function a() return res ? two() end
+local function b() return res ? res ? two() end
+local function c() return t?.two() end
+local function d() return res ? (two()) end
+local function e() return (t?.two())?.x end
+local x = res ? two()
+return a, b, c, d, e, x
+)");
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : result.warnings)
+        if (warning.code == LintWarning::Code_DiscardedValues)
+            found.push_back(warning);
+
+    // parentheses silence, an index uses one value anyway, and `x` takes one value
+    REQUIRE_EQ(found.size(), 3);
+    CHECK_EQ(
+        found[0].text,
+        "This call is truncated to its first value at runtime because '?' gives one value. If this is intentional, wrap 'two()' in "
+        "parentheses to silence"
+    );
+    CHECK_EQ(found[1].location.begin.line, 7);
+    CHECK(found[2].text.find("because a '?' chain gives one value") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_ok_operators")
 {
     ScopedFastFlag sffs[] = {

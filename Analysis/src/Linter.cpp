@@ -7804,6 +7804,17 @@ private:
             checkOperand(binary->right, "'or'");
         else if (binary && binary->op == AstExprBinary::And)
             checkOperand(binary->right, "'and'");
+        // Luwu ok operators: `res ? default()` and a chain ending in a call (`a?.b()`) give one value too. `?` groups to
+        // the right, so `a ? b ? f()` checks the `?` on its right.
+        else if (AstExprOkCoalesce* coalesce = expr->as<AstExprOkCoalesce>())
+        {
+            if (coalesce->right->is<AstExprOkCoalesce>())
+                checkLast(coalesce->right);
+            else
+                checkOperand(coalesce->right, "'?'");
+        }
+        else if (AstExprOkChain* chain = expr->as<AstExprOkChain>())
+            checkOperand(chain->expr, "a '?' chain");
     }
 
     // An argument list, a return or a table constructor uses every value its last item gives
