@@ -40,6 +40,9 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         visitor.use(OP_A(inst));
         visitor.use(OP_B(inst));
         break;
+    case IrCmd::OK_TEST:
+        visitor.use(OP_A(inst));
+        break;
     case IrCmd::CMP_TAG:
         visitor.maybeUse(OP_A(inst));
         break;
