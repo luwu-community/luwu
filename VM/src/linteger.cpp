@@ -16,10 +16,8 @@
 #include <string.h>
 
 static const char* const kModeNames[] = {"int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
-static const int kModeWidths[] = {0, 8, 8, 16, 16, 32, 32, 64, 64};
 
 static_assert(sizeof(kModeNames) / sizeof(kModeNames[0]) == IntegerMode_U64 + 1, "one name per IntegerMode");
-static_assert(sizeof(kModeWidths) / sizeof(kModeWidths[0]) == IntegerMode_U64 + 1, "one width per IntegerMode");
 
 // The bits in a bigint's digit
 static const int kDigitBits = 64;
@@ -33,7 +31,9 @@ const char* luaZ_modename(IntegerMode mode)
 int luaZ_modewidth(IntegerMode mode)
 {
     LUAU_ASSERT(mode <= IntegerMode_U64);
-    return kModeWidths[mode];
+    // The sized modes come in signed and unsigned pairs of 8, 16, 32 and 64 bits. Arithmetic instead of a table
+    // keeps gcc 16 from reporting reads past a table's end for modes that don't exist.
+    return mode == IntegerMode_Dynamic ? 0 : 8 << ((mode - 1) / 2);
 }
 
 static int countleadingzeros(uint64_t value)
