@@ -11,6 +11,7 @@ namespace Luau
 {
 class AstNode;
 class AstStatBlock;
+struct AstMatchArm;
 
 struct PrettyPrintResult
 {
@@ -21,6 +22,10 @@ struct PrettyPrintResult
 
 std::string toString(AstNode* node);
 void dump(AstNode* node);
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case` arm's head up to its first `when` or `then`,
+// without the `_` placeholders it doesn't need (`case _ is Cat` prints as `case is Cat`). The arm must have a pattern.
+std::string toStringCaseHead(const AstMatchArm& arm);
 
 // Never fails on a well-formed AST
 std::string prettyPrint(AstStatBlock& block);
