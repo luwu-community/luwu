@@ -9391,10 +9391,7 @@ AstExpr* Parser::makePatternCheck(AstExpr* value, const Pattern& pattern, const 
     AstExpr* tested = value;
     if (!readOnce)
     {
-        Binding binding(Name(nameMatched, value->location));
-        binding.isConst = true;
-        AstLocal* hidden = pushLocal(binding);
-        declaration = allocator.alloc<AstStatLocal>(value->location, copy({hidden}), copy({value}), std::nullopt, true);
+        AstLocal* hidden = hideTestedValue(value, declaration);
         tested = allocator.alloc<AstExprLocal>(value->location, hidden, /* upvalue= */ false);
         retargetTestedValue(test, value, tested);
     }
@@ -9408,6 +9405,24 @@ AstExpr* Parser::makePatternCheck(AstExpr* value, const Pattern& pattern, const 
     }
 
     restoreLocals(localsBegin);
+    return declareBefore(declaration, test, start);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a hidden local holding `value`, for a test that reads the
+// value more than once. Its declaration goes to `declaration`, and the caller restores the locals.
+AstLocal* Parser::hideTestedValue(AstExpr* value, AstStatLocal*& declaration)
+{
+    Binding binding(Name(nameMatched, value->location));
+    binding.isConst = true;
+    AstLocal* hidden = pushLocal(binding);
+    declaration = allocator.alloc<AstStatLocal>(value->location, copy({hidden}), copy({value}), std::nullopt, true);
+    return hidden;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `test` as a `do` expression that runs `declaration`
+// first, or `test` itself when there's no declaration
+AstExpr* Parser::declareBefore(AstStatLocal* declaration, AstExpr* test, const Location& start)
+{
     if (!declaration)
         return test;
 

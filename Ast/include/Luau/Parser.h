@@ -611,6 +611,8 @@ private:
     void recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<size_t>& continues);
     bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain);
     bool checkCaseBindingName(const Name& name);
+    AstLocal* hideTestedValue(AstExpr* value, AstStatLocal*& declaration);
+    AstExpr* declareBefore(AstStatLocal* declaration, AstExpr* test, const Location& start);
     AstExpr* parseCasePattern(AstLocal* subject);
     AstExpr* parseCaseAlternative(AstLocal* subject, bool reportMissingIs);
     AstExprCall* makeGlobalCall(AstName library, std::optional<AstName> function, const Location& location, std::initializer_list<AstExpr*> args);
