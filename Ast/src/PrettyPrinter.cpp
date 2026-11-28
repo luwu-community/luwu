@@ -46,7 +46,7 @@ struct Writer
     virtual ~Writer() {}
 
     virtual void advance(const Position&) = 0;
-    // Luwu: moves to `newPos` without writing the source before it, which is being left out
+    // Luwu: moves to `newPos` without writing the source it skips
     virtual void skipTo(const Position& newPos) = 0;
     virtual void newline() = 0;
     virtual void space() = 0;

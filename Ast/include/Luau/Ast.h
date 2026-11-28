@@ -2106,7 +2106,7 @@ struct AstMatchArm
     // Visits the condition (see AstExprIfElse::visitCondition); nothing for `else`
     void visitCondition(AstVisitor* visitor) const;
 
-    // The `_` of `case _ is P`, which binds nothing that `case is P` doesn't, or nothing when the arm has no such `_`
+    // The `_` in `case _ is P` that `case is P` can do without, or nothing when the arm has no such `_`
     std::optional<Location> unneededPlaceholder() const;
 
     // The arm's pattern: the test after `case [name]`, with alternatives joined by `|` (`case is A | is B`), or null

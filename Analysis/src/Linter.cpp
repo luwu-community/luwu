@@ -10793,9 +10793,21 @@ private:
         for (const Location& placeholder : placeholders)
         {
             if (quotable)
-                emitWarning(*context, LintWarning::Code_UnneededPlaceholder, placeholder, "This placeholder isn't needed here; you can write '%s'", rewritten.c_str());
+            {
+                emitWarning(
+                    *context,
+                    LintWarning::Code_UnneededPlaceholder,
+                    placeholder,
+                    "This placeholder isn't needed here; you can write '%s'",
+                    rewritten.c_str()
+                );
+            }
             else
-                emitWarning(*context, LintWarning::Code_UnneededPlaceholder, placeholder, "This placeholder isn't needed here; remove the '_' before 'is'");
+            {
+                emitWarning(
+                    *context, LintWarning::Code_UnneededPlaceholder, placeholder, "This placeholder isn't needed here; remove the '_' before 'is'"
+                );
+            }
         }
     }
 
