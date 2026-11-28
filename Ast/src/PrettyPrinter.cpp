@@ -46,7 +46,7 @@ struct Writer
     virtual ~Writer() {}
 
     virtual void advance(const Position&) = 0;
-    // Luwu: moves to `newPos` without writing the source before it, which is being left out
+    // Luwu: moves to `newPos` without writing the source it skips
     virtual void skipTo(const Position& newPos) = 0;
     virtual void newline() = 0;
     virtual void space() = 0;
@@ -341,8 +341,8 @@ struct Printer
 
     // Luwu Destructuring (rfcs/destructuring.md): `[name].{field: T, key as name: T, key as [name].{...}: T}: T` or
     // `[name].(name: T, [name].{...}: T)`, from the source form the parser kept.
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `element` says the pattern is an element of a
-    // positional or array pattern, where a `_` before `is` isn't needed (`Cat(is string)`)
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `element` is true for an element of a positional or
+    // array pattern. Only there can a `_` before `is` be left out (`Cat(is string)`).
     void visualizeDestructuring(const AstDestructurePattern& pattern, bool element = false)
     {
         if (pattern.local->name != kDestructuredLocalName)
@@ -398,7 +398,7 @@ struct Printer
             for (const AstDestructureField& element : pattern.fields)
             {
                 elementComma();
-                // the alternatives of a pattern share the locals they bind, which are where the first alternative binds them
+                // a pattern's alternatives share their locals, whose locations are in the first alternative
                 advance(element.keyLocation.begin);
                 visualizeDestructuring(element.target, /* element= */ true);
             }
