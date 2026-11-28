@@ -378,6 +378,7 @@ private:
 
     // prefixexp -> NAME | '(' expr ')'
     AstExpr* parsePrefixExpr();
+    AstExpr* parseParenthesizedValueList(Position start, AstExpr* first);
 
     // primaryexp -> prefixexp { `.' NAME | `[' exp `]' | TypeInstantiation | `:' NAME [TypeInstantiation] funcargs | funcargs }
     AstExpr* parsePrimaryExpr(bool asStatement);
@@ -643,6 +644,9 @@ private:
     // Luwu: the line of the last "Incomplete statement" error. A word still being typed (`n o` on the way to `n or`)
     // splits into several statements on one line, and only the first is reported.
     std::optional<unsigned> incompleteStatementLine;
+
+    // Luwu: where the parentheses around a return statement's first value open, for the error on `return (a, b)`
+    Position returnValueParen = Position::missing();
 
     DenseHashMap<AstName, Location> declaredExportBindings;
     bool hasModuleReturn = false;
