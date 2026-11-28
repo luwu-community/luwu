@@ -341,21 +341,36 @@ struct Printer
 
     // Luwu Destructuring (rfcs/destructuring.md): `[name].{field: T, key as name: T, key as [name].{...}: T}: T` or
     // `[name].(name: T, [name].{...}: T)`, from the source form the parser kept.
-    void visualizeDestructuring(const AstDestructurePattern& pattern)
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `element` says the pattern is an element of a
+    // positional or array pattern, where a `_` before `is` isn't needed (`Cat(is string)`)
+    void visualizeDestructuring(const AstDestructurePattern& pattern, bool element = false)
     {
         if (pattern.local->name != kDestructuredLocalName)
         {
             advance(pattern.local->location.begin);
             writer.identifier(pattern.local->name.value);
         }
+        else if (pattern.placeholder && element && pattern.test && withoutPlaceholders)
+        {
+            skipPlaceholder(*pattern.placeholder, pattern.test->keywordLocation.begin);
+        }
+        else if (pattern.placeholder)
+        {
+            advance(pattern.placeholder->begin);
+            writer.identifier("_");
+        }
 
         visualizeDestructurePattern(pattern);
     }
 
-    // The `.{...}` of a pattern, if any, then the annotation on the local it binds.
+    // The `.{...}` of a pattern, if any, then the pattern the value is tested with and the annotation on the local it binds.
     void visualizeDestructurePattern(const AstDestructurePattern& pattern)
     {
         visualizeDestructureFields(pattern);
+
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `name is <pattern>`
+        if (pattern.test)
+            visualize(*pattern.test);
 
         if (writeTypes && pattern.local->annotation)
         {
@@ -364,13 +379,16 @@ struct Printer
         }
     }
 
-    void visualizeDestructureFields(const AstDestructurePattern& pattern)
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a class pattern's fields (`Cat(name)`, `Pod {x}`) have
+    // no `.`. A bundle pattern ending in `..` is `openEnded`, and `rest` is the name after `.. as`.
+    void visualizeDestructureFields(const AstDestructurePattern& pattern, bool dot = true, bool openEnded = false, AstLocal* rest = nullptr)
     {
         if (!pattern.location)
             return;
 
         advance(pattern.location->begin);
-        writer.symbol(".");
+        if (dot)
+            writer.symbol(".");
 
         if (pattern.positional || pattern.array)
         {
@@ -380,7 +398,23 @@ struct Printer
             for (const AstDestructureField& element : pattern.fields)
             {
                 elementComma();
-                visualizeDestructuring(element.target);
+                // the alternatives of a pattern share the locals they bind, which are where the first alternative binds them
+                advance(element.keyLocation.begin);
+                visualizeDestructuring(element.target, /* element= */ true);
+            }
+
+            if (openEnded)
+            {
+                elementComma();
+                writer.space();
+                writer.symbol("..");
+            }
+            if (rest)
+            {
+                writer.space();
+                writer.keyword("as");
+                advance(rest->location.begin);
+                writer.identifier(rest->name.value);
             }
 
             advanceBefore(pattern.location->end, 1);
@@ -420,6 +454,11 @@ struct Printer
                 {
                     advance(field.target.local->location.begin);
                     writer.identifier(field.target.local->name.value);
+                }
+                else if (field.target.placeholder)
+                {
+                    advance(field.target.placeholder->begin);
+                    writer.identifier("_");
                 }
             }
 
@@ -676,7 +715,16 @@ struct Printer
         }
         else if (const auto& a = expr.as<AstExprCall>())
         {
-            visualize(*a->func);
+            // Luwu bundles: the callee `.(a, b)` calls isn't in the source
+            if (a->fromDotPositional)
+            {
+                advance(a->location.begin);
+                writer.symbol(".");
+            }
+            else
+            {
+                visualize(*a->func);
+            }
 
             const auto cstNode = lookupCstNode<CstExprCall>(a);
 
@@ -1015,7 +1063,18 @@ struct Printer
         }
         else if (const auto& a = expr.as<AstExprMatch>())
         {
-            visualizeMatchSubject(a->subject);
+            // Luwu ok operators: `value ? case ...`
+            if (a->okPosition)
+            {
+                visualize(*a->subject.value);
+                advance(*a->okPosition);
+                writer.symbol("?");
+            }
+            else
+            {
+                visualizeMatchSubject(a->subject);
+            }
+
             for (const AstMatchArm& arm : a->arms)
             {
                 visualizeMatchArmHead(arm);
@@ -1103,13 +1162,7 @@ struct Printer
                     advance(generic->forLocation.begin);
                     writer.keyword("for");
 
-                    CommaSeparatorInserter varComma(writer, cstNode ? cstNode->varsCommaPositions.begin() : nullptr);
-                    for (size_t i = 0; i < generic->vars.size; i++)
-                    {
-                        varComma();
-                        bool hasColon = cstNode && cstNode->varsAnnotationColonPositions.size > i;
-                        visualize(*generic->vars.data[i], hasColon ? cstNode->varsAnnotationColonPositions.data[i] : Position::missing());
-                    }
+                    visualizeLoopVars(*generic, cstNode);
 
                     advance(generic->inLocation.begin);
                     writer.keyword("in");
@@ -2399,60 +2452,6 @@ struct Printer
             LUAU_ASSERT(!"visualizeBlock was expecting an AstStatBlock");
     }
 
-    // Luwu Destructuring (rfcs/destructuring.md): `[export] type .{A, B as C} = module`, from the source form the parser
-    // kept on the first alias.
-    void visualizeTypeDestructuring(const AstStatTypeAlias& first)
-    {
-        const AstTypeDestructure& pattern = *first.destructure;
-
-        if (first.exported)
-            writer.keyword("export");
-
-        advance(first.typeLocation.begin);
-        writer.keyword("type");
-
-        advance(pattern.location.begin);
-        writer.symbol(".");
-        writer.symbol("{");
-
-        CommaSeparatorInserter comma(writer, nullptr);
-        for (const AstTypeDestructureField& field : pattern.fields)
-        {
-            const AstTypeReference* reference = field.alias->destructuredReference();
-            LUAU_ASSERT(reference);
-
-            comma();
-            advance(reference->nameLocation.begin);
-            writer.identifier(reference->name.value);
-
-            if (field.asLocation)
-            {
-                advance(field.asLocation->begin);
-                writer.keyword("as");
-                advance(field.alias->nameLocation.begin);
-                writer.identifier(field.alias->name.value);
-            }
-        }
-
-        if (pattern.closed)
-        {
-            advanceBefore(pattern.location.end, 1);
-            writer.symbol("}");
-        }
-
-        if (!pattern.equalsLocation)
-            return;
-
-        advance(pattern.equalsLocation->begin);
-        writer.symbol("=");
-
-        if (pattern.module != kParseNameError)
-        {
-            advance(pattern.moduleLocation.begin);
-            writer.identifier(pattern.module.value);
-        }
-    }
-
     // Luwu Destructuring (rfcs/destructuring.md): a `for ... in` loop's variables. A destructured one prints its pattern.
     void visualizeLoopVars(const AstStatForIn& loop, const CstStatForIn* cstNode)
     {
@@ -2473,7 +2472,8 @@ struct Printer
     }
 
     // Luwu If Local (rfcs/control-flow/if-local.md): prints a loop's `when` chain, if its body holds one (AstStatFor::whenGuard),
-    // and returns the block as written.
+    // and returns the block as written. Destructured fields at the start of the body print with the loop's bindings, and
+    // print nothing themselves.
     AstStatBlock* visualizeLoopWhen(AstStatBlock& body, AstStatIf* guard)
     {
         if (!guard)
@@ -2517,6 +2517,13 @@ struct Printer
             writer.identifier(alternative.tag.value);
         else if (alternative.operand)
             visualize(*alternative.operand);
+
+        // Luwu Destructuring (rfcs/destructuring.md): what the alternative binds, `.(a, b)` for a bundle
+        if (alternative.fields)
+        {
+            bool dot = alternative.kind == AstPatternAlternative::Bundle;
+            visualizeDestructureFields(*alternative.fields, dot, alternative.openEnded, alternative.rest);
+        }
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an arm up to its value or block, as written:
@@ -2570,7 +2577,7 @@ struct Printer
     }
 
     // Luwu If Local (rfcs/control-flow/if-local.md): a `when` chain prints clause by clause. A binding prints through its
-    // declaration.
+    // declaration, which also prints a destructuring pattern back as written.
     void visualizeIfCondition(AstExpr& condition, const AstArray<AstIfClause>& clauses)
     {
         if (clauses.size == 0)
@@ -2585,6 +2592,9 @@ struct Printer
             if (clause.fromPattern)
                 continue;
 
+            if (clause.declaration && clause.declaration->destructuredFrom)
+                continue;
+
             if (clause.whenLocation)
             {
                 advance(clause.whenLocation->begin);
@@ -2595,6 +2605,60 @@ struct Printer
                 visualize(static_cast<AstStat&>(*clause.declaration));
             else
                 visualize(*clause.expr);
+        }
+    }
+
+    // Luwu Destructuring (rfcs/destructuring.md): `[export] type .{A, B as C} = module`, from the source form the parser
+    // kept on the first alias.
+    void visualizeTypeDestructuring(const AstStatTypeAlias& first)
+    {
+        const AstTypeDestructure& pattern = *first.destructure;
+
+        if (first.exported)
+            writer.keyword("export");
+
+        advance(first.typeLocation.begin);
+        writer.keyword("type");
+
+        advance(pattern.location.begin);
+        writer.symbol(".");
+        writer.symbol("{");
+
+        CommaSeparatorInserter comma(writer, nullptr);
+        for (const AstTypeDestructureField& field : pattern.fields)
+        {
+            const AstTypeReference* reference = field.alias->destructuredReference();
+            LUAU_ASSERT(reference);
+
+            comma();
+            advance(reference->nameLocation.begin);
+            writer.identifier(reference->name.value);
+
+            if (field.asLocation)
+            {
+                advance(field.asLocation->begin);
+                writer.keyword("as");
+                advance(field.alias->nameLocation.begin);
+                writer.identifier(field.alias->name.value);
+            }
+        }
+
+        if (pattern.closed)
+        {
+            advanceBefore(pattern.location.end, 1);
+            writer.symbol("}");
+        }
+
+        if (!pattern.equalsLocation)
+            return;
+
+        advance(pattern.equalsLocation->begin);
+        writer.symbol("=");
+
+        if (pattern.module != kParseNameError)
+        {
+            advance(pattern.moduleLocation.begin);
+            writer.identifier(pattern.module.value);
         }
     }
 
@@ -2806,7 +2870,31 @@ struct Printer
     void visualizeTypeAnnotation(AstType& typeAnnotation)
     {
         advance(typeAnnotation.location.begin);
-        if (const auto& a = typeAnnotation.as<AstTypeReference>())
+        if (const auto& a = typeAnnotation.as<AstTypeReference>(); a && a->fromDotPositional)
+        {
+            // Luwu bundles: `.(A, B)` names its class nowhere in the source
+            const auto cstNode = lookupCstNode<CstTypeReference>(a);
+            CommaSeparatorInserter comma(writer, cstNode ? cstNode->parametersCommaPositions.begin() : nullptr);
+
+            writer.symbol(".");
+            if (cstNode)
+                advance(cstNode->openParametersPosition);
+            writer.symbol("(");
+            for (auto o : a->parameters)
+            {
+                comma();
+                if (o.type)
+                    visualizeTypeAnnotation(*o.type);
+                else if (o.typePack)
+                    visualizeTypePackAnnotation(*o.typePack, false);
+            }
+
+            if (cstNode)
+                maybeAdvanceAndWrite(cstNode->closeParametersPosition, ")");
+            else
+                writer.symbol(")");
+        }
+        else if (const auto& a = typeAnnotation.as<AstTypeReference>())
         {
             const auto cstNode = lookupCstNode<CstTypeReference>(a);
 
@@ -3268,6 +3356,22 @@ std::string toStringCaseHead(const AstMatchArm& arm)
     printer.withoutPlaceholders = true;
     printer.visualizeCaseBinding(arm);
     printer.visualize(*arm.pattern());
+
+    return writer.str();
+}
+
+std::string toStringWithoutPlaceholders(AstNode* node)
+{
+    StringWriter writer;
+    writer.pos = node->location.begin;
+
+    Printer printer(writer, CstNodeMap{nullptr});
+    printer.writeTypes = true;
+    printer.withoutPlaceholders = true;
+    if (AstExpr* expr = node->asExpr())
+        printer.visualize(*expr);
+    else if (AstStat* stat = node->asStat())
+        printer.visualize(*stat);
 
     return writer.str();
 }
