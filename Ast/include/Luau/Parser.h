@@ -1047,6 +1047,8 @@ private:
         // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `name is <pattern>` in a pattern after `is`,
         // which tests the bound value
         std::shared_ptr<Pattern> test;
+        // The `_` written in place of the name (`_ is Some(x)`), which binds nothing
+        std::optional<Location> placeholder;
         // `.(a, b)` after `is`, which tests for a bundle of that many values. `..` after the elements (`openEnded`)
         // allows more, and `.. as rest` binds them as a bundle.
         bool bundle = false;

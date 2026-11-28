@@ -251,6 +251,27 @@ assert(unbox(Box(false)) == "plain false")
 assert(unbox(Box(.(1, 2))) == "pair 1 2")
 assert(unbox(Box(.(1, 2, 3))) == "other")
 
+-- `is <pattern>` in a position tests the value there and binds nothing, like `_ is <pattern>`
+local function nested(b: unknown): string
+    return match b
+        case is Box(is Box(inner is string)) then `boxed {inner}`
+        case is Box(_ is Box(inner is number)) then `numbered {inner}`
+        case is Box(is not nil) then "full"
+        else "empty"
+end
+assert(nested(Box(Box("foo"))) == "boxed foo")
+assert(nested(Box(Box(1))) == "numbered 1")
+assert(nested(Box(2)) == "full")
+assert(nested(Box(nil)) == "empty")
+if Box(1) is Box(is string) then
+    error("1 isn't a string")
+end
+if Box(Box(true)) is Box(is Box(is)) then
+    assert(is == true)
+else
+    error("a lone 'is' in a position binds")
+end
+
 local function aged(p: unknown): string
     return match p
         case is Segment(from is Point(x, y), to is not nil) when x == y then `diagonal from {x}`

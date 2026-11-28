@@ -2781,6 +2781,35 @@ print(cat.1, screen.1.2)
 
 LUAU_FASTFLAG(DebugLuwuBundles)
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern prints back what it binds and tests, `_`
+// placeholders included
+TEST_CASE("prettyPrint_pattern_fields")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    std::string code = R"(
+local function f(r)
+    if r is Cat(is string, _ is number, age) then
+        return age
+    end
+    return match r
+        case is Box { inner as _ is Some(x) } then x
+        case is Box { inner is Cat(name) } then name
+        case is .(is string, .. as rest) then rest
+        case is .(a, ..) then a
+        case b is vector { x, y } | Cat(x, y) then x + y
+        else nil
+end
+)";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 TEST_CASE("prettyPrint_dot_positional_values")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuDestructuring, true}, {FFlag::DebugLuwuBundles, true}};
@@ -3397,6 +3426,26 @@ local function f(v)
             return "one"
         end
     end
+end
+)";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case is A | is B` prints its `|` back, not an `or`
+TEST_CASE("prettyPrint_case_arm_alternatives")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    std::string code = R"(
+local function f(v)
+    return match v
+        case _ is 1 | "uno" | is "one" then 1
+        case _ is string | is number when v ~= 0 then 2
+        else 2
 end
 )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);

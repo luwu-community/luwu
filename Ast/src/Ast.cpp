@@ -874,6 +874,29 @@ void AstMatchArm::visitCondition(AstVisitor* visitor) const
         visitIfCondition(condition, clauses, visitor);
 }
 
+AstExpr* AstMatchArm::pattern() const
+{
+    if (kind != Case || !condition)
+        return nullptr;
+
+    // the first alternative of `case is A | is B` is the left end of the `or`s joining them
+    AstExpr* first = condition;
+    while (AstExprBinary* joined = first->as<AstExprBinary>())
+        first = joined->left;
+
+    AstExprMatchPattern* test = first->as<AstExprMatchPattern>();
+    bool testsSubject = test && !test->value;
+    return testsSubject ? condition : nullptr;
+}
+
+std::optional<Location> AstMatchArm::unneededPlaceholder() const
+{
+    bool placeholder = binding && binding->name == "_";
+    if (!placeholder || !pattern())
+        return std::nullopt;
+    return binding->location;
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the header's declaration (or the tested local), then
 // each arm's condition and value or block
 static void visitMatch(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms, AstVisitor* visitor)

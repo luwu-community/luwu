@@ -46,6 +46,8 @@ struct Writer
     virtual ~Writer() {}
 
     virtual void advance(const Position&) = 0;
+    // Luwu: moves to `newPos` without writing the source before it, which is being left out
+    virtual void skipTo(const Position& newPos) = 0;
     virtual void newline() = 0;
     virtual void space() = 0;
     virtual void maybeSpace(const Position& newPos, int reserve) = 0;
@@ -77,6 +79,12 @@ struct StringWriter : Writer
 
         if (pos.column < newPos.column)
             write(std::string(newPos.column - pos.column, ' '));
+    }
+
+    void skipTo(const Position& newPos) override
+    {
+        if (pos < newPos)
+            pos = newPos;
     }
 
     void maybeSpace(const Position& newPos, int reserve) override
@@ -305,6 +313,9 @@ struct Printer
     }
 
     bool writeTypes = false;
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): leave out each `_` a pattern doesn't need
+    // (`case _ is Cat` prints as `case is Cat`)
+    bool withoutPlaceholders = false;
     Writer& writer;
     CstNodeMap cstNodeMap;
 
@@ -330,21 +341,36 @@ struct Printer
 
     // Luwu Destructuring (rfcs/destructuring.md): `[name].{field: T, key as name: T, key as [name].{...}: T}: T` or
     // `[name].(name: T, [name].{...}: T)`, from the source form the parser kept.
-    void visualizeDestructuring(const AstDestructurePattern& pattern)
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `element` says the pattern is an element of a
+    // positional or array pattern, where a `_` before `is` isn't needed (`Cat(is string)`)
+    void visualizeDestructuring(const AstDestructurePattern& pattern, bool element = false)
     {
         if (pattern.local->name != kDestructuredLocalName)
         {
             advance(pattern.local->location.begin);
             writer.identifier(pattern.local->name.value);
         }
+        else if (pattern.placeholder && element && pattern.test && withoutPlaceholders)
+        {
+            skipPlaceholder(*pattern.placeholder, pattern.test->keywordLocation.begin);
+        }
+        else if (pattern.placeholder)
+        {
+            advance(pattern.placeholder->begin);
+            writer.identifier("_");
+        }
 
         visualizeDestructurePattern(pattern);
     }
 
-    // The `.{...}` of a pattern, if any, then the annotation on the local it binds.
+    // The `.{...}` of a pattern, if any, then the pattern the value is tested with and the annotation on the local it binds.
     void visualizeDestructurePattern(const AstDestructurePattern& pattern)
     {
         visualizeDestructureFields(pattern);
+
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `name is <pattern>`
+        if (pattern.test)
+            visualize(*pattern.test);
 
         if (writeTypes && pattern.local->annotation)
         {
@@ -353,13 +379,16 @@ struct Printer
         }
     }
 
-    void visualizeDestructureFields(const AstDestructurePattern& pattern)
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a class pattern's fields (`Cat(name)`, `Pod {x}`) have
+    // no `.`. A bundle pattern ending in `..` is `openEnded`, and `rest` is the name after `.. as`.
+    void visualizeDestructureFields(const AstDestructurePattern& pattern, bool dot = true, bool openEnded = false, AstLocal* rest = nullptr)
     {
         if (!pattern.location)
             return;
 
         advance(pattern.location->begin);
-        writer.symbol(".");
+        if (dot)
+            writer.symbol(".");
 
         if (pattern.positional || pattern.array)
         {
@@ -369,7 +398,23 @@ struct Printer
             for (const AstDestructureField& element : pattern.fields)
             {
                 elementComma();
-                visualizeDestructuring(element.target);
+                // the alternatives of a pattern share the locals they bind, which are where the first alternative binds them
+                advance(element.keyLocation.begin);
+                visualizeDestructuring(element.target, /* element= */ true);
+            }
+
+            if (openEnded)
+            {
+                elementComma();
+                writer.space();
+                writer.symbol("..");
+            }
+            if (rest)
+            {
+                writer.space();
+                writer.keyword("as");
+                advance(rest->location.begin);
+                writer.identifier(rest->name.value);
             }
 
             advanceBefore(pattern.location->end, 1);
@@ -409,6 +454,11 @@ struct Printer
                 {
                     advance(field.target.local->location.begin);
                     writer.identifier(field.target.local->name.value);
+                }
+                else if (field.target.placeholder)
+                {
+                    advance(field.target.placeholder->begin);
+                    writer.identifier("_");
                 }
             }
 
@@ -949,8 +999,14 @@ struct Printer
         {
             visualize(*a->left);
 
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case is A | is B` joins its alternatives with an `or`
+            AstExprMatchPattern* alternative = a->right->as<AstExprMatchPattern>();
+            bool joinsCaseAlternatives = a->op == AstExprBinary::Or && alternative && !alternative->value;
+
             if (const auto cstNode = lookupCstNode<CstExprOp>(a))
                 advance(cstNode->opPosition);
+            else if (joinsCaseAlternatives)
+                writer.maybeSpace(a->right->location.begin, 2);
             else
             {
                 switch (a->op)
@@ -982,7 +1038,7 @@ struct Printer
                 }
             }
 
-            writer.symbol(toString(a->op));
+            writer.symbol(joinsCaseAlternatives ? "|" : toString(a->op));
 
             visualize(*a->right);
         }
@@ -1038,7 +1094,10 @@ struct Printer
             for (size_t i = 0; i < a->alternatives.size; ++i)
             {
                 if (i != 0)
+                {
+                    writer.maybeSpace(a->alternatives.data[i].location.begin, 2);
                     writer.symbol("|");
+                }
                 visualizePatternAlternative(a->alternatives.data[i]);
             }
         }
@@ -2458,6 +2517,13 @@ struct Printer
             writer.identifier(alternative.tag.value);
         else if (alternative.operand)
             visualize(*alternative.operand);
+
+        // Luwu Destructuring (rfcs/destructuring.md): what the alternative binds, `.(a, b)` for a bundle
+        if (alternative.fields)
+        {
+            bool dot = alternative.kind == AstPatternAlternative::Bundle;
+            visualizeDestructureFields(*alternative.fields, dot, alternative.openEnded, alternative.rest);
+        }
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an arm up to its value or block, as written:
@@ -2472,11 +2538,7 @@ struct Printer
         }
 
         if (arm.kind == AstMatchArm::Case)
-        {
-            writer.keyword("case");
-            if (arm.binding)
-                writer.identifier(arm.binding->name.value);
-        }
+            visualizeCaseBinding(arm);
 
         if (arm.clauses.size == 0)
         {
@@ -2489,7 +2551,29 @@ struct Printer
             visualizeIfCondition(*arm.condition, arm.clauses);
         }
 
+        if (arm.thenLocation)
+            advance(arm.thenLocation->begin);
         writer.keyword("then");
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case` and the name after it, if any
+    void visualizeCaseBinding(const AstMatchArm& arm)
+    {
+        writer.keyword("case");
+
+        std::optional<Location> placeholder = arm.unneededPlaceholder();
+        if (placeholder && withoutPlaceholders)
+            skipPlaceholder(*placeholder, arm.pattern()->location.begin);
+        else if (arm.binding)
+            writer.identifier(arm.binding->name.value);
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): leaves out a `_` and the space after it, up to `next`.
+    // The space before it stays, so the `is` after it isn't run into what comes before.
+    void skipPlaceholder(const Location& placeholder, const Position& next)
+    {
+        advance(placeholder.begin);
+        writer.skipTo(next);
     }
 
     // Luwu If Local (rfcs/control-flow/if-local.md): a `when` chain prints clause by clause. A binding prints through its
@@ -3256,6 +3340,38 @@ std::string toString(AstNode* node)
         printer.visualize(*exprNode);
     else if (auto typeNode = node->asType())
         printer.visualizeTypeAnnotation(*typeNode);
+
+    return writer.str();
+}
+
+std::string toStringCaseHead(const AstMatchArm& arm)
+{
+    LUAU_ASSERT(arm.pattern());
+
+    StringWriter writer;
+    writer.pos = arm.keywordLocation.begin;
+
+    Printer printer(writer, CstNodeMap{nullptr});
+    printer.writeTypes = true;
+    printer.withoutPlaceholders = true;
+    printer.visualizeCaseBinding(arm);
+    printer.visualize(*arm.pattern());
+
+    return writer.str();
+}
+
+std::string toStringWithoutPlaceholders(AstNode* node)
+{
+    StringWriter writer;
+    writer.pos = node->location.begin;
+
+    Printer printer(writer, CstNodeMap{nullptr});
+    printer.writeTypes = true;
+    printer.withoutPlaceholders = true;
+    if (AstExpr* expr = node->asExpr())
+        printer.visualize(*expr);
+    else if (AstStat* stat = node->asStat())
+        printer.visualize(*stat);
 
     return writer.str();
 }

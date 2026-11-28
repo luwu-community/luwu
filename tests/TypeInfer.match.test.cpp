@@ -1391,6 +1391,54 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundle_alternatives_narrow_by_size")
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is <pattern>` in a position narrows the value there
+// like `_ is <pattern>`, and the names inside it bind
+TEST_CASE_FIXTURE(ClassesFixture, "is_patterns_in_positions_narrow_and_bind")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class NotFound(public path: string)
+        end
+        class Failed(public problem: unknown)
+        end
+
+        local function path_of(r: Failed): string
+            if r is Failed(is NotFound(path)) then
+                return path
+            end
+            return match r
+                case is Failed(is string) then "message"
+                case is Failed(_ is NotFound(missing)) then missing
+                else ""
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    const char* before = R"(class NotFound(public path: string)
+end
+class Failed(public problem: unknown)
+end
+local function failure(): Failed
+    return Failed(NotFound("x"))
+end
+)";
+    checkTypewriting(*this, before, "local r = failure()\nif r is Failed(is NotFound(path)) then\n    print(path)\nend", kTypewriterAfter);
+    checkTypewriting(
+        *this,
+        before,
+        "local label = match failure()\n    case is Failed(is NotFound(path)) then path\n    else \"other\"",
+        kTypewriterAfter
+    );
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `_` in a pattern binds nothing, so the test that reads
 // its value isn't a read of a placeholder
 TEST_CASE_FIXTURE(Fixture, "a_placeholder_in_a_pattern_binds_nothing")
@@ -1536,6 +1584,35 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_with_case_arms_types_like_match")
     }
     if (result.errors.empty())
         CHECK_EQ(toString(requireType("loaded")), "string?");
+}
+
+// Luwu try expressions: `is <pattern>` in a result's position tests the error's variant without binding the error
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_is_patterns_in_result_positions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    const char* before = R"(local function read(path: string): Result<string, Error.NotFound<string>>
+    return Err(Error.NotFound(path))
+end
+)";
+    checkTypewriting(*this, before, "local r = read(\"x\")\nif r is Err(is Error.NotFound(path)) then\n    print(path)\nend", kTypewriterAfter);
+    checkTypewriting(
+        *this,
+        before,
+        "local label = match read(\"x\")\n    case is Err(is Error.NotFound(what)) then what\n    else \"other\"",
+        kTypewriterAfter
+    );
 }
 
 // Luwu try expressions: options and results destructure by position, and the payload of `Some`, `Ok` and `Err` is a

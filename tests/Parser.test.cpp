@@ -7239,6 +7239,69 @@ TEST_CASE_FIXTURE(Fixture, "type_group_with_cst")
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a visitor sees a pattern as it's written. Every read of a
 // local is written where it's read, and every name a pattern or a `case` binds is declared where it's written, so tools
 // that look things up by position (references, rename, hover) find what's there.
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is <pattern>` in a position tests the value there and
+// binds nothing, like `_ is <pattern>`. A name in a position always binds, `is` alone included.
+TEST_CASE_FIXTURE(Fixture, "is_patterns_in_positions_bind_nothing")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    ParseResult result = tryParse(R"(
+local Box, Foo, r = ...
+if r is Box(is Box(inner is string)) then print(inner) end
+if r is Box(_ is string) then end
+if r is Box(is not nil) then end
+if r is Box(is) then print(is) end
+if r is Box(Foo) then print(Foo) end
+)");
+    REQUIRE(result.errors.empty());
+
+    struct Patterns : AstVisitor
+    {
+        std::vector<AstExprMatchPattern*> found;
+
+        bool visit(AstExprMatchPattern* node) override
+        {
+            if (node->value)
+                found.push_back(node);
+            return true;
+        }
+    };
+    Patterns patterns;
+    result.root->visit(&patterns);
+    REQUIRE_EQ(patterns.found.size(), 5);
+
+    auto element = [&](size_t i) -> const AstDestructurePattern&
+    {
+        const AstDestructurePattern* fields = patterns.found[i]->alternatives.data[0].fields;
+        REQUIRE(fields);
+        REQUIRE_EQ(fields->fields.size, 1);
+        return fields->fields.data[0].target;
+    };
+
+    const AstDestructurePattern& tested = element(0);
+    CHECK_EQ(tested.local->name, kDestructuredLocalName);
+    REQUIRE(tested.test);
+    CHECK_FALSE(tested.placeholder);
+
+    const AstDestructurePattern& placeholder = element(1);
+    CHECK_EQ(placeholder.local->name, kDestructuredLocalName);
+    CHECK(placeholder.test);
+    REQUIRE(placeholder.placeholder);
+    CHECK_EQ(*placeholder.placeholder, Location(Position(3, 12), Position(3, 13)));
+
+    CHECK(element(2).test);
+    CHECK_EQ(element(3).local->name, "is");
+    CHECK_FALSE(element(3).test);
+    CHECK_EQ(element(4).local->name, "Foo");
+    CHECK_FALSE(element(4).test);
+}
+
 TEST_CASE_FIXTURE(Fixture, "patterns_hold_only_what_was_written")
 {
     ScopedFastFlag sffs[] = {

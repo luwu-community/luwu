@@ -3655,9 +3655,13 @@ void Parser::parseDestructureElements(DestructureTarget& target)
 }
 
 // target ::= Name [pattern] [`:' Type] | pattern [`:' Type]
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): in a pattern after `is`, a target can also be
+// `is <pattern>` with no name (`Err(is NotFound)`), which tests the value and binds nothing as `_ is <pattern>` does. A
+// lone `is` (`Err(is)`) is still a name.
 void Parser::parseDestructureTarget(DestructureTarget& target)
 {
-    if (lexer.current().type == Lexeme::Name)
+    bool testsWithoutName = parsingPattern && patternFollows();
+    if (lexer.current().type == Lexeme::Name && !testsWithoutName)
         target.name = parseName("variable name");
 
     if (lexer.current().type == '.')
@@ -3869,7 +3873,10 @@ void Parser::parseBindingTest(DestructureTarget& target)
 {
     // `_` binds nothing in a pattern (`inner as _ is Some(x)`): the value goes to a hidden local that only its test reads
     if (parsingPattern && target.name && target.name->name == "_")
+    {
+        target.placeholder = target.name->location;
         target.name.reset();
+    }
 
     if (parsingPattern && isPatternKeyword(lexer.current()))
     {
@@ -4000,6 +4007,7 @@ AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& 
     pattern.closed = target.closed;
     pattern.positional = target.positional;
     pattern.array = target.array;
+    pattern.placeholder = target.placeholder;
 
     TempVector<AstDestructureField> fields(scratchDestructureField);
 
@@ -12349,6 +12357,7 @@ AstDestructurePattern Parser::sourceDestructurePattern(const DestructureTarget& 
     pattern.closed = target.closed;
     pattern.positional = target.positional;
     pattern.array = target.array;
+    pattern.placeholder = target.placeholder;
 
     for (AstLocal* local : bound)
     {

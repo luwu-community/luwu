@@ -2,6 +2,7 @@
 #include "Luau/Linter.h"
 #include "Luau/BuiltinDefinitions.h"
 
+#include "ClassesFixture.h"
 #include "Fixture.h"
 #include "Typewriter.h"
 #include "ScopedFlags.h"
@@ -3536,6 +3537,206 @@ return f
     CHECK_EQ(warnings[0].location, Location(Position(5, 10), Position(5, 25)));
     CHECK_EQ(warnings[1].text, "Did you mean 'path == expected_path'?");
     CHECK_EQ(warnings[2].text, "Did you mean 'x == LIMIT'?");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "UnneededPlaceholder")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    LintResult result = lint(R"(
+class Cat(public name: string)
+end
+local function f(x: unknown)
+    return match x
+        case _ is Cat then 1
+        case _ is string | is number when x ~= 0 then 2
+        -- not reported: a placeholder with no pattern after it, and a name that binds
+        case _ when x == 3 then 3
+        case n is boolean then n
+        case _ then 4
+end
+local function g(x: unknown)
+    match x
+        case _ is nil then
+            print("nothing")
+    end
+end
+return f, g
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_UnneededPlaceholder);
+    REQUIRE_EQ(warnings.size(), 3);
+    CHECK_EQ(warnings[0].text, "This placeholder isn't needed here; you can write 'case is Cat'");
+    CHECK_EQ(warnings[0].location, Location(Position(5, 13), Position(5, 14)));
+    CHECK_EQ(warnings[1].text, "This placeholder isn't needed here; you can write 'case is string | is number'");
+    CHECK_EQ(warnings[2].text, "This placeholder isn't needed here; you can write 'case is nil'");
+    CHECK_EQ(warnings[2].location, Location(Position(14, 13), Position(14, 14)));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "UnneededPlaceholderInPositions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    LintResult result = lint(R"(
+class Foo(public value: unknown, public other: unknown)
+end
+local function f(x: unknown)
+    if x is Foo(_ is string, other) then
+        print(other)
+    end
+    -- not reported: a field's `as _`, and placeholders with no test after them
+    if x is Foo { value as _ is Foo(inner) } then
+        print(inner)
+    end
+    if x is Foo(_, count is number) then
+        print(count)
+    end
+    return match x
+        case _ is Foo(_ is string) then 1
+        else 2
+end
+return f
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_UnneededPlaceholder);
+    REQUIRE_EQ(warnings.size(), 3);
+    CHECK_EQ(warnings[0].text, "This placeholder isn't needed here; you can write 'x is Foo(is string, other)'");
+    CHECK_EQ(warnings[0].location, Location(Position(4, 16), Position(4, 17)));
+    CHECK_EQ(warnings[1].text, "This placeholder isn't needed here; you can write 'case is Foo(is string)'");
+    CHECK_EQ(warnings[1].location, Location(Position(15, 13), Position(15, 14)));
+    CHECK_EQ(warnings[2].text, "This placeholder isn't needed here; you can write 'case is Foo(is string)'");
+    CHECK_EQ(warnings[2].location, Location(Position(15, 22), Position(15, 23)));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "ArmPositionRead")
+{
+    // the names of a class's positions come from its type
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauSolverV2, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    LintResult result = lint(R"(
+class Cat(public name: string, public age: number)
+end
+local function f(x: unknown)
+    return match x
+        case c is Cat then c.1
+        else nil
+end
+local function g(x: unknown)
+    match x
+        case c is Cat when c.2 > 1 then
+            print(c, c.1)
+    end
+end
+local function h(x: unknown, name: string)
+    -- not reported: no position read, positions bound in the pattern already, and a name the pattern would hide
+    return match x
+        case c is Cat when c.name ~= "" then c.age
+        case c is Cat(n) then c.2
+        case c is Cat then c.1 .. name
+        else nil
+end
+return f, g, h
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_ArmPositionRead);
+    REQUIRE_EQ(warnings.size(), 3);
+    CHECK(warnings[0].hint);
+    CHECK_EQ(warnings[0].text, "Bind this position in the pattern as 'name': 'case is Cat(name)'");
+    CHECK_EQ(warnings[0].location, Location(Position(5, 27), Position(5, 30)));
+    CHECK_EQ(warnings[1].text, "Bind this position in the pattern as 'age': 'case c is Cat(name, age)'");
+    CHECK_EQ(warnings[2].text, "Bind this position in the pattern as 'name': 'case c is Cat(name, age)'");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "MatchTry")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    LintResult result = lint(R"(
+local function f(): number
+    return 1
+end
+local a = match try f()
+    case other then 1
+local b = try f()
+    case other then 1
+-- not reported: a named subject, a match statement, and a 'try' in parentheses
+local c = match const r = try f()
+    case other then r
+match try f()
+    case other then
+        print(other)
+end
+local d = match (try f())
+    case other then 1
+local e = match (try f()).value
+    case other then other
+match (try f()).error
+    case other then
+        print(other)
+end
+return a, b, c, d, e
+)");
+
+    std::vector<LintWarning> keywords = warningsWithCode(result, LintWarning::Code_MatchTry);
+    REQUIRE_EQ(keywords.size(), 1);
+    CHECK_EQ(keywords[0].text, "The 'match' keyword isn't needed in this position because 'try' automatically opens match arms");
+    CHECK_EQ(keywords[0].location, Location(Position(4, 10), Position(4, 15)));
+
+    std::vector<LintWarning> fields = warningsWithCode(result, LintWarning::Code_MatchTryField);
+    REQUIRE_EQ(fields.size(), 2);
+    CHECK_EQ(fields[0].text, "Pattern match on this 'try' directly instead of accessing its value");
+    CHECK_EQ(fields[0].location, Location(Position(17, 16), Position(17, 31)));
+    CHECK_EQ(fields[1].text, "Pattern match on this 'try' directly instead of accessing its error");
+}
+
+// Luwu try expressions: an error variant's positions have the names its class gives them
+TEST_CASE_FIXTURE(BuiltinsFixture, "ArmPositionReadOfAnErrorVariant")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauSolverV2, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    LintResult result = lint(R"(
+local function describe(problem: unknown)
+    return match problem
+        case err is Error.PermissionDenied then err.1
+        else nil
+end
+return describe
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_ArmPositionRead);
+    REQUIRE_EQ(warnings.size(), 1);
+    CHECK_EQ(warnings[0].text, "Bind this position in the pattern as 'what': 'case is Error.PermissionDenied(what)'");
 }
 
 TEST_CASE_FIXTURE(Fixture, "UnflippedGuardInAnIf")
