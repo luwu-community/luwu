@@ -267,6 +267,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
         return IrValueKind::Float;
     case IrCmd::NOT_ANY:
     case IrCmd::CMP_ANY:
+    case IrCmd::OK_TEST:
     case IrCmd::CMP_INT:
     case IrCmd::CMP_INT64:
     case IrCmd::CMP_TAG:
