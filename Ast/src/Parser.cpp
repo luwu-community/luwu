@@ -273,7 +273,9 @@ std::optional<std::string> classRefName(AstExpr* expr)
 
 } // namespace
 
-using AttributeArgumentsValidator = std::function<std::vector<std::pair<Location, std::string>>(Location, const AstArray<AstExpr*>&)>;
+// A plain function pointer keeps the attribute tables below constant-initialized. gcc 16 leaves part of a
+// namespace-scope table zeroed when its entries need dynamic initialization.
+using AttributeArgumentsValidator = std::vector<std::pair<Location, std::string>> (*)(Location, const AstArray<AstExpr*>&);
 
 struct AttributeEntry
 {
@@ -290,7 +292,7 @@ struct AttributeEntry
     // The record fields the attribute takes, ending in nullptr, for editors to offer; nullptr for an
     // attribute that takes no arguments. argsValidator is what enforces them.
     const char* const* argumentFields;
-    std::optional<AttributeArgumentsValidator> argsValidator;
+    AttributeArgumentsValidator argsValidator;
     // The arguments the attribute can't be written without, for editors to insert with its name; nullptr
     // when it needs none.
     const char* requiredArguments = nullptr;
@@ -2438,7 +2440,7 @@ std::optional<AstAttr::Type> Parser::validateAttribute(
 {
     // check if the attribute name is valid
     std::optional<AstAttr::Type> type;
-    std::optional<AttributeArgumentsValidator> argsValidator;
+    AttributeArgumentsValidator argsValidator = nullptr;
     AstAttr::Context allowedContexts = AstAttr::Context::None;
     const char* allowedPositionsHint = nullptr;
 
@@ -8099,7 +8101,7 @@ AstTypePack* Parser::parseReturnType()
 
 std::pair<CstExprConstantString::QuoteStyle, unsigned int> Parser::extractStringDetails()
 {
-    CstExprConstantString::QuoteStyle style;
+    CstExprConstantString::QuoteStyle style = CstExprConstantString::QuoteStyle::QuotedDouble;
     unsigned int blockDepth = 0;
 
     switch (lexer.current().type)
@@ -8199,7 +8201,7 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
 
             if ((lexer.current().type == Lexeme::RawString || lexer.current().type == Lexeme::QuotedString) && lexer.lookahead().type == ']')
             {
-                CstExprConstantString::QuoteStyle style;
+                CstExprConstantString::QuoteStyle style = CstExprConstantString::QuoteStyle::QuotedDouble;
                 unsigned int blockDepth = 0;
                 if (options.storeCstData)
                     std::tie(style, blockDepth) = extractStringDetails();
@@ -8722,7 +8724,7 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
     }
     else if (lexer.current().type == Lexeme::RawString || lexer.current().type == Lexeme::QuotedString)
     {
-        CstExprConstantString::QuoteStyle style;
+        CstExprConstantString::QuoteStyle style = CstExprConstantString::QuoteStyle::QuotedDouble;
         unsigned int blockDepth = 0;
         if (options.storeCstData)
             std::tie(style, blockDepth) = extractStringDetails();
@@ -14423,7 +14425,7 @@ AstExpr* Parser::parseString()
 {
     Location location = lexer.current().location;
 
-    AstExprConstantString::QuoteStyle style;
+    AstExprConstantString::QuoteStyle style = AstExprConstantString::QuoteStyle::QuotedSimple;
     switch (lexer.current().type)
     {
     case Lexeme::QuotedString:
@@ -14437,8 +14439,8 @@ AstExpr* Parser::parseString()
         LUAU_ASSERT(false && "Invalid string type");
     }
 
-    CstExprConstantString::QuoteStyle fullStyle;
-    unsigned int blockDepth;
+    CstExprConstantString::QuoteStyle fullStyle = CstExprConstantString::QuoteStyle::QuotedDouble;
+    unsigned int blockDepth = 0;
     if (options.storeCstData)
         std::tie(fullStyle, blockDepth) = extractStringDetails();
 
