@@ -4402,6 +4402,112 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_unreachable_and_todo")
     checkTypewriting(*this, before, "todo(\"the false case\")", after);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "TodoSilencesUnusedBindingsItCanSee")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+local function parse(text: string)
+    local tokens = {}
+    local function helper() end
+    if #text > 0 then
+        todo("parse it")
+    end
+    local after = 1
+end
+
+local function nested()
+    local outer = 1
+    local function inner()
+        todo()
+    end
+    return inner
+end
+
+local function sibling()
+    do
+        local inside = 1
+    end
+    todo()
+end
+
+return parse, nested, sibling
+)");
+
+    std::vector<std::string> unused;
+    for (const LintWarning& warning : result.warnings)
+    {
+        bool unusedBinding = warning.code == LintWarning::Code_LocalUnused || warning.code == LintWarning::Code_FunctionUnused;
+        if (unusedBinding)
+            unused.push_back(warning.text.substr(0, warning.text.find(';')));
+    }
+
+    // `after` comes after the call, `outer` only reaches it in a nested function and `inside`'s block ends before it
+    std::sort(unused.begin(), unused.end());
+    CHECK_EQ(
+        unused,
+        std::vector<std::string>{
+            "Variable 'after' is never used",
+            "Variable 'inside' is never used",
+            "Variable 'outer' is never used",
+        }
+    );
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "TodoListsEveryTodoWhenAskedFor")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    const char* source = R"(
+local function count(xs: { number }): number
+    todo("count")
+end
+local function sum(xs: { number }): number
+    todo()
+end
+local function g()
+    local todo = print
+    todo("a to-do list")
+end
+return count, sum, g
+)";
+
+    CHECK(warningsWithCode(lint(source), LintWarning::Code_Todo).empty());
+
+    std::vector<LintWarning> found = warningsWithCode(lint(std::string("--!lint Todo\n") + source), LintWarning::Code_Todo);
+    REQUIRE_EQ(found.size(), 2);
+    CHECK_EQ(found[0].location.begin.line, 3);
+    CHECK(found[0].text.find("count") != std::string::npos);
+    CHECK_EQ(found[1].location.begin.line, 6);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_a_todo_stub")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    const char* before = "--!lint Todo\nlocal function report(xs: { number })\n    ";
+    const char* after = "\nend\nreport({ 1 })\n";
+    checkTypewriting(*this, before, "todo(\"report\")", after);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsLuwuFunctionsInLuauFiles")
 {
     const std::string source = R"(
