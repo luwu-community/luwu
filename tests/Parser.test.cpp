@@ -43,6 +43,7 @@ LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(LuwuDecimalsNeedLeadingZero)
 
 LUAU_FASTFLAG(LuwuOctalLiterals)
 
@@ -868,7 +869,11 @@ TEST_CASE_FIXTURE(Fixture, "parse_error_type_name")
 
 TEST_CASE_FIXTURE(Fixture, "parse_numbers_decimal")
 {
-    AstStat* stat = parse("return 1, .5, 1.5, 1e-5, 1.5e-5, 12_345.1_25");
+    // Luwu: `.5` is an error in a Luwu module
+    ParseOptions luau;
+    luau.language = Language::Luau;
+
+    AstStat* stat = parse("return 1, .5, 1.5, 1e-5, 1.5e-5, 12_345.1_25", luau);
     REQUIRE(stat != nullptr);
 
     AstStatReturn* str = stat->as<AstStatBlock>()->body.data[0]->as<AstStatReturn>();
@@ -2158,6 +2163,10 @@ TEST_CASE_FIXTURE(Fixture, "string_literals_broken")
 
 TEST_CASE_FIXTURE(Fixture, "number_literals")
 {
+    // Luwu: `.5` is an error in a Luwu module
+    ParseOptions luau;
+    luau.language = Language::Luau;
+
     AstStatBlock* stat = parse(R"(
 return
 1,
@@ -2166,7 +2175,7 @@ return
 12_34_56,
 0x1234,
  0b010101
-)");
+)", luau);
 
     REQUIRE(stat != nullptr);
 
@@ -12109,6 +12118,96 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_typewriting")
         "\n    read: (string) -> string,\n    readfile: (string) -> string,\n}\n"
     );
     checkTypewriting(*this, "--", "@[deprecated]", "\ntype Old = number\n");
+}
+
+// Luwu: a number literal in a Luwu file starts with a digit
+static void checkLeadingZeroError(Fixture& fixture, const std::string& source, const std::string& suggestion, const Location& location)
+{
+    ParseResult result = fixture.tryParse(source);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("'" + suggestion + "'") != std::string::npos);
+    CHECK_EQ(result.errors[0].getLocation(), location);
+}
+
+TEST_CASE_FIXTURE(Fixture, "luwu_decimals_need_a_leading_zero")
+{
+    ScopedFastFlag sff{FFlag::LuwuDecimalsNeedLeadingZero, true};
+
+    checkLeadingZeroError(*this, "return .5", "0.5", Location{{0, 7}, {0, 9}});
+    checkLeadingZeroError(*this, "return .5e3", "0.5e3", Location{{0, 7}, {0, 11}});
+    checkLeadingZeroError(*this, "return -.5", "0.5", Location{{0, 8}, {0, 10}});
+    checkLeadingZeroError(*this, "x = .25", "0.25", Location{{0, 4}, {0, 7}});
+    checkLeadingZeroError(*this, "return .1_5", "0.1_5", Location{{0, 7}, {0, 11}});
+
+    // The literal keeps its value, so nothing after it cascades
+    ParseResult result = tryParse("return .5 + 1");
+    REQUIRE_EQ(result.errors.size(), 1);
+    REQUIRE(result.root);
+    REQUIRE_EQ(result.root->body.size, 1);
+    AstStatReturn* ret = result.root->body.data[0]->as<AstStatReturn>();
+    REQUIRE(ret);
+    REQUIRE_EQ(ret->list.size, 1);
+    AstExprBinary* sum = ret->list.data[0]->as<AstExprBinary>();
+    REQUIRE(sum);
+    AstExprConstantNumber* half = sum->left->as<AstExprConstantNumber>();
+    REQUIRE(half);
+    CHECK_EQ(half->value, 0.5);
+}
+
+TEST_CASE_FIXTURE(Fixture, "luwu_decimals_with_a_leading_digit_and_dots_that_arent_numbers_parse")
+{
+    ScopedFastFlag sff{FFlag::LuwuDecimalsNeedLeadingZero, true};
+
+    ParseResult result = tryParse(R"(
+local t = { x = 0.5 }
+local a, b = "a", "b"
+local function f(...)
+    return 0.5, 5., 1e3, t.x, a..b, 1 .. 2, ...
+end
+)");
+    CHECK(result.errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "luau_and_lua_modules_accept_decimals_without_a_leading_zero")
+{
+    ScopedFastFlag sff{FFlag::LuwuDecimalsNeedLeadingZero, true};
+
+    for (Language language : {Language::Luau, Language::Lua})
+    {
+        ParseOptions options;
+        options.language = language;
+
+        ParseResult result = tryParse("x = .25\nreturn .5, .5e3, -.5", options);
+        CHECK(result.errors.empty());
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture, "luwu_decimals_need_a_leading_zero_flag_off")
+{
+    ScopedFastFlag sff{FFlag::LuwuDecimalsNeedLeadingZero, false};
+
+    ParseResult result = tryParse("x = .25\nreturn .5, .5e3, -.5");
+    CHECK(result.errors.empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_decimals_needs_no_cascade")
+{
+    ScopedFastFlag sff{FFlag::LuwuDecimalsNeedLeadingZero, true};
+
+    const char* const after = R"(
+local unrelated = 1
+print(unrelated + 1)
+)";
+
+    checkTypewriting(*this, "", "local x = 0.5", after);
+    checkTypewriting(*this, "", "local y = 1 + 0.25 * 2", after);
+
+    // `.5` gets only its parse error: no type errors or lints in the code after it
+    const std::string source = std::string("local y = .5\nprint(y + 1)") + after;
+    CheckResult result = check(source);
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<SyntaxError>(result.errors[0]));
+    CHECK(lint(source).warnings.empty());
 }
 
 // TODO unit tests for various parse errors.
