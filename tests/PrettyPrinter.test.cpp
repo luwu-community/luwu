@@ -3251,4 +3251,24 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `case is A | is B` prints its `|` back, not an `or`
+TEST_CASE("prettyPrint_case_arm_alternatives")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    std::string code = R"(
+local function f(v)
+    return match v
+        case _ is 1 | "uno" | is "one" then 1
+        case _ is string | is number when v ~= 0 then 2
+        else 2
+end
+)";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 TEST_SUITE_END();

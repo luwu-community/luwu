@@ -2105,6 +2105,12 @@ struct AstMatchArm
 
     // Visits the condition (see AstExprIfElse::visitCondition); nothing for `else`
     void visitCondition(AstVisitor* visitor) const;
+
+    // The `_` of `case _ is P`, which binds nothing that `case is P` doesn't, or nothing when the arm has no such `_`
+    std::optional<Location> unneededPlaceholder() const;
+
+    // The arm's pattern: the test after `case [name]`, with alternatives joined by `|` (`case is A | is B`), or null
+    AstExpr* pattern() const;
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): does the last of `arms` match every value? It does when it's

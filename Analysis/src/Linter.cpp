@@ -10768,6 +10768,63 @@ private:
     }
 };
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `_` before `is` that binds nothing the pattern
+// wouldn't bind without it (`case _ is Cat`). Each one is reported on its `_`, quoting the arm's head without any of them.
+class LintUnneededPlaceholder : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintUnneededPlaceholder pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    // The longest rewritten code the message quotes
+    static constexpr size_t kMaxQuotedLength = 60;
+
+    void report(const std::vector<Location>& placeholders, const std::string& rewritten)
+    {
+        bool quotable = rewritten.size() <= kMaxQuotedLength && rewritten.find('\n') == std::string::npos;
+        for (const Location& placeholder : placeholders)
+        {
+            if (quotable)
+                emitWarning(*context, LintWarning::Code_UnneededPlaceholder, placeholder, "This placeholder isn't needed here; you can write '%s'", rewritten.c_str());
+            else
+                emitWarning(*context, LintWarning::Code_UnneededPlaceholder, placeholder, "This placeholder isn't needed here; remove the '_' before 'is'");
+        }
+    }
+
+    void reportArms(const AstArray<AstMatchArm>& arms)
+    {
+        for (const AstMatchArm& arm : arms)
+        {
+            std::vector<Location> placeholders;
+            if (std::optional<Location> binding = arm.unneededPlaceholder())
+                placeholders.push_back(*binding);
+
+            if (!placeholders.empty())
+                report(placeholders, toStringCaseHead(arm));
+        }
+    }
+
+    bool visit(AstExprMatch* node) override
+    {
+        reportArms(node->arms);
+        return true;
+    }
+
+    bool visit(AstStatMatch* node) override
+    {
+        reportArms(node->arms);
+        return true;
+    }
+};
+
 // Luwu: a computed value stored in a local and overwritten, in the same block, before anything reads it. The work that
 // produced it was for nothing, which usually means a use of it was forgotten. Only computed values count (calls,
 // arithmetic, ...): `local x = 0` then `x = f()` is just a default.
@@ -11073,6 +11130,7 @@ static LintWarning::Code lintGroupOf(LintWarning::Code code)
     case LintWarning::Code_LuaGuard:
     case LintWarning::Code_ConfusingGuard:
     case LintWarning::Code_IsComparison:
+    case LintWarning::Code_UnneededPlaceholder:
         return LintWarning::Code_Style;
     case LintWarning::Code_DuplicateKey:
     case LintWarning::Code_DuplicateProperty:
@@ -11593,6 +11651,9 @@ std::vector<LintWarning> lint(
 
     if (FFlag::DebugLuwuMatchExpressions && context.warningEnabled(LintWarning::Code_IsComparison))
         LintIsComparison::process(context);
+
+    if (FFlag::DebugLuwuMatchExpressions && context.warningEnabled(LintWarning::Code_UnneededPlaceholder))
+        LintUnneededPlaceholder::process(context);
 
     // UnflippedGuard also checks plain `if` guards, so it runs without do expressions
     LintDoExpressions::Enabled doExpressions;

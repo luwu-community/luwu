@@ -3475,6 +3475,43 @@ return f
     CHECK_EQ(warnings[2].text, "Did you mean 'x == LIMIT'?");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "UnneededPlaceholder")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    LintResult result = lint(R"(
+class Cat(public name: string)
+end
+local function f(x: unknown)
+    return match x
+        case _ is Cat then 1
+        case _ is string | is number when x ~= 0 then 2
+        -- not reported: a placeholder with no pattern after it, and a name that binds
+        case _ when x == 3 then 3
+        case n is boolean then n
+        case _ then 4
+end
+local function g(x: unknown)
+    match x
+        case _ is nil then
+            print("nothing")
+    end
+end
+return f, g
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_UnneededPlaceholder);
+    REQUIRE_EQ(warnings.size(), 3);
+    CHECK_EQ(warnings[0].text, "This placeholder isn't needed here; you can write 'case is Cat'");
+    CHECK_EQ(warnings[0].location, Location(Position(5, 13), Position(5, 14)));
+    CHECK_EQ(warnings[1].text, "This placeholder isn't needed here; you can write 'case is string | is number'");
+    CHECK_EQ(warnings[2].text, "This placeholder isn't needed here; you can write 'case is nil'");
+    CHECK_EQ(warnings[2].location, Location(Position(14, 13), Position(14, 14)));
+}
+
 TEST_CASE_FIXTURE(Fixture, "UnflippedGuardInAnIf")
 {
     LintResult result = lint(R"(
