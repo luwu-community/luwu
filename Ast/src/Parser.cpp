@@ -9391,6 +9391,10 @@ AstExpr* Parser::parseParenthesizedValueList(Position start, AstExpr* first)
     if (start == returnValueParen)
         return reportExprError(location, copy(values), "Remove the parentheses to return several values");
 
+    // Luwu bundles: `.(a, b)` is one value that holds several, which a list in parentheses outside a return usually wants
+    if (destructuringAvailable() && FFlag::DebugLuwuBundles)
+        return reportExprError(location, copy(values), "Put a '.' before the parentheses to make a bundle, or remove them to use several values");
+
     return reportExprError(location, copy(values), "Remove the parentheses to use several values, or write '{ ... }' to make a table");
 }
 

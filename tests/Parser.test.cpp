@@ -13292,6 +13292,24 @@ TEST_CASE_FIXTURE(Fixture, "array_pattern_mistakes_get_one_error_that_names_the_
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 
+// Luwu bundles: a value list in parentheses was usually meant as a bundle
+TEST_CASE_FIXTURE(Fixture, "parenthesized_value_list_suggests_a_bundle")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuDestructuring, true}, {FFlag::DebugLuwuBundles, true}};
+
+    ParseResult result = tryParse(R"(
+local pair = (1, 2)
+local function f(): (number, number)
+    return (1, 2)
+end
+return pair, f
+)");
+
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getMessage(), "Put a '.' before the parentheses to make a bundle, or remove them to use several values");
+    CHECK_EQ(result.errors[1].getMessage(), "Remove the parentheses to return several values");
+}
+
 // Luwu bundles: `.(a, b)` where a value goes is `bundle.pack(a, b)`, and it takes 0 to 1024 values
 TEST_CASE_FIXTURE(Fixture, "dot_positional_values_build_bundles")
 {
