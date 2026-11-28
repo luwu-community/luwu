@@ -47,4 +47,10 @@ const x = 4
 const record = try .{x}
 assert(record:ok().x == 4)
 
+-- a pattern that binds nothing tests a Result's error anywhere a value goes
+local missing = Err(Error.NotFound("a.txt"))
+assert(missing is Err(is Error.NotFound(is "a.txt")))
+assert(not (missing is Err(is Error.NotFound(is "b.txt"))))
+assert(not (Ok(1) is Err(is Error.NotFound)))
+
 return "OK"

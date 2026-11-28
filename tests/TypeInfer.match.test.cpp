@@ -1391,6 +1391,81 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundle_alternatives_narrow_by_size")
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern whose fields bind nothing is a plain test, valid
+// wherever a value goes. One that binds a name still binds only as a condition.
+TEST_CASE_FIXTURE(Fixture, "patterns_that_bind_nothing_test_anywhere")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    for (const char* source : {
+             "local p, Box\nlocal ok = p is Box(is string)\n",
+             "local p, Box\nlocal ok = p is Box(_ is Box(is number), _)\n",
+             "local p, Box\nprint(p is not Box(is string), p is Box(is nil) | Box(is .(is string, _)))\n",
+             "local ok, p, Box\nif ok and p is Box(is string) then end\n",
+             "local p, Box, Pod\nif p is Box(is string) and p is Pod { x as _ is number } then end\n",
+         })
+    {
+        INFO(source);
+        ParseResult result = tryParse(source);
+        CHECK(result.errors.empty());
+    }
+
+    ParseResult binds = tryParse("local p, Box\nlocal ok = p is Box(is Box(inner))\n");
+    REQUIRE_EQ(binds.errors.size(), 1);
+    CHECK_EQ(
+        binds.errors[0].getMessage(),
+        "Can't bind names in this position; a type test's '(...)' binds only as the condition of an 'if', 'while', 'when' or 'case'"
+    );
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern that binds nothing is a boolean, and narrows the
+// value in a condition
+TEST_CASE_FIXTURE(ClassesFixture, "patterns_that_bind_nothing_are_booleans")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Box(public inner: unknown)
+        end
+        local function make(): Box | string
+            return Box("s")
+        end
+        local x = make()
+        const ok = x is Box(is string)
+        const nested = make() is Box(is Box(is number))
+        const not_text = x is not Box(is string)
+        if x is Box(is string) then
+            local b: Box = x
+            print(b)
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("ok")), "boolean");
+    CHECK_EQ(toString(requireType("nested")), "boolean");
+    CHECK_EQ(toString(requireType("not_text")), "boolean");
+
+    const char* before = R"(class Box(public inner: unknown)
+end
+local function make(): Box | string
+    return Box("s")
+end
+local x = make()
+)";
+    checkTypewriting(*this, before, "const ok = x is Box(is string)\nprint(ok)", kTypewriterAfter);
+    checkTypewriting(*this, before, "const ok = make() is Box(is Box(_ is number))\nprint(ok)", kTypewriterAfter);
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is <pattern>` in a position narrows the value there
 // like `_ is <pattern>`, and the names inside it bind
 TEST_CASE_FIXTURE(ClassesFixture, "is_patterns_in_positions_narrow_and_bind")

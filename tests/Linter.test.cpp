@@ -3603,11 +3603,15 @@ local function f(x: unknown)
         case _ is Foo(_ is string) then 1
         else 2
 end
-return f
+local function g(x: unknown)
+    return x is Foo(_ is number)
+end
+return f, g
 )");
 
     std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_UnneededPlaceholder);
-    REQUIRE_EQ(warnings.size(), 3);
+    REQUIRE_EQ(warnings.size(), 4);
+    CHECK_EQ(warnings[3].text, "This placeholder isn't needed here; you can write 'x is Foo(is number)'");
     CHECK_EQ(warnings[0].text, "This placeholder isn't needed here; you can write 'x is Foo(is string, other)'");
     CHECK_EQ(warnings[0].location, Location(Position(4, 16), Position(4, 17)));
     CHECK_EQ(warnings[1].text, "This placeholder isn't needed here; you can write 'case is Foo(is string)'");

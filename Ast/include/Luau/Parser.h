@@ -709,6 +709,8 @@ private:
     const PatternAlternative* bindingAlternative(const Pattern& pattern);
     AstExpr* buildMatchPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start);
     AstExprMatchPattern* makeMatchPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start);
+    bool testsWithoutBinding(const Pattern& pattern);
+    AstExprMatchPattern* makeFieldTestPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start);
     AstArray<AstPatternAlternative> patternAlternatives(const Pattern& pattern);
     AstExpr* makePatternCheck(AstExpr* value, const Pattern& pattern, const Location& start);
     AstExpr* makeAlternativeTest(AstExpr* value, const PatternAlternative& alternative, bool negated, const Location& start);
@@ -760,6 +762,8 @@ private:
     void recordArmContinues(AstArray<AstMatchArm>& arms, const std::vector<size_t>& continues);
     bool parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain);
     bool checkCaseBindingName(const Name& name);
+    AstLocal* hideTestedValue(AstExpr* value, AstStatLocal*& declaration);
+    AstExpr* declareBefore(AstStatLocal* declaration, AstExpr* test, const Location& start);
     AstExpr* parseCasePattern(AstLocal* subject);
     AstExpr* parseCaseAlternative(AstLocal* subject, bool reportMissingIs);
     AstExprCall* makeGlobalCall(AstName library, std::optional<AstName> function, const Location& location, std::initializer_list<AstExpr*> args);

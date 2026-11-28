@@ -11787,6 +11787,9 @@ const Parser::PatternAlternative* Parser::bindingAlternative(const Pattern& patt
 // or elements, or a bundle) also makes the clauses that bind its names (bindPattern).
 AstExpr* Parser::buildMatchPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start)
 {
+    if (testsWithoutBinding(pattern))
+        return makeFieldTestPattern(value, subject, pattern, start);
+
     if (const PatternAlternative* binding = bindingAlternative(pattern))
         return bindPattern(value, subject, pattern, *binding, Location(start, pattern.location));
 
@@ -11805,6 +11808,60 @@ AstExprMatchPattern* Parser::makeMatchPattern(AstExpr* value, AstLocal* subject,
         location, value, subject, pattern.keywordLocation, pattern.negated, pattern.implements, patternAlternatives(pattern)
     );
     node->checked = checked;
+    return node;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): does `pattern` have fields or elements that bind no
+// names (`x is Box(is string)`, `x is .(_, _)`)? It's then a plain test, valid wherever a value is.
+bool Parser::testsWithoutBinding(const Pattern& pattern)
+{
+    if (pattern.implements)
+        return false;
+
+    bool hasFields = false;
+    std::vector<Name> names;
+    for (const PatternAlternative& alternative : pattern.alternatives)
+    {
+        if (!alternative.destructure)
+            continue;
+        hasFields = true;
+        collectBoundNames(*alternative.destructure, names);
+    }
+    return hasFields && names.empty();
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `value` (or `subject`) matched against a pattern whose
+// fields bind nothing (testsWithoutBinding). The compiler tests the fields from the alternatives, reading the value
+// once. The type checker reads `checked`, the same tests as plain code, which reads a value that isn't a local into a
+// hidden one first.
+AstExprMatchPattern* Parser::makeFieldTestPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start)
+{
+    Location location(start, pattern.location);
+    AstExprMatchPattern* node = allocator.alloc<AstExprMatchPattern>(
+        location, value, subject, pattern.keywordLocation, pattern.negated, pattern.implements, patternAlternatives(pattern)
+    );
+    for (size_t i = 0; i < pattern.alternatives.size(); ++i)
+    {
+        if (const DestructureTarget* target = pattern.alternatives[i].destructure.get())
+            node->alternatives.data[i].fields = allocator.alloc<AstDestructurePattern>(sourceDestructurePattern(*target, {}));
+    }
+
+    unsigned int localsBegin = saveLocals();
+    AstStatLocal* declaration = nullptr;
+    AstLocal* tested = subject;
+    if (AstExprLocal* local = value ? value->as<AstExprLocal>() : nullptr)
+        tested = local->local;
+    else if (value)
+        tested = hideTestedValue(value, declaration);
+
+    Pattern matched = pattern;
+    matched.negated = false;
+    AstExpr* test = patternCondition(tested, matched, location);
+    if (pattern.negated)
+        test = allocator.alloc<AstExprUnary>(location, AstExprUnary::Op::Not, allocator.alloc<AstExprGroup>(location, test));
+
+    restoreLocals(localsBegin);
+    node->checked = declareBefore(declaration, test, location);
     return node;
 }
 
@@ -11862,10 +11919,7 @@ AstExpr* Parser::makePatternCheck(AstExpr* value, const Pattern& pattern, const 
     AstExpr* tested = value;
     if (!readOnce)
     {
-        Binding binding(Name(nameMatched, value->location));
-        binding.isConst = true;
-        AstLocal* hidden = pushLocal(binding);
-        declaration = allocator.alloc<AstStatLocal>(value->location, copy({hidden}), copy({value}), std::nullopt, true);
+        AstLocal* hidden = hideTestedValue(value, declaration);
         tested = allocator.alloc<AstExprLocal>(value->location, hidden, /* upvalue= */ false);
         retargetTestedValue(test, value, tested);
     }
@@ -11879,6 +11933,24 @@ AstExpr* Parser::makePatternCheck(AstExpr* value, const Pattern& pattern, const 
     }
 
     restoreLocals(localsBegin);
+    return declareBefore(declaration, test, start);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a hidden local holding `value`, for a test that reads the
+// value more than once. Its declaration goes to `declaration`, and the caller restores the locals.
+AstLocal* Parser::hideTestedValue(AstExpr* value, AstStatLocal*& declaration)
+{
+    Binding binding(Name(nameMatched, value->location));
+    binding.isConst = true;
+    AstLocal* hidden = pushLocal(binding);
+    declaration = allocator.alloc<AstStatLocal>(value->location, copy({hidden}), copy({value}), std::nullopt, true);
+    return hidden;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `test` as a `do` expression that runs `declaration`
+// first, or `test` itself when there's no declaration
+AstExpr* Parser::declareBefore(AstStatLocal* declaration, AstExpr* test, const Location& start)
+{
     if (!declaration)
         return test;
 

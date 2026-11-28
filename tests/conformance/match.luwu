@@ -272,6 +272,33 @@ else
     error("a lone 'is' in a position binds")
 end
 
+-- a pattern whose positions bind nothing is a plain test, wherever a value goes
+local function tests(x: unknown): string
+    const a = x is Box(is string)
+    const b = x is Box(is Box(_ is number | boolean))
+    const c = x is not Box(is string)
+    const d = x is Box(is .(is string, _)) | Box(is nil)
+    return `{a} {b} {c} {d}`
+end
+assert(tests(Box("s")) == "true false false false")
+assert(tests(Box(1)) == "false false true false")
+assert(tests(Box(Box(2))) == "false true true false")
+assert(tests(Box(Box(false))) == "false true true false")
+assert(tests(Box(Box("x"))) == "false false true false")
+assert(tests(Box(.("a", 1))) == "false false true true")
+assert(tests(Box(nil)) == "false false true true")
+assert(tests("s") == "false false true false")
+
+local boxes_made = 0
+local function make_box(): Box
+    boxes_made += 1
+    return Box("v")
+end
+assert(make_box() is Box(is string))
+assert(boxes_made == 1)
+const checks = { make_box() is Box(is number), make_box() is Box(_ is string) }
+assert(boxes_made == 3 and checks[1] == false and checks[2] == true)
+
 local function aged(p: unknown): string
     return match p
         case is Segment(from is Point(x, y), to is not nil) when x == y then `diagonal from {x}`
