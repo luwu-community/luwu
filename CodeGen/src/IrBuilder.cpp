@@ -380,7 +380,7 @@ void IrBuilder::beforeInstWithTryRanges(LuauOpcode op, int i)
     // an error was raised behind a test of the flag, which the IR can't follow, so on the ok path those registers are
     // defined here instead of only by the VM.
     int endTarget = tryRangeEndTargets[i];
-    bool setsOkFlag = op == LOP_LOADB && LUAU_INSN_A(function.proto->code[i]) == endTarget + LBC_TRYRESULT_OKFLAG;
+    bool setsOkFlag = op == LOP_LOADB && int(LUAU_INSN_A(function.proto->code[i])) == endTarget + LBC_TRYRESULT_OKFLAG;
     if (endTarget != kNoTryRange && setsOkFlag)
     {
         for (int reg = endTarget + 1; reg < endTarget + LBC_TRYRESULT_OKFLAG; reg++)

@@ -662,7 +662,7 @@ static TString* getobjname(const Proto* p, int pc, int reg, LuwuNameKind* kind)
         *kind = LUWU_NAME_FIELD;
         return stringconstant(p, aux);
     case LOP_NAMECALL:
-        if (reg != LUAU_INSN_A(insn))
+        if (reg != int(LUAU_INSN_A(insn)))
             return NULL;
         *kind = LUWU_NAME_METHOD;
         return stringconstant(p, aux);
