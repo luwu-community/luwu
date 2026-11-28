@@ -122,10 +122,11 @@ struct LintWarning
         Code_IsComparison = 85,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
         Code_UncaughtErrors = 86,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
         Code_ErrorStrings = 87,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
-        Code_UnneededPlaceholder = 88,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
-        Code_ArmPositionRead = 89,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
-        Code_MatchTry = 90,                // Luwu: `match try e case ...`, where `try e case ...` matches already
-        Code_MatchTryField = 91,           // Luwu: `match (try e).value`, which can match on the `try` instead
+        Code_Todo = 88,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
+        Code_UnneededPlaceholder = 89,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
+        Code_ArmPositionRead = 90,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
+        Code_MatchTry = 91,                // Luwu: `match try e case ...`, where `try e case ...` matches already
+        Code_MatchTryField = 92,           // Luwu: `match (try e).value`, which can match on the `try` instead
 
         Code__Count
     };
@@ -266,6 +267,7 @@ inline constexpr const char* kWarningNames[] = {
     "IsComparison",
     "UncaughtErrors",
     "ErrorStrings",
+    "Todo",
     "UnneededPlaceholder",
     "ArmPositionRead",
     "MatchTry",
