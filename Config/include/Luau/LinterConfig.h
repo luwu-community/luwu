@@ -123,6 +123,9 @@ struct LintWarning
         Code_UncaughtErrors = 86,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
         Code_ErrorStrings = 87,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
         Code_UnneededPlaceholder = 88,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
+        Code_ArmPositionRead = 89,         // Luwu: `case err is NotFound then err.1`, a position the pattern could bind
+        Code_MatchTry = 90,                // Luwu: `match try e case ...`, where `try e case ...` matches already
+        Code_MatchTryField = 91,           // Luwu: `match (try e).value`, which can match on the `try` instead
 
         Code__Count
     };
@@ -264,6 +267,9 @@ inline constexpr const char* kWarningNames[] = {
     "UncaughtErrors",
     "ErrorStrings",
     "UnneededPlaceholder",
+    "ArmPositionRead",
+    "MatchTry",
+    "MatchTryField",
 };
 // clang-format on
 
