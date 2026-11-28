@@ -2673,7 +2673,7 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
         const TString* name = tsvalue(&build.function.proto->k[aux]);
         StorageMethodInfo candidate = storageMethodOf(name);
         // The call passes `self` and the arguments, and may take any number of results
-        if (candidate.params == LUAU_INSN_B(call) - 2)
+        if (candidate.params == int(LUAU_INSN_B(call)) - 2)
             storageMethod = candidate;
 
         // A fast method needs a known argument count, and the NAMECALL's own member cache (not NAMECALLUDATA's)
