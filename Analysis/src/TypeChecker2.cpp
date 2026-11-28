@@ -1358,6 +1358,16 @@ void TypeChecker2::visit(AstStatReturn* ret)
         return;
     }
 
+    // Luwu: a value the parser couldn't read (`return (a, b)`) already has a parse error, so the values aren't compared
+    // with the return type. Upstream compares them and reports a second error about the same code.
+    bool unreadable = std::any_of(ret->list.begin(), ret->list.end(), [](AstExpr* expr) { return expr->is<AstExprError>(); });
+    if (unreadable)
+    {
+        for (AstExpr* expr : ret->list)
+            visit(expr, ValueContext::RValue);
+        return;
+    }
+
     auto [head, _] = extendTypePack(*module->internalTypes, builtinTypes, expectedRetType, ret->list.size);
 
     // Luwu literal types: a returned table checked against the literal fields of the return type

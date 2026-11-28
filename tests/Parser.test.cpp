@@ -668,6 +668,33 @@ TEST_CASE_FIXTURE(Fixture, "prefixed_type_reference_shadowing")
     CHECK(innerRef->prefixLocal != outerRef->prefixLocal);
 }
 
+TEST_CASE_FIXTURE(Fixture, "parenthesized_value_list_is_one_error")
+{
+    ParseResult result = tryParse(R"(
+local function foo(): (boolean, string)
+    if true then
+        return (false, "")
+    end
+    local pair = (1, 2)
+    return true, ""
+end
+return foo
+)");
+
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getMessage(), "Remove the parentheses to return several values");
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(3, 15), Position(3, 26)));
+    CHECK_EQ(result.errors[1].getMessage(), "Remove the parentheses to use several values, or write '{ ... }' to make a table");
+    CHECK_EQ(result.errors[1].getLocation(), Location(Position(5, 17), Position(5, 23)));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_a_parenthesized_return_list")
+{
+    const char* before = "local function foo(): (boolean, string)\n    if math.random() > 0.5 then\n        ";
+    const char* after = "\n    end\n    return true, \"\"\nend\nprint(foo())\n";
+    checkTypewriting(*this, before, "return (false, \"\")", after);
+}
+
 TEST_CASE_FIXTURE(Fixture, "parse_error_messages")
 {
     matchParseError(
