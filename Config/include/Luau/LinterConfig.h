@@ -102,6 +102,7 @@ struct LintWarning
         Code_ReturnSelf = 67,              // Luwu Traits: a trait method returning `self` typed as the trait, not `Self`
         Code_UncaughtErrors = 68,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
         Code_ErrorStrings = 69,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
+        Code_Todo = 70,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
 
         Code__Count
     };
@@ -221,6 +222,7 @@ inline constexpr const char* kWarningNames[] = {
     "ReturnSelf",
     "UncaughtErrors",
     "ErrorStrings",
+    "Todo",
 };
 // clang-format on
 
