@@ -13,7 +13,7 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
 {
     // Upstream's `class` library has `isinstance` too, and `classof` where Luwu has `of`
     if (library == "class")
-        return member == "of" || member == "name" || member == "implements" || member == "fields";
+        return member == "of" || member == "name" || member == "implements" || member == "fields" || member == "Opaque";
     if (library == "table")
         return member == "discard";
     if (library == "buffer")

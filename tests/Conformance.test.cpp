@@ -4997,6 +4997,7 @@ TEST_CASE("ClassesOpaque")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuTraits, true},
     };
 
     runConformance(

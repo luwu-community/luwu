@@ -139,13 +139,21 @@ void attachMagicFunction(TypeId ty, std::shared_ptr<MagicFunction> magic);
 Property makeProperty(TypeId ty, std::optional<std::string> documentationSymbol = std::nullopt);
 void assignPropDocumentationSymbols(TableType::Props& props, const std::string& baseName);
 
-std::string getBuiltinDefinitionSource();
+// Luwu Traits (rfcs/classes/traits.md): `classLibraryModule` leaves out the `class` library, which getClassDefinitionSource
+// declares as a builtin module instead
+std::string getBuiltinDefinitionSource(bool classLibraryModule = false);
 
 // Luwu collections: whether Analysis has the `collections` library: the flags the VM opens it with
 // (luaL_openlibs), and LuwuDeclareStatements, which parses its declarations
 bool collectionsLibraryEnabled();
 // Luwu collections: the library's declarations, a definition file of its own (see registerBuiltinGlobals)
 std::string getCollectionsDefinitionSource();
+
+// Luwu Traits (rfcs/classes/traits.md): whether the `class` library's declarations can be a builtin module that declares
+// its trait `Opaque`: LuwuDeclareStatements parses `trait type`, and only the new solver checks it
+bool classLibraryIsModule(SolverMode solver);
+// Luwu Traits (rfcs/classes/traits.md): those declarations, with `Opaque` as an export of the module
+std::string getClassDefinitionSource();
 // Luwu builtin classes: whether `typeof` gives `name` for an object of a builtin class ("bundle", "vec", ...)
 bool isBuiltinClassTypeofName(const std::string& name);
 // Luwu builtin classes: the class type whose objects `typeof` names `name`, and `.(...unknown)` for "bundle". nullopt

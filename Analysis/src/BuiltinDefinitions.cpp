@@ -1015,10 +1015,19 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         builtinTypes->typeFunctions->addToScope(NotNull{&arena}, NotNull{globals.globalScope.get()});
 
 
+    bool classLibraryModule = classLibraryIsModule(frontend.getLuauSolverMode());
     LoadDefinitionFileResult loadResult = frontend.loadDefinitionFile(
-        globals, globals.globalScope, getBuiltinDefinitionSource(), "@luau", /* captureComments */ false, typeCheckForAutocomplete
+        globals,
+        globals.globalScope,
+        getBuiltinDefinitionSource(classLibraryModule),
+        "@luau",
+        /* captureComments */ false,
+        typeCheckForAutocomplete
     );
     LUAU_ASSERT(loadResult.success);
+
+    if (classLibraryModule)
+        registerBuiltinModule(frontend, globals, "class", getClassDefinitionSource(), typeCheckForAutocomplete);
 
     TypeId genericK = arena.addType(GenericType{globalScope, "K", Polarity::Mixed});
     TypeId genericV = arena.addType(GenericType{globalScope, "V", Polarity::Mixed});

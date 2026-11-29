@@ -348,6 +348,14 @@ struct luaR_NativeMember
  */
 LUAI_FUNC LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init);
 
+// Luwu builtin classes: builds a trait from C++ the way luaR_newnativeclass builds a class, and leaves it on the stack.
+// Classes implement it like a trait written in Luwu.
+LUAI_FUNC LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count);
+
+// Luwu builtin classes: gives the field `name` of a class or trait from luaR_newnativeclass or luaR_newnativetrait the
+// constant default `value`, before anything constructs or implements it
+LUAI_FUNC void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const char* name, const TValue* value);
+
 // Luwu builtin classes: a builtin class value's `__tostring`, which prints it like a primitive, by name and without an
 // address. Builtin libraries list it as a static member (luaR_NativeMember).
 LUAI_FUNC int luaR_builtinclasstostring(lua_State* L);

@@ -3208,6 +3208,10 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     // every compiled copy the class uses is a member, a trait default or a trait initializer by now
     classdef->compiledtraitcopies = NULL;
 
+    // Luwu opaque values: only the builtin trait `class.Opaque` provides `__opaque`, so implementing it marks the class
+    if (!ttisnil(luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, LUWU_OPAQUE_MARK))))
+        classdef->isopaque = true;
+
     // Each trait's `__implemented` hook, given the finished class, in dependency order: a trait's needed traits' hooks run
     // before its own. An error in one is raised from the class statement.
     for (int i = 0; i < numtraits; i++)
@@ -3285,7 +3289,9 @@ bool luaR_implements(const LuauClass* classdef, const LuauClass* trait)
         if (classdef->traits[i] == trait)
             return true;
 
-    return false;
+    // Luwu opaque values: `class.Opaque` is the only opaque trait (luaopen_class), and a class marked through
+    // lua_setclassopaque implements it too
+    return trait->istrait && trait->isopaque && classdef->isopaque;
 }
 
 // Luwu bundles: how deep bundles nest inside a key before an inner one counts by identity. It bounds the C stack a table
@@ -3510,7 +3516,7 @@ static bool luaR_isvalidnativemember(const luaR_NativeMember& member)
         return false;
 
     if (!member.method)
-        return special->kind == Luau::ClassMemberNameKind::Field;
+        return special->kind == Luau::ClassMemberNameKind::Field || special->kind == Luau::ClassMemberNameKind::BuiltinTraitField;
 
     bool placed = (member.flags & LBC_CLASSMEMBER_STATIC) != 0;
     return special->kind == Luau::ClassMemberNameKind::Metamethod && (!placed || special->onValues);
@@ -3540,8 +3546,18 @@ int luaR_builtinclasstostring(lua_State* L)
     return 1;
 }
 
-LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init)
+// Builds a native class, or a trait when `istrait` is set (which has no `init`)
+static LuauClass* luaR_newnative(
+    lua_State* L,
+    const char* name,
+    const luaR_NativeMember* members,
+    int count,
+    lua_CFunction init,
+    bool istrait
+)
 {
+    LUAU_ASSERT(!istrait || !init);
+
     uint32_t numfields = 0;
     while (numfields < uint32_t(count) && !members[numfields].method)
         numfields++;
@@ -3607,6 +3623,8 @@ LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_Native
     classdef->memberflags[initslot] = 0;
     setnvalue(luaH_setstr(L, classdef->memberstooffset, initname), double(initslot));
 
+    // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape, which blocks reads through a trait
+    classdef->istrait = istrait;
     luaR_sealclassshape(L, classdef);
 
     for (int idx = int(numfields); idx < count; idx++)
@@ -3628,6 +3646,34 @@ LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_Native
         luaR_addnativemethod(L, classdef, "__init", init);
 
     return classdef;
+}
+
+LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init)
+{
+    return luaR_newnative(L, name, members, count, init, /* istrait= */ false);
+}
+
+LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count)
+{
+    return luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true);
+}
+
+void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const char* name, const TValue* value)
+{
+    const TValue* offset = luaH_getstr(classdef->memberstooffset, luaS_new(L, name));
+    LUAU_ASSERT(!ttisnil(offset) && uint32_t(nvalue(offset)) < classdef->numberofinstancemembers);
+    uint32_t slot = uint32_t(nvalue(offset));
+
+    if (!classdef->memberdefaults)
+    {
+        classdef->memberdefaults = luaM_newarray(L, classdef->numberofinstancemembers, TValue, classdef->memcat);
+        for (uint32_t i = 0; i < classdef->numberofinstancemembers; i++)
+            setnilvalue(&classdef->memberdefaults[i]);
+    }
+
+    setobj(L, &classdef->memberdefaults[slot], value);
+    luaC_barrier(L, classdef, value);
+    classdef->memberflags[slot] |= LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_CONSTDEFAULT;
 }
 
 void luaR_setclassnativedata(LuauClass* classdef, uint32_t size, int tag)

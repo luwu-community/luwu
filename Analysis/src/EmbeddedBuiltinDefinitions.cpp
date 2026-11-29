@@ -380,15 +380,24 @@ declare class: {
 )CLASS_SRC";
 
 // Luwu Traits (rfcs/classes/traits.md): a trait's value is a `trait`. `class.isinstance` never matches one, so it
-// doesn't take one either.
+// doesn't take one either. The library's closing brace is separate, so that the builtin module (getClassDefinitionSource)
+// can add `Opaque`.
 static const char* kBuiltinDefinitionClassTraitsSrc = R"CLASS_SRC(
 declare class: {
     isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
     name: @checked (o: class | object | trait) -> string,
-    fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean)
-}
+    fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean),
+)CLASS_SRC";
+
+static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
+
+// Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
+static const char* kBuiltinDefinitionOpaqueSrc = R"CLASS_SRC(
+trait type Opaque
+    private final __opaque: true
+end
 )CLASS_SRC";
 
 // Luwu collections: the `collections` library's classes. The VM builds them in C++ (lcollectionslib.cpp); these are
@@ -455,7 +464,7 @@ declare collections: {
 }
 )BUILTIN_SRC";
 
-std::string getBuiltinDefinitionSource()
+std::string getBuiltinDefinitionSource(bool classLibraryModule)
 {
     std::string result = kBuiltinDefinitionBaseSrc;
 
@@ -492,7 +501,11 @@ std::string getBuiltinDefinitionSource()
 
     if (FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass)
     {
-        result += FFlag::LuwuTraits ? kBuiltinDefinitionClassTraitsSrc : kBuiltinDefinitionClassSrc;
+        // with traits, the library is a builtin module (getClassDefinitionSource)
+        if (!classLibraryModule && FFlag::LuwuTraits)
+            result += std::string(kBuiltinDefinitionClassTraitsSrc) + kBuiltinDefinitionClassTraitsEnd;
+        else if (!classLibraryModule)
+            result += kBuiltinDefinitionClassSrc;
     }
 
     return result;
@@ -613,6 +626,18 @@ bool collectionsLibraryEnabled()
 bool bundleLibraryEnabled()
 {
     return FFlag::LuwuClasses && FFlag::DebugLuwuBundles && FFlag::LuwuDeclareStatements;
+}
+
+bool classLibraryIsModule(SolverMode solver)
+{
+    bool flags = FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass && FFlag::LuwuTraits && FFlag::LuwuDeclareStatements;
+    return flags && solver == SolverMode::New;
+}
+
+std::string getClassDefinitionSource()
+{
+    return std::string(kBuiltinDefinitionOpaqueSrc) + kBuiltinDefinitionClassTraitsSrc + "    Opaque: trait<Opaque>,\n" +
+           kBuiltinDefinitionClassTraitsEnd;
 }
 
 std::string getCollectionsDefinitionSource()

@@ -6125,6 +6125,42 @@ TEST_CASE_FIXTURE(ClassesFixture, "private_metamethods_are_private_members")
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
 }
 
+// Luwu opaque values: `class.Opaque` is a trait the `class` library exports, which a class implements to be opaque. Its
+// mark is private.
+TEST_CASE_FIXTURE(BuiltinsFixture, "classes_implement_the_builtin_opaque_trait")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    CheckResult result = check(R"(
+        class Vault implements class.Opaque
+            private secret = "hidden"
+            public label = "front door"
+        end
+
+        local vault = Vault()
+        local label = vault.label
+        local implements = class.implements(vault, class.Opaque)
+        local opaque: class.Opaque = vault
+        local mark = vault.__opaque
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<PrivatePropertyAccess>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 10);
+    CHECK_EQ("string", toString(requireType("label")));
+
+    const char* typed = "class Vault implements class.Opaque\n"
+                        "    private secret = 1\n"
+                        "    public label = 2\n"
+                        "end";
+    checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
+}
+
 // Luwu Classes (rfcs/classes): `?` reads a private `__ok` itself, so a class with nothing else is still a usable value
 TEST_CASE_FIXTURE(ClassesFixture, "a_private_ok_field_makes_a_class_usable")
 {
