@@ -494,6 +494,8 @@ static void traverseclass(global_State* g, LuauClass* classdef)
         markobject(g, classdef->qualified);
     if (classdef->typeofname)
         markobject(g, classdef->typeofname);
+    if (classdef->nativenamespace)
+        markobject(g, classdef->nativenamespace);
 }
 
 static void traverseobject(global_State* g, LuauObject* object)
@@ -949,6 +951,8 @@ static void markroot(lua_State* L)
             markobject(g, g->builtinclasses[i]);
     }
     markerrorrecord(g);
+    if (g->nativeclassids)
+        markobject(g, g->nativeclassids);
     g->gc_ref_gray = 0;
     for (int i = 0; i < g->ref_size; i++) {
         if (g->ref_array[i].tt != LUA_TNONE)
