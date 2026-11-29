@@ -4660,7 +4660,7 @@ TEST_CASE("UserdataDirectAccess")
 }
 
 // Luwu Traits (rfcs/classes/traits.md)
-// Luwu class reflection (rfcs/classes): class.member, class.fields and ClassMember
+// Luwu class reflection (rfcs/classes): class.member, class.fields and class.Member
 TEST_CASE("ClassMembers")
 {
     ScopedFastFlag sffs[] = {
@@ -4870,10 +4870,10 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
             continue;
         }
 
-        // Luwu class reflection (rfcs/classes): `ClassMember` is only a type
+        // Luwu class reflection (rfcs/classes): `class.Member` is the `class` module's export
         if (kind == LUWU_BUILTIN_CLASSMEMBER)
         {
-            std::optional<Luau::TypeFun> declaredType = frontend.globals.globalScope->lookupType(name);
+            std::optional<Luau::TypeFun> declaredType = frontend.globals.globalScope->lookupImportedType("class", "Member");
             REQUIRE(declaredType);
             CHECK_EQ(declaredObjectMembers(declaredType->type), vmClassMembers(classdef));
             continue;

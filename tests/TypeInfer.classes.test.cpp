@@ -6967,7 +6967,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "implemented_hook_is_given_the_class")
 }
 
 // Luwu class reflection (rfcs/classes): `class.member` with a literal name has the member's type, and reports a name the
-// class doesn't have; `class.fields` lists ClassMembers
+// class doesn't have; `class.fields` lists `class.Member`s
 TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_has_the_members_type")
 {
     ScopedFastFlag sffs[] = {
@@ -6995,7 +6995,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_has_the_members_type")
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK_EQ(result.errors[0].location.begin.line, 8);
     CHECK(get<UnknownProperty>(result.errors[0]));
-    CHECK_EQ(toString(requireType("x")), "ClassMember<number>");
+    CHECK_EQ(toString(requireType("x")), "Member<number>");
     CHECK_EQ(toString(requireType("n")), "number");
     CHECK_EQ(toString(requireType("name")), "string");
 }

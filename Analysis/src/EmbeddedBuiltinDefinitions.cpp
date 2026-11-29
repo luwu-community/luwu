@@ -403,10 +403,11 @@ trait type Opaque
 end
 )CLASS_SRC";
 
-// Luwu class reflection (rfcs/classes): `class.fields` lists ClassMembers (lclasslib.cpp). ClassMember is only a type: the
-// VM makes them, and its constructor is private.
+// Luwu class reflection (rfcs/classes): `class.Member`, which `class.member` gives and `class.fields` lists (lclasslib.cpp).
+// The VM makes them, and its constructor is private. It's an export of the `class` module, and a global type only where the
+// library can't be a module (classLibraryIsModule).
 static const char* kBuiltinDefinitionClassMemberSrc = R"CLASS_SRC(
-class type ClassMember<T>(
+class type Member<T>(
     public const name: string,
     public const value: Option<T>,
     public const isconst: boolean,
@@ -427,8 +428,9 @@ declare class: {
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
     name: @checked (o: class | object | trait) -> string,
-    member: @checked (o: class | object, name: string) -> ClassMember<unknown>,
-    fields: @checked (o: class | object) -> { ClassMember<unknown> },
+    member: @checked (o: class | object, name: string) -> Member<unknown>,
+    fields: @checked (o: class | object) -> { Member<unknown> },
+    Member: class<Member>,
 )CLASS_SRC";
 
 // Luwu collections: the `collections` library's classes. The VM builds them in C++ (lcollectionslib.cpp); these are
@@ -729,11 +731,9 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     if (resultLibraryEnabled())
         result += kBuiltinDefinitionResultSrc;
 
-    // Luwu class reflection (rfcs/classes): `ClassMember` holds an `Option`, so it and the class library come after it
-    if (classes && classReflectionEnabled())
-        result += kBuiltinDefinitionClassMemberSrc;
+    // Luwu class reflection (rfcs/classes): `Member` holds an `Option`, so it and the class library come after it
     if (classes && classReflectionEnabled() && !classLibraryModule)
-        result += std::string(kBuiltinDefinitionClassReflectionSrc) + kBuiltinDefinitionClassTraitsEnd;
+        result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + kBuiltinDefinitionClassTraitsEnd;
 
     return result;
 }
@@ -879,8 +879,13 @@ bool classLibraryIsModule(SolverMode solver)
 
 std::string getClassDefinitionSource()
 {
-    const char* library = classReflectionEnabled() ? kBuiltinDefinitionClassReflectionSrc : kBuiltinDefinitionClassTraitsSrc;
-    return std::string(kBuiltinDefinitionOpaqueSrc) + library + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
+    std::string source = kBuiltinDefinitionOpaqueSrc;
+    if (classReflectionEnabled())
+        source += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc;
+    else
+        source += kBuiltinDefinitionClassTraitsSrc;
+
+    return source + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
 }
 
 std::string getCollectionsDefinitionSource()

@@ -2739,7 +2739,10 @@ bool MagicClassMember::infer(const MagicFunctionCallContext& context)
         return false;
 
     std::optional<Property> prop = classMemberProperty(context.solver->builtinTypes, paramTypes[0], *name);
-    std::optional<TypeFun> classMember = context.solver->rootScope->lookupType("ClassMember");
+    // `class.Member`, or the global `Member` where the class library isn't a module (classLibraryIsModule)
+    std::optional<TypeFun> classMember = context.solver->rootScope->lookupImportedType("class", "Member");
+    if (!classMember)
+        classMember = context.solver->rootScope->lookupType("Member");
     if (!prop || !prop->readTy || !classMember)
         return false;
 

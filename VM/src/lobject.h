@@ -801,7 +801,7 @@ typedef struct LuauClass
     struct LuaTable* qualified;
 
     // Luwu class reflection (rfcs/classes): what `class.member` and `class.fields` give through the class, made the first
-    // time: the ClassMember of each member at its offset + 1, and the field lists under "public" and "all". NULL until
+    // time: the class.Member of each member at its offset + 1, and the field lists under "public" and "all". NULL until
     // then. Marked in traverseclass.
     struct LuaTable* reflection;
 
