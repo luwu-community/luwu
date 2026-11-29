@@ -11,6 +11,7 @@
 #include "luacodegen.h"
 #include "luajitinliner.h"
 #include "luwon.h"
+#include "luwuserialization.h"
 
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/DenseHash.h"
@@ -106,6 +107,7 @@ LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuSerialization)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
@@ -5066,6 +5068,27 @@ TEST_CASE("Collections")
     };
 
     runConformance("collections.luwu");
+}
+
+// Luwu Serialization (rfcs/serialization.md): serialization.Json, opened as luaopen_require would
+TEST_CASE("SerializationJson")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuSerialization, true},
+    };
+
+    runConformance(
+        "serialization_json.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_serialization(L));
+        }
+    );
 }
 
 TEST_CASE("TryExpressions")
