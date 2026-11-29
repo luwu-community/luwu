@@ -113,6 +113,13 @@ construction, since the collector can free a class before its objects. The destr
 the state is closed. It also runs for an object whose construction raised, which is why the data starts zeroed. Like a userdata destructor, it runs
 during a sweep and must not call into Luwu.
 
+### Fields by slot
+
+Formats and other code that serializes a class it doesn't know read an object's fields by slot. `lua_getfieldcount` gives the number of field
+slots of a class or object, and `lua_getfieldinfo(L, idx, slot)` pushes a slot's name and returns its flags (`CONST`, `PRIVATE`, `FINAL`), or
+`-1` for a slot without a name. `lua_getfieldslot` and `lua_setfieldslot` read and write an object's field by slot. Like every C access, they
+ignore `private` and `const`, so a format checks `lua_isopaque` first and refuses an opaque value.
+
 ### Checking `self`
 
 A method checks its receiver with `luaL_checknativeobject(L, 1, namespace, name)`. It raises Luwu's usual argument error when the value isn't an
@@ -130,6 +137,8 @@ Anything a user's class or trait can do, an embedder can do from C and Rust. `lu
   is built.
 - `__needs`, also a trait-only static, returns the traits the trait needs, as a trait's `needs` list does.
 - `LUA_CLASSMEMBER_CLASSMETHOD` is a function called on the class value, like `function f(Self)`: `Cls:f()`, or `Trait.f(Cls)` for an override.
+- `LUA_CLASSMEMBER_SCOPED` makes a function scoped to the trait, like `scoped function encode(self)`: implementing classes don't get it as a
+  member, and code calls it as `obj:Trait:encode()` or, for a class method, `Cls:Trait:decode(text)`.
 - A field's default comes from `lua_setmemberdefault`.
 - A trait has no native data. A trait that needs native state per object keeps a userdata in a `traitonly` or private field.
 
@@ -185,6 +194,7 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_OPTIONAL (1 << 6)  // traits, with EXPECTED
 #define LUA_CLASSMEMBER_TRAITONLY (1 << 7) // traits, with STATIC
 #define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
+#define LUA_CLASSMEMBER_SCOPED (1 << 9)    // traits, on functions
 
 LUA_API void lua_newclass(
     lua_State* L,
@@ -199,6 +209,11 @@ LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
 LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
 LUA_API void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name);
 LUA_API void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name);
+LUA_API int lua_getfieldcount(lua_State* L, int idx);
+LUA_API int lua_getfieldinfo(lua_State* L, int idx, int slot);
+LUA_API int lua_getfieldslot(lua_State* L, int idx, int slot);
+LUA_API void lua_setfieldslot(lua_State* L, int idx, int slot);
+LUA_API int lua_isopaque(lua_State* L, int idx);
 LUA_API void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor);
 LUA_API void* lua_tonativeobject(lua_State* L, int idx);
 LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename, const char* name);
@@ -233,5 +248,5 @@ This only adds C API. Luau code can't tell a native class from a user class, and
 - Whether the registered C `__init` may assign `const` fields, which the VM refuses for C code today.
 - Static values, like `Duration.ZERO`: today a class's static members can only be functions.
 - How `implements` arguments reach `lua_implementtraits`, and how a native class computes a trait's computed fields.
-- The `shared` and `scoped` placements, and `traitonly` functions besides `__implemented` and `__needs`.
-- Reading and writing fields by slot from C, for formats that serialize objects.
+- Scoped and shared fields of a native trait, and `traitonly` functions besides `__implemented` and `__needs`.
+- Constructing an object from C without running its `__init`, for formats that fill one field by field.

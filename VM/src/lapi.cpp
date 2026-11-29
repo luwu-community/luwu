@@ -2127,7 +2127,8 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     if (functionkinds > 1)
         luaG_runerror(L, "member '%s' of %s '%s' takes more than one of METHOD, STATIC and CLASSMETHOD", name, kind, classname);
 
-    const int traitflags = LUA_CLASSMEMBER_FINAL | LUA_CLASSMEMBER_EXPECTED | LUA_CLASSMEMBER_OPTIONAL | LUA_CLASSMEMBER_TRAITONLY;
+    const int traitflags =
+        LUA_CLASSMEMBER_FINAL | LUA_CLASSMEMBER_EXPECTED | LUA_CLASSMEMBER_OPTIONAL | LUA_CLASSMEMBER_TRAITONLY | LUA_CLASSMEMBER_SCOPED;
     if (!istrait && (flags & traitflags))
         luaG_runerror(L, "member '%s' of class '%s' uses a flag only traits have", name, classname);
 
@@ -2139,6 +2140,11 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
 
     if (isfunction && (flags & LUA_CLASSMEMBER_CONST))
         luaG_runerror(L, "function '%s' of %s '%s' can't be const", name, kind, classname);
+
+    if ((flags & LUA_CLASSMEMBER_SCOPED) && !isfunction)
+        luaG_runerror(L, "field '%s' of trait '%s' can't be scoped from C yet: only functions can", name, classname);
+    if ((flags & LUA_CLASSMEMBER_SCOPED) && (flags & LUA_CLASSMEMBER_TRAITONLY))
+        luaG_runerror(L, "member '%s' of trait '%s' can't be both scoped and trait-only", name, classname);
 
     const Luau::ClassMemberName* special = Luau::findClassMemberName(name);
     bool reserved = name[0] == '_' && name[1] == '_';
@@ -2196,6 +2202,8 @@ static uint16_t nativememberflags(int flags)
         bits |= LBC_CLASSMEMBER_TAKESSELF;
     if (flags & LUA_CLASSMEMBER_CLASSMETHOD)
         bits |= LBC_CLASSMEMBER_STATIC | LBC_CLASSMEMBER_TAKESCLASS;
+    if (flags & LUA_CLASSMEMBER_SCOPED)
+        bits |= LBC_CLASSMEMBER_SCOPED;
     return bits;
 }
 
@@ -2294,13 +2302,20 @@ static void newnativeclass(
     if (initfunction >= 0)
         luaR_addclassmember(L, classdef, luaS_newliteral(L, "__init"), L->base + initfunction);
 
+    // A collection step may have run since the class was made, so these writes need barriers
     classdef->nativenamespace = luaS_new(L, namespacename);
+    luaC_objbarrier(L, classdef, classdef->nativenamespace);
     if (!istrait)
     {
         classdef->typeofname = id;
+        luaC_objbarrier(L, classdef, id);
         luaR_setclassnativedata(classdef, uint32_t(nativesize), NULL);
     }
-    setbvalue(luaH_setstr(L, g->nativeclassids, id), true);
+
+    TValue key;
+    setsvalue(L, &key, id);
+    setbvalue(luaH_set(L, g->nativeclassids, &key), true);
+    luaC_barriert(L, g->nativeclassids, &key);
 
     // the class replaces the functions it took
     setobj2s(L, L->base + firstfunction, L->top - 1);
@@ -2407,6 +2422,84 @@ void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name)
     TString* key = luaS_new(L, name);
     luaR_getqualified(L, L->top, index2addr(L, idx), index2addr(L, traitidx), key);
     api_incr_top(L);
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the class of the class or object at `idx`, or NULL
+static const LuauClass* fieldsclass(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    if (ttisobject(o))
+        return objectvalue(o)->lclass;
+    return ttisclass(o) ? classvalue(o) : NULL;
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the member of the object at `idx` in field slot `slot`, raising for any
+// other value or slot
+static TValue* objectfieldslot(lua_State* L, int idx, int slot)
+{
+    const TValue* o = index2addr(L, idx);
+    if (!ttisobject(o))
+        luaG_runerror(L, "expected an object, got %s", luaT_objtypename(L, o));
+
+    LuauObject* object = objectvalue(o);
+    // a builtin container's first member points at its storage, which no field reaches
+    bool storage = (object->storagekind & LUAR_STORAGE_CONTAINER) && slot - 1 == LUAR_STORAGE_MEMBER;
+    if (slot < 1 || uint32_t(slot) > object->lclass->numberofinstancemembers || storage)
+        luaG_runerror(L, "class '%s' has no field slot %d", getstr(object->lclass->name), slot);
+
+    return &luaR_members(object)[slot - 1];
+}
+
+int lua_getfieldcount(lua_State* L, int idx)
+{
+    const LuauClass* classdef = fieldsclass(L, idx);
+    return classdef ? int(classdef->numberofinstancemembers) : 0;
+}
+
+int lua_getfieldinfo(lua_State* L, int idx, int slot)
+{
+    const LuauClass* classdef = fieldsclass(L, idx);
+    bool inrange = classdef && slot >= 1 && uint32_t(slot) <= classdef->numberofinstancemembers;
+    TString* name = inrange ? classdef->offsettomember[slot - 1] : NULL;
+    if (!name)
+        return -1;
+
+    luaC_threadbarrier(L);
+    setsvalue(L, L->top, name);
+    api_incr_top(L);
+
+    uint16_t bits = classdef->memberflags[slot - 1];
+    int flags = LUA_CLASSMEMBER_FIELD;
+    if (bits & LBC_CLASSMEMBER_PRIVATE)
+        flags |= LUA_CLASSMEMBER_PRIVATE;
+    if (bits & LBC_CLASSMEMBER_CONST)
+        flags |= LUA_CLASSMEMBER_CONST;
+    if (bits & LBC_CLASSMEMBER_FINAL)
+        flags |= LUA_CLASSMEMBER_FINAL;
+    return flags;
+}
+
+int lua_getfieldslot(lua_State* L, int idx, int slot)
+{
+    const TValue* value = objectfieldslot(L, idx, slot);
+    luaC_threadbarrier(L);
+    setobj2s(L, L->top, value);
+    api_incr_top(L);
+    return ttype(value);
+}
+
+void lua_setfieldslot(lua_State* L, int idx, int slot)
+{
+    api_checknelems(L, 1);
+    TValue* member = objectfieldslot(L, idx, slot);
+    setobj(L, member, L->top - 1);
+    luaC_barrier(L, objectvalue(index2addr(L, idx)), L->top - 1);
+    L->top--;
+}
+
+int lua_isopaque(lua_State* L, int idx)
+{
+    return luaR_isopaque(L, index2addr(L, idx));
 }
 
 void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor)
