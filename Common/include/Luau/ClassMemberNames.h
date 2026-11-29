@@ -53,6 +53,17 @@ enum class ClassMemberNameReturn : uint8_t
     Number,
 };
 
+// Luwu Classes (rfcs/classes): the access specifier a member of a given name may have
+enum class ClassMemberNameAccess : uint8_t
+{
+    // `public` only: an operator works wherever its object goes
+    Public,
+    // `private` only: no one outside the class can change what the language reads from it
+    Private,
+    // either one
+    Any,
+};
+
 // Luwu Classes (rfcs/classes): a member name the language gives a meaning, and the rules that come with it
 struct ClassMemberName
 {
@@ -73,6 +84,8 @@ struct ClassMemberName
     // Luwu Traits (rfcs/classes/traits.md): whether a metamethod can also be the class or trait value's own:
     // `function __tostring(Self)` in a class, `traitonly function __tostring(trait)` in a trait
     bool onValues;
+    // the access specifiers it may be declared with
+    ClassMemberNameAccess access;
 };
 
 // Luwu Classes (rfcs/classes): the entry for `name`, or nullptr when the language gives it no meaning
