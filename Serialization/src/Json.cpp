@@ -776,9 +776,9 @@ private:
 
         const char* name = lua_getclassname(L, idx);
         if (stream.size() != call.frameBase)
-            return fail(std::string("'") + name + "''s Json.serialize left a map or an array open; close it with close()");
+            return fail(std::string("Json.serialize of '") + name + "' left a map or an array open; close it with close()");
         if (!call.wrote)
-            return fail(std::string("'") + name + "''s Json.serialize wrote nothing; write its value with value()");
+            return fail(std::string("Json.serialize of '") + name + "' wrote nothing; write its value with value()");
         return true;
     }
 

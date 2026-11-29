@@ -204,12 +204,12 @@ class LeftOpen implements serialization.Json
         out:map()
     end
 end
-expectfail("left open", "'LeftOpen''s Json.serialize left a map or an array open", Json.encode, LeftOpen())
+expectfail("left open", "Json.serialize of 'LeftOpen' left a map or an array open", Json.encode, LeftOpen())
 
 class Silent implements serialization.Json
     public function Json.serialize(self, options, out) end
 end
-expectfail("nothing", "'Silent''s Json.serialize wrote nothing", Json.encode, Silent())
+expectfail("nothing", "Json.serialize of 'Silent' wrote nothing", Json.encode, Silent())
 
 class Keyless implements serialization.Json
     public function Json.serialize(self, options, out)
