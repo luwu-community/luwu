@@ -1077,9 +1077,6 @@ static size_t atomic(lua_State* L)
     markobject(g, L); // mark running thread
     markmt(g);        // mark basic metatables (again)
     markerrorrecord(g); // Luwu structured runtime errors: an error can be recorded after markroot
-    // Luwu Native Classes (rfcs/native-classes.md): the first native class can be registered after markroot
-    if (g->nativeclassids)
-        markobject(g, g->nativeclassids);
 
     if (FFlag::LuauUdataMetatablePinned)
         marktaggetmt(g); // mark tagged userdata metatables (again)
@@ -1089,6 +1086,11 @@ static size_t atomic(lua_State* L)
 
     if (FFlag::LuauDirectFieldGet)
         markudatadirectfields(g); // mark direct field dispatch tables (again)
+
+    // Luwu Native Classes (rfcs/native-classes.md): only global_State holds the registered ids, so a table lua_newclass
+    // made after markroot is only marked here
+    if (g->nativeclassids)
+        markobject(g, g->nativeclassids);
 
     work += propagateall(g);
 

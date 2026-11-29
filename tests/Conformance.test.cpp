@@ -6,6 +6,7 @@
 #include "lobject.h"
 #include "lstate.h"
 #include "lclass.h"
+#include "lgc.h"
 #include "lualib.h"
 #include "luacode.h"
 #include "luacodegen.h"
@@ -6434,6 +6435,129 @@ TEST_CASE("NativeClassesCApi")
         const lua_ClassMember constMethod[] = {{"x", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_CONST}};
         CHECK(newNativeClassError(L, {"@test/bad", "E", constMethod, 1}).find("can't be const") != std::string::npos);
     }
+}
+
+// Reads field slot 1 of its argument from C, for ClassFieldSlotsFromC's Vec check
+static int readFirstFieldSlot(lua_State* L)
+{
+    lua_getfieldslot(L, 1, 1);
+    return 1;
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): C code reads and writes an object's fields by slot, private and const ones
+// included, which is how a format serializes a class it doesn't know
+TEST_CASE("ClassFieldSlotsFromC")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        class Point
+            public x = 1
+            private secret = "hidden"
+            public const label = "p"
+
+            public function reveal(self)
+                return self.secret
+            end
+        end
+
+        class Sealed implements class.Opaque
+            public y = 2
+        end
+
+        return Point(), Sealed(), collections.Vec()
+    )";
+    REQUIRE(runNativeClassSource(L, source, 3) == LUA_OK);
+    int point = lua_absindex(L, -3);
+    int sealed = lua_absindex(L, -2);
+    int vec = lua_absindex(L, -1);
+
+    REQUIRE(lua_getfieldcount(L, point) == 3);
+    lua_pushnumber(L, 1);
+    CHECK(lua_getfieldcount(L, -1) == 0);
+    lua_pop(L, 1);
+
+    const char* names[] = {"x", "secret", "label"};
+    const int flags[] = {LUA_CLASSMEMBER_FIELD, LUA_CLASSMEMBER_PRIVATE, LUA_CLASSMEMBER_CONST};
+    for (int slot = 1; slot <= 3; slot++)
+    {
+        CHECK(lua_getfieldinfo(L, point, slot) == flags[slot - 1]);
+        CHECK(strcmp(lua_tostring(L, -1), names[slot - 1]) == 0);
+        lua_pop(L, 1);
+    }
+    CHECK(lua_getfieldinfo(L, point, 4) == -1);
+    CHECK(lua_getfieldinfo(L, point, 0) == -1);
+
+    CHECK(lua_getfieldslot(L, point, 1) == LUA_TNUMBER);
+    CHECK(lua_tonumber(L, -1) == 1);
+    lua_pop(L, 1);
+
+    // C writes private and const fields, and Luwu code sees the writes
+    lua_pushliteral(L, "changed");
+    lua_setfieldslot(L, point, 2);
+    lua_pushliteral(L, "q");
+    lua_setfieldslot(L, point, 3);
+    lua_getfield(L, point, "reveal");
+    lua_pushvalue(L, point);
+    lua_call(L, 1, 1);
+    CHECK(strcmp(lua_tostring(L, -1), "changed") == 0);
+    lua_pop(L, 1);
+    lua_getfield(L, point, "label");
+    CHECK(strcmp(lua_tostring(L, -1), "q") == 0);
+    lua_pop(L, 1);
+
+    CHECK(!lua_isopaque(L, point));
+    CHECK(lua_isopaque(L, sealed));
+
+    // a container's storage isn't a field
+    lua_pushcfunction(L, readFirstFieldSlot, "readFirstFieldSlot");
+    lua_pushvalue(L, vec);
+    CHECK(lua_pcall(L, 1, 1, 0) != LUA_OK);
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the table of registered ids is made by the first lua_newclass, which can run
+// while a collection is in progress. The collection must keep it.
+TEST_CASE("NativeClassIdsSurviveACollectionInProgress")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    // into the middle of a cycle, past the point where the roots were marked
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    for (int step = 0; step < 10000 && L->global->gcstate != GCSpropagate; step++)
+        lua_gc(L, LUA_GCSTEP, 0);
+    REQUIRE(L->global->gcstate == GCSpropagate);
+
+    const lua_ClassMember members[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+    lua_newclass(L, "@test/gc", "First", members, 1, 0);
+    lua_pop(L, 1);
+
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+
+    lua_newclass(L, "@test/gc", "Second", members, 1, 0);
+    lua_pop(L, 1);
+
+    // the first id is still registered
+    lua_pushcfunction(L, newNativeClassFromCall, "newNativeClassFromCall");
+    NativeClassCall again = {"@test/gc", "First", members, 1};
+    lua_pushlightuserdata(L, &again);
+    REQUIRE(lua_pcall(L, 1, 1, 0) != LUA_OK);
+    CHECK(strstr(lua_tostring(L, -1), "already registered") != nullptr);
 }
 
 // The classes NativeTraitsCApi's `Described.__implemented` was called with, by name
