@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Json.h"
 
+#include "Luau/JsoncReader.h"
+
 #include "lua.h"
 #include "lualib.h"
 
@@ -21,15 +23,16 @@ namespace Luau
 namespace Serialization
 {
 
-// How deep arrays and objects may nest, for reading and for writing. It bounds the C stack both use.
-static constexpr int kMaxDepth = 512;
-
 // The most items or entries an unfinished array or object keeps on the Lua stack before moving them into its table
 static constexpr int kPendingItems = 1024;
 
 // The Lua stack slots decoding may use. A C function gets LUAI_MAXCSTACK (8000) by default; past this, unfinished
 // arrays and objects move their items into their tables early.
 static constexpr int kStackBudget = 6000;
+
+// How many values decoding pushes between checks of the stack, and the slots of each check it keeps spare
+static constexpr int kRoomChunk = 64;
+static constexpr int kRoomSlack = 8;
 
 // How much of the text an error quotes
 static constexpr size_t kExcerptLength = 24;
@@ -40,521 +43,237 @@ static const char* const kArrayField = "__array";
 namespace
 {
 
-class JsonReader
+// Builds the values a JsoncReader reads on the Lua stack. Each unfinished array or object keeps its items on the stack
+// until it ends, and then moves them into a table created at its final size.
+class LuaValueBuilder
 {
 public:
-    JsonReader(lua_State* L, const char* text, size_t size, int arraymeta)
+    LuaValueBuilder(lua_State* L, int arraymeta)
         : L(L)
-        , at(text)
-        , end(text + size)
         , arraymeta(arraymeta)
     {
     }
 
-    // Pushes the value the whole text holds, or sets `problem` and returns false
-    bool readDocument()
+    const char* problem()
     {
-        if (!skipSpace() || !readValue(0) || !skipSpace())
-            return false;
+        return stopped;
+    }
 
-        if (at != end)
-            return fail("expected the end of the text after the value");
+    bool beginArray()
+    {
+        return beginContainer(false);
+    }
+
+    bool beginObject()
+    {
+        return beginContainer(true);
+    }
+
+    bool key(std::string_view key)
+    {
+        if (!roomForValue())
+            return false;
+        lua_pushlstring(L, key.data(), key.size());
+        frames.back().keyPushed = true;
         return true;
     }
 
-    const char* problem = nullptr;
-    const char* problemAt = nullptr;
+    bool string(std::string_view value)
+    {
+        if (!roomForValue())
+            return false;
+        lua_pushlstring(L, value.data(), value.size());
+        return valueDone();
+    }
+
+    bool number(double value)
+    {
+        if (!roomForValue())
+            return false;
+        lua_pushnumber(L, value);
+        return valueDone();
+    }
+
+    bool boolean(bool value)
+    {
+        if (!roomForValue())
+            return false;
+        lua_pushboolean(L, value);
+        return valueDone();
+    }
+
+    bool null()
+    {
+        if (!roomForValue())
+            return false;
+        lua_pushsymnone(L);
+        return valueDone();
+    }
+
+    bool endArray()
+    {
+        Frame& frame = frames.back();
+        flushItems(frame, frame.count + frame.pending);
+
+        // An empty array keeps saying it's an array when it's written back
+        if (frame.count == 0)
+        {
+            lua_pushvalue(L, arraymeta);
+            lua_setmetatable(L, frame.table);
+        }
+        return endContainer();
+    }
+
+    bool endObject()
+    {
+        Frame& frame = frames.back();
+        flushEntries(frame, frame.pending);
+        return endContainer();
+    }
 
 private:
+    // An array or object being read
+    struct Frame
+    {
+        bool object = false;
+        // the stack slot below its items, and its table's slot once it has one (0 until then)
+        int base = 0;
+        int table = 0;
+        // items already in the table, and items (or key and value pairs) still on the stack
+        int count = 0;
+        int pending = 0;
+        // an object's key is on the stack and its value isn't read yet
+        bool keyPushed = false;
+    };
+
     lua_State* L;
-    const char* at;
-    const char* end;
     int arraymeta;
-    std::string scratch;
+    std::vector<Frame> frames;
+    const char* stopped = nullptr;
+    // Values that can still be pushed before the stack is checked again
+    int room = 0;
 
     bool fail(const char* message)
     {
-        problem = message;
-        problemAt = at;
+        stopped = message;
         return false;
     }
 
-    bool skipSpace()
+    bool beginContainer(bool object)
     {
-        while (at < end)
-        {
-            char c = *at;
-            if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
-            {
-                at++;
-            }
-            else if (c == '/' && at + 1 < end && at[1] == '/')
-            {
-                while (at < end && *at != '\n')
-                    at++;
-            }
-            else if (c == '/' && at + 1 < end && at[1] == '*')
-            {
-                const char* close = at + 2;
-                while (close + 1 < end && !(close[0] == '*' && close[1] == '/'))
-                    close++;
-                if (close + 1 >= end)
-                    return fail("a /* comment isn't closed");
-                at = close + 2;
-            }
-            else
-            {
-                break;
-            }
-        }
-        return true;
-    }
-
-    bool expectLiteral(const char* word, size_t length)
-    {
-        if (size_t(end - at) < length || memcmp(at, word, length) != 0)
-            return fail("expected a value");
-        at += length;
-        return true;
-    }
-
-    // Makes sure the stack has room for `slots` more values, moving nothing
-    bool roomFor(int slots)
-    {
-        if (lua_gettop(L) + slots > kStackBudget || !lua_checkstack(L, slots))
-            return fail("the text nests too deeply to read");
-        return true;
-    }
-
-    bool readValue(int depth)
-    {
-        if (at == end)
-            return fail("expected a value, but the text ended");
-
-        switch (*at)
-        {
-        case '{':
-            return readObject(depth + 1);
-        case '[':
-            return readArray(depth + 1);
-        case '"':
-            return readString();
-        case 't':
-            if (!expectLiteral("true", 4))
-                return false;
-            lua_pushboolean(L, 1);
-            return true;
-        case 'f':
-            if (!expectLiteral("false", 5))
-                return false;
-            lua_pushboolean(L, 0);
-            return true;
-        case 'n':
-            if (!expectLiteral("null", 4))
-                return false;
-            lua_pushsymnone(L);
-            return true;
-        default:
-            if (*at == '-' || (*at >= '0' && *at <= '9'))
-                return readNumber();
-            return fail("expected a value");
-        }
-    }
-
-    static bool isDigit(char c)
-    {
-        return c >= '0' && c <= '9';
-    }
-
-    bool readDigits()
-    {
-        if (at == end || !isDigit(*at))
-            return fail("expected a digit");
-        while (at < end && isDigit(*at))
-            at++;
-        return true;
-    }
-
-    bool readNumber()
-    {
-        const char* start = at;
-        if (*at == '-')
-            at++;
-
-        if (at < end && *at == '0')
-            at++;
-        else if (!readDigits())
+        if (!roomForValue())
             return false;
 
-        bool whole = true;
-        if (at < end && *at == '.')
-        {
-            at++;
-            whole = false;
-            if (!readDigits())
-                return false;
-        }
-
-        bool negativeExponent = false;
-        if (at < end && (*at == 'e' || *at == 'E'))
-        {
-            at++;
-            whole = false;
-            if (at < end && (*at == '+' || *at == '-'))
-                negativeExponent = *at++ == '-';
-            if (!readDigits())
-                return false;
-        }
-
-        // Whole numbers of up to 15 digits are exact in a double, so they skip the general conversion
-        bool negative = *start == '-';
-        size_t digits = size_t(at - start) - (negative ? 1 : 0);
-        if (whole && digits <= 15)
-        {
-            int64_t value = 0;
-            for (const char* digit = negative ? start + 1 : start; digit < at; digit++)
-                value = value * 10 + (*digit - '0');
-            lua_pushnumber(L, negative ? -double(value) : double(value));
-            return true;
-        }
-
-        double value = 0.0;
-        std::from_chars_result result = std::from_chars(start, at, value);
-        if (result.ec == std::errc::result_out_of_range)
-        {
-            // Like JavaScript and Python, a number too large for a double is infinite and one too small is zero
-            value = negativeExponent ? 0.0 : HUGE_VAL;
-            if (negative)
-                value = -value;
-        }
-        else if (result.ec != std::errc() || result.ptr != at)
-        {
-            at = start;
-            return fail("expected a number");
-        }
-
-        lua_pushnumber(L, value);
+        Frame frame;
+        frame.object = object;
+        frame.base = lua_gettop(L);
+        frames.push_back(frame);
         return true;
     }
 
-    static int hexValue(char c)
+    bool endContainer()
     {
-        if (c >= '0' && c <= '9')
-            return c - '0';
-        if (c >= 'a' && c <= 'f')
-            return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F')
-            return c - 'A' + 10;
-        return -1;
+        lua_settop(L, frames.back().table);
+        frames.pop_back();
+        return valueDone();
     }
 
-    // The four hex digits of a `\u` escape at `at`, or -1
-    int readHex4()
+    // Counts the value just pushed as an item of the array or object it's in
+    bool valueDone()
     {
-        if (end - at < 4)
-            return -1;
+        if (frames.empty())
+            return true;
 
-        int value = 0;
-        for (int i = 0; i < 4; i++)
-        {
-            int digit = hexValue(at[i]);
-            if (digit < 0)
-                return -1;
-            value = value * 16 + digit;
-        }
-        at += 4;
-        return value;
+        Frame& frame = frames.back();
+        frame.pending++;
+        frame.keyPushed = false;
+        return true;
     }
 
-    void appendUtf8(uint32_t codepoint)
+    // Makes room on the stack for one more value, moving the innermost container's items into its table when it holds
+    // too many or the stack is full
+    bool roomForValue()
     {
-        if (codepoint < 0x80)
+        if (!frames.empty())
         {
-            scratch.push_back(char(codepoint));
+            Frame& frame = frames.back();
+            if (frame.pending >= kPendingItems && !frame.keyPushed)
+                flush(frame);
         }
-        else if (codepoint < 0x800)
+
+        if (room > 0)
         {
-            scratch.push_back(char(0xC0 | (codepoint >> 6)));
-            scratch.push_back(char(0x80 | (codepoint & 0x3F)));
+            room--;
+            return true;
         }
-        else if (codepoint < 0x10000)
-        {
-            scratch.push_back(char(0xE0 | (codepoint >> 12)));
-            scratch.push_back(char(0x80 | ((codepoint >> 6) & 0x3F)));
-            scratch.push_back(char(0x80 | (codepoint & 0x3F)));
-        }
+        return refillRoom();
+    }
+
+    // Checks the stack once for the next kRoomChunk values. Past the budget, the innermost container moves its items into
+    // its table first.
+    bool refillRoom()
+    {
+        if (lua_gettop(L) + kRoomChunk > kStackBudget && !frames.empty() && !frames.back().keyPushed)
+            flush(frames.back());
+
+        if (lua_gettop(L) + kRoomChunk > kStackBudget || !lua_checkstack(L, kRoomChunk))
+            return fail("the text nests too deeply to read");
+
+        // a flush and a new table each need a few slots beyond the values themselves
+        room = kRoomChunk - kRoomSlack;
+        return true;
+    }
+
+    void flush(Frame& frame)
+    {
+        if (frame.object)
+            flushEntries(frame, frame.pending * 2);
         else
-        {
-            scratch.push_back(char(0xF0 | (codepoint >> 18)));
-            scratch.push_back(char(0x80 | ((codepoint >> 12) & 0x3F)));
-            scratch.push_back(char(0x80 | ((codepoint >> 6) & 0x3F)));
-            scratch.push_back(char(0x80 | (codepoint & 0x3F)));
-        }
+            flushItems(frame, (frame.count + frame.pending) * 2);
     }
 
-    bool readEscape()
+    // Gives `frame` its table, of `sizeHint` slots, right above its base
+    void ensureTable(Frame& frame, int sizeHint)
     {
-        // `at` is past the backslash
-        if (at == end)
-            return fail("a string isn't closed");
+        if (frame.table != 0)
+            return;
 
-        char c = *at++;
-        switch (c)
-        {
-        case '"':
-        case '\\':
-        case '/':
-            scratch.push_back(c);
-            return true;
-        case 'b':
-            scratch.push_back('\b');
-            return true;
-        case 'f':
-            scratch.push_back('\f');
-            return true;
-        case 'n':
-            scratch.push_back('\n');
-            return true;
-        case 'r':
-            scratch.push_back('\r');
-            return true;
-        case 't':
-            scratch.push_back('\t');
-            return true;
-        case 'u':
-            break;
-        default:
-            at--;
-            return fail("expected an escape: \\\" \\\\ \\/ \\b \\f \\n \\r \\t or \\u");
-        }
-
-        int unit = readHex4();
-        if (unit < 0)
-            return fail("expected four hex digits after \\u");
-
-        uint32_t codepoint = uint32_t(unit);
-        bool high = unit >= 0xD800 && unit <= 0xDBFF;
-        bool lowFollows = high && end - at >= 6 && at[0] == '\\' && at[1] == 'u';
-        if (lowFollows)
-        {
-            const char* save = at;
-            at += 2;
-            int low = readHex4();
-            if (low >= 0xDC00 && low <= 0xDFFF)
-                codepoint = 0x10000 + ((uint32_t(unit) - 0xD800) << 10) + (uint32_t(low) - 0xDC00);
-            else
-                at = save;
-        }
-
-        appendUtf8(codepoint);
-        return true;
-    }
-
-    // Pushes the string at `at`, which starts with its opening quote
-    bool readString()
-    {
-        at++;
-        const char* start = at;
-        while (at < end && *at != '"' && *at != '\\' && (unsigned char)*at >= 0x20)
-            at++;
-
-        if (at < end && *at == '"')
-        {
-            lua_pushlstring(L, start, size_t(at - start));
-            at++;
-            return true;
-        }
-
-        scratch.assign(start, size_t(at - start));
-        while (at < end)
-        {
-            char c = *at;
-            if (c == '"')
-            {
-                at++;
-                lua_pushlstring(L, scratch.data(), scratch.size());
-                return true;
-            }
-            if ((unsigned char)c < 0x20)
-                return fail("a string can't hold a control character; write it as an escape such as \\n");
-
-            at++;
-            if (c != '\\')
-                scratch.push_back(c);
-            else if (!readEscape())
-                return false;
-        }
-
-        return fail("a string isn't closed");
-    }
-
-    // Moves the `pending` items on top of the stack into the array whose table is at `table` (0 until it has one, which
-    // this creates at `base + 1`). The items go in at `count + 1` onwards.
-    void flushItems(int base, int& table, int count, int pending, int sizeHint)
-    {
-        if (table == 0)
-        {
+        if (frame.object)
+            lua_createtable(L, 0, sizeHint);
+        else
             lua_createtable(L, sizeHint, 0);
-            lua_insert(L, base + 1);
-            table = base + 1;
-        }
+        lua_insert(L, frame.base + 1);
+        frame.table = frame.base + 1;
+    }
+
+    void flushItems(Frame& frame, int sizeHint)
+    {
+        ensureTable(frame, sizeHint);
 
         // lua_rawseti pops the top, so the last item goes in first
-        for (int i = pending; i >= 1; i--)
-            lua_rawseti(L, table, count + i);
+        for (int i = frame.pending; i >= 1; i--)
+            lua_rawseti(L, frame.table, frame.count + i);
+        frame.count += frame.pending;
+        frame.pending = 0;
     }
 
-    bool readArray(int depth)
+    // In the text's order, so a repeated key keeps its last value
+    void flushEntries(Frame& frame, int sizeHint)
     {
-        if (depth > kMaxDepth)
-            return fail("the text nests arrays and objects too deeply to read");
+        ensureTable(frame, sizeHint);
 
-        at++;
-        int base = lua_gettop(L);
-        int table = 0;
-        int count = 0;
-        int pending = 0;
-
-        if (!skipSpace())
-            return false;
-
-        while (at < end && *at != ']')
-        {
-            if (pending == kPendingItems || lua_gettop(L) + 4 > kStackBudget)
-            {
-                flushItems(base, table, count, pending, (count + pending) * 2);
-                count += pending;
-                pending = 0;
-            }
-
-            if (!roomFor(4) || !readValue(depth))
-                return false;
-            pending++;
-
-            if (!skipSpace())
-                return false;
-            if (at < end && *at == ',')
-            {
-                at++;
-                if (!skipSpace())
-                    return false;
-            }
-            else if (at < end && *at != ']')
-            {
-                return fail("expected ',' or ']' after an array item");
-            }
-        }
-
-        if (at == end)
-            return fail("an array isn't closed with ']'");
-        at++;
-
-        flushItems(base, table, count, pending, count + pending);
-        count += pending;
-
-        // An empty array keeps saying it's an array when it's written back
-        if (count == 0)
-        {
-            lua_pushvalue(L, arraymeta);
-            lua_setmetatable(L, table);
-        }
-        return true;
-    }
-
-    bool readObject(int depth)
-    {
-        if (depth > kMaxDepth)
-            return fail("the text nests arrays and objects too deeply to read");
-
-        at++;
-        int base = lua_gettop(L);
-        int table = 0;
-        int pending = 0;
-
-        if (!skipSpace())
-            return false;
-
-        while (at < end && *at != '}')
-        {
-            if (pending == kPendingItems / 2 || lua_gettop(L) + 6 > kStackBudget)
-            {
-                flushEntries(base, table, pending, pending * 2);
-                pending = 0;
-            }
-
-            if (*at != '"')
-                return fail("expected a key in double quotes");
-            if (!roomFor(6) || !readString())
-                return false;
-
-            if (!skipSpace())
-                return false;
-            if (at == end || *at != ':')
-                return fail("expected ':' after a key");
-            at++;
-            if (!skipSpace() || !readValue(depth))
-                return false;
-            pending++;
-
-            if (!skipSpace())
-                return false;
-            if (at < end && *at == ',')
-            {
-                at++;
-                if (!skipSpace())
-                    return false;
-            }
-            else if (at < end && *at != '}')
-            {
-                return fail("expected ',' or '}' after an object's entry");
-            }
-        }
-
-        if (at == end)
-            return fail("an object isn't closed with '}'");
-        at++;
-
-        flushEntries(base, table, pending, pending);
-        return true;
-    }
-
-    // Moves the `pending` key and value pairs on top of the stack into the object whose table is at `table` (0 until it
-    // has one, which this creates at `base + 1`), in the order the text has them, so a repeated key keeps its last value
-    void flushEntries(int base, int& table, int pending, int sizeHint)
-    {
-        if (table == 0)
-        {
-            lua_createtable(L, 0, sizeHint);
-            lua_insert(L, base + 1);
-            table = base + 1;
-        }
-
-        int first = table + 1;
-        for (int i = 0; i < pending; i++)
+        int first = frame.table + 1;
+        for (int i = 0; i < frame.pending; i++)
         {
             lua_pushvalue(L, first + 2 * i);
             lua_pushvalue(L, first + 2 * i + 1);
-            lua_rawset(L, table);
+            lua_rawset(L, frame.table);
         }
-        lua_settop(L, table);
+        lua_settop(L, frame.table);
+        frame.count += frame.pending;
+        frame.pending = 0;
     }
 };
-
-// The line and column (both from 1) of `at` in `text`
-static void lineAndColumn(const char* text, const char* at, int& line, int& column)
-{
-    line = 1;
-    const char* lineStart = text;
-    for (const char* c = text; c < at; c++)
-    {
-        if (*c == '\n')
-        {
-            line++;
-            lineStart = c + 1;
-        }
-    }
-    column = int(at - lineStart) + 1;
-}
 
 // What the text holds at `at`, up to the end of its line, for an error
 static std::string excerptAt(const char* at, const char* end)
@@ -577,16 +296,16 @@ int jsonDecode(lua_State* L)
         text = luaL_checklstring(L, 1, &size);
 
     lua_settop(L, 1);
-    int arraymeta = lua_upvalueindex(1);
 
     {
-        JsonReader reader(L, text, size, arraymeta);
-        if (reader.readDocument())
+        LuaValueBuilder builder(L, lua_upvalueindex(1));
+        JsoncReader<LuaValueBuilder> reader(builder, text, size);
+        if (reader.read())
             return 1;
 
         int line = 0;
         int column = 0;
-        lineAndColumn(text, reader.problemAt, line, column);
+        reader.problemPosition(line, column);
         std::string excerpt = excerptAt(reader.problemAt, text + size);
 
         lua_settop(L, 1);
@@ -806,6 +525,9 @@ private:
     // An object, userdata or anything else that isn't data: written as its `__tostring` when it has one
     bool writeOther(int idx)
     {
+        if (isSequence(idx))
+            return writeSequence(idx);
+
         int type = lua_type(L, idx);
         bool printable = (type == LUA_TOBJECT || type == LUA_TUSERDATA) && luaL_getmetafield(L, idx, "__tostring");
         if (!printable)
@@ -820,6 +542,62 @@ private:
         const char* text = luaL_tolstring(L, idx, &length);
         writeString(text, length);
         lua_pop(L, 1);
+        return true;
+    }
+
+    // Whether the value at `idx` is a `collections.Vec` or `collections.VecDeque`, whose classes are upvalues 1 and 2 of
+    // `Json.encode`
+    bool isSequence(int idx)
+    {
+        for (int upvalue = 1; upvalue <= 2; upvalue++)
+        {
+            int cls = lua_upvalueindex(upvalue);
+            if (!lua_isnil(L, cls) && lua_classis(L, idx, cls))
+                return true;
+        }
+        return false;
+    }
+
+    // Writes the `Vec` or `VecDeque` at `idx` as an array of its items, read through its `__len` and `at`
+    bool writeSequence(int idx)
+    {
+        const void* sequence = lua_topointer(L, idx);
+        if (std::find(open.begin(), open.end(), sequence) != open.end())
+            return fail("a Vec can't contain itself");
+        if (open.size() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
+            return fail("tables nest too deeply to write");
+
+        luaL_callmeta(L, idx, "__len");
+        int length = int(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, idx, "at");
+        int at = lua_gettop(L);
+
+        open.push_back(sequence);
+        out.push_back('[');
+        for (int i = 1; i <= length; i++)
+        {
+            if (i > 1)
+                out.push_back(',');
+            newline();
+
+            lua_pushvalue(L, at);
+            lua_pushvalue(L, idx);
+            lua_pushinteger(L, i);
+            lua_call(L, 2, 1);
+            bool written = writeValue(lua_gettop(L));
+            lua_pop(L, 1);
+            if (!written)
+            {
+                open.pop_back();
+                lua_settop(L, at - 1);
+                problemPath = "[" + std::to_string(i) + "]" + problemPath;
+                return false;
+            }
+        }
+        closeWith(']', length > 0);
+        open.pop_back();
+        lua_settop(L, at - 1);
         return true;
     }
 
@@ -867,7 +645,7 @@ private:
         const void* table = lua_topointer(L, idx);
         if (std::find(open.begin(), open.end(), table) != open.end())
             return fail("a table can't contain itself");
-        if (open.size() >= size_t(kMaxDepth))
+        if (open.size() >= size_t(kJsonMaxDepth))
             return fail("tables nest too deeply to write");
         if (!lua_checkstack(L, 4))
             return fail("tables nest too deeply to write");

@@ -1,11 +1,12 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Config.h"
 
-#include "Luau/Lexer.h"
+#include "Luau/JsoncReader.h"
 #include "Luau/StringUtils.h"
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace Luau
 {
@@ -239,134 +240,137 @@ Error parseAlias(
     return std::nullopt;
 }
 
-static void next(Lexer& lexer)
+// Luwu Serialization (rfcs/serialization.md): reads a `.luaurc` with serialization's JSONC reader, calling `action` with
+// the keys that lead to each string or boolean and the value. Upstream reads the file with the Luau lexer, which
+// accepted Lua-style strings and `--` comments and left escapes in strings as written.
+template<typename Action>
+class ConfigJsonHandler
 {
-    lexer.next();
+public:
+    explicit ConfigJsonHandler(Action& action)
+        : action(action)
+    {
+    }
 
-    // skip C-style comments as Lexer only understands Lua-style comments atm
-    while (lexer.current().type == Luau::Lexeme::FloorDiv)
-        lexer.nextline();
-}
+    // The error `action` returned, which is reported as it is
+    Error actionError;
 
-static Error fail(Lexer& lexer, const char* message)
-{
-    Lexeme cur = lexer.current();
+    const char* problem()
+    {
+        return actionError ? actionError->c_str() : stopped;
+    }
 
-    return format("Expected %s at line %d, got %s instead", message, cur.location.begin.line + 1, cur.toString().c_str());
-}
+    bool beginObject()
+    {
+        if (!containers.empty() && containers.back() == Array)
+            return fail("expected a string in this array");
+        containers.push_back(Object);
+        return true;
+    }
+
+    bool beginArray()
+    {
+        if (containers.empty())
+            return fail("expected an object");
+        if (containers.back() == Array)
+            return fail("expected a string in this array");
+        containers.push_back(Array);
+        return true;
+    }
+
+    bool key(std::string_view key)
+    {
+        keys.emplace_back(key);
+        return true;
+    }
+
+    bool endObject()
+    {
+        containers.pop_back();
+        return endValue();
+    }
+
+    bool endArray()
+    {
+        containers.pop_back();
+        return endValue();
+    }
+
+    bool string(std::string_view value)
+    {
+        if (containers.empty())
+            return fail("expected an object");
+        return setting(std::string(value));
+    }
+
+    bool boolean(bool value)
+    {
+        if (containers.empty())
+            return fail("expected an object");
+        return setting(value ? "true" : "false");
+    }
+
+    bool number(double)
+    {
+        return fail("expected a string or a boolean");
+    }
+
+    bool null()
+    {
+        return fail("expected a string or a boolean");
+    }
+
+private:
+    enum Container
+    {
+        Object,
+        Array,
+    };
+
+    Action& action;
+    std::vector<std::string> keys;
+    std::vector<Container> containers;
+    const char* stopped = nullptr;
+
+    bool fail(const char* message)
+    {
+        stopped = message;
+        return false;
+    }
+
+    bool setting(const std::string& value)
+    {
+        actionError = action(keys, value);
+        if (actionError)
+            return false;
+        // an array's strings all go under the array's key
+        return containers.back() == Array || endValue();
+    }
+
+    // Leaves the key of the value that just ended
+    bool endValue()
+    {
+        if (!keys.empty() && !containers.empty() && containers.back() == Object)
+            keys.pop_back();
+        return true;
+    }
+};
 
 template<typename Action>
 static Error parseJson(const std::string& contents, Action action)
 {
-    Allocator allocator;
-    AstNameTable names(allocator);
-    Lexer lexer(contents.data(), contents.size(), names);
-    next(lexer);
+    ConfigJsonHandler<Action> handler(action);
+    Serialization::JsoncReader<ConfigJsonHandler<Action>> reader(handler, contents.data(), contents.size());
+    if (reader.read())
+        return std::nullopt;
 
-    std::vector<std::string> keys;
-    bool arrayTop = false; // we don't support nested arrays
+    if (handler.actionError)
+        return handler.actionError;
 
-    if (lexer.current().type != '{')
-        return fail(lexer, "'{'");
-    next(lexer);
-
-    for (;;)
-    {
-        if (arrayTop)
-        {
-            if (lexer.current().type == ']')
-            {
-                next(lexer);
-                arrayTop = false;
-
-                LUAU_ASSERT(!keys.empty());
-                keys.pop_back();
-
-                if (lexer.current().type == ',')
-                    next(lexer);
-                else if (lexer.current().type != '}')
-                    return fail(lexer, "',' or '}'");
-            }
-            else if (lexer.current().type == Lexeme::QuotedString)
-            {
-                std::string value(lexer.current().data, lexer.current().getLength());
-                next(lexer);
-
-                if (Error err = action(keys, value))
-                    return err;
-
-                if (lexer.current().type == ',')
-                    next(lexer);
-                else if (lexer.current().type != ']')
-                    return fail(lexer, "',' or ']'");
-            }
-            else
-                return fail(lexer, "array element or ']'");
-        }
-        else
-        {
-            if (lexer.current().type == '}')
-            {
-                next(lexer);
-
-                if (keys.empty())
-                {
-                    if (lexer.current().type != Lexeme::Eof)
-                        return fail(lexer, "end of file");
-
-                    return {};
-                }
-                else
-                    keys.pop_back();
-
-                if (lexer.current().type == ',')
-                    next(lexer);
-                else if (lexer.current().type != '}')
-                    return fail(lexer, "',' or '}'");
-            }
-            else if (lexer.current().type == Lexeme::QuotedString)
-            {
-                std::string key(lexer.current().data, lexer.current().getLength());
-                next(lexer);
-
-                keys.push_back(key);
-
-                if (lexer.current().type != ':')
-                    return fail(lexer, "':'");
-                next(lexer);
-
-                if (lexer.current().type == '{' || lexer.current().type == '[')
-                {
-                    arrayTop = (lexer.current().type == '[');
-                    next(lexer);
-                }
-                else if (lexer.current().type == Lexeme::QuotedString || lexer.current().type == Lexeme::ReservedTrue ||
-                         lexer.current().type == Lexeme::ReservedFalse)
-                {
-                    std::string value = lexer.current().type == Lexeme::QuotedString
-                                            ? std::string(lexer.current().data, lexer.current().getLength())
-                                            : (lexer.current().type == Lexeme::ReservedTrue ? "true" : "false");
-                    next(lexer);
-
-                    if (Error err = action(keys, value))
-                        return err;
-
-                    keys.pop_back();
-
-                    if (lexer.current().type == ',')
-                        next(lexer);
-                    else if (lexer.current().type != '}')
-                        return fail(lexer, "',' or '}'");
-                }
-                else
-                    return fail(lexer, "field value");
-            }
-            else
-                return fail(lexer, "field key");
-        }
-    }
-
-    return {};
+    int line = 0;
+    int column = 0;
+    reader.problemPosition(line, column);
+    return format("%s at line %d, column %d", reader.problem, line, column);
 }
 
 Error parseConfig(const std::string& contents, Config& config, const ConfigOptions& options)

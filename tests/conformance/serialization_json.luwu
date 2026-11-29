@@ -107,6 +107,15 @@ for _, n in { 0.1, 1 / 3, 2 ^ 53, -2 ^ 60, 5e-324, 1.7976931348623157e308, 123.4
     assert(Json.decode(Json.encode(n)) == n, tostring(n))
 end
 
+-- Vec and VecDeque are arrays
+local vec = collections.Vec(1, 2, 3)
+assert(Json.encode(vec) == "[1,2,3]" and Json.encode(collections.Vec()) == "[]")
+local deque = collections.VecDeque("b")
+deque:pushfront("a")
+assert(Json.encode({ items = deque }) == '{"items":["a","b"]}')
+assert(Json.encode(collections.Vec({ 1 }, { 2 }), { pretty = true }) == "[\n    [\n        1\n    ],\n    [\n        2\n    ]\n]")
+expectfail("vec of functions", "can't write a function as JSON (at value[1])", Json.encode, collections.Vec(print, print))
+
 -- the library and the trait
 assert(typeof(Json) == "trait" and typeof(serialization.Codec) == "trait")
 class Config(public const name: string) implements serialization.Json

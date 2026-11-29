@@ -693,6 +693,7 @@ if(TARGET Luwu.Serialization)
     target_sources(Luwu.Serialization PRIVATE
     # Public headers
     Serialization/include/luwuserialization.h
+    Serialization/include/Luau/JsoncReader.h
 
     # Internal headers
     Serialization/src/Json.h

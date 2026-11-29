@@ -51,6 +51,20 @@ void pushParseError(lua_State* L)
     lua_remove(L, -2);
 }
 
+// Pushes the class `collections.<name>`, which formats write as an array, or nil without the collections library
+void pushCollectionClass(lua_State* L, const char* name)
+{
+    if (lua_getglobal(L, "collections") != LUA_TTABLE)
+    {
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        return;
+    }
+
+    lua_getfield(L, -1, name);
+    lua_remove(L, -2);
+}
+
 // Pushes `Json`, given the trait it needs at `codec` and the array metatable at `arraymeta`
 void pushJson(lua_State* L, int codec, int arraymeta)
 {
@@ -60,7 +74,9 @@ void pushJson(lua_State* L, int codec, int arraymeta)
         {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
     };
 
-    lua_pushcfunction(L, Luau::Serialization::jsonEncode, "encode");
+    pushCollectionClass(L, "Vec");
+    pushCollectionClass(L, "VecDeque");
+    lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", 2);
 
     lua_pushvalue(L, arraymeta);
     pushParseError(L);
