@@ -2045,7 +2045,8 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     if (functionkinds > 1)
         luaG_runerror(L, "member '%s' of %s '%s' takes more than one of METHOD, STATIC and CLASSMETHOD", name, kind, classname);
 
-    const int traitflags = LUA_CLASSMEMBER_FINAL | LUA_CLASSMEMBER_EXPECTED | LUA_CLASSMEMBER_OPTIONAL | LUA_CLASSMEMBER_TRAITONLY;
+    const int traitflags =
+        LUA_CLASSMEMBER_FINAL | LUA_CLASSMEMBER_EXPECTED | LUA_CLASSMEMBER_OPTIONAL | LUA_CLASSMEMBER_TRAITONLY | LUA_CLASSMEMBER_SCOPED;
     if (!istrait && (flags & traitflags))
         luaG_runerror(L, "member '%s' of class '%s' uses a flag only traits have", name, classname);
 
@@ -2057,6 +2058,11 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
 
     if (isfunction && (flags & LUA_CLASSMEMBER_CONST))
         luaG_runerror(L, "function '%s' of %s '%s' can't be const", name, kind, classname);
+
+    if ((flags & LUA_CLASSMEMBER_SCOPED) && !isfunction)
+        luaG_runerror(L, "field '%s' of trait '%s' can't be scoped from C yet: only functions can", name, classname);
+    if ((flags & LUA_CLASSMEMBER_SCOPED) && (flags & LUA_CLASSMEMBER_TRAITONLY))
+        luaG_runerror(L, "member '%s' of trait '%s' can't be both scoped and trait-only", name, classname);
 
     const Luau::ClassMemberName* special = Luau::findClassMemberName(name);
     bool reserved = name[0] == '_' && name[1] == '_';
@@ -2114,6 +2120,8 @@ static uint16_t nativememberflags(int flags)
         bits |= LBC_CLASSMEMBER_TAKESSELF;
     if (flags & LUA_CLASSMEMBER_CLASSMETHOD)
         bits |= LBC_CLASSMEMBER_STATIC | LBC_CLASSMEMBER_TAKESCLASS;
+    if (flags & LUA_CLASSMEMBER_SCOPED)
+        bits |= LBC_CLASSMEMBER_SCOPED;
     return bits;
 }
 

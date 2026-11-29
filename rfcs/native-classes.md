@@ -137,6 +137,8 @@ Anything a user's class or trait can do, an embedder can do from C and Rust. `lu
   is built.
 - `__needs`, also a trait-only static, returns the traits the trait needs, as a trait's `needs` list does.
 - `LUA_CLASSMEMBER_CLASSMETHOD` is a function called on the class value, like `function f(Self)`: `Cls:f()`, or `Trait.f(Cls)` for an override.
+- `LUA_CLASSMEMBER_SCOPED` makes a function scoped to the trait, like `scoped function encode(self)`: implementing classes don't get it as a
+  member, and code calls it as `obj:Trait:encode()` or, for a class method, `Cls:Trait:decode(text)`.
 - A field's default comes from `lua_setmemberdefault`.
 - A trait has no native data. A trait that needs native state per object keeps a userdata in a `traitonly` or private field.
 
@@ -192,6 +194,7 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_OPTIONAL (1 << 6)  // traits, with EXPECTED
 #define LUA_CLASSMEMBER_TRAITONLY (1 << 7) // traits, with STATIC
 #define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
+#define LUA_CLASSMEMBER_SCOPED (1 << 9)    // traits, on functions
 
 LUA_API void lua_newclass(
     lua_State* L,
@@ -245,5 +248,5 @@ This only adds C API. Luau code can't tell a native class from a user class, and
 - Whether the registered C `__init` may assign `const` fields, which the VM refuses for C code today.
 - Static values, like `Duration.ZERO`: today a class's static members can only be functions.
 - How `implements` arguments reach `lua_implementtraits`, and how a native class computes a trait's computed fields.
-- The `shared` and `scoped` placements, and `traitonly` functions besides `__implemented` and `__needs`.
+- Scoped and shared fields of a native trait, and `traitonly` functions besides `__implemented` and `__needs`.
 - Constructing an object from C without running its `__init`, for formats that fill one field by field.
