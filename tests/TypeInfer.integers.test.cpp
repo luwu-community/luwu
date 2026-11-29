@@ -403,7 +403,7 @@ TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_code")
 
 // Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions get an error of their own in a Lua module, instead of an
 // unknown property of `math`
-TEST_CASE_FIXTURE(BuiltinsFixture, "lua_integer_functions_are_unsupported_in_lua_modules")
+TEST_CASE_FIXTURE(BuiltinsFixture, "lua_integer_functions_get_an_error_naming_what_to_write")
 {
     const std::string source = R"(
 --!strict
@@ -412,25 +412,32 @@ local b = math.type(1)
 local c = math.floor(1.5)
 local d = math.maxinteger
 )";
-    fileResolver.source["game/a"] = source;
-    fileResolver.source["game/b"] = source;
-    configResolver.configFiles["game/a"].language = Language::Lua;
-
-    CheckResult lua = getFrontend().check("game/a");
-    LUAU_REQUIRE_ERROR_COUNT(3, lua);
-    for (const TypeError& error : lua.errors)
+    auto check = [&](const ModuleName& name, Language language)
     {
-        REQUIRE(get<LuaIntegerUse>(error));
-        CHECK_EQ(toString(error), "Luwu typechecking doesn't support Lua integers");
-    }
-    CHECK_EQ(get<LuaIntegerUse>(lua.errors[0])->name, "math.tointeger");
-    CHECK_EQ(lua.errors[2].location.begin.line, 5);
+        fileResolver.source[name] = source;
+        configResolver.configFiles[name].language = language;
+        return getFrontend().check(name);
+    };
 
-    // a Luwu module gets the usual unknown property
-    CheckResult luwu = getFrontend().check("game/b");
+    CheckResult luwu = check("game/a", Language::Luwu);
     LUAU_REQUIRE_ERROR_COUNT(3, luwu);
     for (const TypeError& error : luwu.errors)
-        CHECK(!get<LuaIntegerUse>(error));
+        REQUIRE(get<LuaIntegerUse>(error));
+    CHECK_EQ(get<LuaIntegerUse>(luwu.errors[0])->name, "math.tointeger");
+    CHECK(toString(luwu.errors[2]).find("integer.i64.max") != std::string::npos);
+    CHECK_EQ(luwu.errors[2].location.begin.line, 5);
+
+    CheckResult luau = check("game/b", Language::Luau);
+    LUAU_REQUIRE_ERROR_COUNT(3, luau);
+    for (const TypeError& error : luau.errors)
+    {
+        REQUIRE(get<LuaIntegerUse>(error));
+        CHECK(toString(error).find("Lua 5.1") != std::string::npos);
+    }
+
+    // A Lua module gets the LuaIntegerUse lint instead
+    CheckResult lua = check("game/c", Language::Lua);
+    LUAU_REQUIRE_NO_ERRORS(lua);
 }
 
 TEST_SUITE_END();

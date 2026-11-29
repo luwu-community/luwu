@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Error.h"
+#include "Luau/LuaIntegers.h"
 
 #include "Luau/Clone.h"
 #include "Luau/Common.h"
@@ -1938,7 +1939,7 @@ struct ErrorConverter
 
     std::string operator()(const LuaIntegerUse& e) const
     {
-        return "Luwu typechecking doesn't support Lua integers";
+        return luaIntegerUseMessage(e.language, e.name);
     }
 
     std::string operator()(const NoTypeUse& e) const
@@ -2432,7 +2433,7 @@ bool UnreachableCodeUse::operator==(const UnreachableCodeUse& rhs) const
 
 bool LuaIntegerUse::operator==(const LuaIntegerUse& rhs) const
 {
-    return name == rhs.name;
+    return name == rhs.name && language == rhs.language;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const

@@ -5,6 +5,7 @@
 #include "Luau/Helpifier.h"
 #include "Luau/Location.h"
 #include "Luau/NotNull.h"
+#include "Luau/ParseOptions.h"
 #include "Luau/Type.h"
 #include "Luau/TypeFunctionError.h"
 #include "Luau/TypeIds.h"
@@ -720,11 +721,12 @@ struct UnreachableCodeUse
 // Luwu: the first call or index of a local whose type couldn't be worked out (`*error-type*`), usually because of an
 // error in its declaration. Every other use of the local gets a note (`Module::notes`) pointing at that error.
 // Upstream says nothing: an error type stands for an error already reported.
-// Luwu Integers (rfcs/integers.md): a Lua module reading one of Lua 5.3's integer functions (`math.tointeger`,
-// `math.type`, ...), which neither Luau nor Luwu has
+// Luwu Integers (rfcs/integers.md): a Luau or Luwu module reading one of Lua 5.3's integer functions (`math.tointeger`,
+// `math.type`, ...), which neither Luau nor Luwu has. A Lua module gets the LuaIntegerUse lint instead.
 struct LuaIntegerUse
 {
     std::string name;
+    Language language = Language::Luwu;
 
     bool operator==(const LuaIntegerUse& rhs) const;
 };

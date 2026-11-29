@@ -6,6 +6,7 @@
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
+#include "Luau/LuaIntegers.h"
 #include "Luau/Module.h"
 #include "Luau/NeverReturns.h"
 #include "Luau/ParseResult.h"
@@ -7650,6 +7651,40 @@ private:
 // Luwu: a Luwu-only library member read in a Luau or Lua module (its config's `language`, from a `.luau` or `.lua`
 // file), as `library.member` or as a method on a value of that library's type (`s:startswith`, a `string` method). Luwu
 // code goes in `.luwu` files. The members are isLuwuOnlyMember's.
+// Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions (`math.tointeger`, ...), which neither Luau nor Luwu has.
+// The type checker reports them in Luau and Luwu modules; this lint is for Lua modules, which are rarely type checked, and
+// for modules nothing type checks.
+class LintLuaIntegerUse : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        if (!context.module)
+            return;
+
+        bool checked = context.module->language != Language::Lua && context.module->mode != Mode::NoCheck;
+        if (checked)
+            return;
+
+        LintLuaIntegerUse pass;
+        pass.context = &context;
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    bool visit(AstExprIndexName* node) override
+    {
+        if (std::optional<std::string> name = luaIntegerName(node))
+        {
+            std::string message = luaIntegerUseMessage(context->module->language, *name);
+            emitWarning(*context, LintWarning::Code_LuaIntegerUse, node->location, "%s", message.c_str());
+        }
+        return true;
+    }
+};
+
 class LintLuwuOnlyApi : AstVisitor
 {
 public:
@@ -9469,6 +9504,9 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_LuwuOnlyApi))
         LintLuwuOnlyApi::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_LuaIntegerUse))
+        LintLuaIntegerUse::process(context);
 
     if (context.warningEnabled(LintWarning::Code_Pairs) || context.warningEnabled(LintWarning::Code_Ipairs))
         LintLuaIterators::process(context);

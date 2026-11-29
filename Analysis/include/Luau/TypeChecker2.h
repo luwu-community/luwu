@@ -439,8 +439,6 @@ private:
     TypeId withoutSelfParameter(TypeId fnTy);
     void reportClassTypeofSpelling(AstTypeTypeof* ty, const std::string& className, TypeId objectTy, const char* valueKind);
     // Luwu Classes (rfcs/classes): reports reading `__init` from a class or object; true if it did.
-    // Luwu Integers (rfcs/integers.md): whether `indexName` reads one of Lua 5.3's integer functions in a Lua module
-    bool isLuaIntegerFunction(const AstExprIndexName* indexName) const;
     bool checkConstructorReadByName(TypeId tableTy, const std::string& prop, ValueContext context, const Location& location);
     PropertyType hasIndexTypeFromType(
         TypeId ty,

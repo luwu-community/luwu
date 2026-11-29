@@ -908,8 +908,14 @@ literal syntax wouldn't keep existing Luau code working either, because Luau cod
 integers at all and does everything through the `integer` library.
 
 In a Lua module, `7i` is "Integers such as '7i' aren't supported in Lua modules. Consider migrating this module to Luwu
-to use Luwu's integers", and reading one of Lua 5.3's integer functions (`math.tointeger`, `math.type`, `math.ult`,
-`math.maxinteger`, `math.mininteger`) is the type error "Luwu typechecking doesn't support Lua integers".
+to use Luwu's integers".
+
+Lua 5.3's integer functions (`math.tointeger`, `math.type`, `math.ult`, `math.maxinteger`, `math.mininteger`) don't
+exist in Luau or Luwu. Reading one is a type error in Luau and Luwu modules. A Luau module says "Luau (based on Lua 5.1)
+doesn't support Lua 5.3's integers", and a Luwu module names the equivalent to write instead, such as `integer.i64.min`
+for `math.mininteger`. Lua modules are rarely type checked, so they get the `LuaIntegerUse` lint instead, "Luwu
+typechecking doesn't support Lua integers", which `--!nolint LuaIntegerUse` silences. A `--!nocheck` Luau or Luwu
+module gets the same lint with its language's message.
 
 ## Drawbacks
 
