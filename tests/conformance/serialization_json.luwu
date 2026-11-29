@@ -265,6 +265,79 @@ end
 assert(Jsonc.encode(Setting("a")) == '{"name":"a"}')
 expectfail("other format", "implement serialization.Json", Json.encode, Setting("a"))
 
+-- decoding runs inside out: the classes the caller passes recognize their maps by a tag, a recognizer or their fields,
+-- and the innermost objects are built first
+class Cat(public const name: string, public const age: number) implements serialization.Json
+    public function Json.config()
+        return { tag = true }
+    end
+end
+
+class List(public const inner: { Cat }) implements serialization.Json
+    public function Json.config()
+        return { tag = "List" }
+    end
+end
+
+local listy = Json.decode([[
+{
+    "listy": {
+        "$tag": "List",
+        "fields": {
+            "inner": [
+                { "$tag": "Cat", "fields": { "name": "Taz", "age": 12 } }
+            ]
+        }
+    }
+}
+]], { classes = { List, Cat } }).listy
+assert(class.isinstance(listy, List) and class.isinstance(listy.inner[1], Cat))
+assert(listy.inner[1].name == "Taz" and listy.inner[1].age == 12)
+assert(Json.encode({ listy = listy }) == '{"listy":{"$tag":"List","fields":{"inner":[{"$tag":"Cat","fields":{"name":"Taz","age":12}}]}}}')
+local again = Json.decode(Json.encode(listy), { classes = { List, Cat } })
+assert(class.isinstance(again, List) and again.inner[1].age == 12)
+assert(Json.encode(listy, { pretty = true }) == '{\n    "$tag": "List",\n    "fields": {\n        "inner": [\n            {\n                "$tag": "Cat",\n                "fields": {\n                    "name": "Taz",\n                    "age": 12\n                }\n            }\n        ]\n    }\n}')
+
+-- without the classes, the same text is tables, and a tag no class has stays a table
+assert(type(Json.decode(Json.encode(listy)).fields.inner[1]) == "table")
+assert(type(Json.decode('{"$tag": "Dog", "fields": {}}', { classes = { Cat } })) == "table")
+
+-- a class without a tag or recognizer matches a map of its fields, renames included
+class Vec2(public const x: number, public const y: number) implements serialization.Json
+    public label = "v"
+    public function Json.config()
+        return { rename = { label = "name" } }
+    end
+end
+local points = Json.decode('[{"x": 1, "y": 2}, {"x": 3, "y": 4, "name": "b"}, {"x": 5}, {"z": 1}]', { classes = { Vec2 } })
+assert(class.isinstance(points[1], Vec2) and points[1].label == "v")
+assert(points[2].x == 3 and points[2].label == "b")
+assert(type(points[3]) == "table" and type(points[4]) == "table")
+
+-- a recognizer function sees the decoded map
+class Range(public const low: number, public const high: number) implements serialization.Json
+    public function Json.config()
+        return {
+            recognize = function(value)
+                return value.kind == "range"
+            end,
+            rename = { low = "from", high = "to" },
+        }
+    end
+end
+local range = Json.decode('{"kind": "range", "from": 1, "to": 9}', { classes = { Range } })
+assert(class.isinstance(range, Range) and range.low == 1 and range.high == 9)
+
+-- a class without a primary constructor gets its fields as a table
+class Settings implements serialization.Json
+    public threads = 4
+    public verbose = false
+end
+local settings = Json.decode('{"threads": 8}', { classes = { Settings } })
+assert(class.isinstance(settings, Settings) and settings.threads == 8 and settings.verbose == false)
+
+expectfail("not a class", "options.classes holds a number where a class goes", Json.decode, "1", { classes = { 1 } })
+
 -- the library and the trait
 assert(typeof(Json) == "trait" and typeof(Jsonc) == "trait" and typeof(serialization.Codec) == "trait")
 class Config(public const name: string) implements serialization.Json

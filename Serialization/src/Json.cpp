@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <charconv>
 #include <math.h>
+#include <optional>
 #include <stdint.h>
 #include <string.h>
 #include <string>
@@ -46,14 +47,22 @@ static const char* const kArrayField = "__array";
 namespace
 {
 
+class ClassRecognizer;
+
+// Replaces the table at `idx` with an object when one of `recognizer`'s classes recognizes it. Returns false and sets
+// `problem` when building the object failed.
+static bool recognizeObject(ClassRecognizer& recognizer, int idx, const char*& problem);
+
 // Builds the values a JsoncReader reads on the Lua stack. Each unfinished array or object keeps its items on the stack
 // until it ends, and then moves them into a table created at its final size.
 class LuaValueBuilder
 {
 public:
-    LuaValueBuilder(lua_State* L, int arraymeta)
+    // `recognizer` turns finished maps into objects of the classes a decode was given, or is null
+    LuaValueBuilder(lua_State* L, int arraymeta, ClassRecognizer* recognizer)
         : L(L)
         , arraymeta(arraymeta)
+        , recognizer(recognizer)
     {
     }
 
@@ -131,6 +140,10 @@ public:
     {
         Frame& frame = frames.back();
         flushEntries(frame, frame.pending);
+
+        // Luwu Serialization (rfcs/serialization.md): decoding runs inside out, so the map's contents are objects already
+        if (recognizer && !recognizeObject(*recognizer, frame.table, stopped))
+            return false;
         return endContainer();
     }
 
@@ -151,6 +164,7 @@ private:
 
     lua_State* L;
     int arraymeta;
+    ClassRecognizer* recognizer;
     std::vector<Frame> frames;
     const char* stopped = nullptr;
     // Values that can still be pushed before the stack is checked again
@@ -289,45 +303,6 @@ static std::string excerptAt(const char* at, const char* end)
 
 } // namespace
 
-int jsonDecode(lua_State* L)
-{
-    size_t size = 0;
-    const char* text = nullptr;
-    if (lua_isbuffer(L, 1))
-        text = static_cast<const char*>(lua_tobuffer(L, 1, &size));
-    else
-        text = luaL_checklstring(L, 1, &size);
-
-    lua_settop(L, 1);
-
-    {
-        LuaValueBuilder builder(L, lua_upvalueindex(1));
-        bool strict = lua_toboolean(L, lua_upvalueindex(3));
-        JsoncReader<LuaValueBuilder> reader(builder, text, size, strict);
-        if (reader.read())
-            return 1;
-
-        int line = 0;
-        int column = 0;
-        reader.problemPosition(line, column);
-        std::string excerpt = excerptAt(reader.problemAt, text + size);
-
-        lua_settop(L, 1);
-        lua_pushvalue(L, lua_upvalueindex(2));
-        if (excerpt.empty())
-            lua_pushnil(L);
-        else
-            lua_pushlstring(L, excerpt.data(), excerpt.size());
-        lua_pushfstring(L, "%s at line %d, column %d", reader.problem, line, column);
-    }
-
-    // `Error.CannotBeParsed(excerpt, message)`, or the message when the result library isn't open
-    if (lua_isnil(L, 2))
-        lua_error(L);
-
-    lua_call(L, 2, 1);
-    lua_error(L);
-}
 
 namespace
 {
@@ -363,6 +338,247 @@ struct JsonWriteOptions
     bool sorted = false;
 };
 
+// Luwu Serialization (rfcs/serialization.md): the plans of a format's classes, which encoding and decoding share. A
+// class's plan is a table: its array part holds the field slots the format writes, each followed by the key it's written
+// under, and its `tag` and `recognize` fields hold what `Json.config()` gave for them.
+class FieldPlans
+{
+public:
+    // `traitRef` and `cacheRef` are registry references to the format trait and to a table with weak keys of each class's
+    // plan, which the caller keeps alive
+    FieldPlans(lua_State* L, int traitRef, int cacheRef)
+        : L(L)
+        , traitRef(traitRef)
+        , cacheRef(cacheRef)
+    {
+        lua_getref(L, traitRef);
+        formatName = lua_getclassname(L, -1);
+        lua_pop(L, 1);
+    }
+
+    // Why a plan couldn't be made
+    std::string problem;
+    // The format trait's name, `Json` or `Jsonc`, for errors
+    std::string formatName;
+
+    // `Json.serialize of '` for a message about a class's version of the format's member `name`, which the class name
+    // follows
+    std::string member(const char* name) const
+    {
+        return formatName + "." + name + " of '";
+    }
+
+    // Pushes the plan of the class at `idx`, or of the object at `idx`'s class: the field slots JSON writes, each followed
+    // by the key it's written under. Primary constructor parameters come first, in their order, then the other named fields in slot order, with
+    // the class's `Json.config()` applied. Each class's plan is made once.
+    bool pushPlan(int idx)
+    {
+        if (lua_isclass(L, idx))
+            lua_pushvalue(L, idx);
+        else
+            lua_classof(L, idx);
+        int cls = lua_gettop(L);
+        lua_getref(L, cacheRef);
+        lua_pushvalue(L, cls);
+        if (lua_rawget(L, -2) == LUA_TTABLE)
+        {
+            lua_replace(L, cls);
+            lua_settop(L, cls);
+            return true;
+        }
+        lua_pop(L, 1);
+        int cache = lua_gettop(L);
+
+        if (!pushConfig(cls))
+            return false;
+        int config = lua_gettop(L);
+        lua_getfield(L, config, "rename");
+        int rename = lua_gettop(L);
+        lua_getfield(L, config, "skip");
+        int skip = lua_gettop(L);
+        if (!checkConfigNames(cls, rename, skip))
+            return false;
+
+        lua_newtable(L);
+        int plan = lua_gettop(L);
+        int entries = 0;
+        // -1 without a primary constructor
+        int positions = std::max(lua_getpositionalcount(L, cls), 0);
+        int count = lua_getfieldcount(L, cls);
+        for (int i = 1; i <= positions + count; i++)
+        {
+            // the positions first, then every slot that isn't one
+            int slot = i <= positions ? lua_getpositionalslot(L, cls, i) : i - positions;
+            bool positional = i > positions && isPositionalSlot(cls, slot, positions);
+            if (slot <= 0 || positional || lua_getfieldinfo(L, cls, slot) < 0)
+                continue;
+
+            int name = lua_gettop(L);
+            if (!lua_isnil(L, skip) && listHolds(skip, name))
+            {
+                lua_settop(L, plan);
+                continue;
+            }
+
+            lua_pushnumber(L, slot);
+            lua_rawseti(L, plan, ++entries);
+            if (!lua_isnil(L, rename))
+            {
+                lua_pushvalue(L, name);
+                lua_rawget(L, rename);
+                if (lua_isnil(L, -1))
+                    lua_pop(L, 1);
+                else
+                    lua_replace(L, name);
+            }
+            lua_rawseti(L, plan, ++entries);
+            lua_settop(L, plan);
+        }
+
+        // what decoding recognizes the class's objects by, and the tag encoding writes
+        if (lua_getfield(L, config, "tag") == LUA_TBOOLEAN && lua_toboolean(L, -1))
+        {
+            lua_pop(L, 1);
+            lua_pushstring(L, lua_getclassname(L, cls));
+        }
+        if (!lua_isnil(L, -1) && !lua_isboolean(L, -1) && !lua_isstring(L, -1))
+            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'tag' as a string or true");
+        lua_setfield(L, plan, "tag");
+        if (lua_getfield(L, config, "recognize") != LUA_TNIL && !lua_isfunction(L, -1))
+            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'recognize' as a function");
+        lua_setfield(L, plan, "recognize");
+
+        lua_pushvalue(L, cls);
+        lua_pushvalue(L, plan);
+        lua_rawset(L, cache);
+        lua_replace(L, cls);
+        lua_settop(L, cls);
+        return true;
+    }
+
+    bool isPositionalSlot(int cls, int slot, int positions)
+    {
+        for (int position = 1; position <= positions; position++)
+        {
+            if (lua_getpositionalslot(L, cls, position) == slot)
+                return true;
+        }
+        return false;
+    }
+
+    // Whether the list at `list` holds the string at `value`
+    bool listHolds(int list, int value)
+    {
+        int length = lua_objlen(L, list);
+        for (int i = 1; i <= length; i++)
+        {
+            lua_rawgeti(L, list, i);
+            bool equal = lua_rawequal(L, -1, value);
+            lua_pop(L, 1);
+            if (equal)
+                return true;
+        }
+        return false;
+    }
+
+    // Pushes the table the class at `cls` returns from `Json.config()`, or an empty one when it keeps the default
+    bool pushConfig(int cls)
+    {
+        lua_getref(L, traitRef);
+        lua_getqualified(L, cls, -1, "config");
+        lua_remove(L, -2);
+        if (lua_tocfunction(L, -1) == jsonDefaultConfig)
+        {
+            lua_pop(L, 1);
+            lua_newtable(L);
+            return true;
+        }
+
+        lua_call(L, 0, 1);
+        if (!lua_istable(L, -1))
+            return fail(member("config") + lua_getclassname(L, cls) + "' must return a table");
+        return true;
+    }
+
+    // Fails for a name in `rename` (a map) or `skip` (a list) that isn't one of the class's fields
+    bool checkConfigNames(int cls, int rename, int skip)
+    {
+        if (!lua_isnil(L, rename) && !lua_istable(L, rename))
+            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'rename' as a table");
+        if (!lua_isnil(L, skip) && !lua_istable(L, skip))
+            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'skip' as a list");
+
+        if (lua_istable(L, rename))
+        {
+            for (int iter = 0; (iter = lua_rawiter(L, rename, iter)) >= 0;)
+            {
+                bool known = isFieldName(cls, lua_gettop(L) - 1);
+                bool text = lua_type(L, -1) == LUA_TSTRING;
+                std::string name = describeName(lua_gettop(L) - 1);
+                lua_pop(L, 2);
+                if (!known)
+                    return fail(member("config") + lua_getclassname(L, cls) + "' renames " + name + ", which isn't one of its fields");
+                if (!text)
+                    return fail(member("config") + lua_getclassname(L, cls) + "' renames a field to a value that isn't a string");
+            }
+        }
+
+        if (lua_istable(L, skip))
+        {
+            int length = lua_objlen(L, skip);
+            for (int i = 1; i <= length; i++)
+            {
+                lua_rawgeti(L, skip, i);
+                bool known = isFieldName(cls, lua_gettop(L));
+                std::string name = describeName(lua_gettop(L));
+                lua_pop(L, 1);
+                if (!known)
+                    return fail(member("config") + lua_getclassname(L, cls) + "' skips " + name + ", which isn't one of its fields");
+            }
+        }
+        return true;
+    }
+
+    // `'name'` for a string at `idx`, and the value's type otherwise, for an error
+    std::string describeName(int idx)
+    {
+        if (lua_type(L, idx) == LUA_TSTRING)
+            return std::string("'") + lua_tostring(L, idx) + "'";
+        return std::string("a ") + lua_typename(L, lua_type(L, idx));
+    }
+
+    // Whether the value at `name` is the name of one of the class at `cls`'s named fields
+    bool isFieldName(int cls, int name)
+    {
+        if (lua_type(L, name) != LUA_TSTRING)
+            return false;
+
+        int count = lua_getfieldcount(L, cls);
+        for (int slot = 1; slot <= count; slot++)
+        {
+            if (lua_getfieldinfo(L, cls, slot) < 0)
+                continue;
+            bool equal = lua_rawequal(L, -1, name);
+            lua_pop(L, 1);
+            if (equal)
+                return true;
+        }
+        return false;
+    }
+
+
+private:
+    lua_State* L;
+    int traitRef;
+    int cacheRef;
+
+    bool fail(std::string message)
+    {
+        problem = std::move(message);
+        return false;
+    }
+};
+
 class JsonWriter;
 
 // The native data of a `serialization.JsonWriter` object: the writer a class's `Json.serialize` writes into, or null once
@@ -384,10 +600,7 @@ public:
         optionsRef = lua_ref(L, optionsidx);
         for (int i = 0; i < kUpvalues; i++)
             upvalueRefs[i] = lua_ref(L, lua_upvalueindex(i + 1));
-
-        pushUpvalue(JsonTrait);
-        formatName = lua_getclassname(L, -1);
-        lua_pop(L, 1);
+        plans.emplace(L, upvalueRefs[JsonTrait], upvalueRefs[PlanCache]);
     }
 
     ~JsonWriter()
@@ -566,15 +779,7 @@ private:
     };
     int upvalueRefs[kUpvalues] = {};
     int optionsRef = LUA_NOREF;
-    // The format trait's name, `Json` or `Jsonc`, for errors
-    std::string formatName;
-
-    // `Json.serialize of '` for a message about a class's version of the format's member `name`, which the class name
-    // follows
-    std::string member(const char* name) const
-    {
-        return formatName + "." + name + " of '";
-    }
+    std::optional<FieldPlans> plans;
     // The tables being written, outermost first, which a table can't contain. A map or array that a serialize function
     // opened is a null entry.
     std::vector<const void*> open;
@@ -733,7 +938,7 @@ private:
             if (type == LUA_TOBJECT)
                 return fail(
                     std::string("can't write an object of class '") + lua_getclassname(L, idx) +
-                    "' as JSON; implement serialization." + formatName + " or give the class a __tostring"
+                    "' as JSON; implement serialization." + plans->formatName + " or give the class a __tostring"
                 );
             return fail(std::string("can't write a ") + lua_typename(L, type) + " as JSON");
         }
@@ -792,9 +997,9 @@ private:
 
         const char* name = lua_getclassname(L, idx);
         if (stream.size() != call.frameBase)
-            return fail(member("serialize") + name + "' left a map or an array open; close it with close()");
+            return fail(plans->member("serialize") + name + "' left a map or an array open; close it with close()");
         if (!call.wrote)
-            return fail(member("serialize") + name + "' wrote nothing; write its value with value()");
+            return fail(plans->member("serialize") + name + "' wrote nothing; write its value with value()");
         return true;
     }
 
@@ -824,10 +1029,29 @@ private:
             return fail("tables nest too deeply to write");
 
         int top = lua_gettop(L);
-        if (!pushPlan(idx))
-            return false;
+        if (!plans->pushPlan(idx))
+            return fail(plans->problem);
         int plan = lua_gettop(L);
         int entries = lua_objlen(L, plan) / 2;
+
+        // A class with a tag is written as `{ "$tag": tag, "fields": { ... } }`, which decoding recognizes it by
+        bool tagged = lua_rawgetfield(L, plan, "tag") == LUA_TSTRING;
+        if (tagged)
+        {
+            size_t length = 0;
+            const char* tag = lua_tolstring(L, -1, &length);
+            open.push_back(nullptr);
+            out.push_back('{');
+            newline();
+            writeString("$tag", 4);
+            out += options.pretty ? ": " : ":";
+            writeString(tag, length);
+            out.push_back(',');
+            newline();
+            writeString("fields", 6);
+            out += options.pretty ? ": " : ":";
+        }
+        lua_settop(L, plan);
 
         open.push_back(object);
         out.push_back('{');
@@ -849,190 +1073,13 @@ private:
         }
         closeWith('}', entries > 0);
         open.pop_back();
+        if (tagged)
+        {
+            closeWith('}', true);
+            open.pop_back();
+        }
         lua_settop(L, top);
         return true;
-    }
-
-    // Pushes the plan of the object at `idx`'s class: the field slots JSON writes, each followed by the key it's written
-    // under. Primary constructor parameters come first, in their order, then the other named fields in slot order, with
-    // the class's `Json.config()` applied. Each class's plan is made once.
-    bool pushPlan(int idx)
-    {
-        lua_classof(L, idx);
-        int cls = lua_gettop(L);
-        pushUpvalue(PlanCache);
-        lua_pushvalue(L, cls);
-        if (lua_rawget(L, -2) == LUA_TTABLE)
-        {
-            lua_replace(L, cls);
-            lua_settop(L, cls);
-            return true;
-        }
-        lua_pop(L, 1);
-        int cache = lua_gettop(L);
-
-        if (!pushConfig(cls))
-            return false;
-        int config = lua_gettop(L);
-        lua_getfield(L, config, "rename");
-        int rename = lua_gettop(L);
-        lua_getfield(L, config, "skip");
-        int skip = lua_gettop(L);
-        if (!checkConfigNames(cls, rename, skip))
-            return false;
-
-        lua_newtable(L);
-        int plan = lua_gettop(L);
-        int entries = 0;
-        // -1 without a primary constructor
-        int positions = std::max(lua_getpositionalcount(L, cls), 0);
-        int count = lua_getfieldcount(L, cls);
-        for (int i = 1; i <= positions + count; i++)
-        {
-            // the positions first, then every slot that isn't one
-            int slot = i <= positions ? lua_getpositionalslot(L, cls, i) : i - positions;
-            bool positional = i > positions && isPositionalSlot(cls, slot, positions);
-            if (slot <= 0 || positional || lua_getfieldinfo(L, cls, slot) < 0)
-                continue;
-
-            int name = lua_gettop(L);
-            if (!lua_isnil(L, skip) && listHolds(skip, name))
-            {
-                lua_settop(L, plan);
-                continue;
-            }
-
-            lua_pushnumber(L, slot);
-            lua_rawseti(L, plan, ++entries);
-            if (!lua_isnil(L, rename))
-            {
-                lua_pushvalue(L, name);
-                lua_rawget(L, rename);
-                if (lua_isnil(L, -1))
-                    lua_pop(L, 1);
-                else
-                    lua_replace(L, name);
-            }
-            lua_rawseti(L, plan, ++entries);
-            lua_settop(L, plan);
-        }
-
-        lua_pushvalue(L, cls);
-        lua_pushvalue(L, plan);
-        lua_rawset(L, cache);
-        lua_replace(L, cls);
-        lua_settop(L, cls);
-        return true;
-    }
-
-    bool isPositionalSlot(int cls, int slot, int positions)
-    {
-        for (int position = 1; position <= positions; position++)
-        {
-            if (lua_getpositionalslot(L, cls, position) == slot)
-                return true;
-        }
-        return false;
-    }
-
-    // Whether the list at `list` holds the string at `value`
-    bool listHolds(int list, int value)
-    {
-        int length = lua_objlen(L, list);
-        for (int i = 1; i <= length; i++)
-        {
-            lua_rawgeti(L, list, i);
-            bool equal = lua_rawequal(L, -1, value);
-            lua_pop(L, 1);
-            if (equal)
-                return true;
-        }
-        return false;
-    }
-
-    // Pushes the table the class at `cls` returns from `Json.config()`, or an empty one when it keeps the default
-    bool pushConfig(int cls)
-    {
-        pushUpvalue(JsonTrait);
-        lua_getqualified(L, cls, -1, "config");
-        lua_remove(L, -2);
-        if (lua_tocfunction(L, -1) == jsonDefaultConfig)
-        {
-            lua_pop(L, 1);
-            lua_newtable(L);
-            return true;
-        }
-
-        lua_call(L, 0, 1);
-        if (!lua_istable(L, -1))
-            return fail(member("config") + lua_getclassname(L, cls) + "' must return a table");
-        return true;
-    }
-
-    // Fails for a name in `rename` (a map) or `skip` (a list) that isn't one of the class's fields
-    bool checkConfigNames(int cls, int rename, int skip)
-    {
-        if (!lua_isnil(L, rename) && !lua_istable(L, rename))
-            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'rename' as a table");
-        if (!lua_isnil(L, skip) && !lua_istable(L, skip))
-            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'skip' as a list");
-
-        if (lua_istable(L, rename))
-        {
-            for (int iter = 0; (iter = lua_rawiter(L, rename, iter)) >= 0;)
-            {
-                bool known = isFieldName(cls, lua_gettop(L) - 1);
-                bool text = lua_type(L, -1) == LUA_TSTRING;
-                std::string name = describeName(lua_gettop(L) - 1);
-                lua_pop(L, 2);
-                if (!known)
-                    return fail(member("config") + lua_getclassname(L, cls) + "' renames " + name + ", which isn't one of its fields");
-                if (!text)
-                    return fail(member("config") + lua_getclassname(L, cls) + "' renames a field to a value that isn't a string");
-            }
-        }
-
-        if (lua_istable(L, skip))
-        {
-            int length = lua_objlen(L, skip);
-            for (int i = 1; i <= length; i++)
-            {
-                lua_rawgeti(L, skip, i);
-                bool known = isFieldName(cls, lua_gettop(L));
-                std::string name = describeName(lua_gettop(L));
-                lua_pop(L, 1);
-                if (!known)
-                    return fail(member("config") + lua_getclassname(L, cls) + "' skips " + name + ", which isn't one of its fields");
-            }
-        }
-        return true;
-    }
-
-    // `'name'` for a string at `idx`, and the value's type otherwise, for an error
-    std::string describeName(int idx)
-    {
-        if (lua_type(L, idx) == LUA_TSTRING)
-            return std::string("'") + lua_tostring(L, idx) + "'";
-        return std::string("a ") + lua_typename(L, lua_type(L, idx));
-    }
-
-    // Whether the value at `name` is the name of one of the class at `cls`'s named fields
-    bool isFieldName(int cls, int name)
-    {
-        if (lua_type(L, name) != LUA_TSTRING)
-            return false;
-
-        int count = lua_getfieldcount(L, cls);
-        for (int slot = 1; slot <= count; slot++)
-        {
-            if (lua_getfieldinfo(L, cls, slot) < 0)
-                continue;
-            bool equal = lua_rawequal(L, -1, name);
-            lua_pop(L, 1);
-            if (equal)
-                return true;
-        }
-        return false;
     }
 
     // Writes a bundle's `count` values, which lua_unpackbundle pushed above `base`, as an array on one line
@@ -1413,6 +1460,333 @@ static int writerClose(lua_State* L)
 }
 
 } // namespace
+
+namespace
+{
+
+// Luwu Serialization (rfcs/serialization.md): the classes `options.classes` gives a decode, which recognize their objects
+// among the maps it reads by a tag, a recognizer function or their fields (SERIALIZATION.CLAUDE.md has the rules)
+class ClassRecognizer
+{
+public:
+    ClassRecognizer(lua_State* L, FieldPlans& plans)
+        : L(L)
+        , plans(plans)
+    {
+    }
+
+    ~ClassRecognizer()
+    {
+        for (const Candidate& candidate : candidates)
+        {
+            lua_unref(L, candidate.classRef);
+            lua_unref(L, candidate.planRef);
+        }
+    }
+
+    ClassRecognizer(const ClassRecognizer&) = delete;
+    ClassRecognizer& operator=(const ClassRecognizer&) = delete;
+
+    std::string problem;
+
+    // Reads the list of classes at `classes`
+    bool load(int classes)
+    {
+        int length = lua_objlen(L, classes);
+        for (int i = 1; i <= length; i++)
+        {
+            lua_rawgeti(L, classes, i);
+            int cls = lua_gettop(L);
+            if (!lua_isclass(L, cls) || lua_istrait(L, cls))
+                return fail("options.classes holds a " + std::string(lua_typename(L, lua_type(L, cls))) + " where a class goes");
+            if (!plans.pushPlan(cls))
+                return fail(plans.problem);
+            addCandidate(cls, lua_gettop(L));
+            lua_settop(L, cls - 1);
+        }
+        return true;
+    }
+
+    bool empty() const
+    {
+        return candidates.empty();
+    }
+
+    // Replaces the table at `idx` with an object when one of the classes recognizes it
+    bool recognize(int idx)
+    {
+        if (!lua_checkstack(L, kRecognizeSlots))
+            return fail("the text nests too deeply to read");
+
+        int top = lua_gettop(L);
+        bool tagged = lua_rawgetfield(L, idx, "$tag") == LUA_TSTRING && lua_rawgetfield(L, idx, "fields") == LUA_TTABLE &&
+                      entryCount(idx) == 2;
+        if (tagged)
+        {
+            const char* tag = lua_tostring(L, top + 1);
+            for (const Candidate& candidate : candidates)
+            {
+                if (candidate.tag == tag)
+                    return buildInto(candidate, top + 2, idx, top);
+            }
+            lua_settop(L, top);
+            return true;
+        }
+        lua_settop(L, top);
+
+        for (const Candidate& candidate : candidates)
+        {
+            if (!candidate.hasRecognizer)
+                continue;
+
+            lua_getref(L, candidate.planRef);
+            lua_rawgetfield(L, -1, "recognize");
+            lua_pushvalue(L, idx);
+            lua_call(L, 1, 1);
+            bool recognized = lua_toboolean(L, -1);
+            lua_settop(L, top);
+            if (recognized)
+                return buildInto(candidate, idx, idx, top);
+        }
+
+        for (const Candidate& candidate : candidates)
+        {
+            if (candidate.tag.empty() && !candidate.hasRecognizer && fieldsMatch(candidate, idx))
+                return buildInto(candidate, idx, idx, top);
+        }
+        return true;
+    }
+
+private:
+    // A class decoding may build: its plan's keys, the keys of its primary constructor's parameters (empty for a
+    // parameter the format skips), its tag, and whether it has a recognizer function
+    struct Candidate
+    {
+        int classRef = LUA_NOREF;
+        int planRef = LUA_NOREF;
+        std::string tag;
+        bool hasRecognizer = false;
+        std::vector<std::string> keys;
+        std::vector<int> slots;
+        std::vector<std::string> positionalKeys;
+    };
+
+    // The stack slots recognizing and building one object use beyond the map
+    static constexpr int kRecognizeSlots = 32;
+
+    lua_State* L;
+    FieldPlans& plans;
+    std::vector<Candidate> candidates;
+
+    bool fail(std::string message)
+    {
+        problem = std::move(message);
+        return false;
+    }
+
+    void addCandidate(int cls, int plan)
+    {
+        Candidate candidate;
+        candidate.classRef = lua_ref(L, cls);
+        candidate.planRef = lua_ref(L, plan);
+
+        if (lua_rawgetfield(L, plan, "tag") == LUA_TSTRING)
+            candidate.tag = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        candidate.hasRecognizer = lua_rawgetfield(L, plan, "recognize") == LUA_TFUNCTION;
+        lua_pop(L, 1);
+
+        int entries = lua_objlen(L, plan) / 2;
+        for (int i = 0; i < entries; i++)
+        {
+            lua_rawgeti(L, plan, 2 * i + 1);
+            candidate.slots.push_back(int(lua_tonumber(L, -1)));
+            lua_rawgeti(L, plan, 2 * i + 2);
+            candidate.keys.push_back(lua_tostring(L, -1));
+            lua_pop(L, 2);
+        }
+
+        int positions = lua_getpositionalcount(L, cls);
+        for (int position = 1; position <= positions; position++)
+        {
+            int slot = lua_getpositionalslot(L, cls, position);
+            auto found = std::find(candidate.slots.begin(), candidate.slots.end(), slot);
+            candidate.positionalKeys.push_back(found == candidate.slots.end() ? std::string() : candidate.keys[found - candidate.slots.begin()]);
+        }
+
+        candidates.push_back(std::move(candidate));
+    }
+
+    int entryCount(int idx)
+    {
+        int count = 0;
+        for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+        {
+            lua_pop(L, 2);
+            count++;
+        }
+        return count;
+    }
+
+    // Whether every key of the map at `idx` is one the class writes, and it has every constructor parameter's key
+    bool fieldsMatch(const Candidate& candidate, int idx)
+    {
+        bool any = false;
+        for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+        {
+            size_t length = 0;
+            const char* key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : nullptr;
+            lua_pop(L, 2);
+            if (!key || std::find(candidate.keys.begin(), candidate.keys.end(), std::string_view(key, length)) == candidate.keys.end())
+                return false;
+            any = true;
+        }
+
+        for (const std::string& key : candidate.positionalKeys)
+        {
+            if (key.empty())
+                continue;
+            bool present = lua_rawgetfield(L, idx, key.c_str()) != LUA_TNIL;
+            lua_pop(L, 1);
+            if (!present)
+                return false;
+        }
+        return any;
+    }
+
+    // Builds an object of `candidate` from the map at `map`, puts it at `idx` in place of the table there, and leaves the
+    // stack at `top`
+    bool buildInto(const Candidate& candidate, int map, int idx, int top)
+    {
+        lua_getref(L, candidate.classRef);
+        int cls = lua_gettop(L);
+        int positions = lua_getpositionalcount(L, cls);
+
+        if (positions >= 0)
+        {
+            for (const std::string& key : candidate.positionalKeys)
+            {
+                if (key.empty())
+                    lua_pushnil(L);
+                else
+                    lua_rawgetfield(L, map, key.c_str());
+            }
+            lua_newobject(L, cls);
+
+            // the fields that aren't the constructor's parameters
+            for (size_t i = 0; i < candidate.keys.size(); i++)
+            {
+                if (std::find(candidate.positionalKeys.begin(), candidate.positionalKeys.end(), candidate.keys[i]) != candidate.positionalKeys.end())
+                    continue;
+                if (lua_rawgetfield(L, map, candidate.keys[i].c_str()) == LUA_TNIL)
+                {
+                    lua_pop(L, 1);
+                    continue;
+                }
+                lua_setfieldslot(L, cls, candidate.slots[i]);
+            }
+        }
+        else
+        {
+            // a class without a primary constructor gets the POD constructor's table of field values
+            lua_createtable(L, 0, int(candidate.keys.size()));
+            int fields = lua_gettop(L);
+            for (size_t i = 0; i < candidate.keys.size(); i++)
+            {
+                if (lua_rawgetfield(L, map, candidate.keys[i].c_str()) == LUA_TNIL || lua_getfieldinfo(L, cls, candidate.slots[i]) < 0)
+                {
+                    lua_settop(L, fields);
+                    continue;
+                }
+                lua_insert(L, -2);
+                lua_rawset(L, fields);
+            }
+            lua_newobject(L, cls);
+        }
+
+        lua_settop(L, cls);
+        lua_replace(L, idx);
+        lua_settop(L, top);
+        return true;
+    }
+};
+
+static bool recognizeObject(ClassRecognizer& recognizer, int idx, const char*& problem)
+{
+    if (recognizer.recognize(idx))
+        return true;
+    problem = recognizer.problem.c_str();
+    return false;
+}
+
+// Registry references a decode holds, freed when it ends however it ends
+struct DecodeRefs
+{
+    lua_State* L;
+    int trait;
+    int cache;
+
+    ~DecodeRefs()
+    {
+        lua_unref(L, trait);
+        lua_unref(L, cache);
+    }
+};
+
+} // namespace
+
+int jsonDecode(lua_State* L)
+{
+    size_t size = 0;
+    const char* text = nullptr;
+    if (lua_isbuffer(L, 1))
+        text = static_cast<const char*>(lua_tobuffer(L, 1, &size));
+    else
+        text = luaL_checklstring(L, 1, &size);
+
+    lua_settop(L, 2);
+    bool hasClasses = !lua_isnil(L, 2) && lua_getfield(L, 2, "classes") != LUA_TNIL;
+    if (hasClasses)
+        luaL_checktype(L, -1, LUA_TTABLE);
+
+    {
+        DecodeRefs refs{L, lua_ref(L, lua_upvalueindex(4)), lua_ref(L, lua_upvalueindex(5))};
+        FieldPlans plans(L, refs.trait, refs.cache);
+        ClassRecognizer recognizer(L, plans);
+        if (hasClasses && !recognizer.load(3))
+        {
+            lua_pushstring(L, recognizer.problem.c_str());
+            lua_error(L);
+        }
+        lua_settop(L, 1);
+
+        LuaValueBuilder builder(L, lua_upvalueindex(1), recognizer.empty() ? nullptr : &recognizer);
+        bool strict = lua_toboolean(L, lua_upvalueindex(3));
+        JsoncReader<LuaValueBuilder> reader(builder, text, size, strict);
+        if (reader.read())
+            return 1;
+
+        int line = 0;
+        int column = 0;
+        reader.problemPosition(line, column);
+        std::string excerpt = excerptAt(reader.problemAt, text + size);
+
+        lua_settop(L, 1);
+        lua_pushvalue(L, lua_upvalueindex(2));
+        if (excerpt.empty())
+            lua_pushnil(L);
+        else
+            lua_pushlstring(L, excerpt.data(), excerpt.size());
+        lua_pushfstring(L, "%s at line %d, column %d", reader.problem, line, column);
+    }
+
+    // `Error.CannotBeParsed(excerpt, message)`, or the message when the result library isn't open
+    if (lua_isnil(L, 2))
+        lua_error(L);
+
+    lua_call(L, 2, 1);
+    lua_error(L);
+}
 
 int jsonDefaultConfig(lua_State* L)
 {

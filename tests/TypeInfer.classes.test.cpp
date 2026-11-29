@@ -6389,6 +6389,17 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_library_is_typed")
             end
         end
         local config: serialization.FieldConfig = User:Json.config()
+        class Tagged(public const name: string) implements Json
+            public function Json.config()
+                return {
+                    tag = true,
+                    recognize = function(value)
+                        return value.name ~= nil
+                    end,
+                }
+            end
+        end
+        local decoded = serialization.Json.decode('{"name": "a"}', { classes = { User, Tagged } })
 
         local function write(out: serialization.Writer)
             Color(1):Json:serialize({}, out)

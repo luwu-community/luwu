@@ -755,6 +755,15 @@ export type FieldConfig = {
     rename: { [string]: string }?,
     --- Fields that aren't written
     skip: { string }?,
+    --- The tag the class is written with and recognized by when decoding, or `true` for the class's name
+    tag: (string | true)?,
+    --- Whether a decoded map, whose contents are decoded already, is one of the class's objects
+    recognize: ((value: { [string]: unknown }) -> boolean)?,
+}
+
+export type JsonRead = {
+    --- The classes the decode builds from the maps they recognize
+    classes: { read class }?,
 }
 
 trait type Codec
@@ -794,7 +803,7 @@ trait type $NAME needs Codec
     --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
     traitonly function encode(value: unknown, options: JsonWrite?): string
     --- $READS `null` is `none`, and an empty array remembers it's an array.
-    traitonly function decode<T>(text: string | buffer): T
+    traitonly function decode(text: string | buffer, options: JsonRead?): unknown
     --- How an object is written. The default writes its fields, private ones included, as an object.
     scoped function serialize(self, options: JsonWrite, out: Writer)
     --- How the default `serialize` writes the class's fields. Called once per class.

@@ -105,18 +105,25 @@ void pushJsonFormat(lua_State* L, const char* name, bool strict, int codec, int 
         {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
     };
 
+    // each class's plan, which encoding and decoding share
+    pushWeakKeyedTable(L);
+    int plans = lua_gettop(L);
+
     pushCollectionClass(L, "Vec");
     pushCollectionClass(L, "VecDeque");
     // the trait itself, set once it's built
     lua_pushnil(L);
     lua_pushvalue(L, writerclass);
-    pushWeakKeyedTable(L);
+    lua_pushvalue(L, plans);
     lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", 5);
 
     lua_pushvalue(L, arraymeta);
     pushParseError(L);
     lua_pushboolean(L, strict);
-    lua_pushcclosure(L, Luau::Serialization::jsonDecode, "decode", 3);
+    // the trait itself, set once it's built
+    lua_pushnil(L);
+    lua_pushvalue(L, plans);
+    lua_pushcclosure(L, Luau::Serialization::jsonDecode, "decode", 5);
 
     lua_pushcfunction(L, Luau::Serialization::jsonSerializeFields, "serialize");
     lua_pushcfunction(L, Luau::Serialization::jsonDefaultConfig, "config");
@@ -130,6 +137,13 @@ void pushJsonFormat(lua_State* L, const char* name, bool strict, int codec, int 
     lua_pushvalue(L, -2);
     lua_setupvalue(L, -2, 3);
     lua_pop(L, 1);
+
+    lua_getfield(L, -1, "decode");
+    lua_pushvalue(L, -2);
+    lua_setupvalue(L, -2, 4);
+    lua_pop(L, 1);
+
+    lua_remove(L, plans);
 }
 
 // `serialization.array(t?)`: `t`, or a new table, marked as an array so it's written as one even when it's empty

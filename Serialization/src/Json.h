@@ -16,7 +16,9 @@ int jsonEncode(lua_State* L);
 
 // Luwu Serialization (rfcs/serialization.md): `Json.decode(text)` and `Jsonc.decode(text)`, the value the text holds. Upvalue
 // 1 is the metatable of empty arrays, upvalue 2 the error variant decoding raises (`Error.CannotBeParsed`), or nil without
-// the result library, and upvalue 3 true for `Json`, which reads plain JSON without comments or trailing commas.
+// the result library, upvalue 3 true for `Json`, which reads plain JSON without comments or trailing commas, upvalue 4
+// the format trait, and upvalue 5 the table of class plans Json.encode shares. `options.classes` lists the classes the
+// decode builds from the maps they recognize.
 int jsonDecode(lua_State* L);
 
 // Luwu Serialization (rfcs/serialization.md): `Json.serialize(self, options, out)`'s default, which writes the object's
