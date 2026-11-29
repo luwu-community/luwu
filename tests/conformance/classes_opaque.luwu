@@ -66,4 +66,30 @@ assert(not fieldsok and string.find(fieldserror, "can't list the fields of class
 assert(not pcall(class.fields, vault))
 assert(pcall(class.fields, Plain))
 
+-- Implementing the builtin trait `class.Opaque` marks a class the same way. A class marked through the C API implements
+-- the trait too.
+class Locker implements class.Opaque
+    private secret = "hidden"
+    public label = "locker"
+
+    public function reveal(self)
+        return self.secret
+    end
+end
+
+local locker = Locker()
+local _, lockersecret = pcall(readsecret, locker)
+local _, lockermissing = pcall(readmissing, locker)
+assert(shape(lockersecret, "secret") == shape(lockermissing, "missing"))
+assert(locker:reveal() == "hidden" and locker.label == "locker")
+assert(not pcall(class.fields, Locker) and not pcall(class.fields, locker))
+
+-- the trait's mark is private, so nothing outside reads it
+local _, markerror = pcall(read, locker, "__opaque")
+assert(shape(markerror, "__opaque") == shape(lockermissing, "missing"))
+
+assert(class.implements(locker, class.Opaque) and class.implements(vault, class.Opaque))
+assert(not class.implements(Plain("hidden", "back door"), class.Opaque))
+assert(typeof(class.Opaque) == "trait")
+
 return "OK"

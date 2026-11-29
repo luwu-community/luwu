@@ -862,6 +862,10 @@ enum LuwuBytecodeTag
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a metamethod of the class or trait value itself
 // (`function __tostring(Self)`, a trait's `traitonly function __tostring(trait)`): C holds the function and AUX names it
 #define LBC_NEWCLASSMEMBER_VALUEMETAMETHOD 8
+// Luwu Classes (rfcs/classes): LBC_NEWCLASSMEMBER_VALUEMETAMETHOD for one declared `private`
+#define LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD 10
+// Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER adds a metamethod of the class or trait value
+#define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
 // with the trait in C+1
 #define LBC_NEWCLASSMEMBER_ISQUALIFIED(b) \

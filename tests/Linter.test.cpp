@@ -4560,6 +4560,21 @@ return f
     CHECK(warningsWithCode(result, LintWarning::Code_DuplicateCondition).empty());
 }
 
+// Luwu opaque values: `class.Opaque` is a Luwu trait
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsClassOpaqueInLuauFiles")
+{
+    fileResolver.source["game/a"] = "local opaque = class.Opaque\nreturn opaque\n";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].text, "'class.Opaque' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+}
+
 // Luwu: `--@[nolint(...)]` is the attribute as a comment, for Luau and Lua files, which upstream couldn't parse with
 // `@[nolint]` in them. It covers the statement after it.
 TEST_CASE_FIXTURE(BuiltinsFixture, "LintAttributeComments")

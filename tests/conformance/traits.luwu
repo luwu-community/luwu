@@ -1477,8 +1477,8 @@ end
 class Tallied
     private static count = 0
     public count = 5
-    public static __ok = false
-    public __ok = true
+    private static __ok = false
+    private __ok = true
 
     public function total()
         return Tallied.count
@@ -1489,47 +1489,75 @@ class Tallied
         self.count += 10
         return self.count
     end
+
+    public function oks(self)
+        return Tallied.__ok, self.__ok
+    end
+
+    public function setoks(self, class_ok, object_ok)
+        Tallied.__ok = class_ok
+        self.__ok = object_ok
+    end
+
+    -- the same instruction reads the class value and an object
+    public function read(v)
+        return v.__ok
+    end
 end
 
 do
     local c = Tallied()
     assert(Tallied.total() == 0 and c.count == 5)
-    assert(Tallied.__ok == false and c.__ok == true)
+    local class_ok, object_ok = c:oks()
+    assert(class_ok == false and object_ok == true)
     assert(c:bump() == 15 and Tallied.total() == 1)
 
     c.count = 7
-    c.__ok = false
-    Tallied.__ok = true
-    assert(c.count == 7 and Tallied.total() == 1 and c.__ok == false and Tallied.__ok == true)
+    c:setoks(true, false)
+    class_ok, object_ok = c:oks()
+    assert(c.count == 7 and Tallied.total() == 1 and class_ok == true and object_ok == false)
 
     -- the static is private, and the field public
     assert(not pcall(function() return Tallied.count end))
     assert(not pcall(function() Tallied.count = 1 end))
 
-    -- the same instruction reads the class value and an object
-    local function read(v)
-        return v.__ok
-    end
+    -- `__ok` is private: only the class reads and writes it by name
+    assert(not pcall(function() return c.__ok end))
+    assert(not pcall(function() return Tallied.__ok end))
+    assert(not pcall(function() c.__ok = true end))
+
     for _ = 1, 3 do
-        assert(read(Tallied) == true and read(c) == false)
+        assert(Tallied.read(Tallied) == true and Tallied.read(c) == false)
     end
 
-    -- `class.fields` lists the object fields
+    -- `class.fields` lists the public object fields
     local fields = class.fields(c)
-    assert(fields.count == 7 and fields.__ok == false)
+    assert(fields.count == 7 and fields.__ok == nil)
 end
 
 -- a shared `__ok` is read through objects and written through the class
 class Failure
-    shared __ok = false
+    private shared __ok = false
+
+    public function ok(self)
+        return self.__ok
+    end
+
+    public function setok(value)
+        Failure.__ok = value
+    end
+
+    public function setobjectok(self, value)
+        self.__ok = value
+    end
 end
 
 do
     local f = Failure()
-    assert(f.__ok == false and Failure.__ok == false)
-    Failure.__ok = true
-    assert(f.__ok == true)
-    assert(not pcall(function() f.__ok = false end))
+    assert(f:ok() == false)
+    Failure.setok(true)
+    assert(f:ok() == true)
+    assert(not pcall(function() f:setobjectok(false) end))
 end
 
 -- a trait's static lands on the class next to a class field of the same name, and the other way around
@@ -1950,5 +1978,60 @@ do
     assert(string.find(tostring(ValueTagged()), "^object: "))
     local ok, err = pcall(tostring, ValueBroken)
     assert(not ok and string.find(err, "no label", 1, true))
+end
+
+-- Luwu Classes (rfcs/classes): a private `__tostring` gives its text only to code inside its class. Outside it, `tostring`,
+-- `print` and interpolation fall back to the default text.
+class Locked
+    private key = "hunter2"
+
+    private function __tostring(self)
+        return `Locked({self.key})`
+    end
+
+    private function __tostring(Self)
+        return "class Locked"
+    end
+
+    public function describe(self)
+        return tostring(self), `{self}`
+    end
+
+    public function describe_class(Self)
+        local ok, text = pcall(tostring, Self)
+        assert(ok)
+        return tostring(Self), text
+    end
+end
+
+trait LockedLabels
+    private function __tostring(self)
+        return "labeled"
+    end
+
+    public function label(self)
+        return tostring(self)
+    end
+end
+
+class LockedLabeled implements LockedLabels
+end
+
+do
+    local locked = Locked()
+    assert(string.find(tostring(locked), "^object: ") and string.find(`{locked}`, "^object: "))
+    assert(string.find(tostring(Locked), "^class: "))
+    local ok, text = pcall(tostring, locked)
+    assert(ok and string.find(text, "^object: "))
+    local read, err = pcall(function() return locked:__tostring() end)
+    assert(not read and string.find(err, "'__tostring' is a private member of 'Locked'", 1, true))
+
+    local inside, interpolated = locked:describe()
+    assert(inside == "Locked(hunter2)" and interpolated == "Locked(hunter2)")
+    local class_inside, class_through_pcall = Locked:describe_class()
+    assert(class_inside == "class Locked" and class_through_pcall == "class Locked")
+
+    local labeled = LockedLabeled()
+    assert(string.find(tostring(labeled), "^object: ") and labeled:label() == "labeled")
 end
 return 'OK'
