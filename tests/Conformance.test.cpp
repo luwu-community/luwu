@@ -4892,6 +4892,7 @@ TEST_CASE("SerializationJson")
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuSerialization, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
     };
 
     runConformance(

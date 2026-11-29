@@ -76,7 +76,9 @@ void pushJson(lua_State* L, int codec, int arraymeta)
 
     pushCollectionClass(L, "Vec");
     pushCollectionClass(L, "VecDeque");
-    lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", 2);
+    // the trait itself, set once it's built
+    lua_pushnil(L);
+    lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", 3);
 
     lua_pushvalue(L, arraymeta);
     pushParseError(L);
@@ -86,6 +88,11 @@ void pushJson(lua_State* L, int codec, int arraymeta)
     lua_pushcclosure(L, pushCodecNeed, "__needs", 1);
 
     lua_newtrait(L, kNamespace, "Json", members, int(sizeof(members) / sizeof(members[0])));
+
+    lua_getfield(L, -1, "encode");
+    lua_pushvalue(L, -2);
+    lua_setupvalue(L, -2, 3);
+    lua_pop(L, 1);
 }
 
 // `serialization.array(t?)`: `t`, or a new table, marked as an array so it's written as one even when it's empty

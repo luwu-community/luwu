@@ -525,15 +525,26 @@ private:
     // An object, userdata or anything else that isn't data: written as its `__tostring` when it has one
     bool writeOther(int idx)
     {
+        int type = lua_type(L, idx);
+        if (type == LUA_TOBJECT && lua_isopaque(L, idx))
+            return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as JSON: it's opaque");
         if (isSequence(idx))
             return writeSequence(idx);
+        if (type == LUA_TOBJECT && implementsJson(idx))
+            return writeFields(idx);
+        int base = lua_gettop(L);
+        int bundled = type == LUA_TOBJECT ? lua_unpackbundle(L, idx) : -1;
+        if (bundled >= 0)
+            return writeBundle(base, bundled);
 
-        int type = lua_type(L, idx);
         bool printable = (type == LUA_TOBJECT || type == LUA_TUSERDATA) && luaL_getmetafield(L, idx, "__tostring");
         if (!printable)
         {
             if (type == LUA_TOBJECT)
-                return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as JSON; give the class a __tostring");
+                return fail(
+                    std::string("can't write an object of class '") + lua_getclassname(L, idx) +
+                    "' as JSON; implement serialization.Json or give the class a __tostring"
+                );
             return fail(std::string("can't write a ") + lua_typename(L, type) + " as JSON");
         }
 
@@ -542,6 +553,68 @@ private:
         const char* text = luaL_tolstring(L, idx, &length);
         writeString(text, length);
         lua_pop(L, 1);
+        return true;
+    }
+
+    // Whether the object at `idx` implements `Json`, upvalue 3 of `Json.encode`
+    bool implementsJson(int idx)
+    {
+        int json = lua_upvalueindex(3);
+        return lua_istrait(L, json) && lua_classimplements(L, idx, json);
+    }
+
+    // Writes the object at `idx` as a JSON object of its named fields, in the order of their slots: the default for a
+    // class that implements `Json`. Implementing it lets JSON hold the private fields too.
+    bool writeFields(int idx)
+    {
+        const void* object = lua_topointer(L, idx);
+        if (std::find(open.begin(), open.end(), object) != open.end())
+            return fail("an object can't contain itself");
+        if (open.size() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
+            return fail("tables nest too deeply to write");
+
+        open.push_back(object);
+        out.push_back('{');
+        bool first = true;
+        int count = lua_getfieldcount(L, idx);
+        for (int slot = 1; slot <= count; slot++)
+        {
+            if (lua_getfieldinfo(L, idx, slot) < 0)
+                continue;
+
+            int key = lua_gettop(L);
+            lua_getfieldslot(L, idx, slot);
+            bool written = writeEntry(key, key + 1, first);
+            lua_settop(L, key - 1);
+            if (!written)
+            {
+                open.pop_back();
+                return false;
+            }
+            first = false;
+        }
+        closeWith('}', !first);
+        open.pop_back();
+        return true;
+    }
+
+    // Writes a bundle's `count` values, which lua_unpackbundle pushed above `base`, as an array on one line
+    bool writeBundle(int base, int count)
+    {
+        out.push_back('[');
+        for (int i = 1; i <= count; i++)
+        {
+            if (i > 1)
+                out += options.pretty ? ", " : ",";
+            if (!writeValue(base + i))
+            {
+                problemPath = "[" + std::to_string(i) + "]" + problemPath;
+                lua_settop(L, base);
+                return false;
+            }
+        }
+        out.push_back(']');
+        lua_settop(L, base);
         return true;
     }
 

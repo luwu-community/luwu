@@ -116,6 +116,40 @@ assert(Json.encode({ items = deque }) == '{"items":["a","b"]}')
 assert(Json.encode(collections.Vec({ 1 }, { 2 }), { pretty = true }) == "[\n    [\n        1\n    ],\n    [\n        2\n    ]\n]")
 expectfail("vec of functions", "can't write a function as JSON (at value[1])", Json.encode, collections.Vec(print, print))
 
+-- objects of classes that implement Json write their fields in slot order, private ones included
+class Point(public const x: number, private y: number) implements serialization.Json
+    public label = "p"
+end
+assert(Json.encode(Point(1, 2)) == '{"label":"p","x":1,"y":2}')
+assert(Json.encode({ Point(3, 4) }, { pretty = true }) == '[\n    {\n        "label": "p",\n        "x": 3,\n        "y": 4\n    }\n]')
+
+class Node implements serialization.Json
+    public next: Node? = nil
+end
+local loop = Node()
+loop.next = loop
+expectfail("object cycle", "an object can't contain itself (at value.next)", Json.encode, loop)
+
+class Vault implements serialization.Json, class.Opaque
+    public label = "v"
+end
+expectfail("opaque", "can't write an object of class 'Vault' as JSON: it's opaque", Json.encode, Vault())
+
+class Plain
+    public x = 1
+end
+expectfail("plain object", "implement serialization.Json or give the class a __tostring", Json.encode, Plain())
+
+class Named
+    public function __tostring(self)
+        return "named"
+    end
+end
+assert(Json.encode(Named()) == '"named"')
+
+-- bundles are arrays
+assert(Json.encode(bundle.pack(1, "a", true)) == '[1,"a",true]' and Json.encode(bundle.pack()) == "[]")
+
 -- the library and the trait
 assert(typeof(Json) == "trait" and typeof(serialization.Codec) == "trait")
 class Config(public const name: string) implements serialization.Json
