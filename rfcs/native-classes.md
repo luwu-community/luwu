@@ -33,42 +33,47 @@ builder (`luaR_newnativeclass`), and they run at the speed of user classes. This
 
 ### Defining a class
 
-An embedder describes the members and calls `lua_newclass`, which leaves the class on the stack. Fields come first, then methods. A method is any
-function on the stack, so closures with upvalues and continuations work the same as for `lua_pushcclosurek`:
+An embedder describes the members and calls `lua_newclass`, which leaves the class on the stack. A member with `LUA_CLASSMEMBER_METHOD` or
+`LUA_CLASSMEMBER_STATIC` is a function, and any other member is a field. The functions are on the stack in member order and are popped, so closures
+with upvalues and continuations work the same as for `lua_pushcclosurek`:
 
 ```c
 static const lua_ClassMember fileSizeMembers[] = {
     {"bytes", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_CONST},
     {"kilobytes", LUA_CLASSMEMBER_METHOD},
+    {"fromKilobytes", LUA_CLASSMEMBER_STATIC},
     {"__tostring", LUA_CLASSMEMBER_METHOD},
 };
 
 lua_pushcfunction(L, fileSizeKilobytes, "kilobytes");
+lua_pushcfunction(L, fileSizeFromKilobytes, "fromKilobytes");
 lua_pushcfunction(L, fileSizeToString, "__tostring");
-lua_newclass(L, "FileSize", "seal", NULL, fileSizeMembers, 3, 0);
+lua_newclass(L, "@std/fs", "FileSize", fileSizeMembers, 4, sizeof(FileSize));
 ```
 
-The methods are popped in member order. The class is a value like any other: the embedder stores it in a library table, returns it from `require`
+The members can be listed in any order. The class is a value like any other: the embedder stores it in a library table, returns it from `require`
 or keeps a reference to it with `lua_ref`.
 
-A method without `self` is a static, called as `FileSize.fromKilobytes(4)`. Metamethods are members with their usual names, under the same rules as
-user classes: `__index` and `__newindex` aren't allowed.
+A static has no `self` and is called as `FileSize.fromKilobytes(4)`. Metamethods are members with their usual names, under the same rules as user
+classes (`Luau/ClassMemberNames.h`): `__index` and `__newindex` aren't allowed, operators can't be private, and `__ok` must be.
+`lua_setmemberdefault(L, idx, name)` pops a value and makes it a field's default.
 
 ### `typeof` ids
 
-Every native class has a name, a namespace and an id, and `typeof` of its objects is the namespace and the id joined with a `.`. A `NULL` id is
-the class's name, so the class above gives `typeof(size) == "seal.FileSize"`. The id is only what `typeof` reports: `class.name` returns the name.
+Every native class has a name and a namespace, and `typeof` of its objects is the namespace and the name joined with a `.`, so it reads like the
+path the class is imported from. The class above gives `typeof(size) == "@std/fs.FileSize"`, and Zune's `File` would be `zune.fs.File`.
+`class.name` returns the name alone.
 
 - The name must be a valid Luwu identifier that isn't a keyword (`FileSize`, not `"cats. meow"`), the same as a class declared in Luwu.
-- The namespace and the id are each ASCII letters, digits, `.` and spaces. Neither may be empty or made up of only dots.
-- Only the joined id matters: `("seal.time", "Duration")` and `("seal", "time.Duration")` both give `seal.time.Duration`.
+- The namespace is written like a require-by-string path: an optional `@alias` first, then `/`-separated components of ASCII letters, digits,
+  `_`, `-` and `.` (`@std/fs/path`, `@seal/std/fs`, `zune.fs`). It has no whitespace and can't be empty.
+- There's no runtime prefix (`seal@std/fs`): a library a runtime loads uses the alias it's required by.
 - A joined id is unique within a VM. Registering one a second time raises.
 - An embedder can't set `__type` on a native class or its objects. The `typeof` id is the only name it reports.
-- An invalid name, namespace or id raises from `lua_newclass`.
+- An invalid name, namespace or member raises from `lua_newclass`.
 
 Builtin classes have no namespace. They act like primitives and choose their own `typeof` names (`"vecdeque"`, `"bundle"`). A native `typeof` id
-always contains a `.`, so a new builtin class can never take a name an embedder already uses. Anything Luwu itself builds through this API is an
-opt-in module rather than part of the language, and it gets a namespace like any embedder.
+always contains a `.`, so a new builtin class can never take a name an embedder already uses.
 
 `typeof` isn't how code tells classes apart. Use `x is FileSize`, or a pattern on wherever the embedder exposes the class value. seal's userdata are
 narrowed by `typeof` today only because userdata have nothing better.
@@ -85,7 +90,8 @@ class with no way to set one. The check would accept the C function the class re
 ### Native data
 
 An object can carry bytes the embedder owns. `lua_newclass` takes their size, and every object of the class has that many bytes after its members,
-zeroed when the object is made. The embedder reads them with `lua_toobjectdata`, which returns `NULL` for a value without data of that tag:
+zeroed when the object is made. `lua_tonativeobject` returns a pointer to them, which the embedder writes through as it does a userdata's, and
+`NULL` for any other value, objects of builtin classes and of classes written in Luwu included:
 
 ```c
 typedef struct FileSize
@@ -93,25 +99,42 @@ typedef struct FileSize
     uint64_t bytes;
 } FileSize;
 
-FileSize* size = (FileSize*)lua_toobjectdata(L, 1, FILESIZE_TAG);
+if (lua_isnativeobject(L, 1, "@std/fs", "FileSize"))
+{
+    FileSize* size = (FileSize*)lua_tonativeobject(L, 1);
+}
 ```
 
-A class with native data has a tag, like a userdata tag. `lua_setobjectdtor(L, tag, dtor)` sets the function that runs when an object of that tag is
-freed, and `lua_setobjectmark` sets one that marks the references the data holds. The tag is kept on the object, since the collector can free a
-class before its objects.
+`lua_isnativeobject(L, idx, namespace, name)` checks that a value is an object of a native class, and of that namespace and that class name when
+they aren't `NULL`. There are no tags. An embedder that wants its data elsewhere declares `sizeof(void*)` bytes and stores a pointer in them.
 
-The destructor runs once for every object of the class, when the collector frees it or the state is closed. It also runs for an object whose
-construction raised, which is why the data starts zeroed. Like a userdata destructor, it runs during a sweep and must not call into Luwu.
+`lua_setnativeobjectdtor(L, classidx, dtor)` sets the function that runs when an object of the class is freed. Each object copies it at
+construction, since the collector can free a class before its objects. The destructor runs once for every object, when the collector frees it or
+the state is closed. It also runs for an object whose construction raised, which is why the data starts zeroed. Like a userdata destructor, it runs
+during a sweep and must not call into Luwu.
 
 ### Checking `self`
 
-A method checks its receiver with `luaL_checkobject(L, 1, tag)`. It raises Luwu's usual `self` error when the value isn't an object of the class
-with that tag, and returns the native data otherwise. The check compares one byte on the object.
+A method checks its receiver with `luaL_checknativeobject(L, 1, namespace, name)`. It raises Luwu's usual argument error when the value isn't an
+object of that class, and returns the native data otherwise.
 
 ### Traits
 
-A native class can implement Luwu traits. `lua_newclass` takes the traits from the stack and the arguments of any trait that has parameters, then
-runs `luaR_implementtraits` as a class statement does. A trait's `__implemented` hook runs for a native class too.
+Anything a user's class or trait can do, an embedder can do from C and Rust. `lua_newtrait` builds a trait the way `lua_newclass` builds a class:
+
+- Its `METHOD`s and statics become the functions of every class that implements it, written in Luwu or C. A class shares the trait's C function,
+  so a method that does low-level work in Rust runs at full speed in every implementing class, and `Trait.method(obj)` reaches it after an override.
+- `LUA_CLASSMEMBER_EXPECTED` members are ones implementing classes define, `LUA_CLASSMEMBER_OPTIONAL` ones they may leave out, and
+  `LUA_CLASSMEMBER_FINAL` ones they can't override.
+- `__implemented`, a `LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY` function, runs with each class that implements the trait once the class
+  is built.
+- A field's default comes from `lua_setmemberdefault`.
+- A trait has no native data. A trait that needs native state per object keeps a userdata in a `traitonly` or private field.
+
+A native class implements traits, Luwu ones or native ones, through `lua_implementtraits(L, classidx, n)`, which pops the traits and implements them
+as a class statement's `implements` list does. A trait that takes parameters or computes a field's value can't be implemented from C yet.
+
+The language builds its own traits through the same builder: `class.Opaque` is a native trait.
 
 ### Types
 
@@ -136,8 +159,8 @@ flags. seal would run it in its own tests.
 mluau gets a `LuwuClass` builder next to `UserData`. A Rust type implements a trait that lists its fields and methods, and the builder stores the
 Rust value in the object's native data. It reuses mluau's method closures, its `TypeId` checks and its borrow tracking, and Rust's `Drop` runs from
 the destructor. A Rust field getter has no class equivalent: it becomes a stored field set at construction, or a method.
-`Lua::new_native_class(name, namespace)` builds a class whose id is its name, as in `lua.new_native_class("Duration", "seal")`.
-`Lua::new_native_class_with_id(name, namespace, id)` sets the id.
+`Lua::new_native_class(namespace, name)` builds a class, as in `lua.new_native_class("@std/time", "Duration")`, and `Lua::new_native_trait` a trait
+whose methods and `__implemented` hook are Rust closures.
 
 ## C API
 
@@ -149,25 +172,30 @@ typedef struct lua_ClassMember
 } lua_ClassMember;
 
 #define LUA_CLASSMEMBER_FIELD 0
-#define LUA_CLASSMEMBER_METHOD 1
-#define LUA_CLASSMEMBER_CONST 2
-#define LUA_CLASSMEMBER_PRIVATE 4
+#define LUA_CLASSMEMBER_METHOD (1 << 0)
+#define LUA_CLASSMEMBER_STATIC (1 << 1)
+#define LUA_CLASSMEMBER_CONST (1 << 2)
+#define LUA_CLASSMEMBER_PRIVATE (1 << 3)
+#define LUA_CLASSMEMBER_FINAL (1 << 4)     // traits
+#define LUA_CLASSMEMBER_EXPECTED (1 << 5)  // traits
+#define LUA_CLASSMEMBER_OPTIONAL (1 << 6)  // traits, with EXPECTED
+#define LUA_CLASSMEMBER_TRAITONLY (1 << 7) // traits, with STATIC
 
-// Uses `name` if `typeofid` is `NULL`
 LUA_API void lua_newclass(
     lua_State* L,
+    const char* namespacename,
     const char* name,
-    const char* typeofnamespace,
-    const char* typeofid,
     const lua_ClassMember* members,
     int count,
     size_t nativesize
 );
-LUA_API void lua_setclasstag(lua_State* L, int idx, int tag);
-LUA_API void* lua_toobjectdata(lua_State* L, int idx, int tag);
-LUA_API void lua_setobjectdtor(lua_State* L, int tag, lua_Destructor dtor);
-LUA_API lua_Destructor lua_getobjectdtor(lua_State* L, int tag);
-LUALIB_API void* luaL_checkobject(lua_State* L, int narg, int tag);
+LUA_API void lua_newtrait(lua_State* L, const char* namespacename, const char* name, const lua_ClassMember* members, int count);
+LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
+LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
+LUA_API void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor);
+LUA_API void* lua_tonativeobject(lua_State* L, int idx);
+LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename, const char* name);
+LUALIB_API void* luaL_checknativeobject(lua_State* L, int narg, const char* namespacename, const char* name);
 ```
 
 The public flags are separate from the bytecode's `LBC_CLASSMEMBER_*` bits, which stay free to change. Fast methods, which the builtin classes use
@@ -182,7 +210,7 @@ This only adds C API. Luau code can't tell a native class from a user class, and
 - C code bypasses `private` today, so every embedder's C code can read every class's private fields. Two embedders sharing a state aren't isolated
   from each other.
 - A class belongs to one `lua_State` and its threads. An embedder with several states, like seal's thread library, builds the class once per state,
-  and an object from one state fails `luaL_checkobject` in another.
+  and an object from one state fails `luaL_checknativeobject` in another.
 - An object points at its class for life. A host that reloads its classes leaves older objects on the older class.
 - APIs that read like fields today through getters, like seal's `DateTime`, change shape when they move to a class.
 
@@ -197,5 +225,6 @@ This only adds C API. Luau code can't tell a native class from a user class, and
 
 - Whether the registered C `__init` may assign `const` fields, which the VM refuses for C code today.
 - Static values, like `Duration.ZERO`: today a class's static members can only be functions.
-- How `implements` arguments are passed to `lua_newclass`.
-- Whether the member order (fields first) and the `__init` slot are part of the ABI, or hidden behind the builder.
+- How `implements` arguments reach `lua_implementtraits`, and how a native class computes a trait's computed fields.
+- Native traits that `needs` other traits, and qualified implementations (`function Json.encode`) from C.
+- Class methods taking `Self`, and the `shared`, `scoped` and `traitonly` placements beyond `__implemented`.
