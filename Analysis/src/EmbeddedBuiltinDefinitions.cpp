@@ -489,7 +489,8 @@ static const char* kBuiltinDefinitionClassSrcClose = R"CLASS_SRC(
 )CLASS_SRC";
 
 // Luwu Traits (rfcs/classes/traits.md): a trait's value is a `trait`. `class.isinstance` never matches one, so it
-// doesn't take one either.
+// doesn't take one either. The library's closing brace is separate, so that the builtin module (getClassDefinitionSource)
+// can add `Opaque`.
 static const char* kBuiltinDefinitionClassTraitsSrc = R"CLASS_SRC(
 declare class: {
     isinstance: @checked (o: unknown, c: class) -> boolean,
@@ -499,10 +500,20 @@ declare class: {
     fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean),
 )CLASS_SRC";
 
-// Luwu class reflection (rfcs/classes): the class library with `class.member`, and `class.fields` listing ClassMembers
-// (lclasslib.cpp). ClassMember is only a type: the VM makes them, and its constructor is private.
-static const char* kBuiltinDefinitionClassReflectionSrc = R"CLASS_SRC(
-class type ClassMember<T>(
+static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
+
+// Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
+static const char* kBuiltinDefinitionOpaqueSrc = R"CLASS_SRC(
+trait type Opaque
+    private final __opaque: true
+end
+)CLASS_SRC";
+
+// Luwu class reflection (rfcs/classes): `class.Member`, which `class.member` gives and `class.fields` lists (lclasslib.cpp).
+// The VM makes them, and its constructor is private. It's an export of the `class` module, and a global type only where the
+// library can't be a module (classLibraryIsModule).
+static const char* kBuiltinDefinitionClassMemberSrc = R"CLASS_SRC(
+class type Member<T>(
     public const name: string,
     public const value: Option<T>,
     public const isconst: boolean,
@@ -513,14 +524,19 @@ class type ClassMember<T>(
     public function get(self, object: unknown): T
     public function __tostring(self): string
 end
+)CLASS_SRC";
 
+// Luwu class reflection (rfcs/classes): the class library with `class.member`. Its closing brace is
+// kBuiltinDefinitionClassTraitsEnd, like the library without reflection.
+static const char* kBuiltinDefinitionClassReflectionSrc = R"CLASS_SRC(
 declare class: {
     isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
     name: @checked (o: class | object | trait) -> string,
-    member: @checked (o: class | object, name: string) -> ClassMember<unknown>,
-    fields: @checked (o: class | object) -> { ClassMember<unknown> },
+    member: @checked (o: class | object, name: string) -> Member<unknown>,
+    fields: @checked (o: class | object) -> { Member<unknown> },
+    Member: class<Member>,
 )CLASS_SRC";
 
 // Luwu collections: the `collections` library's classes. The VM builds them in C++ (lcollectionslib.cpp); these are
@@ -623,7 +639,7 @@ class type Err<E>(
     public function expect(self, message: string?): never
     public function err(self): E
     -- Luwu ok operators: an `Err` isn't ok
-    public const __ok: false
+    private const __ok: false
     public function __eq(self, other: Err<E>): boolean
     public function __tostring(self): string
 end
@@ -648,132 +664,132 @@ declare function todo(message: string?): never
 static const char* const kBuiltinDefinitionErrorSrc = R"BUILTIN_SRC(
 class type Runtime(public const kind: string, public const message: string)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type NotIndexable(public const name: string?, public const kind: string?, public const indexed: unknown, public const index: unknown)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type InvalidKey(public const indexed: unknown, public const key: unknown)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type NotCallable(public const name: string?, public const kind: string?, public const called: unknown)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type MissingMember(public const object: unknown, public const name: string)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type ReadOnly(public const target: unknown, public const name: string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type DivisionByZero
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type NotYieldable
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type StackOverflow
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type InvalidArgument<T = nil>(public const value = T, public const message = string?, public const position = number?, public const functionname = string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type UnexpectedType(public const expected: string, public const value: unknown, public const position: number?, public const functionname: string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type AssertionFailed(public const message: string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type Overflow<T, Info = nil>(public const value: T, public const info = Info)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type Underflow<T, Info = nil>(public const value: T, public const info = Info)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type CannotBeParsed(public const text: unknown, public const message: string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type UnexpectedFloat(public const value: unknown)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type Unreachable(public const message: string, public const invariants: unknown)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type Unimplemented(public const message: string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type Unsupported(public const message: string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type NotFound<T = nil>(public const what = T, public const message = string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type AlreadyExists<T = nil>(public const what = T, public const message = string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type PermissionDenied<T = nil>(public const what = T, public const message = string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type OutOfRange<T>(public const value: T, public const min = T?, public const max = T?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type InvalidState(public const message: string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 class type TimedOut(public const message: string?)
     public function __tostring(self): string
-    public const __ok: false
+    private const __ok: false
 end
 
 declare Error: {
@@ -807,7 +823,7 @@ declare Error: {
 )BUILTIN_SRC";
 
 
-std::string getBuiltinDefinitionSource()
+std::string getBuiltinDefinitionSource(bool classLibraryModule)
 {
     std::string result = kBuiltinDefinitionBaseSrc;
 
@@ -867,22 +883,26 @@ std::string getBuiltinDefinitionSource()
     bool classes = FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass;
     if (classes && !classReflectionEnabled())
     {
-        result += FFlag::LuwuTraits ? kBuiltinDefinitionClassTraitsSrc : kBuiltinDefinitionClassSrc;
-        if (luauClassCompat())
-            result += kBuiltinDefinitionClassSrcClassof;
-        result += kBuiltinDefinitionClassSrcClose;
+        // with traits, the library is a builtin module (getClassDefinitionSource)
+        if (!classLibraryModule)
+        {
+            result += FFlag::LuwuTraits ? kBuiltinDefinitionClassTraitsSrc : kBuiltinDefinitionClassSrc;
+            if (luauClassCompat())
+                result += kBuiltinDefinitionClassSrcClassof;
+            result += kBuiltinDefinitionClassSrcClose;
+        }
     }
 
     if (resultLibraryEnabled())
         result += kBuiltinDefinitionResultSrc;
 
-    // Luwu class reflection (rfcs/classes): `ClassMember` holds an `Option`, so the class library comes after it
-    if (classes && classReflectionEnabled())
+    // Luwu class reflection (rfcs/classes): `Member` holds an `Option`, so it and the class library come after it
+    if (classes && classReflectionEnabled() && !classLibraryModule)
     {
-        result += kBuiltinDefinitionClassReflectionSrc;
+        result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc;
         if (luauClassCompat())
             result += kBuiltinDefinitionClassSrcClassof;
-        result += kBuiltinDefinitionClassSrcClose;
+        result += kBuiltinDefinitionClassTraitsEnd;
     }
 
     return result;
@@ -1039,6 +1059,25 @@ bool collectionsLibraryEnabled()
 bool bundleLibraryEnabled()
 {
     return FFlag::LuwuClasses && FFlag::DebugLuwuBundles && FFlag::LuwuDeclareStatements;
+}
+
+bool classLibraryIsModule(SolverMode solver)
+{
+    bool flags = FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass && FFlag::LuwuTraits && FFlag::LuwuDeclareStatements;
+    return flags && solver == SolverMode::New;
+}
+
+std::string getClassDefinitionSource()
+{
+    std::string source = kBuiltinDefinitionOpaqueSrc;
+    if (classReflectionEnabled())
+        source += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc;
+    else
+        source += kBuiltinDefinitionClassTraitsSrc;
+
+    if (luauClassCompat())
+        source += kBuiltinDefinitionClassSrcClassof;
+    return source + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
 }
 
 std::string getCollectionsDefinitionSource()

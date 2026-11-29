@@ -6205,7 +6205,9 @@ struct Compiler
                             int nameCid = bytecode.addConstantString(sref(method.functionName));
                             checkConstant(nameCid, method.nameLocation);
 
-                            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_VALUEMETAMETHOD, temp);
+                            bool isPrivate = method.visibility == AstClassMemberVisibility::Private;
+                            uint8_t form = isPrivate ? LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD : LBC_NEWCLASSMEMBER_VALUEMETAMETHOD;
+                            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
                             bytecode.emitAux(nameCid);
                             return;
                         }

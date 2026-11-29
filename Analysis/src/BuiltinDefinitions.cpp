@@ -1209,10 +1209,19 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         builtinTypes->typeFunctions->addToScope(NotNull{&arena}, NotNull{globals.globalScope.get()});
 
 
+    bool classLibraryModule = classLibraryIsModule(frontend.getLuauSolverMode());
     LoadDefinitionFileResult loadResult = frontend.loadDefinitionFile(
-        globals, globals.globalScope, getBuiltinDefinitionSource(), "@luau", /* captureComments */ false, typeCheckForAutocomplete
+        globals,
+        globals.globalScope,
+        getBuiltinDefinitionSource(classLibraryModule),
+        "@luau",
+        /* captureComments */ false,
+        typeCheckForAutocomplete
     );
     LUAU_ASSERT(loadResult.success);
+
+    if (classLibraryModule)
+        registerBuiltinModule(frontend, globals, "class", getClassDefinitionSource(), typeCheckForAutocomplete);
 
     TypeId genericK = arena.addType(GenericType{globalScope, "K", Polarity::Mixed});
     TypeId genericV = arena.addType(GenericType{globalScope, "V", Polarity::Mixed});
@@ -3173,7 +3182,10 @@ bool MagicClassMember::infer(const MagicFunctionCallContext& context)
         return false;
 
     std::optional<Property> prop = classMemberProperty(context.solver->builtinTypes, paramTypes[0], *name);
-    std::optional<TypeFun> classMember = context.solver->rootScope->lookupType("ClassMember");
+    // `class.Member`, or the global `Member` where the class library isn't a module (classLibraryIsModule)
+    std::optional<TypeFun> classMember = context.solver->rootScope->lookupImportedType("class", "Member");
+    if (!classMember)
+        classMember = context.solver->rootScope->lookupType("Member");
     if (!prop || !prop->readTy || !classMember)
         return false;
 

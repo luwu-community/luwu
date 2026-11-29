@@ -209,7 +209,7 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_SOME,
     LUWU_BUILTIN_OK,
     LUWU_BUILTIN_ERR,
-    // Luwu class reflection: `class.ClassMember`
+    // Luwu class reflection: `class.Member`
     LUWU_BUILTIN_CLASSMEMBER,
     // Luwu structured runtime errors: the variants of the global `Error`, in the order of kErrorVariants in
     // lresultlib.cpp. The VM raises the ones up to LUWU_BUILTIN_ERR_STACKOVERFLOW, the libraries the ones up to
@@ -377,9 +377,9 @@ typedef struct global_State
     lua_UserdataMark udatamark[LUA_UTAG_LIMIT]; // gc callbacks allowing the embedder to mark underlying native objects for the given userdata
     LuaTable* udatamt[LUA_UTAG_LIMIT]; // metatables for tagged userdata
 
-    // Luwu Native Classes (rfcs/native-classes.md): for each native data tag, the function that runs when an object
-    // carrying such data is freed
-    lua_Destructor objectdtors[LUA_OTAG_LIMIT];
+    // Luwu Native Classes (rfcs/native-classes.md): every native class's `typeof` id, which a VM registers once
+    // (lua_newclass). NULL until the first native class.
+    LuaTable* nativeclassids;
 
     TValue weakregistry; // backing table for lua_weakref/lua_weakunref/lua_getweakref
     int weakregistryfree; // next free slot in weakregistry

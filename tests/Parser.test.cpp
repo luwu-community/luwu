@@ -6956,7 +6956,7 @@ TEST_CASE_FIXTURE(Fixture, "ok_is_the_only_field_starting_with_underscores")
             private shared const __ok = false
         end
         trait Fallible
-            __ok = true
+            private __ok = true
         end
     )");
     REQUIRE(block);
@@ -6965,7 +6965,91 @@ TEST_CASE_FIXTURE(Fixture, "ok_is_the_only_field_starting_with_underscores")
     matchParseError("class C __okay = 1 end", "Class fields cannot start with '__'");
     matchParseError("class C static __ok_ = 1 end", "Class fields cannot start with '__'");
     matchParseError("trait T __oks = 1 end", "Trait fields cannot start with '__'");
-    matchParseError("class C shared __ok = 1 static __ok = 2 end", "Duplicate class member '__ok'");
+    matchParseError("class C private shared __ok = 1 private static __ok = 2 end", "Duplicate class member '__ok'");
+}
+
+// Luwu Classes (rfcs/classes): a name the language gives a meaning takes only the access specifier its registry entry allows.
+// Operators work wherever their object goes, so they're public, and `__ok` is private so only its class decides it.
+// Luwu opaque values: a class is opaque by implementing `class.Opaque`, never by declaring its mark
+TEST_CASE_FIXTURE(Fixture, "opaque_marks_come_from_the_builtin_trait")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        class Vault implements class.Opaque
+            private secret = "hidden"
+        end
+    )");
+    REQUIRE(block);
+
+    const char* message = "Implement the builtin trait 'class.Opaque' to mark this class as non-reflectable";
+    matchParseError("class C private const __opaque = true end", message);
+    matchParseError("trait T private final __opaque = true end", message);
+    matchParseError("class C __opaque = true end", message);
+}
+
+TEST_CASE_FIXTURE(Fixture, "special_names_take_only_the_access_they_allow")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        class Money
+            public cents: number
+            private function __tostring(self): string
+                return "Money"
+            end
+            private function __tostring(Self): string
+                return "class Money"
+            end
+            public function __add(self, other: Money): Money
+                return Money { cents = self.cents + other.cents }
+            end
+            private function __init(self, cents: number)
+                self.cents = cents
+            end
+        end
+        trait Shown
+            private function __tostring(self): string
+                return "Shown"
+            end
+            public function __eq(self, other): boolean
+                return true
+            end
+        end
+    )");
+    REQUIRE(block);
+    CHECK_EQ(block->body.size, 2);
+
+    matchParseError(
+        "class C private function __add(self, other) end end",
+        "Operator overload '__add' may not be 'private'; use 'public' explicitly or by omitting an access specifier. If you need "
+        "to enforce private access, write a 'private function add(self, other)' instead"
+    );
+    matchParseError(
+        "class C private function __call(self, ...) end end",
+        "Operator overload '__call' may not be 'private'; use 'public' explicitly or by omitting an access specifier. If you need "
+        "to enforce private access, write a 'private function call(self, ...)' instead"
+    );
+    matchParseError(
+        "trait T private function __eq(self, other) end end",
+        "Operator overload '__eq' may not be 'private'; use 'public' explicitly or by omitting an access specifier. If you need "
+        "to enforce private access, write a 'private function eq(self, other)' instead"
+    );
+    matchParseError(
+        "class C __ok = true end",
+        "The '__ok' field or function must be 'private'; consider 'private const __ok = false' unless objects of your class change "
+        "ok-status over time"
+    );
+    matchParseError(
+        "class C public static __ok = true end",
+        "The '__ok' field or function must be 'private'; consider 'private static const __ok = false' unless your class changes "
+        "ok-status over time"
+    );
+    matchParseError(
+        "trait T shared __ok = true end",
+        "The '__ok' field or function must be 'private'; consider 'private shared const __ok = false' unless your class changes "
+        "ok-status over time"
+    );
 }
 
 TEST_CASE_FIXTURE(Fixture, "const_is_never_a_function_modifier")

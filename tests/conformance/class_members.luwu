@@ -1,5 +1,5 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
--- Luwu class reflection (rfcs/classes): class.member, class.fields and ClassMember.
+-- Luwu class reflection (rfcs/classes): class.member, class.fields and class.Member.
 --!nocheck
 print("testing class members")
 
@@ -79,10 +79,10 @@ end)
 expectfail("private field of a member", "'owner' is a private member", function()
     return x.owner
 end)
--- its class is reachable, not constructible
-assert(class.ClassMember == nil)
-assert(class.isinstance(x, class.of(x)) and class.name(x) == "ClassMember")
-expectfail("construction", "private", class.of(x))
+-- its class is `class.Member`, which nothing outside the VM constructs
+assert(class.Member == class.of(x))
+assert(class.isinstance(x, class.Member) and class.name(x) == "class.Member")
+expectfail("construction", "private", class.Member)
 
 -- a reference value can be changed through the member, but not replaced
 local tags = class.member(Point({ 1 }, 2), "x").value:get()
@@ -128,5 +128,15 @@ assert(#class.fields(class.of(big)) == 0)
 local eighth = class.member(big, "8")
 assert(eighth:get(bundle.pack(9, 9, 9, 9, 9, 9, 9, 10)) == 10)
 expectfail("position past a smaller BigBundle", "out of range", eighth.get, eighth, bundle.pack(1, 2, 3, 4, 5, 6, 7))
+
+-- Luwu opaque values: nothing reflects on an opaque class or its objects
+class Sealed implements class.Opaque
+    public label = "sealed"
+end
+
+expectfail("member of an opaque class", "can't read the members of class 'Sealed': it's opaque", class.member, Sealed, "label")
+expectfail("member of an opaque object", "can't read the members of class 'Sealed': it's opaque", class.member, Sealed(), "label")
+expectfail("fields of an opaque class", "can't list the fields of class 'Sealed': it's opaque", class.fields, Sealed)
+expectfail("fields of an opaque object", "can't list the fields of class 'Sealed': it's opaque", class.fields, Sealed())
 
 return "OK"

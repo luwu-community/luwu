@@ -61,6 +61,14 @@ static int class_of(lua_State* L)
     return 1;
 }
 
+// Luwu opaque values: raises when `cls` is opaque, which nothing can reflect on. `what` is what the caller tried, as in
+// "list the fields".
+static void checkreflectable(lua_State* L, const LuauClass* cls, const char* what)
+{
+    if (cls->isopaque)
+        luaL_error(L, "can't %s of class '%s': it's opaque", what, getstr(cls->name));
+}
+
 static int class_fields(lua_State* L)
 {
     luaL_checkany(L, 1);
@@ -81,9 +89,7 @@ static int class_fields(lua_State* L)
         luaL_argerror(L, 1, "class or object expected");
     }
 
-    // Luwu opaque values: an opaque class doesn't list its members
-    if (lclass->isopaque)
-        luaL_error(L, "can't list the fields of class '%s': it's opaque", getstr(lclass->name));
+    checkreflectable(L, lclass, "list the fields");
 
     lua_createtable(L, 0, lclass->numberofinstancemembers);
 
@@ -117,7 +123,7 @@ static int class_fields(lua_State* L)
     return 2;
 }
 
-// Luwu class reflection (rfcs/classes): `ClassMember`, one member of a class as `class.member` and `class.fields` give it.
+// Luwu class reflection (rfcs/classes): `class.Member`, one member of a class as `class.member` and `class.fields` give it.
 // `owner` and `offset` are private: `get` and `__tostring` read by them. A bundle's position has no offset, and `get`
 // reads it by `position`. Only the VM constructs one: its constructor is private, so `class.of(member)` can't make another.
 enum ClassMemberField
@@ -134,7 +140,7 @@ enum ClassMemberField
 
 static int classmember_init(lua_State* L)
 {
-    luaL_error(L, "ClassMember objects come from class.member and class.fields");
+    luaL_error(L, "class.Member objects come from class.member and class.fields");
 }
 
 static LuauClass* classmemberclass(lua_State* L)
@@ -142,7 +148,7 @@ static LuauClass* classmemberclass(lua_State* L)
     return L->global->builtinclasses[LUWU_BUILTIN_CLASSMEMBER];
 }
 
-// Whether the ClassMember `member` describes a field (or a bundle's position) rather than a method
+// Whether the class.Member `member` describes a field (or a bundle's position) rather than a method
 static bool memberisfield(const LuauObject* member)
 {
     const TValue* fields = luaR_members(member);
@@ -265,7 +271,7 @@ static int bundlepositions(lua_State* L, const LuauClass* cls, const LuauObject*
     return L->global->builtinclasses[LUWU_BUILTIN_BIGBUNDLE] == cls ? 0 : -1;
 }
 
-// What a new ClassMember says about its member
+// What a new class.Member says about its member
 struct MemberInfo
 {
     TString* name = nullptr;
@@ -288,7 +294,7 @@ static void setmemberfield(lua_State* L, LuauObject* member, ClassMemberField fi
     luaC_barrier(L, member, value);
 }
 
-// Pushes a new ClassMember of `cls` saying `info`. The strings are the class's own and interned literals, so the member
+// Pushes a new class.Member of `cls` saying `info`. The strings are the class's own and interned literals, so the member
 // itself and a `Some` are all that's allocated.
 static void pushnewmember(lua_State* L, LuauClass* cls, const MemberInfo& info)
 {
@@ -341,7 +347,7 @@ static void pushnewmember(lua_State* L, LuauClass* cls, const MemberInfo& info)
     L->top -= 2;
 }
 
-// Pushes a new ClassMember for the member at `offset` of `cls`. Through an object its value is `Some(value)`; a field
+// Pushes a new class.Member for the member at `offset` of `cls`. Through an object its value is `Some(value)`; a field
 // read through the class has none.
 static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, const LuauObject* object)
 {
@@ -365,7 +371,7 @@ static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, co
     pushnewmember(L, cls, info);
 }
 
-// Pushes a new ClassMember for `position` of the bundle class `cls`: a public const field named after the position.
+// Pushes a new class.Member for `position` of the bundle class `cls`: a public const field named after the position.
 // Through a bundle its value is `Some(value)`; through the class it has none.
 static void pushnewbundleposition(lua_State* L, LuauClass* cls, int position, const LuauObject* object)
 {
@@ -386,7 +392,7 @@ static void pushnewbundleposition(lua_State* L, LuauClass* cls, int position, co
 }
 
 // Pushes `cls`'s cache of its members read through the class (LuauClass::reflection), creating it the first time: the
-// ClassMember of each member by offset, and the lists `class.fields` gives with and without private fields
+// class.Member of each member by offset, and the lists `class.fields` gives with and without private fields
 static void pushreflection(lua_State* L, LuauClass* cls)
 {
     if (!cls->reflection)
@@ -400,7 +406,7 @@ static void pushreflection(lua_State* L, LuauClass* cls)
     incr_top(L);
 }
 
-// Pushes the ClassMember `cls`'s reflection cache holds at `key`, after `pushnew` creates it the first time
+// Pushes the class.Member `cls`'s reflection cache holds at `key`, after `pushnew` creates it the first time
 template<typename PushNew>
 static void pushcachedmember(lua_State* L, LuauClass* cls, int key, PushNew pushnew)
 {
@@ -415,7 +421,7 @@ static void pushcachedmember(lua_State* L, LuauClass* cls, int key, PushNew push
     lua_remove(L, -2);
 }
 
-// Pushes the ClassMember of the member at `offset` of `cls`: through the class it's created once and kept
+// Pushes the class.Member of the member at `offset` of `cls`: through the class it's created once and kept
 static void pushclassmember(lua_State* L, LuauClass* cls, uint32_t offset, const LuauObject* object)
 {
     if (object)
@@ -424,7 +430,7 @@ static void pushclassmember(lua_State* L, LuauClass* cls, uint32_t offset, const
     pushcachedmember(L, cls, int(offset) + 1, [&]{ pushnewclassmember(L, cls, offset, NULL); });
 }
 
-// Pushes the ClassMember of `position` of the bundle class `cls`. Through the class it's kept like pushclassmember's,
+// Pushes the class.Member of `position` of the bundle class `cls`. Through the class it's kept like pushclassmember's,
 // under the negative position.
 static void pushbundleposition(lua_State* L, LuauClass* cls, int position, const LuauObject* object)
 {
@@ -478,13 +484,14 @@ static bool callerreadsprivate(lua_State* L, const LuauClass* cls)
     return caller && luaR_closureownsprivateaccess(cls, caller);
 }
 
-// class.member(x, name): the member `name` of the class or object `x`, as a ClassMember. Raises when the class has no such
+// class.member(x, name): the member `name` of the class or object `x`, as a class.Member. Raises when the class has no such
 // member, or it's private and the caller isn't the class's code. A bundle's positions are members `"1"` to `"n"`.
 static int class_member(lua_State* L)
 {
     const LuauObject* object = NULL;
     LuauClass* cls = checkclassorobject(L, &object);
     const char* name = luaL_checkstring(L, 2);
+    checkreflectable(L, cls, "read the members");
 
     if (int position = parseposition(name, bundlepositions(L, cls, object)))
     {
@@ -553,6 +560,7 @@ static int class_members(lua_State* L)
 {
     const LuauObject* object = NULL;
     LuauClass* cls = checkclassorobject(L, &object);
+    checkreflectable(L, cls, "list the fields");
     bool withprivate = callerreadsprivate(L, cls);
 
     if (object)
@@ -591,6 +599,27 @@ static const luaL_Reg classlib[] = {
     {nullptr, nullptr},
 };
 
+// Luwu opaque values: `class.Opaque`, the builtin trait a class implements to be opaque (luaR_isopaque). It's the same as
+//
+//     trait Opaque
+//         private final __opaque = true
+//     end
+//
+// and the trait is opaque itself, which is how luaR_implements knows it.
+static const luaR_NativeMember kOpaqueMembers[] = {
+    {LUWU_OPAQUE_MARK, NULL, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_FINAL, NULL},
+};
+
+static void pushopaquetrait(lua_State* L)
+{
+    LuauClass* trait = luaR_newnativetrait(L, "Opaque", kOpaqueMembers, int(sizeof(kOpaqueMembers) / sizeof(kOpaqueMembers[0])));
+
+    TValue mark;
+    setbvalue(&mark, true);
+    luaR_setnativedefault(L, trait, LUWU_OPAQUE_MARK, &mark);
+    trait->isopaque = true;
+}
+
 /*
 ** Open class library
 */
@@ -606,16 +635,15 @@ int luaopen_class(lua_State* L)
         lua_setfield(L, -2, "classof");
     }
 
-
-    // Luwu class reflection (rfcs/classes): a ClassMember's modifiers are a bundle and its value an option
+    // Luwu class reflection (rfcs/classes): a class.Member's modifiers are a bundle and its value an option
     if (FFlag::DebugLuwuBundles && FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
     {
         LuauClass* classmember =
-            luaR_newnativeclass(L, "ClassMember", kClassMemberMembers, int(sizeof(kClassMemberMembers) / sizeof(kClassMemberMembers[0])), classmember_init);
+            luaR_newnativeclass(L, "class.Member", kClassMemberMembers, int(sizeof(kClassMemberMembers) / sizeof(kClassMemberMembers[0])), classmember_init);
         classmember->memberflags[classmember->initoffset] |= LBC_CLASSMEMBER_PRIVATE;
         classmember->hasprivatemembers = true;
         L->global->builtinclasses[LUWU_BUILTIN_CLASSMEMBER] = classmember;
-        lua_pop(L, 1);
+        lua_setfield(L, -2, "Member");
 
         lua_pushcfunction(L, class_member, "member");
         lua_setfield(L, -2, "member");
@@ -623,5 +651,7 @@ int luaopen_class(lua_State* L)
         lua_setfield(L, -2, "fields");
     }
 
+    pushopaquetrait(L);
+    lua_setfield(L, -2, "Opaque");
     return 1;
 }

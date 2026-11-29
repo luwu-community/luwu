@@ -1,0 +1,125 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+#include "luwuserialization.h"
+
+#include "Json.h"
+
+#include "Luau/Common.h"
+
+#include "lualib.h"
+
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuSerialization)
+
+// Luwu Serialization (rfcs/serialization.md): the `serialization` library. Its traits and classes are native ones,
+// built through the same C API embedders use for their formats.
+
+namespace
+{
+
+// The namespace of the library's native traits and classes, which `typeof` of their objects starts with
+const char* const kNamespace = "serialization";
+
+int pushCodecNeed(lua_State* L)
+{
+    lua_pushvalue(L, lua_upvalueindex(1));
+    return 1;
+}
+
+// Pushes `Codec`, the trait every format needs
+void pushCodec(lua_State* L)
+{
+    lua_newtrait(L, kNamespace, "Codec", nullptr, 0);
+}
+
+// Pushes the shared metatable that marks a table as an array, which an empty JSON array gets so it's written back as one
+void pushArrayMetatable(lua_State* L)
+{
+    lua_createtable(L, 0, 1);
+    lua_pushboolean(L, 1);
+    lua_rawsetfield(L, -2, "__array");
+    lua_setreadonly(L, -1, 1);
+}
+
+// Pushes the error variant decoding raises, or nil when the result library isn't open
+void pushParseError(lua_State* L)
+{
+    if (lua_getglobal(L, "Error") == LUA_TNIL)
+        return;
+
+    lua_getfield(L, -1, "CannotBeParsed");
+    lua_remove(L, -2);
+}
+
+// Pushes `Json`, given the trait it needs at `codec` and the array metatable at `arraymeta`
+void pushJson(lua_State* L, int codec, int arraymeta)
+{
+    const lua_ClassMember members[] = {
+        {"encode", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+        {"decode", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+        {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+    };
+
+    lua_pushcfunction(L, Luau::Serialization::jsonEncode, "encode");
+
+    lua_pushvalue(L, arraymeta);
+    pushParseError(L);
+    lua_pushcclosure(L, Luau::Serialization::jsonDecode, "decode", 2);
+
+    lua_pushvalue(L, codec);
+    lua_pushcclosure(L, pushCodecNeed, "__needs", 1);
+
+    lua_newtrait(L, kNamespace, "Json", members, int(sizeof(members) / sizeof(members[0])));
+}
+
+// `serialization.array(t?)`: `t`, or a new table, marked as an array so it's written as one even when it's empty
+int serializationArray(lua_State* L)
+{
+    if (lua_isnoneornil(L, 1))
+    {
+        lua_settop(L, 0);
+        lua_newtable(L);
+    }
+    else
+    {
+        luaL_checktype(L, 1, LUA_TTABLE);
+        lua_settop(L, 1);
+    }
+
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_setmetatable(L, 1);
+    return 1;
+}
+
+} // namespace
+
+int luaopen_serialization(lua_State* L)
+{
+    if (!FFlag::DebugLuwuSerialization || !FFlag::LuwuClasses || !FFlag::LuwuTraits)
+        return 0;
+
+    lua_createtable(L, 0, 3);
+    int library = lua_gettop(L);
+
+    pushArrayMetatable(L);
+    int arraymeta = lua_gettop(L);
+
+    pushCodec(L);
+    int codec = lua_gettop(L);
+
+    pushJson(L, codec, arraymeta);
+    lua_setfield(L, library, "Json");
+
+    lua_pushvalue(L, codec);
+    lua_setfield(L, library, "Codec");
+
+    lua_pushvalue(L, arraymeta);
+    lua_pushcclosure(L, serializationArray, "array", 1);
+    lua_setfield(L, library, "array");
+
+    lua_settop(L, library);
+    lua_setreadonly(L, library, 1);
+    lua_pushvalue(L, library);
+    lua_setglobal(L, LUA_SERIALIZATIONLIBNAME);
+    return 1;
+}

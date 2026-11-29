@@ -324,8 +324,13 @@ LUAI_FUNC void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* na
 
 // Luwu Traits (rfcs/classes/traits.md): adds the metamethod `name` of the class or trait value itself to its metatable, as
 // the class statement runs (LBC_NEWCLASSMEMBER_VALUEMETAMETHOD): `tostring(Cat)` calls a class's `function __tostring(Self)`
-// with the class. A Lua function is the class's code, for its `Self` check and private access.
-LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* fn);
+// with the class. A Lua function is the class's code, for its `Self` check and private access. `isprivate` says it was
+// declared `private` (LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD).
+LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* fn, bool isprivate);
+
+// Luwu Classes (rfcs/classes): whether `tostring` leaves out `value`'s `__tostring` because it's private and the Luwu code
+// asking is outside its class. That code then gets the default text.
+LUAI_FUNC bool luaR_hidesprivatetostring(lua_State* L, const TValue* value);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): writes the field at `offset` of the class value `classdef`, `Cat.species = v`.
@@ -343,7 +348,7 @@ LUAI_FUNC const char* luaR_staticmemberkind(const LuauClass* classdef, TString* 
 
 LUAI_FUNC void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page);
 
-// Luwu builtin classes: a member of a class built in C++. A field has no `method`; `flags` are LBC_CLASSMEMBER_* bits, which
+// Luwu builtin classes: a member of a class built in C++. A field has no `method` and no `isfunction`; `flags` are LBC_CLASSMEMBER_* bits, which
 // place a member the way a class body's modifiers do. A name the language gives a meaning follows its entry in
 // Luau/ClassMemberNames.h: a metamethod goes on the objects, or with LBC_CLASSMEMBER_STATIC on the class value when the
 // registry allows it there (`__tostring`).
@@ -354,6 +359,9 @@ struct luaR_NativeMember
     uint16_t flags;
     // A method's frameless version for the interpreter, or NULL
     luaR_FastMethod fast;
+    // Set for a function without a `method`: a trait's expected function (LBC_CLASSMEMBER_EXPECTED), or one the
+    // embedder passes on the stack (lua_newclass)
+    bool isfunction;
 };
 
 /**
@@ -365,6 +373,25 @@ struct luaR_NativeMember
  */
 LUAI_FUNC LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init);
 
+// Luwu builtin classes: builds a trait from C++ the way luaR_newnativeclass builds a class, and leaves it on the stack.
+// Classes implement it like a trait written in Luwu.
+LUAI_FUNC LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count);
+
+// Luwu Native Classes (rfcs/native-classes.md): luaR_newnativeclass or luaR_newnativetrait for lua_newclass and lua_newtrait.
+// Each function member without a `method` that isn't expected takes the next function on the stack from `functions` up.
+LUAI_FUNC LuauClass* luaR_newnativewith(
+    lua_State* L,
+    const char* name,
+    const luaR_NativeMember* members,
+    int count,
+    bool istrait,
+    StkId functions
+);
+
+// Luwu builtin classes: gives the field `name` of a class or trait from luaR_newnativeclass or luaR_newnativetrait the
+// constant default `value`, before anything constructs or implements it
+LUAI_FUNC void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const char* name, const TValue* value);
+
 // Luwu builtin classes: a member listed with this as its method is the value `false` on every object instead of a
 // method. Luwu ok operators: `Err` and the error variants give `__ok` this way, so testing them calls nothing.
 LUAI_FUNC int luaR_falsemember(lua_State* L);
@@ -375,10 +402,10 @@ LUAI_FUNC int luaR_builtinclasstostring(lua_State* L);
 
 /**
  * Luwu Native Classes (rfcs/native-classes.md): gives every object of `classdef` constructed from now on `size` bytes of
- * native data, zeroed, whose destructor is the one set for `tag` (lua_setobjectdtor). The destructor runs once, when the
- * object is freed, whether or not its construction finished.
+ * native data, zeroed, and `dtor` as their destructor (or none). The destructor runs once, when the object is freed,
+ * whether or not its construction finished.
  */
-LUAI_FUNC void luaR_setclassnativedata(LuauClass* classdef, uint32_t size, int tag);
+LUAI_FUNC void luaR_setclassnativedata(LuauClass* classdef, uint32_t size, lua_Destructor dtor);
 
 /**
  * Luwu builtin classes: the object a C method of `classdef` was called on, its first argument. Raises the error a
