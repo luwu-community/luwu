@@ -2921,7 +2921,11 @@ void TypeChecker2::visit(AstStatClass* stat)
         if (prop && !prop->qualifiedTrait)
         {
             ++fieldCount;
-            hasPublicField |= prop->visibility == AstClassMemberVisibility::Public;
+            // Luwu Classes (rfcs/classes): the language reads a private `__ok` itself, so `class Timeout private __ok = false end`
+            // is a usable error value
+            const ClassMemberName* special = findClassMemberName(prop->name.value);
+            bool readByLanguage = special && special->kind == ClassMemberNameKind::Field;
+            hasPublicField |= prop->visibility == AstClassMemberVisibility::Public || readByLanguage;
         }
         else if (!prop)
             hasFunction = true;
@@ -4286,13 +4290,25 @@ void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string&
     const ExternType* cls = get<ExternType>(follow(tableTy));
     while (cls)
     {
-        auto it = cls->props().find(prop);
-        if (it != cls->props().end())
+        const Property* found = nullptr;
+        if (auto it = cls->props().find(prop); it != cls->props().end())
+            found = &it->second;
+
+        // Luwu Classes (rfcs/classes): an object's metamethods are in its metatable, and a private one (`__tostring`) can't be
+        // read by name outside the class either
+        const TableType* metatable = cls->metatable ? get<TableType>(follow(*cls->metatable)) : nullptr;
+        if (!found && metatable)
+        {
+            if (auto it = metatable->props.find(prop); it != metatable->props.end())
+                found = &it->second;
+        }
+
+        if (found)
         {
             // a class's functions are its only read-only members; its fields are always read-write,
             // even `const` ones (see ConstraintGenerator)
-            if (it->second.isPrivate && !isInsideClassDeclaration(cls, module->name, location))
-                reportError(PrivatePropertyAccess{tableTy, prop, it->second.isReadOnly(), cls->name}, location);
+            if (found->isPrivate && !isInsideClassDeclaration(cls, module->name, location))
+                reportError(PrivatePropertyAccess{tableTy, prop, found->isReadOnly(), cls->name}, location);
             return;
         }
 
