@@ -88,6 +88,7 @@ LuauClass* luaR_newclass(
     classdef->hasprimaryinit = false;
     classdef->memberflags = NULL;
     classdef->hasprivatemembers = false;
+    classdef->hasprivatevaluetostring = false;
     classdef->hasconstmembers = false;
     classdef->haspoddefaultsfn = false;
     classdef->poddefaultsoffset = 0;
@@ -404,6 +405,34 @@ bool luaR_isopaque(lua_State* L, const TValue* value)
     return metatable && !l_isfalse(luaH_getstr(metatable, luaS_new(L, LUWU_OPAQUE_MARK)));
 }
 
+bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
+{
+    const LuauClass* classdef = nullptr;
+    bool isprivate = false;
+
+    if (ttisobject(value))
+    {
+        classdef = objectvalue(value)->lclass;
+        if (!classdef->hasprivatemembers)
+            return false;
+
+        const TValue* offset = luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, "__tostring"));
+        isprivate = !ttisnil(offset) && (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
+    }
+    else if (ttisclass(value))
+    {
+        classdef = classvalue(value);
+        isprivate = classdef->hasprivatevaluetostring;
+    }
+
+    if (!isprivate)
+        return false;
+
+    // See luaR_checkprivateaccess for why native code is trusted
+    const Closure* cl = luaR_callinglua(L);
+    return cl && !luaR_closureownsprivateaccess(classdef, cl);
+}
+
 void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const Closure* cl)
 {
     LUAU_ASSERT(luaR_hasprivateconstructor(classdef));
@@ -715,7 +744,7 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
     }
 }
 
-void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* fn)
+void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* fn, bool isprivate)
 {
     // the compiler and luaR_newnativeclass only pass the names the registry allows on values (Luau::ClassMemberName::onValues)
     LUAU_ASSERT(ttisfunction(fn));
@@ -723,6 +752,10 @@ void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, c
 
     if (!clvalue(fn)->isC)
         luaR_stampownerclass(L, clvalue(fn)->l.p, classdef);
+
+    // `__tostring` is the only name allowed on values
+    if (isprivate)
+        classdef->hasprivatevaluetostring = true;
 
     // luaH_setstr ignores `readonly`, which keeps the metatable locked for everything else
     TValue* dest = luaH_setstr(L, classdef->metatable, name);
@@ -3583,7 +3616,7 @@ LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_Native
             luaD_checkstack(L, 1);
             setclvalue(L, L->top, luaR_newnativemethod(L, members[idx].name, members[idx].method));
             incr_top(L);
-            luaR_addvaluemetamethod(L, classdef, luaS_new(L, members[idx].name), L->top - 1);
+            luaR_addvaluemetamethod(L, classdef, luaS_new(L, members[idx].name), L->top - 1, (members[idx].flags & LBC_CLASSMEMBER_PRIVATE) != 0);
             L->top--;
             continue;
         }

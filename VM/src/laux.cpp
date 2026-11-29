@@ -7,6 +7,7 @@
 #include "lstring.h"
 #include "ltable.h"
 #include "lapi.h"
+#include "lclass.h"
 #include "lgc.h"
 #include "lnumutils.h"
 
@@ -293,7 +294,7 @@ int luaL_getmetafield(lua_State* L, int obj, const char* event)
     // Luwu Classes (rfcs/classes): lua_getmetatable never exposes an object's metatable, but its
     // metamethods still apply (`__tostring` through luaL_tolstring, for one), so read the field
     // straight out of it. The metamethods are static members of the class anyway, so this reveals
-    // nothing new.
+    // nothing new. That includes a private `__tostring`, since C code can read private members.
     // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own metamethods (`function __tostring(Self)`) are in its
     // metatable, which lua_getmetatable doesn't expose either
     if (lua_isobject(L, obj) || lua_isclass(L, obj))
@@ -702,7 +703,10 @@ void luaL_pushresultsize(luaL_Strbuf* B, size_t size)
 
 const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
 {
-    if (luaL_callmeta(L, idx, "__tostring")) // is there a metafield?
+    // Luwu Classes (rfcs/classes): a private `__tostring` only gives its text to code inside its class. Everywhere else the
+    // value gets the default text.
+    bool hidden = luaR_hidesprivatetostring(L, luaA_toobject(L, idx));
+    if (!hidden && luaL_callmeta(L, idx, "__tostring")) // is there a metafield?
     {
         const char* s = lua_tolstring(L, -1, len);
         if (!s)

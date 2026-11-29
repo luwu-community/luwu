@@ -513,6 +513,12 @@ They all work just like they do on a metatable:
 
 \* `__init` is not a metamethod per se but we call it out here as a valid method to define on a class.
 
+Every metamethod but `__tostring` is an operator, and operators must be `public`: an operator works wherever its object goes, so writing
+`private` in front of one is a syntax error. Use a private method with an ordinary name instead, like `private function add(self, other)`.
+
+`__tostring` may be `private`. Code inside the class then gets its text as usual, but everywhere else `tostring`, `print` and string
+interpolation give the default text (`object: 0x...`), and calling `obj:__tostring()` raises like reading any other private member.
+
 For now, `__index` and `__newindex` are forbidden in classes. We will most likely re-visit this later.
 For forward-compatibility, it is a syntax error to define any other method whose name starts with two underscores.
 
