@@ -677,6 +677,10 @@ typedef struct LuauClass
     // slot is already cached skip the private-access check entirely for classes without one.
     bool hasprivatemembers;
 
+    // Luwu Classes (rfcs/classes): the class value's `__tostring` (`private function __tostring(Self)`) is private, so only
+    // the class's code gets the text it gives (luaR_hidesprivatetostring)
+    bool hasprivatevaluetostring;
+
     // True if any entry in `memberflags` has LBC_CLASSMEMBER_CONST set. Same idea as
     // `hasprivatemembers`, but for skipping the const-write check on SETTABLEKS.
     bool hasconstmembers;
