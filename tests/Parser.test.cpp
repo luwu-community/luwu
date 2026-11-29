@@ -1086,6 +1086,39 @@ TEST_CASE_FIXTURE(Fixture, "integer_literal_upstream_suffix")
     CHECK_EQ(literal->mode, IntegerMode_Dynamic);
 }
 
+// Luwu Integers (rfcs/integers.md): Luwu doesn't keep upstream Luau's `7i` for Luau modules, with or without integers
+TEST_CASE_FIXTURE(Fixture, "luau_integer_literals_point_at_migrating_to_luwu")
+{
+    for (bool integers : {true, false})
+    {
+        ScopedFastFlag sff{FFlag::DebugLuwuIntegers, integers};
+
+        ParseOptions luau;
+        luau.language = Language::Luau;
+        ParseResult result = tryParse("local a = 17i\nlocal b = 0xffi", luau);
+        REQUIRE_EQ(result.errors.size(), 2);
+        CHECK_EQ(
+            result.errors[0].getMessage(),
+            "Luau integers such as '17i' are no longer supported by the Luwu VM nor by Luau. Consider migrating this module to Luwu to "
+            "use Luwu's integers"
+        );
+        CHECK_EQ(result.errors[0].getLocation(), Location({0, 10}, {0, 13}));
+        CHECK(result.errors[1].getMessage().find("'0xffi'") != std::string::npos);
+
+        ParseOptions lua;
+        lua.language = Language::Lua;
+        CHECK_EQ(tryParse("return 7i", lua).errors.size(), 1);
+    }
+
+    // a Luwu suffix in a Luau module is the usual Luwu-only feature error
+    ScopedFastFlag sff{FFlag::DebugLuwuIntegers, true};
+    ParseOptions luau;
+    luau.language = Language::Luau;
+    ParseResult result = tryParse("return 7u8", luau);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("Luwu-only feature") != std::string::npos);
+}
+
 // Luwu Integers (rfcs/integers.md): with integers off, an integer literal says which flag enables them
 TEST_CASE_FIXTURE(Fixture, "integer_literal_suffixes_need_integers")
 {

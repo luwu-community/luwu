@@ -8971,16 +8971,27 @@ AstExpr* Parser::parseNumber()
 
     if (suffix)
     {
-        // Luwu Integers (rfcs/integers.md): the literal still parses when the feature is off, so nothing after it cascades
-        checkLuwuFeature(start, kIntegersFeature, FFlag::DebugLuwuIntegers);
-
         std::string written(lexer.current().data, lexer.current().getLength());
+
+        // Luwu Integers (rfcs/integers.md): upstream Luau's `7i` isn't kept for Luau modules (see the RFC's Compatibility
+        // section). The literal still parses when the feature is off, so nothing after it cascades.
+        bool luauInteger = suffix->upstream && options.language != Language::Luwu;
+        if (luauInteger)
+            report(
+                start,
+                "Luau integers such as '%s' are no longer supported by the Luwu VM nor by Luau. Consider migrating this module to "
+                "Luwu to use Luwu's integers",
+                written.c_str()
+            );
+        else
+            checkLuwuFeature(start, kIntegersFeature, FFlag::DebugLuwuIntegers);
+
         scratchData.erase(scratchData.size() - strlen(suffix->text));
         IntegerMode mode = suffix->mode;
         nextLexeme();
 
-        // Luwu Integers (rfcs/integers.md): upstream Luau's `7i` is recovered as `7int`
-        if (suffix->upstream)
+        // Luwu Integers (rfcs/integers.md): in a Luwu module, upstream Luau's `7i` is recovered as `7int`
+        if (suffix->upstream && !luauInteger)
         {
             std::string digits = written.substr(0, written.size() - 1);
             report(

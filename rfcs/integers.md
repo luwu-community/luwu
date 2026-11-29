@@ -900,6 +900,13 @@ Luau 0.730's `7i` syntax is no longer accepted. It will be caught in parser reco
 to change one or all usecases in a module to `i64` or the dynamically-sized `int`. Calls to `integer.create` will fail at
 runtime and static analysis will direct users to `integer.cast` with a type error.
 
+Luau modules don't keep Luau 0.730's integers either. `7i` in a Luau module is a parse error: "Luau integers such as
+'7i' are no longer supported by the Luwu VM nor by Luau. Consider migrating this module to Luwu to use Luwu's integers".
+Keeping them would mean duplicating much of the `integer` library, keeping functions of the same name with different
+implementations depending on the module's language, and tracking which values a `7i` literal made. Accepting only the
+literal syntax wouldn't keep existing Luau code working either, because Luau code can't use arithmetic operators on
+integers at all and does everything through the `integer` library.
+
 ## Drawbacks
 
 - **VM complexity:** every arithmetic and comparison instruction checks for integers on its slow path; this means integers
