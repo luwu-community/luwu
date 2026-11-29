@@ -17,6 +17,7 @@ LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuSerialization)
 
 namespace Luau
 {
@@ -897,6 +898,43 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + kBuiltinDefinitionClassTraitsEnd;
 
     return result;
+}
+
+// Luwu Serialization (rfcs/serialization.md): the `serialization` library (Serialization/src/Serialization.cpp). Its traits
+// are native ones the library builds, and their types are the module's exports.
+static const char* kBuiltinDefinitionSerializationSrc = R"BUILTIN_SRC(
+type JsonWrite = {
+    --- One entry per line, indented four spaces
+    pretty: boolean?,
+    --- Objects' keys in byte order instead of the table's
+    sorted: boolean?,
+}
+
+trait type Codec
+end
+
+trait type Json needs Codec
+    --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
+    traitonly function encode(value: unknown, options: JsonWrite?): string
+    --- The value JSON or JSONC text holds. `null` is `none`, and an empty array remembers it's an array.
+    traitonly function decode<T>(text: string | buffer): T
+end
+
+declare serialization: {
+    Codec: trait<Codec>,
+    Json: trait<Json>,
+    array: <T>(t: { T }?) -> { T },
+}
+)BUILTIN_SRC";
+
+std::string getSerializationDefinitionSource()
+{
+    return kBuiltinDefinitionSerializationSrc;
+}
+
+bool serializationLibraryEnabled()
+{
+    return FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::LuwuDeclareStatements && FFlag::DebugLuwuSerialization;
 }
 
 bool classReflectionEnabled()
