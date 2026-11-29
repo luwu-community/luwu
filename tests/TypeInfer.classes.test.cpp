@@ -33,6 +33,7 @@ LUAU_FASTFLAG(DebugLuwuUserDefinedRefinements)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuSerialization)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 
@@ -6161,6 +6162,34 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "classes_implement_the_builtin_opaque_trait")
                         "    public label = 2\n"
                         "end";
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
+}
+
+// Luwu Serialization (rfcs/serialization.md): `serialization` is a builtin module whose traits classes implement, and
+// whose JSON functions are typed
+TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_library_is_typed")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuSerialization, true},
+    };
+
+    CheckResult result = check(R"(
+        class Settings(public const name: string) implements serialization.Json
+        end
+
+        local text = serialization.Json.encode(Settings("a"), { pretty = true })
+        local back = serialization.Json.decode(text)
+        local list = serialization.array({ 1, 2 })
+        local codec: serialization.Codec = Settings("b")
+        local wrong = serialization.Json.encode(1, { pretty = 1 })
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+    CHECK_EQ("string", toString(requireType("text")));
+    CHECK_EQ("{number}", toString(requireType("list")));
 }
 
 // Luwu Classes (rfcs/classes): `?` reads a private `__ok` itself, so a class with nothing else is still a usable value

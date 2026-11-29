@@ -34,7 +34,7 @@ inline bool isLuwuOnlyGlobal(std::string_view name)
     // Luwu structured runtime errors: the error variants and the globals that raise them
     if (name == "Error" || name == "unreachable" || name == "todo")
         return true;
-    return name == "collections" || name == "bundle";
+    return name == "collections" || name == "bundle" || name == "serialization";
 }
 
 } // namespace Luau

@@ -150,6 +150,11 @@ bool resultLibraryEnabled();
 // Luwu structured runtime errors: the declarations of `Error` and its variant classes, a builtin module of their own.
 // Analysis has them with the result library.
 std::string getErrorDefinitionSource();
+// Luwu Serialization (rfcs/serialization.md): whether Analysis has the `serialization` library: the flags its traits need,
+// DebugLuwuSerialization, which opens it with luaopen_require, and LuwuDeclareStatements, which parses its declarations
+bool serializationLibraryEnabled();
+// Luwu Serialization (rfcs/serialization.md): the `serialization` library's declarations, a builtin module of its own
+std::string getSerializationDefinitionSource();
 // Luwu collections: whether Analysis has the `collections` library: the flags the VM opens it with
 // (luaL_openlibs), and LuwuDeclareStatements, which parses its declarations
 bool collectionsLibraryEnabled();
