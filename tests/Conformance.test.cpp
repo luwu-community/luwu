@@ -6144,35 +6144,45 @@ static void newNativeDataObject(lua_State* L, const char* name)
     lua_newobject(L, -1);
 }
 
+// Compiles and runs Luwu `source` in `L`, leaving its `nresults` results. Returns the status, with the error on the
+// stack when it fails.
+static int runNativeClassSource(lua_State* L, const char* source, int nresults)
+{
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int loadResult = luau_load(L, "=NativeClasses", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    if (loadResult != 0)
+        return loadResult;
+    return lua_pcall(L, 0, nresults, 0);
+}
+
 TEST_CASE("ClassesNativeData")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
     };
 
-    const int handleTag = 3;
-    const int otherTag = 4;
-
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
     luaL_openlibs(L);
-    lua_setobjectdtor(L, handleTag, destroyNativeDataPayload);
-    CHECK(bool(lua_getobjectdtor(L, handleTag) == destroyNativeDataPayload));
-    CHECK(bool(lua_getobjectdtor(L, otherTag) == nullptr));
 
-    const luaR_NativeMember members[] = {
-        {"label", nullptr, 0, nullptr},
+    const lua_ClassMember members[] = {
+        {"label", LUA_CLASSMEMBER_FIELD},
     };
 
-    LuauClass* handle = luaR_newnativeclass(L, "Handle", members, 1, nullptr);
-    luaR_setclassnativedata(handle, sizeof(NativeDataPayload), handleTag);
+    lua_newclass(L, "@test/data", "Handle", members, 1, sizeof(NativeDataPayload));
+    lua_setnativeobjectdtor(L, -1, destroyNativeDataPayload);
     lua_setglobal(L, "Handle");
 
-    LuauClass* other = luaR_newnativeclass(L, "Other", members, 1, nullptr);
-    luaR_setclassnativedata(other, sizeof(NativeDataPayload), otherTag);
+    lua_newclass(L, "@test/data", "Other", members, 1, sizeof(NativeDataPayload));
     lua_setglobal(L, "Other");
 
-    luaR_newnativeclass(L, "Plain", members, 1, nullptr);
+    // a builtin class has no namespace, so its objects aren't native objects
+    const luaR_NativeMember plainMembers[] = {
+        {"label", nullptr, 0, nullptr},
+    };
+    luaR_newnativeclass(L, "Plain", plainMembers, 1, nullptr);
     lua_setglobal(L, "Plain");
 
     int destroyed = 0;
@@ -6180,7 +6190,7 @@ TEST_CASE("ClassesNativeData")
     SUBCASE("New objects get zeroed data and keep it through collections")
     {
         newNativeDataObject(L, "Handle");
-        NativeDataPayload* payload = static_cast<NativeDataPayload*>(lua_toobjectdata(L, -1, handleTag));
+        NativeDataPayload* payload = static_cast<NativeDataPayload*>(lua_tonativeobject(L, -1));
         REQUIRE(payload);
         CHECK(payload->destroyed == nullptr);
         CHECK(payload->value == 0);
@@ -6196,7 +6206,7 @@ TEST_CASE("ClassesNativeData")
         lua_gc(L, LUA_GCCOLLECT, 0);
         lua_gc(L, LUA_GCCOLLECT, 0);
 
-        CHECK(lua_toobjectdata(L, -1, handleTag) == payload);
+        CHECK(lua_tonativeobject(L, -1) == payload);
         CHECK(payload->value == 42);
         CHECK(destroyed == 0);
 
@@ -6207,33 +6217,23 @@ TEST_CASE("ClassesNativeData")
         CHECK(strcmp(lua_tostring(L, -1), "first") == 0);
     }
 
-    SUBCASE("Reading data with another tag or from another value gives NULL")
+    SUBCASE("Only objects of native classes have native data")
     {
-        newNativeDataObject(L, "Handle");
-        CHECK(lua_toobjectdata(L, -1, otherTag) == nullptr);
         newNativeDataObject(L, "Other");
-        CHECK(lua_toobjectdata(L, -1, handleTag) == nullptr);
-        CHECK(lua_toobjectdata(L, -1, otherTag) != nullptr);
+        CHECK(lua_tonativeobject(L, -1) != nullptr);
         newNativeDataObject(L, "Plain");
-        CHECK(lua_toobjectdata(L, -1, 0) == nullptr);
-        CHECK(lua_toobjectdata(L, -1, handleTag) == nullptr);
+        CHECK(lua_tonativeobject(L, -1) == nullptr);
         lua_pushnumber(L, 1);
-        CHECK(lua_toobjectdata(L, -1, handleTag) == nullptr);
+        CHECK(lua_tonativeobject(L, -1) == nullptr);
         lua_getglobal(L, "Handle");
-        CHECK(lua_toobjectdata(L, -1, handleTag) == nullptr);
+        CHECK(lua_tonativeobject(L, -1) == nullptr);
     }
 
     SUBCASE("Constructing from Luwu code gives the object data")
     {
-        const char* source = "return Handle()";
-        size_t bytecodeSize = 0;
-        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
-        int loadResult = luau_load(L, "=ClassesNativeData", bytecode, bytecodeSize, 0);
-        free(bytecode);
-        REQUIRE(loadResult == 0);
-        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        REQUIRE(runNativeClassSource(L, "return Handle()", 1) == LUA_OK);
 
-        NativeDataPayload* payload = static_cast<NativeDataPayload*>(lua_toobjectdata(L, -1, handleTag));
+        NativeDataPayload* payload = static_cast<NativeDataPayload*>(lua_tonativeobject(L, -1));
         REQUIRE(payload);
         CHECK(payload->destroyed == nullptr);
     }
@@ -6241,7 +6241,7 @@ TEST_CASE("ClassesNativeData")
     SUBCASE("The destructor runs once when the object is collected")
     {
         newNativeDataObject(L, "Handle");
-        static_cast<NativeDataPayload*>(lua_toobjectdata(L, -1, handleTag))->destroyed = &destroyed;
+        static_cast<NativeDataPayload*>(lua_tonativeobject(L, -1))->destroyed = &destroyed;
         lua_pop(L, 1);
 
         lua_gc(L, LUA_GCCOLLECT, 0);
@@ -6253,11 +6253,363 @@ TEST_CASE("ClassesNativeData")
     SUBCASE("The destructor runs once when the state is closed")
     {
         newNativeDataObject(L, "Handle");
-        static_cast<NativeDataPayload*>(lua_toobjectdata(L, -1, handleTag))->destroyed = &destroyed;
+        static_cast<NativeDataPayload*>(lua_tonativeobject(L, -1))->destroyed = &destroyed;
         lua_setglobal(L, "kept");
 
         globalState.reset();
         CHECK(destroyed == 1);
+    }
+}
+
+// A native class's data: what NativeClassesCApi's `Counter` holds
+struct NativeCounter
+{
+    double count;
+    double step;
+};
+
+// Counter(step): its `__init`, with the step in an upvalue's place when none is given
+static int nativeCounterInit(lua_State* L)
+{
+    NativeCounter* counter = static_cast<NativeCounter*>(luaL_checknativeobject(L, 1, "@test/counting", "Counter"));
+    counter->step = luaL_optnumber(L, 2, lua_tonumber(L, lua_upvalueindex(1)));
+    lua_pushliteral(L, "fresh");
+    lua_setfield(L, 1, "label");
+    return 0;
+}
+
+static int nativeCounterBump(lua_State* L)
+{
+    NativeCounter* counter = static_cast<NativeCounter*>(luaL_checknativeobject(L, 1, "@test/counting", "Counter"));
+    counter->count += counter->step;
+    lua_pushnumber(L, counter->count);
+    return 1;
+}
+
+static int nativeCounterZero(lua_State* L)
+{
+    lua_pushnumber(L, 0);
+    return 1;
+}
+
+static int nativeCounterToString(lua_State* L)
+{
+    NativeCounter* counter = static_cast<NativeCounter*>(luaL_checknativeobject(L, 1, "@test/counting", "Counter"));
+    lua_pushfstring(L, "Counter(%d)", int(counter->count));
+    return 1;
+}
+
+// The arguments of a lua_newclass call that NativeClassesCApi expects to raise
+struct NativeClassCall
+{
+    const char* namespacename;
+    const char* name;
+    const lua_ClassMember* members;
+    int count;
+};
+
+static int newNativeClassFromCall(lua_State* L)
+{
+    const NativeClassCall* call = static_cast<const NativeClassCall*>(lua_tolightuserdata(L, 1));
+    for (int i = 0; i < call->count; i++)
+    {
+        if (call->members[i].flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_STATIC))
+            lua_pushcfunction(L, nativeCounterZero, call->members[i].name);
+    }
+    lua_newclass(L, call->namespacename, call->name, call->members, call->count, 0);
+    return 1;
+}
+
+// The error lua_newclass raises for `call`, or "" when it doesn't
+static std::string newNativeClassError(lua_State* L, const NativeClassCall& call)
+{
+    lua_pushcfunction(L, newNativeClassFromCall, "newNativeClassFromCall");
+    lua_pushlightuserdata(L, const_cast<NativeClassCall*>(&call));
+    int status = lua_pcall(L, 1, 1, 0);
+    std::string message = status == LUA_OK ? "" : lua_tostring(L, -1);
+    lua_pop(L, 1);
+    return message;
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): a class an embedder builds through lua_newclass is a class like any other
+TEST_CASE("NativeClassesCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const lua_ClassMember members[] = {
+        {"label", LUA_CLASSMEMBER_FIELD},
+        {"secret", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_PRIVATE},
+        {"__init", LUA_CLASSMEMBER_METHOD},
+        {"bump", LUA_CLASSMEMBER_METHOD},
+        {"zero", LUA_CLASSMEMBER_STATIC},
+        {"__tostring", LUA_CLASSMEMBER_METHOD},
+    };
+
+    lua_pushnumber(L, 2);
+    lua_pushcclosure(L, nativeCounterInit, "__init", 1);
+    lua_pushcfunction(L, nativeCounterBump, "bump");
+    lua_pushcfunction(L, nativeCounterZero, "zero");
+    lua_pushcfunction(L, nativeCounterToString, "__tostring");
+    int top = lua_gettop(L);
+    lua_newclass(L, "@test/counting", "Counter", members, int(sizeof(members) / sizeof(members[0])), sizeof(NativeCounter));
+    CHECK(lua_gettop(L) == top - 3);
+    lua_setglobal(L, "Counter");
+
+    SUBCASE("Luwu code constructs it, calls its methods and reads its fields")
+    {
+        const char* source = R"(
+            local c = Counter()
+            local d = Counter(10)
+            c:bump()
+            d:bump()
+            return c:bump(), d.label, Counter.zero(), tostring(c), typeof(c), class.name(c), class.isinstance(c, Counter),
+                pcall(function() return c.secret end)
+        )";
+        REQUIRE(runNativeClassSource(L, source, 8) == LUA_OK);
+        CHECK(lua_tonumber(L, -8) == 4);
+        CHECK(strcmp(lua_tostring(L, -7), "fresh") == 0);
+        CHECK(lua_tonumber(L, -6) == 0);
+        CHECK(strcmp(lua_tostring(L, -5), "Counter(4)") == 0);
+        CHECK(strcmp(lua_tostring(L, -4), "@test/counting.Counter") == 0);
+        CHECK(strcmp(lua_tostring(L, -3), "Counter") == 0);
+        CHECK(lua_toboolean(L, -2));
+        CHECK(!lua_toboolean(L, -1));
+    }
+
+    SUBCASE("lua_isnativeobject checks the namespace and the name")
+    {
+        REQUIRE(runNativeClassSource(L, "return Counter()", 1) == LUA_OK);
+        CHECK(lua_isnativeobject(L, -1, nullptr, nullptr));
+        CHECK(lua_isnativeobject(L, -1, "@test/counting", nullptr));
+        CHECK(lua_isnativeobject(L, -1, "@test/counting", "Counter"));
+        CHECK(!lua_isnativeobject(L, -1, "@test/counting", "Timer"));
+        CHECK(!lua_isnativeobject(L, -1, "@test", "Counter"));
+        lua_getglobal(L, "Counter");
+        CHECK(!lua_isnativeobject(L, -1, nullptr, nullptr));
+    }
+
+    SUBCASE("A method called with another value raises")
+    {
+        REQUIRE(runNativeClassSource(L, "return pcall(Counter().bump, {})", 2) == LUA_OK);
+        CHECK(!lua_toboolean(L, -2));
+        CHECK(strstr(lua_tostring(L, -1), "@test/counting.Counter expected") != nullptr);
+    }
+
+    SUBCASE("Bad names, namespaces and members raise")
+    {
+        const lua_ClassMember none[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+        CHECK(newNativeClassError(L, {"@test/counting", "Counter", none, 1}).find("already registered") != std::string::npos);
+        CHECK(newNativeClassError(L, {"@test/counting", "end", none, 1}).find("isn't a valid class name") != std::string::npos);
+        CHECK(newNativeClassError(L, {"@test/counting", "Two Words", none, 1}).find("isn't a valid class name") != std::string::npos);
+        CHECK(newNativeClassError(L, {"seal@std/fs", "Path", none, 1}).find("isn't a valid namespace") != std::string::npos);
+        CHECK(newNativeClassError(L, {"@std//fs", "Path", none, 1}).find("isn't a valid namespace") != std::string::npos);
+        CHECK(newNativeClassError(L, {"my lib", "Path", none, 1}).find("isn't a valid namespace") != std::string::npos);
+        CHECK(newNativeClassError(L, {"", "Path", none, 1}).find("isn't a valid namespace") != std::string::npos);
+        CHECK(newNativeClassError(L, {"zune.fs", "File", none, 1}) == "");
+        CHECK(newNativeClassError(L, {"@pkg/my-lib", "File", none, 1}) == "");
+
+        const lua_ClassMember privateOperator[] = {{"__add", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_PRIVATE}};
+        CHECK(newNativeClassError(L, {"@test/bad", "A", privateOperator, 1}).find("can't be private") != std::string::npos);
+        const lua_ClassMember publicOk[] = {{"__ok", LUA_CLASSMEMBER_FIELD}};
+        CHECK(newNativeClassError(L, {"@test/bad", "B", publicOk, 1}).find("must be private") != std::string::npos);
+        const lua_ClassMember index[] = {{"__index", LUA_CLASSMEMBER_METHOD}};
+        CHECK(newNativeClassError(L, {"@test/bad", "C", index, 1}).find("can't define '__index'") != std::string::npos);
+        const lua_ClassMember traitFlag[] = {{"x", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_EXPECTED}};
+        CHECK(newNativeClassError(L, {"@test/bad", "D", traitFlag, 1}).find("only traits have") != std::string::npos);
+        const lua_ClassMember constMethod[] = {{"x", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_CONST}};
+        CHECK(newNativeClassError(L, {"@test/bad", "E", constMethod, 1}).find("can't be const") != std::string::npos);
+    }
+}
+
+// The classes NativeTraitsCApi's `Described.__implemented` was called with, by name
+static std::string nativeTraitImplementedLog;
+
+static int nativeTraitImplemented(lua_State* L)
+{
+    nativeTraitImplementedLog += std::string(lua_getclassname(L, 1)) + ";";
+    return 0;
+}
+
+// Described.describe(self): the object's `name` field and `title()`, which implementing classes define
+static int nativeTraitDescribe(lua_State* L)
+{
+    lua_getfield(L, 1, "name");
+    lua_getfield(L, 1, "title");
+    lua_pushvalue(L, 1);
+    lua_call(L, 1, 1);
+    lua_pushfstring(L, "%s the %s", lua_tostring(L, -2), lua_tostring(L, -1));
+    return 1;
+}
+
+static int nativeTraitKind(lua_State* L)
+{
+    lua_pushliteral(L, "described");
+    return 1;
+}
+
+static int nativeTraitTitle(lua_State* L)
+{
+    lua_pushliteral(L, "gadget");
+    return 1;
+}
+
+// Described:make(), a class method: the name of the class it's called on
+static int nativeTraitMake(lua_State* L)
+{
+    lua_pushstring(L, lua_getclassname(L, 1));
+    return 1;
+}
+
+// Gadget's own `Described.describe`, which `obj:Described:describe()` calls
+static int nativeTraitQualifiedDescribe(lua_State* L)
+{
+    lua_pushliteral(L, "the qualified gadget");
+    return 1;
+}
+
+// Labeled's `needs`: the trait in its upvalue
+static int nativeTraitNeeds(lua_State* L)
+{
+    lua_pushvalue(L, lua_upvalueindex(1));
+    return 1;
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): a trait an embedder builds through lua_newtrait gives the classes that
+// implement it its C functions, whether they're written in Luwu or C
+TEST_CASE("NativeTraitsCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    nativeTraitImplementedLog.clear();
+
+    const lua_ClassMember members[] = {
+        {"name", LUA_CLASSMEMBER_FIELD},
+        {"describe", LUA_CLASSMEMBER_METHOD},
+        {"title", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_EXPECTED},
+        {"kind", LUA_CLASSMEMBER_STATIC},
+        {"make", LUA_CLASSMEMBER_CLASSMETHOD},
+        {"__implemented", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+    };
+
+    lua_pushcfunction(L, nativeTraitDescribe, "describe");
+    lua_pushcfunction(L, nativeTraitKind, "kind");
+    lua_pushcfunction(L, nativeTraitMake, "make");
+    lua_pushcfunction(L, nativeTraitImplemented, "__implemented");
+    lua_newtrait(L, "@test/traits", "Described", members, int(sizeof(members) / sizeof(members[0])));
+    lua_pushliteral(L, "nameless");
+    lua_setmemberdefault(L, -2, "name");
+    CHECK(lua_istrait(L, -1));
+    lua_setglobal(L, "Described");
+
+    SUBCASE("A Luwu class gets the trait's C functions and its hook runs")
+    {
+        const char* source = R"(
+            class Lamp implements Described
+                public function title(self)
+                    return "lamp"
+                end
+            end
+
+            class Desk implements Described
+                public name = "desk"
+
+                public function title(self)
+                    return "table"
+                end
+
+                public function describe(self)
+                    return "a " .. Described.describe(self)
+                end
+            end
+
+            local lamp = Lamp()
+            return lamp:describe(), Desk():describe(), Lamp.kind(), class.implements(lamp, Described), typeof(Described),
+                Desk:make(), Described.make(Lamp)
+        )";
+        REQUIRE(runNativeClassSource(L, source, 7) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -7), "nameless the lamp") == 0);
+        CHECK(strcmp(lua_tostring(L, -6), "a desk the table") == 0);
+        CHECK(strcmp(lua_tostring(L, -5), "described") == 0);
+        CHECK(lua_toboolean(L, -4));
+        CHECK(strcmp(lua_tostring(L, -3), "trait") == 0);
+        CHECK(strcmp(lua_tostring(L, -2), "Desk") == 0);
+        CHECK(strcmp(lua_tostring(L, -1), "Lamp") == 0);
+        CHECK(nativeTraitImplementedLog == "Lamp;Desk;");
+    }
+
+    SUBCASE("A native trait needs another through __needs")
+    {
+        const lua_ClassMember labeledMembers[] = {
+            {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+        };
+        lua_getglobal(L, "Described");
+        lua_pushcclosure(L, nativeTraitNeeds, "__needs", 1);
+        lua_newtrait(L, "@test/traits", "Labeled", labeledMembers, 1);
+        lua_setglobal(L, "Labeled");
+
+        const char* source = R"(
+            class Sign implements Labeled
+                public function title(self)
+                    return "sign"
+                end
+            end
+            local sign = Sign()
+            return sign:describe(), class.implements(sign, Described), class.implements(sign, Labeled)
+        )";
+        REQUIRE(runNativeClassSource(L, source, 3) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -3), "nameless the sign") == 0);
+        CHECK(lua_toboolean(L, -2));
+        CHECK(lua_toboolean(L, -1));
+    }
+
+    SUBCASE("A class that doesn't define the expected function raises")
+    {
+        const char* source = "class Empty implements Described end";
+        CHECK(runNativeClassSource(L, source, 0) != LUA_OK);
+        CHECK(strstr(lua_tostring(L, -1), "title") != nullptr);
+    }
+
+    SUBCASE("A native class implements the trait too")
+    {
+        const lua_ClassMember gadgetMembers[] = {
+            {"title", LUA_CLASSMEMBER_METHOD},
+        };
+        lua_pushcfunction(L, nativeTraitTitle, "title");
+        lua_newclass(L, "@test/traits", "Gadget", gadgetMembers, 1, 0);
+        lua_getglobal(L, "Described");
+        lua_pushcfunction(L, nativeTraitQualifiedDescribe, "describe");
+        lua_setqualified(L, -3, -2, "describe");
+        lua_implementtraits(L, -2, 1);
+        lua_setglobal(L, "Gadget");
+
+        const char* source = R"(
+            local g = Gadget()
+            return g:describe(), g:Described:describe(), class.implements(g, Described), g
+        )";
+        REQUIRE(runNativeClassSource(L, source, 4) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -4), "nameless the gadget") == 0);
+        CHECK(strcmp(lua_tostring(L, -3), "the qualified gadget") == 0);
+        CHECK(lua_toboolean(L, -2));
+        CHECK(nativeTraitImplementedLog == "Gadget;");
+
+        // C reads the qualified version the way `g:Described:describe` does
+        lua_getglobal(L, "Described");
+        lua_getqualified(L, -2, -1, "describe");
+        lua_pushvalue(L, -3);
+        lua_call(L, 1, 1);
+        CHECK(strcmp(lua_tostring(L, -1), "the qualified gadget") == 0);
     }
 }
 
