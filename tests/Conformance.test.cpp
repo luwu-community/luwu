@@ -6582,6 +6582,14 @@ static int nativeTraitQualifiedDescribe(lua_State* L)
     return 1;
 }
 
+// Encoded's scoped `encode(self)`: the object's `name` field, tagged
+static int nativeTraitEncode(lua_State* L)
+{
+    lua_getfield(L, 1, "name");
+    lua_pushfstring(L, "encoded %s", lua_tostring(L, -1));
+    return 1;
+}
+
 // Labeled's `needs`: the trait in its upvalue
 static int nativeTraitNeeds(lua_State* L)
 {
@@ -6656,6 +6664,30 @@ TEST_CASE("NativeTraitsCApi")
         CHECK(strcmp(lua_tostring(L, -2), "Desk") == 0);
         CHECK(strcmp(lua_tostring(L, -1), "Lamp") == 0);
         CHECK(nativeTraitImplementedLog == "Lamp;Desk;");
+    }
+
+    SUBCASE("Scoped functions are reached only through the trait")
+    {
+        const lua_ClassMember encodedMembers[] = {
+            {"encode", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
+            {"decode", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SCOPED},
+        };
+        lua_pushcfunction(L, nativeTraitEncode, "encode");
+        lua_pushcfunction(L, nativeTraitMake, "decode");
+        lua_newtrait(L, "@test/traits", "Encoded", encodedMembers, 2);
+        lua_setglobal(L, "Encoded");
+
+        const char* source = R"(
+            class Thing implements Encoded
+                public name = "thing"
+            end
+            local t = Thing()
+            return t:Encoded:encode(), Thing:Encoded:decode(), pcall(function() return t.encode end)
+        )";
+        REQUIRE(runNativeClassSource(L, source, 4) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -4), "encoded thing") == 0);
+        CHECK(strcmp(lua_tostring(L, -3), "Thing") == 0);
+        CHECK(!lua_toboolean(L, -2));
     }
 
     SUBCASE("A native trait needs another through __needs")

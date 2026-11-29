@@ -621,6 +621,9 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_TRAITONLY (1 << 7)
 // a function called on the class value with the class as its first argument (`function f(Self)`), as `Cls:f()`
 #define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
+// traits only, on a function: implementing classes don't get it as a member, and code reaches it through the trait, as
+// `obj:Trait:name()` or `Cls:Trait:name()` (`scoped function name`)
+#define LUA_CLASSMEMBER_SCOPED (1 << 9)
 
 /**
  * Luwu Native Classes (rfcs/native-classes.md): builds a class and pushes it. The functions of its function members are
