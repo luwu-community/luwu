@@ -817,9 +817,13 @@ typedef struct LuauClass
     TString* typeofname;
 
     // Luwu Native Classes (rfcs/native-classes.md): the number of bytes of native data each new object gets after its
-    // members, zeroed, and the tag that picks their destructor. 0 bytes for a class without native data.
+    // members, zeroed, and the destructor each new object copies. 0 bytes for a class without native data.
     uint32_t nativesize;
-    uint8_t nativetag;
+    lua_Destructor nativedtor;
+
+    // Luwu Native Classes (rfcs/native-classes.md): the namespace of a class an embedder built (lua_newclass), or NULL for
+    // a builtin class and a class written in Luwu. Marked in traverseclass.
+    TString* nativenamespace;
 
     // Luwu opaque values: the class and its objects are opaque (luaR_isopaque). `class.fields` raises on them, and a
     // private member read from outside raises the error a missing member gives.
@@ -884,13 +888,11 @@ typedef struct LuauBundleKey
 } LuauBundleKey;
 
 // Luwu Native Classes (rfcs/native-classes.md): the header of an object's native data. The object stores the size and
-// the tag itself because a sweep can free the class first.
+// the destructor itself because a sweep can free the class first.
 typedef struct LuauNativeData
 {
     uint32_t size;
-    // Picks the destructor (global_State::objectdtors)
-    uint8_t tag;
-    uint8_t padding[3];
+    lua_Destructor dtor;
 } LuauNativeData;
 
 // Luwu collections: the entries of a `Vec` or `VecDeque`, in a block the object owns from its first value on. The
