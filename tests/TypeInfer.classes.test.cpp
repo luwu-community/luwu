@@ -6184,6 +6184,20 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_library_is_typed")
         local list = serialization.array({ 1, 2 })
         local codec: serialization.Codec = Settings("b")
         local wrong = serialization.Json.encode(1, { pretty = 1 })
+
+        -- a local holding the trait resolves through its annotation
+        local Json: trait<serialization.Json> = serialization.Json
+        class Color(public const r: number) implements Json
+            public function Json.serialize(self, options, out)
+                out:map()
+                out:entry("r", self.r)
+                out:close()
+                local pretty: boolean? = options.pretty
+            end
+        end
+        local function write(out: serialization.Writer)
+            Color(1):Json:serialize({}, out)
+        end
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);

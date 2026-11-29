@@ -717,16 +717,36 @@ type JsonWrite = {
 trait type Codec
 end
 
+--- What a class's `serialize` writes its value with. Each call writes one value, which `map` or `array` and `close` hold
+--- several of.
+trait type Writer
+    --- Any value: a plain value, a table, or an object through its class's `serialize`
+    expect function value(self, value: unknown)
+    --- Opens a map, whose entries `key` or `entry` write
+    expect function map(self)
+    --- Opens an array, whose items `value` writes
+    expect function array(self)
+    --- The next key of the open map
+    expect function key(self, key: string | number)
+    --- `key(key)` then `value(value)`
+    expect function entry(self, key: string | number, value: unknown)
+    --- Closes the innermost open map or array
+    expect function close(self)
+end
+
 trait type Json needs Codec
     --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
     traitonly function encode(value: unknown, options: JsonWrite?): string
     --- The value JSON or JSONC text holds. `null` is `none`, and an empty array remembers it's an array.
     traitonly function decode<T>(text: string | buffer): T
+    --- How an object is written. The default writes its fields, private ones included, as an object.
+    scoped function serialize(self, options: JsonWrite, out: Writer)
 end
 
 declare serialization: {
     Codec: trait<Codec>,
     Json: trait<Json>,
+    Writer: trait<Writer>,
     array: <T>(t: { T }?) -> { T },
 }
 )BUILTIN_SRC";

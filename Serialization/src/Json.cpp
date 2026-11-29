@@ -37,6 +37,9 @@ static constexpr int kRoomSlack = 8;
 // How much of the text an error quotes
 static constexpr size_t kExcerptLength = 24;
 
+// The namespace of the library's native classes
+static const char* const kNamespace = "serialization";
+
 // The field of a metatable that makes a table an array when it's empty
 static const char* const kArrayField = "__array";
 
@@ -359,14 +362,43 @@ struct JsonWriteOptions
     bool sorted = false;
 };
 
+class JsonWriter;
+
+// The native data of a `serialization.JsonWriter` object: the writer a class's `Json.serialize` writes into, or null once
+// the encode that made it has ended
+struct JsonWriterData
+{
+    JsonWriter* writer;
+};
+
 class JsonWriter
 {
 public:
-    JsonWriter(lua_State* L, JsonWriteOptions options)
+    // Called from `Json.encode`: the caller's options table is at `optionsidx`, and the values the encode closure keeps
+    // are its upvalues. They're held by reference, since a class's `Json.serialize` writes from frames of its own.
+    JsonWriter(lua_State* L, JsonWriteOptions options, int optionsidx)
         : L(L)
         , options(options)
     {
+        optionsRef = lua_ref(L, optionsidx);
+        for (int i = 0; i < kUpvalues; i++)
+            upvalueRefs[i] = lua_ref(L, lua_upvalueindex(i + 1));
     }
+
+    ~JsonWriter()
+    {
+        // a serialize function may have kept the writer object
+        if (writerData)
+            writerData->writer = nullptr;
+
+        lua_unref(L, optionsRef);
+        lua_unref(L, writerRef);
+        for (int ref : upvalueRefs)
+            lua_unref(L, ref);
+    }
+
+    JsonWriter(const JsonWriter&) = delete;
+    JsonWriter& operator=(const JsonWriter&) = delete;
 
     std::string out;
 
@@ -420,11 +452,146 @@ public:
         }
     }
 
+    // Luwu Serialization (rfcs/serialization.md): the writes a class's `Json.serialize` makes through its writer object.
+    // Each call writes exactly one value at its level, a map or an array holding several when it needs more.
+
+    // Before a value: the separator and the check that a value may go here
+    bool streamBeforeValue()
+    {
+        if (calls.empty())
+            return fail("this writer only writes while a serialize function runs");
+
+        Call& call = calls.back();
+        if (stream.size() == call.frameBase)
+        {
+            if (call.wrote)
+                return fail("a serialize function writes one value; open a map or an array to write several");
+            call.wrote = true;
+            return true;
+        }
+
+        StreamFrame& frame = stream.back();
+        if (frame.object)
+        {
+            if (!frame.keyWritten)
+                return fail("write a key before each value of a map");
+            frame.keyWritten = false;
+            return true;
+        }
+
+        if (!frame.first)
+            out.push_back(',');
+        frame.first = false;
+        newline();
+        return true;
+    }
+
+    bool streamValue(int idx)
+    {
+        return streamBeforeValue() && writeValue(idx);
+    }
+
+    bool streamOpen(bool object)
+    {
+        if (!streamBeforeValue())
+            return false;
+        if (open.size() >= size_t(kJsonMaxDepth))
+            return fail("tables nest too deeply to write");
+
+        out.push_back(object ? '{' : '[');
+        stream.push_back({object, true, false});
+        // a placeholder, so the indentation counts the open map or array
+        open.push_back(nullptr);
+        return true;
+    }
+
+    bool streamKey(int idx)
+    {
+        bool inMap = !calls.empty() && stream.size() > calls.back().frameBase && stream.back().object;
+        if (!inMap)
+            return fail("only a map has keys; open one with map()");
+
+        StreamFrame& frame = stream.back();
+        if (frame.keyWritten)
+            return fail("write the value of the last key before the next key");
+        if (!frame.first)
+            out.push_back(',');
+        frame.first = false;
+        frame.keyWritten = true;
+        newline();
+        return writeKey(idx);
+    }
+
+    bool streamClose()
+    {
+        if (calls.empty() || stream.size() == calls.back().frameBase)
+            return fail("nothing is open to close");
+
+        StreamFrame frame = stream.back();
+        if (frame.keyWritten)
+            return fail("the last key of the map has no value");
+
+        closeWith(frame.object ? '}' : ']', !frame.first);
+        stream.pop_back();
+        open.pop_back();
+        return true;
+    }
+
+    // Writes the fields of the object at `idx`, for `Json.serialize`'s default
+    bool streamFields(int idx)
+    {
+        bool running = !calls.empty() && calls.back().object == lua_topointer(L, idx);
+        return streamBeforeValue() && writeFields(idx, running);
+    }
+
 private:
     lua_State* L;
     JsonWriteOptions options;
-    // The tables being written, outermost first, which a table can't contain
+
+    // `Json.encode`'s upvalues, in order: `collections.Vec`, `collections.VecDeque`, `Json` and the writer class
+    static constexpr int kUpvalues = 4;
+    enum Upvalue
+    {
+        VecClass,
+        VecDequeClass,
+        JsonTrait,
+        WriterClass,
+    };
+    int upvalueRefs[kUpvalues] = {};
+    int optionsRef = LUA_NOREF;
+    // The tables being written, outermost first, which a table can't contain. A map or array that a serialize function
+    // opened is a null entry.
     std::vector<const void*> open;
+
+    // A map or array a serialize function opened
+    struct StreamFrame
+    {
+        bool object;
+        bool first;
+        bool keyWritten;
+    };
+
+    // A class's `Json.serialize` that is running: where its maps and arrays start in `stream`, whether it wrote its
+    // value, and the object it writes
+    struct Call
+    {
+        size_t frameBase;
+        bool wrote;
+        const void* object;
+    };
+
+    std::vector<StreamFrame> stream;
+    std::vector<Call> calls;
+
+    // The writer object serialize functions get, once it's made
+    int writerRef = LUA_NOREF;
+    JsonWriterData* writerData = nullptr;
+
+    // Pushes one of `Json.encode`'s upvalues
+    void pushUpvalue(Upvalue upvalue)
+    {
+        lua_getref(L, upvalueRefs[upvalue]);
+    }
 
     bool fail(std::string message)
     {
@@ -432,12 +599,19 @@ private:
         return false;
     }
 
+    // How deep the value being written is: the open tables, maps and arrays, but not the objects whose serialize
+    // functions are running, which write their own maps and arrays
+    size_t indentLevel() const
+    {
+        return open.size() - calls.size();
+    }
+
     void newline()
     {
         if (!options.pretty)
             return;
         out.push_back('\n');
-        out.append(open.size() * 4, ' ');
+        out.append(indentLevel() * 4, ' ');
     }
 
     void writeNumber(double value)
@@ -531,7 +705,7 @@ private:
         if (isSequence(idx))
             return writeSequence(idx);
         if (type == LUA_TOBJECT && implementsJson(idx))
-            return writeFields(idx);
+            return writeSerialized(idx);
         int base = lua_gettop(L);
         int bundled = type == LUA_TOBJECT ? lua_unpackbundle(L, idx) : -1;
         if (bundled >= 0)
@@ -556,19 +730,79 @@ private:
         return true;
     }
 
-    // Whether the object at `idx` implements `Json`, upvalue 3 of `Json.encode`
+    // Whether the object at `idx` implements `Json`
     bool implementsJson(int idx)
     {
-        int json = lua_upvalueindex(3);
-        return lua_istrait(L, json) && lua_classimplements(L, idx, json);
+        pushUpvalue(JsonTrait);
+        bool implements = lua_istrait(L, -1) && lua_classimplements(L, idx, -1);
+        lua_pop(L, 1);
+        return implements;
+    }
+
+    // Writes the object at `idx`, whose class implements `Json`, through its `Json.serialize`. The default writes the
+    // fields directly; a class's own version gets the writer object.
+    bool writeSerialized(int idx)
+    {
+        pushUpvalue(JsonTrait);
+        lua_getqualified(L, idx, -1, "serialize");
+        lua_remove(L, -2);
+        if (lua_tocfunction(L, -1) == jsonSerializeFields)
+        {
+            lua_pop(L, 1);
+            return writeFields(idx);
+        }
+
+        const void* object = lua_topointer(L, idx);
+        if (std::find(open.begin(), open.end(), object) != open.end())
+            return fail("an object can't contain itself");
+        if (!lua_checkstack(L, 4))
+            return fail("tables nest too deeply to write");
+
+        int fn = lua_gettop(L);
+        pushWriterObject();
+        open.push_back(object);
+        calls.push_back({stream.size(), false, object});
+
+        lua_pushvalue(L, fn);
+        lua_pushvalue(L, idx);
+        lua_getref(L, optionsRef);
+        lua_getref(L, writerRef);
+        lua_call(L, 3, 0);
+        lua_settop(L, fn - 1);
+
+        Call call = calls.back();
+        calls.pop_back();
+        open.pop_back();
+
+        const char* name = lua_getclassname(L, idx);
+        if (stream.size() != call.frameBase)
+            return fail(std::string("'") + name + "''s Json.serialize left a map or an array open; close it with close()");
+        if (!call.wrote)
+            return fail(std::string("'") + name + "''s Json.serialize wrote nothing; write its value with value()");
+        return true;
+    }
+
+    // Makes the writer object serialize functions get, once per encode
+    void pushWriterObject()
+    {
+        if (writerRef != LUA_NOREF)
+            return;
+
+        pushUpvalue(WriterClass);
+        lua_newobject(L, -1);
+        writerData = static_cast<JsonWriterData*>(lua_tonativeobject(L, -1));
+        writerData->writer = this;
+        writerRef = lua_ref(L, -1);
+        lua_pop(L, 1);
     }
 
     // Writes the object at `idx` as a JSON object of its named fields, in the order of their slots: the default for a
     // class that implements `Json`. Implementing it lets JSON hold the private fields too.
-    bool writeFields(int idx)
+    // `selfSerializing` is set when the object's own serialize function asked for its fields, so it's already in `open`.
+    bool writeFields(int idx, bool selfSerializing = false)
     {
         const void* object = lua_topointer(L, idx);
-        if (std::find(open.begin(), open.end(), object) != open.end())
+        if (!selfSerializing && std::find(open.begin(), open.end(), object) != open.end())
             return fail("an object can't contain itself");
         if (open.size() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
             return fail("tables nest too deeply to write");
@@ -618,14 +852,15 @@ private:
         return true;
     }
 
-    // Whether the value at `idx` is a `collections.Vec` or `collections.VecDeque`, whose classes are upvalues 1 and 2 of
-    // `Json.encode`
+    // Whether the object at `idx` is a `collections.Vec` or `collections.VecDeque`
     bool isSequence(int idx)
     {
-        for (int upvalue = 1; upvalue <= 2; upvalue++)
+        for (Upvalue upvalue : {VecClass, VecDequeClass})
         {
-            int cls = lua_upvalueindex(upvalue);
-            if (!lua_isnil(L, cls) && lua_classis(L, idx, cls))
+            pushUpvalue(upvalue);
+            bool sequence = !lua_isnil(L, -1) && lua_classis(L, idx, -1);
+            lua_pop(L, 1);
+            if (sequence)
                 return true;
         }
         return false;
@@ -762,7 +997,7 @@ private:
         if (hadItems && options.pretty)
         {
             out.push_back('\n');
-            out.append((open.size() - 1) * 4, ' ');
+            out.append((indentLevel() - 1) * 4, ' ');
         }
         out.push_back(bracket);
     }
@@ -902,22 +1137,132 @@ static bool optionalFlag(lua_State* L, int options, const char* name)
     return set;
 }
 
+// The writer of the `serialization.JsonWriter` at `idx`, or raises once its encode has ended
+static JsonWriter* checkWriter(lua_State* L, int idx = 1)
+{
+    JsonWriterData* data = static_cast<JsonWriterData*>(luaL_checknativeobject(L, idx, kNamespace, "JsonWriter"));
+    if (!data->writer)
+        luaL_error(L, "this writer is finished; a serialize function can only write while it runs");
+    return data->writer;
+}
+
+// Raises the problem `writer` stopped on
+static l_noret raiseProblem(lua_State* L, JsonWriter* writer)
+{
+    if (writer->problemPath.empty())
+        lua_pushstring(L, writer->problem.c_str());
+    else
+        lua_pushfstring(L, "%s (at value%s)", writer->problem.c_str(), writer->problemPath.c_str());
+    writer->problem.clear();
+    writer->problemPath.clear();
+    lua_error(L);
+}
+
+static int writerValue(lua_State* L)
+{
+    JsonWriter* writer = checkWriter(L);
+    luaL_checkany(L, 2);
+    if (!writer->streamValue(2))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerMap(lua_State* L)
+{
+    JsonWriter* writer = checkWriter(L);
+    if (!writer->streamOpen(true))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerArray(lua_State* L)
+{
+    JsonWriter* writer = checkWriter(L);
+    if (!writer->streamOpen(false))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerKey(lua_State* L)
+{
+    JsonWriter* writer = checkWriter(L);
+    luaL_checkany(L, 2);
+    if (!writer->streamKey(2))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerEntry(lua_State* L)
+{
+    JsonWriter* writer = checkWriter(L);
+    luaL_checkany(L, 2);
+    if (!writer->streamKey(2) || !writer->streamValue(3))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerClose(lua_State* L)
+{
+    JsonWriter* writer = checkWriter(L);
+    if (!writer->streamClose())
+        raiseProblem(L, writer);
+    return 0;
+}
+
 } // namespace
+
+int jsonSerializeFields(lua_State* L)
+{
+    // (self, options, out)
+    luaL_checktype(L, 1, LUA_TOBJECT);
+    JsonWriter* writer = checkWriter(L, 3);
+    if (!writer->streamFields(1))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+void pushJsonWriterClass(lua_State* L, int writertrait)
+{
+    const lua_ClassMember members[] = {
+        {"value", LUA_CLASSMEMBER_METHOD},
+        {"map", LUA_CLASSMEMBER_METHOD},
+        {"array", LUA_CLASSMEMBER_METHOD},
+        {"key", LUA_CLASSMEMBER_METHOD},
+        {"entry", LUA_CLASSMEMBER_METHOD},
+        {"close", LUA_CLASSMEMBER_METHOD},
+    };
+
+    lua_pushcfunction(L, writerValue, "value");
+    lua_pushcfunction(L, writerMap, "map");
+    lua_pushcfunction(L, writerArray, "array");
+    lua_pushcfunction(L, writerKey, "key");
+    lua_pushcfunction(L, writerEntry, "entry");
+    lua_pushcfunction(L, writerClose, "close");
+    lua_newclass(L, kNamespace, "JsonWriter", members, int(sizeof(members) / sizeof(members[0])), sizeof(JsonWriterData));
+
+    lua_pushvalue(L, writertrait);
+    lua_implementtraits(L, -2, 1);
+}
 
 int jsonEncode(lua_State* L)
 {
     luaL_checkany(L, 1);
     JsonWriteOptions options;
-    if (!lua_isnoneornil(L, 2))
+    if (lua_isnoneornil(L, 2))
+    {
+        lua_settop(L, 1);
+        lua_newtable(L);
+    }
+    else
     {
         luaL_checktype(L, 2, LUA_TTABLE);
         options.pretty = optionalFlag(L, 2, "pretty");
         options.sorted = optionalFlag(L, 2, "sorted");
     }
-    lua_settop(L, 1);
+    lua_settop(L, 2);
 
     {
-        JsonWriter writer(L, options);
+        JsonWriter writer(L, options, 2);
         if (writer.writeValue(1))
         {
             lua_pushlstring(L, writer.out.data(), writer.out.size());

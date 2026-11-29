@@ -147,6 +147,89 @@ class Named
 end
 assert(Json.encode(Named()) == '"named"')
 
+-- a class can write itself through its own Json.serialize
+class Color(public const r: number, public const g: number, public const b: number) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:value(string.format("#%02x%02x%02x", self.r, self.g, self.b))
+    end
+end
+assert(Json.encode({ Color(255, 136, 0) }) == '["#ff8800"]')
+
+class Order(public const id: number, public const items: { unknown }) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+        out:entry("id", self.id)
+        out:key("items")
+        out:array()
+        for _, item in self.items do
+            out:value(item)
+        end
+        out:close()
+        out:close()
+    end
+end
+assert(Json.encode(Order(1, { Color(0, 0, 0), 2 })) == '{"id":1,"items":["#000000",2]}')
+assert(Json.encode(Order(1, { 2 }), { pretty = true }) == '{\n    "id": 1,\n    "items": [\n        2\n    ]\n}')
+assert(Json.encode({ a = Order(1, {}) }, { pretty = true }) == '{\n    "a": {\n        "id": 1,\n        "items": []\n    }\n}')
+
+-- the caller's options reach it, and the trait's default writes the fields
+class Optioned implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:value(options.pretty == true)
+    end
+end
+assert(Json.encode(Optioned(), { pretty = true }) == "true" and Json.encode(Optioned()) == "false")
+
+class Wrapped(public const x: number) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+        out:key("wrapped")
+        serialization.Json.serialize(self, options, out)
+        out:close()
+    end
+end
+assert(Json.encode(Wrapped(1)) == '{"wrapped":{"x":1}}')
+
+-- each serialize writes one whole value
+class Twice implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:value(1)
+        out:value(2)
+    end
+end
+expectfail("two values", "a serialize function writes one value; open a map or an array to write several", Json.encode, Twice())
+
+class LeftOpen implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+    end
+end
+expectfail("left open", "'LeftOpen''s Json.serialize left a map or an array open", Json.encode, LeftOpen())
+
+class Silent implements serialization.Json
+    public function Json.serialize(self, options, out) end
+end
+expectfail("nothing", "'Silent''s Json.serialize wrote nothing", Json.encode, Silent())
+
+class Keyless implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:key("a")
+    end
+end
+expectfail("key outside a map", "only a map has keys", Json.encode, Keyless())
+
+local kept = nil
+class Keeper implements serialization.Json
+    public function Json.serialize(self, options, out)
+        kept = out
+        out:value(1)
+    end
+end
+Json.encode(Keeper())
+expectfail("kept writer", "this writer is finished", function()
+    kept:value(2)
+end)
+
 -- bundles are arrays
 assert(Json.encode(bundle.pack(1, "a", true)) == '[1,"a",true]' and Json.encode(bundle.pack()) == "[]")
 
