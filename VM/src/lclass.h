@@ -314,8 +314,13 @@ LUAI_FUNC void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* na
 
 // Luwu Traits (rfcs/classes/traits.md): adds the metamethod `name` of the class or trait value itself to its metatable, as
 // the class statement runs (LBC_NEWCLASSMEMBER_VALUEMETAMETHOD): `tostring(Cat)` calls a class's `function __tostring(Self)`
-// with the class. A Lua function is the class's code, for its `Self` check and private access.
-LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* fn);
+// with the class. A Lua function is the class's code, for its `Self` check and private access. `isprivate` says it was
+// declared `private` (LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD).
+LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* fn, bool isprivate);
+
+// Luwu Classes (rfcs/classes): whether `tostring` leaves out `value`'s `__tostring` because it's private and the Luwu code
+// asking is outside its class. That code then gets the default text.
+LUAI_FUNC bool luaR_hidesprivatetostring(lua_State* L, const TValue* value);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): writes the field at `offset` of the class value `classdef`, `Cat.species = v`.
@@ -354,6 +359,14 @@ struct luaR_NativeMember
  * state: methods use them as their debug names.
  */
 LUAI_FUNC LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init);
+
+// Luwu builtin classes: builds a trait from C++ the way luaR_newnativeclass builds a class, and leaves it on the stack.
+// Classes implement it like a trait written in Luwu.
+LUAI_FUNC LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count);
+
+// Luwu builtin classes: gives the field `name` of a class or trait from luaR_newnativeclass or luaR_newnativetrait the
+// constant default `value`, before anything constructs or implements it
+LUAI_FUNC void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const char* name, const TValue* value);
 
 // Luwu builtin classes: a builtin class value's `__tostring`, which prints it like a primitive, by name and without an
 // address. Builtin libraries list it as a static member (luaR_NativeMember).

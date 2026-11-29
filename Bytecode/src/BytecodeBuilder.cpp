@@ -2110,7 +2110,7 @@ void BytecodeBuilder::validateInstructions() const
             else
             {
                 LUAU_ASSERT(
-                    LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD
+                    LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(LUAU_INSN_B(insn))
                 );
                 VREG(LUAU_INSN_C(insn));
                 VCONST(insns[i + 1], String);
@@ -2995,9 +2995,13 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         {
             formatAppend(result, "NEWCLASSMEMBER R%d CONSTRUCTOR R%d\n", LUAU_INSN_A(insn), LUAU_INSN_C(insn));
         }
-        else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD)
+        else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(LUAU_INSN_B(insn)))
         {
-            const char* form = LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD ? "FIELD" : "VALUEMETAMETHOD";
+            const char* form = "FIELD";
+            if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD)
+                form = "VALUEMETAMETHOD";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
+                form = "PRIVATEVALUEMETAMETHOD";
             formatAppend(result, "NEWCLASSMEMBER R%d %s R%d [", LUAU_INSN_A(insn), form, LUAU_INSN_C(insn));
             dumpConstant(result, *code, false);
             result.append("]\n");
