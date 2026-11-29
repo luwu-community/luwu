@@ -688,6 +688,20 @@ if(TARGET Luwu.Require)
     Require/src/RequireNavigator.cpp)
 endif()
 
+if(TARGET Luwu.Serialization)
+    # Luwu.Serialization Sources
+    target_sources(Luwu.Serialization PRIVATE
+    # Public headers
+    Serialization/include/luwuserialization.h
+
+    # Internal headers
+    Serialization/src/Json.h
+
+    # Source files
+    Serialization/src/Json.cpp
+    Serialization/src/Serialization.cpp)
+endif()
+
 if(TARGET Luwu.Web)
     # Luwu.Web Sources
     target_sources(Luwu.Web PRIVATE

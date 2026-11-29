@@ -29,3 +29,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuBundles)
 // Luwu: the `@[inline(reason)]` attribute. The compiler weighs a marked function by a third of its size at its call sites,
 // and a call it still can't inline is a compile error at the call. In progress, so a Debug flag.
 LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
+
+// Luwu Serialization (rfcs/serialization.md): the `serialization` library (`Codec`, `serialization.Json`) and its
+// builtin definitions. A prototype whose API can still change. Needs LuwuClasses and LuwuTraits.
+LUAU_FASTFLAGVARIABLE(DebugLuwuSerialization)
