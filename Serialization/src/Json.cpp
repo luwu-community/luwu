@@ -969,9 +969,10 @@ private:
             {
                 bool known = isFieldName(cls, lua_gettop(L) - 1);
                 bool text = lua_type(L, -1) == LUA_TSTRING;
+                std::string name = describeName(lua_gettop(L) - 1);
                 lua_pop(L, 2);
                 if (!known)
-                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' renames a name that isn't one of its fields");
+                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' renames " + name + ", which isn't one of its fields");
                 if (!text)
                     return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' renames a field to a value that isn't a string");
             }
@@ -984,12 +985,21 @@ private:
             {
                 lua_rawgeti(L, skip, i);
                 bool known = isFieldName(cls, lua_gettop(L));
+                std::string name = describeName(lua_gettop(L));
                 lua_pop(L, 1);
                 if (!known)
-                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' skips a name that isn't one of its fields");
+                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' skips " + name + ", which isn't one of its fields");
             }
         }
         return true;
+    }
+
+    // `'name'` for a string at `idx`, and the value's type otherwise, for an error
+    std::string describeName(int idx)
+    {
+        if (lua_type(L, idx) == LUA_TSTRING)
+            return std::string("'") + lua_tostring(L, idx) + "'";
+        return std::string("a ") + lua_typename(L, lua_type(L, idx));
     }
 
     // Whether the value at `name` is the name of one of the class at `cls`'s named fields

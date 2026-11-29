@@ -141,7 +141,7 @@ class Typo(public const name: string) implements serialization.Json
         return { rename = { nmae = "Name" } }
     end
 end
-expectfail("unknown rename", "Json.config of 'Typo' renames a name that isn't one of its fields", Json.encode, Typo("a"))
+expectfail("unknown rename", "Json.config of 'Typo' renames 'nmae', which isn't one of its fields", Json.encode, Typo("a"))
 
 class Node implements serialization.Json
     public next: Node? = nil
