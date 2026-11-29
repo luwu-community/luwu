@@ -3612,6 +3612,24 @@ int luaR_falsemember(lua_State* L)
     // never called: luaR_newnativeclass stores `false` in the member instead
     LUAU_ASSERT(false);
     return 0;
+    // Luwu Destructuring (rfcs/destructuring.md): fields flagged LBC_CLASSMEMBER_POSITIONAL are read by `.(a, b)`, in
+    // the order of their offsets
+    int numpositional = 0;
+    for (uint32_t idx = 0; idx < numfields; idx++)
+        numpositional += (members[idx].flags & LBC_CLASSMEMBER_POSITIONAL) != 0;
+
+    if (numpositional > 0)
+    {
+        luaR_newpositionalmembers(L, classdef, numpositional);
+
+        int position = 0;
+        for (uint32_t idx = 0; idx < numfields; idx++)
+        {
+            if (members[idx].flags & LBC_CLASSMEMBER_POSITIONAL)
+                classdef->positionalmembers[position++] = idx;
+        }
+    }
+
 }
 
 int luaR_builtinclasstostring(lua_State* L)
