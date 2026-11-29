@@ -578,6 +578,12 @@ LUA_API int lua_classof(lua_State* L, int idx);
 // Luwu Classes (rfcs/classes): `class.is` for embedders. Returns 1 if the value at `idx` is an object of exactly the class
 // at `classidx`, 0 otherwise. Raises if the value at `classidx` isn't a class.
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
+// Luwu Destructuring (rfcs/destructuring.md): the number of positions of the class or object at `idx`, its primary
+// constructor's parameters, which `.(a, b)` destructures; -1 for a class without a primary constructor or any other value
+LUA_API int lua_getpositionalcount(lua_State* L, int idx);
+// Luwu Destructuring (rfcs/destructuring.md): the member slot, counted from 1, of position `position` (from 1) of the class
+// or object at `idx`; 0 when it has no such position
+LUA_API int lua_getpositionalslot(lua_State* L, int idx, int position);
 // Luwu opaque values: marks the class at `idx`, or the class of the object at `idx`, opaque. Its objects then never
 // appear in error records, `class.fields` raises on it, and reading a private member from outside raises the error a
 // missing member gives. A mark can't be removed. Raises if the value isn't a class or object.
