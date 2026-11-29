@@ -139,6 +139,16 @@ void* luaL_checkbuffer(lua_State* L, int narg, size_t* len)
     return b;
 }
 
+void* luaL_checknativeobject(lua_State* L, int narg, const char* namespacename, const char* name)
+{
+    if (!lua_isnativeobject(L, narg, namespacename, name))
+    {
+        const char* expected = lua_pushfstring(L, "%s.%s", namespacename ? namespacename : "?", name ? name : "?");
+        luaL_typeerror(L, narg, expected);
+    }
+    return lua_tonativeobject(L, narg);
+}
+
 void* luaL_checkbuffermutable(lua_State* L, int narg, size_t* len)
 {
     void* b = lua_tobuffer(L, narg, len);
