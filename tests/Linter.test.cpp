@@ -26,6 +26,7 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuauSolverV2)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(LuwuOctalLiterals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuauFunctionUnusedRecursiveLinting)
 LUAU_FASTFLAG(LuwuTableRemoveFootgunLint)
@@ -4591,6 +4592,23 @@ local _ = 0x10000000000000000
     CHECK_EQ(result.warnings[1].text, "Hexadecimal number literal exceeded available precision and was truncated to 2^64");
 }
 
+// Luwu Octal Literals (rfcs/octal-literals.md)
+TEST_CASE_FIXTURE(Fixture, "IntegerParsingOctal")
+{
+    ScopedFastFlag sff{FFlag::LuwuOctalLiterals, true};
+
+    LintResult result = lint(R"(
+local _ = 0o2000000000000000000000
+local _ = 0o400000000000000001
+)");
+
+    REQUIRE(2 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].text, "Octal number literal exceeded available precision and was truncated to 2^64");
+    CHECK_EQ(result.warnings[0].location.begin.line, 1);
+    CHECK_EQ(result.warnings[1].text, "Number literal exceeded available precision and was truncated to closest representable number");
+    CHECK_EQ(result.warnings[1].location.begin.line, 2);
+}
+
 TEST_CASE_FIXTURE(Fixture, "IntegerParsingDecimalImprecise")
 {
     LintResult result = lint(R"(
@@ -8012,6 +8030,75 @@ print(fs.read("x"))
     REQUIRE_EQ(1, result.warnings.size());
     CHECK_EQ(result.warnings[0].code, LintWarning::Code_DeprecatedApi);
     CHECK_EQ(result.warnings[0].location.begin, Position(8, 6));
+}
+
+// Luwu never-returning calls: a call to a function declared to return `never` makes the code after it unreachable
+TEST_CASE_FIXTURE(BuiltinsFixture, "UnreachableCodeAfterNeverReturningCall")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    loadDefinition(R"(
+        declare function exit(code: number): never
+        declare function maybe(code: number): number
+        declare process: { exit: (code: number?) -> never }
+    )");
+
+    LintResult result = lint(R"(
+local function die(message: string): never
+    error(message)
+end
+
+local function viaGlobal()
+    exit(1)
+    print("after exit")
+end
+
+local function viaField()
+    process.exit(1)
+    print("after process.exit")
+end
+
+local function viaLocal()
+    die("no")
+    print("after die")
+end
+
+local function mayReturn()
+    maybe(1)
+    print("after maybe")
+end
+
+return { viaGlobal, viaField, viaLocal, mayReturn }
+)");
+
+    REQUIRE(3 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].location.begin.line, 7);
+    CHECK_EQ(result.warnings[0].text, "Unreachable code (previous statement never returns)");
+    CHECK_EQ(result.warnings[1].location.begin.line, 12);
+    CHECK_EQ(result.warnings[2].location.begin.line, 17);
+}
+
+TEST_CASE_FIXTURE(Fixture, "UnreachableCodeNeverReturningCallReturnSilent")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    loadDefinition(R"(
+        declare function exit(code: number): never
+    )");
+
+    LintResult result = lint(R"(
+function foo1(a)
+    if a then
+        exit(1)
+        return 'z'
+    end
+    return 'y'
+end
+
+return foo1
+)");
+
+    REQUIRE(0 == result.warnings.size());
 }
 
 // Luwu never-returning calls: a call to a function declared to return `never` makes the code after it unreachable
