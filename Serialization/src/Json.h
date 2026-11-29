@@ -8,14 +8,15 @@ namespace Luau
 namespace Serialization
 {
 
-// Luwu Serialization (rfcs/serialization.md): `Json.encode(value, options?)`, the JSON text of a value. Upvalues 1 and 2 are
+// Luwu Serialization (rfcs/serialization.md): `Json.encode(value, options?)` and `Jsonc.encode`, the JSON text of a
+// value. Upvalues 1 and 2 are
 // `collections.Vec` and `collections.VecDeque`, or nil without the collections library, upvalue 3 is `Json`, upvalue 4
 // the writer class (pushJsonWriterClass), and upvalue 5 a table with weak keys that caches each class's fields.
 int jsonEncode(lua_State* L);
 
-// Luwu Serialization (rfcs/serialization.md): `Json.decode(text, options?)`, the value JSONC text holds. Upvalue 1 is the
-// metatable of empty arrays, and upvalue 2 the error variant decoding raises (`Error.CannotBeParsed`), or nil without
-// the result library.
+// Luwu Serialization (rfcs/serialization.md): `Json.decode(text)` and `Jsonc.decode(text)`, the value the text holds. Upvalue
+// 1 is the metatable of empty arrays, upvalue 2 the error variant decoding raises (`Error.CannotBeParsed`), or nil without
+// the result library, and upvalue 3 true for `Json`, which reads plain JSON without comments or trailing commas.
 int jsonDecode(lua_State* L);
 
 // Luwu Serialization (rfcs/serialization.md): `Json.serialize(self, options, out)`'s default, which writes the object's

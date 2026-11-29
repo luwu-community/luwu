@@ -32,11 +32,13 @@ template<typename Handler>
 class JsoncReader
 {
 public:
-    JsoncReader(Handler& handler, const char* text, size_t size)
+    // `strict` reads plain JSON, refusing comments and trailing commas
+    JsoncReader(Handler& handler, const char* text, size_t size, bool strict = false)
         : handler(handler)
         , begin(text)
         , at(text)
         , end(text + size)
+        , strict(strict)
     {
     }
 
@@ -76,6 +78,7 @@ private:
     const char* begin;
     const char* at;
     const char* end;
+    bool strict;
     std::string scratch;
     // The string readString read: a view of the text, or of `scratch` when it had escapes
     std::string_view text;
@@ -103,6 +106,10 @@ private:
             if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
             {
                 at++;
+            }
+            else if (c == '/' && strict && at + 1 < end && (at[1] == '/' || at[1] == '*'))
+            {
+                return fail("JSON has no comments; remove this one, or read the text as JSONC");
             }
             else if (c == '/' && at + 1 < end && at[1] == '/')
             {
@@ -395,7 +402,11 @@ private:
         if (at < end && *at == ',')
         {
             at++;
-            return skipSpace();
+            if (!skipSpace())
+                return false;
+            if (strict && at < end && *at == close)
+                return fail("JSON has no trailing commas; remove the comma before this, or read the text as JSONC");
+            return true;
         }
         if (at < end && *at != close)
             return fail(message);

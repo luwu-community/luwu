@@ -302,7 +302,8 @@ int jsonDecode(lua_State* L)
 
     {
         LuaValueBuilder builder(L, lua_upvalueindex(1));
-        JsoncReader<LuaValueBuilder> reader(builder, text, size);
+        bool strict = lua_toboolean(L, lua_upvalueindex(3));
+        JsoncReader<LuaValueBuilder> reader(builder, text, size, strict);
         if (reader.read())
             return 1;
 
@@ -383,6 +384,10 @@ public:
         optionsRef = lua_ref(L, optionsidx);
         for (int i = 0; i < kUpvalues; i++)
             upvalueRefs[i] = lua_ref(L, lua_upvalueindex(i + 1));
+
+        pushUpvalue(JsonTrait);
+        formatName = lua_getclassname(L, -1);
+        lua_pop(L, 1);
     }
 
     ~JsonWriter()
@@ -561,6 +566,15 @@ private:
     };
     int upvalueRefs[kUpvalues] = {};
     int optionsRef = LUA_NOREF;
+    // The format trait's name, `Json` or `Jsonc`, for errors
+    std::string formatName;
+
+    // `Json.serialize of '` for a message about a class's version of the format's member `name`, which the class name
+    // follows
+    std::string member(const char* name) const
+    {
+        return formatName + "." + name + " of '";
+    }
     // The tables being written, outermost first, which a table can't contain. A map or array that a serialize function
     // opened is a null entry.
     std::vector<const void*> open;
@@ -719,7 +733,7 @@ private:
             if (type == LUA_TOBJECT)
                 return fail(
                     std::string("can't write an object of class '") + lua_getclassname(L, idx) +
-                    "' as JSON; implement serialization.Json or give the class a __tostring"
+                    "' as JSON; implement serialization." + formatName + " or give the class a __tostring"
                 );
             return fail(std::string("can't write a ") + lua_typename(L, type) + " as JSON");
         }
@@ -778,9 +792,9 @@ private:
 
         const char* name = lua_getclassname(L, idx);
         if (stream.size() != call.frameBase)
-            return fail(std::string("Json.serialize of '") + name + "' left a map or an array open; close it with close()");
+            return fail(member("serialize") + name + "' left a map or an array open; close it with close()");
         if (!call.wrote)
-            return fail(std::string("Json.serialize of '") + name + "' wrote nothing; write its value with value()");
+            return fail(member("serialize") + name + "' wrote nothing; write its value with value()");
         return true;
     }
 
@@ -951,7 +965,7 @@ private:
 
         lua_call(L, 0, 1);
         if (!lua_istable(L, -1))
-            return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' must return a table");
+            return fail(member("config") + lua_getclassname(L, cls) + "' must return a table");
         return true;
     }
 
@@ -959,9 +973,9 @@ private:
     bool checkConfigNames(int cls, int rename, int skip)
     {
         if (!lua_isnil(L, rename) && !lua_istable(L, rename))
-            return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' must give 'rename' as a table");
+            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'rename' as a table");
         if (!lua_isnil(L, skip) && !lua_istable(L, skip))
-            return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' must give 'skip' as a list");
+            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'skip' as a list");
 
         if (lua_istable(L, rename))
         {
@@ -972,9 +986,9 @@ private:
                 std::string name = describeName(lua_gettop(L) - 1);
                 lua_pop(L, 2);
                 if (!known)
-                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' renames " + name + ", which isn't one of its fields");
+                    return fail(member("config") + lua_getclassname(L, cls) + "' renames " + name + ", which isn't one of its fields");
                 if (!text)
-                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' renames a field to a value that isn't a string");
+                    return fail(member("config") + lua_getclassname(L, cls) + "' renames a field to a value that isn't a string");
             }
         }
 
@@ -988,7 +1002,7 @@ private:
                 std::string name = describeName(lua_gettop(L));
                 lua_pop(L, 1);
                 if (!known)
-                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' skips " + name + ", which isn't one of its fields");
+                    return fail(member("config") + lua_getclassname(L, cls) + "' skips " + name + ", which isn't one of its fields");
             }
         }
         return true;

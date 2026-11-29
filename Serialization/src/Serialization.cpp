@@ -92,9 +92,10 @@ void pushWriter(lua_State* L)
     lua_newtrait(L, kNamespace, "Writer", members, int(sizeof(members) / sizeof(members[0])));
 }
 
-// Pushes `Json`, given the trait it needs at `codec`, the array metatable at `arraymeta` and the trait `Writer` at
-// `writer`
-void pushJson(lua_State* L, int codec, int arraymeta, int writer)
+// Pushes the format trait `name`, `Json` or `Jsonc`, given the trait it needs at `codec`, the array metatable at
+// `arraymeta` and the class of writer objects at `writerclass`. The two share one codec: `strict` makes decoding refuse
+// comments and trailing commas.
+void pushJsonFormat(lua_State* L, const char* name, bool strict, int codec, int arraymeta, int writerclass)
 {
     const lua_ClassMember members[] = {
         {"encode", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
@@ -108,13 +109,14 @@ void pushJson(lua_State* L, int codec, int arraymeta, int writer)
     pushCollectionClass(L, "VecDeque");
     // the trait itself, set once it's built
     lua_pushnil(L);
-    Luau::Serialization::pushJsonWriterClass(L, writer);
+    lua_pushvalue(L, writerclass);
     pushWeakKeyedTable(L);
     lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", 5);
 
     lua_pushvalue(L, arraymeta);
     pushParseError(L);
-    lua_pushcclosure(L, Luau::Serialization::jsonDecode, "decode", 2);
+    lua_pushboolean(L, strict);
+    lua_pushcclosure(L, Luau::Serialization::jsonDecode, "decode", 3);
 
     lua_pushcfunction(L, Luau::Serialization::jsonSerializeFields, "serialize");
     lua_pushcfunction(L, Luau::Serialization::jsonDefaultConfig, "config");
@@ -122,7 +124,7 @@ void pushJson(lua_State* L, int codec, int arraymeta, int writer)
     lua_pushvalue(L, codec);
     lua_pushcclosure(L, pushCodecNeed, "__needs", 1);
 
-    lua_newtrait(L, kNamespace, "Json", members, int(sizeof(members) / sizeof(members[0])));
+    lua_newtrait(L, kNamespace, name, members, int(sizeof(members) / sizeof(members[0])));
 
     lua_getfield(L, -1, "encode");
     lua_pushvalue(L, -2);
@@ -159,7 +161,7 @@ int luaopen_serialization(lua_State* L)
     // lua_newclass and lua_newtrait copy their members' functions onto the stack
     luaL_checkstack(L, kStackSlots, "opening the serialization library");
 
-    lua_createtable(L, 0, 4);
+    lua_createtable(L, 0, 5);
     int library = lua_gettop(L);
 
     pushArrayMetatable(L);
@@ -171,7 +173,12 @@ int luaopen_serialization(lua_State* L)
     pushWriter(L);
     int writer = lua_gettop(L);
 
-    pushJson(L, codec, arraymeta, writer);
+    Luau::Serialization::pushJsonWriterClass(L, writer);
+    int writerclass = lua_gettop(L);
+
+    pushJsonFormat(L, "Jsonc", /* strict= */ false, codec, arraymeta, writerclass);
+    lua_setfield(L, library, "Jsonc");
+    pushJsonFormat(L, "Json", /* strict= */ true, codec, arraymeta, writerclass);
     lua_setfield(L, library, "Json");
 
     lua_pushvalue(L, writer);

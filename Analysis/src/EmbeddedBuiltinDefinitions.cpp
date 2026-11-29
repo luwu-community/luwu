@@ -777,28 +777,44 @@ trait type Writer
     expect function close(self)
 end
 
-trait type Json needs Codec
+$JSON_FORMATS
+declare serialization: {
+    Codec: trait<Codec>,
+    Json: trait<Json>,
+    Jsonc: trait<Jsonc>,
+    Writer: trait<Writer>,
+    array: <T>(t: { T }?) -> { T },
+}
+)BUILTIN_SRC";
+
+// Luwu Serialization (rfcs/serialization.md): `Json` and `Jsonc`, which share a codec. $NAME is the trait, and $READS says
+// what its decode reads.
+static const char* kBuiltinDefinitionJsonFormatSrc = R"BUILTIN_SRC(
+trait type $NAME needs Codec
     --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
     traitonly function encode(value: unknown, options: JsonWrite?): string
-    --- The value JSON or JSONC text holds. `null` is `none`, and an empty array remembers it's an array.
+    --- $READS `null` is `none`, and an empty array remembers it's an array.
     traitonly function decode<T>(text: string | buffer): T
     --- How an object is written. The default writes its fields, private ones included, as an object.
     scoped function serialize(self, options: JsonWrite, out: Writer)
     --- How the default `serialize` writes the class's fields. Called once per class.
     scoped static function config(): FieldConfig
 end
-
-declare serialization: {
-    Codec: trait<Codec>,
-    Json: trait<Json>,
-    Writer: trait<Writer>,
-    array: <T>(t: { T }?) -> { T },
-}
 )BUILTIN_SRC";
+
+// `text` with each `$key` replaced by `value`
+static std::string replaceAll(std::string text, const std::string& key, const std::string& value)
+{
+    for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + value.size()))
+        text.replace(at, key.size(), value);
+    return text;
+}
 
 std::string getSerializationDefinitionSource()
 {
-    return kBuiltinDefinitionSerializationSrc;
+    std::string json = replaceAll(replaceAll(kBuiltinDefinitionJsonFormatSrc, "$NAME", "Json"), "$READS", "The value JSON text holds. Comments and trailing commas are errors; `Jsonc` reads them.");
+    std::string jsonc = replaceAll(replaceAll(kBuiltinDefinitionJsonFormatSrc, "$NAME", "Jsonc"), "$READS", "The value JSONC text holds: JSON with comments and trailing commas.");
+    return replaceAll(kBuiltinDefinitionSerializationSrc, "$JSON_FORMATS", json + jsonc);
 }
 
 bool serializationLibraryEnabled()

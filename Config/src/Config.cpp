@@ -242,7 +242,8 @@ Error parseAlias(
 
 // Luwu Serialization (rfcs/serialization.md): reads a `.luaurc` with serialization's JSONC reader, calling `action` with
 // the keys that lead to each string or boolean and the value. Upstream reads the file with the Luau lexer, which
-// accepted Lua-style strings and `--` comments and left escapes in strings as written.
+// accepted Lua-style strings and `--` comments and left escapes in strings as written. Luwu refuses both forms and
+// says what to write instead (luaFormInConfig).
 template<typename Action>
 class ConfigJsonHandler
 {
@@ -356,6 +357,22 @@ private:
     }
 };
 
+// Luwu Serialization (rfcs/serialization.md): what to write instead of a Lua form the Luau lexer accepted in `.luaurc`, at
+// `at` (moved back to the form's start), or null when the text there isn't one
+static const char* luaFormInConfig(const std::string& contents, const char*& at)
+{
+    const char* begin = contents.data();
+    const char* end = begin + contents.size();
+    if (at > begin && at < end && at[-1] == '-' && *at == '-')
+        at--;
+
+    if (end - at >= 2 && at[0] == '-' && at[1] == '-')
+        return "'--' comments aren't JSONC; write // or /* */ instead";
+    if (at < end && *at == '\'')
+        return "strings in .luaurc use double quotes; write \"...\" instead of '...'";
+    return nullptr;
+}
+
 template<typename Action>
 static Error parseJson(const std::string& contents, Action action)
 {
@@ -366,6 +383,9 @@ static Error parseJson(const std::string& contents, Action action)
 
     if (handler.actionError)
         return handler.actionError;
+
+    if (const char* instead = luaFormInConfig(contents, reader.problemAt))
+        reader.problem = instead;
 
     int line = 0;
     int column = 0;
