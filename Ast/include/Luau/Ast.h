@@ -945,6 +945,64 @@ public:
     AstExpr* expr;
 };
 
+// Luwu ok operators: `x?` before the `.`, `:` or `[` of a chain step (`x?.y`, `x?:m()`, `x?[k]`). The step runs only
+// when x is ok (its `__ok`); otherwise the whole AstExprOkChain around it evaluates to x.
+class AstExprOkStep : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprOkStep)
+
+    AstExprOkStep(const Location& location, AstExpr* expr);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* expr;
+};
+
+// Luwu ok operators: `x?` written against x, which is true when x isn't ok (its `__ok`), the way a type `X?` adds the
+// values that aren't ok: `if x? then return end`
+class AstExprOkTest : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprOkTest)
+
+    AstExprOkTest(const Location& location, AstExpr* expr);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* expr;
+};
+
+// Luwu ok operators: a chain with AstExprOkStep steps in it, `a?.b.c` or `a?:m()?.x`. A failed step skips the rest of
+// the chain. Parentheses end a chain: `(a?.b).c` indexes whatever `a?.b` gave.
+class AstExprOkChain : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprOkChain)
+
+    AstExprOkChain(const Location& location, AstExpr* expr);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* expr;
+};
+
+// Luwu ok operators: `left ? right`, left when it's ok and right otherwise. right only runs when left isn't ok.
+class AstExprOkCoalesce : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprOkCoalesce)
+
+    AstExprOkCoalesce(const Location& location, AstExpr* left, AstExpr* right, const Position& opPosition);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* left;
+    AstExpr* right;
+    // where the `?` is
+    Position opPosition;
+};
+
 // f<<T>>
 class AstExprInstantiate : public AstExpr
 {
@@ -1397,6 +1455,26 @@ public:
     Location opLocation;
     // The last value may be a call or `...`, which pushes all of its values.
     AstArray<AstExpr*> values;
+};
+
+// Luwu ok operators: `var ?= value` assigns value to var when var isn't ok. var is evaluated once, and value only runs
+// when it's assigned.
+class AstStatOkAssign : public AstStat
+{
+public:
+    LUAU_RTTI(AstStatOkAssign)
+
+    AstStatOkAssign(const Location& location, AstExpr* var, AstExpr* read, AstExpr* value, const Position& opPosition);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstExpr* var;
+    // Analysis types this node as the read of var's old value and var as the write. It's a copy of var that shares var's
+    // children. Visitors don't visit it, and the compiler ignores it.
+    AstExpr* read;
+    AstExpr* value;
+    // where the `?=` is
+    Position opPosition;
 };
 
 class AstStatFunction : public AstStat
@@ -2637,6 +2715,22 @@ public:
     {
         return visit(static_cast<AstExpr*>(node));
     }
+    virtual bool visit(class AstExprOkStep* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprOkTest* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprOkChain* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprOkCoalesce* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
     virtual bool visit(class AstExprError* node)
     {
         return visit(static_cast<AstExpr*>(node));
@@ -2712,6 +2806,10 @@ public:
         return visit(static_cast<AstStat*>(node));
     }
     virtual bool visit(class AstStatPush* node)
+    {
+        return visit(static_cast<AstStat*>(node));
+    }
+    virtual bool visit(class AstStatOkAssign* node)
     {
         return visit(static_cast<AstStat*>(node));
     }
