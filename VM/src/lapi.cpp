@@ -2212,13 +2212,20 @@ static void newnativeclass(
     if (initfunction >= 0)
         luaR_addclassmember(L, classdef, luaS_newliteral(L, "__init"), L->base + initfunction);
 
+    // A collection step may have run since the class was made, so these writes need barriers
     classdef->nativenamespace = luaS_new(L, namespacename);
+    luaC_objbarrier(L, classdef, classdef->nativenamespace);
     if (!istrait)
     {
         classdef->typeofname = id;
+        luaC_objbarrier(L, classdef, id);
         luaR_setclassnativedata(classdef, uint32_t(nativesize), NULL);
     }
-    setbvalue(luaH_setstr(L, g->nativeclassids, id), true);
+
+    TValue key;
+    setsvalue(L, &key, id);
+    setbvalue(luaH_set(L, g->nativeclassids, &key), true);
+    luaC_barriert(L, g->nativeclassids, &key);
 
     // the class replaces the functions it took
     setobj2s(L, L->base + firstfunction, L->top - 1);

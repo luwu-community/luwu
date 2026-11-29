@@ -6,6 +6,7 @@
 #include "lobject.h"
 #include "lstate.h"
 #include "lclass.h"
+#include "lgc.h"
 #include "lualib.h"
 #include "luacode.h"
 #include "luacodegen.h"
@@ -6263,6 +6264,42 @@ TEST_CASE("NativeClassesCApi")
         const lua_ClassMember constMethod[] = {{"x", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_CONST}};
         CHECK(newNativeClassError(L, {"@test/bad", "E", constMethod, 1}).find("can't be const") != std::string::npos);
     }
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the table of registered ids is made by the first lua_newclass, which can run
+// while a collection is in progress. The collection must keep it.
+TEST_CASE("NativeClassIdsSurviveACollectionInProgress")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    // into the middle of a cycle, past the point where the roots were marked
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    for (int step = 0; step < 10000 && L->global->gcstate != GCSpropagate; step++)
+        lua_gc(L, LUA_GCSTEP, 0);
+    REQUIRE(L->global->gcstate == GCSpropagate);
+
+    const lua_ClassMember members[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+    lua_newclass(L, "@test/gc", "First", members, 1, 0);
+    lua_pop(L, 1);
+
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+
+    lua_newclass(L, "@test/gc", "Second", members, 1, 0);
+    lua_pop(L, 1);
+
+    // the first id is still registered
+    lua_pushcfunction(L, newNativeClassFromCall, "newNativeClassFromCall");
+    NativeClassCall again = {"@test/gc", "First", members, 1};
+    lua_pushlightuserdata(L, &again);
+    REQUIRE(lua_pcall(L, 1, 1, 0) != LUA_OK);
+    CHECK(strstr(lua_tostring(L, -1), "already registered") != nullptr);
 }
 
 // The classes NativeTraitsCApi's `Described.__implemented` was called with, by name
