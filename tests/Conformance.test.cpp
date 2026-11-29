@@ -6444,6 +6444,27 @@ static int nativeTraitTitle(lua_State* L)
     return 1;
 }
 
+// Described:make(), a class method: the name of the class it's called on
+static int nativeTraitMake(lua_State* L)
+{
+    lua_pushstring(L, lua_getclassname(L, 1));
+    return 1;
+}
+
+// Gadget's own `Described.describe`, which `obj:Described:describe()` calls
+static int nativeTraitQualifiedDescribe(lua_State* L)
+{
+    lua_pushliteral(L, "the qualified gadget");
+    return 1;
+}
+
+// Labeled's `needs`: the trait in its upvalue
+static int nativeTraitNeeds(lua_State* L)
+{
+    lua_pushvalue(L, lua_upvalueindex(1));
+    return 1;
+}
+
 // Luwu Native Classes (rfcs/native-classes.md): a trait an embedder builds through lua_newtrait gives the classes that
 // implement it its C functions, whether they're written in Luwu or C
 TEST_CASE("NativeTraitsCApi")
@@ -6463,11 +6484,13 @@ TEST_CASE("NativeTraitsCApi")
         {"describe", LUA_CLASSMEMBER_METHOD},
         {"title", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_EXPECTED},
         {"kind", LUA_CLASSMEMBER_STATIC},
+        {"make", LUA_CLASSMEMBER_CLASSMETHOD},
         {"__implemented", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
     };
 
     lua_pushcfunction(L, nativeTraitDescribe, "describe");
     lua_pushcfunction(L, nativeTraitKind, "kind");
+    lua_pushcfunction(L, nativeTraitMake, "make");
     lua_pushcfunction(L, nativeTraitImplemented, "__implemented");
     lua_newtrait(L, "@test/traits", "Described", members, int(sizeof(members) / sizeof(members[0])));
     lua_pushliteral(L, "nameless");
@@ -6497,15 +6520,43 @@ TEST_CASE("NativeTraitsCApi")
             end
 
             local lamp = Lamp()
-            return lamp:describe(), Desk():describe(), Lamp.kind(), class.implements(lamp, Described), typeof(Described)
+            return lamp:describe(), Desk():describe(), Lamp.kind(), class.implements(lamp, Described), typeof(Described),
+                Desk:make(), Described.make(Lamp)
         )";
-        REQUIRE(runNativeClassSource(L, source, 5) == LUA_OK);
-        CHECK(strcmp(lua_tostring(L, -5), "nameless the lamp") == 0);
-        CHECK(strcmp(lua_tostring(L, -4), "a desk the table") == 0);
-        CHECK(strcmp(lua_tostring(L, -3), "described") == 0);
-        CHECK(lua_toboolean(L, -2));
-        CHECK(strcmp(lua_tostring(L, -1), "trait") == 0);
+        REQUIRE(runNativeClassSource(L, source, 7) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -7), "nameless the lamp") == 0);
+        CHECK(strcmp(lua_tostring(L, -6), "a desk the table") == 0);
+        CHECK(strcmp(lua_tostring(L, -5), "described") == 0);
+        CHECK(lua_toboolean(L, -4));
+        CHECK(strcmp(lua_tostring(L, -3), "trait") == 0);
+        CHECK(strcmp(lua_tostring(L, -2), "Desk") == 0);
+        CHECK(strcmp(lua_tostring(L, -1), "Lamp") == 0);
         CHECK(nativeTraitImplementedLog == "Lamp;Desk;");
+    }
+
+    SUBCASE("A native trait needs another through __needs")
+    {
+        const lua_ClassMember labeledMembers[] = {
+            {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+        };
+        lua_getglobal(L, "Described");
+        lua_pushcclosure(L, nativeTraitNeeds, "__needs", 1);
+        lua_newtrait(L, "@test/traits", "Labeled", labeledMembers, 1);
+        lua_setglobal(L, "Labeled");
+
+        const char* source = R"(
+            class Sign implements Labeled
+                public function title(self)
+                    return "sign"
+                end
+            end
+            local sign = Sign()
+            return sign:describe(), class.implements(sign, Described), class.implements(sign, Labeled)
+        )";
+        REQUIRE(runNativeClassSource(L, source, 3) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -3), "nameless the sign") == 0);
+        CHECK(lua_toboolean(L, -2));
+        CHECK(lua_toboolean(L, -1));
     }
 
     SUBCASE("A class that doesn't define the expected function raises")
@@ -6523,13 +6574,27 @@ TEST_CASE("NativeTraitsCApi")
         lua_pushcfunction(L, nativeTraitTitle, "title");
         lua_newclass(L, "@test/traits", "Gadget", gadgetMembers, 1, 0);
         lua_getglobal(L, "Described");
+        lua_pushcfunction(L, nativeTraitQualifiedDescribe, "describe");
+        lua_setqualified(L, -3, -2, "describe");
         lua_implementtraits(L, -2, 1);
         lua_setglobal(L, "Gadget");
 
-        REQUIRE(runNativeClassSource(L, "local g = Gadget() return g:describe(), class.implements(g, Described)", 2) == LUA_OK);
-        CHECK(strcmp(lua_tostring(L, -2), "nameless the gadget") == 0);
-        CHECK(lua_toboolean(L, -1));
+        const char* source = R"(
+            local g = Gadget()
+            return g:describe(), g:Described:describe(), class.implements(g, Described), g
+        )";
+        REQUIRE(runNativeClassSource(L, source, 4) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -4), "nameless the gadget") == 0);
+        CHECK(strcmp(lua_tostring(L, -3), "the qualified gadget") == 0);
+        CHECK(lua_toboolean(L, -2));
         CHECK(nativeTraitImplementedLog == "Gadget;");
+
+        // C reads the qualified version the way `g:Described:describe` does
+        lua_getglobal(L, "Described");
+        lua_getqualified(L, -2, -1, "describe");
+        lua_pushvalue(L, -3);
+        lua_call(L, 1, 1);
+        CHECK(strcmp(lua_tostring(L, -1), "the qualified gadget") == 0);
     }
 }
 

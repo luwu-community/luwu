@@ -2282,8 +2282,9 @@ void luaR_addqualified(lua_State* L, LuauClass* classdef, const TValue* trait, T
 {
     bool isfield = form != LBC_NEWCLASSMEMBER_QUALIFIED;
     LUAU_ASSERT(!classdef->istrait);
-    // an implementation is a function, and a per-object field's value is the class's object slot that holds it
-    LUAU_ASSERT(isfield || (ttisfunction(value) && !clvalue(value)->isC));
+    // an implementation is a function (a C one from lua_setqualified), and a per-object field's value is the class's
+    // object slot that holds it
+    LUAU_ASSERT(isfield || ttisfunction(value));
     LUAU_ASSERT(form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD || ttisnumber(value));
 
     // The chunk that declares the class ran again. The class constant is shared, and already implements its traits.
@@ -2313,7 +2314,7 @@ void luaR_addqualified(lua_State* L, LuauClass* classdef, const TValue* trait, T
     else
     {
         // a qualified implementation is the class's code
-        luaR_stampownerclass(L, clvalue(value)->l.p, classdef);
+        luaR_stamptraitcopy(L, clvalue(value), classdef);
     }
 
     // the compiler gives each per-object value an unnamed slot of the class's own fields
@@ -3539,9 +3540,12 @@ static bool luaR_isvalidnativemember(const luaR_NativeMember& member, bool istra
     if (!member.method && !member.isfunction)
         return special->kind == Luau::ClassMemberNameKind::Field || special->kind == Luau::ClassMemberNameKind::BuiltinTraitField;
 
-    // Luwu Traits (rfcs/classes/traits.md): a trait's `__implemented` and `__create` are its own, on the trait value
+    // Luwu Traits (rfcs/classes/traits.md): a trait's `__implemented` and `__create` are its own, on the trait value, and so
+    // is the `__needs` a native trait gives
     if (special->kind == Luau::ClassMemberNameKind::TraitHook)
         return istrait && (member.flags & LBC_CLASSMEMBER_TRAITONLY);
+    if (special->kind == Luau::ClassMemberNameKind::Internal)
+        return istrait && strcmp(member.name, "__needs") == 0 && (member.flags & LBC_CLASSMEMBER_TRAITONLY);
 
     bool placed = (member.flags & LBC_CLASSMEMBER_STATIC) != 0;
     return special->kind == Luau::ClassMemberNameKind::Metamethod && (!placed || special->onValues);

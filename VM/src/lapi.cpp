@@ -2077,7 +2077,13 @@ static bool isvalidnamespace(const char* ns)
 
 static bool isfunctionmember(const lua_ClassMember& member)
 {
-    return (member.flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_STATIC)) != 0;
+    return (member.flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_CLASSMETHOD)) != 0;
+}
+
+// A static or class method, read through the class value only
+static bool isstaticmember(const lua_ClassMember& member)
+{
+    return (member.flags & (LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_CLASSMETHOD)) != 0;
 }
 
 static bool isexpectedmember(const lua_ClassMember& member)
@@ -2094,8 +2100,10 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     const char* kind = istrait ? "trait" : "class";
     bool isfunction = isfunctionmember(member);
 
-    if ((flags & LUA_CLASSMEMBER_METHOD) && (flags & LUA_CLASSMEMBER_STATIC))
-        luaG_runerror(L, "member '%s' of %s '%s' can't be both a method and a static", name, kind, classname);
+    int functionkinds = (flags & LUA_CLASSMEMBER_METHOD ? 1 : 0) + (flags & LUA_CLASSMEMBER_STATIC ? 1 : 0) +
+                        (flags & LUA_CLASSMEMBER_CLASSMETHOD ? 1 : 0);
+    if (functionkinds > 1)
+        luaG_runerror(L, "member '%s' of %s '%s' takes more than one of METHOD, STATIC and CLASSMETHOD", name, kind, classname);
 
     const int traitflags = LUA_CLASSMEMBER_FINAL | LUA_CLASSMEMBER_EXPECTED | LUA_CLASSMEMBER_OPTIONAL | LUA_CLASSMEMBER_TRAITONLY;
     if (!istrait && (flags & traitflags))
@@ -2104,7 +2112,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     if ((flags & LUA_CLASSMEMBER_OPTIONAL) && !(flags & LUA_CLASSMEMBER_EXPECTED))
         luaG_runerror(L, "member '%s' of trait '%s' is optional, so it must be expected", name, classname);
 
-    if ((flags & LUA_CLASSMEMBER_TRAITONLY) && !(flags & LUA_CLASSMEMBER_STATIC))
+    if ((flags & LUA_CLASSMEMBER_TRAITONLY) && !isstaticmember(member))
         luaG_runerror(L, "member '%s' of trait '%s' is trait-only, so it must be static", name, classname);
 
     if (isfunction && (flags & LUA_CLASSMEMBER_CONST))
@@ -2131,6 +2139,9 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
         allowed = !isfunction;
     else if (special->kind == ClassMemberNameKind::TraitHook)
         allowed = istrait && (flags & LUA_CLASSMEMBER_TRAITONLY);
+    // a native trait says what it needs with the function a trait's `needs` list compiles to
+    else if (special->kind == ClassMemberNameKind::Internal)
+        allowed = istrait && strcmp(name, "__needs") == 0 && (flags & LUA_CLASSMEMBER_TRAITONLY);
 
     if (!allowed)
         luaG_runerror(L, "%s '%s' can't define '%s'", kind, classname, name);
@@ -2161,6 +2172,8 @@ static uint16_t nativememberflags(int flags)
         bits |= LBC_CLASSMEMBER_TRAITONLY;
     if (flags & LUA_CLASSMEMBER_METHOD)
         bits |= LBC_CLASSMEMBER_TAKESSELF;
+    if (flags & LUA_CLASSMEMBER_CLASSMETHOD)
+        bits |= LBC_CLASSMEMBER_STATIC | LBC_CLASSMEMBER_TAKESCLASS;
     return bits;
 }
 
@@ -2170,7 +2183,7 @@ static int nativememberrank(const lua_ClassMember& member)
 {
     if (!isfunctionmember(member))
         return 0;
-    return (member.flags & LUA_CLASSMEMBER_STATIC) ? 2 : 1;
+    return isstaticmember(member) ? 2 : 1;
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): lua_newclass and lua_newtrait
@@ -2319,14 +2332,21 @@ void lua_setmemberdefault(lua_State* L, int idx, const char* name)
     L->top--;
 }
 
+// Luwu Native Classes (rfcs/native-classes.md): the native class at `idx`, raising unless it can still be given traits
+static LuauClass* checknotimplemented(lua_State* L, int idx)
+{
+    LuauClass* classdef = checknativeclass(L, idx);
+    if (classdef->istrait)
+        luaG_runerror(L, "trait '%s' can't implement traits: give it a '__needs' instead", getstr(classdef->name));
+    if (classdef->numtraits > 0)
+        luaG_runerror(L, "class '%s' already implements its traits", getstr(classdef->name));
+    return classdef;
+}
+
 void lua_implementtraits(lua_State* L, int idx, int n)
 {
     api_checknelems(L, n);
-    LuauClass* classdef = checknativeclass(L, idx);
-    if (classdef->istrait)
-        luaG_runerror(L, "trait '%s' can't implement traits; a native trait can't need others yet", getstr(classdef->name));
-    if (classdef->numtraits > 0)
-        luaG_runerror(L, "class '%s' already implements its traits", getstr(classdef->name));
+    LuauClass* classdef = checknotimplemented(L, idx);
 
     // the `implements` list as the compiler lays it out: the traits, then how many arguments each takes (none)
     luaD_checkstack(L, n);
@@ -2344,6 +2364,27 @@ void lua_implementtraits(lua_State* L, int idx, int n)
         luaG_runerror(L, "class '%s' can only implement traits whose fields have constant defaults", getstr(classdef->name));
 
     L->top -= 2 * n;
+}
+
+void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
+{
+    api_checknelems(L, 1);
+    LuauClass* classdef = checknotimplemented(L, idx);
+    if (!ttisfunction(L->top - 1))
+        luaG_runerror(L, "class '%s' implements '%s' with a %s instead of a function", getstr(classdef->name), name, luaT_objtypename(L, L->top - 1));
+
+    // the class can't construct anything until lua_implementtraits checks this against the trait
+    classdef->traitspending = true;
+    luaR_addqualified(L, classdef, index2addr(L, traitidx), luaS_new(L, name), L->top - 1, LBC_NEWCLASSMEMBER_QUALIFIED);
+    L->top--;
+}
+
+void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name)
+{
+    luaC_threadbarrier(L);
+    TString* key = luaS_new(L, name);
+    luaR_getqualified(L, L->top, index2addr(L, idx), index2addr(L, traitidx), key);
+    api_incr_top(L);
 }
 
 void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor)

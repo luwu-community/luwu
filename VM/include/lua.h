@@ -619,6 +619,8 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_OPTIONAL (1 << 6)
 // traits only, with LUA_CLASSMEMBER_STATIC: the trait value's alone, like `__implemented`, which classes don't get
 #define LUA_CLASSMEMBER_TRAITONLY (1 << 7)
+// a function called on the class value with the class as its first argument (`function f(Self)`), as `Cls:f()`
+#define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
 
 /**
  * Luwu Native Classes (rfcs/native-classes.md): builds a class and pushes it. The functions of its function members are
@@ -638,7 +640,7 @@ LUA_API void lua_newclass(
 );
 // Luwu Native Classes (rfcs/native-classes.md): lua_newclass for a trait, which classes written in Luwu or C implement.
 // Its METHODs and non-TRAITONLY STATICs become the implementing classes' functions. `__implemented`, a TRAITONLY STATIC,
-// is called with each implementing class once it's built.
+// is called with each implementing class once it's built. `__needs`, a TRAITONLY STATIC, returns the traits it needs.
 LUA_API void lua_newtrait(
     lua_State* L,
     const char* namespacename,
@@ -653,6 +655,13 @@ LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
 // implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
 // for a trait that takes parameters or computes a field's value.
 LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
+// Luwu Native Classes (rfcs/native-classes.md): pops a function and makes it the class at `idx`'s implementation of the
+// function `name` of the trait at `traitidx`, like `function Trait.name` in a class body. Call it before
+// lua_implementtraits, which the class then needs before it constructs anything.
+LUA_API void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name);
+// Luwu Traits (rfcs/classes/traits.md): pushes the object or class at `idx`'s version of the member `name` of the trait at
+// `traitidx`, which `obj:Trait:name()` calls. Raises when it doesn't implement the trait, or the trait has no such member.
+LUA_API void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name);
 // Luwu Native Classes (rfcs/native-classes.md): the destructor of the objects of the class at `idx` constructed from now
 // on, called with their native data once, when each is freed. Like a userdata destructor, it must not call back into Luwu.
 LUA_API void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor);

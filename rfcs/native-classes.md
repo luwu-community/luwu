@@ -128,11 +128,15 @@ Anything a user's class or trait can do, an embedder can do from C and Rust. `lu
   `LUA_CLASSMEMBER_FINAL` ones they can't override.
 - `__implemented`, a `LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY` function, runs with each class that implements the trait once the class
   is built.
+- `__needs`, also a trait-only static, returns the traits the trait needs, as a trait's `needs` list does.
+- `LUA_CLASSMEMBER_CLASSMETHOD` is a function called on the class value, like `function f(Self)`: `Cls:f()`, or `Trait.f(Cls)` for an override.
 - A field's default comes from `lua_setmemberdefault`.
 - A trait has no native data. A trait that needs native state per object keeps a userdata in a `traitonly` or private field.
 
 A native class implements traits, Luwu ones or native ones, through `lua_implementtraits(L, classidx, n)`, which pops the traits and implements them
-as a class statement's `implements` list does. A trait that takes parameters or computes a field's value can't be implemented from C yet.
+as a class statement's `implements` list does. A trait that takes parameters or computes a field's value can't be implemented from C yet. Before
+that, `lua_setqualified(L, classidx, traitidx, name)` pops a function and makes it the class's `function Trait.name`, and C code reads one back
+with `lua_getqualified(L, idx, traitidx, name)`, which pushes what `obj:Trait:name` reads.
 
 The language builds its own traits through the same builder: `class.Opaque` is a native trait.
 
@@ -180,6 +184,7 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_EXPECTED (1 << 5)  // traits
 #define LUA_CLASSMEMBER_OPTIONAL (1 << 6)  // traits, with EXPECTED
 #define LUA_CLASSMEMBER_TRAITONLY (1 << 7) // traits, with STATIC
+#define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
 
 LUA_API void lua_newclass(
     lua_State* L,
@@ -192,6 +197,8 @@ LUA_API void lua_newclass(
 LUA_API void lua_newtrait(lua_State* L, const char* namespacename, const char* name, const lua_ClassMember* members, int count);
 LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
 LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
+LUA_API void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name);
+LUA_API void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name);
 LUA_API void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor);
 LUA_API void* lua_tonativeobject(lua_State* L, int idx);
 LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename, const char* name);
@@ -226,5 +233,5 @@ This only adds C API. Luau code can't tell a native class from a user class, and
 - Whether the registered C `__init` may assign `const` fields, which the VM refuses for C code today.
 - Static values, like `Duration.ZERO`: today a class's static members can only be functions.
 - How `implements` arguments reach `lua_implementtraits`, and how a native class computes a trait's computed fields.
-- Native traits that `needs` other traits, and qualified implementations (`function Json.encode`) from C.
-- Class methods taking `Self`, and the `shared`, `scoped` and `traitonly` placements beyond `__implemented`.
+- The `shared` and `scoped` placements, and `traitonly` functions besides `__implemented` and `__needs`.
+- Reading and writing fields by slot from C, for formats that serialize objects.
