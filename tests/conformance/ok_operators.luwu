@@ -157,18 +157,18 @@ class Request
 end
 
 class Even(public const n: number)
-    public function __ok(self): boolean
+    private function __ok(self): boolean
         return self.n % 2 == 0
     end
 end
 
 class NotOk
-    static __ok = false
+    private static __ok = false
 end
 
 local countedtests = 0
 class Counted
-    public function __ok(self): boolean
+    private function __ok(self): boolean
         countedtests += 1
         return true
     end
@@ -205,11 +205,11 @@ end
 
 -- an `__ok` that isn't a boolean or a function returning one is an error
 class BadField
-    public __ok = 1
+    private __ok = 1
 end
 
 class BadMethod
-    public function __ok(self)
+    private function __ok(self)
         return 1
     end
 end
@@ -294,7 +294,7 @@ end
 -- right grouping tests each value once, and explicit parentheses group to the left
 local tests = 0
 class Tested
-    public function __ok(self): boolean
+    private function __ok(self): boolean
         tests += 1
         return true
     end
@@ -341,7 +341,7 @@ end
 
 -- each step reads `__ok` again, so a step that changes it changes the steps after it
 class Toggle
-    public __ok = true
+    private __ok = true
     public log: { string } = {}
 
     public function off(self): Toggle
@@ -354,11 +354,19 @@ class Toggle
         table.insert(self.log, what)
         return self
     end
+
+    public function on(self)
+        self.__ok = true
+    end
+
+    public function isok(self): boolean
+        return self.__ok
+    end
 end
 
 local order = {}
 class Logged
-    public function __ok(self): boolean
+    private function __ok(self): boolean
         table.insert(order, "test")
         return true
     end
@@ -369,7 +377,7 @@ class Logged
 end
 
 class Raises
-    public function __ok(self): boolean
+    private function __ok(self): boolean
         error("nope")
     end
 end
@@ -379,7 +387,7 @@ do
     assert(toggle?:off()?:note("after") == toggle)
     assert(#toggle.log == 1 and toggle.log[1] == "off")
 
-    toggle.__ok = true
+    toggle:on()
     assert(toggle?:note("a")?:note("b") == toggle)
     assert(toggle.log[2] == "a" and toggle.log[3] == "b")
 
@@ -418,8 +426,8 @@ do
     assert(not later)
 
     -- a coalesce's right side changing `__ok` doesn't test the left side again
-    toggle.__ok = false
-    assert((toggle ? toggle:note("right").__ok) == false)
+    toggle:off()
+    assert((toggle ? toggle:note("right"):isok()) == false)
 end
 
 -- a table is ok unless its metatable's `__ok` says otherwise, and `false` is ok
@@ -576,7 +584,7 @@ end
 
 -- `x?` written against its value is true when the value isn't ok
 class FalseOk
-    public __ok = false
+    private __ok = false
 end
 
 do

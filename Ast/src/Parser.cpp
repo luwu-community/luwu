@@ -4009,7 +4009,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             const ClassMemberName* special = findClassMemberName(name.name.value);
             bool specialName = special && special->kind != ClassMemberNameKind::Field && special->kind != ClassMemberNameKind::BuiltinTraitField &&
                                special->kind != ClassMemberNameKind::Internal;
-            if (specialName && !scopedOrQualified)
+            // Luwu ok operators: a function `__ok` is private like the field
+            bool okFunction = special && special->kind == ClassMemberNameKind::Field;
+            if ((specialName || okFunction) && !scopedOrQualified)
                 checkSpecialNameAccess(*special, name.name, name.location, visibility, qualifierLocation, placement, body);
 
             // Luwu Traits (rfcs/classes/traits.md): the VM finds these where they always are, so a placement modifier can only

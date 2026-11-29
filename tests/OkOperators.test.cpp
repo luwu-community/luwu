@@ -365,7 +365,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_values_whose_ok_is_
     CheckResult result = check(R"(
         --!strict
         class Maybe
-            public function __ok(self): boolean
+            private function __ok(self): boolean
                 return true
             end
         end

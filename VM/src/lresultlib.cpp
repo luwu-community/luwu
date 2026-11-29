@@ -253,7 +253,7 @@ static const luaR_NativeMember kErrMembers[] = {
     {"ok", errok, 0, nonefast},
     {"expect", errexpect, 0},
     {"err", errerr, 0, payloadgetfast},
-    {"__ok", luaR_falsemember, 0},
+    {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE},
     {"__eq", payloadeq<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", payloadtostring<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC},
@@ -902,7 +902,7 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
 // a variant's objects print through `varianttostring` and aren't ok, and the variant itself prints like every builtin
 // class
 #define LUWU_VARIANT_MEMBERS(kind) \
-    {"__tostring", varianttostring<kind>, 0}, {"__ok", luaR_falsemember, 0}, {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC}
+    {"__tostring", varianttostring<kind>, 0}, {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE}, {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC}
 
 static const luaR_NativeMember kRuntimeMembers[] = {
     {"kind", NULL, kPayloadField},
