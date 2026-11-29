@@ -9,8 +9,8 @@ namespace Serialization
 {
 
 // Luwu Serialization (rfcs/serialization.md): `Json.encode(value, options?)`, the JSON text of a value. Upvalues 1 and 2 are
-// `collections.Vec` and `collections.VecDeque`, or nil without the collections library, upvalue 3 is `Json`, and upvalue
-// 4 the writer class (pushJsonWriterClass).
+// `collections.Vec` and `collections.VecDeque`, or nil without the collections library, upvalue 3 is `Json`, upvalue 4
+// the writer class (pushJsonWriterClass), and upvalue 5 a table with weak keys that caches each class's fields.
 int jsonEncode(lua_State* L);
 
 // Luwu Serialization (rfcs/serialization.md): `Json.decode(text, options?)`, the value JSONC text holds. Upvalue 1 is the
@@ -21,6 +21,9 @@ int jsonDecode(lua_State* L);
 // Luwu Serialization (rfcs/serialization.md): `Json.serialize(self, options, out)`'s default, which writes the object's
 // named fields as a JSON object. Json.encode writes them directly when a class doesn't write its own.
 int jsonSerializeFields(lua_State* L);
+
+// Luwu Serialization (rfcs/serialization.md): `Json.config()`'s default, which renames and skips nothing
+int jsonDefaultConfig(lua_State* L);
 
 // Luwu Serialization (rfcs/serialization.md): pushes the class of the writer objects a class's `Json.serialize` gets,
 // which implements the trait `Writer` at `writertrait`

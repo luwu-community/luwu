@@ -116,12 +116,32 @@ assert(Json.encode({ items = deque }) == '{"items":["a","b"]}')
 assert(Json.encode(collections.Vec({ 1 }, { 2 }), { pretty = true }) == "[\n    [\n        1\n    ],\n    [\n        2\n    ]\n]")
 expectfail("vec of functions", "can't write a function as JSON (at value[1])", Json.encode, collections.Vec(print, print))
 
--- objects of classes that implement Json write their fields in slot order, private ones included
+-- objects of classes that implement Json write their fields, private ones included: a primary constructor's
+-- parameters first, then the other fields in declaration order
 class Point(public const x: number, private y: number) implements serialization.Json
     public label = "p"
 end
-assert(Json.encode(Point(1, 2)) == '{"label":"p","x":1,"y":2}')
-assert(Json.encode({ Point(3, 4) }, { pretty = true }) == '[\n    {\n        "label": "p",\n        "x": 3,\n        "y": 4\n    }\n]')
+assert(Json.encode(Point(1, 2)) == '{"x":1,"y":2,"label":"p"}')
+assert(Json.encode({ Point(3, 4) }, { pretty = true }) == '[\n    {\n        "x": 3,\n        "y": 4,\n        "label": "p"\n    }\n]')
+
+-- Json.config renames and skips fields
+class User(public const name: string, public const created_at: number, private session: string = "s") implements serialization.Json
+    public function Json.config()
+        return {
+            rename = { created_at = "createdAt" },
+            skip = { "session" },
+        }
+    end
+end
+assert(Json.encode(User("ada", 1)) == '{"name":"ada","createdAt":1}')
+assert(Json.encode({ User("a", 2), User("b", 3) }) == '[{"name":"a","createdAt":2},{"name":"b","createdAt":3}]')
+
+class Typo(public const name: string) implements serialization.Json
+    public function Json.config()
+        return { rename = { nmae = "Name" } }
+    end
+end
+expectfail("unknown rename", "Json.config of 'Typo' renames a name that isn't one of its fields", Json.encode, Typo("a"))
 
 class Node implements serialization.Json
     public next: Node? = nil

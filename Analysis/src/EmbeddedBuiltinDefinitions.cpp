@@ -742,11 +742,19 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
 // Luwu Serialization (rfcs/serialization.md): the `serialization` library (Serialization/src/Serialization.cpp). Its traits
 // are native ones the library builds, and their types are the module's exports.
 static const char* kBuiltinDefinitionSerializationSrc = R"BUILTIN_SRC(
-type JsonWrite = {
+export type JsonWrite = {
     --- One entry per line, indented four spaces
     pretty: boolean?,
     --- Objects' keys in byte order instead of the table's
     sorted: boolean?,
+}
+
+--- How a format writes a class's fields
+export type FieldConfig = {
+    --- Field names mapped to the keys written instead
+    rename: { [string]: string }?,
+    --- Fields that aren't written
+    skip: { string }?,
 }
 
 trait type Codec
@@ -776,6 +784,8 @@ trait type Json needs Codec
     traitonly function decode<T>(text: string | buffer): T
     --- How an object is written. The default writes its fields, private ones included, as an object.
     scoped function serialize(self, options: JsonWrite, out: Writer)
+    --- How the default `serialize` writes the class's fields. Called once per class.
+    scoped static function config(): FieldConfig
 end
 
 declare serialization: {

@@ -68,6 +68,16 @@ void pushCollectionClass(lua_State* L, const char* name)
     lua_remove(L, -2);
 }
 
+// Pushes a table whose keys don't keep their values alive
+void pushWeakKeyedTable(lua_State* L)
+{
+    lua_newtable(L);
+    lua_createtable(L, 0, 1);
+    lua_pushliteral(L, "k");
+    lua_rawsetfield(L, -2, "__mode");
+    lua_setmetatable(L, -2);
+}
+
 // Pushes `Writer`, the trait of the objects a class's `serialize` writes its value with
 void pushWriter(lua_State* L)
 {
@@ -90,6 +100,7 @@ void pushJson(lua_State* L, int codec, int arraymeta, int writer)
         {"encode", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
         {"decode", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
         {"serialize", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
+        {"config", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_SCOPED},
         {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
     };
 
@@ -98,13 +109,15 @@ void pushJson(lua_State* L, int codec, int arraymeta, int writer)
     // the trait itself, set once it's built
     lua_pushnil(L);
     Luau::Serialization::pushJsonWriterClass(L, writer);
-    lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", 4);
+    pushWeakKeyedTable(L);
+    lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", 5);
 
     lua_pushvalue(L, arraymeta);
     pushParseError(L);
     lua_pushcclosure(L, Luau::Serialization::jsonDecode, "decode", 2);
 
     lua_pushcfunction(L, Luau::Serialization::jsonSerializeFields, "serialize");
+    lua_pushcfunction(L, Luau::Serialization::jsonDefaultConfig, "config");
 
     lua_pushvalue(L, codec);
     lua_pushcclosure(L, pushCodecNeed, "__needs", 1);

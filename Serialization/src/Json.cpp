@@ -548,14 +548,16 @@ private:
     lua_State* L;
     JsonWriteOptions options;
 
-    // `Json.encode`'s upvalues, in order: `collections.Vec`, `collections.VecDeque`, `Json` and the writer class
-    static constexpr int kUpvalues = 4;
+    // `Json.encode`'s upvalues, in order: `collections.Vec`, `collections.VecDeque`, `Json`, the writer class, and a
+    // table with weak keys holding each class's plan (pushPlan)
+    static constexpr int kUpvalues = 5;
     enum Upvalue
     {
         VecClass,
         VecDequeClass,
         JsonTrait,
         WriterClass,
+        PlanCache,
     };
     int upvalueRefs[kUpvalues] = {};
     int optionsRef = LUA_NOREF;
@@ -807,29 +809,206 @@ private:
         if (open.size() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
             return fail("tables nest too deeply to write");
 
+        int top = lua_gettop(L);
+        if (!pushPlan(idx))
+            return false;
+        int plan = lua_gettop(L);
+        int entries = lua_objlen(L, plan) / 2;
+
         open.push_back(object);
         out.push_back('{');
-        bool first = true;
-        int count = lua_getfieldcount(L, idx);
-        for (int slot = 1; slot <= count; slot++)
+        for (int i = 0; i < entries; i++)
         {
-            if (lua_getfieldinfo(L, idx, slot) < 0)
-                continue;
-
+            lua_rawgeti(L, plan, 2 * i + 1);
+            int slot = int(lua_tonumber(L, -1));
+            lua_rawgeti(L, plan, 2 * i + 2);
             int key = lua_gettop(L);
             lua_getfieldslot(L, idx, slot);
-            bool written = writeEntry(key, key + 1, first);
-            lua_settop(L, key - 1);
+            bool written = writeEntry(key, key + 1, i == 0);
+            lua_settop(L, plan);
             if (!written)
             {
                 open.pop_back();
+                lua_settop(L, top);
                 return false;
             }
-            first = false;
         }
-        closeWith('}', !first);
+        closeWith('}', entries > 0);
         open.pop_back();
+        lua_settop(L, top);
         return true;
+    }
+
+    // Pushes the plan of the object at `idx`'s class: the field slots JSON writes, each followed by the key it's written
+    // under. Primary constructor parameters come first, in their order, then the other named fields in slot order, with
+    // the class's `Json.config()` applied. Each class's plan is made once.
+    bool pushPlan(int idx)
+    {
+        lua_classof(L, idx);
+        int cls = lua_gettop(L);
+        pushUpvalue(PlanCache);
+        lua_pushvalue(L, cls);
+        if (lua_rawget(L, -2) == LUA_TTABLE)
+        {
+            lua_replace(L, cls);
+            lua_settop(L, cls);
+            return true;
+        }
+        lua_pop(L, 1);
+        int cache = lua_gettop(L);
+
+        if (!pushConfig(cls))
+            return false;
+        int config = lua_gettop(L);
+        lua_getfield(L, config, "rename");
+        int rename = lua_gettop(L);
+        lua_getfield(L, config, "skip");
+        int skip = lua_gettop(L);
+        if (!checkConfigNames(cls, rename, skip))
+            return false;
+
+        lua_newtable(L);
+        int plan = lua_gettop(L);
+        int entries = 0;
+        // -1 without a primary constructor
+        int positions = std::max(lua_getpositionalcount(L, cls), 0);
+        int count = lua_getfieldcount(L, cls);
+        for (int i = 1; i <= positions + count; i++)
+        {
+            // the positions first, then every slot that isn't one
+            int slot = i <= positions ? lua_getpositionalslot(L, cls, i) : i - positions;
+            bool positional = i > positions && isPositionalSlot(cls, slot, positions);
+            if (slot <= 0 || positional || lua_getfieldinfo(L, cls, slot) < 0)
+                continue;
+
+            int name = lua_gettop(L);
+            if (!lua_isnil(L, skip) && listHolds(skip, name))
+            {
+                lua_settop(L, plan);
+                continue;
+            }
+
+            lua_pushnumber(L, slot);
+            lua_rawseti(L, plan, ++entries);
+            if (!lua_isnil(L, rename))
+            {
+                lua_pushvalue(L, name);
+                lua_rawget(L, rename);
+                if (lua_isnil(L, -1))
+                    lua_pop(L, 1);
+                else
+                    lua_replace(L, name);
+            }
+            lua_rawseti(L, plan, ++entries);
+            lua_settop(L, plan);
+        }
+
+        lua_pushvalue(L, cls);
+        lua_pushvalue(L, plan);
+        lua_rawset(L, cache);
+        lua_replace(L, cls);
+        lua_settop(L, cls);
+        return true;
+    }
+
+    bool isPositionalSlot(int cls, int slot, int positions)
+    {
+        for (int position = 1; position <= positions; position++)
+        {
+            if (lua_getpositionalslot(L, cls, position) == slot)
+                return true;
+        }
+        return false;
+    }
+
+    // Whether the list at `list` holds the string at `value`
+    bool listHolds(int list, int value)
+    {
+        int length = lua_objlen(L, list);
+        for (int i = 1; i <= length; i++)
+        {
+            lua_rawgeti(L, list, i);
+            bool equal = lua_rawequal(L, -1, value);
+            lua_pop(L, 1);
+            if (equal)
+                return true;
+        }
+        return false;
+    }
+
+    // Pushes the table the class at `cls` returns from `Json.config()`, or an empty one when it keeps the default
+    bool pushConfig(int cls)
+    {
+        pushUpvalue(JsonTrait);
+        lua_getqualified(L, cls, -1, "config");
+        lua_remove(L, -2);
+        if (lua_tocfunction(L, -1) == jsonDefaultConfig)
+        {
+            lua_pop(L, 1);
+            lua_newtable(L);
+            return true;
+        }
+
+        lua_call(L, 0, 1);
+        if (!lua_istable(L, -1))
+            return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' must return a table");
+        return true;
+    }
+
+    // Fails for a name in `rename` (a map) or `skip` (a list) that isn't one of the class's fields
+    bool checkConfigNames(int cls, int rename, int skip)
+    {
+        if (!lua_isnil(L, rename) && !lua_istable(L, rename))
+            return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' must give 'rename' as a table");
+        if (!lua_isnil(L, skip) && !lua_istable(L, skip))
+            return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' must give 'skip' as a list");
+
+        if (lua_istable(L, rename))
+        {
+            for (int iter = 0; (iter = lua_rawiter(L, rename, iter)) >= 0;)
+            {
+                bool known = isFieldName(cls, lua_gettop(L) - 1);
+                bool text = lua_type(L, -1) == LUA_TSTRING;
+                lua_pop(L, 2);
+                if (!known)
+                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' renames a name that isn't one of its fields");
+                if (!text)
+                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' renames a field to a value that isn't a string");
+            }
+        }
+
+        if (lua_istable(L, skip))
+        {
+            int length = lua_objlen(L, skip);
+            for (int i = 1; i <= length; i++)
+            {
+                lua_rawgeti(L, skip, i);
+                bool known = isFieldName(cls, lua_gettop(L));
+                lua_pop(L, 1);
+                if (!known)
+                    return fail(std::string("Json.config of '") + lua_getclassname(L, cls) + "' skips a name that isn't one of its fields");
+            }
+        }
+        return true;
+    }
+
+    // Whether the value at `name` is the name of one of the class at `cls`'s named fields
+    bool isFieldName(int cls, int name)
+    {
+        if (lua_type(L, name) != LUA_TSTRING)
+            return false;
+
+        int count = lua_getfieldcount(L, cls);
+        for (int slot = 1; slot <= count; slot++)
+        {
+            if (lua_getfieldinfo(L, cls, slot) < 0)
+                continue;
+            bool equal = lua_rawequal(L, -1, name);
+            lua_pop(L, 1);
+            if (equal)
+                return true;
+        }
+        return false;
     }
 
     // Writes a bundle's `count` values, which lua_unpackbundle pushed above `base`, as an array on one line
@@ -1210,6 +1389,12 @@ static int writerClose(lua_State* L)
 }
 
 } // namespace
+
+int jsonDefaultConfig(lua_State* L)
+{
+    lua_newtable(L);
+    return 1;
+}
 
 int jsonSerializeFields(lua_State* L)
 {

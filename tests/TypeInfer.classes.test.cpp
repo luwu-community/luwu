@@ -6383,6 +6383,13 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_library_is_typed")
                 local pretty: boolean? = options.pretty
             end
         end
+        class User(public const name: string) implements Json
+            public function Json.config()
+                return { rename = { name = "Name" } }
+            end
+        end
+        local config: serialization.FieldConfig = User:Json.config()
+
         local function write(out: serialization.Writer)
             Color(1):Json:serialize({}, out)
         end
