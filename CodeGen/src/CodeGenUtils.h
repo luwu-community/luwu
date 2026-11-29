@@ -41,6 +41,7 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
 const Instruction* executeINITTRAITS(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 const Instruction* executeWRAPRESULT(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 const Instruction* executeGETQUALIFIED(lua_State* L, const Instruction* pc, StkId base, TValue* k);
+const Instruction* executeGETPOSITIONAL(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 const Instruction* executeTABLEBUNDLE(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 const Instruction* executeSETQUALIFIED(lua_State* L, const Instruction* pc, StkId base, TValue* k);
 void executeGETVARARGSMultRet(lua_State* L, const Instruction* pc, StkId base, int rai);

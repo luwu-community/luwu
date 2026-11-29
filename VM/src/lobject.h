@@ -800,6 +800,18 @@ typedef struct LuauClass
     // traverseclass.
     struct LuaTable* qualified;
 
+    // Luwu class reflection (rfcs/classes): what `class.member` and `class.fields` give through the class, made the first
+    // time: the class.Member of each member at its offset + 1, and the field lists under "public" and "all". NULL until
+    // then. Marked in traverseclass.
+    struct LuaTable* reflection;
+
+    // Luwu Destructuring (rfcs/destructuring.md): what a positional pattern `.(a, b)` reads from an object of this class.
+    // `positionalmembers[i]` is the offset of the member at position i: a primary constructor's parameters, in order.
+    // `numberofpositional` is -1 for a class whose objects can't be destructured positionally (no primary constructor),
+    // and `positionalmembers` is NULL while it's 0 or less. Owned by this class object; freed in luaR_freeclass.
+    uint32_t* positionalmembers;
+    int numberofpositional;
+
     // Luwu builtin classes: what `typeof` gives an object of this builtin class ("bundle", "vec", ...), or NULL for
     // "object". Marked in traverseclass.
     TString* typeofname;

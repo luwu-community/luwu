@@ -141,6 +141,10 @@ bool subsumesStrict(Scope* left, Scope* right);
 // outermost-possible scope.
 bool subsumes(Scope* left, Scope* right);
 
+// Luwu Destructuring (rfcs/destructuring.md): for an alias desugared from `type .{List} = mod`, the type function
+// `mod.List` when it is generic. The alias stands for that type function whole, generics included.
+std::optional<TypeFun> importedGenericOfDestructuredAlias(const Scope& scope, const AstStatTypeAlias* alias);
+
 // Luwu Traits (rfcs/classes/traits.md): the first name of a path `a.b.c`, or `path` itself when it isn't an index
 AstExpr* pathRoot(AstExpr* path);
 // Luwu Traits (rfcs/classes/traits.md): the objects of the class or trait value that `path` reads through table fields, given

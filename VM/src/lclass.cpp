@@ -110,6 +110,9 @@ LuauClass* luaR_newclass(
     classdef->lengthfield = LUAR_NO_LENGTH_FIELD;
     classdef->fastmethods = NULL;
     classdef->qualified = NULL;
+    classdef->reflection = NULL;
+    classdef->positionalmembers = NULL;
+    classdef->numberofpositional = -1;
     classdef->typeofname = NULL;
     classdef->nativesize = 0;
     classdef->nativedtor = NULL;
@@ -228,6 +231,9 @@ void luaR_sealclassshape(lua_State* L, LuauClass* classdef)
         classdef->hasprivatemembers = true;
     }
 
+    for (int i = 0; i < classdef->numberofpositional; i++)
+        LUAU_ASSERT(classdef->positionalmembers[i] < classdef->numberofinstancemembers);
+
     classdef->memberstooffset->readonly = true;
     if (classdef->staticshadows)
         classdef->staticshadows->readonly = true;
@@ -250,6 +256,20 @@ void luaR_mapmembername(lua_State* L, LuaTable* map, LuaTable** shadows, TString
     setnvalue(luaH_setstr(L, map, name), double(offset));
 }
 
+void luaR_newpositionalmembers(lua_State* L, LuauClass* classdef, int count)
+{
+    LUAU_ASSERT(classdef->numberofpositional == -1 && count >= 0);
+
+    if (count > 0)
+    {
+        classdef->positionalmembers = luaM_newarray(L, count, uint32_t, classdef->memcat);
+        for (int i = 0; i < count; i++)
+            classdef->positionalmembers[i] = UINT32_MAX;
+    }
+
+    classdef->numberofpositional = count;
+}
+
 size_t luaR_classsize(const LuauClass* classdef)
 {
     uint32_t numberofstaticmembers = classdef->numberofallmembers - classdef->numberofinstancemembers;
@@ -265,6 +285,8 @@ size_t luaR_classsize(const LuauClass* classdef)
            // ... plus what it keeps about the traits it implements ...
            (classdef->numtraits * sizeof(LuauClass*)) + (classdef->numtraitinits * (sizeof(TValue) + 2 * sizeof(uint32_t))) +
            (classdef->numoverriddenconsts * sizeof(uint32_t)) +
+           // ... plus the offsets of its positional members ...
+           (classdef->positionalmembers ? classdef->numberofpositional * sizeof(uint32_t) : 0) +
            // ... plus a builtin class's fast methods.
            (classdef->fastmethods ? classdef->numberofallmembers * sizeof(luaR_FastMethod) : 0);
 }
@@ -326,7 +348,7 @@ static const Closure* luaR_callingluafrom(lua_State* L, CallInfo* from)
     return NULL;
 }
 
-static const Closure* luaR_callinglua(lua_State* L)
+const Closure* luaR_callinglua(lua_State* L)
 {
     return luaR_callingluafrom(L, L->ci);
 }
@@ -1282,6 +1304,8 @@ void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
         luaM_freearray(L, classdef->memberdefaults, classdef->numberofinstancemembers, TValue, classdef->memcat);
     if (classdef->fastmethods)
         luaM_freearray(L, classdef->fastmethods, classdef->numberofallmembers, luaR_FastMethod, classdef->memcat);
+    if (classdef->positionalmembers)
+        luaM_freearray(L, classdef->positionalmembers, classdef->numberofpositional, uint32_t, classdef->memcat);
     luaM_freegco(L, classdef, sizeof(LuauClass), classdef->memcat, page);
 }
 

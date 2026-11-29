@@ -40,6 +40,7 @@ LUAI_FUNC l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const 
 // when `onobject` is set and on the class otherwise
 LUAI_FUNC l_noret luaG_classmembererror(lua_State* L, const LuauClass* classdef, bool onobject, const TString* key);
 LUAI_FUNC l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TValue* p2);
+LUAI_FUNC l_noret luaG_positionalerror(lua_State* L, const LuauClass* classdef, int position);
 // Luwu structured runtime errors: `target` is the readonly table, when the raise site has it
 LUAI_FUNC l_noret luaG_readonlyerror(lua_State* L, const TValue* target = NULL);
 LUAI_FUNC l_noret luaG_privateaccesserror(lua_State* L, const TValue* p2, const TString* className);

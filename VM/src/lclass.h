@@ -93,6 +93,13 @@ LUAI_FUNC LuauClass* luaR_newclass(
  */
 LUAI_FUNC void luaR_sealclassshape(lua_State* L, LuauClass* classdef);
 
+/**
+ * Luwu Destructuring (rfcs/destructuring.md): makes objects of `classdef` destructurable positionally with `count`
+ * positions, for a builder to fill in `positionalmembers` before luaR_sealclassshape. Called once, for a class with a
+ * primary constructor.
+ */
+LUAI_FUNC void luaR_newpositionalmembers(lua_State* L, LuauClass* classdef, int count);
+
 // The number of bytes `classdef` owns outside its members-to-offset table, for GC accounting.
 LUAI_FUNC size_t luaR_classsize(const LuauClass* classdef);
 
@@ -164,6 +171,9 @@ LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
  * access still runs inside the same proto, whatever `self` is.
  */
 LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl);
+
+// Luwu Classes (rfcs/classes): the closure of the Luwu code a VM-internal C function acts for, or NULL
+LUAI_FUNC const Closure* luaR_callinglua(lua_State* L);
 
 // Luwu opaque values: the metafield that marks a table or userdata opaque when its value is truthy. The name isn't
 // final, so nothing else spells it.
