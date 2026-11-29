@@ -590,6 +590,27 @@ static const luaL_Reg classlib[] = {
     {nullptr, nullptr},
 };
 
+// Luwu opaque values: `class.Opaque`, the builtin trait a class implements to be opaque (luaR_isopaque). It's the same as
+//
+//     trait Opaque
+//         private final __opaque = true
+//     end
+//
+// and the trait is opaque itself, which is how luaR_implements knows it.
+static const luaR_NativeMember kOpaqueMembers[] = {
+    {LUWU_OPAQUE_MARK, NULL, LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_FINAL, NULL},
+};
+
+static void pushopaquetrait(lua_State* L)
+{
+    LuauClass* trait = luaR_newnativetrait(L, "Opaque", kOpaqueMembers, int(sizeof(kOpaqueMembers) / sizeof(kOpaqueMembers[0])));
+
+    TValue mark;
+    setbvalue(&mark, true);
+    luaR_setnativedefault(L, trait, LUWU_OPAQUE_MARK, &mark);
+    trait->isopaque = true;
+}
+
 /*
 ** Open class library
 */
@@ -613,5 +634,7 @@ int luaopen_class(lua_State* L)
         lua_setfield(L, -2, "fields");
     }
 
+    pushopaquetrait(L);
+    lua_setfield(L, -2, "Opaque");
     return 1;
 }

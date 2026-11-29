@@ -383,20 +383,29 @@ declare class: {
 )CLASS_SRC";
 
 // Luwu Traits (rfcs/classes/traits.md): a trait's value is a `trait`. `class.isinstance` never matches one, so it
-// doesn't take one either.
+// doesn't take one either. The library's closing brace is separate, so that the builtin module (getClassDefinitionSource)
+// can add `Opaque`.
 static const char* kBuiltinDefinitionClassTraitsSrc = R"CLASS_SRC(
 declare class: {
     isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
     name: @checked (o: class | object | trait) -> string,
-    fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean)
-}
+    fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean),
 )CLASS_SRC";
 
-// Luwu class reflection (rfcs/classes): the class library with `class.member`, and `class.fields` listing ClassMembers
-// (lclasslib.cpp). ClassMember is only a type: the VM makes them, and its constructor is private.
-static const char* kBuiltinDefinitionClassReflectionSrc = R"CLASS_SRC(
+static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
+
+// Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
+static const char* kBuiltinDefinitionOpaqueSrc = R"CLASS_SRC(
+trait type Opaque
+    private final __opaque: true
+end
+)CLASS_SRC";
+
+// Luwu class reflection (rfcs/classes): `class.fields` lists ClassMembers (lclasslib.cpp). ClassMember is only a type: the
+// VM makes them, and its constructor is private.
+static const char* kBuiltinDefinitionClassMemberSrc = R"CLASS_SRC(
 class type ClassMember<T>(
     public const name: string,
     public const value: Option<T>,
@@ -408,7 +417,11 @@ class type ClassMember<T>(
     public function get(self, object: unknown): T
     public function __tostring(self): string
 end
+)CLASS_SRC";
 
+// Luwu class reflection (rfcs/classes): the class library with `class.member`. Its closing brace is
+// kBuiltinDefinitionClassTraitsEnd, like the library without reflection.
+static const char* kBuiltinDefinitionClassReflectionSrc = R"CLASS_SRC(
 declare class: {
     isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
@@ -416,7 +429,6 @@ declare class: {
     name: @checked (o: class | object | trait) -> string,
     member: @checked (o: class | object, name: string) -> ClassMember<unknown>,
     fields: @checked (o: class | object) -> { ClassMember<unknown> },
-}
 )CLASS_SRC";
 
 // Luwu collections: the `collections` library's classes. The VM builds them in C++ (lcollectionslib.cpp); these are
@@ -669,7 +681,7 @@ declare Error: {
 )BUILTIN_SRC";
 
 
-std::string getBuiltinDefinitionSource()
+std::string getBuiltinDefinitionSource(bool classLibraryModule)
 {
     std::string result = kBuiltinDefinitionBaseSrc;
 
@@ -707,15 +719,21 @@ std::string getBuiltinDefinitionSource()
     bool classes = FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass;
     if (classes && !classReflectionEnabled())
     {
-        result += FFlag::LuwuTraits ? kBuiltinDefinitionClassTraitsSrc : kBuiltinDefinitionClassSrc;
+        // with traits, the library is a builtin module (getClassDefinitionSource)
+        if (!classLibraryModule && FFlag::LuwuTraits)
+            result += std::string(kBuiltinDefinitionClassTraitsSrc) + kBuiltinDefinitionClassTraitsEnd;
+        else if (!classLibraryModule)
+            result += kBuiltinDefinitionClassSrc;
     }
 
     if (resultLibraryEnabled())
         result += kBuiltinDefinitionResultSrc;
 
-    // Luwu class reflection (rfcs/classes): `ClassMember` holds an `Option`, so the class library comes after it
+    // Luwu class reflection (rfcs/classes): `ClassMember` holds an `Option`, so it and the class library come after it
     if (classes && classReflectionEnabled())
-        result += kBuiltinDefinitionClassReflectionSrc;
+        result += kBuiltinDefinitionClassMemberSrc;
+    if (classes && classReflectionEnabled() && !classLibraryModule)
+        result += std::string(kBuiltinDefinitionClassReflectionSrc) + kBuiltinDefinitionClassTraitsEnd;
 
     return result;
 }
@@ -851,6 +869,18 @@ bool collectionsLibraryEnabled()
 bool bundleLibraryEnabled()
 {
     return FFlag::LuwuClasses && FFlag::DebugLuwuBundles && FFlag::LuwuDeclareStatements;
+}
+
+bool classLibraryIsModule(SolverMode solver)
+{
+    bool flags = FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass && FFlag::LuwuTraits && FFlag::LuwuDeclareStatements;
+    return flags && solver == SolverMode::New;
+}
+
+std::string getClassDefinitionSource()
+{
+    const char* library = classReflectionEnabled() ? kBuiltinDefinitionClassReflectionSrc : kBuiltinDefinitionClassTraitsSrc;
+    return std::string(kBuiltinDefinitionOpaqueSrc) + library + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
 }
 
 std::string getCollectionsDefinitionSource()
