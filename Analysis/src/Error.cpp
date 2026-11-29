@@ -1936,6 +1936,11 @@ struct ErrorConverter
         return message;
     }
 
+    std::string operator()(const LuaIntegerUse& e) const
+    {
+        return "Luwu typechecking doesn't support Lua integers";
+    }
+
     std::string operator()(const NoTypeUse& e) const
     {
         Helpifier helpifier{e.showHelp};
@@ -2423,6 +2428,11 @@ bool Typo::operator==(const Typo& rhs) const
 bool UnreachableCodeUse::operator==(const UnreachableCodeUse& rhs) const
 {
     return use == rhs.use && name == rhs.name && reason == rhs.reason && showHelp == rhs.showHelp;
+}
+
+bool LuaIntegerUse::operator==(const LuaIntegerUse& rhs) const
+{
+    return name == rhs.name;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
@@ -3022,7 +3032,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
         e.classTy = clone(e.classTy);
     else if constexpr (std::is_same_v<T, ConstructorReadByName>)
         e.table = clone(e.table);
-    else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse>)
+    else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse> ||
+                       std::is_same_v<T, LuaIntegerUse>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)

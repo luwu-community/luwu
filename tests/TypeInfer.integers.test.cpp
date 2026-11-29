@@ -401,4 +401,36 @@ TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_code")
     checkTypewriting(*this, before, "local h: Small = integer.u8(255) - a", after);
 }
 
+// Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions get an error of their own in a Lua module, instead of an
+// unknown property of `math`
+TEST_CASE_FIXTURE(BuiltinsFixture, "lua_integer_functions_are_unsupported_in_lua_modules")
+{
+    const std::string source = R"(
+--!strict
+local a = math.tointeger(3)
+local b = math.type(1)
+local c = math.floor(1.5)
+local d = math.maxinteger
+)";
+    fileResolver.source["game/a"] = source;
+    fileResolver.source["game/b"] = source;
+    configResolver.configFiles["game/a"].language = Language::Lua;
+
+    CheckResult lua = getFrontend().check("game/a");
+    LUAU_REQUIRE_ERROR_COUNT(3, lua);
+    for (const TypeError& error : lua.errors)
+    {
+        REQUIRE(get<LuaIntegerUse>(error));
+        CHECK_EQ(toString(error), "Luwu typechecking doesn't support Lua integers");
+    }
+    CHECK_EQ(get<LuaIntegerUse>(lua.errors[0])->name, "math.tointeger");
+    CHECK_EQ(lua.errors[2].location.begin.line, 5);
+
+    // a Luwu module gets the usual unknown property
+    CheckResult luwu = getFrontend().check("game/b");
+    LUAU_REQUIRE_ERROR_COUNT(3, luwu);
+    for (const TypeError& error : luwu.errors)
+        CHECK(!get<LuaIntegerUse>(error));
+}
+
 TEST_SUITE_END();

@@ -1086,7 +1086,7 @@ TEST_CASE_FIXTURE(Fixture, "integer_literal_upstream_suffix")
     CHECK_EQ(literal->mode, IntegerMode_Dynamic);
 }
 
-// Luwu Integers (rfcs/integers.md): Luwu doesn't keep upstream Luau's `7i` for Luau modules, with or without integers
+// Luwu Integers (rfcs/integers.md): Luwu doesn't keep upstream Luau's `7i` for Luau or Lua modules, with or without integers
 TEST_CASE_FIXTURE(Fixture, "luau_integer_literals_point_at_migrating_to_luwu")
 {
     for (bool integers : {true, false})
@@ -1105,9 +1105,15 @@ TEST_CASE_FIXTURE(Fixture, "luau_integer_literals_point_at_migrating_to_luwu")
         CHECK_EQ(result.errors[0].getLocation(), Location({0, 10}, {0, 13}));
         CHECK(result.errors[1].getMessage().find("'0xffi'") != std::string::npos);
 
+        // a Lua module's message doesn't mention Luau
         ParseOptions lua;
         lua.language = Language::Lua;
-        CHECK_EQ(tryParse("return 7i", lua).errors.size(), 1);
+        ParseResult luaResult = tryParse("return 7i", lua);
+        REQUIRE_EQ(luaResult.errors.size(), 1);
+        CHECK_EQ(
+            luaResult.errors[0].getMessage(),
+            "Integers such as '7i' aren't supported in Lua modules. Consider migrating this module to Luwu to use Luwu's integers"
+        );
     }
 
     // a Luwu suffix in a Luau module is the usual Luwu-only feature error

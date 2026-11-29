@@ -4560,8 +4560,33 @@ void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
         return;
     }
 
+    // Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions get an error of their own in a Lua module, instead of
+    // an unknown property of `math`
+    if (isLuaIntegerFunction(indexName))
+    {
+        reportError(LuaIntegerUse{std::string("math.") + indexName->index.value}, indexName->location);
+        return;
+    }
+
     // If we're indexing like _.foo - foo could either be a prop or a string.
     visitExprName(indexName->expr, indexName->location, indexName->index.value, context, builtinTypes->stringType, indexName->op);
+}
+
+bool TypeChecker2::isLuaIntegerFunction(const AstExprIndexName* indexName) const
+{
+    if (module->language != Language::Lua || indexName->op != '.')
+        return false;
+
+    const AstExprGlobal* math = indexName->expr->as<AstExprGlobal>();
+    if (!math || math->name != "math")
+        return false;
+
+    for (const char* name : {"tointeger", "type", "ult", "maxinteger", "mininteger"})
+    {
+        if (indexName->index == name)
+            return true;
+    }
+    return false;
 }
 
 void TypeChecker2::indexExprMetatableHelper(AstExprIndexExpr* indexExpr, const MetatableType* metaTable, TypeId exprType, TypeId indexType)

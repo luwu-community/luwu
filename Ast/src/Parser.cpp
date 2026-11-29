@@ -8976,7 +8976,11 @@ AstExpr* Parser::parseNumber()
         // Luwu Integers (rfcs/integers.md): upstream Luau's `7i` isn't kept for Luau modules (see the RFC's Compatibility
         // section). The literal still parses when the feature is off, so nothing after it cascades.
         bool luauInteger = suffix->upstream && options.language != Language::Luwu;
-        if (luauInteger)
+        if (luauInteger && options.language == Language::Lua)
+            report(
+                start, "Integers such as '%s' aren't supported in Lua modules. Consider migrating this module to Luwu to use Luwu's integers", written.c_str()
+            );
+        else if (luauInteger)
             report(
                 start,
                 "Luau integers such as '%s' are no longer supported by the Luwu VM nor by Luau. Consider migrating this module to "

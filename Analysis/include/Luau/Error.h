@@ -720,6 +720,15 @@ struct UnreachableCodeUse
 // Luwu: the first call or index of a local whose type couldn't be worked out (`*error-type*`), usually because of an
 // error in its declaration. Every other use of the local gets a note (`Module::notes`) pointing at that error.
 // Upstream says nothing: an error type stands for an error already reported.
+// Luwu Integers (rfcs/integers.md): a Lua module reading one of Lua 5.3's integer functions (`math.tointeger`,
+// `math.type`, ...), which neither Luau nor Luwu has
+struct LuaIntegerUse
+{
+    std::string name;
+
+    bool operator==(const LuaIntegerUse& rhs) const;
+};
+
 struct NoTypeUse
 {
     ImproperUse use = ImproperUse::Call;
@@ -1041,7 +1050,8 @@ using TypeErrorData = Variant<
     ConstructorReadByName,
     Typo,
     UnreachableCodeUse,
-    NoTypeUse>;
+    NoTypeUse,
+    LuaIntegerUse>;
 
 struct TypeErrorSummary
 {

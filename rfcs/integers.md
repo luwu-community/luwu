@@ -907,6 +907,10 @@ implementations depending on the module's language, and tracking which values a 
 literal syntax wouldn't keep existing Luau code working either, because Luau code can't use arithmetic operators on
 integers at all and does everything through the `integer` library.
 
+In a Lua module, `7i` is "Integers such as '7i' aren't supported in Lua modules. Consider migrating this module to Luwu
+to use Luwu's integers", and reading one of Lua 5.3's integer functions (`math.tointeger`, `math.type`, `math.ult`,
+`math.maxinteger`, `math.mininteger`) is the type error "Luwu typechecking doesn't support Lua integers".
+
 ## Drawbacks
 
 - **VM complexity:** every arithmetic and comparison instruction checks for integers on its slow path; this means integers
