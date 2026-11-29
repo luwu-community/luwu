@@ -1123,11 +1123,11 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     }
 
     // Luwu Traits (rfcs/classes/traits.md): a metamethod of the class value itself
-    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD)
+    if (LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(LUAU_INSN_B(insn)))
     {
         TValue* name = VM_KV(aux);
         LUAU_ASSERT(ttisstring(name));
-        luaR_addvaluemetamethod(L, classvalue(ra), tsvalue(name), rc);
+        luaR_addvaluemetamethod(L, classvalue(ra), tsvalue(name), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD);
         return pc;
     }
 

@@ -5962,11 +5962,15 @@ TEST_CASE_FIXTURE(ClassesFixture, "static_members_and_object_fields_share_names"
             public static count = "total"
             public count = 5
             private static __ok = false
-            public __ok = true
+            private __ok = true
 
             public function bump(self): number
                 self.count += 1
                 return self.count
+            end
+
+            public function oks(self)
+                return Counter.__ok, self.__ok
             end
         end
 
@@ -5981,12 +5985,12 @@ TEST_CASE_FIXTURE(ClassesFixture, "static_members_and_object_fields_share_names"
         local c = Counter()
         local a = Counter.count
         local b = c.count
-        local d = c.__ok
+        local g, d = c:oks()
         local e = Box.tally
         local f = Box().tally
         Counter.count = "more"
         c.count = 6
-        local g = Counter.__ok
+        local h = c.__ok
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
@@ -5995,15 +5999,69 @@ TEST_CASE_FIXTURE(ClassesFixture, "static_members_and_object_fields_share_names"
     CHECK_EQ("boolean", toString(requireType("d")));
     CHECK_EQ("string", toString(requireType("e")));
     CHECK_EQ("number", toString(requireType("f")));
-    // the static `__ok` is private
-    CHECK_EQ(result.errors[0].location.begin.line, 29);
+    CHECK_EQ("boolean", toString(requireType("g")));
+    // `__ok` is private
+    CHECK_EQ(result.errors[0].location.begin.line, 33);
 
     const char* typed = "class Counter\n"
-                        "    static count = \"total\"\n"
-                        "    count = 5\n"
-                        "    __ok = true\n"
+                        "    private static count = \"total\"\n"
+                        "    private count = 5\n"
+                        "    private __ok = true\n"
                         "end";
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
+}
+
+// Luwu Classes (rfcs/classes): a private `__tostring` can't be read by name outside its class, like any private member
+TEST_CASE_FIXTURE(ClassesFixture, "private_metamethods_are_private_members")
+{
+    CheckResult result = check(R"(
+        class Locked
+            private key = "hunter2"
+
+            private function __tostring(self): string
+                return self.key
+            end
+
+            public function describe(self): string
+                return self:__tostring()
+            end
+        end
+
+        local locked = Locked()
+        local text = tostring(locked)
+        local inside = locked:describe()
+        local read = locked.__tostring
+        local called = locked:__tostring()
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    for (const TypeError& error : result.errors)
+        CHECK(get<PrivatePropertyAccess>(error));
+    CHECK_EQ(result.errors[0].location.begin.line, 16);
+    CHECK_EQ(result.errors[1].location.begin.line, 17);
+
+    const char* typed = "class Locked\n"
+                        "    private key = 1\n"
+                        "    private __ok = false\n"
+                        "    private function __tostring(self): string\n"
+                        "        return \"locked\"\n"
+                        "    end\n"
+                        "end";
+    checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
+}
+
+// Luwu Classes (rfcs/classes): `?` reads a private `__ok` itself, so a class with nothing else is still a usable value
+TEST_CASE_FIXTURE(ClassesFixture, "a_private_ok_field_makes_a_class_usable")
+{
+    CheckResult result = check(R"(
+        class Timeout
+            private __ok = false
+        end
+
+        local timeout = Timeout()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a trait's scoped fields are read through the trait, and a class gives one its value

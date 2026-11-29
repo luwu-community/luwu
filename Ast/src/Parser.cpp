@@ -3754,6 +3754,57 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         return false;
     };
 
+    // Luwu Classes (rfcs/classes): a name the language gives a meaning may only have the access specifier its registry entry
+    // allows (ClassMemberName::access). `body` is the function's, or null for a field.
+    auto checkSpecialNameAccess = [&](const ClassMemberName& special,
+                                      const AstName& name,
+                                      const Location& nameLocation,
+                                      AstClassMemberVisibility visibility,
+                                      const std::optional<Location>& qualifierLocation,
+                                      AstClassMemberPlacement placement,
+                                      AstExprFunction* body)
+    {
+        bool isPrivate = visibility == AstClassMemberVisibility::Private;
+
+        if (special.access == ClassMemberNameAccess::Public && isPrivate && qualifierLocation)
+        {
+            // the method to write instead, with the operator's parameters
+            std::string params;
+            for (size_t i = 0; body && i < body->args.size; ++i)
+                params += std::string(i > 0 ? ", " : "") + body->args.data[i]->name.value;
+            if (body && body->vararg)
+                params += body->args.size > 0 ? ", ..." : "...";
+
+            report(
+                *qualifierLocation,
+                "Operator overload '%s' may not be 'private'; use 'public' explicitly or by omitting an access specifier. If you need "
+                "to enforce private access, write a 'private function %s(%s)' instead",
+                name.value,
+                name.value + 2,
+                params.c_str()
+            );
+        }
+        else if (special.access == ClassMemberNameAccess::Private && !isPrivate)
+        {
+            // a field on the class value is the class's okness, and a field of each object the object's
+            bool onClassValue = placement != AstClassMemberPlacement::Default;
+            const char* modifier = onClassValue ? toString(placement) : "";
+            const char* space = onClassValue ? " " : "";
+            const char* changes = onClassValue ? "your class changes" : "objects of your class change";
+
+            Location where = qualifierLocation ? *qualifierLocation : nameLocation;
+            report(
+                where,
+                "The '%s' field or function must be 'private'; consider 'private %s%sconst %s = false' unless %s ok-status over time",
+                name.value,
+                modifier,
+                space,
+                name.value,
+                changes
+            );
+        }
+    };
+
     // Members without an access specifier, collected while parsing the body. Whether they are errors
     // depends on whether any other member has a specifier, which is only known once the whole class is
     // parsed (see the all-or-nothing check after the body, rfcs/classes).
@@ -4236,6 +4287,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool fieldName = special && special->kind == ClassMemberNameKind::Field;
             if (strncmp(propName->name.value, "__", 2) == 0 && !fieldName && !qualifiedTrait)
                 report(propName->location, "%s fields cannot start with '__'", isTrait ? "Trait" : "Class");
+            else if (fieldName && !qualifiedTrait)
+                checkSpecialNameAccess(*special, propName->name, propName->location, visibility, qualifierLocation, placement, nullptr);
 
             if (expectLocation && equalsLocation)
                 report(*equalsLocation, "Expected fields can't have default values");
@@ -4398,6 +4451,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // Luwu Classes (rfcs/classes): a function name the language gives a meaning, which the VM looks up itself
             const ClassMemberName* special = findClassMemberName(name.name.value);
             bool specialName = special && special->kind != ClassMemberNameKind::Field && special->kind != ClassMemberNameKind::Internal;
+            if (specialName && !scopedOrQualified)
+                checkSpecialNameAccess(*special, name.name, name.location, visibility, qualifierLocation, placement, body);
 
             // Luwu Traits (rfcs/classes/traits.md): the VM finds these where they always are, so a placement modifier can only
             // restate the one a name already has (`traitonly function __create`)
