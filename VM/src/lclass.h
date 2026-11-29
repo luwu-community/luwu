@@ -392,6 +392,10 @@ LUAI_FUNC LuauClass* luaR_newnativewith(
 // constant default `value`, before anything constructs or implements it
 LUAI_FUNC void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const char* name, const TValue* value);
 
+// Luwu builtin classes: a member listed with this as its method is the value `false` on every object instead of a
+// method. Luwu ok operators: `Err` and the error variants give `__ok` this way, so testing them calls nothing.
+LUAI_FUNC int luaR_falsemember(lua_State* L);
+
 // Luwu builtin classes: a builtin class value's `__tostring`, which prints it like a primitive, by name and without an
 // address. Builtin libraries list it as a static member (luaR_NativeMember).
 LUAI_FUNC int luaR_builtinclasstostring(lua_State* L);

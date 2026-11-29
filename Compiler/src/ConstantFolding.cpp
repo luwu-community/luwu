@@ -762,6 +762,13 @@ struct TableMutationTracker : AstVisitor
         return true;
     }
 
+    bool visit(AstStatOkAssign* node) override
+    {
+        markEscaped(node->value);
+        markEscapedTableIndex(node->var, true);
+        return true;
+    }
+
     bool visit(AstStatFunction* node) override
     {
         // Adding a method on a table mutates it
@@ -1197,6 +1204,27 @@ struct ConstantVisitor : AstVisitor
         {
             // Luwu try expressions: a new result object every time, never a constant
             analyze(expr->expr);
+        }
+        else if (AstExprOkStep* expr = node->as<AstExprOkStep>())
+        {
+            analyze(expr->expr);
+        }
+        else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
+        {
+            analyze(expr->expr);
+        }
+        else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
+        {
+            analyze(expr->expr);
+        }
+        else if (AstExprOkCoalesce* expr = node->as<AstExprOkCoalesce>())
+        {
+            // Luwu ok operators: only nil isn't ok. No constant has an `__ok`.
+            Constant left = analyze(expr->left);
+            Constant right = analyze(expr->right);
+
+            if (left.type != Constant::Type_Unknown)
+                result = left.type == Constant::Type_Nil ? right : left;
         }
         else
         {

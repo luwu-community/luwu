@@ -74,6 +74,8 @@ const char* const luaT_eventname[] = {
 
     "__push",
     "__pop",
+
+    "__ok",
 };
 // clang-format on
 
