@@ -3703,6 +3703,24 @@ static LuauClass* luaR_newnative(
     classdef->memberflags[initslot] = 0;
     setnvalue(luaH_setstr(L, classdef->memberstooffset, initname), double(initslot));
 
+    // Luwu Destructuring (rfcs/destructuring.md): fields flagged LBC_CLASSMEMBER_POSITIONAL are read by `.(a, b)`, in
+    // the order of their offsets
+    int numpositional = 0;
+    for (uint32_t idx = 0; idx < numfields; idx++)
+        numpositional += (members[idx].flags & LBC_CLASSMEMBER_POSITIONAL) != 0;
+
+    if (numpositional > 0)
+    {
+        luaR_newpositionalmembers(L, classdef, numpositional);
+
+        int position = 0;
+        for (uint32_t idx = 0; idx < numfields; idx++)
+        {
+            if (members[idx].flags & LBC_CLASSMEMBER_POSITIONAL)
+                classdef->positionalmembers[position++] = idx;
+        }
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape, which blocks reads through a trait
     classdef->istrait = istrait;
     luaR_sealclassshape(L, classdef);
