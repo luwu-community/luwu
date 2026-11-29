@@ -113,6 +113,13 @@ construction, since the collector can free a class before its objects. The destr
 the state is closed. It also runs for an object whose construction raised, which is why the data starts zeroed. Like a userdata destructor, it runs
 during a sweep and must not call into Luwu.
 
+### Fields by slot
+
+Formats and other code that serializes a class it doesn't know read an object's fields by slot. `lua_getfieldcount` gives the number of field
+slots of a class or object, and `lua_getfieldinfo(L, idx, slot)` pushes a slot's name and returns its flags (`CONST`, `PRIVATE`, `FINAL`), or
+`-1` for a slot without a name. `lua_getfieldslot` and `lua_setfieldslot` read and write an object's field by slot. Like every C access, they
+ignore `private` and `const`, so a format checks `lua_isopaque` first and refuses an opaque value.
+
 ### Checking `self`
 
 A method checks its receiver with `luaL_checknativeobject(L, 1, namespace, name)`. It raises Luwu's usual argument error when the value isn't an
@@ -199,6 +206,11 @@ LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
 LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
 LUA_API void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name);
 LUA_API void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name);
+LUA_API int lua_getfieldcount(lua_State* L, int idx);
+LUA_API int lua_getfieldinfo(lua_State* L, int idx, int slot);
+LUA_API int lua_getfieldslot(lua_State* L, int idx, int slot);
+LUA_API void lua_setfieldslot(lua_State* L, int idx, int slot);
+LUA_API int lua_isopaque(lua_State* L, int idx);
 LUA_API void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor);
 LUA_API void* lua_tonativeobject(lua_State* L, int idx);
 LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename, const char* name);
@@ -234,4 +246,4 @@ This only adds C API. Luau code can't tell a native class from a user class, and
 - Static values, like `Duration.ZERO`: today a class's static members can only be functions.
 - How `implements` arguments reach `lua_implementtraits`, and how a native class computes a trait's computed fields.
 - The `shared` and `scoped` placements, and `traitonly` functions besides `__implemented` and `__needs`.
-- Reading and writing fields by slot from C, for formats that serialize objects.
+- Constructing an object from C without running its `__init`, for formats that fill one field by field.
