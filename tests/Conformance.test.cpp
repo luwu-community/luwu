@@ -6170,6 +6170,20 @@ static std::string newNativeClassError(lua_State* L, const NativeClassCall& call
     return message;
 }
 
+// Builds a class of 15 methods from a C function, whose frame has only the room every C function gets (LUA_MINSTACK)
+static int newManyMethodClass(lua_State* L)
+{
+    static const char* const names[] = {"m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15"};
+    lua_ClassMember members[15];
+    for (int i = 0; i < 15; i++)
+    {
+        members[i] = {names[i], LUA_CLASSMEMBER_METHOD};
+        lua_pushcfunction(L, nativeCounterZero, names[i]);
+    }
+    lua_newclass(L, "@test/stack", "Many", members, 15, 0);
+    return 1;
+}
+
 // Luwu Native Classes (rfcs/native-classes.md): a class an embedder builds through lua_newclass is a class like any other
 TEST_CASE("NativeClassesCApi")
 {
@@ -6238,6 +6252,13 @@ TEST_CASE("NativeClassesCApi")
         REQUIRE(runNativeClassSource(L, "return pcall(Counter().bump, {})", 2) == LUA_OK);
         CHECK(!lua_toboolean(L, -2));
         CHECK(strstr(lua_tostring(L, -1), "@test/counting.Counter expected") != nullptr);
+    }
+
+    SUBCASE("Building a class needs no stack room past its functions")
+    {
+        lua_pushcfunction(L, newManyMethodClass, "newManyMethodClass");
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK(lua_isclass(L, -1));
     }
 
     SUBCASE("Bad names, namespaces and members raise")

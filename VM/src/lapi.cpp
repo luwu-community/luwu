@@ -2166,7 +2166,9 @@ static void newnativeclass(
     int firstfunction = cast_int(L->top - L->base) - numfunctions;
 
     // A VM registers each `typeof` id once
+    // the copies of the functions, the id and the member buffer, past whatever room the caller's frame had
     luaD_checkstack(L, numfunctions + 2);
+    expandstacklimit(L, L->top + numfunctions + 2);
     luaO_pushfstring(L, "%s.%s", namespacename, name);
     TString* id = tsvalue(L->top - 1);
     global_State* g = L->global;
