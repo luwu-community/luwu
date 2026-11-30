@@ -5910,8 +5910,119 @@ TEST_CASE_FIXTURE(ClassesFixture, "member_placements_are_typed")
     CHECK_EQ(toString(result.errors[3]), "'MAX' is a const field of class 'Cat' and can't be assigned");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): an `inherit(...)` pattern no keyword spells gives each reader it names the member,
+// and only those
+TEST_CASE_FIXTURE(ClassesFixture, "inherit_patterns_are_typed")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Pokeable
+            inherit(own & objects) able = true
+            inherit(classes) made = 0
+            inherit(classes & objects) kind = "poke"
+
+            inherit(objects) function poke(self): string
+                return "poked"
+            end
+
+            inherit(classes) function make(): string
+                return "made"
+            end
+        end
+
+        class Poker implements Pokeable
+            inherit(objects) function jab(self): string
+                return "jab"
+            end
+        end
+
+        local poker = Poker()
+        local a = poker.able
+        local b = Pokeable.able
+        local c = Poker.made
+        local d = Poker.kind
+        local e = poker.kind
+        local f = poker:poke()
+        local g = Poker.make()
+        local h = poker:jab()
+        local _ = Poker.jab
+        local _ = Poker.poke
+        local _ = Pokeable.made
+        local _ = Pokeable.poke
+        local _ = poker.made
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    CHECK_EQ("boolean", toString(requireType("a")));
+    CHECK_EQ("boolean", toString(requireType("b")));
+    CHECK_EQ("number", toString(requireType("c")));
+    CHECK_EQ("string", toString(requireType("d")));
+    CHECK_EQ("string", toString(requireType("e")));
+    CHECK_EQ("string", toString(requireType("f")));
+    CHECK_EQ("string", toString(requireType("g")));
+    CHECK_EQ("string", toString(requireType("h")));
+
+    // the class value doesn't have a member only objects read, the trait's value one without `own`, and objects one without
+    // `objects`
+    for (size_t i = 0; i < 5; ++i)
+    {
+        CHECK_EQ(result.errors[i].location.begin.line, 30 + i);
+        CHECK(get<UnknownProperty>(result.errors[i]));
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `inherit(traits)` gives every trait needing the declaring one, through any chain, the
+// member on its value. A class method's `Self` there is `trait<Trait>`, which those traits' values are.
+TEST_CASE_FIXTURE(ClassesFixture, "inherit_traits_members_reach_needing_traits")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait TreeParser
+            inherit(traits) name = "tree"
+
+            inherit(traits) function parse(Self, text: string): string
+                return `{Self.name} {text}`
+            end
+        end
+
+        trait Json needs TreeParser
+        end
+
+        trait Luwon needs Json
+        end
+
+        class Doc implements Json
+        end
+
+        local a = Json:parse("x")
+        local b = Luwon.name
+        local _ = TreeParser.name
+        local _ = Doc.name
+
+        trait A inherit(traits) x = 1 end
+        trait B inherit(traits) x = 2 end
+        trait C needs A, B end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ("string", toString(requireType("a")));
+    CHECK_EQ("string", toString(requireType("b")));
+
+    // two needed traits giving the same member leave the needing trait to choose, reported as the needs are resolved
+    CHECK_EQ(result.errors[0].location.begin.line, 25);
+    CHECK(toString(result.errors[0]).find("gets 'x' from both") != std::string::npos);
+
+    // only the traits that need TreeParser have its members: not TreeParser itself, nor the classes implementing them
+    CHECK_EQ(result.errors[1].location.begin.line, 20);
+    CHECK(get<UnknownProperty>(result.errors[1]));
+    CHECK_EQ(result.errors[2].location.begin.line, 21);
+    CHECK(get<UnknownProperty>(result.errors[2]));
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait's `static` and `shared` members land on implementing classes, and its
-// `traitonly` ones stay on the trait
+// `own` ones stay on the trait
 TEST_CASE_FIXTURE(ClassesFixture, "trait_member_placements_reach_implementing_classes")
 {
     ScopedFastFlag _{FFlag::LuwuTraits, true};
@@ -5920,8 +6031,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_member_placements_reach_implementing_cl
         trait Animal
             shared sound = "..."
             static registry: { string } = {}
-            traitonly hooks = 0
-            traitonly function count(): number
+            own hooks = 0
+            own function count(): number
                 return Animal.hooks
             end
         end
@@ -6192,7 +6303,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "value_metamethods_are_typed")
         end
 
         trait Json
-            traitonly function __tostring(trait)
+            own function __tostring(trait)
                 return "json"
             end
         end
@@ -6276,10 +6387,28 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_member_placements")
     const char* inTrait = "trait Codec\n"
                           "    expect class to override name: string\n"
                           "    expect trait to override scoped function encode(self): string\n"
-                          "    traitonly registry = {}\n"
+                          "    own registry = {}\n"
                           "    shared final kind = \"codec\"\n"
                           "end";
     checkTypewriting(*this, before, inTrait, kTraitTypewriterAfter);
+
+    const char* inherited = "trait Counter\n"
+                            "    inherit(own & classes) count = 0\n"
+                            "    inherit(own & classes & objects) function describe(self): string\n"
+                            "        return \"counter\"\n"
+                            "    end\n"
+                            "    inherit = 1\n"
+                            "end";
+    checkTypewriting(*this, before, inherited, kTraitTypewriterAfter);
+
+    // next to the parentheses of a primary constructor and a function
+    const char* inheritedInClass = "class Cat(name: string)\n"
+                                   "    inherit(own & objects) species = \"Felis catus\"\n"
+                                   "    inherit(classes) function make(name: string): Cat\n"
+                                   "        return Cat(name)\n"
+                                   "    end\n"
+                                   "end";
+    checkTypewriting(*this, before, inheritedInClass, kTraitTypewriterAfter);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a scoped field is written qualified, each object's through an object and a
@@ -6695,23 +6824,253 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_scoped_functions_and_qualified_implemen
         end
 
         local c = Cat("tom")
-        local a = Json.encode(1)
         local b = c:Json:serialize()
         local d = c:Json:tag()
         local e = Cat:Json.encode(2)
         local f: number = c:Json:tag()
         local g = c:serialize()
+        local h = Json.encode(1)
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(2, result);
-    CHECK_EQ(toString(requireType("a")), "string");
+    // a scoped member belongs to the class: neither the class's objects nor the trait read it unqualified
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
     CHECK_EQ(toString(requireType("b")), "string");
     CHECK_EQ(toString(requireType("d")), "string");
     CHECK_EQ(toString(requireType("e")), "string");
-    CHECK_EQ(result.errors[0].location.begin.line, 28);
+    CHECK_EQ(result.errors[0].location.begin.line, 27);
     CHECK(get<TypeMismatch>(result.errors[0]));
-    CHECK_EQ(result.errors[1].location.begin.line, 29);
+    CHECK_EQ(result.errors[1].location.begin.line, 28);
     CHECK(get<UnknownProperty>(result.errors[1]));
+    CHECK_EQ(result.errors[2].location.begin.line, 29);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a scoped member that shares its name with an unscoped one is only read qualified
+TEST_CASE_FIXTURE(ClassesFixture, "scoped_members_share_names_with_unscoped_ones")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Json
+            static function encode(value: unknown): string
+                return "entry"
+            end
+
+            scoped function encode(self, indent: number): boolean
+                return true
+            end
+
+            tag = 1
+            scoped tag = "scoped"
+        end
+
+        class Cat(public name: string) implements Json
+            public function Json.encode(self, indent: number): boolean
+                return indent > 0
+            end
+        end
+
+        local cat = Cat("tom")
+        local entry = Json.encode(cat)
+        local hook = cat:Json:encode(2)
+        local field = cat.tag
+        local scopedField = cat:Json.tag
+        local wrong = cat:Json:encode("x")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(toString(requireType("entry")), "string");
+    CHECK_EQ(toString(requireType("hook")), "boolean");
+    CHECK_EQ(toString(requireType("field")), "number");
+    CHECK_EQ(toString(requireType("scopedField")), "string");
+    CHECK_EQ(result.errors[0].location.begin.line, 25);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+
+    const char* typed = "trait Json\n"
+                        "    static function encode(value) end\n"
+                        "    scoped function encode(self) end\n"
+                        "end";
+    checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait gives a trait it needs its versions of that trait's scoped members, which
+// are checked like a class's
+TEST_CASE_FIXTURE(ClassesFixture, "traits_provide_scoped_members_of_traits_they_need")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Format
+            expect scoped shared tag: string
+            scoped function detect(value: unknown): boolean
+                return false
+            end
+        end
+
+        trait Unrelated
+        end
+
+        trait Pet needs Format
+            shared Format.tag = "pet"
+            function Format.detect(value: unknown): boolean
+                return value == "pet"
+            end
+        end
+
+        trait Wrong needs Format
+            shared Format.tag = 1
+            function Format.detect(value: unknown): string
+                return ""
+            end
+            function Unrelated.x()
+            end
+        end
+
+        class Hamster implements Pet
+        end
+
+        local tag = Hamster():Format.tag
+        local detected = Hamster:Format.detect("pet")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(toString(requireType("tag")), "string");
+    CHECK_EQ(toString(requireType("detected")), "boolean");
+    // the trait's version has to fit the scoped member, and a trait implements only the traits it needs
+    CHECK_EQ(result.errors[0].location.begin.line, 23);
+    CHECK(toString(result.errors[0]).find("has to need 'Unrelated'") != std::string::npos);
+    CHECK_EQ(result.errors[1].location.begin.line, 19);
+    CHECK(get<TypeMismatch>(result.errors[1]));
+    CHECK_EQ(result.errors[2].location.begin.line, 20);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a qualified call of a trait's class method through a class has that class for
+// `Self`, scoped or not
+TEST_CASE_FIXTURE(ClassesFixture, "qualified_class_methods_have_the_receivers_class_for_self")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        trait Maker
+            scoped function make(Self, n: number): Self
+                return Self:Maker:make(n)
+            end
+
+            function build(Self): Self
+                return Self:build()
+            end
+        end
+
+        class User(public n: number) implements Maker
+        end
+
+        class Strict(public n: number) implements Maker
+            public function Maker.make(Self, n: string): Strict
+                return Strict(1)
+            end
+        end
+
+        local made = User:Maker:make(1)
+        local built = User:Maker:build()
+    )");
+
+    // a class's own version is checked without its `Self` parameter, as an override is without `self`
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 15);
+    CHECK_EQ(toString(requireType("made")), "User");
+    CHECK_EQ(toString(requireType("built")), "User");
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a class implements the scoped functions of a trait from another module, whose
+// value doesn't have them
+TEST_CASE_FIXTURE(ClassesFixture, "qualified_implementations_of_a_required_traits_scoped_functions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        export trait Json
+            scoped function serialize(self, indent: number): string
+                return ""
+            end
+        end
+    )";
+
+    fileResolver.source["game/B"] = R"(
+        local A = require(game.A)
+        class Cat implements A.Json
+            function A.Json.serialize(self, indent: number): string
+                return "cat"
+            end
+        end
+        local text = Cat():A.Json:serialize(2)
+    )";
+
+    CheckResult result = getFrontend().check("game/B");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `Trait:Self.name` and `Trait:Trait.name` read the trait's own version of a scoped
+// member
+TEST_CASE_FIXTURE(ClassesFixture, "self_qualified_reads_get_the_traits_version")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Move
+            scoped function up(self, height: number): string
+                return "up"
+            end
+
+            scoped shared ceiling = 100
+            scoped legs = 2
+
+            expect scoped function down(self): string
+        end
+
+        trait Hover
+        end
+
+        class Boeing747(public name: string) implements Move
+            public function Move.up(self, height: number): string
+                return Move:Self.up(self, height)
+            end
+
+            public function Move.down(self): string
+                return "landing"
+            end
+        end
+
+        local plane = Boeing747("jumbo")
+        local base = Move:Move.up(plane, 3)
+        local ceiling = Move:Self.ceiling
+        local other = Hover:Move.up
+        local expected = Move:Self.down
+        local each = Move:Self.legs
+        Move:Self.ceiling = 1
+        local wrong = Move:Self.up(plane, "high")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    CHECK_EQ(toString(requireType("base")), "string");
+    CHECK_EQ(toString(requireType("ceiling")), "number");
+    CHECK_EQ(result.errors[0].location.begin.line, 28);
+    CHECK(toString(result.errors[0]).find("own scoped members") != std::string::npos);
+    CHECK_EQ(result.errors[1].location.begin.line, 29);
+    CHECK(toString(result.errors[1]).find("no version of it") != std::string::npos);
+    CHECK_EQ(result.errors[2].location.begin.line, 30);
+    CHECK(toString(result.errors[2]).find("field of each object") != std::string::npos);
+    CHECK_EQ(result.errors[3].location.begin.line, 31);
+    CHECK(toString(result.errors[3]).find("can't be written") != std::string::npos);
+    CHECK_EQ(result.errors[4].location.begin.line, 32);
+    CHECK(get<TypeMismatch>(result.errors[4]));
+
+    const char* before = "trait Move\n"
+                         "    scoped function up(self): string return \"up\" end\n"
+                         "end\n";
+    checkTypewriting(*this, before, "local up = Move:Self.up", kTraitTypewriterAfter);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): what a class's qualified implementations and a trait's `needs` have to agree with

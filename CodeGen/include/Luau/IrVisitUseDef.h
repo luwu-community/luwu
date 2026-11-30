@@ -204,8 +204,10 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         visitor.defRange(vmRegOp(OP_B(inst)), 3);
         break;
     case IrCmd::FALLBACK_INITTRAITS:
-        visitor.use(OP_C(inst));
+        // the count, the object and the arguments; then the count again and the call frame
+        visitor.useRange(vmRegOp(OP_B(inst)), 2 + function.intOp(OP_D(inst)));
         visitor.def(OP_B(inst));
+        visitor.defRange(vmRegOp(OP_C(inst)), 2 + function.intOp(OP_D(inst)));
         break;
     case IrCmd::FALLBACK_PRESIZETABLE:
     {
@@ -251,6 +253,12 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
                 visitor.useRange(ra + 3, count);
 
             visitor.defRange(ra, 3);
+        }
+        else if (form == LBC_NEWOBJECT_APPLY)
+        {
+            // finishes the instance already in ra, reading its argument from the register above
+            visitor.useRange(ra, 1 + count);
+            visitor.def(OP_B(inst));
         }
         else
         {

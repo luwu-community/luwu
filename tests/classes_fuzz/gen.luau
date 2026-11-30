@@ -164,7 +164,7 @@ type Trait = {
     tostring: boolean,
     -- has a `__implemented` hook, which logs `<trait>:<class>` in `shared.hooks` for each class implementing it
     hooked: boolean,
-    -- has a `shared` field `t<i>_sh`, a `static` field `t<i>_st` next to an object field of the same name, a `traitonly`
+    -- has a `shared` field `t<i>_sh`, a `static` field `t<i>_st` next to an object field of the same name, a `own`
     -- field `t<i>_to`, and `scoped` fields `t<i>_sc` and `t<i>_sb` (a table each object computes), with values from `i`
     placed: boolean,
     implementors: { Cls },
@@ -1586,7 +1586,7 @@ const function generate(seed: number): (string, string)
             table.insert(out, `    public shared t{t.index}_sh = {t.index * 10}`)
             table.insert(out, `    public static t{t.index}_st = {t.index}`)
             table.insert(out, `    public t{t.index}_st = {t.index + 1000}`)
-            table.insert(out, `    public traitonly t{t.index}_to = {t.index}`)
+            table.insert(out, `    public own t{t.index}_to = {t.index}`)
             table.insert(out, `    public scoped t{t.index}_sc = {t.index * 100}`)
             table.insert(out, `    public scoped shared t{t.index}_ss = {t.index * 1000}`)
             table.insert(out, `    public scoped t{t.index}_sb = \{ {t.index} }`)

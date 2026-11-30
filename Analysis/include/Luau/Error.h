@@ -209,6 +209,8 @@ struct UnknownProperty
     Language language = Language::Luwu;
     // Luwu Classes (rfcs/classes): `table` is a class value and `key` is a field of its objects (`Paint.gloss`)
     bool fieldOfItsObjects = false;
+    // Luwu Traits (rfcs/classes/traits.md): that member of its objects is a function only objects call (`inherit(objects)`)
+    bool functionOfItsObjects = false;
     // Luwu Traits (rfcs/classes/traits.md): `key` names a trait the object's class implements (`cat.Animal`), so the help
     // suggests a trait-scoped read (`cat:Animal.species`)
     bool traitScoped = false;

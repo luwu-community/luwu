@@ -97,6 +97,10 @@ struct ClassDeclRecord
     // member may share its name with an object field
     DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
 
+    // Luwu Traits (rfcs/classes/traits.md): the types of a trait's scoped members, which may share their names with
+    // unscoped ones
+    DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
+
     // Luwu Traits (rfcs/classes/traits.md): the types of the class or trait value's own metamethods (`function
     // __tostring(Self)`), which are in the value's metatable rather than members
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
@@ -220,6 +224,9 @@ struct ConstraintGenerator
     DenseHashMap<AstExpr*, Inference> inferredExprCache{nullptr};
 
     DenseHashMap<AstLocal*, std::unique_ptr<ClassDeclRecord>> classDeclRecords{nullptr};
+    // Luwu Traits (rfcs/classes/traits.md): a trait's class methods only the traits needing it get (`inherit(traits)` without
+    // `classes`), whose `Self` is `trait<Trait>` (TraitInfo::implementorTrait)
+    DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
 
     DcrLogger* logger;
 
@@ -556,6 +563,14 @@ private:
     Inference check(const ScopePtr& scope, AstExprGlobal* global);
     Inference checkIndexName(const ScopePtr& scope, const RefinementKey* key, AstExpr* indexee, const std::string& index, Location indexLocation);
     Inference check(const ScopePtr& scope, AstExprIndexName* indexName);
+    TypeId qualifiedMemberFor(
+        const ScopePtr& scope,
+        AstExprIndexName* indexName,
+        TypeId trait,
+        TypeId member,
+        TypeId receiver,
+        bool scoped
+    );
     Inference check(const ScopePtr& scope, AstExprIndexExpr* indexExpr);
     Inference check(const ScopePtr& scope, AstExprFunction* func, std::optional<TypeId> expectedType, bool generalize);
     Inference check(const ScopePtr& scope, AstExprUnary* unary);
