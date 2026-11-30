@@ -215,6 +215,24 @@ static bool onDeclaringValue(const AstStatClass* decl, uint8_t bits)
 }
 
 
+// Luwu Traits (rfcs/classes/traits.md): whether a trait defines a member `name` that its own value reads (`own`)
+static bool definesOwnMember(const AstStatClass* trait, const std::string& name)
+{
+    for (const AstClassMember& member : trait->members)
+    {
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        const AstClassMethod* method = member.get_if<AstClassMethod>();
+        bool expected = prop ? prop->expectLocation.has_value() : method->expectLocation.has_value();
+        const char* memberName = prop ? prop->name.value : method->functionName.value;
+        uint8_t bits = prop ? classPlacementBits(*prop) : classPlacementBits(*method);
+
+        if (!expected && name == memberName && (bits & AstClassInherit_Own))
+            return true;
+    }
+
+    return false;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): where a class or trait declares a member `name` it provides, rather than expects
 static std::optional<Location> providedMemberLocation(const AstStatClass* decl, const std::string& name)
 {
@@ -2258,6 +2276,34 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
 
         pushNeeds(traitType, std::nullopt);
 
+        // `expect trait to implement own`: each trait this one needs directly may ask it to define a member as its own
+        for (TypeId listed : traitType->implementedTraits)
+        {
+            const ExternType* neededType = get<ExternType>(traitTemplateOf(listed));
+            if (!neededType || !neededType->traitInfo)
+                continue;
+
+            const ExternType::TraitInfo& neededInfo = *neededType->traitInfo;
+            for (const auto& [name, optional] : neededInfo.expectations)
+            {
+                auto target = neededInfo.expectTargets.find(name);
+                bool ownExpectation = neededInfo.traitOnly.count(name) && target != neededInfo.expectTargets.end() &&
+                                      target->second == ExternType::TraitInfo::Provider::Trait;
+                if (!ownExpectation || definesOwnMember(trait, name))
+                    continue;
+
+                reportError(
+                    location,
+                    GenericError{format(
+                        "Define 'own %s' in trait '%s': trait '%s', which it needs, expects it",
+                        name.c_str(),
+                        trait->name->name.value,
+                        neededType->name.c_str()
+                    )}
+                );
+            }
+        }
+
         while (!pending.empty())
         {
             Needed needed = std::move(pending.back());
@@ -2276,7 +2322,7 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
                 return instantiation ? instantiateTraitProperty(scope, location, needed.ty, *instantiation, prop) : prop;
             };
 
-            // `expect class to override`: only an implementing class may provide the member, not this trait
+            // `expect class to implement`: only an implementing class may provide the member, not this trait
             if (neededType->traitInfo)
             {
                 for (const auto& [name, provider] : neededType->traitInfo->expectTargets)
@@ -3318,7 +3364,11 @@ std::map<Name, TypeId> ConstraintGenerator::implementTraits(const ScopePtr& scop
 
         for (const auto& [name, optional] : traitType->traitInfo->expectations)
         {
-            // `expect trait to override`: only a trait that needs this one may provide the member
+            // `expect trait to implement own`: the traits needing it define the member, not the class
+            if (traitType->traitInfo->traitOnly.count(name))
+                continue;
+
+            // `expect trait to implement`: only a trait that needs this one may provide the member
             auto target = traitType->traitInfo->expectTargets.find(name);
             bool onlyTraitsProvide = target != traitType->traitInfo->expectTargets.end() &&
                                      target->second == ExternType::TraitInfo::Provider::Trait;

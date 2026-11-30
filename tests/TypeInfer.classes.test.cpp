@@ -6401,15 +6401,15 @@ TEST_CASE_FIXTURE(ClassesFixture, "value_metamethods_are_typed")
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
 }
 
-// Luwu Traits (rfcs/classes/traits.md): `expect class to override` and `expect trait to override` say who provides a member
+// Luwu Traits (rfcs/classes/traits.md): `expect class to implement` and `expect trait to implement` say who provides a member
 TEST_CASE_FIXTURE(ClassesFixture, "trait_expectation_targets_are_checked")
 {
     ScopedFastFlag _{FFlag::LuwuTraits, true};
 
     CheckResult result = check(R"(
         trait Codec
-            expect class to override name: string
-            expect trait to override function encode(self): string
+            expect class to implement name: string
+            expect trait to implement function encode(self): string
             expect function decode(self): string
         end
 
@@ -6456,8 +6456,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_member_placements")
     checkTypewriting(*this, before, inClass, kTraitTypewriterAfter);
 
     const char* inTrait = "trait Codec\n"
-                          "    expect class to override name: string\n"
-                          "    expect trait to override scoped function encode(self): string\n"
+                          "    expect class to implement name: string\n"
+                          "    expect trait to implement scoped function encode(self): string\n"
                           "    own registry = {}\n"
                           "    shared final kind = \"codec\"\n"
                           "end";

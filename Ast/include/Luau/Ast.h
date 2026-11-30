@@ -1439,9 +1439,9 @@ const char* toString(AstClassInheritWord word);
 enum class AstClassExpectTarget
 {
     Any,
-    // `expect class to override`: only an implementing class
+    // `expect class to implement`: only an implementing class
     Class,
-    // `expect trait to override`: only a trait that needs this one
+    // `expect trait to implement`: only a trait that needs this one
     Trait,
 };
 
@@ -1480,8 +1480,8 @@ struct AstClassProperty
     // Luwu Traits (rfcs/classes/traits.md): location of `final` in a trait's `final name = value`: a const field only the
     // trait sets, from its default; not even an implementing class's `__init` can write it. nullopt in a class.
     std::optional<Location> finalLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected field, and the `class to override` or
-    // `trait to override` phrase that says so
+    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected field, and the `class to implement` or
+    // `trait to implement` phrase that says so
     AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
     std::optional<Location> expectTargetLocation = std::nullopt;
     // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `traitonly`, and where it's written
@@ -1517,8 +1517,8 @@ struct AstClassMethod
     // Luwu Traits (rfcs/classes/traits.md): location of `final` in a trait's `final function`, which no implementing class may
     // define itself. nullopt in a class.
     std::optional<Location> finalLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected function, and the `class to override` or
-    // `trait to override` phrase that says so
+    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected function, and the `class to implement` or
+    // `trait to implement` phrase that says so
     AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
     std::optional<Location> expectTargetLocation = std::nullopt;
     // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `traitonly`, and where it's written

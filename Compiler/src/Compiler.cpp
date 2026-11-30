@@ -5391,7 +5391,8 @@ struct Compiler
     //   to the trait, not the class.
     // - Also copies each trait's `__traitinit`, which construction runs for every object (LOP_INITTRAITS), so the trait's
     //   fields are computed natively too.
-    // Luwu Traits (rfcs/classes/traits.md): whether a trait has a member that the traits needing it get a copy of
+    // Luwu Traits (rfcs/classes/traits.md): whether a trait has a member that the traits needing it get a copy of, or have to
+    // define as their own (`expect trait to implement own`)
     static bool hasMembersForTraits(AstStatClass* trait)
     {
         for (const AstClassMember& member : trait->members)
@@ -5399,8 +5400,10 @@ struct Compiler
             const AstClassProperty* prop = member.get_if<AstClassProperty>();
             const AstClassMethod* method = member.get_if<AstClassMethod>();
             uint8_t bits = prop ? classPlacementBits(*prop) : classPlacementBits(*method);
+            AstClassExpectTarget target = prop ? prop->expectTarget : method->expectTarget;
 
-            if (bits & AstClassInherit_Traits)
+            bool ownExpectation = target == AstClassExpectTarget::Trait && bits == AstClassInherit_Own;
+            if ((bits & AstClassInherit_Traits) || ownExpectation)
                 return true;
         }
 

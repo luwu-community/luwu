@@ -260,13 +260,13 @@ std::optional<AstClassMemberPlacement> classMemberPlacementOf(AstName word)
 
 const char* classExpectTargetText(AstClassExpectTarget target)
 {
-    return target == AstClassExpectTarget::Trait ? "trait to override" : "class to override";
+    return target == AstClassExpectTarget::Trait ? "trait to implement" : "class to implement";
 }
 
 const char* const kConstFunctionError = "Functions in a %s are always const; remove 'const' here";
 
 const char* const kClassModifierOrder =
-    "expect, 'class to override' or 'trait to override', public or private, scoped, shared, static or own, final, const";
+    "expect, 'class to implement' or 'trait to implement', public or private, scoped, shared, static or own, final, const";
 
 // Only ask this from a position that is unambiguously a field or a function, so the caller's message
 // can say which one it is.
@@ -3002,9 +3002,9 @@ bool Parser::classBodyLooksLikeStatement()
 
     AstName ident(lexer.current().name);
 
-    // Luwu Traits (rfcs/classes/traits.md): `class to override` and `trait to override` are a member's modifiers
-    bool overrideTargetFollows = (ident == "class" || ident == "trait") && AstName(lexer.lookahead().name) == "to";
-    if (overrideTargetFollows)
+    // Luwu Traits (rfcs/classes/traits.md): `class to implement` and `trait to implement` are a member's modifiers
+    bool implementTargetFollows = (ident == "class" || ident == "trait") && AstName(lexer.lookahead().name) == "to";
+    if (implementTargetFollows)
         return false;
 
     return ident == "class" || ident == "export" || ident == "type" || (ident == "trait" && traitsEnabled());
@@ -3259,7 +3259,7 @@ void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& w
 //              | `expect' [target] [access] [`scoped'] [placement] [`const'] Name [`:' Type] [`;']
 //              | `expect' [target] [access] [`scoped'] [placement] `function' Name [`?'] funcsignature [`;']
 // placement ::= `shared' | `static' | `traitonly'
-// target ::= `class' `to' `override' | `trait' `to' `override'
+// target ::= `class' `to' `implement' | `trait' `to' `implement'
 // A class member may be `shared' or `static' too, after its access specifier.
 LUAU_NOINLINE AstStat* Parser::parseClassStat(
     const Location& start,
@@ -3789,7 +3789,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             parseMemberAttributes();
 
         // Luwu Traits (rfcs/classes/traits.md): a member's modifiers, in this order:
-        //   expect, `class to override` or `trait to override`, public or private, scoped, shared, static or traitonly,
+        //   expect, `class to implement` or `trait to implement`, public or private, scoped, shared, static or traitonly,
         //   final, const
         // Each word is a modifier only where a member follows it, so `expect: number` is a field named `expect`. The
         // words are collected first and their order checked after, so a misordered member still parses as written.
@@ -3860,7 +3860,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 report(location, "Write 'own' here: 'traitonly' isn't a modifier");
                 placementWord = AstClassMemberPlacement::TraitOnly;
             }
-            // `class to override` or `trait to override`. Right after `expect`, `class` or `trait` followed by another
+            // `class to implement` or `trait to implement`. Right after `expect`, `class` or `trait` followed by another
             // name on its line is the phrase too, half typed, since neither can name a field there.
             bool nameFollowsOnLine =
                 lexer.lookahead().type == Lexeme::Name && lexer.lookahead().location.begin.line == location.begin.line;
@@ -3898,11 +3898,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 };
 
                 Location end = lexer.current().location;
-                bool complete = phraseWord("to", "Expected 'to override' after '%s', got %s");
+                bool complete = phraseWord("to", "Expected 'to implement' after '%s', got %s");
                 if (complete)
                 {
                     end = lexer.current().location;
-                    phraseWord("override", "Expected 'override' after '%s to', got %s");
+                    // Luwu Traits (rfcs/classes/traits.md): a class `implements` a trait, so the phrase says `implement`
+                    if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "override")
+                    {
+                        report(lexer.current().location, "Write 'implement' here: '%s to implement'", word.value);
+                        nextLexeme();
+                    }
+                    else
+                    {
+                        phraseWord("implement", "Expected 'implement' after '%s to', got %s");
+                    }
                 }
 
                 if (halfTyped)
@@ -3912,7 +3921,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 }
 
                 Location phrase(location, end);
-                const char* text = target == AstClassExpectTarget::Class ? "class to override" : "trait to override";
+                const char* text = target == AstClassExpectTarget::Class ? "class to implement" : "trait to implement";
                 written.push_back({WrittenClassModifier::Target, text, phrase});
 
                 if (!expectTargetLocation)
@@ -4088,8 +4097,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
         if (placement == AstClassMemberPlacement::TraitOnly && !isTrait)
             report(*placementLocation, "Only traits can have '%s' members", placementText().c_str());
-        else if (expectLocation && placement == AstClassMemberPlacement::TraitOnly)
-            report(*placementLocation, "Expected members can't be 'own': no class or other trait could provide them");
 
         if (finalLocation && !isTrait)
             report(*finalLocation, "Only trait members can be 'final'");

@@ -750,7 +750,7 @@ enum LuwuBytecodeTag
 
 // Luwu Traits (rfcs/classes/traits.md): a trait's expected members (`expect name: T`, `expect function name(self)`),
 // which implementing classes must declare themselves. An expected function's static member is nil. Who may provide
-// one (`expect class to override`) is in the shape's expect targets (LBC_CLASSSHAPE_EXPECTTARGETS).
+// one (`expect class to implement`) is in the shape's expect targets (LBC_CLASSSHAPE_EXPECTTARGETS).
 #define LBC_CLASSMEMBER_EXPECTED (1 << 6)
 // Luwu Traits (rfcs/classes/traits.md): a trait's scoped member (`scoped function name`, `scoped name = value`), which
 // implementing classes don't get as a member: they read it through the trait (luaR_getqualified). On a class's object
@@ -798,9 +798,9 @@ enum LuwuBytecodeTag
 // (LBC_CLASSSHAPE_EXPECTTARGETS). An expected member that isn't listed may be provided by anyone.
 enum LuauClassExpectTarget
 {
-    // `expect class to override`: only an implementing class
+    // `expect class to implement`: only an implementing class
     LBC_EXPECTTARGET_CLASS = 1,
-    // `expect trait to override`: only a trait that needs this one
+    // `expect trait to implement`: only a trait that needs this one
     LBC_EXPECTTARGET_TRAIT = 2,
 };
 
