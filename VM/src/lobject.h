@@ -616,7 +616,7 @@ typedef struct LuauClass
     // Mapping from member name to offset.
     LuaTable* memberstooffset;
 
-    // Luwu Traits (rfcs/classes/traits.md): the static members (LBC_CLASSMEMBER_STATIC) that share their name with an
+    // Luwu Traits (rfcs/classes/traits.md): the members only the class value reads (luaR_isclassonly) that share their name with an
     // object field, by name. `memberstooffset` maps such a name to the field, which is what objects read, and reads
     // through the class value look here (luaR_classvalueoffset). NULL when there are none.
     LuaTable* staticshadows;
@@ -658,7 +658,7 @@ typedef struct LuauClass
     uint32_t numberofallmembers;
 
     // Luwu Traits (rfcs/classes/traits.md): the members an object of this class can read, from offset 0 up to this one.
-    // The static slots past it hold the members only the class value can read (LBC_CLASSMEMBER_STATIC), so an object's
+    // The static slots past it hold the members only the class value can read (luaR_isclassonly), so an object's
     // slot check against this count leaves them out at no extra cost.
     uint32_t numberofobjectmembers;
 
@@ -721,9 +721,14 @@ typedef struct LuauClass
     // class object; freed in luaR_freeclass and marked in traverseclass.
     TValue* memberdefaults;
 
-    // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and none of its members
-    // can be read through it (the VM sets LBC_CLASSMEMBER_INITBLOCKED on all of them): implementing classes get copies.
+    // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
+    // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
+
+    // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget
+    // per member offset (0 when anyone may). NULL when no member says. A trait's layout never changes, so the offsets
+    // stay valid. Owned by this class; freed in luaR_freeclass.
+    uint8_t* expecttargets;
 
     // Luwu Traits (rfcs/classes/traits.md): the class has an `implements` list that luaR_implementtraits hasn't finished implementing.
     // Implementing grows the layout, so an object made before then would be too small for it: construction refuses.

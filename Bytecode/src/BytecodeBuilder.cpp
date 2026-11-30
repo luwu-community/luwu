@@ -1114,6 +1114,8 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_TRAIT;
     if (cs.implementsTraits)
         shapeFlags |= LBC_CLASSSHAPE_IMPLEMENTS;
+    if (!cs.expectTargets.empty())
+        shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
     writeVarInt(ss, shapeFlags);
     // Each member's name and flags byte are written together (properties first, then methods,
     // matching offset order) so the reader can fill in offsetToMember/memberFlags in one pass.
@@ -1131,6 +1133,16 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
     {
         writeVarInt(ss, cs.methodNames[i]);
         writeVarInt(ss, cs.methodFlags[i]);
+    }
+
+    if (!cs.expectTargets.empty())
+    {
+        writeVarInt(ss, uint32_t(cs.expectTargets.size()));
+        for (const auto& [member, target] : cs.expectTargets)
+        {
+            writeVarInt(ss, member);
+            writeByte(ss, target);
+        }
     }
 }
 

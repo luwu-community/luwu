@@ -15,8 +15,22 @@ inline size_t luaR_objectsize(uint32_t nummembers)
     return sizeof(LuauObject) + size_t(nummembers) * sizeof(TValue);
 }
 
-// LuauClass::memberflags entries use LBC_CLASSMEMBER_PRIVATE / LBC_CLASSMEMBER_CONST (see
-// Luau/Bytecode.h), the same bits the compiler serializes into LBC_CONSTANT_CLASS_SHAPE.
+// LuauClass::memberflags entries use the LBC_CLASSMEMBER_* bits (see Luau/Bytecode.h), the same bits the compiler
+// serializes into LBC_CONSTANT_CLASS_SHAPE.
+
+// Luwu Traits (rfcs/classes/traits.md): whether a member with these flags is read through the class value only
+// (`static`, `traitonly`). Such members take the last static slots.
+inline bool luaR_isclassonly(uint16_t flags)
+{
+    return LBC_CLASSMEMBER_ISCLASSONLY(flags);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether a trait's member with these flags belongs to the trait alone, so
+// implementing classes don't get it
+inline bool luaR_istraitonly(uint16_t flags)
+{
+    return LBC_CLASSMEMBER_ISTRAITONLY(flags);
+}
 
 /**
  * Allocate and return a new class value with room for its members, for the loader to fill in. The
@@ -123,7 +137,7 @@ LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Cl
 /**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
  * of `classdef`'s own methods, or (via luaG_blockedinitaccesserror) if it is `__init`
- * (LBC_CLASSMEMBER_INITBLOCKED), whoever `cl` is. `key` is only used for the error message.
+ * (LBC_CLASSMEMBER_UNREADABLE), whoever `cl` is. `key` is only used for the error message.
  * Readers call it through luaR_checkprivateaccessfast.
  */
 LUAI_FUNC void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset);
@@ -137,7 +151,7 @@ LUAU_FORCEINLINE bool luaR_hasprivateconstructor(const LuauClass* classdef)
 /**
  * The private-constructor check construction performs: errors if `classdef`'s custom `__init` is
  * private and `cl` is not one of `classdef`'s own methods. Unlike luaR_checkprivateaccess this ignores
- * LBC_CLASSMEMBER_INITBLOCKED, which restricts reading `__init`, not constructing with it. Callers
+ * LBC_CLASSMEMBER_UNREADABLE, which restricts reading `__init`, not constructing with it. Callers
  * test luaR_hasprivateconstructor first.
  */
 LUAI_FUNC void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const Closure* cl);
@@ -172,7 +186,7 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
     uint32_t offset
 )
 {
-    if (LUAU_UNLIKELY((classdef->memberflags[offset] & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_INITBLOCKED)) != 0))
+    if (LUAU_UNLIKELY((classdef->memberflags[offset] & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
         luaR_checkprivateaccess(L, key, classdef, cl, offset);
 }
 
@@ -262,7 +276,7 @@ LUAI_FUNC void luaR_mapmembername(
  */
 LUAI_FUNC void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* method, bool scoped);
 
-// Luwu Traits (rfcs/classes/traits.md): gives the field `name` on the class value (LBC_CLASSMEMBER_CLASSFIELD) its value, as
+// Luwu Traits (rfcs/classes/traits.md): gives the field `name` on the class value (LBC_CLASSMEMBER_FIELD) its value, as
 // the class statement runs (LBC_NEWCLASSMEMBER_FIELD). `scoped` says it's a trait's scoped field
 // (LBC_NEWCLASSMEMBER_SCOPEDFIELD).
 LUAI_FUNC void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, bool scoped);
@@ -279,7 +293,7 @@ LUAI_FUNC bool luaR_hidesprivatetostring(lua_State* L, const TValue* value);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): writes the field at `offset` of the class value `classdef`, `Cat.species = v`.
- * Raises unless it's a field on the class value (LBC_CLASSMEMBER_CLASSFIELD) that isn't const, and checks private
+ * Raises unless it's a field on the class value (LBC_CLASSMEMBER_FIELD) that isn't const, and checks private
  * access against `cl`. `key` is the field's name, for messages.
  */
 LUAI_FUNC void luaR_setclassfield(lua_State* L, LuauClass* classdef, const TValue* key, const Closure* cl, uint32_t offset, const TValue* value);

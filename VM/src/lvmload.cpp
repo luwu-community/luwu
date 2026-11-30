@@ -808,8 +808,8 @@ static int loadsafe(
                     uint32_t flags = readVarInt(data, size, peekOffset);
                     hasCustomInit |= tsvalue(&p->k[mid]) == initName;
 
-                    // a constant default is stored inline right after its field's flags; a function's bit 3 is
-                    // LBC_CLASSMEMBER_SCOPED
+                    // a constant default is stored inline right after its field's flags; on a function, the same bit
+                    // is LBC_CLASSMEMBER_TAKESCLASS
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_CONSTDEFAULT))
                     {
                         readVarInt(data, size, peekOffset);
@@ -827,10 +827,13 @@ static int loadsafe(
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
 
-                // A reserved `__init` goes before the members only the class value can read (LBC_CLASSMEMBER_STATIC),
+                // A reserved `__init` goes before the members only the class value can read (luaR_isclassonly),
                 // which the compiler writes last, so those stay at the end.
                 uint32_t memberOffset = 0;
                 bool initPlaced = hasCustomInit;
+                // the index of the member the reserved `__init` was placed before, which shifts its offset and every
+                // later member's by one
+                uint32_t reservedInitIdx = hasCustomInit ? UINT32_MAX : numMembers;
 
                 auto placeReservedInit = [&]()
                 {
@@ -851,12 +854,15 @@ static int loadsafe(
                     LUAU_ASSERT(ttisstring(memberName));
                     uint16_t flags = uint16_t(readVarInt(data, size, offset));
 
-                    if (!initPlaced && (flags & LBC_CLASSMEMBER_STATIC))
+                    if (!initPlaced && luaR_isclassonly(flags))
+                    {
+                        reservedInitIdx = idx;
                         placeReservedInit();
+                    }
 
                     // Luwu Traits (rfcs/classes/traits.md): the class's slot for its value of a trait's per-object scoped
                     // field has no name, so no read by name reaches it (LBC_NEWCLASSMEMBER_QUALIFIEDFIELD)
-                    bool unnamed = idx < numProperties && (flags & LBC_CLASSMEMBER_SCOPEDOBJECTFIELD);
+                    bool unnamed = idx < numProperties && (flags & LBC_CLASSMEMBER_SCOPED);
 
                     lco->offsettomember[memberOffset] = unnamed ? NULL : tsvalue(memberName);
                     lco->memberflags[memberOffset] = flags;
@@ -888,6 +894,23 @@ static int loadsafe(
 
                 if (!initPlaced)
                     placeReservedInit();
+
+                // Luwu Traits (rfcs/classes/traits.md): who may provide the trait's expected members
+                if (shapeFlags & LBC_CLASSSHAPE_EXPECTTARGETS)
+                {
+                    lco->expecttargets = luaM_newarray(L, lco->numberofallmembers, uint8_t, lco->memcat);
+                    memset(lco->expecttargets, 0, lco->numberofallmembers * sizeof(uint8_t));
+
+                    uint32_t numTargets = readVarInt(data, size, offset);
+                    for (uint32_t t = 0; t < numTargets; t++)
+                    {
+                        uint32_t idx = readVarInt(data, size, offset);
+                        uint8_t target = read<uint8_t>(data, size, offset);
+                        uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
+                        LUAU_ASSERT(memberOff < lco->numberofallmembers);
+                        lco->expecttargets[memberOff] = target;
+                    }
+                }
 
                 luaR_sealclassshape(L, lco);
                 setclassvalue(L, &p->k[j], lco);

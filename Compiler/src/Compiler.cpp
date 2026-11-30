@@ -5424,7 +5424,7 @@ struct Compiler
 
                     // a version of a needed trait's scoped member (`function Json.detect`) is copied by the VM, which
                     // picks which trait's version a class gets
-                    bool traitOnly = method && (classFunctionPlacementFlags(*method) & LBC_CLASSMEMBER_TRAITONLY) != 0;
+                    bool traitOnly = method && LBC_CLASSMEMBER_ISTRAITONLY(classFunctionPlacementFlags(*method));
                     if (!method || method->expectLocation || traitOnly || method->qualifiedTrait)
                         continue;
 
@@ -5445,35 +5445,47 @@ struct Compiler
         }
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function (effectivePlacement)
-    static uint16_t classFunctionPlacementFlags(const AstClassMethod& method)
+    // Luwu Traits (rfcs/classes/traits.md): the pattern bits of a placement. Objects read a field by default, and a
+    // function through objects and the class value.
+    static uint16_t placementFlags(AstClassMemberPlacement placement, bool isField)
     {
-        // a scoped function is placed like any other, in the trait's slot of the class
-        uint16_t scoped = method.scopedLocation ? LBC_CLASSMEMBER_SCOPED : 0;
-
-        switch (effectivePlacement(method))
+        switch (placement)
         {
         case AstClassMemberPlacement::Static:
-            return scoped | LBC_CLASSMEMBER_STATIC;
+            return LBC_CLASSMEMBER_ONVALUE;
         case AstClassMemberPlacement::TraitOnly:
-            return LBC_CLASSMEMBER_STATIC | LBC_CLASSMEMBER_TRAITONLY;
+            return LBC_CLASSMEMBER_OWN;
         case AstClassMemberPlacement::Shared:
+            return LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS;
         case AstClassMemberPlacement::Default:
             break;
         }
 
-        return scoped;
+        return isField ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS;
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member
-    static uint16_t expectTargetFlags(AstClassExpectTarget target)
+    // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function (effectivePlacement)
+    static uint16_t classFunctionPlacementFlags(const AstClassMethod& method)
+    {
+        AstClassMemberPlacement placement = effectivePlacement(method);
+        uint16_t flags = placementFlags(placement, /* isField */ false);
+
+        // a scoped function is placed like any other, in the trait's slot of the class
+        if (method.scopedLocation && placement != AstClassMemberPlacement::TraitOnly)
+            flags |= LBC_CLASSMEMBER_SCOPED;
+
+        return flags;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, a LuauClassExpectTarget or 0 for anyone
+    static uint8_t expectTargetOf(AstClassExpectTarget target)
     {
         switch (target)
         {
         case AstClassExpectTarget::Class:
-            return LBC_CLASSMEMBER_EXPECTCLASS;
+            return LBC_EXPECTTARGET_CLASS;
         case AstClassExpectTarget::Trait:
-            return LBC_CLASSMEMBER_EXPECTTRAIT;
+            return LBC_EXPECTTARGET_TRAIT;
         case AstClassExpectTarget::Any:
             break;
         }
@@ -5484,15 +5496,9 @@ struct Compiler
     // Luwu Traits (rfcs/classes/traits.md): the bits of a field on the class value
     static uint16_t classFieldFlags(AstStatClass* decl, const AstClassProperty& prop)
     {
-        uint16_t flags = LBC_CLASSMEMBER_CLASSFIELD;
-        if (prop.placement == AstClassMemberPlacement::Static || prop.placement == AstClassMemberPlacement::TraitOnly)
-            flags |= LBC_CLASSMEMBER_STATIC;
-        if (prop.placement == AstClassMemberPlacement::TraitOnly)
-            flags |= LBC_CLASSMEMBER_TRAITONLY;
+        uint16_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(prop.placement, /* isField */ true);
         if (prop.scopedLocation)
             flags |= LBC_CLASSMEMBER_SCOPED;
-        if (prop.scopedLocation && prop.placement == AstClassMemberPlacement::Default)
-            flags |= LBC_CLASSMEMBER_SCOPEDOBJECTFIELD;
         if (prop.visibility == AstClassMemberVisibility::Private)
             flags |= LBC_CLASSMEMBER_PRIVATE;
         if (prop.isConst)
@@ -5500,7 +5506,7 @@ struct Compiler
         if (prop.defaultValue)
             flags |= LBC_CLASSMEMBER_HASDEFAULT;
         if (prop.expectLocation)
-            flags |= LBC_CLASSMEMBER_EXPECTED | expectTargetFlags(prop.expectTarget);
+            flags |= LBC_CLASSMEMBER_EXPECTED;
         if (decl->isTrait && prop.finalLocation)
             flags |= LBC_CLASSMEMBER_FINAL | LBC_CLASSMEMBER_CONST;
         return flags;
@@ -5567,23 +5573,41 @@ struct Compiler
         // N registers.
         auto temp = allocReg(decl, 1u);
 
-        // Luwu Traits (rfcs/classes/traits.md): the members read through the class value only (LBC_CLASSMEMBER_STATIC) take
-        // the last static slots, so they are collected here and added to the shape after every other member
+        // Luwu Traits (rfcs/classes/traits.md): the members read through the class value only (LBC_CLASSMEMBER_ISCLASSONLY)
+        // take the last static slots, so they are collected here and added to the shape after every other member
         std::vector<int32_t> staticOnlyNames;
         std::vector<uint16_t> staticOnlyFlags;
 
-        auto addStaticSlot = [&](int32_t nameCid, uint16_t flags)
+        // Luwu Traits (rfcs/classes/traits.md): the expected members that name who may provide them (`expect class to
+        // override`), each by the list it went in and its index there. Their indices in the shape are only known once
+        // every list is complete.
+        enum class ShapeList
         {
-            if (flags & LBC_CLASSMEMBER_STATIC)
-            {
-                staticOnlyNames.push_back(nameCid);
-                staticOnlyFlags.push_back(flags);
-            }
-            else
-            {
-                shape.methodNames.push_back(nameCid);
-                shape.methodFlags.push_back(flags);
-            }
+            Properties,
+            Methods,
+            StaticOnly,
+        };
+
+        struct ExpectTargetAt
+        {
+            ShapeList list;
+            size_t index;
+            uint8_t target;
+        };
+
+        std::vector<ExpectTargetAt> expectTargets;
+
+        auto addStaticSlot = [&](int32_t nameCid, uint16_t flags, uint8_t expectTarget)
+        {
+            bool classOnly = LBC_CLASSMEMBER_ISCLASSONLY(flags);
+            std::vector<int32_t>& names = classOnly ? staticOnlyNames : shape.methodNames;
+            std::vector<uint16_t>& flagList = classOnly ? staticOnlyFlags : shape.methodFlags;
+
+            if (expectTarget != 0)
+                expectTargets.push_back({classOnly ? ShapeList::StaticOnly : ShapeList::Methods, names.size(), expectTarget});
+
+            names.push_back(nameCid);
+            flagList.push_back(flags);
         };
 
         for (const auto& member : decl->members)
@@ -5606,7 +5630,7 @@ struct Compiler
                         // object starts with when that's a constant, and `__traitinit` computes the others.
                         if (!isObjectField(prop))
                         {
-                            addStaticSlot(propNameCid, classFieldFlags(decl, prop));
+                            addStaticSlot(propNameCid, classFieldFlags(decl, prop), prop.expectLocation ? expectTargetOf(prop.expectTarget) : 0);
 
                             if (prop.defaultValue && !prop.expectLocation && !isComputedScopedObjectField(prop))
                             {
@@ -5620,7 +5644,7 @@ struct Compiler
 
                         shape.propertyNames.emplace_back(propNameCid);
 
-                        uint16_t flags = 0;
+                        uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS;
                         if (prop.visibility == AstClassMemberVisibility::Private)
                             flags |= LBC_CLASSMEMBER_PRIVATE;
                         if (prop.isConst)
@@ -5628,7 +5652,12 @@ struct Compiler
                         if (prop.defaultValue || primaryConstructorParam(decl, prop.name))
                             flags |= LBC_CLASSMEMBER_HASDEFAULT;
                         if (prop.expectLocation)
-                            flags |= LBC_CLASSMEMBER_EXPECTED | expectTargetFlags(prop.expectTarget);
+                        {
+                            flags |= LBC_CLASSMEMBER_EXPECTED;
+
+                            if (uint8_t target = expectTargetOf(prop.expectTarget))
+                                expectTargets.push_back({ShapeList::Properties, shape.propertyNames.size() - 1, target});
+                        }
                         // Luwu Traits (rfcs/classes/traits.md): a final field is const, and only the trait's own initializer writes it
                         if (decl->isTrait && prop.finalLocation)
                             flags |= LBC_CLASSMEMBER_FINAL | LBC_CLASSMEMBER_CONST;
@@ -5664,12 +5693,12 @@ struct Compiler
                             int methodNameCid = bytecode.addConstantString(sref(method.functionName));
                             checkConstant(methodNameCid, method.nameLocation);
 
-                            uint16_t flags = LBC_CLASSMEMBER_EXPECTED | expectTargetFlags(method.expectTarget) | classFunctionPlacementFlags(method);
+                            uint16_t flags = LBC_CLASSMEMBER_EXPECTED | classFunctionPlacementFlags(method);
                             if (method.visibility == AstClassMemberVisibility::Private)
                                 flags |= LBC_CLASSMEMBER_PRIVATE;
                             if (method.isOptional)
                                 flags |= LBC_CLASSMEMBER_OPTIONAL;
-                            addStaticSlot(methodNameCid, flags);
+                            addStaticSlot(methodNameCid, flags, expectTargetOf(method.expectTarget));
                             return;
                         }
 
@@ -5712,7 +5741,7 @@ struct Compiler
                             flags |= LBC_CLASSMEMBER_TAKESSELF;
                         if (decl->isTrait && classMethodOf(method.function))
                             flags |= LBC_CLASSMEMBER_TAKESCLASS;
-                        addStaticSlot(methodNameCid, flags);
+                        addStaticSlot(methodNameCid, flags, 0);
 
                         uint8_t form = method.scopedLocation ? LBC_NEWCLASSMEMBER_SCOPED : 0;
                         bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
@@ -5753,7 +5782,7 @@ struct Compiler
 
                 // the parameter gives its field a value (LBC_CLASSMEMBER_HASDEFAULT), through the synthesized
                 // `__init` rather than a default in the class shape
-                uint16_t flags = LBC_CLASSMEMBER_HASDEFAULT;
+                uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
                 if (qualifiers.visibility == AstClassMemberVisibility::Private)
                     flags |= LBC_CLASSMEMBER_PRIVATE;
                 if (qualifiers.isConst)
@@ -5775,7 +5804,7 @@ struct Compiler
             checkConstant(propNameCid, prop->nameLocation);
             shape.propertyNames.emplace_back(propNameCid);
 
-            uint16_t flags = LBC_CLASSMEMBER_SCOPEDOBJECTFIELD | LBC_CLASSMEMBER_HASDEFAULT;
+            uint16_t flags = LBC_CLASSMEMBER_SCOPED | LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_HASDEFAULT;
             int32_t defaultCid = -1;
 
             if (podConstDefaults)
@@ -5954,6 +5983,17 @@ struct Compiler
 
             bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
             bytecode.emitAux(uint32_t(count));
+        }
+
+        for (const ExpectTargetAt& at : expectTargets)
+        {
+            size_t index = at.index;
+            if (at.list != ShapeList::Properties)
+                index += shape.propertyNames.size();
+            if (at.list == ShapeList::StaticOnly)
+                index += shape.methodNames.size();
+
+            shape.expectTargets.emplace_back(uint32_t(index), at.target);
         }
 
         shape.methodNames.insert(shape.methodNames.end(), staticOnlyNames.begin(), staticOnlyNames.end());

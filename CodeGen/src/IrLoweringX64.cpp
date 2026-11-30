@@ -72,9 +72,9 @@ static void emitClassMemberAuthX64(
 {
     bool isWrite = writtenObject != noreg;
 
-    // A read also stops on a blocked `__init` (LBC_CLASSMEMBER_INITBLOCKED), which no closure is
-    // authorized for; writes never target `__init`, since it is a static member.
-    uint8_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_INITBLOCKED);
+    // A read also stops on a member nothing may read (LBC_CLASSMEMBER_UNREADABLE, such as `__init`), which no
+    // closure is authorized for; writes never target `__init`, since it is a static member.
+    uint8_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE);
 
     Label authorized;
 
@@ -97,8 +97,8 @@ static void emitClassMemberAuthX64(
 
     if (!isWrite)
     {
-        build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_INITBLOCKED));
-        build.jcc(ConditionX64::NotZero, mismatch); // blocked `__init`, even from inside the class
+        build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_UNREADABLE));
+        build.jcc(ConditionX64::NotZero, mismatch); // unreadable member, even from inside the class
     }
 
     if (isWrite)

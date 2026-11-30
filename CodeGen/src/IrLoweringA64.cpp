@@ -326,8 +326,8 @@ static void emitClassMemberAuthA64(
 {
     bool isWrite = writtenObject != noreg;
 
-    // See emitClassMemberAuthX64 for why a read also stops on LBC_CLASSMEMBER_INITBLOCKED.
-    uint32_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_INITBLOCKED);
+    // See emitClassMemberAuthX64 for why a read also stops on LBC_CLASSMEMBER_UNREADABLE.
+    uint32_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE);
 
     Label authorized;
 
@@ -339,7 +339,7 @@ static void emitClassMemberAuthA64(
     build.add(owner, owner, slotReg, 1);
     build.ldrb(flagw, mem(owner, 0));
 
-    // PRIVATE | INITBLOCKED (bits 0 and 7) has no logical-immediate encoding, so test against a register
+    // PRIVATE | UNREADABLE (bits 0 and 3) has no logical-immediate encoding, so test against a register
     RegisterA64 maskw = regs.allocTemp(KindA64::w);
     build.mov(maskw, int(restrictBits));
     build.tst(flagw, maskw);
@@ -353,8 +353,8 @@ static void emitClassMemberAuthA64(
 
     if (!isWrite)
     {
-        build.tst(flagw, uint32_t(LBC_CLASSMEMBER_INITBLOCKED));
-        build.b(ConditionA64::NotEqual, mismatch); // Z clear: blocked `__init`, even from inside the class
+        build.tst(flagw, uint32_t(LBC_CLASSMEMBER_UNREADABLE));
+        build.b(ConditionA64::NotEqual, mismatch); // Z clear: unreadable member, even from inside the class
     }
 
     if (isWrite)
