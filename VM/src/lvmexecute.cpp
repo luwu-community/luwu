@@ -139,8 +139,8 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_IDIVK), VM_DISPATCH_OP(LOP_GETUDATAKS), VM_DISPATCH_OP(LOP_SETUDATAKS), VM_DISPATCH_OP(LOP_NAMECALLUDATA), \
         VM_DISPATCH_OP(LOP_NEWCLASSMEMBER), VM_DISPATCH_OP(LOP_CALLFB), VM_DISPATCH_OP(LOP_CMPPROTO), VM_DISPATCH_OP(LOP_CHECKSELFCLASS), \
         VM_DISPATCH_OP(LOP_JUMPXISA), VM_DISPATCH_OP(LOP_NEWOBJECT), \
-        VM_DISPATCH_OP(LOP_GETOBJECTMEMBER), VM_DISPATCH_OP(LOP_SETOBJECTMEMBER), VM_DISPATCH_OP(LOP_INITTRAITS), \
-        VM_DISPATCH_OP(LOP_PRESIZETABLE), VM_DISPATCH_OP(LOP_APPENDTABLE), VM_DISPATCH_OP(LOP_GETQUALIFIED), \
+        VM_DISPATCH_OP(LOP_GETOBJECTMEMBER), VM_DISPATCH_OP(LOP_SETOBJECTMEMBER), VM_DISPATCH_OP(LOP_INITTRAITS), VM_DISPATCH_OP(LOP_PRESIZETABLE), \
+        VM_DISPATCH_OP(LOP_APPENDTABLE), VM_DISPATCH_OP(LOP_GETQUALIFIED), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), \
         VM_DISPATCH_OP(LOP_JUMPXTYPE), VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_GETPOSITIONAL), \
         VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP),
 
@@ -1121,6 +1121,26 @@ reentry:
                     {
                         if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers))
                             luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot);
+
+                        // Luwu collections: a builtin class's fast method runs here instead of the call that follows
+                        if (LUAU_UNLIKELY(inst->lclass->fastmethods != NULL) && inst->lclass->fastmethods[slot])
+                        {
+                            Instruction call = *pc;
+                            LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_CALLFB);
+                            // B counts `self` and is 0 when the arguments end in a multret call
+                            int nargs = LUAU_INSN_B(call) - 2;
+                            int nresults = LUAU_INSN_C(call) - 1;
+                            int n = nargs >= 0 ? inst->lclass->fastmethods[slot](L, inst, ra, ra + 2, nargs) : -1;
+                            if (n >= 0)
+                            {
+                                for (int i = n; i < nresults; i++)
+                                    setnilvalue(ra + i);
+                                L->top = (nresults == LUA_MULTRET) ? ra + n : L->ci->top;
+                                pc += (LUAU_INSN_OP(call) == LOP_CALLFB) ? 2 : 1;
+                                VM_NEXT();
+                            }
+                        }
+
                         // note: order of copies allows rb to alias ra+1 or ra
                         setobj2s(L, ra + 1, rb);
                         setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
@@ -2602,6 +2622,12 @@ reentry:
                     setnvalue(ra, cast_num(ts->len));
                     VM_NEXT();
                 }
+                // Luwu collections: builtin containers know their length without `__len`
+                else if (ttisobject(rb) && luaR_objectlength(objectvalue(rb)) >= 0)
+                {
+                    setnvalue(ra, luaR_objectlength(objectvalue(rb)));
+                    VM_NEXT();
+                }
                 else
                 {
                     // slow-path, may invoke C/Lua via metamethods
@@ -2739,19 +2765,26 @@ reentry:
                     {
                         LuaTable* mt = ttistable(ra) ? hvalue(ra)->metatable : ttisuserdata(ra) ? uvalue(ra)->metatable : cast_to(LuaTable*, NULL);
                         const TValue* fn = fasttm(L, mt, TM_ITER);
+                        // Luwu collections: a builtin container's loop needs no `__iter` (luaR_collectionprep)
+                        bool collection = false;
 
                         if (LUAU_UNLIKELY(fn == NULL && ttisobject(ra)))
                         {
-                            fn = luaT_gettmbyobj(L, ra, TM_ITER);
+                            collection = luaR_collectionprep(L, ra);
+                            fn = collection ? NULL : luaT_gettmbyobj(L, ra, TM_ITER);
                             // if the metamethod is not present, error.
-                            if (ttisnil(fn))
+                            if (!collection && ttisnil(fn))
                             {
                                 VM_PROTECT_PC();
                                 luaG_typeerror(L, ra, "iterate over");
                             }
                         }
 
-                        if (fn)
+                        if (collection)
+                        {
+                            // luaR_collectionprep set up the registers
+                        }
+                        else if (fn)
                         {
                             setobj2s(L, ra + 1, ra);
                             setobj2s(L, ra, fn);
@@ -2766,7 +2799,9 @@ reentry:
                             ra = VM_REG(LUAU_INSN_A(insn));
 
                             // protect against __iter returning nil, since nil is used as a marker for builtin iteration in FORGLOOP
-                            if (ttisnil(ra))
+                            // Luwu collections: booleans too, which mark a builtin container's loop (luaR_collectionprep). It
+                            // raises the same error before the first step that calling it in FORGLOOP would.
+                            if (ttisnil(ra) || ttisboolean(ra))
                             {
                                 VM_PROTECT_PC(); // next call always errors
                                 luaG_typeerror(L, ra, "call");
@@ -2817,7 +2852,8 @@ reentry:
                             ra = VM_REG(LUAU_INSN_A(insn));
 
                             // protect against __iter returning nil, since nil is used as a marker for builtin iteration in FORGLOOP
-                            if (ttisnil(ra))
+                            // Luwu collections: booleans too (see above)
+                            if (ttisnil(ra) || ttisboolean(ra))
                             {
                                 VM_PROTECT_PC(); // next call always errors
                                 luaG_typeerror(L, ra, "call");
@@ -2921,6 +2957,30 @@ reentry:
 
                     // fallthrough to exit
                     pc++;
+                    VM_NEXT();
+                }
+                // Luwu collections: a builtin container's loop (luaR_collectionprep), stepped without a call. A `Vec` or
+                // `VecDeque` (true) steps inline and can't raise.
+                else if (LUAU_UNLIKELY(ttisboolean(ra)))
+                {
+                    bool more;
+                    if (bvalue(ra))
+                        more = luaR_storagenext(L, objectvalue(ra + 1), ra);
+                    else
+                        VM_PROTECT(more = luaR_collectionnext(L, ra));
+
+                    if (!more)
+                    {
+                        pc++;
+                        VM_NEXT();
+                    }
+
+                    ra = VM_REG(LUAU_INSN_A(insn));
+                    for (int i = 2; i < int(aux); ++i)
+                        setnilvalue(ra + 3 + i);
+
+                    pc += LUAU_INSN_D(insn);
+                    VM_ASSERT_PC(pc);
                     VM_NEXT();
                 }
                 else
@@ -4138,6 +4198,39 @@ reentry:
                 LuauObject* inst = objectvalue(rb);
                 setobj2class(L, &luaR_members(inst)[aux], ra);
                 luaC_barrier(L, inst, ra);
+                VM_NEXT();
+            }
+
+            VM_CASE(LOP_GETTABLEBUNDLE)
+            {
+                Instruction insn = *pc++;
+                uint32_t aux = *pc++;
+                StkId ra = VM_REG(LUAU_INSN_A(insn));
+                StkId rb = VM_REG(LUAU_INSN_B(insn));
+                StkId rc = VM_REG(LUAU_INSN_C(insn));
+
+                // fast-path: a plain table answers without the bundle, but only once the bundle library is open, since
+                // building one raises until then
+                bool bundlesopen = L->global->builtinclasses[LUWU_BUILTIN_BUNDLE0] != NULL;
+                if (LUAU_LIKELY(bundlesopen && ttistable(rb) && !hvalue(rb)->metatable))
+                {
+                    setobj2s(L, ra, luaH_getbundle(hvalue(rb), rc, int(aux)));
+                    VM_NEXT();
+                }
+
+                VM_PROTECT(luaV_gettablebundle(L, rb, rc, int(aux), ra));
+                VM_NEXT();
+            }
+
+            VM_CASE(LOP_SETTABLEBUNDLE)
+            {
+                Instruction insn = *pc++;
+                uint32_t aux = *pc++;
+                StkId ra = VM_REG(LUAU_INSN_A(insn));
+                StkId rb = VM_REG(LUAU_INSN_B(insn));
+                StkId rc = VM_REG(LUAU_INSN_C(insn));
+
+                VM_PROTECT(luaV_settablebundle(L, rb, rc, int(aux), ra));
                 VM_NEXT();
             }
 

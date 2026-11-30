@@ -584,6 +584,129 @@ LUA_API int lua_getpositionalcount(lua_State* L, int idx);
 // Luwu Destructuring (rfcs/destructuring.md): the member slot, counted from 1, of position `position` (from 1) of the class
 // or object at `idx`; 0 when it has no such position
 LUA_API int lua_getpositionalslot(lua_State* L, int idx, int position);
+// Luwu opaque values: marks the class at `idx`, or the class of the object at `idx`, opaque. Its objects then never
+// appear in error records, `class.fields` raises on it, and reading a private member from outside raises the error a
+// missing member gives. A mark can't be removed. Raises if the value isn't a class or object.
+LUA_API void lua_setclassopaque(lua_State* L, int idx);
+
+// Luwu Native Classes (rfcs/native-classes.md): a member of a class or trait an embedder builds. A member with
+// LUA_CLASSMEMBER_METHOD, LUA_CLASSMEMBER_FUNCTION or LUA_CLASSMEMBER_CLASSMETHOD is a function, and any other member is
+// a field.
+typedef struct lua_ClassMember
+{
+    const char* name;
+    int flags; // LUA_CLASSMEMBER_*
+} lua_ClassMember;
+
+// What a member is. A member with none of these is a field.
+#define LUA_CLASSMEMBER_FIELD 0
+// a function its objects call with themselves as `self` (`function f(self)`)
+#define LUA_CLASSMEMBER_METHOD (1 << 0)
+// a function without `self` (`function f()`)
+#define LUA_CLASSMEMBER_FUNCTION (1 << 1)
+// a function called with the class value as `Self` (`function f(Self)`), as `Cls:f()`
+#define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
+
+// How a member behaves
+#define LUA_CLASSMEMBER_CONST (1 << 2)
+#define LUA_CLASSMEMBER_PRIVATE (1 << 3)
+// traits only: implementing classes can't override it
+#define LUA_CLASSMEMBER_FINAL (1 << 4)
+// traits only: implementing classes define it, so no function is passed for it
+#define LUA_CLASSMEMBER_EXPECTED (1 << 5)
+// traits only, with LUA_CLASSMEMBER_EXPECTED: implementing classes may leave it out
+#define LUA_CLASSMEMBER_OPTIONAL (1 << 6)
+// traits only, on a function: implementing classes don't get it as a member, and code reaches it through the trait, as
+// `obj:Trait:name()` or `Cls:Trait:name()` (`scoped function name`)
+#define LUA_CLASSMEMBER_SCOPED (1 << 9)
+
+// Which values have a member: the words of `inherit(...)`, joined with `|` instead of `&`. A member with none of them gets
+// the language's default for its kind: a field is OBJECTS, a METHOD is SHARED, and any other function is STATIC.
+// the class or trait value that declares it
+#define LUA_CLASSMEMBER_OWN (1 << 7)
+// the class values of the classes that implement the trait; in a class, the same as OWN
+#define LUA_CLASSMEMBER_CLASSES (1 << 10)
+// the objects of those classes, or of the class
+#define LUA_CLASSMEMBER_OBJECTS (1 << 11)
+// traits only: each trait that needs this one, which gets the member as OWN
+#define LUA_CLASSMEMBER_TRAITS (1 << 12)
+// the placements the language spells with a keyword
+#define LUA_CLASSMEMBER_STATIC (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES)
+#define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS)
+
+/**
+ * Luwu Native Classes (rfcs/native-classes.md): builds a class and pushes it. The functions of its function members are
+ * on the stack in member order, one for each member that isn't expected, and are popped. `__init`, a METHOD, is the
+ * constructor; without one, the class constructs like a class without `__init`. Each object gets `nativesize` bytes of
+ * zeroed native data (lua_tonativeobject). `typeof` of its objects is `namespacename .. "." .. name`, which a VM
+ * registers once. The namespace is a require-by-string path (`@std/fs/path`, `zune.fs`) and the name an identifier.
+ * Raises for a bad name, namespace or member.
+ */
+LUA_API void lua_newclass(
+    lua_State* L,
+    const char* namespacename,
+    const char* name,
+    const lua_ClassMember* members,
+    int count,
+    size_t nativesize
+);
+// Luwu Native Classes (rfcs/native-classes.md): lua_newclass for a trait, which classes written in Luwu or C implement.
+// The members' placements say which values get them, as in a trait body. `__implemented`, an OWN FUNCTION, is called with
+// each implementing class once it's built. `__needs`, an OWN FUNCTION, returns the traits it needs.
+LUA_API void lua_newtrait(
+    lua_State* L,
+    const char* namespacename,
+    const char* name,
+    const lua_ClassMember* members,
+    int count
+);
+// Luwu Native Classes (rfcs/native-classes.md): pops a value into the field `name` of the class or trait at `idx`. A field
+// each object holds gets it as its default, copied into each object as it's constructed. A field with OWN or CLASSES gets
+// it as its one value. Call it before anything constructs or implements the class or trait.
+LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
+// Luwu Native Classes (rfcs/native-classes.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
+// implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
+// for a trait that takes parameters or computes a field's value.
+LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
+// Luwu Native Classes (rfcs/native-classes.md): pops a function and makes it the class at `idx`'s implementation of the
+// function `name` of the trait at `traitidx`, like `function Trait.name` in a class body. Call it before
+// lua_implementtraits, which the class then needs before it constructs anything.
+LUA_API void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name);
+// Luwu Traits (rfcs/classes/traits.md): pushes the object or class at `idx`'s version of the member `name` of the trait at
+// `traitidx`, which `obj:Trait:name()` calls. Raises when it doesn't implement the trait, or the trait has no such member.
+LUA_API void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name);
+// Luwu Native Classes (rfcs/native-classes.md): the number of field slots of the class or object at `idx`, private fields
+// and the fields its traits give it included, or 0 for any other value. Slots are numbered from 1 in the class's layout,
+// its own fields first in the order it declares them.
+LUA_API int lua_getfieldcount(lua_State* L, int idx);
+// Luwu Native Classes (rfcs/native-classes.md): pushes the name of field slot `slot` of the class or object at `idx` and
+// returns its LUA_CLASSMEMBER_* flags (CONST, PRIVATE, FINAL). Returns -1 and pushes nothing for a slot without a name
+// (where a class keeps a trait's scoped field) or out of range.
+LUA_API int lua_getfieldinfo(lua_State* L, int idx, int slot);
+// Luwu Native Classes (rfcs/native-classes.md): pushes the value in field slot `slot` of the object at `idx` and returns
+// its type. Like every C read, it ignores `private`.
+LUA_API int lua_getfieldslot(lua_State* L, int idx, int slot);
+// Luwu Native Classes (rfcs/native-classes.md): pops a value into field slot `slot` of the object at `idx`. Like every C
+// write, it ignores `private` and `const`.
+LUA_API void lua_setfieldslot(lua_State* L, int idx, int slot);
+// Luwu opaque values: whether the value at `idx` is opaque (`class.Opaque`, lua_setclassopaque, or a metatable's
+// `__opaque`), which formats and other reflection refuse
+LUA_API int lua_isopaque(lua_State* L, int idx);
+// Luwu Native Classes (rfcs/native-classes.md): the destructor of the objects of the class at `idx` constructed from now
+// on, called with their native data once, when each is freed. Like a userdata destructor, it must not call back into Luwu.
+LUA_API void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor);
+// Luwu Native Classes (rfcs/native-classes.md): the native data of the object at `idx`, or NULL for any other value. An
+// object of a builtin class or of a class written in Luwu has none.
+LUA_API void* lua_tonativeobject(lua_State* L, int idx);
+// Luwu Native Classes (rfcs/native-classes.md): whether the value at `idx` is an object of a class lua_newclass built,
+// and, for each one that isn't NULL, of that namespace and that class name
+LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename, const char* name);
+
+// Luwu bundles: lua_packbundle pops `n` values and pushes a bundle of them, as `bundle.pack` does; it raises past 1024
+// values or when the bundle library (luaopen_bundle) isn't open. lua_unpackbundle pushes the values of the bundle at
+// `idx` and returns how many, or pushes nothing and returns -1 for any other value.
+LUA_API void lua_packbundle(lua_State* L, int n);
+LUA_API int lua_unpackbundle(lua_State* L, int idx);
 
 LUA_API int lua_getbuffermode(lua_State* L, int idx);
 LUA_API void* lua_getbufferuserdata(lua_State* L, int idx);
