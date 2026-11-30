@@ -155,6 +155,10 @@ static void validateclass(global_State* g, LuauClass* lco)
         validateobjref(g, obj, obj2gco(lco->staticshadows));
     if (lco->scopedtooffset)
         validateobjref(g, obj, obj2gco(lco->scopedtooffset));
+    if (lco->fromtraits)
+        validateobjref(g, obj, obj2gco(lco->fromtraits));
+    if (lco->fromtraitsby)
+        validateobjref(g, obj, obj2gco(lco->fromtraitsby));
     if (lco->offsettomember)
         for (uint32_t i = 0; i < lco->numberofallmembers; i++)
             if (lco->offsettomember[i])

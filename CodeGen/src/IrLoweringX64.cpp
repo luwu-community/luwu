@@ -128,14 +128,15 @@ static void emitClassMemberAuthX64(
     RegisterX64 classReg,
     RegisterX64 slotReg,
     RegisterX64 writtenObject,
-    Label& mismatch
+    Label& mismatch,
+    bool classValueRead = false
 )
 {
     bool isWrite = writtenObject != noreg;
 
-    // A read also stops on a blocked `__init` (LBC_CLASSMEMBER_INITBLOCKED), which no closure is
-    // authorized for; writes never target `__init`, since it is a static member.
-    uint8_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_INITBLOCKED);
+    // A read also stops on a member nothing may read (LBC_CLASSMEMBER_UNREADABLE, such as `__init`), which no
+    // closure is authorized for; writes never target `__init`, since it is a static member.
+    uint8_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE);
 
     Label authorized;
 
@@ -144,6 +145,16 @@ static void emitClassMemberAuthX64(
 
     // flag = the low byte of classReg->memberflags[slot], whose entries are 16 bits
     build.mov(owner.reg, qword[classReg + offsetof(LuauClass, memberflags)]);
+
+    // Luwu Traits (rfcs/classes/traits.md): a read through the class value needs a placement with `own` or `classes`. A member
+    // without one is read only by objects (`inherit(objects)`), or it's the VM's and private or unreadable anyway.
+    if (classValueRead)
+    {
+        build.movzx(dwordReg(flag.reg), word[owner.reg + slotReg * 2]);
+        build.test(dwordReg(flag.reg), LBC_CLASSMEMBER_ONVALUE);
+        build.jcc(ConditionX64::Zero, mismatch);
+    }
+
     build.movzx(dwordReg(flag.reg), byte[owner.reg + slotReg * 2]);
 
     build.test(byteReg(flag.reg), restrictBits);
@@ -158,8 +169,8 @@ static void emitClassMemberAuthX64(
 
     if (!isWrite)
     {
-        build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_INITBLOCKED));
-        build.jcc(ConditionX64::NotZero, mismatch); // blocked `__init`, even from inside the class
+        build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_UNREADABLE));
+        build.jcc(ConditionX64::NotZero, mismatch); // unreadable member, even from inside the class
     }
 
     if (isWrite)
@@ -2897,7 +2908,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         // authorize private static-member access (or bail); static access is read-only, so const
         // never restricts it (isWrite = false)
-        emitClassMemberAuthX64(build, regs, regOp(OP_A(inst)), slot.reg, /* writtenObject */ noreg, mismatch);
+        emitClassMemberAuthX64(build, regs, regOp(OP_A(inst)), slot.reg, /* writtenObject */ noreg, mismatch, /* classValueRead */ true);
 
         // key check: offsettomember[slot] must name the expected member
         build.mov(key.reg, luauConstantValue(vmConstOp(OP_C(inst))));

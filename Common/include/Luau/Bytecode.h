@@ -72,8 +72,8 @@
 //   and constant field defaults in LBC_CONSTANT_CLASS_SHAPE, LBC_TYPE_CLASS/LBC_TYPE_OBJECT and
 //   LBF_CLASS_ISINSTANCE.
 //   Luwu Traits (rfcs/classes/traits.md): the shape flags varint in LBC_CONSTANT_CLASS_SHAPE (LBC_CLASSSHAPE_TRAIT,
-//   LBC_CLASSSHAPE_IMPLEMENTS), the EXPECTED, OPTIONAL and FINAL member flags, NEWCLASSMEMBER's IMPLEMENTS form and
-//   LBF_CLASS_OF.
+//   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
+//   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
 //   Luwu try expressions: LBF_OPTION_SOME to LBF_RESULT_ERR.
 //   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost: a varint count,
 //   then per range the varints start pc, end pc (exclusive) and handler pc, and a byte for the target register.
@@ -772,70 +772,89 @@ enum LuwuBytecodeTag
 // Luwu Classes (rfcs/classes): per-member attribute bits serialized as part of
 // LBC_CONSTANT_CLASS_SHAPE, as a varint. The single source of truth for these bits; both the compiler
 // (Compiler/src/Compiler.cpp) and the VM (VM/src/lclass.h/.cpp) use these directly. The VM keeps them in
-// 16 bits; native code only tests bits in the low byte.
+// 16 bits; native code only tests bits in the low byte (PRIVATE, CONST, FINAL and UNREADABLE).
 #define LBC_CLASSMEMBER_PRIVATE (1 << 0)
 #define LBC_CLASSMEMBER_CONST (1 << 1)
-// Set on properties that get a value when constructed: a default value expression (see AstClassProperty::defaultValue),
-// or a primary constructor or trait parameter of the same name. Luwu Traits (rfcs/classes/traits.md): a field that
-// overrides a trait's needs it (see luaR_implementtraits).
-#define LBC_CLASSMEMBER_HASDEFAULT (1 << 2)
-// Luwu Traits (rfcs/classes/traits.md): set on a trait's function that takes `self`, which reading it through the trait dispatches to the
-// receiver's class (luaR_traitmethod). Shares its bit with LBC_CLASSMEMBER_HASDEFAULT, which only fields carry.
-#define LBC_CLASSMEMBER_TAKESSELF (1 << 2)
-// Set on an instance member whose default value is a compile-time constant: the value is serialized
-// inline in LBC_CONSTANT_CLASS_SHAPE (a constant table index follows the flags byte) and copied
-// straight into each new instance, instead of being produced by the synthesized `__defaults` closure.
-// Implies LBC_CLASSMEMBER_HASDEFAULT.
-#define LBC_CLASSMEMBER_CONSTDEFAULT (1 << 3)
-// Luwu Traits (rfcs/classes/traits.md): set on a trait's `scoped` function, which implementing
-// classes don't get as a member: they read it through the trait (luaR_getqualified). Shares its bit with
-// LBC_CLASSMEMBER_CONSTDEFAULT, which only fields carry.
-#define LBC_CLASSMEMBER_SCOPED (1 << 3)
+// Luwu Traits (rfcs/classes/traits.md): set on a trait's `final` members, which implementing classes can't define.
+#define LBC_CLASSMEMBER_FINAL (1 << 2)
+// Never serialized: the VM sets this on a member that nothing may read by name. Every class's `__init` has it, since
+// calling `__init` on a constructed object would re-run construction, which may reassign its `const` fields.
+// Construction finds `__init` through LuauClass::initoffset, so it is unaffected. A trait's members other than its
+// functions have it too (luaR_sealclassshape). Lives here so no compiler-emitted bit can collide with it.
+#define LBC_CLASSMEMBER_UNREADABLE (1 << 3)
+
+// Bits 4 and 5 mean one thing on a field and another on a function (LBC_CLASSMEMBER_FIELD tells them apart).
+//
+// A field's default: set on properties that get a value when constructed, from a default value expression (see
+// AstClassProperty::defaultValue) or a primary constructor or trait parameter of the same name. Luwu Traits
+// (rfcs/classes/traits.md): a field that overrides a trait's needs it (see luaR_implementtraits).
+#define LBC_CLASSMEMBER_HASDEFAULT (1 << 4)
+// A field's default that is a compile-time constant: the value is serialized inline in LBC_CONSTANT_CLASS_SHAPE (a
+// constant table index follows the flags) and copied straight into each new instance, instead of being produced by
+// the synthesized `__defaults` closure. Only object fields carry it, always with LBC_CLASSMEMBER_HASDEFAULT.
+#define LBC_CLASSMEMBER_CONSTDEFAULT (1 << 5)
+// Luwu Traits (rfcs/classes/traits.md): a trait's function that takes `self`. Reading it through the trait dispatches
+// to the receiver's class (luaR_traitmethod).
+#define LBC_CLASSMEMBER_TAKESSELF (1 << 4)
+// Luwu Traits (rfcs/classes/traits.md): a trait's class method, a function whose first parameter is `Self`. Like a
+// method, it's read through the trait as a dispatcher to the receiver's class, here the class value itself.
+#define LBC_CLASSMEMBER_TAKESCLASS (1 << 5)
+
+// Luwu Traits (rfcs/classes/traits.md): a trait's expected members (`expect name: T`, `expect function name(self)`),
+// which implementing classes must declare themselves. An expected function's static member is nil. Who may provide
+// one (`expect class to implement`) is in the shape's expect targets (LBC_CLASSSHAPE_EXPECTTARGETS).
+#define LBC_CLASSMEMBER_EXPECTED (1 << 6)
+// Luwu Traits (rfcs/classes/traits.md): a trait's scoped member (`scoped function name`, `scoped name = value`), which
+// implementing classes don't get as a member: they read it through the trait (luaR_getqualified). On a class's object
+// field, it marks the unnamed slot that holds the class's value of a trait's per-object scoped field
+// (`Animal.species = value`), and LBC_NEWCLASSMEMBER_QUALIFIEDFIELD says which trait's field it is.
+#define LBC_CLASSMEMBER_SCOPED (1 << 7)
+
+// Luwu Traits (rfcs/classes/traits.md): the member's placement, as the four words of an `inherit(...)` pattern. Each
+// says who reads the member, relative to the value that declares it.
+// - OWN: the declaring class or trait value (`Animal.x`).
+// - CLASSES: implementing classes' values (`Cat.x`). In a class, OWN and CLASSES both mean the class value.
+// - OBJECTS: objects (`cat.x`).
+// - TRAITS: each trait that needs the declaring one gets a copy.
+// `static` is OWN | CLASSES, `shared` and a method are OWN | CLASSES | OBJECTS, `own` is OWN, and an object
+// field is OBJECTS. A member with OWN or CLASSES and no OBJECTS is read through the class value only: those take the
+// last static slots, from LuauClass::numberofobjectmembers on, so an object's slot check leaves them out. A member
+// with none of the four (`__init`, `__defaults`) is the VM's.
+#define LBC_CLASSMEMBER_OWN (1 << 8)
+#define LBC_CLASSMEMBER_CLASSES (1 << 9)
+#define LBC_CLASSMEMBER_OBJECTS (1 << 10)
+#define LBC_CLASSMEMBER_TRAITS (1 << 11)
+// The pattern bits together, and the two that mean the class or trait value
+#define LBC_CLASSMEMBER_PLACEMENT (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TRAITS)
+#define LBC_CLASSMEMBER_ONVALUE (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES)
+// Whether a member is read through the class value only (`static`, `own`)
+#define LBC_CLASSMEMBER_ISCLASSONLY(flags) (((flags) & LBC_CLASSMEMBER_ONVALUE) != 0 && ((flags) & LBC_CLASSMEMBER_OBJECTS) == 0)
+// Whether implementing classes don't get a trait's member: neither `classes` nor `objects` reads it (`own`,
+// `inherit(traits)`, and the trait's `__create` and `__implemented`)
+#define LBC_CLASSMEMBER_ISTRAITONLY(flags) (((flags) & (LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS)) == 0)
+
 // Set on the `__init` a primary constructor implies (`class Cat(name: string)`). Such an `__init`
 // only assigns fields from its parameters, which is what lets a construction site initialize the
 // instance positionally (LOP_NEWOBJECT's FIELDS form) instead of calling it: the VM checks this bit
 // before honoring that form on a class that has a custom `__init`.
-#define LBC_CLASSMEMBER_PRIMARYINIT (1 << 4)
+#define LBC_CLASSMEMBER_PRIMARYINIT (1 << 12)
 // Luwu Traits (rfcs/classes/traits.md): set on a trait's expected function that implementing classes may leave out
 // (`expect function name?(self)`). Shares its bit with LBC_CLASSMEMBER_PRIMARYINIT, which is only ever set on a class's
 // `__init`: a trait has no `__init`, and a class no expected members.
-#define LBC_CLASSMEMBER_OPTIONAL (1 << 4)
-// Luwu Traits (rfcs/classes/traits.md): set on a trait's expected members (`expect name: T`, `expect function name(self)`),
-// which implementing classes must declare themselves. An expected function's static member is nil.
-#define LBC_CLASSMEMBER_EXPECTED (1 << 5)
-// Luwu Traits (rfcs/classes/traits.md): set on a trait's `final` functions, which implementing classes can't define.
-#define LBC_CLASSMEMBER_FINAL (1 << 6)
-// Never serialized: the VM sets this on every class's `__init` when it builds the class. Reading `__init`
-// as a member raises, since calling it on a constructed object would re-run construction, which may
-// reassign its `const` fields. Construction never reads `__init` by name, so it is unaffected. Lives
-// here so no compiler-emitted bit can collide with it.
-#define LBC_CLASSMEMBER_INITBLOCKED (1 << 7)
-// Luwu Traits (rfcs/classes/traits.md): a field with one value on the class (`shared`, `static`) or the trait
-// (`traitonly`) rather than one in each object. It has a static slot like a function, written through the class value
-// unless it's const. Writing it through an object raises.
-#define LBC_CLASSMEMBER_CLASSFIELD (1 << 8)
-// Luwu Traits (rfcs/classes/traits.md): a member readable through the class value only (`static`, a function without
-// `self`, or anything `traitonly`). Reading it through an object raises. These members take the last static slots,
-// from LuauClass::numberofobjectmembers on, so an object's slot check leaves them out.
-#define LBC_CLASSMEMBER_STATIC (1 << 9)
-// Luwu Traits (rfcs/classes/traits.md): a trait's member that implementing classes don't get (`traitonly`, and the
-// trait's `__create` and `__implemented`)
-#define LBC_CLASSMEMBER_TRAITONLY (1 << 10)
-// Luwu Traits (rfcs/classes/traits.md): an expected member only an implementing class may provide (`expect class to
-// override`), or only a trait that needs this one (`expect trait to override`)
-#define LBC_CLASSMEMBER_EXPECTCLASS (1 << 11)
-#define LBC_CLASSMEMBER_EXPECTTRAIT (1 << 12)
-// Luwu Traits (rfcs/classes/traits.md): a trait's scoped field that each object of an implementing class has a value of
-// (`scoped species = value`), with LBC_CLASSMEMBER_SCOPED and LBC_CLASSMEMBER_CLASSFIELD. The trait's static slot holds
-// the value every object starts with when it's a constant. Otherwise the trait's `__traitinit` computes it for each
-// object. Without this bit a scoped field is one value on the class (`scoped shared`, `scoped static`).
-// On a class's object field, it marks the slot that holds the class's value of such a field (`Animal.species = value`):
-// the slot has no name, and LBC_NEWCLASSMEMBER_QUALIFIEDFIELD says which trait's field it is.
-#define LBC_CLASSMEMBER_SCOPEDOBJECTFIELD (1 << 13)
-// Luwu Traits (rfcs/classes/traits.md): set on a trait's class method, a function whose first parameter is `Self`. Like a
-// method (LBC_CLASSMEMBER_TAKESSELF), it's read through the trait as a dispatcher to the receiver's class, here the class
-// value itself.
-#define LBC_CLASSMEMBER_TAKESCLASS (1 << 14)
+#define LBC_CLASSMEMBER_OPTIONAL (1 << 12)
+// Luwu Traits (rfcs/classes/traits.md): the member is a field, of each object or on the class value. A static slot
+// holds either a field (`static count = 0`) or a function, and their placements can be the same.
+#define LBC_CLASSMEMBER_FIELD (1 << 13)
+
+// Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, in the shape's expect targets
+// (LBC_CLASSSHAPE_EXPECTTARGETS). An expected member that isn't listed may be provided by anyone.
+enum LuauClassExpectTarget
+{
+    // `expect class to implement`: only an implementing class
+    LBC_EXPECTTARGET_CLASS = 1,
+    // `expect trait to implement`: only a trait that needs this one
+    LBC_EXPECTTARGET_TRAIT = 2,
+};
 
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's `implements` list
 #define LBC_NEWCLASSMEMBER_IMPLEMENTS 1
@@ -845,14 +864,14 @@ enum LuwuBytecodeTag
 // function, `function Json.name`: C holds the function, C+1 the trait, and AUX names the function as a constant string
 #define LBC_NEWCLASSMEMBER_QUALIFIED 3
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for the value of a field on the class value
-// (LBC_CLASSMEMBER_CLASSFIELD): C holds the value and AUX names the field
+// (LBC_CLASSMEMBER_FIELD on a static slot): C holds the value and AUX names the field
 #define LBC_NEWCLASSMEMBER_FIELD 4
 // Luwu Classes (rfcs/classes): operand B of LOP_NEWCLASSMEMBER for the class's constructor, the function a call on the
 // class runs (LuauClass::constructor). C holds the function; AUX is unused.
 #define LBC_NEWCLASSMEMBER_CONSTRUCTOR 9
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a class's value of a trait's per-object scoped
 // field, `Animal.species = value`. C holds the number of the class's object slot that holds each object's value
-// (LBC_CLASSMEMBER_SCOPEDOBJECTFIELD), C+1 the trait, and AUX names the field as a constant string. The class's
+// (LBC_CLASSMEMBER_SCOPED), C+1 the trait, and AUX names the field as a constant string. The class's
 // constructors compute the value like a field default.
 #define LBC_NEWCLASSMEMBER_QUALIFIEDFIELD 5
 // Luwu Traits (rfcs/classes/traits.md): operands B of LOP_NEWCLASSMEMBER for a class's value of a trait's scoped field on
@@ -861,7 +880,7 @@ enum LuwuBytecodeTag
 #define LBC_NEWCLASSMEMBER_QUALIFIEDSHARED 6
 #define LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC 7
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a metamethod of the class or trait value itself
-// (`function __tostring(Self)`, a trait's `traitonly function __tostring(trait)`): C holds the function and AUX names it
+// (`function __tostring(Self)`, a trait's `own function __tostring(trait)`): C holds the function and AUX names it
 #define LBC_NEWCLASSMEMBER_VALUEMETAMETHOD 8
 // Luwu Classes (rfcs/classes): LBC_NEWCLASSMEMBER_VALUEMETAMETHOD for one declared `private`
 #define LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD 10
@@ -872,6 +891,10 @@ enum LuwuBytecodeTag
 #define LBC_NEWCLASSMEMBER_SCOPEDFIELD 12
 // Luwu Traits (rfcs/classes/traits.md): LBC_NEWCLASSMEMBER_TRAITCOPY for a copy of a trait's scoped function
 #define LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY 13
+// Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER that resolves the trait in A's copies of the
+// `inherit(traits)` members of the traits it needs (luaR_resolvetraitcopies). The compiler emits it once every trait the
+// trait needs is declared. C and AUX are unused.
+#define LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES 14
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
@@ -886,8 +909,11 @@ enum LuwuBytecodeTag
 // - IMPLEMENTS: the class has an `implements` list. It can't be constructed until its class statement has implemented
 //   its traits, which grows its layout (see luaR_implementtraits), and code the statement runs before then may already
 //   reach the class.
+// - EXPECTTARGETS: after the members, the trait lists who may provide its expected members: a count, then a member
+//   index (counting properties, then methods) and a LuauClassExpectTarget for each.
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)
 #define LBC_CLASSSHAPE_IMPLEMENTS (1 << 1)
+#define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.
