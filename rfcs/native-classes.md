@@ -33,15 +33,16 @@ builder (`luaR_newnativeclass`), and they run at the speed of user classes. This
 
 ### Defining a class
 
-An embedder describes the members and calls `lua_newclass`, which leaves the class on the stack. A member with `LUA_CLASSMEMBER_METHOD` or
-`LUA_CLASSMEMBER_STATIC` is a function, and any other member is a field. The functions are on the stack in member order and are popped, so closures
-with upvalues and continuations work the same as for `lua_pushcclosurek`:
+An embedder describes the members and calls `lua_newclass`, which leaves the class on the stack. A member with `LUA_CLASSMEMBER_METHOD`
+(`function f(self)`), `LUA_CLASSMEMBER_FUNCTION` (`function f()`) or `LUA_CLASSMEMBER_CLASSMETHOD` (`function f(Self)`) is a function, and any other
+member is a field. The functions are on the stack in member order and are popped, so closures with upvalues and continuations work the same as for
+`lua_pushcclosurek`:
 
 ```c
 static const lua_ClassMember fileSizeMembers[] = {
     {"bytes", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_CONST},
     {"kilobytes", LUA_CLASSMEMBER_METHOD},
-    {"fromKilobytes", LUA_CLASSMEMBER_STATIC},
+    {"fromKilobytes", LUA_CLASSMEMBER_FUNCTION},
     {"__tostring", LUA_CLASSMEMBER_METHOD},
 };
 
@@ -54,9 +55,23 @@ lua_newclass(L, "@std/fs", "FileSize", fileSizeMembers, 4, sizeof(FileSize));
 The members can be listed in any order. The class is a value like any other: the embedder stores it in a library table, returns it from `require`
 or keeps a reference to it with `lua_ref`.
 
-A static has no `self` and is called as `FileSize.fromKilobytes(4)`. Metamethods are members with their usual names, under the same rules as user
-classes (`Luau/ClassMemberNames.h`): `__index` and `__newindex` aren't allowed, operators can't be private, and `__ok` must be.
-`lua_setmemberdefault(L, idx, name)` pops a value and makes it a field's default.
+A `FUNCTION` has no `self` and is called as `FileSize.fromKilobytes(4)`. Metamethods are members with their usual names, under the same rules as
+user classes (`Luau/ClassMemberNames.h`): `__index` and `__newindex` aren't allowed, operators can't be private, and `__ok` must be.
+`lua_setmemberdefault(L, idx, name)` pops a value into a field: the default of a field each object holds, or the one value of a field on the class.
+
+The placement flags are the words of `inherit(...)`, joined with `|`: `LUA_CLASSMEMBER_OWN`, `LUA_CLASSMEMBER_CLASSES`, `LUA_CLASSMEMBER_OBJECTS`
+and `LUA_CLASSMEMBER_TRAITS`. `LUA_CLASSMEMBER_STATIC` and `LUA_CLASSMEMBER_SHARED` are the keyword spellings, so every placement a class or trait
+body can write has a flag combination. A member without any gets the language's default: a field is `OBJECTS`, a `METHOD` is `SHARED`, and any other
+function is `STATIC`:
+
+```c
+static const lua_ClassMember counterMembers[] = {
+    {"count", LUA_CLASSMEMBER_FIELD},                             // inherit(objects): each object's
+    {"total", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_SHARED},    // shared: one value objects read
+    {"registry", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_STATIC}, // static: on the class value only
+    {"bump", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_OBJECTS},   // inherit(objects): `counter:bump()`, not `Counter.bump`
+};
+```
 
 ### `typeof` ids
 
@@ -129,18 +144,19 @@ object of that class, and returns the native data otherwise.
 
 Anything a user's class or trait can do, an embedder can do from C and Rust. `lua_newtrait` builds a trait the way `lua_newclass` builds a class:
 
-- Its `METHOD`s and statics become the functions of every class that implements it, written in Luwu or C. A class shares the trait's C function,
+- Its members go where their placements say, as in a trait body: a `SHARED` or `STATIC` function becomes a function of every class that
+  implements it, written in Luwu or C, and a `TRAITS` member goes to every trait that needs it. A class shares the trait's C function,
   so a method that does low-level work in Rust runs at full speed in every implementing class, and `Trait.method(obj)` reaches it after an override.
 - `LUA_CLASSMEMBER_EXPECTED` members are ones implementing classes define, `LUA_CLASSMEMBER_OPTIONAL` ones they may leave out, and
   `LUA_CLASSMEMBER_FINAL` ones they can't override.
-- `__implemented`, a `LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY` function, runs with each class that implements the trait once the class
+- `__implemented`, a `LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN` function, runs with each class that implements the trait once the class
   is built.
-- `__needs`, also a trait-only static, returns the traits the trait needs, as a trait's `needs` list does.
+- `__needs`, also an `OWN` function, returns the traits the trait needs, as a trait's `needs` list does.
 - `LUA_CLASSMEMBER_CLASSMETHOD` is a function called on the class value, like `function f(Self)`: `Cls:f()`, or `Trait.f(Cls)` for an override.
 - `LUA_CLASSMEMBER_SCOPED` makes a function scoped to the trait, like `scoped function encode(self)`: implementing classes don't get it as a
   member, and code calls it as `obj:Trait:encode()` or, for a class method, `Cls:Trait:decode(text)`.
-- A field's default comes from `lua_setmemberdefault`.
-- A trait has no native data. A trait that needs native state per object keeps a userdata in a `traitonly` or private field.
+- A field's default or value comes from `lua_setmemberdefault`.
+- A trait has no native data. A trait that needs native state per object keeps a userdata in a private field.
 
 A native class implements traits, Luwu ones or native ones, through `lua_implementtraits(L, classidx, n)`, which pops the traits and implements them
 as a class statement's `implements` list does. A trait that takes parameters or computes a field's value can't be implemented from C yet. Before
@@ -184,17 +200,25 @@ typedef struct lua_ClassMember
     int flags; // LUA_CLASSMEMBER_*
 } lua_ClassMember;
 
+// what a member is
 #define LUA_CLASSMEMBER_FIELD 0
 #define LUA_CLASSMEMBER_METHOD (1 << 0)
-#define LUA_CLASSMEMBER_STATIC (1 << 1)
+#define LUA_CLASSMEMBER_FUNCTION (1 << 1)
+#define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
+// how it behaves
 #define LUA_CLASSMEMBER_CONST (1 << 2)
 #define LUA_CLASSMEMBER_PRIVATE (1 << 3)
 #define LUA_CLASSMEMBER_FINAL (1 << 4)     // traits
 #define LUA_CLASSMEMBER_EXPECTED (1 << 5)  // traits
 #define LUA_CLASSMEMBER_OPTIONAL (1 << 6)  // traits, with EXPECTED
-#define LUA_CLASSMEMBER_TRAITONLY (1 << 7) // traits, with STATIC
-#define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
 #define LUA_CLASSMEMBER_SCOPED (1 << 9)    // traits, on functions
+// where it goes: the words of `inherit(...)`
+#define LUA_CLASSMEMBER_OWN (1 << 7)
+#define LUA_CLASSMEMBER_CLASSES (1 << 10)
+#define LUA_CLASSMEMBER_OBJECTS (1 << 11)
+#define LUA_CLASSMEMBER_TRAITS (1 << 12)   // traits
+#define LUA_CLASSMEMBER_STATIC (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES)
+#define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS)
 
 LUA_API void lua_newclass(
     lua_State* L,

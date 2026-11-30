@@ -2047,9 +2047,16 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
 
             // A function is copied for the trait, like a class's copy of a trait's function. A method's slot holds the
             // dispatcher to the receiver's class, so the copy is of the trait's own closure.
-            if (!isfield && !(flags & LBC_CLASSMEMBER_FIELD) && ttisfunction(value))
+            // A C function belongs to no trait, so every needing trait shares it.
+            bool copied = !isfield && !(flags & LBC_CLASSMEMBER_FIELD) && ttisfunction(value);
+            const TValue* own = copied ? luaR_traitownfunction(needed, off) : NULL;
+            if (own && clvalue(own)->isC)
             {
-                Closure* copy = luaR_copytraitfunction(L, clvalue(luaR_traitownfunction(needed, off)));
+                setobj2s(L, L->top - 1, own);
+            }
+            else if (own)
+            {
+                Closure* copy = luaR_copytraitfunction(L, clvalue(own));
                 setclvalue(L, L->top - 1, copy);
                 luaR_stampownerclass(L, copy->l.p, trait);
             }
@@ -3976,9 +3983,16 @@ static bool luaR_isvalidnativemember(const luaR_NativeMember& member, bool istra
 #endif
 
 // Whether a native member is a field: one with neither a method nor the marker of a function without one
-static bool luaR_isnativefield(const luaR_NativeMember& member)
+static bool luaR_isnativefieldmember(const luaR_NativeMember& member)
 {
     return !member.method && !member.isfunction;
+}
+
+// Whether a native member is a field each object holds: objects read it, and the class value doesn't (luaR_isclassonly)
+static bool luaR_isnativefield(const luaR_NativeMember& member)
+{
+    uint16_t flags = luaR_nativememberflags(member);
+    return luaR_isnativefieldmember(member) && (flags & LBC_CLASSMEMBER_OBJECTS) && !(flags & LBC_CLASSMEMBER_ONVALUE);
 }
 
 // Whether a native member's slot stays empty: an expected function, which implementing classes define
@@ -4103,7 +4117,8 @@ static LuauClass* luaR_newnative(
     for (int idx = int(numfields); idx < count; idx++)
     {
         const luaR_NativeMember& member = members[idx];
-        if (luaR_isnativeexpected(member))
+        // a field on the class value stays nil until lua_setmemberdefault gives it a value
+        if (luaR_isnativeexpected(member) || luaR_isnativefieldmember(member))
             continue;
 
         luaD_checkstack(L, 1);
