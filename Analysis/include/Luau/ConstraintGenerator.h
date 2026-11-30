@@ -272,9 +272,6 @@ struct ConstraintGenerator
     DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
     // Luwu Destructuring (rfcs/destructuring.md): locals bindImportedTypes gave an imported type
     DenseHashSet<const AstLocal*> importedTypeLocals{nullptr};
-    // Luwu Traits (rfcs/classes/traits.md): a trait's class methods only the traits needing it get (`inherit(traits)` without
-    // `classes`), whose `Self` is `trait<Trait>` (TraitInfo::implementorTrait)
-    DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
 
     DcrLogger* logger;
 
