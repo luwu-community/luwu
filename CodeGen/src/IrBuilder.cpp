@@ -801,7 +801,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         int regCount = 1;
         if (LUAU_INSN_B(*pc) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
             regCount = int(pc[1]) * 2;
-        else if (LUAU_INSN_B(*pc) == LBC_NEWCLASSMEMBER_TRAITCOPY || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(*pc)))
+        else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(*pc)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(*pc)))
             regCount = 2;
         inst(IrCmd::FALLBACK_NEWCLASSMEMBER, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_C(*pc)), constInt(regCount));
         break;

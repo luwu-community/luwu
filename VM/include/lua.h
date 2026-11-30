@@ -621,6 +621,9 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_TRAITONLY (1 << 7)
 // a function called on the class value with the class as its first argument (`function f(Self)`), as `Cls:f()`
 #define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
+// traits only, on a function: implementing classes don't get it as a member, and code reaches it through the trait, as
+// `obj:Trait:name()` or `Cls:Trait:name()` (`scoped function name`)
+#define LUA_CLASSMEMBER_SCOPED (1 << 9)
 
 /**
  * Luwu Native Classes (rfcs/native-classes.md): builds a class and pushes it. The functions of its function members are
@@ -662,6 +665,23 @@ LUA_API void lua_setqualified(lua_State* L, int idx, int traitidx, const char* n
 // Luwu Traits (rfcs/classes/traits.md): pushes the object or class at `idx`'s version of the member `name` of the trait at
 // `traitidx`, which `obj:Trait:name()` calls. Raises when it doesn't implement the trait, or the trait has no such member.
 LUA_API void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name);
+// Luwu Native Classes (rfcs/native-classes.md): the number of field slots of the class or object at `idx`, private fields
+// and the fields its traits give it included, or 0 for any other value. Slots are numbered from 1 in the class's layout,
+// its own fields first in the order it declares them.
+LUA_API int lua_getfieldcount(lua_State* L, int idx);
+// Luwu Native Classes (rfcs/native-classes.md): pushes the name of field slot `slot` of the class or object at `idx` and
+// returns its LUA_CLASSMEMBER_* flags (CONST, PRIVATE, FINAL). Returns -1 and pushes nothing for a slot without a name
+// (where a class keeps a trait's scoped field) or out of range.
+LUA_API int lua_getfieldinfo(lua_State* L, int idx, int slot);
+// Luwu Native Classes (rfcs/native-classes.md): pushes the value in field slot `slot` of the object at `idx` and returns
+// its type. Like every C read, it ignores `private`.
+LUA_API int lua_getfieldslot(lua_State* L, int idx, int slot);
+// Luwu Native Classes (rfcs/native-classes.md): pops a value into field slot `slot` of the object at `idx`. Like every C
+// write, it ignores `private` and `const`.
+LUA_API void lua_setfieldslot(lua_State* L, int idx, int slot);
+// Luwu opaque values: whether the value at `idx` is opaque (`class.Opaque`, lua_setclassopaque, or a metatable's
+// `__opaque`), which formats and other reflection refuse
+LUA_API int lua_isopaque(lua_State* L, int idx);
 // Luwu Native Classes (rfcs/native-classes.md): the destructor of the objects of the class at `idx` constructed from now
 // on, called with their native data once, when each is freed. Like a userdata destructor, it must not call back into Luwu.
 LUA_API void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor);

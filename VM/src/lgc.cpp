@@ -468,6 +468,8 @@ static void traverseclass(global_State* g, LuauClass* classdef)
     markobject(g, classdef->memberstooffset);
     if (classdef->staticshadows)
         markobject(g, classdef->staticshadows);
+    if (classdef->scopedtooffset)
+        markobject(g, classdef->scopedtooffset);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
         if (classdef->offsettomember[i])
             markobject(g, classdef->offsettomember[i]);
@@ -1086,6 +1088,11 @@ static size_t atomic(lua_State* L)
 
     if (FFlag::LuauDirectFieldGet)
         markudatadirectfields(g); // mark direct field dispatch tables (again)
+
+    // Luwu Native Classes (rfcs/native-classes.md): only global_State holds the registered ids, so a table lua_newclass
+    // made after markroot is only marked here
+    if (g->nativeclassids)
+        markobject(g, g->nativeclassids);
 
     work += propagateall(g);
 
