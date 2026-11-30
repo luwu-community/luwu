@@ -2077,6 +2077,9 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
             // Luwu Traits (rfcs/classes/traits.md): `expect own`, a member whoever implements the trait defines as its own. A
             // trait needing this one may define it instead of the class, unless the expectation is the class's alone.
             bool ownExpectation = traitType->traitInfo->traitOnly.count(name) > 0;
+            // one only needing traits get is for the traits the class implements to have (checkForwardedExpectations)
+            if (ownExpectation && traitType->traitInfo->forTraitsExpectations.count(name))
+                continue;
             auto target = traitType->traitInfo->expectTargets.find(name);
             bool hasTarget = target != traitType->traitInfo->expectTargets.end();
             if (ownExpectation && hasTarget && target->second == ExternType::TraitInfo::Provider::Trait)
@@ -2122,12 +2125,64 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
     for (const MissingTraitMembers& group : missing)
         reportMissingTraitMembers(classType, group);
 
+    for (const AstClassTraitRef& ref : stat->implements)
+    {
+        std::optional<TypeFun> listed = scope->lookupTraitRef(ref);
+        const ExternType* listedType = listed ? get<ExternType>(follow(listed->type)) : nullptr;
+        if (listedType && listedType->traitInfo)
+            checkForwardedExpectations(stat, listedType, ref.location);
+    }
+
     for (const auto& [name, versions] : overridden)
     {
         const Property* found = findNominalMember(classType, name);
         std::optional<Location> location = classMemberLocation(stat, name);
         if (location && found && found->readTy && get<FunctionType>(follow(*found->readTy)))
             checkTraitFunctionOverride(classType, name, *found->readTy, versions, *location);
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `listed`, a trait the class implements directly, has each member a trait it needs
+// expects of the traits needing it (`expect inherit(traits)`), directly or through other traits: as its own member or a
+// copy from a trait between them, both of which its value has
+void TypeChecker2::checkForwardedExpectations(AstStatClass* stat, const ExternType* listed, const Location& location)
+{
+    const Klass* klass = listed->relation ? get_if<Klass>(&*listed->relation) : nullptr;
+    const ExternType* listedValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
+    if (!listedValue)
+        return;
+
+    std::set<const ExternType*> visited{listed};
+    std::vector<const ExternType*> pending{listed};
+    while (!pending.empty())
+    {
+        const ExternType* from = pending.back();
+        pending.pop_back();
+
+        for (TypeId neededTy : from->implementedTraits)
+        {
+            const ExternType* needed = get<ExternType>(follow(neededTy));
+            if (!needed || !needed->traitInfo || !visited.insert(needed).second)
+                continue;
+
+            pending.push_back(needed);
+            for (const Name& name : needed->traitInfo->forTraitsExpectations)
+            {
+                if (listedValue->props().count(name))
+                    continue;
+
+                reportError(
+                    GenericError{format(
+                        "Define 'own %s' in trait '%s', which class '%s' implements: trait '%s' expects it of the traits that need it",
+                        name.c_str(),
+                        listed->name.c_str(),
+                        stat->name->name.value,
+                        needed->name.c_str()
+                    )},
+                    location
+                );
+            }
+        }
     }
 }
 

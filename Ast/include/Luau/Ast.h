@@ -1563,6 +1563,9 @@ using AstClassMember = Variant<AstClassProperty, AstClassMethod>;
 // shared, and any other function, a class method (`Self`) among them, is static. A placement written on the function is
 // returned as written.
 AstClassMemberPlacement effectivePlacement(const AstClassMethod& method);
+// Luwu Traits (rfcs/classes/traits.md): `placement` as a trait (`isTrait`) or a class means it. In a class, `own` and `static` both put a member on
+// the class value, so `own` is `Static` there.
+AstClassMemberPlacement classMemberPlacementIn(bool isTrait, AstClassMemberPlacement placement);
 
 // Luwu Traits (rfcs/classes/traits.md): the AstClassInheritWord bits of a member's placement, from its `inherit(...)`
 // pattern or its keyword. Without either, a field is each object's and a function is a method, or a static by its first
