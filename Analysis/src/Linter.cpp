@@ -10786,8 +10786,6 @@ private:
     }
 };
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `_` before `is` that binds nothing the pattern
-// wouldn't bind without it (`case _ is Cat`). Each one is reported on its `_`, quoting the arm's head without any of them.
 // Luwu Traits (rfcs/classes/traits.md): an `inherit(...)` pattern that a keyword spells, or that is the member's placement
 // without any modifier. `static`, `shared` and `own` read faster than the words they stand for.
 class LintPlacementKeyword : AstVisitor
@@ -10867,6 +10865,8 @@ private:
     }
 };
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `_` before `is` that binds nothing the pattern
+// wouldn't bind without it (`case _ is Cat`). Each one is reported on its `_`, quoting the arm's head without any of them.
 class LintUnneededPlaceholder : AstVisitor
 {
 public:
