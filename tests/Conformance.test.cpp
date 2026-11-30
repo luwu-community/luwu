@@ -6358,6 +6358,47 @@ TEST_CASE("Destructuring")
     runConformance("destructuring.luwu");
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): C code reads a class's positions, its primary constructor's parameters, in
+// their order, which isn't the order of the class's member slots
+TEST_CASE("PositionalSlotsFromC")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        class Point(public const x: number, private y: number)
+            public label = "p"
+        end
+        class Plain
+            public z = 1
+        end
+        return Point(1, 2), Plain
+    )";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int loadResult = luau_load(L, "=PositionalSlotsFromC", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loadResult == 0);
+    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+
+    // the body's field takes the first slot, and the parameters' fields follow it
+    REQUIRE(lua_getpositionalcount(L, -2) == 2);
+    CHECK(lua_getpositionalslot(L, -2, 1) == 2);
+    CHECK(lua_getpositionalslot(L, -2, 2) == 3);
+    CHECK(lua_getpositionalslot(L, -2, 3) == 0);
+    CHECK(lua_getpositionalslot(L, -2, 0) == 0);
+
+    CHECK(lua_getpositionalcount(L, -1) == -1);
+    lua_pushnumber(L, 1);
+    CHECK(lua_getpositionalcount(L, -1) == -1);
+}
+
 TEST_CASE("None")
 {
     ScopedFastFlag sff{FFlag::LuwuNonePrimitive, true};

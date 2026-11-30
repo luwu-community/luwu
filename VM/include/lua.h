@@ -569,6 +569,12 @@ LUA_API int lua_classof(lua_State* L, int idx);
 // Luwu Classes (rfcs/classes): `class.is` for embedders. Returns 1 if the value at `idx` is an object of exactly the class
 // at `classidx`, 0 otherwise. Raises if the value at `classidx` isn't a class.
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
+// Luwu Destructuring (rfcs/destructuring.md): the number of positions of the class or object at `idx`, its primary
+// constructor's parameters, which `.(a, b)` destructures; -1 for a class without a primary constructor or any other value
+LUA_API int lua_getpositionalcount(lua_State* L, int idx);
+// Luwu Destructuring (rfcs/destructuring.md): the member slot, counted from 1, of position `position` (from 1) of the class
+// or object at `idx`; 0 when it has no such position
+LUA_API int lua_getpositionalslot(lua_State* L, int idx, int position);
 
 // Luwu object notation: how objects of the class (or the object's class) at `idx` can be written as data. Returns the
 // form the constructor takes, and for LUA_CLASSDATA_POSITIONAL and LUA_CLASSDATA_TABLE pushes an array of the field names
