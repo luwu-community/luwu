@@ -299,6 +299,7 @@ private:
     std::optional<TypeId> selfFieldFor(const ExternType* traitType, TypeId classTy, const Name& name);
     // Luwu Traits (rfcs/classes/traits.md): the class's fields against the types of the fields its traits expect
     void checkTraitFieldExpectations(AstStatClass* stat);
+    void checkForwardedExpectations(AstStatClass* stat, const ExternType* listed, const Location& location);
     // Luwu Traits (rfcs/classes/traits.md): the class's constructor against the trait's expected `__init`
     void checkTraitConstructorExpectation(AstStatClass* stat, const ExternType* classType, const ExternType* traitType);
     void checkTraitArguments(AstStatClass* stat);
