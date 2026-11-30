@@ -1843,12 +1843,13 @@ void TypeChecker2::checkTraitConstructorExpectation(AstStatClass* stat, const Ex
     }
 }
 
-// Luwu Traits (rfcs/classes/traits.md): `fn` without its `self` parameter, when it has one. A method's `self` is its own
+// Luwu Traits (rfcs/classes/traits.md): `fn` without its `self` or `Self` parameter, when it has one. A method's `self` is its own
 // class's type, so a class's method is never a subtype of the trait's expectation with `self` left in.
 TypeId TypeChecker2::withoutSelfParameter(TypeId fnTy)
 {
     const FunctionType* fn = get<FunctionType>(follow(fnTy));
-    bool hasSelf = fn && !fn->argNames.empty() && fn->argNames[0] && fn->argNames[0]->name == "self";
+    // a method's `self`, or a class method's `Self`, which is the receiver either way
+    bool hasSelf = fn && !fn->argNames.empty() && fn->argNames[0] && (fn->argNames[0]->name == "self" || fn->argNames[0]->name == "Self");
     if (!hasSelf)
         return fnTy;
 
