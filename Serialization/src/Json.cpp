@@ -351,7 +351,7 @@ struct JsonWriteOptions
 
 // Luwu Serialization (rfcs/serialization.md): the plans of a format's classes, which encoding and decoding share. A
 // class's plan is a table: its array part holds the field slots the format writes, each followed by the key it's written
-// under, and its `tag` and `recognize` fields hold what `Json.config()` gave for them.
+// under, and its `tag` field holds the tag `Json.config()` gave.
 class FieldPlans
 {
 public:
@@ -446,7 +446,7 @@ public:
             lua_settop(L, plan);
         }
 
-        // what decoding recognizes the class's objects by, and the tag encoding writes
+        // the tag decoding recognizes the class's objects by, and encoding writes
         if (lua_getfield(L, config, "tag") == LUA_TBOOLEAN && lua_toboolean(L, -1))
         {
             lua_pop(L, 1);
@@ -455,9 +455,6 @@ public:
         if (!lua_isnil(L, -1) && !lua_isboolean(L, -1) && !lua_isstring(L, -1))
             return fail(member("config") + lua_getclassname(L, cls) + "' must give 'tag' as a string or true");
         lua_setfield(L, plan, "tag");
-        if (lua_getfield(L, config, "recognize") != LUA_TNIL && !lua_isfunction(L, -1))
-            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'recognize' as a function");
-        lua_setfield(L, plan, "recognize");
 
         lua_pushvalue(L, cls);
         lua_pushvalue(L, plan);
