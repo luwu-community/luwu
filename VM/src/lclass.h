@@ -382,5 +382,5 @@ LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait
 
 #define luaR_lookupmemberatoffset(object, offset) \
     (LUAU_ASSERT(luaR_checkoffsetinbounds(object, offset)), \
-     offset < (object)->lclass->numberofinstancemembers ? &(object)->members[offset] \
+     offset < (object)->lclass->numberofinstancemembers ? &luaR_members(object)[offset] \
                                                       : &(object)->lclass->staticmembers[offset - object->lclass->numberofinstancemembers])
