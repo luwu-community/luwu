@@ -4883,6 +4883,8 @@ TEST_CASE("TryExpressions")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        // a function without `self` is static, which objects can't reach
+        {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
