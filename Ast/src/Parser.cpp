@@ -2892,6 +2892,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     if (isTrait && CLASS_AND_TRAIT_KEYWORDS.count(name->name.value) > 0)
         report(name->location, "A trait can't be named '%s': it's a keyword in classes and traits", name->name.value);
+    else if (FFlag::LuwuTraits && name->name == nameSelfClass)
+        report(name->location, "A %s can't be named 'Self': 'Self' names the class or trait whose body it's in", kind);
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` refers to this class or trait until its declaration ends. Classes and
     // traits are only declared at the top level, but a misplaced one is still parsed.
@@ -3186,6 +3188,22 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         else
             report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
 
+        return false;
+    };
+
+    // Luwu Traits (rfcs/classes/traits.md): a trait's scoped members are only read qualified (`obj:Json:encode()`), so they
+    // only clash with each other. An unscoped member may have the same name.
+    DenseHashSet<AstName> scopedMemberNamespace{{}};
+
+    auto claimScopedName = [&](const Name& name)
+    {
+        if (!scopedMemberNamespace.contains(name.name))
+        {
+            scopedMemberNamespace.insert(name.name);
+            return true;
+        }
+
+        report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
         return false;
     };
 
@@ -3841,8 +3859,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             bool isObjectField = placement == AstClassMemberPlacement::Default && !scopedLocation;
-            bool claimed = qualifiedTrait ? claimQualifiedName(qualifiedName, propName->location)
-                                          : claimMemberName(*propName, isObjectField, placement == AstClassMemberPlacement::Static);
+            bool claimed = false;
+            if (qualifiedTrait)
+                claimed = claimQualifiedName(qualifiedName, propName->location);
+            else if (scopedLocation)
+                claimed = claimScopedName(*propName);
+            else
+                claimed = claimMemberName(*propName, isObjectField, placement == AstClassMemberPlacement::Static);
 
             if (claimed)
             {
@@ -4121,6 +4144,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 claimed = claimQualifiedName(std::string("Self.") + name.name.value, name.location);
             else if (primaryConstructorParams.contains(name.name))
                 report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
+            else if (scopedLocation)
+                claimed = claimScopedName(name);
             else
                 claimed = claimMemberName(name, /* isObjectField= */ false, placement == AstClassMemberPlacement::Static);
 
@@ -7411,6 +7436,8 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
     // trait `expr` holds.
     AstExpr* trait = nullptr;
     bool dynamicTrait = FFlag::LuwuTraits && lexer.current().type == '[';
+    // `Trait:Self.name`: the receiver names the trait
+    bool selfQualified = false;
     Name index(nameError, lexer.current().location);
 
     if (dynamicTrait)
@@ -7439,11 +7466,16 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
 
         Lexeme::Type afterName = lexer.current().type;
         if (FFlag::LuwuTraits && index.name != nameError && (afterName == ':' || afterName == '.'))
-            trait = nameExpr(index);
+        {
+            // `Trait:Self.name`'s `Self` isn't the class of `self`, so it's kept as written, even in a trait function without
+            // `self` where `Self` alone is an error
+            selfQualified = index.name == nameSelfClass;
+            trait = selfQualified ? allocator.alloc<AstExprGlobal>(index.location, index.name) : nameExpr(index);
+        }
 
         if (trait && afterName == '.')
         {
-            if (AstExpr* staticRead = parseQualifiedTraitPath(start, expr, trait))
+            if (AstExpr* staticRead = parseQualifiedTraitPath(start, expr, trait, selfQualified))
                 return staticRead;
         }
     }
@@ -7459,6 +7491,7 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
         func = allocator.alloc<AstExprIndexName>(Location(start, index.location.end), expr, index.name, index.location, opPosition, op);
         func->qualifiedTrait = trait;
         func->dynamicTrait = dynamicTrait;
+        func->selfQualified = selfQualified;
 
         // `Class:Trait.` with no name yet reported that, and reads as an error node like `obj:` below
         if (op == '.' && index.name == nameError)
@@ -7517,7 +7550,7 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
 // Luwu Traits (rfcs/classes/traits.md): `obj:mod.Trait:name(...)` qualifies with a dotted path, written like a class after
 // `is`. Without a `:` after the path, the first name is the trait and the next one its static: `Class:Trait.name.field`
 // indexes the static `name`. Returns that static read, or null once `trait` holds the whole path and a `:` follows.
-AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait)
+AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait, bool& selfQualified)
 {
     struct PathName
     {
@@ -7539,6 +7572,8 @@ AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExp
 
     if (lexer.current().type == ':')
     {
+        // `Self.path` is a path through `Self`, not the receiver
+        selfQualified = false;
         for (const PathName& part : names)
             trait = allocator.alloc<AstExprIndexName>(
                 Location(trait->location.begin, part.name.location.end), trait, part.name.name, part.name.location, part.dot, '.'
@@ -7550,6 +7585,7 @@ AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExp
     AstExprIndexName* read =
         allocator.alloc<AstExprIndexName>(Location(start, member.name.location.end), object, member.name.name, member.name.location, member.dot, '.');
     read->qualifiedTrait = trait;
+    read->selfQualified = selfQualified;
 
     AstExpr* result = read;
     for (size_t i = 1; i < names.size(); ++i)

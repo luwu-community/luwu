@@ -471,7 +471,8 @@ enum LuauOpcode
     // field, `Animal.species = value`: C holds its object slot, C+1 the trait. B is LBC_NEWCLASSMEMBER_QUALIFIEDSHARED or
     // LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC for one on the class: C holds the value.
     // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_FIELD for a field on the class value (`shared x = 1`):
-    // C holds its value and AUX names it.
+    // C holds its value and AUX names it. A trait's scoped function and scoped field on the class value take
+    // LBC_NEWCLASSMEMBER_SCOPED and LBC_NEWCLASSMEMBER_SCOPEDFIELD instead, since an unscoped member can have the same name.
     // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_TRAITCOPY for the class's own copy of a trait's
     // function, which the compiler made because the trait is declared in the same file. C holds the copy, C+1 the trait,
     // and AUX names the trait's function as a constant string. Emitted before the IMPLEMENTS form, which uses the copy
@@ -803,6 +804,13 @@ enum LuwuBytecodeTag
 // Luwu Classes (rfcs/classes): LBC_NEWCLASSMEMBER_VALUEMETAMETHOD for one declared `private`
 #define LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD 10
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER adds a metamethod of the class or trait value
+// Luwu Traits (rfcs/classes/traits.md): a trait's scoped function (form 0 otherwise), and a scoped field on the class value
+// (LBC_NEWCLASSMEMBER_FIELD otherwise). They tell a scoped member from an unscoped one of the same name.
+#define LBC_NEWCLASSMEMBER_SCOPED 11
+#define LBC_NEWCLASSMEMBER_SCOPEDFIELD 12
+// Luwu Traits (rfcs/classes/traits.md): LBC_NEWCLASSMEMBER_TRAITCOPY for a copy of a trait's scoped function
+#define LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY 13
+#define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
 // with the trait in C+1
