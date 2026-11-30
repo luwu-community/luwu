@@ -8471,14 +8471,14 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkStep* step)
     return Inference{refineOk(scope, step->location, ty, /* ok= */ true)};
 }
 
-// Luwu ok operators: `x?` is a boolean. When it's true, x is the part that isn't ok, and otherwise its ok part.
+// Luwu ok operators: `x?` is a boolean. When it's true, x is its ok part, and otherwise the part that isn't ok.
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkTest* test)
 {
     TypeId ty = check(scope, test->expr).ty;
 
     TypeId okTy = refineOk(scope, test->location, ty, /* ok= */ true);
     TypeId notOkTy = refineOk(scope, test->location, ty, /* ok= */ false);
-    RefinementId refinement = refinementArena.proposition(dfg->getRefinementKey(test->expr), notOkTy, okTy);
+    RefinementId refinement = refinementArena.proposition(dfg->getRefinementKey(test->expr), okTy, notOkTy);
     return Inference{builtinTypes->booleanType, refinement};
 }
 

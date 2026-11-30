@@ -582,30 +582,30 @@ do
     assert(misses == 100)
 end
 
--- `x?` written against its value is true when the value isn't ok
+-- `x?` written against its value is true when the value is ok
 class FalseOk
     private __ok = false
 end
 
 do
-    assert(nil? == true)
-    assert(none? == true)
-    assert(1? == false)
-    assert(false? == false)
-    assert(FalseOk()? == true)
-    assert((Err("e"))? == true)
-    assert(Ok(1)? == false)
+    assert(nil? == false)
+    assert(none? == false)
+    assert(1? == true)
+    assert(false? == true)
+    assert(FalseOk()? == false)
+    assert((Err("e"))? == false)
+    assert(Ok(1)? == true)
 
     const t = { a = { b = nil } }
-    assert(t?.a? == false)
-    assert(t?.a?.b? == true)
+    assert(t?.a? == true)
+    assert(t?.a?.b? == false)
 
     local calls = 0
     local function count(): number
         calls += 1
         return calls
     end
-    assert(not count()? and calls == 1)
+    assert(count()? and calls == 1)
 end
 
 -- a class or trait value tests the `__ok` its placement puts on it, and a function only when objects can't read it
