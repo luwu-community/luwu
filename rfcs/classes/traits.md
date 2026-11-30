@@ -442,15 +442,15 @@ a trait, which is checked when the read or write runs.
 
 A scoped member belongs to the classes that implement the trait, so the trait's value doesn't have it: `Json.encode` never reads a scoped `encode`.
 That lets a trait declare a scoped member and an unscoped one with the same name, with different implementations and signatures. Here
-`Greeter.greet(name)` is the function callers use, and each class's scoped `greet` is the version a class can replace:
+`Priced.price(cents)` is the function callers use, and each class's scoped `price` is the version a class can replace:
 
 ```luwu
-trait Greeter
-    static function greet(name: string): string
-        return `hello {name}`
+trait Priced
+    static function price(cents: number): string
+        return `${cents / 100}`
     end
-    scoped function greet(self): string
-        return "hello"
+    scoped function price(self): string
+        return "free"
     end
 end
 ```
