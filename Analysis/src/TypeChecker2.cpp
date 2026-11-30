@@ -2042,12 +2042,13 @@ void TypeChecker2::checkTraitConstructorExpectation(AstStatClass* stat, const Ex
     }
 }
 
-// Luwu Traits (rfcs/classes/traits.md): `fn` without its `self` parameter, when it has one. A method's `self` is its own
+// Luwu Traits (rfcs/classes/traits.md): `fn` without its `self` or `Self` parameter, when it has one. A method's `self` is its own
 // class's type, so a class's method is never a subtype of the trait's expectation with `self` left in.
 TypeId TypeChecker2::withoutSelfParameter(TypeId fnTy)
 {
     const FunctionType* fn = get<FunctionType>(follow(fnTy));
-    bool hasSelf = fn && !fn->argNames.empty() && fn->argNames[0] && fn->argNames[0]->name == "self";
+    // a method's `self`, or a class method's `Self`, which is the receiver either way
+    bool hasSelf = fn && !fn->argNames.empty() && fn->argNames[0] && (fn->argNames[0]->name == "self" || fn->argNames[0]->name == "Self");
     if (!hasSelf)
         return fnTy;
 
@@ -2125,12 +2126,14 @@ static std::string conflictingTraitFunctionsMessage(
     return message;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait function as `classTy` has it, with the class for `Self`
-TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function)
+// Luwu Traits (rfcs/classes/traits.md): a trait function as `classTy` has it, with the class for `Self`. `scoped` says it's
+// one of the trait's scoped functions.
+TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function, bool scoped)
 {
     const ExternType::TraitInfo& info = *traitType->traitInfo;
-    auto self = info.selfFunctions.find(name);
-    if (self == info.selfFunctions.end())
+    const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
+    auto self = functions.find(name);
+    if (self == functions.end())
         return function;
 
     // As the class's copy of the trait function gets it (InstantiateNominalPropConstraint)
@@ -2169,6 +2172,25 @@ static const Property* classValueMember(const ExternType* objectType, const Name
     const Klass* klass = objectType->relation ? get_if<Klass>(&*objectType->relation) : nullptr;
     const ExternType* classValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
     return classValue ? findNominalMember(classValue, name) : nullptr;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether a trait `classType` implements, other than `expecting`, defines `name` as its own
+// member (on its value), which meets `expecting`'s `expect own`
+static bool traitDefinesOwnMember(const ExternType* classType, const ExternType* expecting, const Name& name)
+{
+    for (TypeId trait : classType->implementedTraits)
+    {
+        const ExternType* traitType = get<ExternType>(follow(trait));
+        if (!traitType || traitType == expecting || !traitType->traitInfo || traitType->traitInfo->expectations.count(name))
+            continue;
+
+        const Klass* klass = traitType->relation ? get_if<Klass>(&*traitType->relation) : nullptr;
+        const ExternType* traitValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
+        if (traitValue && traitValue->props().count(name))
+            return true;
+    }
+
+    return false;
 }
 
 void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
@@ -2242,6 +2264,17 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
 
         for (const auto& [name, optional] : traitType->traitInfo->expectations)
         {
+            // Luwu Traits (rfcs/classes/traits.md): `expect own`, a member whoever implements the trait defines as its own. A
+            // trait needing this one may define it instead of the class, unless the expectation is the class's alone.
+            bool ownExpectation = traitType->traitInfo->traitOnly.count(name) > 0;
+            auto target = traitType->traitInfo->expectTargets.find(name);
+            bool hasTarget = target != traitType->traitInfo->expectTargets.end();
+            if (ownExpectation && hasTarget && target->second == ExternType::TraitInfo::Provider::Trait)
+                continue;
+            bool classMustDefine = hasTarget && target->second == ExternType::TraitInfo::Provider::Class;
+            if (ownExpectation && !classMustDefine && traitDefinesOwnMember(classType, traitType, name))
+                continue;
+
             // A static member is on the class value only: objects don't read it
             const Property* expected = findNominalMember(traitType, name);
             bool isStatic = !expected && name != "__init";
@@ -2295,6 +2328,31 @@ bool TypeChecker2::worksAsTraitFunction(TypeId function, TypeId as, NotNull<Scop
     if (requiredExtraParameter(function, as))
         return false;
     return subtyping->isSubtype(withoutSelfParameter(function), withoutSelfParameter(as), scope).isSubtype;
+}
+
+void TypeChecker2::checkQualifiedFunction(AstStatClass* stat, const AstClassMethod& method)
+{
+    const Name name = method.functionName.value;
+    TypeId traitValue = lookupType(method.qualifiedTrait);
+    const ExternType* trait = traitOfValue(traitValue);
+    std::optional<TypeId> scoped = trait ? scopedMemberOf(traitValue, name) : std::nullopt;
+    NotNull<Scope> scope{findInnermostScope(stat->location)};
+    std::optional<TypeFun> declaring = scope->lookupType(stat->name->name.value);
+    const ExternType* declaringType = declaring ? get<ExternType>(follow(declaring->type)) : nullptr;
+    if (!scoped || !declaringType || containsErrorType(*scoped))
+        return;
+
+    // an optional expected function reads as `F?`, and an implementation is the `F`
+    TypeId expected = follow(*scoped);
+    if (const UnionType* optional = get<UnionType>(expected); optional && optional->options.size() == 2)
+        expected = isNil(follow(optional->options[0])) ? optional->options[1] : optional->options[0];
+
+    // a class's version has the class for `Self`, and a trait's stays generic for the classes implementing it
+    if (!declaringType->traitInfo)
+        expected = traitFunctionFor(trait, declaring->type, name, expected, /* scoped= */ true);
+
+    if (get<FunctionType>(follow(expected)))
+        checkTraitFunctionOverride(declaringType, name, lookupType(method.function), {OverriddenTraitFunction{trait, expected}}, method.nameLocation);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a class's function in place of one or more traits' has to work as each of them,
@@ -2943,7 +3001,7 @@ void TypeChecker2::visit(AstStatClass* stat)
             for (const AstClassMember& member : stat->members)
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                if (prop && prop->name == paramName && prop->placement == AstClassMemberPlacement::Default && !prop->scopedLocation)
+                if (prop && prop->name == paramName && isObjectField(*prop))
                     restated = true;
             }
 
@@ -3151,6 +3209,9 @@ void TypeChecker2::visit(AstStatClass* stat)
             }
 
             visit(method->function);
+
+            if (method->qualifiedTrait)
+                checkQualifiedFunction(stat, *method);
 
             // Luwu Classes (rfcs/classes): what a function the language gives a meaning must return (ClassMemberNames.h)
             const ClassMemberName* special = findClassMemberName(method->functionName.value);
@@ -4573,6 +4634,37 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
     const char* verb = context == ValueContext::LValue ? "write" : "read";
     const Location& location = indexName->location;
 
+    // `Trait:Self.name`: a trait's own version of its scoped function or class-level field. An object typed as a trait
+    // (`self` in the trait's methods) reads the class's version as usual.
+    if (throughClass && cls->traitInfo)
+    {
+        if (cls != trait)
+            reportError(
+                GenericError{format(
+                    "A trait only has a version of its own scoped members; read '%s' as '%s:Self.%s'",
+                    member.c_str(),
+                    trait->name.c_str(),
+                    name.c_str()
+                )},
+                location
+            );
+        else if (context == ValueContext::LValue)
+            reportError(GenericError{format("%s:Self.%s is the trait's version and can't be written", trait->name.c_str(), name.c_str())}, location);
+        else if (info.scopedObjectFields.count(name))
+            reportError(
+                GenericError{format(
+                    "%s:Self.%s is a field of each object; read it through an object of a class implementing '%s'",
+                    trait->name.c_str(),
+                    name.c_str(),
+                    trait->name.c_str()
+                )},
+                location
+            );
+        else if (info.scopedExpectations.count(name))
+            reportError(GenericError{format("Trait '%s' expects '%s' and has no version of it", trait->name.c_str(), name.c_str())}, location);
+        return;
+    }
+
     if (throughClass && info.scopedObjectFields.count(name))
         reportError(
             GenericError{format("%s:%s is a field of each object; %s it through an object of class '%s'", cls->name.c_str(), member.c_str(), verb, cls->name.c_str())},
@@ -4698,14 +4790,15 @@ void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
     {
         visit(indexName->expr, ValueContext::RValue);
 
+        AstExpr* traitExpr = indexName->traitExpr();
         const AstExprGlobal* unboundTrait = indexName->qualifiedTrait->as<AstExprGlobal>();
-        if (unboundTrait && !indexName->dynamicTrait && !stack.back()->lookup(unboundTrait->name))
+        if (unboundTrait && !indexName->dynamicTrait && !indexName->selfQualified && !stack.back()->lookup(unboundTrait->name))
         {
             reportUnknownTraitQualifier(indexName, unboundTrait);
             return;
         }
 
-        TypeId traitValue = lookupType(indexName->qualifiedTrait);
+        TypeId traitValue = lookupType(traitExpr);
         const ExternType* trait = traitOfValue(traitValue);
         bool scoped = trait && scopedMemberOf(traitValue, indexName->index.value);
 
@@ -4713,10 +4806,11 @@ void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
         bool unknownTrait = indexName->dynamicTrait && !trait;
         // a write to a trait's member that isn't a scoped field is checkScopedMemberAccess's to report
         bool traitWrite = trait && context == ValueContext::LValue;
-        if (scoped || unknownTrait || traitWrite)
-            visit(indexName->qualifiedTrait, ValueContext::RValue);
-        else
-            visitExprName(indexName->qualifiedTrait, indexName->location, indexName->index.value, context, builtinTypes->stringType, '.');
+        // `Trait:Self.name`'s trait is the receiver, which is visited already
+        if (!scoped && !unknownTrait && !traitWrite)
+            visitExprName(traitExpr, indexName->location, indexName->index.value, context, builtinTypes->stringType, '.');
+        else if (!indexName->selfQualified)
+            visit(traitExpr, ValueContext::RValue);
 
         if (scoped || traitWrite)
             checkScopedMemberAccess(indexName, trait, context);
@@ -8806,6 +8900,20 @@ static bool isFieldOfItsObjects(TypeId tableTy, const std::string& prop)
     return object && object->props().count(prop) > 0;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether the class value `tableTy`'s objects have a function `prop` the class value
+// doesn't (`inherit(objects)`)
+static bool isFunctionOfItsObjects(TypeId tableTy, const std::string& prop)
+{
+    const ExternType* klass = get<ExternType>(follow(tableTy));
+    const Obj* obj = klass && klass->relation ? get_if<Obj>(&*klass->relation) : nullptr;
+    const ExternType* object = obj ? get<ExternType>(follow(obj->ty)) : nullptr;
+    if (!object)
+        return false;
+
+    auto found = object->props().find(prop);
+    return found != object->props().end() && found->second.readTy && get<FunctionType>(follow(*found->second.readTy));
+}
+
 void TypeChecker2::reportMissingProperty(TypeErrorData error, TypeId tableTy, const std::string& prop, const std::string& receiver, const Location& location)
 {
     // `cat.Animal` for `cat:Animal.species`
@@ -8821,6 +8929,7 @@ void TypeChecker2::reportMissingProperty(TypeErrorData error, TypeId tableTy, co
     if (UnknownProperty* unknown = get_if<UnknownProperty>(&error); unknown && isFieldOfItsObjects(tableTy, prop))
     {
         unknown->fieldOfItsObjects = true;
+        unknown->functionOfItsObjects = isFunctionOfItsObjects(tableTy, prop);
         unknown->showHelp = helpifier.enabled;
         reportError(std::move(error), location);
         return;

@@ -321,13 +321,15 @@ static void emitClassMemberAuthA64(
     RegisterA64 classReg,
     RegisterA64 slotReg,
     RegisterA64 writtenObject,
-    Label& mismatch
+    Label& mismatch,
+    bool classValueRead = false
 )
 {
     bool isWrite = writtenObject != noreg;
 
-    // See emitClassMemberAuthX64 for why a read also stops on LBC_CLASSMEMBER_INITBLOCKED.
-    uint32_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_INITBLOCKED);
+    // See emitClassMemberAuthX64 for why a read also stops on LBC_CLASSMEMBER_UNREADABLE, and one through the class value on a
+    // member without `own` or `classes`.
+    uint32_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE);
 
     Label authorized;
 
@@ -337,10 +339,20 @@ static void emitClassMemberAuthA64(
     // flag = the low byte of classReg->memberflags[slot], whose entries are 16 bits
     build.ldr(owner, mem(classReg, offsetof(LuauClass, memberflags)));
     build.add(owner, owner, slotReg, 1);
+
+    RegisterA64 maskw = regs.allocTemp(KindA64::w);
+
+    // a read through the class value needs a placement with `own` or `classes` (bits 8 and 9, a valid logical immediate)
+    if (classValueRead)
+    {
+        build.ldrh(flagw, mem(owner, 0));
+        build.tst(flagw, uint32_t(LBC_CLASSMEMBER_ONVALUE));
+        build.b(ConditionA64::Equal, mismatch);
+    }
+
     build.ldrb(flagw, mem(owner, 0));
 
-    // PRIVATE | INITBLOCKED (bits 0 and 7) has no logical-immediate encoding, so test against a register
-    RegisterA64 maskw = regs.allocTemp(KindA64::w);
+    // PRIVATE | UNREADABLE (bits 0 and 3) has no logical-immediate encoding, so test against a register
     build.mov(maskw, int(restrictBits));
     build.tst(flagw, maskw);
     build.b(ConditionA64::Equal, authorized); // Z set: unrestricted member, no check needed
@@ -353,8 +365,8 @@ static void emitClassMemberAuthA64(
 
     if (!isWrite)
     {
-        build.tst(flagw, uint32_t(LBC_CLASSMEMBER_INITBLOCKED));
-        build.b(ConditionA64::NotEqual, mismatch); // Z clear: blocked `__init`, even from inside the class
+        build.tst(flagw, uint32_t(LBC_CLASSMEMBER_UNREADABLE));
+        build.b(ConditionA64::NotEqual, mismatch); // Z clear: unreadable member, even from inside the class
     }
 
     if (isWrite)
@@ -3002,7 +3014,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.b(ConditionA64::CarrySet, mismatch);
 
         // authorize private static-member access (or bail); static access is read-only (isWrite = false)
-        emitClassMemberAuthA64(build, regs, regOp(OP_A(inst)), slotx, /* writtenObject */ noreg, mismatch);
+        emitClassMemberAuthA64(build, regs, regOp(OP_A(inst)), slotx, /* writtenObject */ noreg, mismatch, /* classValueRead */ true);
 
         // key check: offsettomember[slot] must name the expected member
         build.ldr(tempx, mem(regOp(OP_A(inst)), offsetof(LuauClass, offsettomember)));
@@ -3625,6 +3637,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     case IrCmd::FALLBACK_INITTRAITS:
         CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
         CODEGEN_ASSERT(OP_C(inst).kind == IrOpKind::VmReg);
+        CODEGEN_ASSERT(OP_D(inst).kind == IrOpKind::Constant);
 
         regs.spill(index);
         emitFallback(build, offsetof(NativeContext, executeINITTRAITS), uintOp(OP_A(inst)));

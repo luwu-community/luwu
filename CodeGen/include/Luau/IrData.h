@@ -1005,11 +1005,12 @@ enum class IrCmd : uint8_t
     //    LBC_NEWCLASSMEMBER_IMPLEMENTS)
     FALLBACK_NEWCLASSMEMBER,
 
-    // Luwu Traits (rfcs/classes/traits.md): LOP_INITTRAITS's test: writes the trait initializer runner to B, or nil when
-    // the object's class has no trait initializers (a jump on B's tag follows). Runs no Luau code.
+    // Luwu Traits (rfcs/classes/traits.md): LOP_INITTRAITS: lays out the next trait initializer's call frame at C, or
+    // writes nil there once every initializer has run (a jump on C's tag follows). Runs no Luau code.
     // A: unsigned int (bytecode instruction index)
-    // B: Rn (the runner's register, written)
-    // C: Rn (object)
+    // B: Rn (how many initializers have run, read and written; the object and the arguments follow it)
+    // C: Rn (the call frame, written)
+    // D: int (how many `implements` arguments there are)
     FALLBACK_INITTRAITS,
 
     // Luwu Traits (rfcs/classes/traits.md): LOP_GETQUALIFIED, the class's version of a trait's member. Runs no Luau code,

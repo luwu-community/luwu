@@ -1597,8 +1597,7 @@ static void analyzeBytecodeTypesPass(
             case LOP_GETQUALIFIED:
             case LOP_INITTRAITS:
             {
-                // Luwu Traits (rfcs/classes/traits.md): A gets the runner (or nil when the jump is taken) or GETQUALIFIED's
-                // function
+                // Luwu Traits (rfcs/classes/traits.md): A gets INITTRAITS's count or GETQUALIFIED's function
                 int ra = LUAU_INSN_A(*pc);
                 regTags[ra] = LBC_TYPE_ANY;
                 bcType.result = regTags[ra];

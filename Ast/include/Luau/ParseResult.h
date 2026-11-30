@@ -6,6 +6,8 @@
 #include "Luau/Lexer.h"
 #include "Luau/StringUtils.h"
 
+#include <optional>
+
 namespace Luau
 {
 
@@ -22,11 +24,23 @@ public:
     const Location& getLocation() const;
     const std::string& getMessage() const;
 
+    // Luwu: a remark on other code the error is about, such as the declaration to move. Analysis reports it as a
+    // DiagnosticNote.
+    struct Note
+    {
+        Location location;
+        std::string message;
+    };
+
+    const std::optional<Note>& getNote() const;
+    void setNote(const Location& noteLocation, std::string noteMessage);
+
     static LUAU_NORETURN void raise(const Location& location, const char* format, ...) LUAU_PRINTF_ATTR(2, 3);
 
 private:
     Location location;
     std::string message;
+    std::optional<Note> note;
 };
 
 class ParseErrors : public std::exception

@@ -998,11 +998,19 @@ do
     assert(c.y == 2 and c.z == "class")
 end
 
--- The functions construction runs for the VM (`__implements`, `__traitinit`, `__needs`, `__defaults` and the trait
--- initializer runner) trust that construction called them with an object of their class, so the debug library never
--- hands them out: from every position that runs during construction, their frames give nil for "f"
+-- The functions construction runs for the VM (each class's constructor, `__implements`, `__traitinit`, `__needs` and
+-- `__defaults`) trust that construction called them with an object of their class, so the debug library never hands
+-- them out: from every position that runs during construction, their frames give nil for "f". A constructor's frame is
+-- named after its class.
 do
-    local internal = { __implements = true, __traitinit = true, __needs = true, inittraits = true }
+    local internal = {
+        Leaky = true,
+        Pod = true,
+        Init = true,
+        Plain = true,
+        __traitinit = true,
+        __needs = true,
+    }
     local leaked, frames = {}, {}
 
     local function walk()
@@ -1022,7 +1030,7 @@ do
         return 1
     end
 
-    -- `__defaults` has no debug name, so it's found by position: 1 is this function, 2 the `__defaults` calling it
+    -- found by position: 1 is this function, 2 the constructor evaluating the default
     local defaultsseen = false
     local function defaults()
         assert(debug.info(2, "s") and debug.info(2, "f") == nil)
@@ -1074,7 +1082,7 @@ do
         end)()
     end
 
-    assert(frames.__implements and frames.__traitinit and frames.inittraits and defaultsseen)
+    assert(frames.Pod and frames.__traitinit and defaultsseen)
     assert(next(leaked) == nil, `leaked {next(leaked)}`)
 end
 
@@ -1123,14 +1131,18 @@ end
 do
     local l = Label("a")
 
-    -- the trait's own static, through the trait and through the class
-    assert(Encoder.encode(1) == "encoded 1")
+    -- a scoped static belongs to the class, and nothing reads a scoped member through the trait
     assert(Label:Encoder.encode(2) == "encoded 2")
+    expectfail("scoped through the trait", "does not have a member named 'encode'", function()
+        return Encoder.encode
+    end)
+    expectfail("scoped method through the trait", "does not have a member named 'write'", function()
+        return Encoder.write
+    end)
 
-    -- each trait's version, and the trait's default through `Trait.method(obj)`
+    -- each trait's version
     assert(l:Encoder:write() == "label a")
     assert(l:Printer:write() == "printed")
-    assert(Encoder.write(l) == "default a")
     assert(l:Encoder:tag() == "L")
     assert(Label:Encoder.tag(l) == "L")
 
@@ -1307,7 +1319,7 @@ end
 assert(string.find(select(2, loadstring("trait T(a = Self) end")), "'Self' can't be used in a trait's parameters", 1, true))
 
 -- placement modifiers: `shared` lives on the class and objects read it, `static` lives on the class value alone, and a
--- trait's `traitonly` members stay on the trait
+-- trait's `own` members stay on the trait
 class Breed(name: string)
     shared species = "Felis catus"
     static count = 0
@@ -1358,6 +1370,224 @@ do
     raises(function() Breed.meow = 3 end, "attempt to index class with 'meow'")
 end
 
+-- `inherit(...)` spells the same placements as who reads the member. In a class, `own` and `classes` both mean the class
+-- value.
+trait Scoreboard
+    inherit(own & classes) total = 0
+    inherit(own & classes & objects) unit = "tally"
+    inherit(own) hooks = 1
+
+    inherit(own & classes) function describe()
+        return "tally"
+    end
+end
+
+class Clicks implements Scoreboard
+    inherit(classes) limit = 3
+    inherit(own & objects) label = "clicks"
+    inherit = "a field named inherit"
+end
+
+do
+    local clicks = Clicks()
+    assert(Clicks.total == 0 and Clicks.unit == "tally" and clicks.unit == "tally")
+    assert(Scoreboard.hooks == 1 and Clicks.describe() == "tally")
+    assert(Clicks.limit == 3 and Clicks.label == "clicks" and clicks.label == "clicks")
+    assert(clicks.inherit == "a field named inherit")
+
+    local ok, err = pcall(function()
+        return clicks.total
+    end)
+    assert(not ok and string.find(err, "can't reach its static field 'total'", 1, true), err)
+
+    ok, err = pcall(function()
+        return clicks.limit
+    end)
+    assert(not ok and string.find(err, "can't reach its static field 'limit'", 1, true), err)
+
+    ok, err = pcall(function()
+        return Clicks.hooks
+    end)
+    assert(not ok, "a trait's own field isn't an implementing class's")
+end
+
+-- `inherit(...)` patterns no keyword spells: each word says who reads the member
+trait Pokeable
+    inherit(own & objects) able = true
+    inherit(classes) made = 0
+    inherit(classes & objects) kind = "poke"
+
+    inherit(objects) function poke(self)
+        return `poked {self.able}`
+    end
+
+    inherit(own & objects) function both(self)
+        return "both"
+    end
+
+    inherit(classes) function make()
+        return "made"
+    end
+end
+
+class Poker implements Pokeable
+    inherit(objects) function jab(self)
+        return "jab"
+    end
+
+    function call_jab(self)
+        return Poker.jab(self)
+    end
+end
+
+do
+    local poker = Poker()
+    assert(poker.able == true and Pokeable.able == true)
+    assert(Poker.made == 0 and Poker.kind == "poke" and poker.kind == "poke")
+    assert(poker:poke() == "poked true" and poker:both() == "both" and Poker.make() == "made" and poker:jab() == "jab")
+    assert(Pokeable.both(poker) == "both")
+
+    -- objects read an `inherit(own & objects)` field on the trait, so a write to it shows through every object
+    Pokeable.able = false
+    assert(poker.able == false and poker:poke() == "poked false")
+    Pokeable.able = true
+
+    local function fails(expected, f)
+        local ok, err = pcall(f)
+        assert(not ok and string.find(err, expected, 1, true), err)
+    end
+
+    fails("Function 'jab' is a member of objects of 'Poker' but not the 'Poker' class itself", function()
+        return Poker.jab
+    end)
+    fails("Function 'poke' is a member of objects of 'Poker' but not the 'Poker' class itself", function()
+        return Poker.poke
+    end)
+    fails("Function 'jab' is a member of objects of 'Poker' but not the 'Poker' class itself", function()
+        return poker:call_jab()
+    end)
+    fails("'made' is a member of classes implementing trait 'Pokeable', not of 'Pokeable' itself", function()
+        return Pokeable.made
+    end)
+    fails("'poke' is a member of objects of classes implementing trait 'Pokeable', not of 'Pokeable' itself", function()
+        return Pokeable.poke
+    end)
+    fails("can't reach its static field 'made'", function()
+        return poker.made
+    end)
+end
+
+-- `inherit(traits)`: every trait that needs the declaring one, directly or through others, gets the member. A function is
+-- copied for the needing trait, and any other value is the same value.
+trait TreeParser
+    inherit(traits) parser_name = "tree"
+    inherit(own & traits) registry = {}
+    inherit(objects & traits) depth = 3
+
+    inherit(traits) function parse(Self, text)
+        return `{Self.parser_name} parsed {text}`
+    end
+end
+
+trait JsonFormat needs TreeParser
+    -- a needing trait's own member wins over the copy
+    inherit(own) parser_name = "json"
+end
+
+trait LuwonFormat needs JsonFormat
+end
+
+class JsonDoc implements JsonFormat
+end
+
+do
+    assert(JsonFormat.parser_name == "json" and JsonFormat:parse("x") == "json parsed x")
+    assert(LuwonFormat.parser_name == "tree" and LuwonFormat:parse("y") == "tree parsed y")
+    assert(JsonFormat.registry == TreeParser.registry and LuwonFormat.registry == TreeParser.registry)
+    assert(JsonFormat.depth == 3 and JsonDoc().depth == 3)
+    assert(JsonFormat.parse ~= LuwonFormat.parse, "each needing trait has its own copy")
+
+    local function fails(expected, f)
+        local ok, err = pcall(f)
+        assert(not ok and string.find(err, expected, 1, true), err)
+    end
+
+    fails("'parse' is a member of traits that need trait 'TreeParser', not of 'TreeParser' itself", function()
+        return TreeParser.parse
+    end)
+    -- the copy is the needing trait's own: its implementing classes don't get it
+    fails("does not have a member named 'parser_name'", function()
+        return JsonDoc.parser_name
+    end)
+
+    -- two needed traits declaring the same member leave the needing trait to choose
+    fails("trait 'C' gets 'x' from both 'A' and 'B'; define it in 'C' to choose", function()
+        return chunk([[
+            trait A inherit(traits) x = 1 end
+            trait B inherit(traits) x = 2 end
+            trait C needs A, B end
+            return C
+        ]])
+    end)
+
+    -- a needed trait the compiler can't follow is resolved when the copy is first read
+    local Late = chunk(
+        [[
+            local found = ...
+            trait Late needs found.tree end
+            return Late
+        ]],
+        { tree = TreeParser }
+    )
+    assert(Late.parser_name == "tree")
+end
+
+-- `expect own`: whoever implements the trait defines the member as its own, a class on its value or a trait that needs it
+trait Setup
+    expect own function setup(): string
+end
+
+trait SetupByTrait needs Setup
+    own function setup(): string
+        return "by trait"
+    end
+end
+
+class SetupByClass implements Setup
+    static function setup(): string
+        return "by class"
+    end
+end
+
+class SetupThroughTrait implements SetupByTrait
+end
+
+do
+    assert(SetupByTrait.setup() == "by trait" and SetupByClass.setup() == "by class")
+    assert(SetupThroughTrait() ~= nil)
+
+    local function fails(expected, f)
+        local ok, err = pcall(f)
+        assert(not ok and string.find(err, expected, 1, true), err)
+    end
+
+    fails("missing function 'h' required for 'X' to implement 'N'", function()
+        return chunk("trait N expect own function h() end class X implements N end")
+    end)
+    -- `expect trait to implement own` asks every trait that needs it to define the member
+    fails("Define 'own h' in trait 'M': trait 'N', which it needs, expects it", function()
+        return chunk("trait N expect trait to implement own function h() end trait M needs N end")
+    end)
+    -- `expect class to implement own` is the class's to define, not a trait's
+    fails("missing function 'h' required for 'X' to implement 'N'", function()
+        return chunk([[
+            trait N expect class to implement own function h() end
+            trait M needs N own function h() end end
+            class X implements M end
+        ]])
+    end)
+end
+
 -- a private static function isn't named to code outside its class
 class Safe
     private function combination()
@@ -1373,8 +1603,8 @@ end
 trait Enrolled
     shared sound = "..."
     static registry = {}
-    traitonly hooks = 0
-    traitonly function count()
+    own hooks = 0
+    own function count()
         return Enrolled.hooks
     end
     final function __implemented(cls)
@@ -1425,11 +1655,11 @@ do
     fails("trait T function f(self) end end class C implements T function f(other) end end", "'f' must be shared for 'C' to implement 'T'")
     fails("trait T expect shared x: number end class C implements T static x = 2 end", "'x' must be shared for 'C' to implement 'T'")
     fails(
-        "trait T expect trait to override function f(self) end class C implements T function f(self) end end",
+        "trait T expect trait to implement function f(self) end class C implements T function f(self) end end",
         "class 'C' can't provide 'f': trait 'T' expects a trait that needs it to provide it"
     )
     fails(
-        "trait T expect class to override function f(self) end trait U needs T function f(self) end end class C implements U end",
+        "trait T expect class to implement function f(self) end trait U needs T function f(self) end end class C implements U end",
         "trait 'U' can't provide 'f': trait 'T' expects an implementing class to provide it"
     )
 
@@ -1627,7 +1857,8 @@ do
     assert(k:Flora.species == "Plantae" and k:Creature.legs == 4)
     assert(Sparrow():Creature.legs == 2 and Sparrow:Creature.species == "Passer")
     assert(k:Creature:describe() == "Felis Catus on 4 legs, hidden")
-    assert(Creature.legs == 4)
+    -- a scoped field belongs to the class, so the trait has no member of that name
+    assert(not pcall(function() return Creature.legs end))
 
     -- only reads through the trait find a scoped field, and a private one only from the trait's code
     assert(not pcall(function() return k.species end))
@@ -1928,7 +2159,7 @@ do
     raises(function() return Catalog.register(Clicker) end, "'Catalog.register' expects a class implementing 'Catalog', got class")
     raises(function() return Shelf.register(Drawer) end, "attempt to call class method 'Shelf.register' with 'Self' of class 'Drawer'")
 end
--- a class value's own `__tostring` takes the class as `Self`, next to its objects' one; a trait value's own is `traitonly`
+-- a class value's own `__tostring` takes the class as `Self`, next to its objects' one; a trait value's own is `own`
 class ValueLabeled
     static shown = 0
     name = "lab"
@@ -1953,7 +2184,7 @@ class ValueBroken
 end
 
 trait ValueLabels
-    traitonly function __tostring(trait)
+    own function __tostring(trait)
         return `trait {class.name(trait)}`
     end
 end
@@ -2026,4 +2257,162 @@ do
     local labeled = LockedLabeled()
     assert(string.find(tostring(labeled), "^object: ") and labeled:label() == "labeled")
 end
+-- a scoped member may share its name with an unscoped one: `Trait.name` reads the unscoped one and `obj:Trait.name` the
+-- scoped one
+trait Codec
+    static function encode(value): string
+        return `entry {value}`
+    end
+
+    scoped function encode(self): string
+        return `default {self.label}`
+    end
+
+    shared tag = "unscoped"
+    scoped shared tag = "scoped"
+
+    count = 1
+    scoped count = 10
+end
+
+class SharedNameHook(public label: string) implements Codec
+    public function Codec.encode(self): string
+        return `named {self.label}`
+    end
+end
+
+class SharedNameDefault(public label: string) implements Codec
+end
+
+do
+    local named = SharedNameHook("a")
+    local plain = SharedNameDefault("b")
+
+    assert(Codec.encode(1) == "entry 1")
+    assert(SharedNameHook.encode(2) == "entry 2")
+    assert(named:Codec:encode() == "named a")
+    assert(plain:Codec:encode() == "default b")
+    assert(SharedNameHook:Codec.encode(named) == "named a")
+
+    assert(Codec.tag == "unscoped" and named.tag == "unscoped")
+    assert(SharedNameHook:Codec.tag == "scoped")
+    SharedNameHook:Codec.tag = "changed"
+    assert(SharedNameHook:Codec.tag == "changed" and SharedNameDefault:Codec.tag == "scoped" and named.tag == "unscoped")
+
+    assert(named.count == 1 and named:Codec.count == 10)
+    named:Codec.count += 1
+    named.count += 5
+    assert(named.count == 6 and named:Codec.count == 11 and plain:Codec.count == 10)
+end
+
+-- `Trait:Self.name` and `Trait:Trait.name` read the trait's own version of a scoped member, which is how a class's version
+-- reaches the default it replaces
+trait Move
+    private wings = 2
+
+    public scoped function up(self): string
+        return `{self.name} climbs on {self.wings} wings`
+    end
+
+    public scoped shared ceiling = 100
+
+    expect public scoped function down(self): string
+
+    -- `Self` alone is an error in a function without `self`, but not as the trait of a qualified read
+    public own function base_ceiling(): number
+        return Move:Self.ceiling
+    end
+end
+
+trait Hover
+end
+
+class Boeing747(public name: string) implements Move
+    public function Move.up(self): string
+        return `cleared, then {Move:Self.up(self)}`
+    end
+
+    public function Move.down(self): string
+        return "landing"
+    end
+end
+
+do
+    local plane = Boeing747("jumbo")
+    assert(plane:Move:up() == "cleared, then jumbo climbs on 2 wings")
+    assert(Move:Move.up(plane) == "jumbo climbs on 2 wings")
+    assert(Move:Self.ceiling == 100)
+    assert(Move.base_ceiling() == 100)
+
+    expectfail("another trait's version", "a trait only has a version of its own scoped members", function()
+        return Hover:Move.up
+    end)
+    expectfail("an expectation", "trait 'Move' expects 'down' and has no version of it", function()
+        return Move:Self.down
+    end)
+    expectfail("not scoped", "trait 'Move' has no scoped function or field 'wings'", function()
+        return Move:Self.wings
+    end)
+    expectfail("written", "it needs an object or a class", function()
+        Move:Self.ceiling = 1
+    end)
+end
+
+-- a trait gives a trait it needs its versions of that trait's scoped members, and every class implementing it gets them
+trait Format
+    expect public scoped shared tag: string
+
+    public scoped function detect(value): boolean
+        return false
+    end
+
+    public scoped function describe(self): string
+        return "plain"
+    end
+end
+
+trait Pet needs Format
+    shared Format.tag = "pet"
+
+    function Format.detect(value): boolean
+        return value == "pet"
+    end
+
+    function Format.describe(self): string
+        return `pet, then {Format:Self.describe(self)}`
+    end
+end
+
+class Hamster implements Pet
+end
+
+class Parrot implements Pet
+    shared Format.tag = "parrot"
+
+    function Format.describe(self): string
+        return "parrot"
+    end
+end
+
+trait Toy needs Format
+    function Format.detect(value): boolean
+        return true
+    end
+end
+
+do
+    local hamster = Hamster()
+    assert(hamster:Format.tag == "pet" and Hamster:Format.detect("pet") and not Hamster:Format.detect("toy"))
+    assert(hamster:Format:describe() == "pet, then plain")
+    assert(Parrot:Format.tag == "parrot" and Parrot():Format:describe() == "parrot" and Parrot:Format.detect("pet"))
+
+    -- two traits' versions make the class choose
+    local both = loadstring(
+        "trait F scoped function f() end end trait A needs F function F.f() end end trait B needs F function F.f() end end "
+            .. "class C implements A, B end"
+    )
+    local ok, err = pcall(both)
+    assert(not ok and string.find(err, "class 'C' gets 'F.f' from both 'A' and 'B'; implement it in the class to choose", 1, true), err)
+end
+
 return 'OK'
