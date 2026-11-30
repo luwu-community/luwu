@@ -53,6 +53,12 @@ public:
         return true;
     }
 
+    // Where in the text the reader is
+    const char* position() const
+    {
+        return at;
+    }
+
     // Why reading stopped, and where
     const char* problem = nullptr;
     const char* problemAt = nullptr;

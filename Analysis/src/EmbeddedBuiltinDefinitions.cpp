@@ -757,8 +757,6 @@ export type FieldConfig = {
     skip: { string }?,
     --- The tag the class is written with and recognized by when decoding, or `true` for the class's name
     tag: (string | true)?,
-    --- Whether a decoded map, whose contents are decoded already, is one of the class's objects
-    recognize: ((value: { [string]: unknown }) -> boolean)?,
 }
 
 export type JsonRead = {
@@ -767,6 +765,31 @@ export type JsonRead = {
 }
 
 trait type Codec
+end
+
+--- Nested text formats, whose engine walks the text inside out and hands a cursor to each class's `detect` and
+--- `deserialize`
+trait type TreeParser needs Codec
+end
+
+--- A view of a decoded value, which the objects inside it are built in already. A `detect` or `deserialize` function
+--- reads through it while its decode runs.
+class type Cursor
+    --- "map", "array", "string", "number", "boolean", "null" or "object"
+    public function kind(self): string
+    --- The current value as decoded
+    public function value(self): unknown
+    public function string(self): string
+    public function number(self): number
+    public function boolean(self): boolean
+    --- The keys of the current map; inside the loop the current value is each key's value
+    public function map(self): () -> string?
+    --- The indices of the current array; inside the loop the current value is each item
+    public function array(self): () -> number?
+    --- The current value as an object of `cls`, built through its `deserialize` when it isn't one yet
+    public function object(self, cls: class): unknown
+    --- Raises `Error.CannotBeParsed` at the value being recognized
+    public function fail(self, message: string): never
 end
 
 --- What a class's `serialize` writes its value with. Each call writes one value, which `map` or `array` and `close` hold
@@ -789,6 +812,8 @@ end
 $JSON_FORMATS
 declare serialization: {
     Codec: trait<Codec>,
+    TreeParser: trait<TreeParser>,
+    Cursor: class<Cursor>,
     Json: trait<Json>,
     Jsonc: trait<Jsonc>,
     Writer: trait<Writer>,
@@ -799,15 +824,19 @@ declare serialization: {
 // Luwu Serialization (rfcs/serialization.md): `Json` and `Jsonc`, which share a codec. $NAME is the trait, and $READS says
 // what its decode reads.
 static const char* kBuiltinDefinitionJsonFormatSrc = R"BUILTIN_SRC(
-trait type $NAME needs Codec
+trait type $NAME needs TreeParser
     --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
     traitonly function encode(value: unknown, options: JsonWrite?): string
     --- $READS `null` is `none`, and an empty array remembers it's an array.
     traitonly function decode(text: string | buffer, options: JsonRead?): unknown
     --- How an object is written. The default writes its fields, private ones included, as an object.
     scoped function serialize(self, options: JsonWrite, out: Writer)
-    --- How an object is built from a decoded map. The default calls the primary constructor with the map's values.
-    scoped function decode(Self, value: { [string]: unknown }, options: JsonRead?): Self
+    --- How an object is built from the value `input` is at. The default calls the primary constructor with the map's values.
+    scoped function deserialize(Self, options: JsonRead?, input: Cursor): Self
+    --- The object the text holds at its top
+    scoped function decode(Self, text: string | buffer, options: JsonRead?): Self
+    --- Whether the value `input` is at is one of the class's objects, for a class without a tag
+    scoped static function detect(input: Cursor): boolean
     --- How the default `serialize` writes the class's fields. Called once per class.
     scoped static function config(): FieldConfig
 end

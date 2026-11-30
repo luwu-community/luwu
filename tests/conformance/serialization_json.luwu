@@ -314,19 +314,27 @@ assert(class.isinstance(points[1], Vec2) and points[1].label == "v")
 assert(points[2].x == 3 and points[2].label == "b")
 assert(type(points[3]) == "table" and type(points[4]) == "table")
 
--- a recognizer function sees the decoded map
+-- a class's Json.detect reads the decoded map through a cursor
 class Range(public const low: number, public const high: number) implements serialization.Json
     public function Json.config()
-        return {
-            recognize = function(value)
-                return value.kind == "range"
-            end,
-            rename = { low = "from", high = "to" },
-        }
+        return { rename = { low = "from", high = "to" } }
+    end
+
+    public function Json.detect(input)
+        if input:kind() ~= "map" then
+            return false
+        end
+        for key in input:map() do
+            if key == "kind" then
+                return input:string() == "range"
+            end
+        end
+        return false
     end
 end
 local range = Json.decode('{"kind": "range", "from": 1, "to": 9}', { classes = { Range } })
 assert(class.isinstance(range, Range) and range.low == 1 and range.high == 9)
+assert(type(Json.decode('{"kind": "other", "from": 1, "to": 9}', { classes = { Range } })) == "table")
 
 -- a class without a primary constructor gets its fields as a table
 class Settings implements serialization.Json
@@ -338,32 +346,78 @@ assert(class.isinstance(settings, Settings) and settings.threads == 8 and settin
 
 expectfail("not a class", "options.classes holds a number where a class goes", Json.decode, "1", { classes = { 1 } })
 
--- a class's scoped Json.decode builds its objects from the decoded map, and Cls:Json:decode is the default otherwise
+-- a class's Json.deserialize reads its value through the cursor; Cls:Json:decode decodes text whose top value is one
 class Money(public const cents: number) implements serialization.Json
     public function Json.config()
         return { tag = "Money" }
     end
 
-    public function Json.decode(Self, value, options)
-        return Self(value.dollars * 100)
+    public function Json.deserialize(Self, options, input)
+        local dollars = 0
+        for key in input:map() do
+            if key == "dollars" then
+                dollars = input:number()
+            else
+                input:fail(`a Money has no '{key}'`)
+            end
+        end
+        return Self(dollars * 100)
     end
 end
 local wallet = Json.decode('[{"$tag": "Money", "fields": {"dollars": 2}}]', { classes = { Money } })
 assert(class.isinstance(wallet[1], Money) and wallet[1].cents == 200)
-assert(Money:Json:decode({ dollars = 3 }).cents == 300)
-local cat = Cat:Json:decode({ name = "Taz", age = 3 })
+assert(Money:Json:decode('{"dollars": 3}').cents == 300)
+expectfail("cursor fail", "a Money has no 'euros' at line 1, column 1", function()
+    return Money:Json:decode('{"euros": 3}')
+end)
+expectfail("cursor type", "expected a number, got a string at line 1, column 1", function()
+    return Money:Json:decode('{"dollars": "3"}')
+end)
+local cat = Cat:Json:decode('{"name": "Taz", "age": 3}')
 assert(class.isinstance(cat, Cat) and cat.age == 3)
+expectfail("top value", "expected a Cat at the top of the text, got a number", function()
+    return Cat:Json:decode("1")
+end)
+
+-- input:object builds a nested class the parent knows
+class Wallet(public const owner: string, public const balance: Money) implements serialization.Json
+    public function Json.deserialize(Self, options, input)
+        local owner, balance = "", nil
+        for key in input:map() do
+            if key == "owner" then
+                owner = input:string()
+            elseif key == "balance" then
+                balance = input:object(Money)
+            end
+        end
+        return Self(owner, balance)
+    end
+end
+local mine = Wallet:Json:decode('{"owner": "ada", "balance": {"dollars": 4}}')
+assert(mine.owner == "ada" and class.isinstance(mine.balance, Money) and mine.balance.cents == 400)
+
+local keptcursor = nil
+class CursorKeeper(public const n: number) implements serialization.Json
+    public function Json.deserialize(Self, options, input)
+        keptcursor = input
+        return Self(1)
+    end
+end
+CursorKeeper:Json:decode("{}")
+expectfail("kept cursor", "this cursor is finished", function()
+    return keptcursor:value()
+end)
 
 class Liar(public const n: number) implements serialization.Json
     public function Json.config()
         return { tag = true }
     end
 
-    public function Json.decode(Self, value, options)
+    public function Json.deserialize(Self, options, input)
         return 1
     end
 end
-expectfail("wrong decode result", "Json.decode of 'Liar' must return a Liar, but returned a number", Json.decode, '{"$tag": "Liar", "fields": {}}', { classes = { Liar } })
+expectfail("wrong deserialize result", "Json.deserialize of 'Liar' must return a Liar, but returned a number", Json.decode, '{"$tag": "Liar", "fields": {}}', { classes = { Liar } })
 
 -- the library and the trait
 assert(typeof(Json) == "trait" and typeof(Jsonc) == "trait" and typeof(serialization.Codec) == "trait")

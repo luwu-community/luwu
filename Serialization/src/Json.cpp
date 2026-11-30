@@ -49,9 +49,9 @@ namespace
 
 class ClassRecognizer;
 
-// Replaces the table at `idx` with an object when one of `recognizer`'s classes recognizes it. Returns false and sets
-// `problem` when building the object failed.
-static bool recognizeObject(ClassRecognizer& recognizer, int idx, const char*& problem);
+// Replaces the table at `idx`, which the text holds from `start`, with an object when one of `recognizer`'s classes
+// recognizes it. Returns false and sets `problem` when building the object failed.
+static bool recognizeObject(ClassRecognizer& recognizer, int idx, const char* start, const char*& problem);
 
 // Builds the values a JsoncReader reads on the Lua stack. Each unfinished array or object keeps its items on the stack
 // until it ends, and then moves them into a table created at its final size.
@@ -69,6 +69,12 @@ public:
     const char* problem()
     {
         return stopped;
+    }
+
+    // The reader feeding the builder, which says where each map starts in the text
+    void track(const JsoncReader<LuaValueBuilder>* source)
+    {
+        reader = source;
     }
 
     bool beginArray()
@@ -142,7 +148,7 @@ public:
         flushEntries(frame, frame.pending);
 
         // Luwu Serialization (rfcs/serialization.md): decoding runs inside out, so the map's contents are objects already
-        if (recognizer && !recognizeObject(*recognizer, frame.table, stopped))
+        if (recognizer && !recognizeObject(*recognizer, frame.table, frame.start, stopped))
             return false;
         return endContainer();
     }
@@ -160,11 +166,14 @@ private:
         int pending = 0;
         // an object's key is on the stack and its value isn't read yet
         bool keyPushed = false;
+        // where the text holds it, from its opening bracket
+        const char* start = nullptr;
     };
 
     lua_State* L;
     int arraymeta;
     ClassRecognizer* recognizer;
+    const JsoncReader<LuaValueBuilder>* reader = nullptr;
     std::vector<Frame> frames;
     const char* stopped = nullptr;
     // Values that can still be pushed before the stack is checked again
@@ -184,6 +193,8 @@ private:
         Frame frame;
         frame.object = object;
         frame.base = lua_gettop(L);
+        // the reader is past the opening bracket
+        frame.start = reader ? reader->position() - 1 : nullptr;
         frames.push_back(frame);
         return true;
     }
@@ -1478,19 +1489,36 @@ struct DecodeRefs
     }
 };
 
+// Pushes the format trait a decode closure keeps in the box at upvalue `box`, a table holding it at index 1. The box is
+// filled once the trait is built, since the closures are among its members.
+static void pushBoxedTrait(lua_State* L, int box)
+{
+    lua_rawgeti(L, lua_upvalueindex(box), 1);
+}
+
 // A class decoding may build: its plan's keys, the keys of its primary constructor's parameters (empty for a parameter the
-// format skips), its tag, whether it has a recognizer function, and whether it writes its own `decode`
+// format skips), its tag, and whether it has its own `detect` and `deserialize`
 struct DecodeCandidate
 {
     int classRef = LUA_NOREF;
     int planRef = LUA_NOREF;
     std::string tag;
-    bool hasRecognizer = false;
-    bool hasDecodeHook = false;
+    bool hasDetect = false;
+    bool hasDeserialize = false;
     std::vector<std::string> keys;
     std::vector<int> slots;
     std::vector<std::string> positionalKeys;
 };
+
+// Whether the class at `cls` has its own version of the format trait at `trait`'s scoped member `name`, rather than the
+// trait's default `fallback`
+static bool hasOwnMember(lua_State* L, int cls, int trait, const char* name, lua_CFunction fallback)
+{
+    lua_getqualified(L, cls, trait, name);
+    bool own = lua_tocfunction(L, -1) != fallback;
+    lua_pop(L, 1);
+    return own;
+}
 
 // The candidate for the class at `cls`, whose plan is at `plan`, for the format trait at `trait`. It holds references the
 // caller frees.
@@ -1503,12 +1531,9 @@ static DecodeCandidate makeCandidate(lua_State* L, int cls, int plan, int trait)
     if (lua_rawgetfield(L, plan, "tag") == LUA_TSTRING)
         candidate.tag = lua_tostring(L, -1);
     lua_pop(L, 1);
-    candidate.hasRecognizer = lua_rawgetfield(L, plan, "recognize") == LUA_TFUNCTION;
-    lua_pop(L, 1);
 
-    lua_getqualified(L, cls, trait, "decode");
-    candidate.hasDecodeHook = lua_tocfunction(L, -1) != jsonDecodeObject;
-    lua_pop(L, 1);
+    candidate.hasDetect = hasOwnMember(L, cls, trait, "detect", jsonDefaultDetect);
+    candidate.hasDeserialize = hasOwnMember(L, cls, trait, "deserialize", jsonDeserializeFields);
 
     int entries = lua_objlen(L, plan) / 2;
     for (int i = 0; i < entries; i++)
@@ -1550,7 +1575,7 @@ struct CandidateGuard
     }
 };
 
-// Pushes an object of `candidate`'s class built from the map at `map`: the default `decode`. A class with a primary
+// Pushes an object of `candidate`'s class built from the map at `map`: the default `deserialize`. A class with a primary
 // constructor is called with its parameters' values, and its other fields are written by slot; a class without one gets
 // the POD constructor's table of field values. Keys that aren't fields are ignored.
 static void buildObject(lua_State* L, const DecodeCandidate& candidate, int map)
@@ -1602,25 +1627,266 @@ static void buildObject(lua_State* L, const DecodeCandidate& candidate, int map)
     lua_newobject(L, cls);
 }
 
+// The field slots of a `serialization.Cursor` (pushCursorClass): the value it's at, the decode's options, the format
+// trait, and the error variant its failures raise
+enum CursorField
+{
+    CursorCurrent = 1,
+    CursorOptions,
+    CursorFormat,
+    CursorError,
+};
+
+// The native data of a `serialization.Cursor`: whether its decode is still running, and the text and where in it the value
+// being recognized starts, for errors
+struct CursorData
+{
+    bool live;
+    const char* text;
+    const char* at;
+};
+
+// The data of the cursor at `idx`, or raises once its decode has ended
+static CursorData* checkCursor(lua_State* L, int idx = 1)
+{
+    CursorData* data = static_cast<CursorData*>(luaL_checknativeobject(L, idx, kNamespace, "Cursor"));
+    if (!data->live)
+        luaL_error(L, "this cursor is finished; a detect or deserialize function can only read while its decode runs");
+    return data;
+}
+
+// Raises `Error.CannotBeParsed(nil, message)` for the value the cursor at 1 is at, with its line and column
+static l_noret raiseAtCursor(lua_State* L, CursorData* data, const std::string& message)
+{
+    int line = 1;
+    const char* lineStart = data->text;
+    for (const char* c = data->text; data->at && c < data->at; c++)
+    {
+        if (*c == '\n')
+        {
+            line++;
+            lineStart = c + 1;
+        }
+    }
+    int column = data->at ? int(data->at - lineStart) + 1 : 1;
+
+    lua_getfieldslot(L, 1, CursorError);
+    if (lua_isnil(L, -1))
+    {
+        lua_pushfstring(L, "%s at line %d, column %d", message.c_str(), line, column);
+        lua_error(L);
+    }
+    lua_pushnil(L);
+    lua_pushfstring(L, "%s at line %d, column %d", message.c_str(), line, column);
+    lua_call(L, 2, 1);
+    lua_error(L);
+}
+
+// What `input:kind()` says about the value at `idx`
+static const char* cursorKindOf(lua_State* L, int idx)
+{
+    switch (lua_type(L, idx))
+    {
+    case LUA_TNIL:
+    case LUA_TSYMNONE:
+        return "null";
+    case LUA_TBOOLEAN:
+        return "boolean";
+    case LUA_TNUMBER:
+        return "number";
+    case LUA_TSTRING:
+        return "string";
+    case LUA_TOBJECT:
+        return "object";
+    case LUA_TTABLE:
+    {
+        if (lua_objlen(L, idx) > 0)
+            return "array";
+        bool marked = false;
+        if (lua_getmetatable(L, idx))
+        {
+            lua_rawgetfield(L, -1, kArrayField);
+            marked = lua_toboolean(L, -1);
+            lua_pop(L, 2);
+        }
+        return marked ? "array" : "map";
+    }
+    default:
+        return lua_typename(L, lua_type(L, idx));
+    }
+}
+
+static int cursorKind(lua_State* L)
+{
+    checkCursor(L);
+    lua_getfieldslot(L, 1, CursorCurrent);
+    lua_pushstring(L, cursorKindOf(L, -1));
+    return 1;
+}
+
+static int cursorValue(lua_State* L)
+{
+    checkCursor(L);
+    lua_getfieldslot(L, 1, CursorCurrent);
+    return 1;
+}
+
+// Pushes the current value when it's of `type`, or raises
+static void pushCurrentOf(lua_State* L, int type, const char* kind)
+{
+    CursorData* data = checkCursor(L);
+    lua_getfieldslot(L, 1, CursorCurrent);
+    if (lua_type(L, -1) != type)
+        raiseAtCursor(L, data, std::string("expected a ") + kind + ", got a " + cursorKindOf(L, -1));
+}
+
+static int cursorString(lua_State* L)
+{
+    pushCurrentOf(L, LUA_TSTRING, "string");
+    return 1;
+}
+
+static int cursorNumber(lua_State* L)
+{
+    pushCurrentOf(L, LUA_TNUMBER, "number");
+    return 1;
+}
+
+static int cursorBoolean(lua_State* L)
+{
+    pushCurrentOf(L, LUA_TBOOLEAN, "boolean");
+    return 1;
+}
+
+// The iterator `input:map()` and `input:array()` give: upvalue 1 is the cursor, 2 the table, 3 where the iteration is, and
+// 4 whether it iterates an array. Each step makes the entry's value the cursor's current value, and the end makes it the
+// table again.
+static int cursorStep(lua_State* L)
+{
+    int cursor = lua_upvalueindex(1);
+    int table = lua_upvalueindex(2);
+    int iter = int(lua_tonumber(L, lua_upvalueindex(3)));
+    bool array = lua_toboolean(L, lua_upvalueindex(4));
+
+    if (array)
+    {
+        iter++;
+        if (iter > lua_objlen(L, table))
+        {
+            lua_pushvalue(L, table);
+            lua_setfieldslot(L, cursor, CursorCurrent);
+            return 0;
+        }
+        lua_pushnumber(L, iter);
+        lua_replace(L, lua_upvalueindex(3));
+        lua_rawgeti(L, table, iter);
+        lua_setfieldslot(L, cursor, CursorCurrent);
+        lua_pushnumber(L, iter);
+        return 1;
+    }
+
+    iter = lua_rawiter(L, table, iter);
+    if (iter < 0)
+    {
+        lua_pushvalue(L, table);
+        lua_setfieldslot(L, cursor, CursorCurrent);
+        return 0;
+    }
+    lua_pushnumber(L, iter);
+    lua_replace(L, lua_upvalueindex(3));
+    lua_setfieldslot(L, cursor, CursorCurrent);
+    return 1;
+}
+
+// `input:map()` and `input:array()`
+static int cursorIterate(lua_State* L, bool array)
+{
+    CursorData* data = checkCursor(L);
+    lua_getfieldslot(L, 1, CursorCurrent);
+    int current = lua_gettop(L);
+    bool fits = lua_istable(L, current) && (strcmp(cursorKindOf(L, current), array ? "array" : "map") == 0 || lua_objlen(L, current) == 0);
+    if (!fits)
+        raiseAtCursor(L, data, std::string("expected ") + (array ? "an array" : "a map") + ", got a " + cursorKindOf(L, current));
+
+    lua_pushvalue(L, 1);
+    lua_pushvalue(L, current);
+    lua_pushnumber(L, 0);
+    lua_pushboolean(L, array);
+    lua_pushcclosure(L, cursorStep, array ? "array" : "map", 4);
+    return 1;
+}
+
+static int cursorMap(lua_State* L)
+{
+    return cursorIterate(L, false);
+}
+
+static int cursorArray(lua_State* L)
+{
+    return cursorIterate(L, true);
+}
+
+// `input:object(Cls)`: the current value as a `Cls`, which it is already when the decode recognized it
+static int cursorObject(lua_State* L)
+{
+    CursorData* data = checkCursor(L);
+    luaL_checktype(L, 2, LUA_TCLASS);
+    lua_settop(L, 2);
+    lua_getfieldslot(L, 1, CursorCurrent);
+    if (lua_classis(L, 3, 2))
+        return 1;
+    if (!lua_istable(L, 3))
+        raiseAtCursor(L, data, std::string("expected a ") + lua_getclassname(L, 2) + ", got a " + cursorKindOf(L, 3));
+
+    // `Cls:Format:deserialize(options, input)`, with the cursor at the same value
+    lua_getfieldslot(L, 1, CursorFormat);
+    lua_getqualified(L, 2, -1, "deserialize");
+    lua_pushvalue(L, 2);
+    lua_getfieldslot(L, 1, CursorOptions);
+    lua_pushvalue(L, 1);
+    lua_call(L, 3, 1);
+    if (!lua_classis(L, -1, 2))
+        raiseAtCursor(L, data, std::string("deserialize of '") + lua_getclassname(L, 2) + "' must return a " + lua_getclassname(L, 2));
+    return 1;
+}
+
+static int cursorFail(lua_State* L)
+{
+    CursorData* data = checkCursor(L);
+    raiseAtCursor(L, data, luaL_checkstring(L, 2));
+}
+
 // Luwu Serialization (rfcs/serialization.md): the classes `options.classes` gives a decode, which recognize their objects
-// among the maps it reads by a tag, a recognizer function or their fields (SERIALIZATION.CLAUDE.md has the rules)
+// among the maps it reads by a tag, their `detect` or their fields, in that order (SERIALIZATION.CLAUDE.md has the rules).
+// Classes with their own `deserialize` read through a `serialization.Cursor`.
 class ClassRecognizer
 {
 public:
-    // `optionsidx` holds the decode's options, which a class's own `decode` gets
-    ClassRecognizer(lua_State* L, FieldPlans& plans, int traitRef, int optionsidx)
+    // `optionsidx` holds the decode's options, `cursorclassidx` the cursor class, and `errorvariantidx` the error a cursor's
+    // failures raise. `text` is the text the decode reads.
+    ClassRecognizer(lua_State* L, FieldPlans& plans, int traitRef, int optionsidx, int cursorclassidx, int errorvariantidx, const char* text)
         : L(L)
         , plans(plans)
         , traitRef(traitRef)
+        , text(text)
     {
         optionsRef = lua_ref(L, optionsidx);
+        cursorClassRef = lua_ref(L, cursorclassidx);
+        errorRef = lua_ref(L, errorvariantidx);
     }
 
     ~ClassRecognizer()
     {
+        // a detect or deserialize function may have kept the cursor
+        if (cursorData)
+            cursorData->live = false;
+
         for (const DecodeCandidate& candidate : candidates)
             releaseCandidate(L, candidate);
         lua_unref(L, optionsRef);
+        lua_unref(L, cursorClassRef);
+        lua_unref(L, errorRef);
+        lua_unref(L, cursorRef);
     }
 
     ClassRecognizer(const ClassRecognizer&) = delete;
@@ -1636,14 +1902,24 @@ public:
         {
             lua_rawgeti(L, classes, i);
             int cls = lua_gettop(L);
-            if (!lua_isclass(L, cls) || lua_istrait(L, cls))
+            bool valid = lua_isclass(L, cls) && !lua_istrait(L, cls);
+            if (!valid)
                 return fail("options.classes holds a " + std::string(lua_typename(L, lua_type(L, cls))) + " where a class goes");
-            if (!plans.pushPlan(cls))
-                return fail(plans.problem);
-            lua_getref(L, traitRef);
-            candidates.push_back(makeCandidate(L, cls, cls + 1, cls + 2));
+            if (!add(cls))
+                return false;
             lua_settop(L, cls - 1);
         }
+        return true;
+    }
+
+    // Adds the class at `cls`
+    bool add(int cls)
+    {
+        if (!plans.pushPlan(cls))
+            return fail(plans.problem);
+        lua_getref(L, traitRef);
+        candidates.push_back(makeCandidate(L, cls, cls + 1, cls + 2));
+        lua_settop(L, cls);
         return true;
     }
 
@@ -1652,8 +1928,9 @@ public:
         return candidates.empty();
     }
 
-    // Replaces the table at `idx` with an object when one of the classes recognizes it
-    bool recognize(int idx)
+    // Replaces the table at `idx`, which starts at `start` in the text, with an object when one of the classes
+    // recognizes it
+    bool recognize(int idx, const char* start)
     {
         if (!lua_checkstack(L, kRecognizeSlots))
             return fail("the text nests too deeply to read");
@@ -1667,7 +1944,7 @@ public:
             for (const DecodeCandidate& candidate : candidates)
             {
                 if (candidate.tag == tag)
-                    return buildInto(candidate, top + 2, idx, top);
+                    return buildInto(candidate, top + 2, idx, top, start);
             }
             lua_settop(L, top);
             return true;
@@ -1676,25 +1953,46 @@ public:
 
         for (const DecodeCandidate& candidate : candidates)
         {
-            if (!candidate.hasRecognizer)
+            if (!candidate.hasDetect)
                 continue;
 
-            lua_getref(L, candidate.planRef);
-            lua_rawgetfield(L, -1, "recognize");
-            lua_pushvalue(L, idx);
+            // `Cls:Format.detect(input)`
+            lua_getref(L, candidate.classRef);
+            lua_getref(L, traitRef);
+            lua_getqualified(L, -2, -1, "detect");
+            pushCursorAt(idx, start);
             lua_call(L, 1, 1);
-            bool recognized = lua_toboolean(L, -1);
+            bool detected = lua_toboolean(L, -1);
             lua_settop(L, top);
-            if (recognized)
-                return buildInto(candidate, idx, idx, top);
+            if (detected)
+                return buildInto(candidate, idx, idx, top, start);
         }
 
         for (const DecodeCandidate& candidate : candidates)
         {
-            if (candidate.tag.empty() && !candidate.hasRecognizer && fieldsMatch(candidate, idx))
-                return buildInto(candidate, idx, idx, top);
+            if (candidate.tag.empty() && !candidate.hasDetect && fieldsMatch(candidate, idx))
+                return buildInto(candidate, idx, idx, top, start);
         }
         return true;
+    }
+
+    // Replaces the value at `idx`, the whole text's, with an object of the class at `cls` unless it is one already
+    bool coerceRoot(int idx, int cls)
+    {
+        if (lua_classis(L, idx, cls))
+            return true;
+        if (!lua_istable(L, idx))
+            return fail(std::string("expected a ") + lua_getclassname(L, cls) + " at the top of the text, got a " + cursorKindOf(L, idx));
+
+        for (const DecodeCandidate& candidate : candidates)
+        {
+            lua_getref(L, candidate.classRef);
+            bool same = lua_rawequal(L, -1, cls);
+            lua_pop(L, 1);
+            if (same)
+                return buildInto(candidate, idx, idx, lua_gettop(L), text);
+        }
+        return fail("the class isn't one of the decode's classes");
     }
 
 private:
@@ -1704,13 +2002,45 @@ private:
     lua_State* L;
     FieldPlans& plans;
     int traitRef;
+    const char* text;
     int optionsRef = LUA_NOREF;
+    int cursorClassRef = LUA_NOREF;
+    int errorRef = LUA_NOREF;
+    int cursorRef = LUA_NOREF;
+    CursorData* cursorData = nullptr;
     std::vector<DecodeCandidate> candidates;
 
     bool fail(std::string message)
     {
         problem = std::move(message);
         return false;
+    }
+
+    // Pushes the decode's cursor, made once, at the value at `idx`
+    void pushCursorAt(int idx, const char* start)
+    {
+        if (cursorRef == LUA_NOREF)
+        {
+            lua_getref(L, cursorClassRef);
+            lua_newobject(L, -1);
+            int cursor = lua_gettop(L);
+            lua_getref(L, optionsRef);
+            lua_setfieldslot(L, cursor, CursorOptions);
+            lua_getref(L, traitRef);
+            lua_setfieldslot(L, cursor, CursorFormat);
+            lua_getref(L, errorRef);
+            lua_setfieldslot(L, cursor, CursorError);
+            cursorData = static_cast<CursorData*>(lua_tonativeobject(L, cursor));
+            cursorData->live = true;
+            cursorData->text = text;
+            cursorRef = lua_ref(L, cursor);
+            lua_pop(L, 1);
+        }
+
+        lua_getref(L, cursorRef);
+        lua_pushvalue(L, idx);
+        lua_setfieldslot(L, -2, CursorCurrent);
+        cursorData->at = start;
     }
 
     int entryCount(int idx)
@@ -1733,7 +2063,8 @@ private:
             size_t length = 0;
             const char* key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : nullptr;
             lua_pop(L, 2);
-            if (!key || std::find(candidate.keys.begin(), candidate.keys.end(), std::string_view(key, length)) == candidate.keys.end())
+            bool known = key && std::find(candidate.keys.begin(), candidate.keys.end(), std::string_view(key, length)) != candidate.keys.end();
+            if (!known)
                 return false;
             any = true;
         }
@@ -1750,11 +2081,11 @@ private:
         return any;
     }
 
-    // Builds an object of `candidate` from the map at `map`, through the class's own `decode` when it writes one, puts it
-    // at `idx` in place of the table there, and leaves the stack at `top`
-    bool buildInto(const DecodeCandidate& candidate, int map, int idx, int top)
+    // Builds an object of `candidate` from the map at `map`, through the class's own `deserialize` when it writes one,
+    // puts it at `idx` in place of the table there, and leaves the stack at `top`
+    bool buildInto(const DecodeCandidate& candidate, int map, int idx, int top, const char* start)
     {
-        if (!candidate.hasDecodeHook)
+        if (!candidate.hasDeserialize)
         {
             buildObject(L, candidate, map);
             lua_replace(L, idx);
@@ -1762,22 +2093,22 @@ private:
             return true;
         }
 
-        // `Cls:Json:decode(value, options)`
+        // `Cls:Format:deserialize(options, input)`
         lua_getref(L, candidate.classRef);
         int cls = lua_gettop(L);
         lua_getref(L, traitRef);
-        lua_getqualified(L, cls, -1, "decode");
+        lua_getqualified(L, cls, -1, "deserialize");
         lua_remove(L, -2);
         lua_pushvalue(L, cls);
-        lua_pushvalue(L, map);
         lua_getref(L, optionsRef);
+        pushCursorAt(map, start);
         lua_call(L, 3, 1);
 
         if (!lua_classis(L, -1, cls))
         {
             lua_getref(L, traitRef);
             std::string name = lua_getclassname(L, cls);
-            std::string message = std::string(lua_getclassname(L, -1)) + ".decode of '" + name + "' must return a " + name +
+            std::string message = std::string(lua_getclassname(L, -1)) + ".deserialize of '" + name + "' must return a " + name +
                                   ", but returned a " + lua_typename(L, lua_type(L, -2));
             return fail(message);
         }
@@ -1788,17 +2119,28 @@ private:
     }
 };
 
-static bool recognizeObject(ClassRecognizer& recognizer, int idx, const char*& problem)
+static bool recognizeObject(ClassRecognizer& recognizer, int idx, const char* start, const char*& problem)
 {
-    if (recognizer.recognize(idx))
+    if (recognizer.recognize(idx, start))
         return true;
     problem = recognizer.problem.c_str();
     return false;
 }
 
-} // namespace
+// The upvalues `Json.decode` and `Cls:Json:decode` share (pushJsonFormat)
+enum DecodeUpvalue
+{
+    DecodeArrayMeta = 1,
+    DecodeParseError,
+    DecodeStrict,
+    DecodeTraitBox,
+    DecodePlans,
+    DecodeCursorClass,
+};
 
-int jsonDecode(lua_State* L)
+// Decodes the text at 1 with the options at 2 and returns 1 with the value pushed. With a class at `rootcls`, the text
+// holds an object of it, which is built from the top value when nothing recognized it.
+static int decodeText(lua_State* L, int rootcls)
 {
     size_t size = 0;
     const char* text = nullptr;
@@ -1807,35 +2149,51 @@ int jsonDecode(lua_State* L)
     else
         text = luaL_checklstring(L, 1, &size);
 
-    lua_settop(L, 2);
-    bool hasClasses = !lua_isnil(L, 2) && lua_getfield(L, 2, "classes") != LUA_TNIL;
-    if (hasClasses)
+    if (!lua_isnoneornil(L, 2))
+        luaL_checktype(L, 2, LUA_TTABLE);
+    lua_settop(L, std::max(rootcls, 2));
+    int classes = 0;
+    if (!lua_isnil(L, 2) && lua_getfield(L, 2, "classes") != LUA_TNIL)
+    {
         luaL_checktype(L, -1, LUA_TTABLE);
+        classes = lua_gettop(L);
+    }
 
     {
-        DecodeRefs refs{L, lua_ref(L, lua_upvalueindex(4)), lua_ref(L, lua_upvalueindex(5))};
+        pushBoxedTrait(L, DecodeTraitBox);
+        DecodeRefs refs{L, lua_ref(L, -1), lua_ref(L, lua_upvalueindex(DecodePlans))};
+        lua_pop(L, 1);
         FieldPlans plans(L, refs.trait, refs.cache);
-        ClassRecognizer recognizer(L, plans, refs.trait, 2);
-        if (hasClasses && !recognizer.load(3))
+        ClassRecognizer recognizer(L, plans, refs.trait, 2, lua_upvalueindex(DecodeCursorClass), lua_upvalueindex(DecodeParseError), text);
+        bool loaded = (classes == 0 || recognizer.load(classes)) && (rootcls == 0 || recognizer.add(rootcls));
+        if (!loaded)
         {
             lua_pushstring(L, recognizer.problem.c_str());
             lua_error(L);
         }
-        lua_settop(L, 1);
+        int base = lua_gettop(L);
 
-        LuaValueBuilder builder(L, lua_upvalueindex(1), recognizer.empty() ? nullptr : &recognizer);
-        bool strict = lua_toboolean(L, lua_upvalueindex(3));
+        LuaValueBuilder builder(L, lua_upvalueindex(DecodeArrayMeta), recognizer.empty() ? nullptr : &recognizer);
+        bool strict = lua_toboolean(L, lua_upvalueindex(DecodeStrict));
         JsoncReader<LuaValueBuilder> reader(builder, text, size, strict);
+        builder.track(&reader);
         if (reader.read())
+        {
+            if (rootcls != 0 && !recognizer.coerceRoot(base + 1, rootcls))
+            {
+                lua_pushstring(L, recognizer.problem.c_str());
+                lua_error(L);
+            }
             return 1;
+        }
 
         int line = 0;
         int column = 0;
         reader.problemPosition(line, column);
         std::string excerpt = excerptAt(reader.problemAt, text + size);
 
-        lua_settop(L, 1);
-        lua_pushvalue(L, lua_upvalueindex(2));
+        lua_settop(L, base);
+        lua_pushvalue(L, lua_upvalueindex(DecodeParseError));
         if (excerpt.empty())
             lua_pushnil(L);
         else
@@ -1844,11 +2202,28 @@ int jsonDecode(lua_State* L)
     }
 
     // `Error.CannotBeParsed(excerpt, message)`, or the message when the result library isn't open
-    if (lua_isnil(L, 2))
+    if (lua_isnil(L, -3))
         lua_error(L);
 
     lua_call(L, 2, 1);
     lua_error(L);
+}
+
+} // namespace
+
+int jsonDecode(lua_State* L)
+{
+    return decodeText(L, 0);
+}
+
+int jsonDecodeAs(lua_State* L)
+{
+    // (Self, text, options?): move Self after the text and options
+    luaL_checktype(L, 1, LUA_TCLASS);
+    lua_settop(L, 3);
+    lua_pushvalue(L, 1);
+    lua_remove(L, 1);
+    return decodeText(L, 3);
 }
 
 int jsonDefaultConfig(lua_State* L)
@@ -1857,14 +2232,30 @@ int jsonDefaultConfig(lua_State* L)
     return 1;
 }
 
-int jsonDecodeObject(lua_State* L)
+int jsonDefaultDetect(lua_State* L)
 {
-    // (Self, value, options?)
-    luaL_checktype(L, 1, LUA_TCLASS);
-    luaL_checktype(L, 2, LUA_TTABLE);
+    lua_pushboolean(L, 0);
+    return 1;
+}
 
-    lua_rawgeti(L, lua_upvalueindex(1), 1);
-    DecodeRefs refs{L, lua_ref(L, -1), lua_ref(L, lua_upvalueindex(2))};
+int jsonDeserializeFields(lua_State* L)
+{
+    // (Self, options, input)
+    luaL_checktype(L, 1, LUA_TCLASS);
+    CursorData* data = checkCursor(L, 3);
+    lua_getfieldslot(L, 3, CursorCurrent);
+    int value = lua_gettop(L);
+    if (!lua_istable(L, value))
+    {
+        // raiseAtCursor reads the cursor at 1
+        std::string message = std::string("expected a map for ") + lua_getclassname(L, 1) + ", got a " + cursorKindOf(L, value);
+        lua_pushvalue(L, 3);
+        lua_replace(L, 1);
+        raiseAtCursor(L, data, message);
+    }
+
+    lua_getfieldslot(L, 3, CursorFormat);
+    DecodeRefs refs{L, lua_ref(L, -1), lua_ref(L, lua_upvalueindex(1))};
     lua_pop(L, 1);
     FieldPlans plans(L, refs.trait, refs.cache);
     if (!plans.pushPlan(1))
@@ -1877,8 +2268,38 @@ int jsonDecodeObject(lua_State* L)
     lua_getref(L, refs.trait);
     DecodeCandidate candidate = makeCandidate(L, 1, plan, plan + 1);
     CandidateGuard guard{L, candidate};
-    buildObject(L, candidate, 2);
+    buildObject(L, candidate, value);
     return 1;
+}
+
+void pushCursorClass(lua_State* L)
+{
+    const lua_ClassMember members[] = {
+        {"current", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_PRIVATE},
+        {"options", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_PRIVATE},
+        {"format", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_PRIVATE},
+        {"error", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_PRIVATE},
+        {"kind", LUA_CLASSMEMBER_METHOD},
+        {"value", LUA_CLASSMEMBER_METHOD},
+        {"string", LUA_CLASSMEMBER_METHOD},
+        {"number", LUA_CLASSMEMBER_METHOD},
+        {"boolean", LUA_CLASSMEMBER_METHOD},
+        {"map", LUA_CLASSMEMBER_METHOD},
+        {"array", LUA_CLASSMEMBER_METHOD},
+        {"object", LUA_CLASSMEMBER_METHOD},
+        {"fail", LUA_CLASSMEMBER_METHOD},
+    };
+
+    lua_pushcfunction(L, cursorKind, "kind");
+    lua_pushcfunction(L, cursorValue, "value");
+    lua_pushcfunction(L, cursorString, "string");
+    lua_pushcfunction(L, cursorNumber, "number");
+    lua_pushcfunction(L, cursorBoolean, "boolean");
+    lua_pushcfunction(L, cursorMap, "map");
+    lua_pushcfunction(L, cursorArray, "array");
+    lua_pushcfunction(L, cursorObject, "object");
+    lua_pushcfunction(L, cursorFail, "fail");
+    lua_newclass(L, kNamespace, "Cursor", members, int(sizeof(members) / sizeof(members[0])), sizeof(CursorData));
 }
 
 int jsonSerializeFields(lua_State* L)

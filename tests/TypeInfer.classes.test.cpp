@@ -6392,16 +6392,22 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_library_is_typed")
         local config: serialization.FieldConfig = User:Json.config()
         class Tagged(public const name: string) implements Json
             public function Json.config()
-                return {
-                    tag = true,
-                    recognize = function(value)
-                        return value.name ~= nil
-                    end,
-                }
+                return { tag = true }
+            end
+
+            public function Json.detect(input)
+                return input:kind() == "map"
+            end
+
+            public function Json.deserialize(Self, options, input)
+                for key in input:map() do
+                    local name: string = input:string()
+                end
+                return Self("a")
             end
         end
         local decoded = serialization.Json.decode('{"name": "a"}', { classes = { User, Tagged } })
-        local built = User:Json:decode({ name = "a" })
+        local built = User:Json:decode('{"name": "a"}')
 
         local function write(out: serialization.Writer)
             Color(1):Json:serialize({}, out)
