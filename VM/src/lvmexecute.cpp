@@ -689,7 +689,8 @@ reentry:
                             if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
                             {
                                 VM_PROTECT_PC();
-                                luaG_missingmembererror(L, rb, kv);
+                                setobj2s(L, ra, luaR_objectmiss(L, rb, kv, cl));
+                                VM_NEXT();
                             }
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
                             luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum, pc);
@@ -709,7 +710,7 @@ reentry:
                             ))
                         {
                             if (LUAU_UNLIKELY(lco->hasprivatemembers))
-                                luaR_checkprivateaccessfast(L, kv, lco, cl, slot, pc);
+                                luaR_checkclassvalueaccessfast(L, kv, lco, cl, slot, pc);
                             setobj2s(L, ra, &lco->staticmembers[slot - lco->numberofinstancemembers]);
                             VM_NEXT();
                         }
@@ -717,6 +718,13 @@ reentry:
                         else
                         {
                             const TValue* offset = luaR_classvalueoffset(lco, tsvalue(kv));
+                            // Luwu Traits (rfcs/classes/traits.md): a trait's copies of needed traits' members are read
+                            // through the slow path, which may run code to resolve them (luaR_traitcopy)
+                            if (ttisnil(offset) && lco->istrait)
+                            {
+                                VM_PROTECT(luaV_gettable(L, rb, kv, ra));
+                                VM_NEXT();
+                            }
                             if (ttisnil(offset))
                             {
                                 VM_PROTECT_PC();
@@ -729,7 +737,7 @@ reentry:
                                 VM_PROTECT_PC();
                                 luaG_instancefieldonclasserror(L, rb, kv);
                             }
-                            luaR_checkprivateaccessfast(L, kv, lco, cl, offsetnum, pc);
+                            luaR_checkclassvalueaccessfast(L, kv, lco, cl, offsetnum, pc);
                             setobj2s(L, ra, &lco->staticmembers[offsetnum - lco->numberofinstancemembers]);
                             VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
                             VM_NEXT();
@@ -841,7 +849,7 @@ reentry:
                                 luaG_missingmembererror(L, rb, kv);
                             }
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
-                            if (offsetnum >= inst->lclass->numberofinstancemembers && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_CLASSFIELD))
+                            if (offsetnum >= inst->lclass->numberofinstancemembers && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
                             {
                                 VM_PROTECT_PC();
                                 luaR_sharedfieldwriteerror(L, inst, kv);
@@ -1126,13 +1134,18 @@ reentry:
                         if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
                         {
                             VM_PROTECT_PC();
-                            luaG_missingmembererror(L, rb, kv);
+                            const TValue* value = luaR_objectmiss(L, rb, kv, cl);
+                            setobj2s(L, ra + 1, rb);
+                            setobj2s(L, ra, value);
                         }
-                        const uint32_t offsetnum = uint32_t(nvalue(offset));
-                        luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum, pc);
-                        setobj2s(L, ra + 1, rb);
-                        setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
-                        VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
+                        else
+                        {
+                            const uint32_t offsetnum = uint32_t(nvalue(offset));
+                            luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum, pc);
+                            setobj2s(L, ra + 1, rb);
+                            setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
+                            VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
+                        }
                     }
                 }
                 else
@@ -3853,6 +3866,13 @@ reentry:
                 if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
                 {
                     VM_PROTECT(luaR_implementtraits(L, classvalue(ra), rc, aux));
+                    VM_NEXT();
+                }
+
+                // Luwu Traits (rfcs/classes/traits.md): the trait's copies of the `inherit(traits)` members of the traits it needs
+                if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
+                {
+                    VM_PROTECT(luaR_resolvetraitcopies(L, classvalue(ra)));
                     VM_NEXT();
                 }
 
