@@ -627,6 +627,11 @@ typedef struct LuauClass
     // through the class value look here (luaR_classvalueoffset). NULL when there are none.
     LuaTable* staticshadows;
 
+    // Luwu Traits (rfcs/classes/traits.md): a trait's scoped members (LBC_CLASSMEMBER_SCOPED), by name. They belong to
+    // implementing classes, so `memberstooffset` doesn't have them and only qualified reads (`obj:Trait.name`) find them
+    // (luaR_qualifiedoffset). An unscoped member may have the same name. NULL when there are none.
+    LuaTable* scopedtooffset;
+
     // Mapping from offset to member name. NULL at `initoffset`: `__init` is only ever resolved by name
     // (see luaR_sealclassshape).
     TString** offsettomember;

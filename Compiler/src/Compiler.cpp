@@ -317,6 +317,8 @@ struct Compiler
         AstStatClass* trait;
         AstName name;
         AstExprFunction* function;
+        // a copy of a scoped function, which may share its name with an unscoped one
+        bool scoped = false;
     };
 
     Compiler(BytecodeBuilder& bytecode, const CompileOptions& options, AstNameTable& names)
@@ -4553,7 +4555,9 @@ struct Compiler
             }
 
             // Luwu Traits (rfcs/classes/traits.md): the trait of `obj:Trait:name(...)` goes in the function's register
-            if (fi->qualifiedTrait)
+            if (fi->selfQualified)
+                bytecode.emitABC(LOP_MOVE, regs, selfreg, 0);
+            else if (fi->qualifiedTrait)
                 compileExprTemp(fi->qualifiedTrait, regs);
         }
         else if (bfid < 0)
@@ -5500,7 +5504,7 @@ struct Compiler
                         continue;
 
                     AstExprFunction* copy = copyTraitFunction(decl, method->function, method->nameLocation, allocator, functionsToCompile);
-                    copies.push_back({trait, method->functionName, copy});
+                    copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value()});
                 }
 
                 // the trait's initializer too, which construction runs (LOP_INITTRAITS)
@@ -5682,7 +5686,8 @@ struct Compiler
                             if (prop.defaultValue && !prop.expectLocation && !isComputedScopedObjectField(prop))
                             {
                                 compileExprTemp(prop.defaultValue, temp);
-                                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_FIELD, temp);
+                                uint8_t form = prop.scopedLocation ? LBC_NEWCLASSMEMBER_SCOPEDFIELD : LBC_NEWCLASSMEMBER_FIELD;
+                                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
                                 bytecode.emitAux(propNameCid);
                             }
                             return;
@@ -5784,7 +5789,8 @@ struct Compiler
                             flags |= LBC_CLASSMEMBER_TAKESCLASS;
                         addStaticSlot(methodNameCid, flags);
 
-                        bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, 0, temp);
+                        uint8_t form = method.scopedLocation ? LBC_NEWCLASSMEMBER_SCOPED : 0;
+                        bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
                         bytecode.emitAux(methodNameCid);
                     }
                 },
@@ -5942,7 +5948,8 @@ struct Compiler
                 int nameCid = bytecode.addConstantString(sref(copy.name));
                 checkConstant(nameCid, copy.function->location);
 
-                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_TRAITCOPY, copyRegs);
+                uint8_t form = copy.scoped ? LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY : LBC_NEWCLASSMEMBER_TRAITCOPY;
+                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, copyRegs);
                 bytecode.emitAux(nameCid);
             }
         }
@@ -7467,7 +7474,8 @@ struct Compiler
     {
         RegScope rs(this);
         uint8_t receiver = compileExprAuto(expr->expr, rs);
-        uint8_t trait = compileExprAuto(expr->qualifiedTrait, rs);
+        // `Trait:Self.name` reads the receiver's own version
+        uint8_t trait = expr->selfQualified ? receiver : compileExprAuto(expr->qualifiedTrait, rs);
 
         int32_t cid = bytecode.addConstantString(sref(expr->index));
         if (cid < 0)
@@ -8185,7 +8193,7 @@ struct Compiler
         {
             LValue result = {LValue::Kind_Qualified};
             result.reg = compileExprAuto(expr->expr, rs);
-            result.index = compileExprAuto(expr->qualifiedTrait, rs);
+            result.index = expr->selfQualified ? result.reg : compileExprAuto(expr->qualifiedTrait, rs);
             result.name = sref(expr->index);
             result.location = node->location;
 

@@ -177,15 +177,22 @@ static bool isObjectField(const AstClassProperty& prop)
 }
 
 // Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. A static
-// member may share its name with an object field, so the static ones have a separate map.
+// member may share its name with an object field, and a trait's scoped member with an unscoped one, so those have
+// separate maps.
 static DenseHashMap<AstName, TypeId>& memberTypesFor(
     AstClassMemberPlacement placement,
+    bool scoped,
     DenseHashMap<AstName, TypeId>& memberTypes,
-    DenseHashMap<AstName, TypeId>& staticMemberTypes
+    DenseHashMap<AstName, TypeId>& staticMemberTypes,
+    DenseHashMap<AstName, TypeId>& scopedMemberTypes
 )
 {
+    if (scoped)
+        return scopedMemberTypes;
+
     return placement == AstClassMemberPlacement::Static ? staticMemberTypes : memberTypes;
 }
+
 
 // Luwu Traits (rfcs/classes/traits.md): where a class or trait declares a member `name` it provides, rather than expects
 static std::optional<Location> providedMemberLocation(const AstStatClass* decl, const std::string& name)
@@ -1299,6 +1306,7 @@ void ConstraintGenerator::prototypeClass(
     TableType::Props instanceMetatableProps;
     DenseHashMap<AstName, TypeId> memberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
+    DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> classValueMethodTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
     const bool isGenericClass = FFlag::LuwuGenericNominals &&
@@ -1341,7 +1349,9 @@ void ConstraintGenerator::prototypeClass(
                     if (classProp.qualifiedTrait)
                         return;
 
-                    DenseHashMap<AstName, TypeId>& types = memberTypesFor(classProp.placement, memberTypes, staticMemberTypes);
+                    bool scoped = classProp.scopedLocation.has_value();
+                    DenseHashMap<AstName, TypeId>& types =
+                        memberTypesFor(classProp.placement, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
                     if (types.contains(classProp.name))
                         return;
 
@@ -1358,7 +1368,9 @@ void ConstraintGenerator::prototypeClass(
                         classValueProp.isPrivate = classProp.visibility == AstClassMemberVisibility::Private;
                         classValueProp.isFinal = classDecl->isTrait && classProp.finalLocation.has_value();
                         classValueProp.isConst = classProp.isConst || classValueProp.isFinal;
-                        staticProps[classProp.name.value] = classValueProp;
+                        // a scoped field belongs to implementing classes, so the trait's value doesn't have it
+                        if (!scoped)
+                            staticProps[classProp.name.value] = classValueProp;
 
                         if (classProp.placement == AstClassMemberPlacement::Shared && !classProp.scopedLocation)
                         {
@@ -1416,7 +1428,8 @@ void ConstraintGenerator::prototypeClass(
 
                     // Luwu Traits (rfcs/classes/traits.md): a qualified implementation isn't a member of the class
                     // (checkQualifiedImplementation)
-                    DenseHashMap<AstName, TypeId>& types = memberTypesFor(method.placement, memberTypes, staticMemberTypes);
+                    bool scoped = method.scopedLocation.has_value();
+                    DenseHashMap<AstName, TypeId>& types = memberTypesFor(method.placement, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
                     if (method.qualifiedTrait || types.contains(method.functionName))
                         return;
 
@@ -1437,7 +1450,8 @@ void ConstraintGenerator::prototypeClass(
                     const bool takesSelf = method.function->args.size >= 1 && method.function->args.data[0]->name == "self";
                     const bool isMetamethod = isValidClassMetamethod(method.functionName.value);
                     // Luwu Traits (rfcs/classes/traits.md): a trait's expected function only exists in implementing classes
-                    const bool readableThroughClass = (!takesSelf || method.functionName == "__init" || !isMetamethod) && !method.expectLocation;
+                    // A scoped one belongs to implementing classes and is only read qualified.
+                    const bool readableThroughClass = (!takesSelf || method.functionName == "__init" || !isMetamethod) && !method.expectLocation && !scoped;
                     // Luwu Traits (rfcs/classes/traits.md): a method is shared, and a function without `self` static, unless
                     // it says otherwise. Objects can't read a static, trait-only or scoped one.
                     const bool readableThroughObjects = isClassFunctionReadableThroughObjects(method);
@@ -1549,7 +1563,7 @@ void ConstraintGenerator::prototypeClass(
             if (scopedField)
             {
                 const char* fieldName = scopedField->name.value;
-                if (TypeId* type = memberTypesFor(scopedField->placement, memberTypes, staticMemberTypes).find(scopedField->name))
+                if (TypeId* type = scopedMemberTypes.find(scopedField->name))
                     info.scopedMembers[fieldName] = *type;
                 info.scopedFields.insert(fieldName);
 
@@ -1575,7 +1589,7 @@ void ConstraintGenerator::prototypeClass(
                 if (effectivePlacement(*method) == AstClassMemberPlacement::Static)
                     info.scopedStatics.insert(method->functionName.value);
 
-                TypeId* type = memberTypesFor(method->placement, memberTypes, staticMemberTypes).find(method->functionName);
+                TypeId* type = scopedMemberTypes.find(method->functionName);
                 if (type && method->isOptional)
                     info.scopedMembers[method->functionName.value] = makeOption(builtinTypes, *arena, *type);
                 else if (type)
@@ -1771,7 +1785,8 @@ void ConstraintGenerator::prototypeClass(
                 continue;
             }
 
-            if (TypeId* methodTy = memberTypesFor(method->placement, memberTypes, staticMemberTypes).find(method->functionName))
+            bool scoped = method->scopedLocation.has_value();
+            if (TypeId* methodTy = memberTypesFor(method->placement, scoped, memberTypes, staticMemberTypes, scopedMemberTypes).find(method->functionName))
             {
                 Property prop = Property::readonly(*methodTy);
                 prop.location = method->nameLocation;
@@ -1832,6 +1847,7 @@ void ConstraintGenerator::prototypeClass(
             std::move(classTypePackParams),
             std::move(classValueMethodTypes),
             std::move(staticMemberTypes),
+            std::move(scopedMemberTypes),
             std::move(valueMetamethodTypes)
         }
     );
@@ -3137,7 +3153,7 @@ std::map<Name, TypeId> ConstraintGenerator::implementTraits(const ScopePtr& scop
         {
             for (const auto& [name, prop] : traitValueType->props())
             {
-                bool provided = !belongsToTraitAlone(info, name) && info.expectations.count(name) == 0 && info.scopedMembers.count(name) == 0;
+                bool provided = !belongsToTraitAlone(info, name) && info.expectations.count(name) == 0;
                 if (provided && ownStatics.count(name))
                 {
                     // provide() met the members objects read, and reported a final one there
@@ -5134,7 +5150,14 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         return;
                     }
 
-                    auto entry = memberTypesFor(classProp.placement, classDeclRecord->memberTypes, classDeclRecord->staticMemberTypes).find(classProp.name);
+                    auto entry = memberTypesFor(
+                                     classProp.placement,
+                                     classProp.scopedLocation.has_value(),
+                                     classDeclRecord->memberTypes,
+                                     classDeclRecord->staticMemberTypes,
+                                     classDeclRecord->scopedMemberTypes
+                    )
+                                     .find(classProp.name);
                     if (entry == nullptr)
                     {
                         LUAU_ASSERT(!"Unexpected missing class property type");
@@ -5206,7 +5229,13 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
                     DenseHashMap<AstName, TypeId>* types = &classDeclRecord->valueMetamethodTypes;
                     if (!isValueMetamethod(method))
-                        types = &memberTypesFor(method.placement, classDeclRecord->memberTypes, classDeclRecord->staticMemberTypes);
+                        types = &memberTypesFor(
+                            method.placement,
+                            method.scopedLocation.has_value(),
+                            classDeclRecord->memberTypes,
+                            classDeclRecord->staticMemberTypes,
+                            classDeclRecord->scopedMemberTypes
+                        );
                     auto entry = types->find(method.functionName);
                     if (entry == nullptr)
                     {
@@ -6308,11 +6337,12 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* in
 
         // `obj:[expr].name` and a path that names no imported trait (`obj:formats.Json:name()`) are typed through the trait
         // value's type once it's known
-        TypeId trait = indexName->dynamicTrait ? nullptr : resolveTraitRef(scope, qualifierTraitRef(indexName->qualifiedTrait));
-        bool typedByValue = indexName->dynamicTrait || (!trait && indexName->qualifiedTrait->is<AstExprIndexName>());
+        AstExpr* traitExpr = indexName->traitExpr();
+        TypeId trait = indexName->dynamicTrait ? nullptr : resolveTraitRef(scope, qualifierTraitRef(traitExpr));
+        bool typedByValue = indexName->dynamicTrait || (!trait && traitExpr->is<AstExprIndexName>());
         if (typedByValue)
         {
-            TypeId traitValue = check(scope, indexName->qualifiedTrait).ty;
+            TypeId traitValue = check(scope, traitExpr).ty;
             TypeId name = arena->addType(SingletonType{StringSingleton{indexName->index.value}});
             TypeId member = createTypeFunctionInstance(builtinTypes->typeFunctions->qualifiedFunc, {traitValue, name}, {}, scope, indexName->location);
             return Inference{member};
@@ -6324,12 +6354,12 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* in
             auto scoped = traitType->traitInfo->scopedMembers.find(indexName->index.value);
             if (scoped != traitType->traitInfo->scopedMembers.end())
             {
-                check(scope, indexName->qualifiedTrait);
+                check(scope, traitExpr);
                 return Inference{scoped->second};
             }
         }
 
-        return checkIndexName(scope, nullptr, indexName->qualifiedTrait, indexName->index.value, indexName->indexLocation);
+        return checkIndexName(scope, nullptr, traitExpr, indexName->index.value, indexName->indexLocation);
     }
 
     const RefinementKey* key = dfg->getRefinementKey(indexName);

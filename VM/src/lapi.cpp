@@ -2031,6 +2031,20 @@ static bool isexpectedmember(const lua_ClassMember& member)
     return (member.flags & LUA_CLASSMEMBER_EXPECTED) != 0;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether two members of one class or trait may have the same name. A scoped member
+// and an unscoped one may, and so may a static member and an object field.
+static bool maysharename(const lua_ClassMember& a, const lua_ClassMember& b)
+{
+    bool ascoped = (a.flags & LUA_CLASSMEMBER_SCOPED) != 0;
+    bool bscoped = (b.flags & LUA_CLASSMEMBER_SCOPED) != 0;
+    if (ascoped != bscoped)
+        return true;
+
+    bool afield = !isfunctionmember(a) && !isstaticmember(a);
+    bool bfield = !isfunctionmember(b) && !isstaticmember(b);
+    return !ascoped && ((afield && isstaticmember(b)) || (bfield && isstaticmember(a)));
+}
+
 // Luwu Native Classes (rfcs/native-classes.md): raises unless `member` follows the rules a class or trait body holds a
 // member to: its name, its flags, and the rules of a name the language gives a meaning (Luau/ClassMemberNames.h)
 static void checkclassmember(lua_State* L, const char* classname, const lua_ClassMember& member, bool istrait)
@@ -2156,6 +2170,13 @@ static void newnativeclass(
     {
         checkclassmember(L, name, members[i], istrait);
         numfunctions += isfunctionmember(members[i]) && !isexpectedmember(members[i]) ? 1 : 0;
+
+        for (int j = 0; j < i; j++)
+        {
+            bool clashes = strcmp(members[i].name, members[j].name) == 0 && !maysharename(members[i], members[j]);
+            if (clashes)
+                luaG_runerror(L, "%s '%s' has two members named '%s'", kind, name, members[i].name);
+        }
     }
     api_checknelems(L, numfunctions);
 
@@ -2220,7 +2241,7 @@ static void newnativeclass(
     LuauClass* classdef = luaR_newnativewith(L, name, ordered, numordered, istrait, L->base + firstcopy);
 
     if (initfunction >= 0)
-        luaR_addclassmember(L, classdef, luaS_newliteral(L, "__init"), L->base + initfunction);
+        luaR_addclassmember(L, classdef, luaS_newliteral(L, "__init"), L->base + initfunction, /* scoped= */ false);
 
     // A collection step may have run since the class was made, so these writes need barriers
     classdef->nativenamespace = luaS_new(L, namespacename);
