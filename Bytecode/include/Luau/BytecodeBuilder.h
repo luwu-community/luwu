@@ -64,9 +64,15 @@ public:
         // `implements` list (LBC_CLASSSHAPE_IMPLEMENTS)
         bool isTrait = false;
         bool implementsTraits = false;
+        // Luwu Traits (rfcs/classes/traits.md): the trait's expected members that name who may provide them
+        // (LBC_CLASSSHAPE_EXPECTTARGETS), as a member index (properties, then methods) and a LuauClassExpectTarget
+        std::vector<std::pair<uint32_t, uint8_t>> expectTargets;
         // Luwu Destructuring (rfcs/destructuring.md): parallel to propertyNames: for a member flagged
         // LBC_CLASSMEMBER_POSITIONAL, its position among the primary constructor's parameters; -1 for every other member.
         std::vector<int32_t> propertyPositions;
+        // Luwu Traits (rfcs/classes/traits.md): the trait's expected members that name who may provide them
+        // (LBC_CLASSSHAPE_EXPECTTARGETS), as a member index (properties, then methods) and a LuauClassExpectTarget
+        std::vector<std::pair<uint32_t, uint8_t>> expectTargets;
     };
 
     BytecodeBuilder(BytecodeEncoder* encoder = 0);

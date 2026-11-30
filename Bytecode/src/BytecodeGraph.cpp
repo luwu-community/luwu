@@ -203,6 +203,17 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
                 shape.methodFlags.push_back(uint16_t(readVarInt(data, offset)));
             }
 
+            if (shapeFlags & LBC_CLASSSHAPE_EXPECTTARGETS)
+            {
+                uint32_t targetCount = readVarInt(data, offset);
+                for (uint32_t j = 0; j < targetCount; ++j)
+                {
+                    uint32_t member = readVarInt(data, offset);
+                    uint8_t target = read<uint8_t>(data, offset);
+                    shape.expectTargets.emplace_back(member, target);
+                }
+            }
+
             fn.classShapes.push_back(std::move(shape));
             break;
         }

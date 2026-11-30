@@ -611,15 +611,6 @@ struct BytecodeGraphSerializer
             bcb.emitAux(getImmInt(insn, 2));
             break;
 
-        // Luwu: BytecodeGraphParser doesn't build a graph for a function using these
-        case LOP_INITTRAITS:
-        case LOP_GETTABLEBUNDLE:
-        case LOP_SETTABLEBUNDLE:
-        // Luwu try expressions: the parser refuses functions with protected ranges
-        case LOP_WRAPRESULT:
-        case LOP_RESULTGET:
-            LUAU_UNREACHABLE();
-
         case LOP_GETPOSITIONAL:
             bcb.emitABC(LOP_GETPOSITIONAL, getRegister(insnOp), getRegInput(insn, 0), getImmInt(insn, 1));
             break;
@@ -641,6 +632,13 @@ struct BytecodeGraphSerializer
             bcb.emitABC(LOP_PRESIZETABLE, getRegInput(insn, 0), getRegInput(insn, 1), uint8_t(getImmInt(insn, 2)));
             break;
 
+        // Luwu: BytecodeGraphParser doesn't build a graph for a function using these
+        case LOP_INITTRAITS:
+        case LOP_GETTABLEBUNDLE:
+        case LOP_SETTABLEBUNDLE:
+        // Luwu try expressions: the parser refuses functions with protected ranges
+        case LOP_WRAPRESULT:
+        case LOP_RESULTGET:
         // Luwu ok operators: the parser refuses functions using `?`
         case LOP_OKTEST:
         case LOP__COUNT:

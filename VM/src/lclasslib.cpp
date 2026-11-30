@@ -354,7 +354,7 @@ static void pushnewclassmember(lua_State* L, LuauClass* cls, uint32_t offset, co
     uint16_t flags = cls->memberflags[offset];
     bool isfield = offset < cls->numberofinstancemembers;
     // Luwu Traits (rfcs/classes/traits.md): a `shared` or `static` field is const only when it says so, like an object's
-    bool isclassfield = (flags & LBC_CLASSMEMBER_CLASSFIELD) != 0;
+    bool isclassfield = !isfield && (flags & LBC_CLASSMEMBER_FIELD) != 0;
 
     MemberInfo info;
     info.name = cls->offsettomember[offset];

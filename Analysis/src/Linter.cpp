@@ -6,6 +6,7 @@
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
+#include "Luau/LuaIntegers.h"
 #include "Luau/Module.h"
 #include "Luau/NeverReturns.h"
 #include "Luau/ParseResult.h"
@@ -10219,6 +10220,40 @@ private:
 // Luwu: a Luwu-only library member read in a Luau or Lua module (its config's `language`, from a `.luau` or `.lua`
 // file), as `library.member` or as a method on a value of that library's type (`s:startswith`, a `string` method). Luwu
 // code goes in `.luwu` files. The members are isLuwuOnlyMember's.
+// Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions (`math.tointeger`, ...), which neither Luau nor Luwu has.
+// The type checker reports them in Luau and Luwu modules; this lint is for Lua modules, which are rarely type checked, and
+// for modules nothing type checks.
+class LintLuaIntegerUse : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        if (!context.module)
+            return;
+
+        bool checked = context.module->language != Language::Lua && context.module->mode != Mode::NoCheck;
+        if (checked)
+            return;
+
+        LintLuaIntegerUse pass;
+        pass.context = &context;
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    bool visit(AstExprIndexName* node) override
+    {
+        if (std::optional<std::string> name = luaIntegerName(node))
+        {
+            std::string message = luaIntegerUseMessage(context->module->language, *name);
+            emitWarning(*context, LintWarning::Code_LuaIntegerUse, node->location, "%s", message.c_str());
+        }
+        return true;
+    }
+};
+
 class LintLuwuOnlyApi : AstVisitor
 {
 public:
@@ -11385,6 +11420,85 @@ private:
             );
         }
         return true;
+    }
+};
+
+// Luwu Traits (rfcs/classes/traits.md): an `inherit(...)` pattern that a keyword spells, or that is the member's placement
+// without any modifier. `static`, `shared` and `own` read faster than the words they stand for.
+class LintPlacementKeyword : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintPlacementKeyword pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    bool visit(AstStatClass* node) override
+    {
+        for (const AstClassMember& member : node->members)
+        {
+            const AstClassProperty* prop = member.get_if<AstClassProperty>();
+            const AstClassMethod* method = member.get_if<AstClassMethod>();
+            const AstClassInheritPattern* pattern = prop ? prop->inheritPattern : method->inheritPattern;
+            if (!pattern || pattern->bits == 0)
+                continue;
+
+            check(node, *pattern, prop != nullptr, method && method->function->args.size > 0 && method->function->args.data[0]->name == "self");
+        }
+
+        return true;
+    }
+
+    void check(const AstStatClass* decl, const AstClassInheritPattern& pattern, bool isField, bool takesSelf)
+    {
+        const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+
+        // in a class, `own` and `classes` both mean the class value
+        uint8_t bits = pattern.bits;
+        if (!decl->isTrait && (bits & onValue))
+            bits |= onValue;
+
+        std::string written = toString(pattern);
+
+        bool fieldDefault = isField && bits == AstClassInherit_Objects;
+        bool methodDefault = !isField && takesSelf && bits == (onValue | AstClassInherit_Objects);
+        if (fieldDefault || methodDefault)
+        {
+            const char* kind = isField ? "a field" : "a method";
+            emitWarning(*context, LintWarning::Code_PlacementKeyword, pattern.location, "Remove '%s': %s has this placement without it", written.c_str(), kind);
+            return;
+        }
+
+        const char* keyword = nullptr;
+        if (bits == onValue)
+            keyword = "static";
+        else if (bits == (onValue | AstClassInherit_Objects))
+            keyword = "shared";
+        else if (decl->isTrait && bits == AstClassInherit_Own)
+            keyword = "own";
+
+        if (keyword)
+            emitWarning(
+                *context, LintWarning::Code_PlacementKeyword, pattern.location, "Write '%s' here: '%s' is the same placement", keyword, written.c_str()
+            );
+    }
+
+    static std::string toString(const AstClassInheritPattern& pattern)
+    {
+        std::string text = "inherit(";
+        for (const AstClassInheritWordAt& word : pattern.words)
+        {
+            if (word.ampersandLocation)
+                text += " & ";
+            text += Luau::toString(word.word);
+        }
+        return text + ")";
     }
 };
 
@@ -12758,6 +12872,7 @@ static LintWarning::Code lintGroupOf(LintWarning::Code code)
     case LintWarning::Code_ConfusingGuard:
     case LintWarning::Code_IsComparison:
     case LintWarning::Code_UnneededPlaceholder:
+    case LintWarning::Code_PlacementKeyword:
     case LintWarning::Code_ArmPositionRead:
     case LintWarning::Code_MatchTry:
     case LintWarning::Code_MatchTryField:
@@ -13288,6 +13403,9 @@ std::vector<LintWarning> lint(
     if (FFlag::DebugLuwuMatchExpressions && context.warningEnabled(LintWarning::Code_ArmPositionRead))
         LintArmPositionRead::process(context);
 
+    if (FFlag::LuwuTraits && context.warningEnabled(LintWarning::Code_PlacementKeyword))
+        LintPlacementKeyword::process(context);
+
     LintMatchTry::Enabled matchTry;
     matchTry.matchTry = context.warningEnabled(LintWarning::Code_MatchTry);
     matchTry.matchTryField = context.warningEnabled(LintWarning::Code_MatchTryField);
@@ -13340,6 +13458,9 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_StringOperations))
         LintStringOperations::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_LuaIntegerUse))
+        LintLuaIntegerUse::process(context);
 
     if (context.warningEnabled(LintWarning::Code_Pairs) || context.warningEnabled(LintWarning::Code_Ipairs))
         LintLuaIterators::process(context);

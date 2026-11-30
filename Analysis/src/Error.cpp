@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Error.h"
+#include "Luau/LuaIntegers.h"
 
 #include "Luau/Clone.h"
 #include "Luau/Common.h"
@@ -1235,7 +1236,8 @@ struct ErrorConverter
                 Helpifier{e.showHelp}.appendTo(
                     message,
                     "object field",
-                    {"Field '" + e.key + "' is a member of objects of class '" + name + "'; did you mean to access it on an object of '" +
+                    {std::string(e.functionOfItsObjects ? "Function '" : "Field '") + e.key + "' is a member of objects of class '" + name +
+                     "'; did you mean to access it on an object of '" +
                      name + "' instead of the class?"}
                 );
             }
@@ -2077,6 +2079,11 @@ struct ErrorConverter
         return message;
     }
 
+    std::string operator()(const LuaIntegerUse& e) const
+    {
+        return luaIntegerUseMessage(e.language, e.name);
+    }
+
     std::string operator()(const NoTypeUse& e) const
     {
         Helpifier helpifier{e.showHelp};
@@ -2561,7 +2568,8 @@ UnknownSymbol unknownTypeReference(const Scope& scope, const AstTypeReference& r
 
 bool UnknownProperty::operator==(const UnknownProperty& rhs) const
 {
-    return *table == *rhs.table && key == rhs.key && fieldOfItsObjects == rhs.fieldOfItsObjects && traitScoped == rhs.traitScoped;
+    return *table == *rhs.table && key == rhs.key && fieldOfItsObjects == rhs.fieldOfItsObjects &&
+           functionOfItsObjects == rhs.functionOfItsObjects && traitScoped == rhs.traitScoped;
 }
 
 bool PropertyAccessViolation::operator==(const PropertyAccessViolation& rhs) const
@@ -2602,6 +2610,11 @@ bool Typo::operator==(const Typo& rhs) const
 bool UnreachableCodeUse::operator==(const UnreachableCodeUse& rhs) const
 {
     return use == rhs.use && name == rhs.name && reason == rhs.reason && showHelp == rhs.showHelp;
+}
+
+bool LuaIntegerUse::operator==(const LuaIntegerUse& rhs) const
+{
+    return name == rhs.name && language == rhs.language;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
@@ -3217,7 +3230,8 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
         e.classTy = clone(e.classTy);
     else if constexpr (std::is_same_v<T, ConstructorReadByName>)
         e.table = clone(e.table);
-    else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse>)
+    else if constexpr (std::is_same_v<T, Typo> || std::is_same_v<T, UnreachableCodeUse> || std::is_same_v<T, NoTypeUse> ||
+                       std::is_same_v<T, LuaIntegerUse>)
     {
     }
     else if constexpr (std::is_same_v<T, InconsistentReturn>)

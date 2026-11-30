@@ -383,6 +383,11 @@ private:
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
 
+    // Luwu Traits (rfcs/classes/traits.md): `inherit(own & classes)`, from `inherit`, which a `(` follows
+    AstClassInheritPattern* parseClassInheritPattern(bool isTrait);
+    // Luwu Traits (rfcs/classes/traits.md): a pattern no keyword spells, which the runtime and Analysis can't run yet
+    void reportUnimplementedInheritPattern(const AstClassInheritPattern& pattern);
+
     // Luwu Classes (rfcs/classes): parse a class's primary constructor parameter list, e.g. the
     // `(name: string, age = 0)` of `class Cat(name: string, age = 0)`.
     AstClassPrimaryConstructor* parseClassPrimaryConstructor(
@@ -607,7 +612,7 @@ private:
     bool positionIndexFollows();
     AstExpr* parsePositionIndex(Position start, AstExpr* expr);
     AstExpr* parseMethodCall(Position start, AstExpr* expr);
-    AstExpr* parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait);
+    AstExpr* parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait, bool& selfQualified);
 
     // Luwu ok operators: `x?.y`, `x?:m()` and `x?[k]` steps, `a ? b` and `x ?= v`
     bool okQuestionTouchesValue();
@@ -693,6 +698,7 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match` and the `is` / `implements` operators
     bool matchExpressionsAvailable();
     bool patternFollows();
+    bool inheritsPatternFollows();
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start, const std::string& written);
     Pattern parsePattern(const std::string& subject);
     PatternAlternative parsePatternAlternative(const std::optional<std::string>& subject);
@@ -922,6 +928,9 @@ private:
 
     void report(const Location& location, const char* format, va_list args);
     void report(const Location& location, const char* format, ...) LUAU_PRINTF_ATTR(3, 4);
+    // Luwu: an error with a note at `noteLocation` (ParseError::Note)
+    void reportWithNote(const Location& location, const Location& noteLocation, const std::string& noteMessage, const char* format, ...)
+        LUAU_PRINTF_ATTR(5, 6);
 
     void reportNameError(const char* context);
 

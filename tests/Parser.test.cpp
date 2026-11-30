@@ -1126,6 +1126,45 @@ TEST_CASE_FIXTURE(Fixture, "integer_literal_upstream_suffix")
     CHECK_EQ(literal->mode, IntegerMode_Dynamic);
 }
 
+// Luwu Integers (rfcs/integers.md): Luwu doesn't keep upstream Luau's `7i` for Luau or Lua modules, with or without integers
+TEST_CASE_FIXTURE(Fixture, "luau_integer_literals_point_at_migrating_to_luwu")
+{
+    for (bool integers : {true, false})
+    {
+        ScopedFastFlag sff{FFlag::DebugLuwuIntegers, integers};
+
+        ParseOptions luau;
+        luau.language = Language::Luau;
+        ParseResult result = tryParse("local a = 17i\nlocal b = 0xffi", luau);
+        REQUIRE_EQ(result.errors.size(), 2);
+        CHECK_EQ(
+            result.errors[0].getMessage(),
+            "Luau integers such as '17i' are no longer supported by the Luwu VM nor by Luau. Consider migrating this module to Luwu to "
+            "use Luwu's integers"
+        );
+        CHECK_EQ(result.errors[0].getLocation(), Location({0, 10}, {0, 13}));
+        CHECK(result.errors[1].getMessage().find("'0xffi'") != std::string::npos);
+
+        // a Lua module's message doesn't mention Luau
+        ParseOptions lua;
+        lua.language = Language::Lua;
+        ParseResult luaResult = tryParse("return 7i", lua);
+        REQUIRE_EQ(luaResult.errors.size(), 1);
+        CHECK_EQ(
+            luaResult.errors[0].getMessage(),
+            "Integers such as '7i' aren't supported in Lua modules. Consider migrating this module to Luwu to use Luwu's integers"
+        );
+    }
+
+    // a Luwu suffix in a Luau module is the usual Luwu-only feature error
+    ScopedFastFlag sff{FFlag::DebugLuwuIntegers, true};
+    ParseOptions luau;
+    luau.language = Language::Luau;
+    ParseResult result = tryParse("return 7u8", luau);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("Luwu-only feature") != std::string::npos);
+}
+
 // Luwu Integers (rfcs/integers.md): with integers off, an integer literal says which flag enables them
 TEST_CASE_FIXTURE(Fixture, "integer_literal_suffixes_need_integers")
 {
@@ -5748,7 +5787,7 @@ TEST_CASE_FIXTURE(Fixture, "trait_names_are_not_class_keywords")
 {
     ScopedFastFlag flags[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
-    for (const char* name : {"class", "trait", "public", "private", "const", "extends", "implements", "needs", "expect", "final", "shared", "static", "traitonly", "scoped"})
+    for (const char* name : {"class", "trait", "public", "private", "const", "extends", "implements", "needs", "expect", "final", "shared", "static", "own", "scoped"})
     {
         std::string code = std::string("trait ") + name + "\nend";
         ParseResult result = tryParse(code);
@@ -6379,7 +6418,83 @@ TEST_CASE_FIXTURE(Fixture, "trait_scoped_functions_and_qualified_reads_parse_err
     matchParseError("trait T scoped function __tostring(self) end end", "'__tostring' can't be scoped to a trait: the VM looks it up as a member of the class");
     matchParseError("class C() function T.f(self) end end", "Class 'C' implements no traits, so it can't implement 'T.f'");
     matchParseError("class C() implements T function T.f(self) end function T.f(self) end end", "Duplicate class member 'T.f'");
+    matchParseError("trait T scoped function f(self) end scoped x = 1 scoped function x(self) end end", "Duplicate trait member 'x'");
 
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a scoped member may share its name with an unscoped one, since it's only read
+// qualified
+TEST_CASE_FIXTURE(Fixture, "scoped_members_share_names_with_unscoped_ones")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult result = tryParse(R"(
+        trait Json
+            static function encode(value) end
+            scoped function encode(self) end
+            tag = 1
+            scoped tag = 2
+        end
+    )");
+    CHECK(result.errors.empty());
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait qualifies a member with a trait it needs, to give that trait's scoped member
+// its version for the classes implementing it
+TEST_CASE_FIXTURE(Fixture, "traits_qualify_members_with_traits_they_need")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult result = tryParse(R"(
+        trait Pet needs Format
+            shared Format.tag = "pet"
+            function Format.detect(value) end
+        end
+    )");
+    CHECK(result.errors.empty());
+
+    matchParseError("trait T function F.f() end end", "Trait 'T' needs no traits, so it can't implement 'F.f'");
+    matchParseError(
+        "trait T needs F F.tag = 1 end",
+        "A trait can only give 'F.tag' a value on its classes: write 'shared F.tag = value' or 'static F.tag = value'"
+    );
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `Trait:Self.name` reads the trait's own version, and `Self` can't name a class or trait
+TEST_CASE_FIXTURE(Fixture, "self_qualified_reads_parse")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        local a = Move:Self.up
+        Move:Self:up()
+        local b = x:Self.path:up()
+    )");
+    REQUIRE(block);
+    REQUIRE(block->body.size == 3);
+
+    AstStatLocal* read = block->body.data[0]->as<AstStatLocal>();
+    REQUIRE(read);
+    AstExprIndexName* up = read->values.data[0]->as<AstExprIndexName>();
+    REQUIRE(up);
+    CHECK(up->selfQualified);
+    CHECK_EQ(up->traitExpr(), up->expr);
+
+    AstStatExpr* call = block->body.data[1]->as<AstStatExpr>();
+    REQUIRE(call);
+    AstExprIndexName* method = call->expr->as<AstExprCall>()->func->as<AstExprIndexName>();
+    REQUIRE(method);
+    CHECK(method->selfQualified);
+
+    // a path through `Self` names a trait
+    AstStatLocal* path = block->body.data[2]->as<AstStatLocal>();
+    REQUIRE(path);
+    AstExprIndexName* pathMethod = path->values.data[0]->as<AstExprCall>()->func->as<AstExprIndexName>();
+    REQUIRE(pathMethod);
+    CHECK(!pathMethod->selfQualified);
+
+    matchParseError("trait Self end", "A trait can't be named 'Self': 'Self' names the class or trait whose body it's in");
+    matchParseError("class Self end", "A class can't be named 'Self': 'Self' names the class or trait whose body it's in");
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `obj:Trait.name` is assignable, and `obj:[expr]` names the trait with any expression
@@ -6474,7 +6589,7 @@ TEST_CASE_FIXTURE(Fixture, "dotted_trait_qualifiers_parse")
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a first parameter named `Self` makes a class method, and is const like `self`
-// Luwu Traits (rfcs/classes/traits.md): a class value's own `__tostring` takes `Self`, a trait value's own is `traitonly`, and
+// Luwu Traits (rfcs/classes/traits.md): a class value's own `__tostring` takes `Self`, a trait value's own is `own`, and
 // either can sit next to the objects' one
 TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
 {
@@ -6489,7 +6604,7 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
             static function __tostring(Self) return "Dog" end
         end
         trait Json
-            traitonly function __tostring(trait) return "Json" end
+            own function __tostring(trait) return "Json" end
             function __tostring(self) return "json" end
         end
     )");
@@ -6517,12 +6632,12 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     );
     matchParseError(
         "trait T function __tostring(Self) end end",
-        "Write 'traitonly function __tostring(trait)' to give the trait value its own '__tostring'; each class writes its own "
+        "Write 'own function __tostring(trait)' to give the trait value its own '__tostring'; each class writes its own "
         "'function __tostring(Self)'"
     );
     matchParseError(
-        "trait T traitonly function __tostring(self) end end",
-        "Rename 'self': a trait value's own '__tostring' is given the trait, as in 'traitonly function __tostring(trait)'"
+        "trait T own function __tostring(self) end end",
+        "Rename 'self': a trait value's own '__tostring' is given the trait, as in 'own function __tostring(trait)'"
     );
     matchParseError(
         "class C function __tostring(Self) end static function __tostring(Self) end end", "Duplicate class member 'Self.__tostring'"
@@ -6693,7 +6808,29 @@ TEST_CASE_FIXTURE(Fixture, "trait_syntax_errors")
     matchParseError("trait A end trait T needs A(1) end", "Traits in a 'needs' list can't take arguments; the implementing class passes them");
     matchParseError("class A end trait A end", "A class or trait named 'A' has already been declared in this module");
     matchParseError("class C function __create() end end", "Only traits can define '__create'; did you mean '__init'?");
-    matchParseError("class C implements Later end trait Later end", "Trait 'Later' must be declared before class 'C'");
+    // A class implements its traits as its statement runs, so they come first, and so do the traits they need. The error
+    // spans the class's header and a note the trait's.
+    ParseResult later = matchParseError(
+        "class C implements Later end\ntrait Later end",
+        "Move this class below trait 'Later' (line 2): class 'C' relies on 'Later' being fully initialized before its declaration",
+        Location{{0, 0}, {0, 7}}
+    );
+    REQUIRE(!later.errors.empty());
+    REQUIRE(later.errors[0].getNote());
+    CHECK_EQ(later.errors[0].getNote()->location, Location{{1, 0}, {1, 11}});
+    CHECK_EQ(later.errors[0].getNote()->message, "Move 'C' below this trait");
+
+    matchParseError(
+        "trait A needs B end\nclass C implements A end\ntrait B end",
+        "Move this class below trait 'B' (line 3): class 'C' relies on 'B' (needed by trait 'A') being fully initialized before its "
+        "declaration"
+    );
+    matchParseError(
+        "trait A needs B end\ntrait B needs Z end\nclass C implements A end\ntrait Z end",
+        "Move this class below trait 'Z' (line 4): class 'C' relies on 'Z' (needed by trait 'B') being fully initialized before its "
+        "declaration"
+    );
+    CHECK_EQ(parse("trait A needs B end trait B needs A end trait D end class C implements A, D end")->body.size, 4);
     matchParseError("trait T expect function __create() end", "'__create' can't be expected");
     matchParseError("trait T(x) function __create() end end", "Traits with parameters can't define '__create'");
     matchParseError("trait T function __create(self) end end", "'__create' can't take 'self'");
@@ -6716,13 +6853,13 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
 
     AstStatBlock* block = parse(R"(
         trait Animal
-            expect class to override shared species: string
-            expect trait to override scoped function encode(self)
+            expect class to implement shared species: string
+            expect trait to implement scoped function encode(self)
             expect function make(): Animal
             shared sound = "..."
             static registry = {}
-            traitonly hooks = 0
-            traitonly function count() end
+            own hooks = 0
+            own function count() end
             shared final function describe(self) end
         end
 
@@ -6789,13 +6926,13 @@ TEST_CASE_FIXTURE(Fixture, "member_modifiers_go_in_one_order")
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
     const std::string order =
-        "modifiers go in the order expect, 'class to override' or 'trait to override', public or private, scoped, shared, static or "
-        "traitonly, final, const";
+        "modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, scoped, shared, static or "
+        "own, final, const";
 
     matchParseError("trait T public expect x: number end", "Write 'expect public' instead: " + order);
     matchParseError("trait T shared expect x: number end", "Write 'expect shared' instead: " + order);
     matchParseError("trait T final private function f(self) end end", "Write 'private final' instead: " + order);
-    matchParseError("trait T private expect class to override x: number end", "Write 'expect class to override private' instead: " + order);
+    matchParseError("trait T private expect class to implement x: number end", "Write 'expect class to implement private' instead: " + order);
     matchParseError("class C const static x = 1 end", "Write 'static const' instead: " + order);
     matchParseError("trait T final shared x = 1 end", "Write 'shared final' instead: " + order);
     matchParseError("class C shared shared x = 1 end", "Remove the second 'shared'");
@@ -6810,18 +6947,20 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
-    matchParseError("trait T traitonly final function f() end end", "Remove 'final': nothing can override a 'traitonly' member");
+    matchParseError("trait T own final function f() end end", "Remove 'final': nothing can override an 'own' member");
+    matchParseError("trait T traitonly x = 1 end", "Write 'own' here: 'traitonly' isn't a modifier");
     matchParseError("trait T expect final function f(self) end", "Expected members can't be 'final'");
     matchParseError("trait T shared final const x = 1 end", "'final' fields are already const");
-    matchParseError("trait T expect traitonly x: number end", "Expected members can't be 'traitonly': no class or other trait could provide them");
-    matchParseError("trait T class to override x: number end", "Write 'expect' before 'class to override': it says who provides an expected member");
-    matchParseError("trait T expect class to x: number end", "Expected 'override' after 'class to', got 'x'");
+    CHECK_EQ(parse("trait T expect own x: number expect trait to implement own y: number expect class to implement own z: number end")->body.size, 1);
+    matchParseError("trait T class to implement x: number end", "Write 'expect' before 'class to implement': it says who provides an expected member");
+    matchParseError("trait T expect class to x: number end", "Expected 'implement' after 'class to', got 'x'");
+    matchParseError("trait T expect class to override x: number end", "Write 'implement' here: 'class to implement'");
 
-    // `expect`, the override targets, `traitonly` and `scoped` are only for traits
-    matchParseError("class C expect class to override x: number end", "Only traits can 'expect' members");
-    matchParseError("class C traitonly x = 1 end", "Only traits can have 'traitonly' members");
+    // `expect`, the override targets, `own` and `scoped` are only for traits
+    matchParseError("class C expect class to implement x: number end", "Only traits can 'expect' members");
+    matchParseError("class C own x = 1 end", "Only traits can have 'own' members");
     matchParseError("class C scoped function f(self) end end", "Only traits can have 'scoped' members");
-    matchParseError("trait T scoped traitonly x = 1 end", "Remove 'traitonly': a scoped member is on each implementing class");
+    matchParseError("trait T scoped own x = 1 end", "Remove 'own': a scoped member is on each implementing class");
 
     // a parameter is a field of each object
     matchParseError("class C(n: number) shared n = 1 end", "'n' is a parameter, so it's a field of each object and can't be 'shared'");
@@ -6829,7 +6968,153 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     // the VM finds metamethods and constructors where they always are
     matchParseError("class C static function __tostring(self) end end", "A class value's own '__tostring' takes the class as 'Self': write 'function __tostring(Self)'");
     matchParseError("class C shared function __init(self) end end", "'__init' can't be 'shared'");
-    CHECK_EQ(parse("trait T traitonly function __create() end end")->body.size, 1);
+    CHECK_EQ(parse("trait T own function __create() end end")->body.size, 1);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `inherit(...)` spells a placement as the readers it has. A pattern a keyword spells
+// gets that keyword's placement, and `inherit` alone still names a member.
+TEST_CASE_FIXTURE(Fixture, "inherit_patterns_parse")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        trait Counter
+            inherit(own & classes) count = 0
+            inherit(own & classes & objects) kind = "counter"
+            inherit(own) function registry() end
+            inherit(objects) total = 0
+            inherit = 1
+        end
+
+        class Cat
+            inherit(classes) count = 0
+            inherit(own & objects) label = "cat"
+            function inherit(self) end
+        end
+    )");
+    REQUIRE(block);
+    REQUIRE(block->body.size == 2);
+
+    AstStatClass* counter = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(counter);
+    REQUIRE(counter->members.size == 5);
+
+    const AstClassProperty* count = counter->members.data[0].get_if<AstClassProperty>();
+    REQUIRE(count);
+    REQUIRE(count->inheritPattern);
+    CHECK(count->inheritPattern->bits == (AstClassInherit_Own | AstClassInherit_Classes));
+    REQUIRE(count->inheritPattern->words.size == 2);
+    CHECK(count->inheritPattern->words.data[1].ampersandLocation);
+    CHECK(count->placement == AstClassMemberPlacement::Static);
+    CHECK(count->placementLocation == count->inheritPattern->location);
+
+    const AstClassProperty* kind = counter->members.data[1].get_if<AstClassProperty>();
+    REQUIRE(kind);
+    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+
+    const AstClassMethod* registry = counter->members.data[2].get_if<AstClassMethod>();
+    REQUIRE(registry);
+    CHECK(registry->placement == AstClassMemberPlacement::TraitOnly);
+
+    // `inherit(objects)` is a field's default placement
+    const AstClassProperty* total = counter->members.data[3].get_if<AstClassProperty>();
+    REQUIRE(total);
+    REQUIRE(total->inheritPattern);
+    CHECK(total->placement == AstClassMemberPlacement::Default);
+    CHECK(!total->placementLocation);
+
+    const AstClassProperty* namedInherit = counter->members.data[4].get_if<AstClassProperty>();
+    REQUIRE(namedInherit);
+    CHECK_EQ(std::string(namedInherit->name.value), "inherit");
+    CHECK(!namedInherit->inheritPattern);
+
+
+    // in a class, `own` and `classes` both mean the class value
+    AstStatClass* cat = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(cat);
+    REQUIRE(cat->members.size == 3);
+
+    const AstClassProperty* catCount = cat->members.data[0].get_if<AstClassProperty>();
+    REQUIRE(catCount);
+    CHECK(catCount->placement == AstClassMemberPlacement::Static);
+
+    const AstClassProperty* label = cat->members.data[1].get_if<AstClassProperty>();
+    REQUIRE(label);
+    CHECK(label->placement == AstClassMemberPlacement::Shared);
+
+    const AstClassMethod* inheritMethod = cat->members.data[2].get_if<AstClassMethod>();
+    REQUIRE(inheritMethod);
+    CHECK_EQ(std::string(inheritMethod->functionName.value), "inherit");
+}
+
+TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    matchParseError("trait T inherit() x = 1 end", "Write at least one of 'own', 'classes', 'objects' or 'traits' in 'inherit()'");
+    matchParseError("trait T inherit(own & own) x = 1 end", "Remove the second 'own'");
+    matchParseError("trait T inherit(own own) x = 1 end", "Remove the second 'own'");
+    matchParseError("trait T inherit(own classes) x = 1 end", "Write '&' between the words: 'own & classes'");
+    matchParseError("trait T inherit(own & bogus) x = 1 end", "Expected 'own', 'classes', 'objects' or 'traits' in 'inherit(...)', got 'bogus'");
+    matchParseError("trait T inherit(own &) x = 1 end", "Expected 'own', 'classes', 'objects' or 'traits' after '&', got ')'");
+    matchParseError("class C static inherit(own) x = 1 end", "Remove 'inherit': this member is already 'static'");
+    matchParseError("trait inherit end", "A trait can't be named 'inherit': it's a keyword in classes and traits");
+
+    // a pattern's readers pass the first parameter: objects `self`, and the class value `Self`
+    matchParseError(
+        "trait T inherit(traits & classes) function f(self) end end",
+        "'inherit(traits & classes)' can't take 'self': objects can't call it. Write 'function f(Self)' for a class method, or add 'objects'"
+    );
+    matchParseError(
+        "class C inherit(own) function f(self) end end",
+        "'inherit(own)' can't take 'self': objects can't call it. Write 'function f(Self)' for a class method, or add 'objects'"
+    );
+    matchParseError(
+        "trait T inherit(objects) function f(Self) end end",
+        "Remove 'objects': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+    );
+    CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
+
+    // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
+    const std::string patterns = "'inherit(...)' takes placement patterns: 'own', 'classes', 'objects' or 'traits'";
+    matchParseError("trait T inherit(Animal) x = 1 end", "Did you mean 'needs Animal'? " + patterns);
+    matchParseError("class Cat inherit(Animal)\n x = 1\n end", "Did you mean 'implements Animal'? " + patterns);
+    matchParseError("class Cat\n inherit Animal\n x = 1\n end", "Did you mean 'implements Animal'? " + patterns);
+    const std::string notParams = "'inherit(...)' takes placement patterns, not parameters: write 'own', 'classes', 'objects' or 'traits'";
+    matchParseError("trait T inherit(name: string) x = 1 end", notParams);
+    matchParseError("trait T inherit(name, age) x = 1 end", notParams);
+    matchParseError("trait T inherit(own, classes) x = 1 end", "Write '&' instead of ',' between the words of 'inherit(...)'");
+    matchParseError("trait T inherit(own and classes) x = 1 end", "Write '&' instead of 'and' between the words of 'inherit(...)'");
+    const std::string noPatterns = "This 'inherit' modifier is missing its placement patterns";
+    matchParseError("trait T inherit function f() end end", noPatterns + "; did you mean 'inherit(traits)'");
+    matchParseError("trait T inherit own & classes x = 1 end", noPatterns + "; did you mean 'inherit(own & classes)'");
+    matchParseError("class C inherit function f() end end", noPatterns);
+    matchParseError("trait T inherits(own) x = 1 end", "Write 'inherit' here: 'inherits' isn't a modifier");
+
+    // a parameter is a field of each object
+    matchParseError("class C(inherit(own) name: string) end", "'name' is a parameter, so it's a field of each object and can't be 'inherit(own)'");
+    matchParseError("class C(static name: string) end", "'name' is a parameter, so it's a field of each object and can't be 'static'");
+    CHECK_EQ(parse("class C(inherit: number) function inherit_of(inherit) return inherit end end")->body.size, 1);
+
+    // each mistake is reported once, and the member after it still parses
+    for (const char* source : {
+             "trait T inherit(name: string) x = 1\n y = 2\n end",
+             "trait T inherit(own, classes) x = 1\n y = 2\n end",
+             "trait T inherit function f() end\n y = 2\n end",
+             "class C(inherit(own) name: string)\n y = 2\n end",
+         })
+    {
+        ParseResult result = tryParse(source);
+        CHECK_MESSAGE(result.errors.size() == 1, source);
+    }
+
+    // the patterns no keyword spells
+    CHECK_EQ(parse("trait T inherit(classes) x = 1 inherit(own & objects) y = 2 inherit(objects) function f(self) end end")->body.size, 1);
+    CHECK_EQ(parse("trait T inherit(traits) x = 1 inherit(own & traits) function f(Self) end end")->body.size, 1);
+    matchParseError("class C inherit(own & traits) x = 1 end", "Remove 'traits': a class has no traits that need it, only a trait does");
+    matchParseError(
+        "trait T expect inherit(traits) x: number end", "'inherit(traits)' isn't implemented yet; write 'shared', 'static' or 'own' for now"
+    );
 }
 
 // Luwu Traits (rfcs/classes/traits.md): objects never read a static member, so it may share a name with an object field
@@ -6937,7 +7222,7 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
 
     matchParseError("trait T end class C implements T T.x end", "'T.x' needs a value: write 'T.x = value'");
     matchParseError("trait T end class C implements T T.x = 1 T.x = 2 end", "Duplicate class member 'T.x'");
-    matchParseError("trait T end class C implements T traitonly T.x = 1 end", "Only traits can have 'traitonly' members");
+    matchParseError("trait T end class C implements T own T.x = 1 end", "Only traits can have 'own' members");
     matchParseError("trait T end class C implements T const T.x = 1 end", "Remove 'const': 'T.x' only gives a trait's scoped field its value for this class");
     matchParseError("class C T.x = 1 end", "Expected 'end' (to close 'class' at line 1), got 'T'");
 }
@@ -7057,7 +7342,7 @@ TEST_CASE_FIXTURE(Fixture, "const_is_never_a_function_modifier")
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
     matchParseError("class C shared const function f() end end", "Functions in a class are always const; remove 'const' here");
-    matchParseError("trait T traitonly const function f() end end", "Functions in a trait are always const; remove 'const' here");
+    matchParseError("trait T own const function f() end end", "Functions in a trait are always const; remove 'const' here");
     matchParseError("trait T shared const function f() end end", "Functions in a trait are always const; remove 'const' here");
 
     // written first, `const` is out of order too, and still not a function's modifier
@@ -10595,6 +10880,22 @@ local is_string = x is string
     );
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x inherits Animal` is reported as the pattern it means,
+// once, and the rest of the expression still parses. A variable named `inherit` is still one.
+TEST_CASE_FIXTURE(Fixture, "inherits_suggests_a_pattern")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuMatchExpressions, true};
+
+    matchParseError("local pet = 1 if pet inherits Animal then end", "Did you mean 'pet is/implements Animal'?");
+    matchParseError("local ok = pet inherit Animal and true", "Did you mean 'pet is/implements Animal'?");
+    matchParseError("local ok = f() inherits Animal", "Did you mean 'x is/implements Animal'?");
+
+    ParseResult result = tryParse("local pet = 1\nlocal ok = pet inherits Animal and pet == 1\nlocal after = 2");
+    CHECK_EQ(result.errors.size(), 1);
+
+    CHECK_EQ(parse("local inherit = 2\nprint(inherit + 1)")->body.size, 2);
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is None` compares with the global `None` like `x is
 // none`, but a local named `None` (a user's class) is tested against like any other class
 TEST_CASE_FIXTURE(Fixture, "is_None_compares_unless_a_local_shadows_it")
@@ -12086,6 +12387,8 @@ TEST_CASE_FIXTURE(Fixture, "declare_trait_mistakes")
     onlyError("trait type A\n    expect x = number\nend", "Expected fields can't have default values");
     onlyError("trait type A\n    c\nend", "Declared trait field 'c' needs a type: 'name: T', or 'name = T' if it has a default");
     onlyError("trait type A\n    function f(self, x)\nend", "All declaration parameters must be annotated");
+    onlyError("trait type A\n    function make(Self, x)\nend", "All declaration parameters must be annotated");
+    CHECK(sourceParseErrors("trait type A\n    function make(Self): A\n    scoped function read(Self, x: number): A\nend").empty());
     onlyError("trait type A\n    x: number = 1\nend", "In a declaration, a default is written as its type: 'name = T'");
     onlyError("trait type A implements B\nend", "Traits can't implement traits; did you mean 'needs'?");
     onlyError("trait A extends B\nend", "Traits can't extend traits; did you mean 'needs'?");
@@ -12870,13 +13173,12 @@ TEST_CASE_FIXTURE(Fixture, "exported_destructuring_exports_every_name_it_binds")
     ScopedFastFlag sffs[] = {{FFlag::LuwuDestructuring, true}, {FFlag::LuauExportValueSyntax, true}};
 
     AstStatBlock* block = parse(R"(
-        export .{x, y} = t
-        export m.{z} = t
+        export const .{x, y} = t
+        export local m.{z} = t
         export .{w} = t
     )");
 
-    // The hidden local of an unnamed pattern isn't exported; every name the declaration binds is, and every export is
-    // const with no keyword after `export`
+    // The hidden local of an unnamed pattern isn't exported; every name the declaration binds is
     REQUIRE_EQ(block->body.size, 7);
     const bool exported[] = {false, true, true, true, true, false, true};
     for (size_t i = 0; i < 7; ++i)
@@ -12884,10 +13186,12 @@ TEST_CASE_FIXTURE(Fixture, "exported_destructuring_exports_every_name_it_binds")
         AstStatLocal* local = destructuredLocal(block, i);
         INFO(i);
         CHECK(local->isExported);
-        CHECK(local->isConst);
-        CHECK(!local->keywordLocation);
+        CHECK_EQ(local->isConst, i != 3 && i != 4);
         CHECK_EQ(local->vars.data[0]->isExported, exported[i]);
     }
+
+    // `export .{w} = t` is const, with no keyword after `export`
+    CHECK(!destructuredLocal(block, 5)->keywordLocation);
 }
 
 TEST_CASE_FIXTURE(Fixture, "destructuring_mistakes_get_one_error_that_names_the_fix")

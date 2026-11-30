@@ -124,6 +124,8 @@ target_link_libraries(Luwu.Compiler PUBLIC Luwu.Ast Luwu.Bytecode)
 
 target_compile_features(Luwu.Config PUBLIC cxx_std_17)
 target_include_directories(Luwu.Config PUBLIC Config/include)
+# Luwu Serialization (rfcs/serialization.md): `.luaurc` files are read with the header-only JSONC reader
+target_include_directories(Luwu.Config PRIVATE Serialization/include)
 target_link_libraries(Luwu.Config PUBLIC Luwu.Ast)
 target_link_libraries(Luwu.Config PRIVATE Luwu.Compiler Luwu.VM)
 

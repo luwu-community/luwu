@@ -873,9 +873,9 @@ struct ExternType
         // The trait's `final` functions, which implementing classes can't define.
         std::set<Name> finals;
         // The functions and fields scoped to the trait (`scoped function name`, `scoped name = value`) and their types.
-        // Implementing classes don't get them as members: code reads them through the trait (`obj:Trait:name()`,
-        // `Class:Trait.name`). The trait's value has the ones with a body or a value. An optional expected function's type
-        // is `F?`.
+        // They belong to implementing classes, which don't get them as members: code reads them qualified
+        // (`obj:Trait:name()`, `Class:Trait.name`), never through the trait's value. An unscoped member may have the same
+        // name. An optional expected function's type is `F?`.
         std::map<Name, TypeId> scopedMembers;
         // Which of `scopedMembers` are fields. A class gives one its value with `Trait.name = value`.
         std::set<Name> scopedFields;
@@ -886,15 +886,28 @@ struct ExternType
         std::set<Name> scopedStatics;
         // Which of `scopedFields` are const (`const` or `final`)
         std::set<Name> scopedConsts;
+
         // The scoped members the trait expects (`expect scoped function name`, `expect scoped name: T`), and whether each is
         // optional. A class that lists the trait implements them (`function Trait.name`, `Trait.name = value`); a trait that
         // needs it declares them.
         std::map<Name, bool> scopedExpectations;
-        // The trait's `traitonly` members, which implementing classes and `class<Trait>` don't get. Its `__init`,
-        // `__create` and `__implemented` are the trait's alone too, without being listed here.
+        // The trait's members that implementing classes and `class<Trait>` don't get: neither `classes` nor `objects` reads
+        // them (`own`, `inherit(traits)`). Its `__init`, `__create` and `__implemented` are the trait's alone too,
+        // without being listed here.
         std::set<Name> traitOnly;
-        // Who may provide an expected member, for the members whose `expect` says so (`expect class to override`,
-        // `expect trait to override`). Any provider may fill the others.
+        // The trait's members that objects of implementing classes read and their class values don't
+        // (`inherit(objects)`, `inherit(own & objects)`)
+        std::set<Name> notOnClassValues;
+        // The trait's members that implementing classes' values have and the trait's value doesn't (`inherit(classes)`
+        // without `own`), which `props` of the trait's value type leaves out
+        Props classesOnlyProps;
+        // The trait's members that each trait needing it gets (`inherit(traits)`), as those traits' values read them
+        Props forTraitsProps;
+        // `trait<Trait>`: the value of any trait that needs this one, with `forTraitsProps`. A class method only needing
+        // traits get (`inherit(traits) function f(Self)`) has it for `Self`, and needing traits' values are subtypes of it.
+        std::optional<TypeId> implementorTrait;
+        // Who may provide an expected member, for the members whose `expect` says so (`expect class to implement`,
+        // `expect trait to implement`). Any provider may fill the others.
         enum class Provider
         {
             Class,
@@ -923,6 +936,9 @@ struct ExternType
             TypeId selfType = nullptr;
         };
         std::map<Name, SelfFunction> selfFunctions;
+        // The same for the scoped functions (`scopedMembers`), which may share a name with an unscoped one. A qualified
+        // read through a known class has the class for `Self`.
+        std::map<Name, SelfFunction> scopedSelfFunctions;
     };
     std::optional<TraitInfo> traitInfo;
 

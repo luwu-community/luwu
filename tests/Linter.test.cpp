@@ -3666,6 +3666,37 @@ return f, g, h
     CHECK_EQ(warnings[2].text, "Bind this position in the pattern as 'name': 'case c is Cat(name, age)'");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a pattern a keyword spells reads better as the keyword, and the default as nothing
+TEST_CASE_FIXTURE(Fixture, "PlacementKeyword")
+{
+    ScopedFastFlag sff[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    LintResult result = lint(R"(
+trait Counter
+    inherit(own & classes) count = 0
+    inherit(own) hooks = 1
+    inherit(objects) total = 0
+    inherit(classes) made = 0
+    inherit(own & classes & objects) function describe(self) end
+end
+class Cat
+    inherit(classes & objects) kind = "cat"
+end
+return Counter, Cat
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_PlacementKeyword);
+    REQUIRE_EQ(warnings.size(), 5);
+    CHECK_EQ(warnings[0].text, "Write 'static' here: 'inherit(own & classes)' is the same placement");
+    CHECK_EQ(warnings[0].location, Location(Position(2, 4), Position(2, 26)));
+    CHECK_EQ(warnings[1].text, "Write 'own' here: 'inherit(own)' is the same placement");
+    CHECK_EQ(warnings[2].text, "Remove 'inherit(objects)': a field has this placement without it");
+    // `inherit(classes)` in a trait has no keyword
+    CHECK_EQ(warnings[3].text, "Remove 'inherit(own & classes & objects)': a method has this placement without it");
+    // in a class, `classes` is the class value
+    CHECK_EQ(warnings[4].text, "Write 'shared' here: 'inherit(classes & objects)' is the same placement");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "MatchTry")
 {
     ScopedFastFlag sffs[] = {
@@ -6179,6 +6210,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsSerializationInLuauFiles")
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuSerialization, true},
+        {FFlag::LuwuGenericNominals, true},
     };
 
     fileResolver.source["game/a"] = R"(
@@ -6572,6 +6604,40 @@ return a, b, c, d, e
 
     CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 3);
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
+}
+
+// Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions are a lint where nothing type checks them
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuaIntegerUseLintsUncheckedModules")
+{
+    auto luaIntegers = [&](const ModuleName& name, Language language, const std::string& source)
+    {
+        fileResolver.source[name] = source;
+        configResolver.configFiles[name].language = language;
+        std::vector<LintWarning> found;
+        for (const LintWarning& warning : lintModule(name).warnings)
+            if (warning.code == LintWarning::Code_LuaIntegerUse)
+                found.push_back(warning);
+        return found;
+    };
+
+    const std::string strict = "--!strict\nlocal a = math.tointeger(3)\nlocal b = math.ult(1, 2)\n";
+    std::vector<LintWarning> inLua = luaIntegers("game/a", Language::Lua, strict);
+    REQUIRE_EQ(inLua.size(), 2);
+    CHECK_EQ(inLua[0].location, Location({1, 10}, {1, 24}));
+
+    CHECK(luaIntegers("game/b", Language::Lua, "--!nolint LuaIntegerUse\nlocal a = math.tointeger(3)\n").empty());
+
+    // A checked Luau or Luwu module gets a type error instead
+    CHECK(luaIntegers("game/c", Language::Luau, strict).empty());
+
+    const std::string nocheck = "--!nocheck\nlocal a = math.maxinteger\n";
+    std::vector<LintWarning> inLuau = luaIntegers("game/d", Language::Luau, nocheck);
+    REQUIRE_EQ(inLuau.size(), 1);
+    CHECK(inLuau[0].text.find("Lua 5.1") != std::string::npos);
+
+    std::vector<LintWarning> inLuwu = luaIntegers("game/e", Language::Luwu, nocheck);
+    REQUIRE_EQ(inLuwu.size(), 1);
+    CHECK(inLuwu[0].text.find("integer.i64.max") != std::string::npos);
 }
 
 // Luwu try expressions: `types.raises` in a type function

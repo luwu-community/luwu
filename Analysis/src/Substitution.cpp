@@ -393,11 +393,14 @@ void Tarjan::visitChildren(TypeId ty, int index)
                 visitChild(field);
             for (const auto& [_, function] : etv->traitInfo->scopedMembers)
                 visitChild(function);
-            for (const auto& [_, function] : etv->traitInfo->selfFunctions)
+            for (const auto* functions : {&etv->traitInfo->selfFunctions, &etv->traitInfo->scopedSelfFunctions})
             {
-                visitChild(function.generic);
-                if (function.selfType)
-                    visitChild(function.selfType);
+                for (const auto& [_, function] : *functions)
+                {
+                    visitChild(function.generic);
+                    if (function.selfType)
+                        visitChild(function.selfType);
+                }
             }
         }
 
@@ -1102,11 +1105,14 @@ void Substitution::replaceChildren(TypeId ty)
                 field = replace(field);
             for (auto& [_, function] : etv->traitInfo->scopedMembers)
                 function = replace(function);
-            for (auto& [_, function] : etv->traitInfo->selfFunctions)
+            for (auto* functions : {&etv->traitInfo->selfFunctions, &etv->traitInfo->scopedSelfFunctions})
             {
-                function.generic = replace(function.generic);
-                if (function.selfType)
-                    function.selfType = replace(function.selfType);
+                for (auto& [_, function] : *functions)
+                {
+                    function.generic = replace(function.generic);
+                    if (function.selfType)
+                        function.selfType = replace(function.selfType);
+                }
             }
         }
 

@@ -218,9 +218,86 @@ const std::unordered_set<std::string> CLASS_AND_TRAIT_KEYWORDS{
     "final",
     "shared",
     "static",
-    "traitonly",
+    "own",
     "scoped",
+    "inherit",
 };
+
+const AstClassInheritWord kClassInheritWords[] = {AstClassInherit_Own, AstClassInherit_Classes, AstClassInherit_Objects, AstClassInherit_Traits};
+
+// Luwu Traits (rfcs/classes/traits.md): the word of an `inherit(...)` pattern a name is, or nullopt for any other name
+std::optional<AstClassInheritWord> classInheritWordOf(AstName name)
+{
+    for (AstClassInheritWord word : kClassInheritWords)
+        if (name == toString(word))
+            return word;
+
+    return std::nullopt;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether a name written where `inherit(` would be is likely `inherit` misspelled:
+// `inherits(own)`, `inheirt(own)`
+bool isInheritMisspelling(const char* name)
+{
+    size_t length = strlen(name);
+    bool closeInLength = length >= 5 && length <= 9;
+    return closeInLength && strncmp(name, "inh", 3) == 0 && strcmp(name, "inherit") != 0;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether `name` is the start of an `inherit(...)` word, which is still being typed
+bool isClassInheritWordPrefix(const char* name)
+{
+    for (AstClassInheritWord word : kClassInheritWords)
+        if (strncmp(toString(word), name, strlen(name)) == 0)
+            return true;
+
+    return false;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the bits of an `inherit(...)` pattern. In a class, `own` and `classes` both mean
+// the class value, so either gives both.
+uint8_t classInheritBits(const AstClassInheritPattern& pattern, bool isTrait)
+{
+    const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+
+    uint8_t bits = pattern.bits;
+    if (!isTrait && (bits & onValue) != 0)
+        bits |= onValue;
+
+    return bits;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the keyword placement `classInheritBits` spell, `Default` for
+// `inherit(objects)`, or nullopt for a pattern no keyword spells. Those aren't implemented yet.
+std::optional<AstClassMemberPlacement> classPlacementOfPattern(uint8_t bits)
+{
+    switch (bits)
+    {
+    case AstClassInherit_Objects:
+        return AstClassMemberPlacement::Default;
+    case AstClassInherit_Own:
+        return AstClassMemberPlacement::TraitOnly;
+    case AstClassInherit_Own | AstClassInherit_Classes:
+        return AstClassMemberPlacement::Static;
+    case AstClassInherit_Own | AstClassInherit_Classes | AstClassInherit_Objects:
+        return AstClassMemberPlacement::Shared;
+    default:
+        return std::nullopt;
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `inherit(own & classes)`, the words as they're written
+std::string classInheritPatternText(const AstClassInheritPattern& pattern)
+{
+    std::string text = "inherit(";
+    for (const AstClassInheritWordAt& word : pattern.words)
+    {
+        if (word.ampersandLocation)
+            text += " & ";
+        text += toString(word.word);
+    }
+    return text + ")";
+}
 
 // Luwu Traits (rfcs/classes/traits.md): the placement a modifier word gives a member, or nullopt for any other word
 std::optional<AstClassMemberPlacement> classMemberPlacementOf(AstName word)
@@ -229,20 +306,20 @@ std::optional<AstClassMemberPlacement> classMemberPlacementOf(AstName word)
         return AstClassMemberPlacement::Shared;
     if (word == "static")
         return AstClassMemberPlacement::Static;
-    if (word == "traitonly")
+    if (word == "own")
         return AstClassMemberPlacement::TraitOnly;
     return std::nullopt;
 }
 
 const char* classExpectTargetText(AstClassExpectTarget target)
 {
-    return target == AstClassExpectTarget::Trait ? "trait to override" : "class to override";
+    return target == AstClassExpectTarget::Trait ? "trait to implement" : "class to implement";
 }
 
 const char* const kConstFunctionError = "Functions in a %s are always const; remove 'const' here";
 
 const char* const kClassModifierOrder =
-    "expect, 'class to override' or 'trait to override', public or private, scoped, shared, static or traitonly, final, const";
+    "expect, 'class to implement' or 'trait to implement', public or private, scoped, shared, static or own, final, const";
 
 // Only ask this from a position that is unambiguously a field or a function, so the caller's message
 // can say which one it is.
@@ -533,6 +610,16 @@ const Location& ParseError::getLocation() const
 const std::string& ParseError::getMessage() const
 {
     return message;
+}
+
+const std::optional<ParseError::Note>& ParseError::getNote() const
+{
+    return note;
+}
+
+void ParseError::setNote(const Location& noteLocation, std::string noteMessage)
+{
+    note = Note{noteLocation, std::move(noteMessage)};
 }
 
 // LUAU_NOINLINE is used to limit the stack cost of this function due to std::string object / exception plumbing
@@ -894,8 +981,9 @@ void Parser::reportLeftoverAtEndOfChunk()
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a class reads its traits when its statement runs, so a trait declared further down
-// the chunk is nil there. Its name in the `implements` list parsed as a global, which would fail at runtime. Classes
-// and traits are only declared at the top level, so the whole chunk says whether that global is really a later trait.
+// the chunk is nil there. The same goes for the traits those traits need: implementing the class resolves their
+// `needs`. Its name in the `implements` list parsed as a global, which would fail at runtime. Classes and traits are only
+// declared at the top level, so the whole chunk says whether that global is really a later trait.
 void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
 {
     DenseHashMap<AstName, const AstStatClass*> traits{AstName()};
@@ -907,6 +995,57 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
             traits[trait->name->name] = trait;
     }
 
+    // A trait of the chunk a reference names. One declared above it is a local by then, and one below a global.
+    auto chunkTrait = [&](AstExpr* expr) -> const AstStatClass*
+    {
+        AstName name;
+        if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
+            name = global->name;
+        else if (const AstExprLocal* local = expr->as<AstExprLocal>())
+            name = local->local->name;
+
+        const AstStatClass* const* trait = name.value ? traits.find(name) : nullptr;
+        return trait ? *trait : nullptr;
+    };
+
+    // `class Cat` or `trait B`, which the error and its note span
+    auto header = [](const AstStatClass* decl)
+    {
+        return Location(decl->location.begin, decl->name->location.end);
+    };
+
+    // The error goes on the class and a note on the trait to move it below
+    auto reportOrder = [&](const AstStatClass* cls, const AstStatClass* trait, const AstStatClass* neededBy)
+    {
+        std::string note = format("Move '%s' below this trait", cls->name->name.value);
+        unsigned line = trait->location.begin.line + 1;
+
+        if (neededBy)
+            reportWithNote(
+                header(cls),
+                header(trait),
+                note,
+                "Move this class below trait '%s' (line %u): class '%s' relies on '%s' (needed by trait '%s') being fully initialized "
+                "before its declaration",
+                trait->name->name.value,
+                line,
+                cls->name->name.value,
+                trait->name->name.value,
+                neededBy->name->name.value
+            );
+        else
+            reportWithNote(
+                header(cls),
+                header(trait),
+                note,
+                "Move this class below trait '%s' (line %u): class '%s' relies on '%s' being fully initialized before its declaration",
+                trait->name->name.value,
+                line,
+                cls->name->name.value,
+                trait->name->name.value
+            );
+    };
+
     for (AstStat* stat : chunk->body)
     {
         const AstStatClass* cls = stat->as<AstStatClass>();
@@ -915,11 +1054,37 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
 
         for (const AstClassTraitRef& ref : cls->implements)
         {
-            const AstExprGlobal* global = ref.trait->as<AstExprGlobal>();
-            const AstStatClass* const* trait = global ? traits.find(global->name) : nullptr;
+            const AstStatClass* listed = chunkTrait(ref.trait);
+            if (!listed)
+                continue;
 
-            if (trait && (*trait)->location.begin > cls->location.begin)
-                report(ref.trait->location, "Trait '%s' must be declared before class '%s'", global->name.value, cls->name->name.value);
+            if (listed->location.begin > cls->location.begin)
+            {
+                reportOrder(cls, listed, nullptr);
+                continue;
+            }
+
+            // The traits the listed one needs, directly or through others, are implemented with it. Each is reported once.
+            std::vector<const AstStatClass*> pending{listed};
+            DenseHashSet<const AstStatClass*> visited{nullptr};
+            while (!pending.empty())
+            {
+                const AstStatClass* trait = pending.back();
+                pending.pop_back();
+
+                for (const AstClassTraitRef& needed : trait->needs)
+                {
+                    const AstStatClass* neededTrait = chunkTrait(needed.trait);
+                    if (!neededTrait || visited.contains(neededTrait))
+                        continue;
+
+                    visited.insert(neededTrait);
+                    pending.push_back(neededTrait);
+
+                    if (neededTrait->location.begin > cls->location.begin)
+                        reportOrder(cls, neededTrait, trait);
+                }
+            }
         }
     }
 }
@@ -4457,6 +4622,37 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
                 nextLexeme();
             }
 
+            // Luwu Traits (rfcs/classes/traits.md): a placement written on a parameter, `static name` or `inherit(own) name`.
+            // A parameter is a field of each object, so the placement is reported and dropped.
+            if (traitsEnabled() && lexer.current().type == Lexeme::Name)
+            {
+                AstName word(lexer.current().name);
+                const Lexeme& after = lexer.lookahead();
+                bool afterOnLine = after.location.begin.line == lexer.current().location.begin.line;
+                bool inheritFollows = word == "inherit" && after.type == '(' && afterOnLine;
+                bool placementFollows = (classMemberPlacementOf(word) || word == "scoped") && after.type == Lexeme::Name;
+
+                if (inheritFollows || placementFollows)
+                {
+                    Location modifierLocation = lexer.current().location;
+                    std::string text = word.value;
+
+                    if (inheritFollows)
+                    {
+                        AstClassInheritPattern* pattern = parseClassInheritPattern(isTrait);
+                        modifierLocation = pattern->location;
+                        text = classInheritPatternText(*pattern);
+                    }
+                    else
+                    {
+                        nextLexeme();
+                    }
+
+                    const char* paramName = lexer.current().type == Lexeme::Name ? lexer.current().name : "this";
+                    report(modifierLocation, "'%s' is a parameter, so it's a field of each object and can't be '%s'", paramName, text.c_str());
+                }
+            }
+
             // a primary constructor's parameters are function parameters that happen to belong to a
             // class, so their defaults ride on the same flag function parameter defaults do
             Binding binding = declared ? parseDeclaredClassBinding(qualifiers.declaredDefaultLocation)
@@ -4570,6 +4766,14 @@ bool Parser::classBodyLooksLikeStatement()
     // `print(...)`, `t.field = x` and `a, b = 1, 2` can't be class members. `name:` is not in this
     // list on purpose: it starts a member's type annotation.
     Lexeme::Type next = lexer.lookahead().type;
+
+    // Luwu Traits (rfcs/classes/traits.md): `inherit(own & classes)` is a member's placement, and so is a misspelling of it
+    bool inheritWritten = AstName(lexer.current().name) == "inherit" || isInheritMisspelling(lexer.current().name);
+    bool inheritPatternFollows = traitsEnabled() && inheritWritten && next == '(' &&
+                                 lexer.lookahead().location.begin.line == lexer.current().location.begin.line;
+    if (inheritPatternFollows)
+        return false;
+
     if (next == '(' || next == '.' || next == ',' || next == '[')
         return true;
 
@@ -4581,12 +4785,205 @@ bool Parser::classBodyLooksLikeStatement()
 
     AstName ident(lexer.current().name);
 
-    // Luwu Traits (rfcs/classes/traits.md): `class to override` and `trait to override` are a member's modifiers
-    bool overrideTargetFollows = (ident == "class" || ident == "trait") && AstName(lexer.lookahead().name) == "to";
-    if (overrideTargetFollows)
+    // Luwu Traits (rfcs/classes/traits.md): `class to implement` and `trait to implement` are a member's modifiers
+    bool implementTargetFollows = (ident == "class" || ident == "trait") && AstName(lexer.lookahead().name) == "to";
+    if (implementTargetFollows)
         return false;
 
     return ident == "class" || ident == "export" || ident == "type" || (ident == "trait" && traitsEnabled());
+}
+
+void Parser::reportUnimplementedInheritPattern(const AstClassInheritPattern& pattern)
+{
+    report(
+        pattern.location,
+        "'%s' isn't implemented yet; write 'shared', 'static' or 'own' for now",
+        classInheritPatternText(pattern).c_str()
+    );
+}
+
+AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
+{
+    Location start = lexer.current().location;
+    nextLexeme(); // `inherit`, or a misspelling of it
+
+    std::optional<MatchLexeme> open;
+    std::optional<Location> openParenLocation;
+    if (lexer.current().type == '(')
+    {
+        open = lexer.current();
+        openParenLocation = lexer.current().location;
+        nextLexeme();
+    }
+
+    std::vector<AstClassInheritWordAt> words;
+    uint8_t bits = 0;
+    // `inherit Animal` or `inherit(Animal)`, which is reported instead of anything else about the pattern
+    bool namedType = false;
+    std::optional<Location> ampersand;
+    Location end = openParenLocation ? *openParenLocation : start;
+
+    // After an error inside the parentheses, the rest of them is skipped so the `)` still closes the pattern
+    auto skipToCloseParen = [&]()
+    {
+        int depth = 0;
+        while (lexer.current().type != Lexeme::Eof && lexer.current().location.begin.line == end.end.line)
+        {
+            if (lexer.current().type == ')' && depth == 0)
+                break;
+            if (lexer.current().type == '(')
+                depth++;
+            if (lexer.current().type == ')')
+                depth--;
+
+            end = lexer.current().location;
+            nextLexeme();
+        }
+    };
+
+    while (true)
+    {
+        const Lexeme& current = lexer.current();
+        std::optional<AstClassInheritWord> word = current.type == Lexeme::Name ? classInheritWordOf(AstName(current.name)) : std::nullopt;
+
+        if (!word)
+        {
+            // Anything on a later line is code after a pattern still being typed: only the missing `)` is reported
+            bool sameLine = current.location.begin.line == end.end.line;
+            bool isName = current.type == Lexeme::Name;
+            bool atLineEnd = lexer.lookahead().location.begin.line != current.location.begin.line;
+            bool beingTyped = isName && isClassInheritWordPrefix(current.name) && atLineEnd;
+
+            // `inherit(Animal)`: a trait to take members from, which `implements` (or a trait's `needs`) lists
+            bool namesType = isName && isupper(static_cast<unsigned char>(current.name[0]));
+            // `inherit(name: string)`, a parameter list
+            Lexeme::Type next = lexer.lookahead().type;
+            bool looksLikeParam = current.type == Lexeme::Dot3 || (isName && (next == ':' || next == ',' || next == '='));
+
+            if (!sameLine || (!open && !namesType))
+                break;
+
+            if (current.type == ')' && words.empty())
+                report(Location(start, current.location), "Write at least one of 'own', 'classes', 'objects' or 'traits' in 'inherit()'");
+            else if (current.type == ')' && ampersand)
+                report(current.location, "Expected 'own', 'classes', 'objects' or 'traits' after '&', got ')'");
+            else if (current.type == ')')
+                break;
+            else if (namesType)
+            {
+                namedType = true;
+                report(
+                    current.location,
+                    "Did you mean '%s %s'? 'inherit(...)' takes placement patterns: 'own', 'classes', 'objects' or 'traits'",
+                    isTrait ? "needs" : "implements",
+                    current.name
+                );
+            }
+            else if (looksLikeParam)
+                report(current.location, "'inherit(...)' takes placement patterns, not parameters: write 'own', 'classes', 'objects' or 'traits'");
+            else if (!beingTyped)
+                report(current.location, "Expected 'own', 'classes', 'objects' or 'traits' in 'inherit(...)', got %s", current.toString().c_str());
+
+            if (open)
+            {
+                skipToCloseParen();
+            }
+            else
+            {
+                // `inherit Animal`
+                end = current.location;
+                nextLexeme();
+            }
+            break;
+        }
+
+        if (bits & *word)
+            report(current.location, "Remove the second '%s'", toString(*word));
+
+        bits |= *word;
+        words.push_back({*word, current.location, ampersand});
+        end = current.location;
+        ampersand = std::nullopt;
+        nextLexeme();
+
+        const Lexeme& separator = lexer.current();
+        bool onLine = separator.location.begin.line == end.end.line;
+
+        if (separator.type == '&')
+        {
+            ampersand = separator.location;
+            end = separator.location;
+            nextLexeme();
+            continue;
+        }
+
+        // `inherit(own, classes)` or `inherit(own | classes)`, joined by something other than `&`
+        bool wrongJoiner = separator.type == ',' || separator.type == '|' || separator.type == Lexeme::ReservedAnd ||
+                           separator.type == Lexeme::ReservedOr || separator.type == '+';
+        bool wordAfter = lexer.lookahead().type == Lexeme::Name && classInheritWordOf(AstName(lexer.lookahead().name));
+        if (onLine && wrongJoiner && wordAfter)
+        {
+            report(separator.location, "Write '&' instead of %s between the words of 'inherit(...)'", separator.toString().c_str());
+            ampersand = separator.location;
+            end = separator.location;
+            nextLexeme();
+            continue;
+        }
+
+        // `inherit(own classes)`. A repeated word only gets the error for repeating it.
+        std::optional<AstClassInheritWord> next;
+        if (separator.type == Lexeme::Name && onLine)
+            next = classInheritWordOf(AstName(separator.name));
+
+        if (next)
+        {
+            if (!(bits & *next))
+                report(Location(end, separator.location), "Write '&' between the words: '%s & %s'", toString(*word), toString(*next));
+            continue;
+        }
+
+        break;
+    }
+
+    // `inherit function f()` or `inherit own & classes x`
+    if (!open && !namedType)
+    {
+        std::string suggestion;
+        if (!words.empty())
+        {
+            AstClassInheritPattern written;
+            written.words = copy(words.data(), words.size());
+            suggestion = classInheritPatternText(written);
+        }
+        else if (isTrait)
+        {
+            suggestion = "inherit(traits)";
+        }
+
+        if (suggestion.empty())
+            report(Location(start, end), "This 'inherit' modifier is missing its placement patterns");
+        else
+            report(Location(start, end), "This 'inherit' modifier is missing its placement patterns; did you mean '%s'", suggestion.c_str());
+    }
+
+    std::optional<Location> closeParenLocation;
+    if (open)
+    {
+        if (lexer.current().type == ')')
+        {
+            closeParenLocation = lexer.current().location;
+            end = lexer.current().location;
+        }
+        expectMatchAndConsume(')', *open);
+    }
+
+    AstClassInheritPattern* pattern = allocator.alloc<AstClassInheritPattern>();
+    pattern->location = Location(start, end);
+    pattern->openParenLocation = openParenLocation;
+    pattern->closeParenLocation = closeParenLocation;
+    pattern->words = copy(words.data(), words.size());
+    pattern->bits = bits;
+    return pattern;
 }
 
 void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& written)
@@ -4644,8 +5041,8 @@ void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& w
 // traitMember ::= classMember | [access] [`scoped'] [placement] `final' `function' Name funcbody [`;']
 //              | `expect' [target] [access] [`scoped'] [placement] [`const'] Name [`:' Type] [`;']
 //              | `expect' [target] [access] [`scoped'] [placement] `function' Name [`?'] funcsignature [`;']
-// placement ::= `shared' | `static' | `traitonly'
-// target ::= `class' `to' `override' | `trait' `to' `override'
+// placement ::= `shared' | `static' | `own' | `inherit' `(' word {`&' word} `)'
+// target ::= `class' `to' `implement' | `trait' `to' `implement'
 // A class member may be `shared' or `static' too, after its access specifier.
 LUAU_NOINLINE AstStat* Parser::parseClassStat(
     const Location& start,
@@ -4676,6 +5073,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     if (isTrait && CLASS_AND_TRAIT_KEYWORDS.count(name->name.value) > 0)
         report(name->location, "A trait can't be named '%s': it's a keyword in classes and traits", name->name.value);
+    else if (FFlag::LuwuTraits && name->name == nameSelfClass)
+        report(name->location, "A %s can't be named 'Self': 'Self' names the class or trait whose body it's in", kind);
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` refers to this class or trait until its declaration ends. Classes and
     // traits are only declared at the top level, but a misplaced one is still parsed.
@@ -4918,6 +5317,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         allocator.alloc<AstLocal>(name->name, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
 
     TempVector<AstClassMember> declarations(scratchClassDeclarations);
+    // Luwu Traits (rfcs/classes/traits.md): AstStatClass::inheritPatterns
+    std::vector<AstClassInheritPattern*> inheritPatternsWritten;
 
     // TODO: This does not seem particularly performant, but we need to
     // establish the invariant that properties and methods share a
@@ -4973,12 +5374,35 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         return false;
     };
 
-    // Luwu Traits (rfcs/classes/traits.md): a class member written `Json.name` is the class's version of trait Json's member
-    // `name`, for Json alone. Given the name's first part, parses the rest and returns the trait it's qualified with, leaving
-    // `name` as the member's name; nullptr when no `.` follows.
+    // Luwu Traits (rfcs/classes/traits.md): a trait's scoped members are only read qualified (`obj:Json:encode()`), so they
+    // only clash with each other. An unscoped member may have the same name.
+    DenseHashSet<AstName> scopedMemberNamespace{{}};
+
+    auto claimScopedName = [&](const Name& name)
+    {
+        if (!scopedMemberNamespace.contains(name.name))
+        {
+            scopedMemberNamespace.insert(name.name);
+            return true;
+        }
+
+        report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
+        return false;
+    };
+
+    // Luwu Traits (rfcs/classes/traits.md): the traits a member can be qualified with: a class's `implements` list, or the
+    // traits a trait needs, whose scoped members it provides for the classes implementing it
+    auto qualifierTraits = [&]() -> const AstArray<AstClassTraitRef>&
+    {
+        return isTrait ? needs : implements;
+    };
+
+    // Luwu Traits (rfcs/classes/traits.md): a member written `Json.name` is the class's version of trait Json's member
+    // `name`, for Json alone, or a trait's version for the classes implementing it. Given the name's first part, parses the
+    // rest and returns the trait it's qualified with, leaving `name` as the member's name; nullptr when no `.` follows.
     auto parseMemberQualifier = [&](Name& name, const char* context) -> AstExpr*
     {
-        if (!FFlag::LuwuTraits || isTrait || lexer.current().type != '.' || lexer.lookahead().type != Lexeme::Name)
+        if (!FFlag::LuwuTraits || lexer.current().type != '.' || lexer.lookahead().type != Lexeme::Name)
             return nullptr;
 
         Location qualifierStart = name.location;
@@ -4998,10 +5422,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 name = next;
         }
 
-        if (implements.size == 0)
+        if (qualifierTraits().size == 0)
             report(
                 qualifierStart,
-                "Class '%s' implements no traits, so it can't implement '%s.%s'",
+                isTrait ? "Trait '%s' needs no traits, so it can't implement '%s.%s'" : "Class '%s' implements no traits, so it can't implement '%s.%s'",
                 nameLocal->name.value,
                 printedQualifier(qualifier).c_str(),
                 name.name.value
@@ -5014,11 +5438,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // name and a `.`, which would otherwise read as an assignment statement after a missing `end`
     auto startsQualifiedField = [&]()
     {
-        if (isTrait || lexer.current().type != Lexeme::Name || lexer.lookahead().type != '.')
+        if (lexer.current().type != Lexeme::Name || lexer.lookahead().type != '.')
             return false;
 
         AstName first(lexer.current().name);
-        for (const AstClassTraitRef& ref : implements)
+        for (const AstClassTraitRef& ref : qualifierTraits())
         {
             AstExpr* root = ref.trait;
             while (AstExprIndexName* index = root->as<AstExprIndexName>())
@@ -5149,7 +5573,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             parseMemberAttributes();
 
         // Luwu Traits (rfcs/classes/traits.md): a member's modifiers, in this order:
-        //   expect, `class to override` or `trait to override`, public or private, scoped, shared, static or traitonly,
+        //   expect, `class to implement` or `trait to implement`, public or private, scoped, shared, static, own or inherit(...),
         //   final, const
         // Each word is a modifier only where a member follows it, so `expect: number` is a field named `expect`. The
         // words are collected first and their order checked after, so a misordered member still parses as written.
@@ -5158,9 +5582,28 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         std::optional<Location> expectTargetLocation;
         AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
         std::optional<Location> placementLocation;
+        AstClassInheritPattern* inheritPattern = nullptr;
+        // a pattern with `traits`: an expected one isn't implemented yet, and a class has no traits needing it
+        bool traitsPattern = false;
         std::optional<Location> scopedLocation;
         std::optional<Location> finalLocation;
         std::optional<Location> constLocation;
+
+        // how messages name the member's placement modifier
+        auto placementText = [&]() -> std::string
+        {
+            return inheritPattern ? classInheritPatternText(*inheritPattern) : toString(placement);
+        };
+
+        // whether only the class value reads the member, which may then share an object field's name
+        auto classOnlyPlacement = [&]()
+        {
+            if (!inheritPattern)
+                return placement == AstClassMemberPlacement::Static;
+
+            uint8_t bits = inheritPattern->bits;
+            return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
+        };
 
         // An access specifier, like any modifier, only counts as one when a member follows it. `public: number` is a
         // member *named* `public`. The RFC disallows that name, and reporting it is clearer than reporting a missing
@@ -5193,7 +5636,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             std::optional<AstClassMemberPlacement> placementWord = FFlag::LuwuTraits ? classMemberPlacementOf(word) : std::nullopt;
-            // `class to override` or `trait to override`. Right after `expect`, `class` or `trait` followed by another
+
+            // Luwu Traits (rfcs/classes/traits.md): `own` is spelled `own`
+            bool writtenTraitOnly = FFlag::LuwuTraits && word == "traitonly" && memberFollows;
+            if (writtenTraitOnly)
+            {
+                report(location, "Write 'own' here: 'traitonly' isn't a modifier");
+                placementWord = AstClassMemberPlacement::TraitOnly;
+            }
+            // `class to implement` or `trait to implement`. Right after `expect`, `class` or `trait` followed by another
             // name on its line is the phrase too, half typed, since neither can name a field there.
             bool nameFollowsOnLine =
                 lexer.lookahead().type == Lexeme::Name && lexer.lookahead().location.begin.line == location.begin.line;
@@ -5231,11 +5682,20 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 };
 
                 Location end = lexer.current().location;
-                bool complete = phraseWord("to", "Expected 'to override' after '%s', got %s");
+                bool complete = phraseWord("to", "Expected 'to implement' after '%s', got %s");
                 if (complete)
                 {
                     end = lexer.current().location;
-                    phraseWord("override", "Expected 'override' after '%s to', got %s");
+                    // Luwu Traits (rfcs/classes/traits.md): a class `implements` a trait, so the phrase says `implement`
+                    if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "override")
+                    {
+                        report(lexer.current().location, "Write 'implement' here: '%s to implement'", word.value);
+                        nextLexeme();
+                    }
+                    else
+                    {
+                        phraseWord("implement", "Expected 'implement' after '%s to', got %s");
+                    }
                 }
 
                 if (halfTyped)
@@ -5245,7 +5705,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 }
 
                 Location phrase(location, end);
-                const char* text = target == AstClassExpectTarget::Class ? "class to override" : "trait to override";
+                const char* text = target == AstClassExpectTarget::Class ? "class to implement" : "trait to implement";
                 written.push_back({WrittenClassModifier::Target, text, phrase});
 
                 if (!expectTargetLocation)
@@ -5253,6 +5713,63 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     expectTarget = target;
                     expectTargetLocation = phrase;
                 }
+                continue;
+            }
+
+            // Luwu Traits (rfcs/classes/traits.md): `inherit(own & classes)`, a misspelling of it (`inherits(own)`), or
+            // `inherit` with its parentheses left out (`inherit function f()`, `inherit own x = 1`, `inherit Animal`). Anywhere
+            // else, `inherit` names a member.
+            const Lexeme& after = lexer.lookahead();
+            bool afterOnLine = after.location.begin.line == location.begin.line;
+            bool misspelled = after.type == '(' && isInheritMisspelling(word.value);
+            bool parenFollows = after.type == '(' && (word == "inherit" || misspelled);
+            bool nameAfter = after.type == Lexeme::Name &&
+                             (classInheritWordOf(AstName(after.name)) || isupper(static_cast<unsigned char>(after.name[0])));
+            bool parensLeftOut = word == "inherit" && (after.type == Lexeme::ReservedFunction || nameAfter);
+            bool patternFollows = FFlag::LuwuTraits && afterOnLine && (parenFollows || parensLeftOut);
+            if (patternFollows)
+            {
+                size_t errorsBefore = parseErrors.size();
+
+                if (misspelled)
+                    report(location, "Write 'inherit' here: '%s' isn't a modifier", word.value);
+
+                AstClassInheritPattern* pattern = parseClassInheritPattern(isTrait);
+                written.push_back({WrittenClassModifier::Placement, "inherit", pattern->location});
+                inheritPatternsWritten.push_back(pattern);
+
+                // The member the pattern places may not be typed yet. A pattern that was already reported needs nothing
+                // more, and the class's `end` mustn't be read as the field's name.
+                Lexeme::Type next = lexer.current().type;
+                bool placedMemberFollows = next == Lexeme::Name || next == Lexeme::ReservedFunction || next == Lexeme::Attribute ||
+                                           next == Lexeme::AttributeOpen;
+                if (!placedMemberFollows)
+                {
+                    if (parseErrors.size() == errorsBefore)
+                        report(
+                            lexer.current().location,
+                            "Expected a field or function after '%s', got %s",
+                            classInheritPatternText(*pattern).c_str(),
+                            lexer.current().toString().c_str()
+                        );
+                    abandonedMember = true;
+                    break;
+                }
+
+                if (placementLocation || inheritPattern)
+                    continue;
+
+                inheritPattern = pattern;
+                std::optional<AstClassMemberPlacement> spelled = classPlacementOfPattern(classInheritBits(*pattern, isTrait));
+
+                traitsPattern = (pattern->bits & AstClassInherit_Traits) != 0;
+
+                // A pattern a keyword spells gets that keyword's placement. `inherit(objects)` is a field's default, and
+                // any other pattern keeps `Default`: classPlacementBits reads it from the pattern.
+                if (spelled && spelled != AstClassMemberPlacement::Default)
+                    placement = *spelled;
+                if (spelled != AstClassMemberPlacement::Default)
+                    placementLocation = pattern->location;
                 continue;
             }
 
@@ -5315,7 +5832,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (placementWord)
             {
                 written.push_back({WrittenClassModifier::Placement, word.value, location});
-                if (!placementLocation)
+                if (!placementLocation && !inheritPattern)
                 {
                     placement = *placementWord;
                     placementLocation = location;
@@ -5354,19 +5871,23 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         if (scopedLocation && !isTrait)
             report(*scopedLocation, "Only traits can have 'scoped' members");
         else if (scopedLocation && placement == AstClassMemberPlacement::TraitOnly)
-            report(*placementLocation, "Remove 'traitonly': a scoped member is on each implementing class");
+            report(*placementLocation, "Remove '%s': a scoped member is on each implementing class", placementText().c_str());
+
+        // Luwu Traits (rfcs/classes/traits.md): only traits are needed by other traits
+        if (traitsPattern && !isTrait)
+            report(inheritPattern->location, "Remove 'traits': a class has no traits that need it, only a trait does");
+        else if (traitsPattern && expectLocation)
+            reportUnimplementedInheritPattern(*inheritPattern);
 
         if (placement == AstClassMemberPlacement::TraitOnly && !isTrait)
-            report(*placementLocation, "Only traits can have '%s' members", toString(placement));
-        else if (expectLocation && placement == AstClassMemberPlacement::TraitOnly)
-            report(*placementLocation, "Expected members can't be 'traitonly': no class or other trait could provide them");
+            report(*placementLocation, "Only traits can have '%s' members", placementText().c_str());
 
         if (finalLocation && !isTrait)
             report(*finalLocation, "Only trait members can be 'final'");
         else if (finalLocation && expectLocation)
             report(*finalLocation, "Expected members can't be 'final'");
         else if (finalLocation && placement == AstClassMemberPlacement::TraitOnly)
-            report(*finalLocation, "Remove 'final': nothing can override a 'traitonly' member");
+            report(*finalLocation, "Remove 'final': nothing can override an 'own' member");
 
         // Attributes are parsed before the member kind is known, and both members can carry them, so
         // the only shapes rejected here are the ones that are no member at all -- the class's own
@@ -5408,6 +5929,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (finalLocation && constLocation)
                 report(*constLocation, "'final' fields are already const");
 
+
+
             std::optional<Name> propName = parseNameOpt("class field name");
             if (!propName)
             {
@@ -5425,7 +5948,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
                 // Luwu Traits (rfcs/classes/traits.md): the class spells the field's placement, `shared Animal.kind = v` for a
                 // `scoped shared` field and `static Animal.kind = v` for a `scoped static` one, which the runtime and Analysis
-                // check against the trait. A value in each object is written without one. `traitonly` is already an error
+                // check against the trait. A value in each object is written without one. `own` is already an error
                 // in a class.
                 const char* modifierMessage = "Remove '%s': '%s' only gives a trait's scoped field its value for this class";
                 if (scopedLocation)
@@ -5455,12 +5978,18 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // `private text` in the body, a reader couldn't trust either.
             // Luwu Traits (rfcs/classes/traits.md): a shared, static or trait-only field is one value, on the class or the
             // trait. A scoped field is in the trait's slot. Neither can be a constructor parameter's field.
-            bool onClassValue = placement != AstClassMemberPlacement::Default || scopedLocation;
+            bool onClassValue = (classPlacementBits(placement, inheritPattern, /* isField */ true) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 ||
+                                scopedLocation;
             if (onClassValue && paramIndex >= 0)
             {
                 Location modifier = scopedLocation ? *scopedLocation : *placementLocation;
-                const char* modifierText = scopedLocation ? "scoped" : toString(placement);
-                report(modifier, "'%s' is a parameter, so it's a field of each object and can't be '%s'", propName->name.value, modifierText);
+                std::string modifierText = scopedLocation ? "scoped" : placementText();
+                report(
+                    modifier,
+                    "'%s' is a parameter, so it's a field of each object and can't be '%s'",
+                    propName->name.value,
+                    modifierText.c_str()
+                );
             }
 
             if (paramIndex >= 0)
@@ -5507,6 +6036,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field, or a class's value for one
             bool scopedValue = (qualifiedTrait || scopedLocation) && placement == AstClassMemberPlacement::Default;
+
+            // Luwu Traits (rfcs/classes/traits.md): a trait provides a needed trait's scoped field for its classes as one
+            // value, not a value in each object
+            if (isTrait && qualifiedTrait && placement == AstClassMemberPlacement::Default)
+                report(
+                    propName->location,
+                    "A trait can only give '%s' a value on its classes: write 'shared %s = value' or 'static %s = value'",
+                    qualifiedName.c_str(),
+                    qualifiedName.c_str(),
+                    qualifiedName.c_str()
+                );
 
             std::optional<Location> equalsLocation;
             AstExpr* defaultValue = nullptr;
@@ -5629,9 +6169,16 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 hasSemicolon = true;
             }
 
-            bool isObjectField = placement == AstClassMemberPlacement::Default && !scopedLocation;
-            bool claimed = qualifiedTrait ? claimQualifiedName(qualifiedName, propName->location)
-                                          : claimMemberName(*propName, isObjectField, placement == AstClassMemberPlacement::Static);
+            uint8_t placementBits = classPlacementBits(placement, inheritPattern, /* isField */ true);
+            bool perObject = (placementBits & AstClassInherit_Objects) && !(placementBits & (AstClassInherit_Own | AstClassInherit_Classes));
+            bool isObjectField = perObject && !scopedLocation;
+            bool claimed = false;
+            if (qualifiedTrait)
+                claimed = claimQualifiedName(qualifiedName, propName->location);
+            else if (scopedLocation)
+                claimed = claimScopedName(*propName);
+            else
+                claimed = claimMemberName(*propName, isObjectField, classOnlyPlacement());
 
             if (claimed)
             {
@@ -5657,6 +6204,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         expectTargetLocation,
                         placement,
                         placementLocation,
+                        inheritPattern,
                         scopedLocation,
                         qualifiedTrait,
                     }
@@ -5670,6 +6218,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // `const shared function`, where the `const` came before another modifier
             if (constLocation)
                 report(*constLocation, kConstFunctionError, kind);
+
 
             auto matchFunction = lexer.current();
             nextLexeme();
@@ -5754,11 +6303,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 checkSpecialNameAccess(*special, name.name, name.location, visibility, qualifierLocation, placement, body);
 
             // Luwu Traits (rfcs/classes/traits.md): the VM finds these where they always are, so a placement modifier can only
-            // restate the one a name already has (`traitonly function __create`)
+            // restate the one a name already has (`own function __create`)
             bool placedSpecialName =
                 placementLocation && specialName && !scopedLocation && !allowsPlacement(*special, toClassMemberNamePlacement(placement));
             if (placedSpecialName)
-                report(*placementLocation, "'%s' can't be '%s'", name.name.value, toString(placement));
+                report(*placementLocation, "'%s' can't be '%s'", name.name.value, placementText().c_str());
 
             // Luwu Traits (rfcs/classes/traits.md): a function's first parameter places it by default: `self` makes a shared
             // method, `Self` a class method, and anything else a static. A modifier may restate that, or make a function
@@ -5766,7 +6315,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             const char* firstParam = body->args.size > 0 ? body->args.data[0]->name.value : nullptr;
             bool takesSelf = firstParam && strcmp(firstParam, "self") == 0;
             bool takesClass = firstParam && strcmp(firstParam, "Self") == 0;
-            bool checkPlacement = !specialName && placementLocation;
+            bool checkPlacement = !specialName && placementLocation && !inheritPattern;
             if (checkPlacement && takesSelf && placement == AstClassMemberPlacement::Static)
                 report(
                     body->args.data[0]->location,
@@ -5776,11 +6325,36 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (checkPlacement && takesClass && placement == AstClassMemberPlacement::Shared)
                 report(
                     *placementLocation,
-                    "Remove 'shared': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+                    "Remove '%s': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead",
+                    placementText().c_str()
                 );
 
+            // Luwu Traits (rfcs/classes/traits.md): a pattern's readers pass the first parameter. Objects pass `self`, and a
+            // class value `Self`, so a class value can't call a method, and an object can't call a class method.
+            if (inheritPattern)
+            {
+                uint8_t bits = classInheritBits(*inheritPattern, isTrait);
+                bool objects = (bits & AstClassInherit_Objects) != 0;
+                bool classes = (bits & AstClassInherit_Classes) != 0;
+                std::string text = classInheritPatternText(*inheritPattern);
+
+                if (!specialName && takesSelf && classes && !objects)
+                    report(
+                        body->args.data[0]->location,
+                        "'%s' can't take 'self': objects can't call it. Write 'function %s(Self)' for a class method, or add 'objects'",
+                        text.c_str(),
+                        name.name.value
+                    );
+                else if (!specialName && takesClass && objects)
+                    report(
+                        inheritPattern->location,
+                        "Remove 'objects': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+                    );
+
+            }
+
             // Luwu Traits (rfcs/classes/traits.md): a class value's own metamethod takes the class as `Self`, and a trait value's
-            // own is `traitonly` and is given the trait. Only the names the registry allows can be one (ClassMemberName::onValues).
+            // own is `own` and is given the trait. Only the names the registry allows can be one (ClassMemberName::onValues).
             bool metamethod = special && special->kind == ClassMemberNameKind::Metamethod && !scopedOrQualified;
             bool placedOnValue = placement == AstClassMemberPlacement::Static || placement == AstClassMemberPlacement::TraitOnly;
             bool valueForm = metamethod && (takesClass || placedOnValue);
@@ -5793,7 +6367,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 report(
                     name.location,
-                    "Write 'traitonly function %s(trait)' to give the trait value its own '%s'; each class writes its own 'function %s(Self)'",
+                    "Write 'own function %s(trait)' to give the trait value its own '%s'; each class writes its own 'function %s(Self)'",
                     name.name.value,
                     name.name.value,
                     name.name.value
@@ -5803,7 +6377,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 report(
                     body->args.data[0]->location,
-                    "Rename '%s': a trait value's own '%s' is given the trait, as in 'traitonly function %s(trait)'",
+                    "Rename '%s': a trait value's own '%s' is given the trait, as in 'own function %s(trait)'",
                     firstParam,
                     name.name.value,
                     name.name.value
@@ -5921,8 +6495,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 claimed = claimQualifiedName(std::string("Self.") + name.name.value, name.location);
             else if (primaryConstructorParams.contains(name.name))
                 report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
+            else if (scopedLocation)
+                claimed = claimScopedName(name);
             else
-                claimed = claimMemberName(name, /* isObjectField= */ false, placement == AstClassMemberPlacement::Static);
+                claimed = claimMemberName(name, /* isObjectField= */ false, classOnlyPlacement());
 
             if (claimed)
             {
@@ -5945,6 +6521,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         expectTargetLocation,
                         placement,
                         placementLocation,
+                        inheritPattern,
                         scopedLocation,
                         qualifiedTrait,
                     }
@@ -6057,6 +6634,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         location, nameLocal, copy(declarations), exported, classKeywordLocation, generics, genericPacks, primaryConstructor
     );
     cls->hasEnd = hasEnd;
+    cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
     cls->attributes = classAttributes;
     cls->isTrait = isTrait;
     cls->initSelf = selfClass ? selfClass->initSelf : nullptr;
@@ -6961,13 +7539,13 @@ Parser::Binding Parser::parseDeclaredClassBinding(std::optional<Location>& decla
     return Binding(*name, annotation);
 }
 
-// A declared method is a signature, so everything but `self` needs a type.
+// A declared method is a signature, so everything but `self` or `Self` needs a type.
 void Parser::checkDeclaredClassMethod(AstExprFunction* function)
 {
     for (size_t i = 0; i < function->args.size; ++i)
     {
         AstLocal* arg = function->args.data[i];
-        bool isSelf = i == 0 && arg->name == "self";
+        bool isSelf = i == 0 && (arg->name == "self" || arg->name == "Self");
         if (!isSelf && !arg->annotation)
             report(arg->location, "All declaration parameters must be annotated");
     }
@@ -9214,8 +9792,26 @@ AstExpr* Parser::parseBinaryTail(AstExpr* expr, const Location& start, unsigned 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is T` and `x implements T` bind like `==`
     const unsigned int patternPriority = binaryPriority[AstExprBinary::CompareEq].left;
 
-    while ((op && binaryPriority[*op].left > limit) || (!op && patternPriority > limit && patternFollows()))
+    while ((op && binaryPriority[*op].left > limit) || (!op && patternPriority > limit && (patternFollows() || inheritsPatternFollows())))
     {
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x inherits Animal` is reported, and the name after
+        // it is consumed so the rest of the expression still parses
+        if (!op && inheritsPatternFollows())
+        {
+            const char* subject = "x";
+            if (AstExprLocal* local = expr->as<AstExprLocal>())
+                subject = local->local->name.value;
+            else if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+                subject = global->name.value;
+
+            report(lexer.current().location, "Did you mean '%s is/implements %s'?", subject, lexer.lookahead().name);
+            nextLexeme(); // `inherits`
+            parsePrimaryExpr(/* asStatement= */ false);
+            op = parseBinaryOp(lexer.current());
+            incrementRecursionCounter("expression");
+            continue;
+        }
+
         if (!op)
         {
             expr = parseMatchPatternExpr(expr, /* subject= */ nullptr, start, dottedName(expr).value_or(""));
@@ -9819,6 +10415,8 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
     // trait `expr` holds.
     AstExpr* trait = nullptr;
     bool dynamicTrait = FFlag::LuwuTraits && lexer.current().type == '[';
+    // `Trait:Self.name`: the receiver names the trait
+    bool selfQualified = false;
     Name index(nameError, lexer.current().location);
 
     if (dynamicTrait)
@@ -9850,11 +10448,16 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
         Lexeme::Type afterDot = lexer.lookahead().type;
         bool dotArguments = afterName == '.' && (afterDot == '{' || afterDot == '(');
         if (FFlag::LuwuTraits && index.name != nameError && (afterName == ':' || afterName == '.') && !dotArguments)
-            trait = nameExpr(index);
+        {
+            // `Trait:Self.name`'s `Self` isn't the class of `self`, so it's kept as written, even in a trait function without
+            // `self` where `Self` alone is an error
+            selfQualified = index.name == nameSelfClass;
+            trait = selfQualified ? allocator.alloc<AstExprGlobal>(index.location, index.name) : nameExpr(index);
+        }
 
         if (trait && afterName == '.')
         {
-            if (AstExpr* staticRead = parseQualifiedTraitPath(start, expr, trait))
+            if (AstExpr* staticRead = parseQualifiedTraitPath(start, expr, trait, selfQualified))
                 return staticRead;
         }
     }
@@ -9870,6 +10473,7 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
         func = allocator.alloc<AstExprIndexName>(Location(start, index.location.end), expr, index.name, index.location, opPosition, op);
         func->qualifiedTrait = trait;
         func->dynamicTrait = dynamicTrait;
+        func->selfQualified = selfQualified;
 
         // `Class:Trait.` with no name yet reported that, and reads as an error node like `obj:` below
         if (op == '.' && index.name == nameError)
@@ -9928,7 +10532,7 @@ AstExpr* Parser::parseMethodCall(Position start, AstExpr* expr)
 // Luwu Traits (rfcs/classes/traits.md): `obj:mod.Trait:name(...)` qualifies with a dotted path, written like a class after
 // `is`. Without a `:` after the path, the first name is the trait and the next one its static: `Class:Trait.name.field`
 // indexes the static `name`. Returns that static read, or null once `trait` holds the whole path and a `:` follows.
-AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait)
+AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExpr*& trait, bool& selfQualified)
 {
     struct PathName
     {
@@ -9950,6 +10554,8 @@ AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExp
 
     if (lexer.current().type == ':')
     {
+        // `Self.path` is a path through `Self`, not the receiver
+        selfQualified = false;
         for (const PathName& part : names)
             trait = allocator.alloc<AstExprIndexName>(
                 Location(trait->location.begin, part.name.location.end), trait, part.name.name, part.name.location, part.dot, '.'
@@ -9961,6 +10567,7 @@ AstExpr* Parser::parseQualifiedTraitPath(Position start, AstExpr* object, AstExp
     AstExprIndexName* read =
         allocator.alloc<AstExprIndexName>(Location(start, member.name.location.end), object, member.name.name, member.name.location, member.dot, '.');
     read->qualifiedTrait = trait;
+    read->selfQualified = selfQualified;
 
     AstExpr* result = read;
     for (size_t i = 1; i < names.size(); ++i)
@@ -11406,6 +12013,19 @@ bool Parser::patternFollows()
     bool bundlePattern = next.type == '.' && lexer.lookaheadSecond().type == '(';
     return literal || bundlePattern || next.type == Lexeme::Name || next.type == Lexeme::ReservedNot ||
            next.type == Lexeme::ReservedFunction || next.type == Lexeme::ReservedNil;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x inherits Animal`, written for `x is Animal` or
+// `x implements Animal`. Like patternFollows, only in Luwu files and only with a name after it on the same line.
+bool Parser::inheritsPatternFollows()
+{
+    if (!matchExpressionsAvailable() || lexer.current().type != Lexeme::Name)
+        return false;
+
+    AstName word(lexer.current().name);
+    const Lexeme& next = lexer.lookahead();
+    bool nameOnLine = next.type == Lexeme::Name && next.location.begin.line == lexer.current().location.begin.line;
+    return nameOnLine && (word == "inherits" || word == "inherit");
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `library.function(args)` on the global `library`, never a local that shadows it
@@ -14929,16 +15549,31 @@ AstExpr* Parser::parseNumber()
 
     if (suffix)
     {
-        // Luwu Integers (rfcs/integers.md): the literal still parses when the feature is off, so nothing after it cascades
-        checkLuwuFeature(start, kIntegersFeature, FFlag::DebugLuwuIntegers);
-
         std::string written(lexer.current().data, lexer.current().getLength());
+
+        // Luwu Integers (rfcs/integers.md): upstream Luau's `7i` isn't kept for Luau modules (see the RFC's Compatibility
+        // section). The literal still parses when the feature is off, so nothing after it cascades.
+        bool luauInteger = suffix->upstream && options.language != Language::Luwu;
+        if (luauInteger && options.language == Language::Lua)
+            report(
+                start, "Integers such as '%s' aren't supported in Lua modules. Consider migrating this module to Luwu to use Luwu's integers", written.c_str()
+            );
+        else if (luauInteger)
+            report(
+                start,
+                "Luau integers such as '%s' are no longer supported by the Luwu VM nor by Luau. Consider migrating this module to "
+                "Luwu to use Luwu's integers",
+                written.c_str()
+            );
+        else
+            checkLuwuFeature(start, kIntegersFeature, FFlag::DebugLuwuIntegers);
+
         scratchData.erase(scratchData.size() - strlen(suffix->text));
         IntegerMode mode = suffix->mode;
         nextLexeme();
 
-        // Luwu Integers (rfcs/integers.md): upstream Luau's `7i` is recovered as `7int`
-        if (suffix->upstream)
+        // Luwu Integers (rfcs/integers.md): in a Luwu module, upstream Luau's `7i` is recovered as `7int`
+        if (suffix->upstream && !luauInteger)
         {
             std::string digits = written.substr(0, written.size() - 1);
             report(
@@ -15462,6 +16097,20 @@ void Parser::report(const Location& location, const char* format, ...)
     va_start(args, format);
     report(location, format, args);
     va_end(args);
+}
+
+void Parser::reportWithNote(const Location& location, const Location& noteLocation, const std::string& noteMessage, const char* format, ...)
+{
+    size_t reported = parseErrors.size();
+
+    va_list args;
+    va_start(args, format);
+    report(location, format, args);
+    va_end(args);
+
+    // an error at the same location as the last one isn't reported again (see report)
+    if (parseErrors.size() > reported)
+        parseErrors.back().setNote(noteLocation, noteMessage);
 }
 
 LUAU_NOINLINE void Parser::reportNameError(const char* context)

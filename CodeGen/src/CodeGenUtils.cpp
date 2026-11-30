@@ -651,7 +651,10 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
                 const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
                 // Luwu Traits (rfcs/classes/traits.md): a member only the class value reads is missing here
                 if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
-                    luaG_missingmembererror(L, rb, kv);
+                {
+                    setobj2s(L, ra, luaR_objectmiss(L, rb, kv, cl));
+                    return pc;
+                }
                 const uint32_t offsetnum = uint32_t(nvalue(offset));
                 luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
                 setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
@@ -668,20 +671,26 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             if (slot < lco->numberofallmembers && slot >= lco->numberofinstancemembers && tsvalue(kv) == lco->offsettomember[slot])
             {
-                luaR_checkprivateaccessfast(L, kv, lco, cl, slot);
+                luaR_checkclassvalueaccessfast(L, kv, lco, cl, slot);
                 setobj2s(L, ra, &lco->staticmembers[slot - lco->numberofinstancemembers]);
                 return pc;
             }
             else
             {
                 const TValue* offset = luaR_classvalueoffset(lco, tsvalue(kv));
+                // Luwu Traits (rfcs/classes/traits.md): a trait's copies of needed traits' members may run code to resolve
+                if (ttisnil(offset) && lco->istrait)
+                {
+                    VM_PROTECT(luaV_gettable(L, rb, kv, ra));
+                    return pc;
+                }
                 if (ttisnil(offset))
                     luaG_missingmembererror(L, rb, kv);
                 const uint32_t offsetnum = uint32_t(nvalue(offset));
                 // accessing an instance member (field) through the class object itself is an error
                 if (offsetnum < lco->numberofinstancemembers)
                     luaG_instancefieldonclasserror(L, rb, kv);
-                luaR_checkprivateaccessfast(L, kv, lco, cl, offsetnum);
+                luaR_checkclassvalueaccessfast(L, kv, lco, cl, offsetnum);
                 setobj2s(L, ra, &lco->staticmembers[offsetnum - lco->numberofinstancemembers]);
                 patchCachedMemberSlot(pc - 2, offsetnum);
                 return pc;
@@ -784,7 +793,7 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId 
                 if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
                     luaG_missingmembererror(L, rb, kv);
                 const uint32_t offsetnum = uint32_t(nvalue(offset));
-                if (offsetnum >= inst->lclass->numberofinstancemembers && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_CLASSFIELD))
+                if (offsetnum >= inst->lclass->numberofinstancemembers && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
                     luaR_sharedfieldwriteerror(L, inst, kv);
                 if (offsetnum >= inst->lclass->numberofinstancemembers)
                     luaG_indexerror(L, rb, kv);
@@ -847,7 +856,12 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
         {
             const TValue* found = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
             if (ttisnil(found) || uint32_t(nvalue(found)) >= inst->lclass->numberofobjectmembers)
-                luaG_missingmembererror(L, rb, kv);
+            {
+                const TValue* value = luaR_objectmiss(L, rb, kv, cl);
+                setobj2s(L, ra + 1, rb);
+                setobj2s(L, ra, value);
+                return pc;
+            }
             offset = uint32_t(nvalue(found));
         }
 
@@ -1175,6 +1189,13 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
         return pc;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): the trait's copies of the `inherit(traits)` members of the traits it needs
+    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
+    {
+        VM_PROTECT(luaR_resolvetraitcopies(L, classvalue(ra)));
+        return pc;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): the class's qualified implementation of a trait's function, or its value of a
     // trait's scoped field
     bool qualified = LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn));
@@ -1204,30 +1225,30 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the value of a field on the class value
-    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD)
+    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD)
     {
         TValue* name = VM_KV(aux);
         LUAU_ASSERT(ttisstring(name));
-        luaR_addclassfield(L, classvalue(ra), tsvalue(name), rc);
+        luaR_addclassfield(L, classvalue(ra), tsvalue(name), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD);
         return pc;
     }
 
     // Luwu Traits (rfcs/classes/traits.md): the class's compiled copy of a trait's function
-    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_TRAITCOPY)
+    if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)))
     {
         TValue* name = VM_KV(aux);
         LUAU_ASSERT(ttisstring(name) && ttisclass(rc + 1));
         VM_PROTECT_PC();
-        luaR_addcompiledtraitcopy(L, classvalue(ra), classvalue(rc + 1), tsvalue(name), rc);
+        luaR_addcompiledtraitcopy(L, classvalue(ra), classvalue(rc + 1), tsvalue(name), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY);
         return pc;
     }
 
     TValue* membername = VM_KV(aux);
     LUAU_ASSERT(ttisstring(membername));
-    LUAU_ASSERT(LUAU_INSN_B(insn) == 0);
+    LUAU_ASSERT(LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED);
 
     VM_PROTECT_PC();
-    luaR_addclassmember(L, classvalue(ra), tsvalue(membername), rc);
+    luaR_addclassmember(L, classvalue(ra), tsvalue(membername), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED);
 
     return pc;
 }
@@ -1285,29 +1306,6 @@ const Instruction* executeINITTRAITS(lua_State* L, const Instruction* pc, StkId 
     return pc;
 }
 
-// Luwu bundles: LOP_GETTABLEBUNDLE and LOP_SETTABLEBUNDLE for native code (see FALLBACK_TABLEBUNDLE). Kept in step with
-// their VM_CASEs in lvmexecute.cpp, whose slow paths these are.
-const Instruction* executeTABLEBUNDLE(lua_State* L, const Instruction* pc, StkId base, TValue* k)
-{
-    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
-    Instruction insn = *pc++;
-    uint32_t aux = *pc++;
-    StkId ra = VM_REG(LUAU_INSN_A(insn));
-    StkId rb = VM_REG(LUAU_INSN_B(insn));
-    StkId rc = VM_REG(LUAU_INSN_C(insn));
-
-    if (LUAU_INSN_OP(insn) == LOP_SETTABLEBUNDLE)
-    {
-        VM_PROTECT(luaV_settablebundle(L, rb, rc, int(aux), ra));
-    }
-    else
-    {
-        VM_PROTECT(luaV_gettablebundle(L, rb, rc, int(aux), ra));
-    }
-
-    return pc;
-}
-
 // Luwu Destructuring (rfcs/destructuring.md): LOP_GETPOSITIONAL for native code (see FALLBACK_GETPOSITIONAL)
 const Instruction* executeGETPOSITIONAL(lua_State* L, const Instruction* pc, StkId base, TValue* k)
 {
@@ -1360,6 +1358,29 @@ const Instruction* executePOP(lua_State* L, const Instruction* pc, StkId base, T
     StkId rb = VM_REG(LUAU_INSN_B(insn));
 
     VM_PROTECT(luaV_pop(L, ra, rb));
+    return pc;
+}
+
+// Luwu bundles: LOP_GETTABLEBUNDLE and LOP_SETTABLEBUNDLE for native code (see FALLBACK_TABLEBUNDLE). Kept in step with
+// their VM_CASEs in lvmexecute.cpp, whose slow paths these are.
+const Instruction* executeTABLEBUNDLE(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    uint32_t aux = *pc++;
+    StkId ra = VM_REG(LUAU_INSN_A(insn));
+    StkId rb = VM_REG(LUAU_INSN_B(insn));
+    StkId rc = VM_REG(LUAU_INSN_C(insn));
+
+    if (LUAU_INSN_OP(insn) == LOP_SETTABLEBUNDLE)
+    {
+        VM_PROTECT(luaV_settablebundle(L, rb, rc, int(aux), ra));
+    }
+    else
+    {
+        VM_PROTECT(luaV_gettablebundle(L, rb, rc, int(aux), ra));
+    }
+
     return pc;
 }
 

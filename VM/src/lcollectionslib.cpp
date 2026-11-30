@@ -585,7 +585,7 @@ static void addbundleclass(lua_State* L)
         {"__len", bundlelen<Class>, 0, NULL},
         {"__iter", bundleiter<Class>, 0, NULL},
         {"__tostring", bundletostring<Class>, 0, NULL},
-        {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC, NULL},
+        {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE, NULL},
     };
 
     LuauClass* classdef = luaR_newnativeclass(L, kBundleClassNames[Class], members, int(sizeof(members) / sizeof(members[0])), bundleinit);
@@ -1251,7 +1251,7 @@ static const luaR_NativeMember kOrderedMapMembers[] = {
     {"at", orderedmapat, 0},
     {"__len", orderedmaplen, 0},
     {"__iter", orderedmapiter, 0},
-    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
 // Vec and VecDeque store their entries in a storage block (LuauStorage) from the first value on. Its capacity is a power
@@ -1842,8 +1842,8 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"__tostring", vecdequetostring, 0},
     // Luwu Integers (rfcs/integers.md)
     {"tostring", vecdequebytes, 0},
-    {"from", containerfrom<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_STATIC},
-    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC},
+    {"from", containerfrom<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
 // Vec: a growable array. Its head stays 0, so position `p` is slot `p - 1`.
@@ -1995,8 +1995,8 @@ static const luaR_NativeMember kVecMembers[] = {
     {"__tostring", vectostring, 0},
     // Luwu Integers (rfcs/integers.md)
     {"tostring", vecbytes, 0},
-    {"from", containerfrom<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_STATIC},
-    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC},
+    {"from", containerfrom<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
 bool luaR_collectionprep(lua_State* L, StkId ra)

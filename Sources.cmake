@@ -261,6 +261,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/JsonEmitter.h
     Analysis/include/Luau/Linter.h
     Analysis/include/Luau/LuwuOnlyApi.h
+    Analysis/include/Luau/LuaIntegers.h
     Analysis/include/Luau/LValue.h
     Analysis/include/Luau/Metamethods.h
     Analysis/include/Luau/MismatchExplanation.h
@@ -364,6 +365,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/IterativeTypeFunctionTypeVisitor.cpp
     Analysis/src/JsonEmitter.cpp
     Analysis/src/Linter.cpp
+    Analysis/src/LuaIntegers.cpp
     Analysis/src/LValue.cpp
     Analysis/src/MismatchExplanation.cpp
     Analysis/src/MismatchWording.cpp
@@ -755,6 +757,7 @@ if(TARGET Luwu.Serialization)
     target_sources(Luwu.Serialization PRIVATE
     # Public headers
     Serialization/include/luwuserialization.h
+    Serialization/include/Luau/JsoncReader.h
 
     # Internal headers
     Serialization/src/Json.h

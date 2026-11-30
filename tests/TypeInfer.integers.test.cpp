@@ -401,4 +401,43 @@ TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_code")
     checkTypewriting(*this, before, "local h: Small = integer.u8(255) - a", after);
 }
 
+// Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions get an error of their own in a Lua module, instead of an
+// unknown property of `math`
+TEST_CASE_FIXTURE(BuiltinsFixture, "lua_integer_functions_get_an_error_naming_what_to_write")
+{
+    const std::string source = R"(
+--!strict
+local a = math.tointeger(3)
+local b = math.type(1)
+local c = math.floor(1.5)
+local d = math.maxinteger
+)";
+    auto check = [&](const ModuleName& name, Language language)
+    {
+        fileResolver.source[name] = source;
+        configResolver.configFiles[name].language = language;
+        return getFrontend().check(name);
+    };
+
+    CheckResult luwu = check("game/a", Language::Luwu);
+    LUAU_REQUIRE_ERROR_COUNT(3, luwu);
+    for (const TypeError& error : luwu.errors)
+        REQUIRE(get<LuaIntegerUse>(error));
+    CHECK_EQ(get<LuaIntegerUse>(luwu.errors[0])->name, "math.tointeger");
+    CHECK(toString(luwu.errors[2]).find("integer.i64.max") != std::string::npos);
+    CHECK_EQ(luwu.errors[2].location.begin.line, 5);
+
+    CheckResult luau = check("game/b", Language::Luau);
+    LUAU_REQUIRE_ERROR_COUNT(3, luau);
+    for (const TypeError& error : luau.errors)
+    {
+        REQUIRE(get<LuaIntegerUse>(error));
+        CHECK(toString(error).find("Lua 5.1") != std::string::npos);
+    }
+
+    // A Lua module gets the LuaIntegerUse lint instead
+    CheckResult lua = check("game/c", Language::Lua);
+    LUAU_REQUIRE_NO_ERRORS(lua);
+}
+
 TEST_SUITE_END();

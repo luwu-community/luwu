@@ -1906,9 +1906,26 @@ const char* toString(AstClassMemberPlacement placement)
     case AstClassMemberPlacement::Static:
         return "static";
     case AstClassMemberPlacement::TraitOnly:
-        return "traitonly";
+        return "own";
     case AstClassMemberPlacement::Default:
         break;
+    }
+
+    return nullptr;
+}
+
+const char* toString(AstClassInheritWord word)
+{
+    switch (word)
+    {
+    case AstClassInherit_Own:
+        return "own";
+    case AstClassInherit_Classes:
+        return "classes";
+    case AstClassInherit_Objects:
+        return "objects";
+    case AstClassInherit_Traits:
+        return "traits";
     }
 
     return nullptr;
@@ -1960,6 +1977,45 @@ AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
 
     bool takesSelf = method.function->args.size > 0 && method.function->args.data[0]->name == "self";
     return takesSelf ? AstClassMemberPlacement::Shared : AstClassMemberPlacement::Static;
+}
+
+uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern, bool isField)
+{
+    if (pattern)
+        return pattern->bits;
+
+    const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+
+    switch (placement)
+    {
+    case AstClassMemberPlacement::Static:
+        return onValue;
+    case AstClassMemberPlacement::TraitOnly:
+        return AstClassInherit_Own;
+    case AstClassMemberPlacement::Shared:
+        return onValue | AstClassInherit_Objects;
+    case AstClassMemberPlacement::Default:
+        break;
+    }
+
+    return isField ? AstClassInherit_Objects : onValue | AstClassInherit_Objects;
+}
+
+uint8_t classPlacementBits(const AstClassProperty& prop)
+{
+    return classPlacementBits(prop.placement, prop.inheritPattern, /* isField */ true);
+}
+
+uint8_t classPlacementBits(const AstClassMethod& method)
+{
+    return classPlacementBits(effectivePlacement(method), method.inheritPattern, /* isField */ false);
+}
+
+bool isObjectField(const AstClassProperty& prop)
+{
+    uint8_t bits = classPlacementBits(prop);
+    bool perObject = (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
+    return perObject && !prop.scopedLocation && !prop.qualifiedTrait;
 }
 
 bool isValueMetamethod(const AstClassMethod& method)
