@@ -411,11 +411,14 @@ private:
                 field = shallowClone(field);
             for (auto& [_, function] : t->traitInfo->scopedMembers)
                 function = shallowClone(function);
-            for (auto& [_, function] : t->traitInfo->selfFunctions)
+            for (auto* functions : {&t->traitInfo->selfFunctions, &t->traitInfo->scopedSelfFunctions})
             {
-                function.generic = shallowClone(function.generic);
-                if (function.selfType)
-                    function.selfType = shallowClone(function.selfType);
+                for (auto& [_, function] : *functions)
+                {
+                    function.generic = shallowClone(function.generic);
+                    if (function.selfType)
+                        function.selfType = shallowClone(function.selfType);
+                }
             }
         }
 

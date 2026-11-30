@@ -2308,25 +2308,28 @@ static l_noret luaR_scopedplacementerror(lua_State* L, const LuauClass* classdef
 void luaR_addqualified(lua_State* L, LuauClass* classdef, const TValue* trait, TString* name, const TValue* value, int form)
 {
     bool isfield = form != LBC_NEWCLASSMEMBER_QUALIFIED;
-    LUAU_ASSERT(!classdef->istrait);
     // an implementation is a function (a C one from lua_setqualified), and a per-object field's value is the class's
     // object slot that holds it
     LUAU_ASSERT(isfield || ttisfunction(value));
     LUAU_ASSERT(form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD || ttisnumber(value));
+    // a trait gives a needed trait's scoped field one value on its classes (the parser refuses one in each object)
+    LUAU_ASSERT(!classdef->istrait || form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD);
 
-    // The chunk that declares the class ran again. The class constant is shared, and already implements its traits.
-    if (!classdef->traitspending)
+    // The chunk that declares the class ran again. The class constant is shared, and already implements its traits. A
+    // trait's versions are checked against its `needs` when a class implements it, and a run again replaces them.
+    if (!classdef->istrait && !classdef->traitspending)
         return;
 
+    const char* kind = classdef->istrait ? "trait" : "class";
     if (!ttisclass(trait) || !classvalue(trait)->istrait)
-        luaG_runerror(L, "'%s' in class '%s' is qualified with a %s instead of a trait", getstr(name), getstr(classdef->name), luaT_objtypename(L, trait));
+        luaG_runerror(L, "'%s' in %s '%s' is qualified with a %s instead of a trait", getstr(name), kind, getstr(classdef->name), luaT_objtypename(L, trait));
 
     // A scoped field gets a value, and a function an implementation
     const LuauClass* traitdef = classvalue(trait);
     const TValue* offset = luaR_qualifiedoffset(traitdef, name);
     bool scopedfield = !ttisnil(offset) && luaR_isscopedfield(traitdef, uint32_t(nvalue(offset)));
     if (isfield && !scopedfield)
-        luaG_runerror(L, "trait '%s' has no scoped field '%s' for class '%s' to set", getstr(traitdef->name), getstr(name), getstr(classdef->name));
+        luaG_runerror(L, "trait '%s' has no scoped field '%s' for %s '%s' to set", getstr(traitdef->name), getstr(name), kind, getstr(classdef->name));
     if (!isfield && scopedfield)
         luaG_runerror(
             L, "'%s' is a scoped field of trait '%s': write '%s.%s = value'", getstr(name), getstr(traitdef->name), getstr(traitdef->name), getstr(name)
@@ -2340,9 +2343,13 @@ void luaR_addqualified(lua_State* L, LuauClass* classdef, const TValue* trait, T
     }
     else
     {
-        // a qualified implementation is the class's code
+        // a qualified implementation is the class's code, or the trait's until a class copies it
         luaR_stamptraitcopy(L, clvalue(value), classdef);
     }
+
+    // A trait's version is checked here, since nothing checks it later against the trait's own declaration
+    if (classdef->istrait && (traitdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FINAL))
+        luaG_runerror(L, "'%s' is final in trait '%s' and can't be overridden", getstr(name), getstr(traitdef->name));
 
     // the compiler gives each per-object value an unnamed slot of the class's own fields
     LUAU_ASSERT(form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD || (uint32_t(nvalue(value)) < classdef->numberofinstancemembers &&
@@ -2490,6 +2497,38 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
         return false;
     };
 
+    // The version of `trait`'s scoped member `name` that another trait the class implements provides (`function Json.detect`
+    // in a trait that needs Json), or NULL. Two traits that provide it make the class choose by implementing it itself.
+    auto providedbytrait = [&](const LuauClass* trait, TString* name) -> const TValue*
+    {
+        const TValue* found = NULL;
+        const LuauClass* provider = NULL;
+        for (int i = 0; i < numtraits; i++)
+        {
+            LuauClass* other = traitat(i);
+            LuaTable* names = other == trait ? NULL : luaR_qualifiedtable(L, other, trait, false);
+            const TValue* value = names ? luaH_getstr(names, name) : luaO_nilobject;
+            if (ttisnil(value))
+                continue;
+
+            if (found)
+                luaG_runerror(
+                    L,
+                    "class '%s' gets '%s.%s' from both '%s' and '%s'; implement it in the class to choose",
+                    getstr(classdef->name),
+                    getstr(trait->name),
+                    getstr(name),
+                    getstr(provider->name),
+                    getstr(other->name)
+                );
+
+            found = value;
+            provider = other;
+        }
+
+        return found;
+    };
+
     // The qualified implementations: each names a function of a trait the class implements
     for (int i = 0; classdef->qualified && i < sizenode(classdef->qualified); i++)
     {
@@ -2540,6 +2579,7 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
             bool expected = (flags & LBC_CLASSMEMBER_EXPECTED) != 0;
             LuaTable* names = luaR_qualifiedtable(L, classdef, trait, false);
             bool implementedhere = names && !ttisnil(luaH_getstr(names, name));
+            const TValue* provided = implementedhere ? NULL : providedbytrait(trait, name);
 
             if (implementedhere && (flags & LBC_CLASSMEMBER_EXPECTTRAIT))
                 luaG_runerror(
@@ -2555,7 +2595,7 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
 
             // A trait the class reaches through `needs` leaves its scoped expectations to the traits that need it
             bool listed = uint32_t(i) < nlisted;
-            bool missing = expected && !implementedhere && listed && !(flags & LBC_CLASSMEMBER_OPTIONAL);
+            bool missing = expected && !implementedhere && !provided && listed && !(flags & LBC_CLASSMEMBER_OPTIONAL);
             if (missing)
                 luaG_runerror(
                     L,
@@ -2580,6 +2620,32 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
                 // `Trait:Self.name` still runs the default
                 if (!expected && !isfield)
                     luaR_addtraitdefaultcopy(L, classdef, trait, off);
+                continue;
+            }
+
+            // Another trait's version is the class's, stamped with the class like a copy of a default
+            if (provided)
+            {
+                names = luaR_qualifiedtable(L, classdef, trait, true);
+                if (isfield)
+                {
+                    setobj2t(L, luaH_setstr(L, names, name), provided);
+                    luaC_barriert(L, names, provided);
+                    continue;
+                }
+
+                if (!expected)
+                    luaR_addtraitdefaultcopy(L, classdef, trait, off);
+
+                Closure* providedcopy = luaR_classtraitfunction(L, classdef, provided);
+                luaD_checkstack(L, 1);
+                setclvalue(L, L->top, providedcopy);
+                L->top++;
+                luaR_stamptraitcopy(L, providedcopy, classdef);
+                names = luaR_qualifiedtable(L, classdef, trait, true);
+                setclvalue(L, luaH_setstr(L, names, name), providedcopy);
+                luaC_barriert(L, names, L->top - 1);
+                L->top--;
                 continue;
             }
 
