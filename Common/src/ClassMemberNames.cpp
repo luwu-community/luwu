@@ -54,6 +54,9 @@ const ClassMemberName kNames[] = {
     // The one field name that starts with `__`, in any placement. It's private, so only the class decides whether it's ok.
     {"__ok", ClassMemberNameKind::Field, kBoth, ClassMemberNamePlacement::Shared, kAnyPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Private},
 
+    // Luwu opaque values: `class.Opaque`'s mark, which classes get by implementing it
+    {"__opaque", ClassMemberNameKind::BuiltinTraitField, ClassMemberName_InTraits, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Private},
+
     // What the compiler writes: a class's computed field defaults and its trait initialization without an `__init`, and a
     // trait's initializer and `needs` list. A trait's are the VM's, which implementing classes don't get.
     {"__defaults", ClassMemberNameKind::Internal, ClassMemberName_InClasses, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
