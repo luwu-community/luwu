@@ -1604,6 +1604,14 @@ static void analyzeBytecodeTypesPass(
                 bcType.result = regTags[ra];
                 break;
             }
+            case LOP_OKTEST:
+            {
+                // Luwu ok operators: A gets whether B is ok
+                int ra = LUAU_INSN_A(*pc);
+                regTags[ra] = LBC_TYPE_BOOLEAN;
+                bcType.result = regTags[ra];
+                break;
+            }
             case LOP_GETOBJECTMEMBER:
             {
                 // Luwu Classes (rfcs/classes): the member's type is unknown here, like GETTABLEKS's result
@@ -1721,6 +1729,9 @@ static void visitBytecodeRegWrites(const IrFunction& function, const std::vector
         break;
     case LOP_RESULTGET:
         visit(ra, uint8_t(LBC_TYPE_ANY));
+        break;
+    case LOP_OKTEST:
+        visit(ra, uint8_t(LBC_TYPE_BOOLEAN));
         break;
     case LOP_NAMECALL:
     case LOP_NAMECALLUDATA:

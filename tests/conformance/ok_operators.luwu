@@ -1,0 +1,645 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing ok operators")
+
+-- `nil` and `none` aren't ok, and every other primitive is: `false` included, unlike `or`
+do
+    assert((nil ? 1) == 1)
+    assert((none ? 2) == 2)
+    assert((false ? 3) == false)
+    assert((0 ? 4) == 0)
+    assert(("" ? 5) == "")
+
+    const t = {}
+    assert((t ? 6) == t)
+end
+
+-- the right side only runs when the left isn't ok, and `?` groups to the right, testing each value once
+do
+    local calls = 0
+    local function count(v: unknown): unknown
+        calls += 1
+        return v
+    end
+
+    assert((1 ? count(2)) == 1)
+    assert(calls == 0)
+
+    assert((count(nil) ? count(nil) ? count("c")) == "c")
+    assert(calls == 3)
+
+    -- `?` binds looser than `or`
+    assert((nil or false ? "x") == false)
+    assert((nil or nil ? "x") == "x")
+end
+
+-- a failed step skips the rest of its chain, calls and their arguments included, and the chain gives the value it tested
+do
+    local ran = false
+    local function mark(): number
+        ran = true
+        return 1
+    end
+
+    const t = { a = { b = { c = 3 } }, f = function(self, n) return n * 2 end }
+    const missing = nil
+
+    assert(t?.a?.b.c == 3)
+    assert(t?.a.b?.c == 3)
+    assert(t?["a"]?.b.c == 3)
+    assert(t?:f(4) == 8)
+    assert(missing?.a.b.c == nil)
+    assert(missing?:f(mark()) == nil)
+    assert(missing?[mark()] == nil)
+    assert(not ran)
+
+    -- a later step's failure gives that step's value
+    assert(t?.nothere?.b.c == nil)
+    assert(t.a?.zzz?.c == nil)
+
+    const n = none
+    assert(n?.a == none)
+
+    -- parentheses end a chain
+    assert(not pcall(function()
+        return (missing?.a).b
+    end))
+
+    -- a chain ending in a call truncates it to its first value, as `or` does
+    local function two(): (number, number)
+        return 1, 2
+    end
+    const holder = { two = two }
+    assert(select("#", holder?.two()) == 1)
+end
+
+-- chains and `?` in conditions, loops, tables and arguments
+do
+    const config = { port = 80 }
+    const empty = nil
+
+    if config?.port then
+        assert(true)
+    else
+        assert(false)
+    end
+
+    assert(not empty?.port)
+
+    local count = 0
+    const items = { { v = 1 }, nil, { v = 3 } }
+    for i = 1, 3 do
+        count += (items[i])?.v ? 0
+    end
+    assert(count == 4)
+
+    const built = { config?.port ? 1, empty?.port ? 2 }
+    assert(built[1] == 80 and built[2] == 2)
+end
+
+-- `?=` assigns only when the target isn't ok, and evaluates the target's table and key once
+do
+    local x = nil
+    x ?= 1
+    x ?= 2
+    assert(x == 1)
+
+    local flag = false
+    flag ?= true
+    assert(flag == false)
+
+    local keys = 0
+    local function key(): string
+        keys += 1
+        return "k"
+    end
+
+    const t = {}
+    t[key()] ?= "first"
+    t[key()] ?= "second"
+    assert(t.k == "first")
+    assert(keys == 2)
+
+    t.n ?= none
+    t.n ?= 5
+    assert(t.n == 5)
+
+    local evaluated = false
+    local y = 0
+    y ?= (function()
+        evaluated = true
+        return 1
+    end)()
+    assert(y == 0 and not evaluated)
+
+    -- an upvalue
+    local cached = nil
+    local function get(): string
+        cached ?= "made"
+        return cached
+    end
+    assert(get() == "made")
+    cached = "changed"
+    assert(get() == "changed")
+end
+
+-- a class decides with `__ok`, a boolean field or a method, which `?` reads even when it's private
+class Request
+    public done = false
+    private __ok = false
+
+    public function finish(self)
+        self.__ok = true
+    end
+
+    public function response(self): string
+        return "response"
+    end
+end
+
+class Even(public const n: number)
+    private function __ok(self): boolean
+        return self.n % 2 == 0
+    end
+end
+
+class NotOk
+    private static __ok = false
+end
+
+local countedtests = 0
+class Counted
+    private function __ok(self): boolean
+        countedtests += 1
+        return true
+    end
+
+    public function get(self): number
+        return 7
+    end
+end
+
+do
+    const request = Request()
+    assert((request ? "fallback") == "fallback")
+    assert(request?:response() == request)
+
+    request:finish()
+    assert((request ? "fallback") == request)
+    assert(request?:response() == "response")
+
+    assert((Even(2) ? "odd") ~= "odd")
+    assert((Even(3) ? "odd") == "odd")
+
+    -- an object method `__ok` tests objects, not the class value
+    assert((Even ? "class") == Even)
+
+    -- the class value reads its static member, and its objects have no `__ok`
+    assert((NotOk ? "class") == "class")
+    const object = NotOk()
+    assert((object ? "object") == object)
+
+    -- a function `__ok` is called once for each test
+    assert(Counted()?:get() == 7)
+    assert(countedtests == 1)
+end
+
+-- an `__ok` that isn't a boolean or a function returning one is an error
+class BadField
+    private __ok = 1
+end
+
+class BadMethod
+    private function __ok(self)
+        return 1
+    end
+end
+
+do
+    local ok, message = pcall(function()
+        return BadField() ? 1
+    end)
+    assert(not ok and string.find(message, "'__ok' must be a boolean or a function, got number", 1, true))
+
+    ok, message = pcall(function()
+        return BadMethod() ? 1
+    end)
+    assert(not ok and string.find(message, "'__ok' must return a boolean, got number", 1, true))
+end
+
+-- a userdata or a table decides with its metatable's `__ok`
+do
+    const proxy = newproxy(true)
+    getmetatable(proxy).__ok = false
+    assert((proxy ? "fallback") == "fallback")
+
+    getmetatable(proxy).__ok = function(self)
+        return self == proxy
+    end
+    assert((proxy ? "fallback") == proxy)
+
+    const t = setmetatable({}, { __ok = false })
+    assert((t ? "fallback") == "fallback")
+end
+
+-- an `Err` and the error variants aren't ok, so `?` reads a result
+do
+    const function parse(text: string): number
+        return tonumber(text) or error("not a number")
+    end
+
+    assert(((try parse("12")) ? "fallback").value == 12)
+    assert(((try parse("x")) ? "fallback") == "fallback")
+    assert((try parse("12"))?.value == 12)
+    assert(class.isinstance((try parse("x"))?.value, Err))
+
+    assert((Error.NotFound("path") ? "fallback") == "fallback")
+    assert((Some(1) ? "fallback") ~= "fallback")
+end
+
+-- `?` binds looser than every binary operator and groups to the right
+do
+    assert((nil ? false or "y") == "y")
+    assert((1 ? nil or 2) == 1)
+    assert((true and nil ? "z") == "z")
+    assert((nil ? 1 + 2) == 3)
+    assert(((nil ? 1) + 2) == 3)
+    assert((2 + (nil ? 1)) == 3)
+    assert(("a" .. (nil ? "b")) == "ab")
+    assert((5 ? 1 == 2) == 5)
+    assert(((5 ? 1) == 2) == false)
+
+    -- arithmetic runs before the test, so `1 + nil` raises
+    assert(not pcall(function()
+        return 1 + nil ? 5
+    end))
+
+    -- unary operators bind tighter than `?`
+    assert((not nil ? 1) == true)
+    assert(#(nil ? { 1, 2 }) == 2)
+    assert(-(nil ? 3) == -3)
+
+    -- an if-else expression on the right
+    const pick = true
+    assert((nil ? if pick then "yes" else "no") == "yes")
+
+    -- a fallback that's a number or a long string
+    assert((nil ? 0.5) == 0.5)
+    assert((nil ? [[a]]) == "a")
+
+    -- a method call on a coalesced value needs parentheses
+    const word = "abc"
+    assert((nil ? word):upper() == "ABC")
+end
+
+-- right grouping tests each value once, and explicit parentheses group to the left
+local tests = 0
+class Tested
+    private function __ok(self): boolean
+        tests += 1
+        return true
+    end
+end
+
+do
+    const tested = Tested()
+    assert((nil ? tested ? "c") == tested)
+    assert(tests == 1)
+
+    tests = 0
+    assert(((nil ? tested) ? "c") == tested)
+    assert(tests == 1)
+
+    tests = 0
+    assert(((tested ? nil) ? "c") == tested)
+    assert(tests == 2)
+end
+
+-- chains and coalescing nest inside each other
+do
+    const t = { a = { b = 2 }, f = function(self, n) return n + 1 end }
+    const missing = nil
+
+    assert((t?.zzz ? t.a)?.b == 2)
+    assert((missing ? t?.a?.b) == 2)
+    assert(((missing?.a ? t)?.a ? 0).b == 2)
+    assert(t?:f(missing?.a ? 10) == 11)
+    assert((missing?.a?.b ? t?.a?.b ? 0) == 2)
+
+    -- a chain in parentheses ends at the parenthesis, and the outer step tests its value
+    assert((t?.a)?.b == 2)
+    assert((t?.zzz?.b)?.c == nil)
+
+    -- a number is ok, so a step past one indexes it
+    assert(not pcall(function()
+        return (t?.a?.b)?.c
+    end))
+    assert(((missing?.a)?.b) == nil)
+    assert(not pcall(function()
+        return (t?.zzz).b
+    end))
+end
+
+-- each step reads `__ok` again, so a step that changes it changes the steps after it
+class Toggle
+    private __ok = true
+    public log: { string } = {}
+
+    public function off(self): Toggle
+        self.__ok = false
+        table.insert(self.log, "off")
+        return self
+    end
+
+    public function note(self, what: string): Toggle
+        table.insert(self.log, what)
+        return self
+    end
+
+    public function on(self)
+        self.__ok = true
+    end
+
+    public function isok(self): boolean
+        return self.__ok
+    end
+end
+
+local order = {}
+class Logged
+    private function __ok(self): boolean
+        table.insert(order, "test")
+        return true
+    end
+
+    public function call(self, v: unknown): Logged
+        return self
+    end
+end
+
+class Raises
+    private function __ok(self): boolean
+        error("nope")
+    end
+end
+
+do
+    const toggle = Toggle()
+    assert(toggle?:off()?:note("after") == toggle)
+    assert(#toggle.log == 1 and toggle.log[1] == "off")
+
+    toggle:on()
+    assert(toggle?:note("a")?:note("b") == toggle)
+    assert(toggle.log[2] == "a" and toggle.log[3] == "b")
+
+    -- the step's arguments run after its test
+    const function arg(): number
+        table.insert(order, "arg")
+        return 1
+    end
+    Logged()?:call(arg())
+    assert(order[1] == "test" and order[2] == "arg")
+
+    -- a userdata's metatable changed partway through a chain
+    const proxy = newproxy(true)
+    const meta = getmetatable(proxy)
+    meta.__ok = true
+    meta.__index = function(self, key)
+        if key == "close" then
+            meta.__ok = false
+            return proxy
+        end
+        return key
+    end
+    assert(proxy?.close?.anything == proxy)
+    meta.__ok = true
+    assert(proxy?.name == "name")
+
+    -- an error from `__ok` partway through a chain stops it
+    local later = false
+    const holder = { r = Raises() }
+    assert(not pcall(function()
+        return holder?.r?.x ? (function()
+            later = true
+            return 1
+        end)()
+    end))
+    assert(not later)
+
+    -- a coalesce's right side changing `__ok` doesn't test the left side again
+    toggle:off()
+    assert((toggle ? toggle:note("right"):isok()) == false)
+end
+
+-- a table is ok unless its metatable's `__ok` says otherwise, and `false` is ok
+do
+    -- `__ok` as a boolean or a function, read every time
+    const meta = { __ok = false }
+    const t = setmetatable({ x = 1 }, meta)
+    assert((t ? "fallback") == "fallback")
+    assert(t?.x == t)
+    meta.__ok = true
+    assert((t ? "fallback") == t)
+    assert(t?.x == 1)
+
+    local reads = 0
+    const counted = setmetatable({}, {
+        __ok = function(self)
+            reads += 1
+            return rawget(self, "ready") == true
+        end,
+        __index = function(_, key)
+            return key .. "!"
+        end,
+    })
+    assert((counted ? "fallback") == "fallback")
+    counted.ready = true
+    assert(counted?.name == "name!")
+    assert(reads == 2)
+
+    -- a table without a metatable, or whose metatable has no `__ok`, is ok, and a raw `__ok` field isn't read
+    const plain = {}
+    assert((plain ? "fallback") == plain)
+    const raw = { __ok = false }
+    assert((raw ? "fallback") == raw)
+    const indexed = setmetatable({}, { __index = { __ok = false } })
+    assert((indexed ? "fallback") == indexed)
+
+    -- a not-ok table in a chain, in `?=` and as a bad `__ok`
+    const holder = { inner = setmetatable({ v = 3 }, { __ok = false }) }
+    assert(holder?.inner?.v == holder.inner)
+    holder.inner ?= { v = 4 }
+    assert(holder.inner.v == 4)
+    local ok, message = pcall(function()
+        return setmetatable({}, { __ok = 1 }) ? 1
+    end)
+    assert(not ok and string.find(message, "'__ok' must be a boolean or a function, got number", 1, true))
+
+    -- many tables through one native test
+    local kept = 0
+    const mixed = { {}, setmetatable({}, { __ok = false }), setmetatable({}, {}), setmetatable({}, { __ok = true }) }
+    for _ = 1, 50 do
+        for i = 1, 4 do
+            if mixed[i] ? nil then
+                kept += 1
+            end
+        end
+    end
+    assert(kept == 150)
+
+    const flags = { off = false }
+    assert(flags?.off == false)
+    assert(not pcall(function()
+        return flags?.off?.x
+    end))
+    assert((flags.off ? "x") == false)
+
+    -- `?=` reads the field through `__index` and writes through `__newindex` only when the read isn't ok
+    local gets = 0
+    local sets = 0
+    const store = {}
+    const proxied = setmetatable({}, {
+        __index = function(_, key)
+            gets += 1
+            return store[key]
+        end,
+        __newindex = function(_, key, value)
+            sets += 1
+            store[key] = value
+        end,
+    })
+    proxied.k ?= 1
+    proxied.k ?= 2
+    assert(store.k == 1 and gets == 2 and sets == 1)
+
+    -- a nil key reads nil from a table
+    assert(({})?[nil ? "k"] == nil)
+end
+
+-- like `or`, `?` and chains truncate a call or `...` to its first value
+do
+    local function two(): (number, number)
+        return 5, 6
+    end
+    local function nothing_then(): (nil, number)
+        return nil, 2
+    end
+    local function pairs_of_tables(): ({ x: number }, { x: number })
+        return { x = 1 }, { x = 2 }
+    end
+
+    assert((two() ? 1) == 5)
+    assert(select("#", two() ? 1) == 1)
+    assert((nothing_then() ? 1) == 1)
+    assert(select("#", nil ? two()) == 1)
+    assert(pairs_of_tables()?.x == 1)
+    assert(select("#", pairs_of_tables()?.x) == 1)
+    assert(#{ pairs_of_tables()?.x } == 1)
+    assert(#{ nil ? two() } == 1)
+
+    const missing = nil
+    assert(select("#", missing?.x) == 1)
+
+    -- parentheses around a call already give one value
+    assert(select("#", (two())) == 1)
+    assert(((nothing_then()) ? 9) == 9)
+
+    local function first(...): unknown
+        return ... ? "none"
+    end
+    assert(first() == "none")
+    assert(first(1, 2) == 1)
+    assert(first(nil, 2) == "none")
+
+    local function count(...): number
+        return select("#", ...)
+    end
+    assert(count(nil ? two()) == 1)
+    assert(count(two() ? 0, two()) == 3)
+
+    local x = nil
+    x ?= two()
+    assert(x == 5)
+end
+
+-- the operators in a hot loop, which native code runs
+do
+    const values = { 1, nil, 3, nil, 5 }
+    local sum = 0
+    for _ = 1, 100 do
+        for i = 1, 5 do
+            sum += values[i] ? 10
+        end
+    end
+    assert(sum == 2900)
+
+    const request = Request()
+    local misses = 0
+    for _ = 1, 100 do
+        if request?:response() == request then
+            misses += 1
+        end
+    end
+    assert(misses == 100)
+end
+
+-- `x?` written against its value is true when the value is ok
+class FalseOk
+    private __ok = false
+end
+
+do
+    assert(nil? == false)
+    assert(none? == false)
+    assert(1? == true)
+    assert(false? == true)
+    assert(FalseOk()? == false)
+    assert((Err("e"))? == false)
+    assert(Ok(1)? == true)
+
+    const t = { a = { b = nil } }
+    assert(t?.a? == true)
+    assert(t?.a?.b? == false)
+
+    local calls = 0
+    local function count(): number
+        calls += 1
+        return calls
+    end
+    assert(count()? and calls == 1)
+end
+
+-- a class or trait value tests the `__ok` its placement puts on it, and a function only when objects can't read it
+trait SharedNotOk
+    private shared __ok = false
+end
+trait PatternNotOk
+    private inherit(own & traits & classes & objects) __ok = false
+end
+trait NeedsPatternNotOk needs PatternNotOk
+end
+trait ObjectsNotOk
+    private inherit(classes & objects) __ok = false
+end
+class FromSharedNotOk implements SharedNotOk
+end
+class MethodNotOk
+    private function __ok(self)
+        return false
+    end
+end
+class StaticNotOk
+    private static __ok = false
+end
+
+do
+    local function isok(value: unknown): boolean
+        return (value ? "not ok") ~= "not ok"
+    end
+
+    assert(not isok(SharedNotOk) and not isok(PatternNotOk) and not isok(NeedsPatternNotOk))
+    assert(isok(ObjectsNotOk) and not isok(FromSharedNotOk) and not isok(FromSharedNotOk()))
+    assert(isok(MethodNotOk) and not isok(MethodNotOk()))
+    assert(not isok(StaticNotOk) and isok(StaticNotOk()))
+end
+
+return "OK"
