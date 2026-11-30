@@ -6,6 +6,7 @@
 #include "lobject.h"
 #include "lstate.h"
 #include "lclass.h"
+#include "lgc.h"
 #include "lualib.h"
 #include "luacode.h"
 #include "luacodegen.h"
@@ -6339,6 +6340,20 @@ static std::string newNativeClassError(lua_State* L, const NativeClassCall& call
     return message;
 }
 
+// Builds a class of 15 methods from a C function, whose frame has only the room every C function gets (LUA_MINSTACK)
+static int newManyMethodClass(lua_State* L)
+{
+    static const char* const names[] = {"m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15"};
+    lua_ClassMember members[15];
+    for (int i = 0; i < 15; i++)
+    {
+        members[i] = {names[i], LUA_CLASSMEMBER_METHOD};
+        lua_pushcfunction(L, nativeCounterZero, names[i]);
+    }
+    lua_newclass(L, "@test/stack", "Many", members, 15, 0);
+    return 1;
+}
+
 // Luwu Native Classes (rfcs/native-classes.md): a class an embedder builds through lua_newclass is a class like any other
 TEST_CASE("NativeClassesCApi")
 {
@@ -6409,6 +6424,13 @@ TEST_CASE("NativeClassesCApi")
         CHECK(strstr(lua_tostring(L, -1), "@test/counting.Counter expected") != nullptr);
     }
 
+    SUBCASE("Building a class needs no stack room past its functions")
+    {
+        lua_pushcfunction(L, newManyMethodClass, "newManyMethodClass");
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK(lua_isclass(L, -1));
+    }
+
     SUBCASE("Bad names, namespaces and members raise")
     {
         const lua_ClassMember none[] = {{"x", LUA_CLASSMEMBER_FIELD}};
@@ -6433,6 +6455,129 @@ TEST_CASE("NativeClassesCApi")
         const lua_ClassMember constMethod[] = {{"x", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_CONST}};
         CHECK(newNativeClassError(L, {"@test/bad", "E", constMethod, 1}).find("can't be const") != std::string::npos);
     }
+}
+
+// Reads field slot 1 of its argument from C, for ClassFieldSlotsFromC's Vec check
+static int readFirstFieldSlot(lua_State* L)
+{
+    lua_getfieldslot(L, 1, 1);
+    return 1;
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): C code reads and writes an object's fields by slot, private and const ones
+// included, which is how a format serializes a class it doesn't know
+TEST_CASE("ClassFieldSlotsFromC")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        class Point
+            public x = 1
+            private secret = "hidden"
+            public const label = "p"
+
+            public function reveal(self)
+                return self.secret
+            end
+        end
+
+        class Sealed implements class.Opaque
+            public y = 2
+        end
+
+        return Point(), Sealed(), collections.Vec()
+    )";
+    REQUIRE(runNativeClassSource(L, source, 3) == LUA_OK);
+    int point = lua_absindex(L, -3);
+    int sealed = lua_absindex(L, -2);
+    int vec = lua_absindex(L, -1);
+
+    REQUIRE(lua_getfieldcount(L, point) == 3);
+    lua_pushnumber(L, 1);
+    CHECK(lua_getfieldcount(L, -1) == 0);
+    lua_pop(L, 1);
+
+    const char* names[] = {"x", "secret", "label"};
+    const int flags[] = {LUA_CLASSMEMBER_FIELD, LUA_CLASSMEMBER_PRIVATE, LUA_CLASSMEMBER_CONST};
+    for (int slot = 1; slot <= 3; slot++)
+    {
+        CHECK(lua_getfieldinfo(L, point, slot) == flags[slot - 1]);
+        CHECK(strcmp(lua_tostring(L, -1), names[slot - 1]) == 0);
+        lua_pop(L, 1);
+    }
+    CHECK(lua_getfieldinfo(L, point, 4) == -1);
+    CHECK(lua_getfieldinfo(L, point, 0) == -1);
+
+    CHECK(lua_getfieldslot(L, point, 1) == LUA_TNUMBER);
+    CHECK(lua_tonumber(L, -1) == 1);
+    lua_pop(L, 1);
+
+    // C writes private and const fields, and Luwu code sees the writes
+    lua_pushliteral(L, "changed");
+    lua_setfieldslot(L, point, 2);
+    lua_pushliteral(L, "q");
+    lua_setfieldslot(L, point, 3);
+    lua_getfield(L, point, "reveal");
+    lua_pushvalue(L, point);
+    lua_call(L, 1, 1);
+    CHECK(strcmp(lua_tostring(L, -1), "changed") == 0);
+    lua_pop(L, 1);
+    lua_getfield(L, point, "label");
+    CHECK(strcmp(lua_tostring(L, -1), "q") == 0);
+    lua_pop(L, 1);
+
+    CHECK(!lua_isopaque(L, point));
+    CHECK(lua_isopaque(L, sealed));
+
+    // a container's storage isn't a field
+    lua_pushcfunction(L, readFirstFieldSlot, "readFirstFieldSlot");
+    lua_pushvalue(L, vec);
+    CHECK(lua_pcall(L, 1, 1, 0) != LUA_OK);
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the table of registered ids is made by the first lua_newclass, which can run
+// while a collection is in progress. The collection must keep it.
+TEST_CASE("NativeClassIdsSurviveACollectionInProgress")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    // into the middle of a cycle, past the point where the roots were marked
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    for (int step = 0; step < 10000 && L->global->gcstate != GCSpropagate; step++)
+        lua_gc(L, LUA_GCSTEP, 0);
+    REQUIRE(L->global->gcstate == GCSpropagate);
+
+    const lua_ClassMember members[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+    lua_newclass(L, "@test/gc", "First", members, 1, 0);
+    lua_pop(L, 1);
+
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+
+    lua_newclass(L, "@test/gc", "Second", members, 1, 0);
+    lua_pop(L, 1);
+
+    // the first id is still registered
+    lua_pushcfunction(L, newNativeClassFromCall, "newNativeClassFromCall");
+    NativeClassCall again = {"@test/gc", "First", members, 1};
+    lua_pushlightuserdata(L, &again);
+    REQUIRE(lua_pcall(L, 1, 1, 0) != LUA_OK);
+    CHECK(strstr(lua_tostring(L, -1), "already registered") != nullptr);
 }
 
 // The classes NativeTraitsCApi's `Described.__implemented` was called with, by name
@@ -6481,6 +6626,14 @@ static int nativeTraitQualifiedDescribe(lua_State* L)
     return 1;
 }
 
+// Encoded's scoped `encode(self)`: the object's `name` field, tagged
+static int nativeTraitEncode(lua_State* L)
+{
+    lua_getfield(L, 1, "name");
+    lua_pushfstring(L, "encoded %s", lua_tostring(L, -1));
+    return 1;
+}
+
 // Labeled's `needs`: the trait in its upvalue
 static int nativeTraitNeeds(lua_State* L)
 {
@@ -6490,6 +6643,61 @@ static int nativeTraitNeeds(lua_State* L)
 
 // Luwu Native Classes (rfcs/native-classes.md): a trait an embedder builds through lua_newtrait gives the classes that
 // implement it its C functions, whether they're written in Luwu or C
+static int newSharedNameTrait(lua_State* L)
+{
+    const lua_ClassMember members[] = {
+        {"kind", LUA_CLASSMEMBER_STATIC},
+        {"kind", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
+    };
+    lua_pushcfunction(L, nativeTraitKind, "kind");
+    lua_pushcfunction(L, nativeTraitTitle, "kind");
+    lua_newtrait(L, "@test/traits", "Tagged", members, 2);
+    return 1;
+}
+
+static int newDuplicateMemberTrait(lua_State* L)
+{
+    const lua_ClassMember members[] = {
+        {"kind", LUA_CLASSMEMBER_STATIC},
+        {"kind", LUA_CLASSMEMBER_METHOD},
+    };
+    lua_pushcfunction(L, nativeTraitKind, "kind");
+    lua_pushcfunction(L, nativeTraitTitle, "kind");
+    lua_newtrait(L, "@test/traits", "Twice", members, 2);
+    return 1;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a native trait's scoped member may share an unscoped one's name, like a Luwu trait's
+TEST_CASE("NativeTraitsShareNamesWithScopedMembers")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(L, newSharedNameTrait, "newSharedNameTrait");
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+    lua_setglobal(L, "Tagged");
+
+    const char* source = R"(
+        class Item implements Tagged
+        end
+        return Tagged.kind(), Item():Tagged:kind()
+    )";
+    REQUIRE(runNativeClassSource(L, source, 2) == LUA_OK);
+    CHECK_EQ(std::string(lua_tostring(L, -2)), "described");
+    CHECK_EQ(std::string(lua_tostring(L, -1)), "gadget");
+    lua_pop(L, 2);
+
+    lua_pushcfunction(L, newDuplicateMemberTrait, "newDuplicateMemberTrait");
+    REQUIRE(lua_pcall(L, 0, 1, 0) != LUA_OK);
+    CHECK(std::string(lua_tostring(L, -1)).find("trait 'Twice' has two members named 'kind'") != std::string::npos);
+}
+
 TEST_CASE("NativeTraitsCApi")
 {
     ScopedFastFlag sffs[] = {
@@ -6555,6 +6763,30 @@ TEST_CASE("NativeTraitsCApi")
         CHECK(strcmp(lua_tostring(L, -2), "Desk") == 0);
         CHECK(strcmp(lua_tostring(L, -1), "Lamp") == 0);
         CHECK(nativeTraitImplementedLog == "Lamp;Desk;");
+    }
+
+    SUBCASE("Scoped functions are reached only through the trait")
+    {
+        const lua_ClassMember encodedMembers[] = {
+            {"encode", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
+            {"decode", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SCOPED},
+        };
+        lua_pushcfunction(L, nativeTraitEncode, "encode");
+        lua_pushcfunction(L, nativeTraitMake, "decode");
+        lua_newtrait(L, "@test/traits", "Encoded", encodedMembers, 2);
+        lua_setglobal(L, "Encoded");
+
+        const char* source = R"(
+            class Thing implements Encoded
+                public name = "thing"
+            end
+            local t = Thing()
+            return t:Encoded:encode(), Thing:Encoded:decode(), pcall(function() return t.encode end)
+        )";
+        REQUIRE(runNativeClassSource(L, source, 4) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -4), "encoded thing") == 0);
+        CHECK(strcmp(lua_tostring(L, -3), "Thing") == 0);
+        CHECK(!lua_toboolean(L, -2));
     }
 
     SUBCASE("A native trait needs another through __needs")

@@ -153,6 +153,8 @@ static void validateclass(global_State* g, LuauClass* lco)
         validateobjref(g, obj, obj2gco(lco->memberstooffset));
     if (lco->staticshadows)
         validateobjref(g, obj, obj2gco(lco->staticshadows));
+    if (lco->scopedtooffset)
+        validateobjref(g, obj, obj2gco(lco->scopedtooffset));
     if (lco->offsettomember)
         for (uint32_t i = 0; i < lco->numberofallmembers; i++)
             if (lco->offsettomember[i])
@@ -674,6 +676,8 @@ static void dumpclass(FILE* f, LuauClass* lco)
     dumpoptref(f, (GCObject*)lco->memberstooffset);
     fprintf(f, R"(,"staticshadows":)");
     dumpoptref(f, (GCObject*)lco->staticshadows);
+    fprintf(f, R"(,"scopedtooffset":)");
+    dumpoptref(f, (GCObject*)lco->scopedtooffset);
     fprintf(f, "}");
 }
 
@@ -1064,6 +1068,8 @@ static void enumclass(EnumContext* ctx, LuauClass* lco)
         enumedge(ctx, obj, obj2gco(lco->memberstooffset), "classoffsets");
     if (lco->staticshadows)
         enumedge(ctx, obj, obj2gco(lco->staticshadows), "classstaticshadows");
+    if (lco->scopedtooffset)
+        enumedge(ctx, obj, obj2gco(lco->scopedtooffset), "classscopedtooffset");
     uint32_t numberofstaticmembers = lco->numberofallmembers - lco->numberofinstancemembers;
     for (uint32_t i = 0; lco->staticmembers && i < numberofstaticmembers; i++)
     {

@@ -631,6 +631,16 @@ public:
     // Luwu Traits (rfcs/classes/traits.md): the trait was written in brackets, `obj:[expr]:name`, so it's whatever value
     // `expr` has at runtime rather than a binding in scope
     bool dynamicTrait = false;
+    // Luwu Traits (rfcs/classes/traits.md): the trait was written `Self`, as in `Move:Self.up`: the receiver is the trait,
+    // and the read gets the trait's own version of its scoped member. `qualifiedTrait` is the `Self` as written.
+    bool selfQualified = false;
+
+    // Luwu Traits (rfcs/classes/traits.md): the expression whose value is the trait of a qualified read: the receiver for
+    // `Trait:Self.name`, and otherwise the trait as written
+    AstExpr* traitExpr() const
+    {
+        return selfQualified ? expr : qualifiedTrait;
+    }
 };
 
 class AstExprIndexExpr : public AstExpr
