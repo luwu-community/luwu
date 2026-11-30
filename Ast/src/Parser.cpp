@@ -8015,7 +8015,7 @@ AstExpr* Parser::parsePrimaryExpr(bool asStatement)
             expr = parseOkStep(start, expr);
             hasOkSteps = true;
         }
-        // Luwu ok operators: `x?` written against x, the test for a value that isn't ok. A chain before it ends there, so `a?.b?` tests what
+        // Luwu ok operators: `x?` written against x, the test for a value that is ok. A chain before it ends there, so `a?.b?` tests what
         // the whole chain gives.
         else if (okTestFollows())
         {
@@ -8151,7 +8151,7 @@ AstExpr* Parser::parseOkStep(Position start, AstExpr* expr)
     return allocator.alloc<AstExprOkStep>(Location(start, question.end), expr);
 }
 
-// Luwu ok operators: `x?` is true when x isn't ok
+// Luwu ok operators: `x?` is true when x is ok
 AstExpr* Parser::parseOkTest(Position start, AstExpr* expr)
 {
     Location question = lexer.current().location;

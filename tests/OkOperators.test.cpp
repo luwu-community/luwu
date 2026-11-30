@@ -384,8 +384,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_values_whose_ok_is_
     CHECK_EQ(toString(requireType("kept")), "Maybe | number");
 }
 
-// Luwu ok operators: `x?` is a boolean that narrows x like a truthiness test: to the part that isn't ok when it's true,
-// and to the ok part when it's false
+// Luwu ok operators: `x?` is a boolean that narrows x like a truthiness test: to the ok part when it's true, and to the
+// part that isn't ok when it's false
 TEST_CASE_FIXTURE(BuiltinsFixture, "the_ok_test_narrows_both_ways")
 {
     ScopedFastFlag sffs[] = {
@@ -402,11 +402,11 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "the_ok_test_narrows_both_ways")
         local function f(x: number?, r: Result<number, string>)
             local ok = x?
             if x? then
-                local empty: nil = x
-            else
                 local sure: number = x
+            else
+                local empty: nil = x
             end
-            if r? then
+            if not r? then
                 local failed: Err<string> = r
                 return
             end

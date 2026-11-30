@@ -906,8 +906,7 @@ public:
     AstExpr* expr;
 };
 
-// Luwu ok operators: `x?` written against x, which is true when x isn't ok (its `__ok`), the way a type `X?` adds the
-// values that aren't ok: `if x? then return end`
+// Luwu ok operators: `x?` written against x, which is true when x is ok (its `__ok`): `if not x? then return end`
 class AstExprOkTest : public AstExpr
 {
 public:
