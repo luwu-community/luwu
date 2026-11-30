@@ -6351,6 +6351,24 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_member_placements")
                           "    shared final kind = \"codec\"\n"
                           "end";
     checkTypewriting(*this, before, inTrait, kTraitTypewriterAfter);
+
+    const char* inherited = "trait Counter\n"
+                            "    inherit(own & classes) count = 0\n"
+                            "    inherit(own & classes & objects) function describe(self): string\n"
+                            "        return \"counter\"\n"
+                            "    end\n"
+                            "    inherit = 1\n"
+                            "end";
+    checkTypewriting(*this, before, inherited, kTraitTypewriterAfter);
+
+    // next to the parentheses of a primary constructor and a function
+    const char* inheritedInClass = "class Cat(name: string)\n"
+                                   "    inherit(own & objects) species = \"Felis catus\"\n"
+                                   "    inherit(classes) function make(name: string): Cat\n"
+                                   "        return Cat(name)\n"
+                                   "    end\n"
+                                   "end";
+    checkTypewriting(*this, before, inheritedInClass, kTraitTypewriterAfter);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a scoped field is written qualified, each object's through an object and a

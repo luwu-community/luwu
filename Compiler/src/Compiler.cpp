@@ -5424,7 +5424,7 @@ struct Compiler
 
                     // a version of a needed trait's scoped member (`function Json.detect`) is copied by the VM, which
                     // picks which trait's version a class gets
-                    bool traitOnly = method && LBC_CLASSMEMBER_ISTRAITONLY(classFunctionPlacementFlags(*method));
+                    bool traitOnly = method && LBC_CLASSMEMBER_ISTRAITONLY(classFunctionPlacementFlags(trait, *method));
                     if (!method || method->expectLocation || traitOnly || method->qualifiedTrait)
                         continue;
 
@@ -5464,11 +5464,32 @@ struct Compiler
         return isField ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS;
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function (effectivePlacement)
-    static uint16_t classFunctionPlacementFlags(const AstClassMethod& method)
+    // Luwu Traits (rfcs/classes/traits.md): the pattern bits of `inherit(...)`. In a class, `own` and `classes` both mean the
+    // class value.
+    static uint16_t inheritPatternFlags(const AstStatClass* decl, const AstClassInheritPattern& pattern)
+    {
+        uint16_t flags = 0;
+        if (pattern.bits & AstClassInherit_Own)
+            flags |= LBC_CLASSMEMBER_OWN;
+        if (pattern.bits & AstClassInherit_Classes)
+            flags |= LBC_CLASSMEMBER_CLASSES;
+        if (pattern.bits & AstClassInherit_Objects)
+            flags |= LBC_CLASSMEMBER_OBJECTS;
+        if (pattern.bits & AstClassInherit_Traits)
+            flags |= LBC_CLASSMEMBER_TRAITS;
+
+        if (!decl->isTrait && (flags & LBC_CLASSMEMBER_ONVALUE) != 0)
+            flags |= LBC_CLASSMEMBER_ONVALUE;
+
+        return flags;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function (effectivePlacement), from
+    // its `inherit(...)` pattern when it has one
+    static uint16_t classFunctionPlacementFlags(const AstStatClass* decl, const AstClassMethod& method)
     {
         AstClassMemberPlacement placement = effectivePlacement(method);
-        uint16_t flags = placementFlags(placement, /* isField */ false);
+        uint16_t flags = method.inheritPattern ? inheritPatternFlags(decl, *method.inheritPattern) : placementFlags(placement, /* isField */ false);
 
         // a scoped function is placed like any other, in the trait's slot of the class
         if (method.scopedLocation && placement != AstClassMemberPlacement::TraitOnly)
@@ -5496,7 +5517,8 @@ struct Compiler
     // Luwu Traits (rfcs/classes/traits.md): the bits of a field on the class value
     static uint16_t classFieldFlags(AstStatClass* decl, const AstClassProperty& prop)
     {
-        uint16_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(prop.placement, /* isField */ true);
+        uint16_t placement = prop.inheritPattern ? inheritPatternFlags(decl, *prop.inheritPattern) : placementFlags(prop.placement, /* isField */ true);
+        uint16_t flags = LBC_CLASSMEMBER_FIELD | placement;
         if (prop.scopedLocation)
             flags |= LBC_CLASSMEMBER_SCOPED;
         if (prop.visibility == AstClassMemberVisibility::Private)
@@ -5693,7 +5715,7 @@ struct Compiler
                             int methodNameCid = bytecode.addConstantString(sref(method.functionName));
                             checkConstant(methodNameCid, method.nameLocation);
 
-                            uint16_t flags = LBC_CLASSMEMBER_EXPECTED | classFunctionPlacementFlags(method);
+                            uint16_t flags = LBC_CLASSMEMBER_EXPECTED | classFunctionPlacementFlags(decl, method);
                             if (method.visibility == AstClassMemberVisibility::Private)
                                 flags |= LBC_CLASSMEMBER_PRIVATE;
                             if (method.isOptional)
@@ -5730,7 +5752,7 @@ struct Compiler
                         int methodNameCid = bytecode.addConstantString(sref(method.functionName));
                         checkConstant(methodNameCid, method.function->location);
 
-                        uint16_t flags = classFunctionPlacementFlags(method);
+                        uint16_t flags = classFunctionPlacementFlags(decl, method);
                         if (method.visibility == AstClassMemberVisibility::Private)
                             flags |= LBC_CLASSMEMBER_PRIVATE;
                         if (method.finalLocation)

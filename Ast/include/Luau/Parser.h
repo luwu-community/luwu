@@ -308,6 +308,11 @@ private:
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
 
+    // Luwu Traits (rfcs/classes/traits.md): `inherit(own & classes)`, from `inherit`, which a `(` follows
+    AstClassInheritPattern* parseClassInheritPattern(bool isTrait);
+    // Luwu Traits (rfcs/classes/traits.md): a pattern no keyword spells, which the runtime and Analysis can't run yet
+    void reportUnimplementedInheritPattern(const AstClassInheritPattern& pattern);
+
     // Luwu Classes (rfcs/classes): parse a class's primary constructor parameter list, e.g. the
     // `(name: string, age = 0)` of `class Cat(name: string, age = 0)`.
     AstClassPrimaryConstructor* parseClassPrimaryConstructor(

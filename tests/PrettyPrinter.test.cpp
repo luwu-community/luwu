@@ -2176,6 +2176,23 @@ end
     CHECK_EQ(trait, prettyPrint(trait, {}, true).code);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `inherit(...)` prints its words as written
+TEST_CASE("inherit_patterns_print_as_written")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    std::string code = R"(
+trait Counter
+    inherit(own & classes) count = 0
+    inherit( own&classes &   objects ) kind = "counter"
+    inherit(own) function registry()
+    end
+    inherit = 1
+end
+)";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): traits, `needs` and `implements` lists, and every member modifier print as written
 TEST_CASE("traits_and_member_modifiers_print_as_written")
 {

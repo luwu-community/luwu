@@ -1394,6 +1394,47 @@ enum class AstClassMemberPlacement
     TraitOnly,
 };
 
+// Luwu Traits (rfcs/classes/traits.md): the words of an `inherit(...)` pattern, as bits. Each says who reads the member,
+// relative to the class or trait that declares it.
+enum AstClassInheritWord : uint8_t
+{
+    // `own`: the declaring class or trait value
+    AstClassInherit_Own = 1 << 0,
+    // `classes`: implementing classes' values. In a class, `own` and `classes` both mean the class value.
+    AstClassInherit_Classes = 1 << 1,
+    // `objects`: objects
+    AstClassInherit_Objects = 1 << 2,
+    // `traits`: each trait that needs the declaring one gets a copy
+    AstClassInherit_Traits = 1 << 3,
+};
+
+// Luwu Traits (rfcs/classes/traits.md): a word of `inherit(own & classes)` as written, for printing
+struct AstClassInheritWordAt
+{
+    AstClassInheritWord word;
+    Location location;
+    // the `&` before the word; nullopt for the first word
+    std::optional<Location> ampersandLocation;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): a placement written as the readers it has, `inherit(own & classes)`. `static`,
+// `shared` and `traitonly` are spellings of a pattern, and a member that has one of those patterns also gets that
+// keyword's AstClassMemberPlacement.
+struct AstClassInheritPattern
+{
+    // from `inherit` to its `)`, or to the last word when the `)` is missing
+    Location location;
+    // nullopt when `(` is missing, `inherit function f()`
+    std::optional<Location> openParenLocation;
+    std::optional<Location> closeParenLocation;
+    AstArray<AstClassInheritWordAt> words;
+    // the AstClassInheritWord bits of `words`
+    uint8_t bits = 0;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): the name of an `inherit(...)` word
+const char* toString(AstClassInheritWord word);
+
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member. `Any` is a bare `expect`.
 enum class AstClassExpectTarget
 {
@@ -1446,6 +1487,9 @@ struct AstClassProperty
     // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `traitonly`, and where it's written
     AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
     std::optional<Location> placementLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): the placement written as `inherit(...)`, or nullptr. `placementLocation` is
+    // its location when a keyword spells the pattern.
+    AstClassInheritPattern* inheritPattern = nullptr;
     // Luwu Traits (rfcs/classes/traits.md): location of `scoped` in a trait's `scoped species = value`. A scoped field is
     // in the trait's slot of each implementing class, and only `obj:Trait.name` and `Class:Trait.name` reach it. Its
     // placement says where: on each object by default, or on the class when `shared` or `static`.
@@ -1480,6 +1524,9 @@ struct AstClassMethod
     // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `traitonly`, and where it's written
     AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
     std::optional<Location> placementLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): the placement written as `inherit(...)`, or nullptr. `placementLocation` is
+    // its location when a keyword spells the pattern.
+    AstClassInheritPattern* inheritPattern = nullptr;
     // Luwu Traits (rfcs/classes/traits.md): location of `scoped` in a trait's `scoped function name`. A scoped function
     // isn't a member of implementing classes: `obj:Trait:name()` and `Class:Trait.name()` reach it.
     std::optional<Location> scopedLocation = std::nullopt;

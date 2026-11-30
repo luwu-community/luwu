@@ -6254,6 +6254,152 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     CHECK_EQ(parse("trait T traitonly function __create() end end")->body.size, 1);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `inherit(...)` spells a placement as the readers it has. A pattern a keyword spells
+// gets that keyword's placement, and `inherit` alone still names a member.
+TEST_CASE_FIXTURE(Fixture, "inherit_patterns_parse")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        trait Counter
+            inherit(own & classes) count = 0
+            inherit(own & classes & objects) kind = "counter"
+            inherit(own) function registry() end
+            inherit(objects) total = 0
+            inherit = 1
+        end
+
+        class Cat
+            inherit(classes) count = 0
+            inherit(own & objects) label = "cat"
+            function inherit(self) end
+        end
+    )");
+    REQUIRE(block);
+    REQUIRE(block->body.size == 2);
+
+    AstStatClass* counter = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(counter);
+    REQUIRE(counter->members.size == 5);
+
+    const AstClassProperty* count = counter->members.data[0].get_if<AstClassProperty>();
+    REQUIRE(count);
+    REQUIRE(count->inheritPattern);
+    CHECK(count->inheritPattern->bits == (AstClassInherit_Own | AstClassInherit_Classes));
+    REQUIRE(count->inheritPattern->words.size == 2);
+    CHECK(count->inheritPattern->words.data[1].ampersandLocation);
+    CHECK(count->placement == AstClassMemberPlacement::Static);
+    CHECK(count->placementLocation == count->inheritPattern->location);
+
+    const AstClassProperty* kind = counter->members.data[1].get_if<AstClassProperty>();
+    REQUIRE(kind);
+    CHECK(kind->placement == AstClassMemberPlacement::Shared);
+
+    const AstClassMethod* registry = counter->members.data[2].get_if<AstClassMethod>();
+    REQUIRE(registry);
+    CHECK(registry->placement == AstClassMemberPlacement::TraitOnly);
+
+    // `inherit(objects)` is a field's default placement
+    const AstClassProperty* total = counter->members.data[3].get_if<AstClassProperty>();
+    REQUIRE(total);
+    REQUIRE(total->inheritPattern);
+    CHECK(total->placement == AstClassMemberPlacement::Default);
+    CHECK(!total->placementLocation);
+
+    const AstClassProperty* namedInherit = counter->members.data[4].get_if<AstClassProperty>();
+    REQUIRE(namedInherit);
+    CHECK_EQ(std::string(namedInherit->name.value), "inherit");
+    CHECK(!namedInherit->inheritPattern);
+
+
+    // in a class, `own` and `classes` both mean the class value
+    AstStatClass* cat = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(cat);
+    REQUIRE(cat->members.size == 3);
+
+    const AstClassProperty* catCount = cat->members.data[0].get_if<AstClassProperty>();
+    REQUIRE(catCount);
+    CHECK(catCount->placement == AstClassMemberPlacement::Static);
+
+    const AstClassProperty* label = cat->members.data[1].get_if<AstClassProperty>();
+    REQUIRE(label);
+    CHECK(label->placement == AstClassMemberPlacement::Shared);
+
+    const AstClassMethod* inheritMethod = cat->members.data[2].get_if<AstClassMethod>();
+    REQUIRE(inheritMethod);
+    CHECK_EQ(std::string(inheritMethod->functionName.value), "inherit");
+}
+
+TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    matchParseError("trait T inherit() x = 1 end", "Write at least one of 'own', 'classes', 'objects' or 'traits' in 'inherit()'");
+    matchParseError("trait T inherit(own & own) x = 1 end", "Remove the second 'own'");
+    matchParseError("trait T inherit(own own) x = 1 end", "Remove the second 'own'");
+    matchParseError("trait T inherit(own classes) x = 1 end", "Write '&' between the words: 'own & classes'");
+    matchParseError("trait T inherit(own & bogus) x = 1 end", "Expected 'own', 'classes', 'objects' or 'traits' in 'inherit(...)', got 'bogus'");
+    matchParseError("trait T inherit(own &) x = 1 end", "Expected 'own', 'classes', 'objects' or 'traits' after '&', got ')'");
+    matchParseError("class C static inherit(own) x = 1 end", "Remove 'inherit': this member is already 'static'");
+    matchParseError("trait inherit end", "A trait can't be named 'inherit': it's a keyword in classes and traits");
+
+    // a pattern's readers pass the first parameter: objects `self`, and the class value `Self`
+    matchParseError(
+        "trait T inherit(traits & classes) function f(self) end end",
+        "'inherit(traits & classes)' can't take 'self': objects can't call it. Write 'function f(Self)' for a class method, or add 'objects'"
+    );
+    matchParseError(
+        "class C inherit(own) function f(self) end end",
+        "'inherit(own)' can't take 'self': objects can't call it. Write 'function f(Self)' for a class method, or add 'objects'"
+    );
+    matchParseError(
+        "trait T inherit(objects) function f(Self) end end",
+        "Remove 'objects': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+    );
+    CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
+
+    // `inherit(...)` mistaken for inheritance or a parameter list, joined wrongly, or written without its parentheses
+    const std::string patterns = "'inherit(...)' takes placement patterns: 'own', 'classes', 'objects' or 'traits'";
+    matchParseError("trait T inherit(Animal) x = 1 end", "Did you mean 'needs Animal'? " + patterns);
+    matchParseError("class Cat inherit(Animal)\n x = 1\n end", "Did you mean 'implements Animal'? " + patterns);
+    matchParseError("class Cat\n inherit Animal\n x = 1\n end", "Did you mean 'implements Animal'? " + patterns);
+    const std::string notParams = "'inherit(...)' takes placement patterns, not parameters: write 'own', 'classes', 'objects' or 'traits'";
+    matchParseError("trait T inherit(name: string) x = 1 end", notParams);
+    matchParseError("trait T inherit(name, age) x = 1 end", notParams);
+    matchParseError("trait T inherit(own, classes) x = 1 end", "Write '&' instead of ',' between the words of 'inherit(...)'");
+    matchParseError("trait T inherit(own and classes) x = 1 end", "Write '&' instead of 'and' between the words of 'inherit(...)'");
+    const std::string noPatterns = "This 'inherit' modifier is missing its placement patterns";
+    matchParseError("trait T inherit function f() end end", noPatterns + "; did you mean 'inherit(traits)'");
+    matchParseError("trait T inherit own & classes x = 1 end", noPatterns + "; did you mean 'inherit(own & classes)'");
+    matchParseError("class C inherit function f() end end", noPatterns);
+    matchParseError("trait T inherits(own) x = 1 end", "Write 'inherit' here: 'inherits' isn't a modifier");
+
+    // a parameter is a field of each object
+    matchParseError("class C(inherit(own) name: string) end", "'name' is a parameter, so it's a field of each object and can't be 'inherit(own)'");
+    matchParseError("class C(static name: string) end", "'name' is a parameter, so it's a field of each object and can't be 'static'");
+    CHECK_EQ(parse("class C(inherit: number) function inherit_of(inherit) return inherit end end")->body.size, 1);
+
+    // each mistake is reported once, and the member after it still parses
+    for (const char* source : {
+             "trait T inherit(name: string) x = 1\n y = 2\n end",
+             "trait T inherit(own, classes) x = 1\n y = 2\n end",
+             "trait T inherit function f() end\n y = 2\n end",
+             "class C(inherit(own) name: string)\n y = 2\n end",
+         })
+    {
+        ParseResult result = tryParse(source);
+        CHECK_MESSAGE(result.errors.size() == 1, source);
+    }
+
+    // the patterns no keyword spells
+    matchParseError("trait T inherit(classes) x = 1 end", "'inherit(classes)' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now");
+    matchParseError("trait T inherit(traits) x = 1 end", "'inherit(traits)' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now");
+    matchParseError(
+        "trait T inherit(objects) function f(self) end end",
+        "'inherit(objects)' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now"
+    );
+}
+
 // Luwu Traits (rfcs/classes/traits.md): objects never read a static member, so it may share a name with an object field
 TEST_CASE_FIXTURE(Fixture, "static_members_may_share_an_object_fields_name")
 {

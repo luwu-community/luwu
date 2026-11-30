@@ -1257,6 +1257,23 @@ const char* toString(AstClassMemberPlacement placement)
     return nullptr;
 }
 
+const char* toString(AstClassInheritWord word)
+{
+    switch (word)
+    {
+    case AstClassInherit_Own:
+        return "own";
+    case AstClassInherit_Classes:
+        return "classes";
+    case AstClassInherit_Objects:
+        return "objects";
+    case AstClassInherit_Traits:
+        return "traits";
+    }
+
+    return nullptr;
+}
+
 ClassMemberNamePlacement toClassMemberNamePlacement(AstClassMemberPlacement placement)
 {
     switch (placement)

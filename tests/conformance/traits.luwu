@@ -1370,6 +1370,47 @@ do
     raises(function() Breed.meow = 3 end, "attempt to index class with 'meow'")
 end
 
+-- `inherit(...)` spells the same placements as who reads the member. In a class, `own` and `classes` both mean the class
+-- value.
+trait Scoreboard
+    inherit(own & classes) total = 0
+    inherit(own & classes & objects) unit = "tally"
+    inherit(own) hooks = 1
+
+    inherit(own & classes) function describe()
+        return "tally"
+    end
+end
+
+class Clicks implements Scoreboard
+    inherit(classes) limit = 3
+    inherit(own & objects) label = "clicks"
+    inherit = "a field named inherit"
+end
+
+do
+    local clicks = Clicks()
+    assert(Clicks.total == 0 and Clicks.unit == "tally" and clicks.unit == "tally")
+    assert(Scoreboard.hooks == 1 and Clicks.describe() == "tally")
+    assert(Clicks.limit == 3 and Clicks.label == "clicks" and clicks.label == "clicks")
+    assert(clicks.inherit == "a field named inherit")
+
+    local ok, err = pcall(function()
+        return clicks.total
+    end)
+    assert(not ok and string.find(err, "can't reach its static field 'total'", 1, true), err)
+
+    ok, err = pcall(function()
+        return clicks.limit
+    end)
+    assert(not ok and string.find(err, "can't reach its static field 'limit'", 1, true), err)
+
+    ok, err = pcall(function()
+        return Clicks.hooks
+    end)
+    assert(not ok, "a trait's own field isn't an implementing class's")
+end
+
 -- a private static function isn't named to code outside its class
 class Safe
     private function combination()
