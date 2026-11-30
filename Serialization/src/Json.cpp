@@ -1835,10 +1835,9 @@ static int cursorObject(lua_State* L)
     lua_getfieldslot(L, 1, CursorCurrent);
     if (lua_classis(L, 3, 2))
         return 1;
-    if (!lua_istable(L, 3))
-        raiseAtCursor(L, data, std::string("expected a ") + lua_getclassname(L, 2) + ", got a " + cursorKindOf(L, 3));
 
-    // `Cls:Format:deserialize(options, input)`, with the cursor at the same value
+    // `Cls:Format:deserialize(options, input)`, with the cursor at the same value, which may be any kind: the default
+    // takes a map, and a class's own version may read a string or an array
     lua_getfieldslot(L, 1, CursorFormat);
     lua_getqualified(L, 2, -1, "deserialize");
     lua_pushvalue(L, 2);

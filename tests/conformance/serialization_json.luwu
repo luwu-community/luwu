@@ -396,6 +396,43 @@ end
 local mine = Wallet:Json:decode('{"owner": "ada", "balance": {"dollars": 4}}')
 assert(mine.owner == "ada" and class.isinstance(mine.balance, Money) and mine.balance.cents == 400)
 
+-- a class that writes itself as a string reads back where its parent asks for it
+class Hex(public const value: number) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:value(string.format("%x", self.value))
+    end
+
+    public function Json.deserialize(Self, options, input)
+        return Self(tonumber(input:string(), 16) :: number)
+    end
+end
+class Pixel(public const color: Hex) implements serialization.Json
+    public function Json.deserialize(Self, options, input)
+        for key in input:map() do
+            if key == "color" then
+                return Self(input:object(Hex))
+            end
+        end
+        return input:fail("a Pixel needs a color")
+    end
+end
+assert(Json.encode(Pixel(Hex(255))) == '{"color":"ff"}')
+assert(Pixel:Json:decode('{"color": "ff"}').color.value == 255)
+expectfail("nested kind", "expected a string, got a number", function()
+    return Pixel:Json:decode('{"color": 1}')
+end)
+class Box(public const pixel: Pixel) implements serialization.Json
+    public function Json.deserialize(Self, options, input)
+        for key in input:map() do
+            return Self(input:object(Cat))
+        end
+        return input:fail("empty")
+    end
+end
+expectfail("default needs a map", "expected a map for Cat, got a string", function()
+    return Box:Json:decode('{"pixel": "x"}')
+end)
+
 local keptcursor = nil
 class CursorKeeper(public const n: number) implements serialization.Json
     public function Json.deserialize(Self, options, input)
