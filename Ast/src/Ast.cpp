@@ -1322,6 +1322,44 @@ AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
     return takesSelf ? AstClassMemberPlacement::Shared : AstClassMemberPlacement::Static;
 }
 
+uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern, bool isField)
+{
+    if (pattern)
+        return pattern->bits;
+
+    const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+
+    switch (placement)
+    {
+    case AstClassMemberPlacement::Static:
+        return onValue;
+    case AstClassMemberPlacement::TraitOnly:
+        return AstClassInherit_Own;
+    case AstClassMemberPlacement::Shared:
+        return onValue | AstClassInherit_Objects;
+    case AstClassMemberPlacement::Default:
+        break;
+    }
+
+    return isField ? AstClassInherit_Objects : onValue | AstClassInherit_Objects;
+}
+
+uint8_t classPlacementBits(const AstClassProperty& prop)
+{
+    return classPlacementBits(prop.placement, prop.inheritPattern, /* isField */ true);
+}
+
+uint8_t classPlacementBits(const AstClassMethod& method)
+{
+    return classPlacementBits(effectivePlacement(method), method.inheritPattern, /* isField */ false);
+}
+
+bool isObjectField(const AstClassProperty& prop)
+{
+    bool onValue = (classPlacementBits(prop) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
+    return !onValue && !prop.scopedLocation && !prop.qualifiedTrait;
+}
+
 bool isValueMetamethod(const AstClassMethod& method)
 {
     const ClassMemberName* special = findClassMemberName(method.functionName.value);

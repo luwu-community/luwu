@@ -3797,10 +3797,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
         std::optional<Location> placementLocation;
         AstClassInheritPattern* inheritPattern = nullptr;
-        // a pattern no keyword spells, which isn't implemented yet. `inherit(objects)` is a field's default, so only a
-        // function's is one of these.
+        // a pattern with `traits`, which isn't implemented yet
         bool unimplementedPattern = false;
-        bool objectsOnlyPattern = false;
         std::optional<Location> scopedLocation;
         std::optional<Location> finalLocation;
         std::optional<Location> constLocation;
@@ -3809,6 +3807,16 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         auto placementText = [&]() -> std::string
         {
             return inheritPattern ? classInheritPatternText(*inheritPattern) : toString(placement);
+        };
+
+        // whether only the class value reads the member, which may then share an object field's name
+        auto classOnlyPlacement = [&]()
+        {
+            if (!inheritPattern)
+                return placement == AstClassMemberPlacement::Static;
+
+            uint8_t bits = inheritPattern->bits;
+            return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
         };
 
         // An access specifier, like any modifier, only counts as one when a member follows it. `public: number` is a
@@ -3950,15 +3958,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 inheritPattern = pattern;
                 std::optional<AstClassMemberPlacement> spelled = classPlacementOfPattern(classInheritBits(*pattern, isTrait));
 
-                if (!spelled)
-                    unimplementedPattern = pattern->bits != 0;
-                else if (spelled == AstClassMemberPlacement::Default)
-                    objectsOnlyPattern = true;
-                else if (spelled)
-                {
+                unimplementedPattern = (pattern->bits & AstClassInherit_Traits) != 0;
+
+                // A pattern a keyword spells gets that keyword's placement. `inherit(objects)` is a field's default, and
+                // any other pattern keeps `Default`: classPlacementBits reads it from the pattern.
+                if (spelled && spelled != AstClassMemberPlacement::Default)
                     placement = *spelled;
+                if (spelled != AstClassMemberPlacement::Default)
                     placementLocation = pattern->location;
-                }
                 continue;
             }
 
@@ -4164,7 +4171,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // `private text` in the body, a reader couldn't trust either.
             // Luwu Traits (rfcs/classes/traits.md): a shared, static or trait-only field is one value, on the class or the
             // trait. A scoped field is in the trait's slot. Neither can be a constructor parameter's field.
-            bool onClassValue = placement != AstClassMemberPlacement::Default || scopedLocation;
+            bool onClassValue = (classPlacementBits(placement, inheritPattern, /* isField */ true) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 ||
+                                scopedLocation;
             if (onClassValue && paramIndex >= 0)
             {
                 Location modifier = scopedLocation ? *scopedLocation : *placementLocation;
@@ -4349,14 +4357,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 hasSemicolon = true;
             }
 
-            bool isObjectField = placement == AstClassMemberPlacement::Default && !scopedLocation;
+            uint8_t placementBits = classPlacementBits(placement, inheritPattern, /* isField */ true);
+            bool isObjectField = (placementBits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0 && !scopedLocation;
             bool claimed = false;
             if (qualifiedTrait)
                 claimed = claimQualifiedName(qualifiedName, propName->location);
             else if (scopedLocation)
                 claimed = claimScopedName(*propName);
             else
-                claimed = claimMemberName(*propName, isObjectField, placement == AstClassMemberPlacement::Static);
+                claimed = claimMemberName(*propName, isObjectField, classOnlyPlacement());
 
             if (claimed)
             {
@@ -4525,7 +4534,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         inheritPattern->location,
                         "Remove 'objects': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
                     );
-                else if (unimplementedPattern || objectsOnlyPattern)
+                else if (unimplementedPattern)
                     reportUnimplementedInheritPattern(*inheritPattern);
             }
 
@@ -4666,7 +4675,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (scopedLocation)
                 claimed = claimScopedName(name);
             else
-                claimed = claimMemberName(name, /* isObjectField= */ false, placement == AstClassMemberPlacement::Static);
+                claimed = claimMemberName(name, /* isObjectField= */ false, classOnlyPlacement());
 
             if (claimed)
             {

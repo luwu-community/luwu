@@ -1543,6 +1543,17 @@ using AstClassMember = Variant<AstClassProperty, AstClassMethod>;
 // returned as written.
 AstClassMemberPlacement effectivePlacement(const AstClassMethod& method);
 
+// Luwu Traits (rfcs/classes/traits.md): the AstClassInheritWord bits of a member's placement, from its `inherit(...)`
+// pattern or its keyword. Without either, a field is each object's and a function is a method, or a static by its first
+// parameter (effectivePlacement). `own` and `classes` are as written: in a class both mean the class value.
+uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern, bool isField);
+uint8_t classPlacementBits(const AstClassProperty& prop);
+uint8_t classPlacementBits(const AstClassMethod& method);
+
+// Luwu Traits (rfcs/classes/traits.md): whether a field is each object's: neither `own` nor `classes` reads it, and it isn't
+// scoped to a trait or a class's value of a trait's scoped field
+bool isObjectField(const AstClassProperty& prop);
+
 // Luwu Traits (rfcs/classes/traits.md): whether a metamethod is the class or trait value's own rather than its objects':
 // `function __tostring(Self)` (or `static function __tostring(Self)`) in a class, `traitonly function __tostring(trait)`
 // in a trait. ClassMemberName::onValues says which names can be.

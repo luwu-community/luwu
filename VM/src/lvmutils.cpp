@@ -134,7 +134,10 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             // Objects throw if you try to access a member that is not
             // present. Luwu Traits (rfcs/classes/traits.md): a member only the class value reads is missing too.
             if (ttisnil(offsettval) || uint32_t(nvalue(offsettval)) >= inst->lclass->numberofobjectmembers)
-                luaG_missingmembererror(L, t, key);
+            {
+                setobj2s(L, val, luaR_objectmiss(L, t, key, accessor));
+                return;
+            }
 
             const uint32_t offset = uint32_t(nvalue(offsettval));
             luaR_checkprivateaccessfast(L, key, inst->lclass, accessor, offset);
@@ -167,7 +170,7 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             if (offset < lco->numberofinstancemembers)
                 luaG_instancefieldonclasserror(L, t, key);
 
-            luaR_checkprivateaccessfast(L, key, lco, accessor, offset);
+            luaR_checkclassvalueaccessfast(L, key, lco, accessor, offset);
 
             setobj2s(L, val, &lco->staticmembers[offset - lco->numberofinstancemembers]);
             return;

@@ -777,9 +777,9 @@ enum LuwuBytecodeTag
 #define LBC_CLASSMEMBER_ONVALUE (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES)
 // Whether a member is read through the class value only (`static`, `traitonly`)
 #define LBC_CLASSMEMBER_ISCLASSONLY(flags) (((flags) & LBC_CLASSMEMBER_ONVALUE) != 0 && ((flags) & LBC_CLASSMEMBER_OBJECTS) == 0)
-// Whether a trait's member belongs to the trait alone (`traitonly`, and the trait's `__create` and `__implemented`), so
-// implementing classes don't get it
-#define LBC_CLASSMEMBER_ISTRAITONLY(flags) (((flags) & LBC_CLASSMEMBER_ONVALUE) == LBC_CLASSMEMBER_OWN)
+// Whether implementing classes don't get a trait's member: neither `classes` nor `objects` reads it (`traitonly`,
+// `inherit(traits)`, and the trait's `__create` and `__implemented`)
+#define LBC_CLASSMEMBER_ISTRAITONLY(flags) (((flags) & (LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS)) == 0)
 
 // Set on the `__init` a primary constructor implies (`class Cat(name: string)`). Such an `__init`
 // only assigns fields from its parameters, which is what lets a construction site initialize the

@@ -168,13 +168,6 @@ static bool belongsToTraitAlone(const ExternType::TraitInfo& info, const std::st
     return belongsToTraitAlone(name) || info.traitOnly.count(name) > 0;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): whether a field is each object's, rather than one value on the class or trait
-// (`shared`, `static`, `traitonly`) or one scoped to a trait
-static bool isObjectField(const AstClassProperty& prop)
-{
-    return prop.placement == AstClassMemberPlacement::Default && !prop.scopedLocation && !prop.qualifiedTrait;
-}
-
 // Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. A static
 // member may share its name with an object field, and a trait's scoped member with an unscoped one, so those have
 // separate maps.

@@ -601,7 +601,10 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
                 const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
                 // Luwu Traits (rfcs/classes/traits.md): a member only the class value reads is missing here
                 if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
-                    luaG_missingmembererror(L, rb, kv);
+                {
+                    setobj2s(L, ra, luaR_objectmiss(L, rb, kv, cl));
+                    return pc;
+                }
                 const uint32_t offsetnum = uint32_t(nvalue(offset));
                 luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
                 setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
@@ -618,7 +621,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             if (slot < lco->numberofallmembers && slot >= lco->numberofinstancemembers && tsvalue(kv) == lco->offsettomember[slot])
             {
-                luaR_checkprivateaccessfast(L, kv, lco, cl, slot);
+                luaR_checkclassvalueaccessfast(L, kv, lco, cl, slot);
                 setobj2s(L, ra, &lco->staticmembers[slot - lco->numberofinstancemembers]);
                 return pc;
             }
@@ -631,7 +634,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
                 // accessing an instance member (field) through the class object itself is an error
                 if (offsetnum < lco->numberofinstancemembers)
                     luaG_instancefieldonclasserror(L, rb, kv);
-                luaR_checkprivateaccessfast(L, kv, lco, cl, offsetnum);
+                luaR_checkclassvalueaccessfast(L, kv, lco, cl, offsetnum);
                 setobj2s(L, ra, &lco->staticmembers[offsetnum - lco->numberofinstancemembers]);
                 patchCachedMemberSlot(pc - 2, offsetnum);
                 return pc;
@@ -797,7 +800,12 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
         {
             const TValue* found = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
             if (ttisnil(found) || uint32_t(nvalue(found)) >= inst->lclass->numberofobjectmembers)
-                luaG_missingmembererror(L, rb, kv);
+            {
+                const TValue* value = luaR_objectmiss(L, rb, kv, cl);
+                setobj2s(L, ra + 1, rb);
+                setobj2s(L, ra, value);
+                return pc;
+            }
             offset = uint32_t(nvalue(found));
         }
 

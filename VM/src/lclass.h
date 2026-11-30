@@ -25,12 +25,12 @@ inline bool luaR_isclassonly(uint16_t flags)
     return LBC_CLASSMEMBER_ISCLASSONLY(flags);
 }
 
-// Luwu Traits (rfcs/classes/traits.md): whether a trait's member with these flags belongs to the trait alone, so
-// implementing classes don't get it
+// Luwu Traits (rfcs/classes/traits.md): whether implementing classes don't get a trait's member with these flags
 inline bool luaR_istraitonly(uint16_t flags)
 {
     return LBC_CLASSMEMBER_ISTRAITONLY(flags);
 }
+
 
 /**
  * Allocate and return a new class value with room for its members, for the loader to fill in. The
@@ -188,6 +188,35 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
 {
     if (LUAU_UNLIKELY((classdef->memberflags[offset] & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
         luaR_checkprivateaccess(L, key, classdef, cl, offset);
+}
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): an object's read of a name its class's layout doesn't have. A field of one of the
+ * class's traits that objects read on the trait (`inherit(own & objects)`) is returned from the trait, checking access
+ * against `cl`; anything else raises the missing member error.
+ */
+LUAI_FUNC const TValue* luaR_objectmiss(lua_State* L, const TValue* object, const TValue* key, const Closure* cl);
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): luaR_checkprivateaccess for a read through a class value, which also raises on a
+ * static member its placement doesn't give the class value: neither `own` nor `classes` (`inherit(objects)`). The VM's own
+ * members have no placement either, and they're private or unreadable. Readers call it through
+ * luaR_checkclassvalueaccessfast.
+ */
+LUAI_FUNC void luaR_checkclassvalueaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset);
+
+LUAU_FORCEINLINE void luaR_checkclassvalueaccessfast(
+    lua_State* L,
+    const TValue* key,
+    const LuauClass* classdef,
+    const Closure* cl,
+    uint32_t offset
+)
+{
+    uint16_t flags = classdef->memberflags[offset];
+    bool restricted = (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || (flags & LBC_CLASSMEMBER_ONVALUE) == 0;
+    if (LUAU_UNLIKELY(restricted))
+        luaR_checkclassvalueaccess(L, key, classdef, cl, offset);
 }
 
 LUAU_FORCEINLINE void luaR_checkconstassignfast(

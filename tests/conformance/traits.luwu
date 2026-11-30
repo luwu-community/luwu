@@ -1411,6 +1411,72 @@ do
     assert(not ok, "a trait's own field isn't an implementing class's")
 end
 
+-- `inherit(...)` patterns no keyword spells: each word says who reads the member
+trait Pokeable
+    inherit(own & objects) able = true
+    inherit(classes) made = 0
+    inherit(classes & objects) kind = "poke"
+
+    inherit(objects) function poke(self)
+        return `poked {self.able}`
+    end
+
+    inherit(own & objects) function both(self)
+        return "both"
+    end
+
+    inherit(classes) function make()
+        return "made"
+    end
+end
+
+class Poker implements Pokeable
+    inherit(objects) function jab(self)
+        return "jab"
+    end
+
+    function call_jab(self)
+        return Poker.jab(self)
+    end
+end
+
+do
+    local poker = Poker()
+    assert(poker.able == true and Pokeable.able == true)
+    assert(Poker.made == 0 and Poker.kind == "poke" and poker.kind == "poke")
+    assert(poker:poke() == "poked true" and poker:both() == "both" and Poker.make() == "made" and poker:jab() == "jab")
+    assert(Pokeable.both(poker) == "both")
+
+    -- objects read an `inherit(own & objects)` field on the trait, so a write to it shows through every object
+    Pokeable.able = false
+    assert(poker.able == false and poker:poke() == "poked false")
+    Pokeable.able = true
+
+    local function fails(expected, f)
+        local ok, err = pcall(f)
+        assert(not ok and string.find(err, expected, 1, true), err)
+    end
+
+    fails("Function 'jab' is a member of objects of 'Poker' but not the 'Poker' class itself", function()
+        return Poker.jab
+    end)
+    fails("Function 'poke' is a member of objects of 'Poker' but not the 'Poker' class itself", function()
+        return Poker.poke
+    end)
+    fails("Function 'jab' is a member of objects of 'Poker' but not the 'Poker' class itself", function()
+        return poker:call_jab()
+    end)
+    fails("'made' is a member of classes implementing trait 'Pokeable', not of 'Pokeable' itself", function()
+        return Pokeable.made
+    end)
+    fails("'poke' is a member of objects of classes implementing trait 'Pokeable', not of 'Pokeable' itself", function()
+        return Pokeable.poke
+    end)
+    fails("can't reach its static field 'made'", function()
+        return poker.made
+    end)
+end
+
 -- a private static function isn't named to code outside its class
 class Safe
     private function combination()

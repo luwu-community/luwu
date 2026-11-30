@@ -209,11 +209,6 @@ static bool isTraitConstantField(const AstClassProperty& prop)
 // Luwu Traits (rfcs/classes/traits.md): whether a field is one of each object's, rather than one value on the class or
 // trait (`shared`, `static`, `traitonly`), which lives in a static slot like a function. A scoped field and a class's
 // value for one (`Animal.species = value`) aren't the class's fields either.
-static bool isObjectField(const AstClassProperty& prop)
-{
-    return prop.placement == AstClassMemberPlacement::Default && !prop.scopedLocation && !prop.qualifiedTrait;
-}
-
 // Luwu Traits (rfcs/classes/traits.md): a trait's scoped field that each object has a value of, and whose default isn't a
 // constant. Every object gets a fresh value, like a field default: the trait's `__traitinit` writes it, qualified.
 static bool isComputedScopedObjectField(const AstClassProperty& prop)
@@ -5445,37 +5440,18 @@ struct Compiler
         }
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): the pattern bits of a placement. Objects read a field by default, and a
-    // function through objects and the class value.
-    static uint16_t placementFlags(AstClassMemberPlacement placement, bool isField)
-    {
-        switch (placement)
-        {
-        case AstClassMemberPlacement::Static:
-            return LBC_CLASSMEMBER_ONVALUE;
-        case AstClassMemberPlacement::TraitOnly:
-            return LBC_CLASSMEMBER_OWN;
-        case AstClassMemberPlacement::Shared:
-            return LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS;
-        case AstClassMemberPlacement::Default:
-            break;
-        }
-
-        return isField ? LBC_CLASSMEMBER_OBJECTS : LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS;
-    }
-
-    // Luwu Traits (rfcs/classes/traits.md): the pattern bits of `inherit(...)`. In a class, `own` and `classes` both mean the
-    // class value.
-    static uint16_t inheritPatternFlags(const AstStatClass* decl, const AstClassInheritPattern& pattern)
+    // Luwu Traits (rfcs/classes/traits.md): the LBC_CLASSMEMBER_* pattern bits of a placement's AstClassInheritWord bits. In a
+    // class, `own` and `classes` both mean the class value.
+    static uint16_t placementFlags(const AstStatClass* decl, uint8_t bits)
     {
         uint16_t flags = 0;
-        if (pattern.bits & AstClassInherit_Own)
+        if (bits & AstClassInherit_Own)
             flags |= LBC_CLASSMEMBER_OWN;
-        if (pattern.bits & AstClassInherit_Classes)
+        if (bits & AstClassInherit_Classes)
             flags |= LBC_CLASSMEMBER_CLASSES;
-        if (pattern.bits & AstClassInherit_Objects)
+        if (bits & AstClassInherit_Objects)
             flags |= LBC_CLASSMEMBER_OBJECTS;
-        if (pattern.bits & AstClassInherit_Traits)
+        if (bits & AstClassInherit_Traits)
             flags |= LBC_CLASSMEMBER_TRAITS;
 
         if (!decl->isTrait && (flags & LBC_CLASSMEMBER_ONVALUE) != 0)
@@ -5484,15 +5460,13 @@ struct Compiler
         return flags;
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function (effectivePlacement), from
-    // its `inherit(...)` pattern when it has one
+    // Luwu Traits (rfcs/classes/traits.md): the placement bits of a class's or trait's function
     static uint16_t classFunctionPlacementFlags(const AstStatClass* decl, const AstClassMethod& method)
     {
-        AstClassMemberPlacement placement = effectivePlacement(method);
-        uint16_t flags = method.inheritPattern ? inheritPatternFlags(decl, *method.inheritPattern) : placementFlags(placement, /* isField */ false);
+        uint16_t flags = placementFlags(decl, classPlacementBits(method));
 
         // a scoped function is placed like any other, in the trait's slot of the class
-        if (method.scopedLocation && placement != AstClassMemberPlacement::TraitOnly)
+        if (method.scopedLocation && effectivePlacement(method) != AstClassMemberPlacement::TraitOnly)
             flags |= LBC_CLASSMEMBER_SCOPED;
 
         return flags;
@@ -5517,8 +5491,7 @@ struct Compiler
     // Luwu Traits (rfcs/classes/traits.md): the bits of a field on the class value
     static uint16_t classFieldFlags(AstStatClass* decl, const AstClassProperty& prop)
     {
-        uint16_t placement = prop.inheritPattern ? inheritPatternFlags(decl, *prop.inheritPattern) : placementFlags(prop.placement, /* isField */ true);
-        uint16_t flags = LBC_CLASSMEMBER_FIELD | placement;
+        uint16_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(decl, classPlacementBits(prop));
         if (prop.scopedLocation)
             flags |= LBC_CLASSMEMBER_SCOPED;
         if (prop.visibility == AstClassMemberVisibility::Private)

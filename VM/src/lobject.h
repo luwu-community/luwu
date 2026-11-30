@@ -683,8 +683,9 @@ typedef struct LuauClass
     // LBC_CLASSMEMBER_* in Luau/Bytecode.h). Owned by this class object; freed in luaR_freeclass.
     uint16_t* memberflags;
 
-    // True if any entry in `memberflags` has LBC_CLASSMEMBER_PRIVATE set. Lets a member access whose
-    // slot is already cached skip the private-access check entirely for classes without one.
+    // True if any entry in `memberflags` has LBC_CLASSMEMBER_PRIVATE set, or the class has a static member the class value
+    // doesn't read (`inherit(objects)`). Lets a member access whose slot is already cached skip the access check entirely
+    // for classes without one.
     bool hasprivatemembers;
 
     // Luwu Classes (rfcs/classes): the class value's `__tostring` (`private function __tostring(Self)`) is private, so only

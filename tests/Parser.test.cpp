@@ -6414,12 +6414,8 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     }
 
     // the patterns no keyword spells
-    matchParseError("trait T inherit(classes) x = 1 end", "'inherit(classes)' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now");
+    CHECK_EQ(parse("trait T inherit(classes) x = 1 inherit(own & objects) y = 2 inherit(objects) function f(self) end end")->body.size, 1);
     matchParseError("trait T inherit(traits) x = 1 end", "'inherit(traits)' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now");
-    matchParseError(
-        "trait T inherit(objects) function f(self) end end",
-        "'inherit(objects)' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now"
-    );
 }
 
 // Luwu Traits (rfcs/classes/traits.md): objects never read a static member, so it may share a name with an object field

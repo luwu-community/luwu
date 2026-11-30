@@ -685,7 +685,10 @@ reentry:
                             const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
                             // Luwu Traits (rfcs/classes/traits.md): a member only the class value reads is missing here
                             if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
-                                luaG_missingmembererror(L, rb, kv);
+                            {
+                                setobj2s(L, ra, luaR_objectmiss(L, rb, kv, cl));
+                                VM_NEXT();
+                            }
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
                             luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
                             setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
@@ -704,7 +707,7 @@ reentry:
                             ))
                         {
                             if (LUAU_UNLIKELY(lco->hasprivatemembers))
-                                luaR_checkprivateaccessfast(L, kv, lco, cl, slot);
+                                luaR_checkclassvalueaccessfast(L, kv, lco, cl, slot);
                             setobj2s(L, ra, &lco->staticmembers[slot - lco->numberofinstancemembers]);
                             VM_NEXT();
                         }
@@ -718,7 +721,7 @@ reentry:
                             // accessing an instance member (field) through the class object itself is an error
                             if (offsetnum < lco->numberofinstancemembers)
                                 luaG_instancefieldonclasserror(L, rb, kv);
-                            luaR_checkprivateaccessfast(L, kv, lco, cl, offsetnum);
+                            luaR_checkclassvalueaccessfast(L, kv, lco, cl, offsetnum);
                             setobj2s(L, ra, &lco->staticmembers[offsetnum - lco->numberofinstancemembers]);
                             VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
                             VM_NEXT();
@@ -1084,12 +1087,19 @@ reentry:
                     {
                         const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
                         if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
-                            luaG_missingmembererror(L, rb, kv);
-                        const uint32_t offsetnum = uint32_t(nvalue(offset));
-                        luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
-                        setobj2s(L, ra + 1, rb);
-                        setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
-                        VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
+                        {
+                            const TValue* value = luaR_objectmiss(L, rb, kv, cl);
+                            setobj2s(L, ra + 1, rb);
+                            setobj2s(L, ra, value);
+                        }
+                        else
+                        {
+                            const uint32_t offsetnum = uint32_t(nvalue(offset));
+                            luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
+                            setobj2s(L, ra + 1, rb);
+                            setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
+                            VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
+                        }
                     }
                 }
                 else
