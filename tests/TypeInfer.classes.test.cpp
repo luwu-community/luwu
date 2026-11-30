@@ -6043,6 +6043,55 @@ TEST_CASE_FIXTURE(ClassesFixture, "inherit_patterns_are_typed")
     }
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `inherit(traits)` gives every trait needing the declaring one, through any chain, the
+// member on its value. A class method's `Self` there is `trait<Trait>`, which those traits' values are.
+TEST_CASE_FIXTURE(ClassesFixture, "inherit_traits_members_reach_needing_traits")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait TreeParser
+            inherit(traits) name = "tree"
+
+            inherit(traits) function parse(Self, text: string): string
+                return `{Self.name} {text}`
+            end
+        end
+
+        trait Json needs TreeParser
+        end
+
+        trait Luwon needs Json
+        end
+
+        class Doc implements Json
+        end
+
+        local a = Json:parse("x")
+        local b = Luwon.name
+        local _ = TreeParser.name
+        local _ = Doc.name
+
+        trait A inherit(traits) x = 1 end
+        trait B inherit(traits) x = 2 end
+        trait C needs A, B end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ("string", toString(requireType("a")));
+    CHECK_EQ("string", toString(requireType("b")));
+
+    // two needed traits giving the same member leave the needing trait to choose, reported as the needs are resolved
+    CHECK_EQ(result.errors[0].location.begin.line, 25);
+    CHECK(toString(result.errors[0]).find("gets 'x' from both") != std::string::npos);
+
+    // only the traits that need TreeParser have its members: not TreeParser itself, nor the classes implementing them
+    CHECK_EQ(result.errors[1].location.begin.line, 20);
+    CHECK(get<UnknownProperty>(result.errors[1]));
+    CHECK_EQ(result.errors[2].location.begin.line, 21);
+    CHECK(get<UnknownProperty>(result.errors[2]));
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait's `static` and `shared` members land on implementing classes, and its
 // `traitonly` ones stay on the trait
 TEST_CASE_FIXTURE(ClassesFixture, "trait_member_placements_reach_implementing_classes")

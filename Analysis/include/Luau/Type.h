@@ -788,6 +788,11 @@ struct ExternType
         // The trait's members that implementing classes' values have and the trait's value doesn't (`inherit(classes)`
         // without `own`), which `props` of the trait's value type leaves out
         Props classesOnlyProps;
+        // The trait's members that each trait needing it gets (`inherit(traits)`), as those traits' values read them
+        Props forTraitsProps;
+        // `trait<Trait>`: the value of any trait that needs this one, with `forTraitsProps`. A class method only needing
+        // traits get (`inherit(traits) function f(Self)`) has it for `Self`, and needing traits' values are subtypes of it.
+        std::optional<TypeId> implementorTrait;
         // Who may provide an expected member, for the members whose `expect` says so (`expect class to override`,
         // `expect trait to override`). Any provider may fill the others.
         enum class Provider

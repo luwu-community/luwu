@@ -185,6 +185,16 @@ static DenseHashMap<AstName, TypeId>& memberTypesFor(
     return classOnly ? staticMemberTypes : memberTypes;
 }
 
+// The class or trait value of the object type `objectType`, or nullptr
+static ExternType* classValueTypeOf(const ExternType* objectType)
+{
+    if (!objectType->relation)
+        return nullptr;
+
+    const Klass* klass = get_if<Klass>(&*objectType->relation);
+    return klass ? getMutable<ExternType>(follow(klass->ty)) : nullptr;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): whether only the class or trait value reads a member, as written: `static`, or a
 // pattern with `own` or `classes` and no `objects`. Such a member may share an object field's name.
 static bool writtenClassOnly(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern)
@@ -1322,6 +1332,16 @@ void ConstraintGenerator::prototypeClass(
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
     // Luwu Traits (rfcs/classes/traits.md): a trait's members only implementing classes' values read (TraitInfo::classesOnlyProps)
     ExternType::Props classesOnlyProps;
+    // Luwu Traits (rfcs/classes/traits.md): a trait's members the traits needing it get (TraitInfo::forTraitsProps). A copy
+    // is the needing trait's value's, read but not written through it.
+    ExternType::Props forTraitsProps;
+    auto addForTraits = [&](AstName name, TypeId type, const Location& location, bool isPrivate)
+    {
+        Property copy = Property::readonly(type);
+        copy.location = location;
+        copy.isPrivate = isPrivate;
+        forTraitsProps[name.value] = copy;
+    };
     const bool isGenericClass = FFlag::LuwuGenericNominals &&
                                 (classDecl->generics.size != 0 || classDecl->genericPacks.size != 0);
     // Names of `props` entries that are actual fields (AstClassProperty), not methods.
@@ -1369,6 +1389,10 @@ void ConstraintGenerator::prototypeClass(
                         return;
 
                     auto [propertyType, _] = types.try_insert(classProp.name, arena->addType(BlockedType{}));
+
+                    if (classDecl->isTrait && !classProp.scopedLocation && !classProp.expectLocation &&
+                        (classPlacementBits(classProp) & AstClassInherit_Traits))
+                        addForTraits(classProp.name, propertyType, classProp.nameLocation, classProp.visibility == AstClassMemberVisibility::Private);
 
                     // Luwu Traits (rfcs/classes/traits.md): a `shared`, `static` or `traitonly` field is one value on the class
                     // value, written through it unless it's const. A shared one is read through objects too, but not written.
@@ -1452,6 +1476,14 @@ void ConstraintGenerator::prototypeClass(
                         return;
 
                     auto [propertyType, _] = types.try_insert(method.functionName, arena->addType(BlockedType{}));
+
+                    uint8_t methodBits = classPlacementBits(method);
+                    if (classDecl->isTrait && !scoped && !method.expectLocation && (methodBits & AstClassInherit_Traits))
+                    {
+                        addForTraits(method.functionName, propertyType, method.nameLocation, method.visibility == AstClassMemberVisibility::Private);
+                        if (!(methodBits & AstClassInherit_Classes))
+                            forTraitsOnlyFunctions.insert(method.function);
+                    }
 
                     auto prop = Property::readonly(propertyType);
                     prop.location = method.nameLocation;
@@ -1634,6 +1666,7 @@ void ConstraintGenerator::prototypeClass(
         }
 
         info.classesOnlyProps = std::move(classesOnlyProps);
+        info.forTraitsProps = forTraitsProps;
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
     }
 
@@ -1847,6 +1880,15 @@ void ConstraintGenerator::prototypeClass(
         );
 
         getMutable<ExternType>(classInstanceTy)->traitInfo->implementorClass = implementorTy;
+
+        // `trait<Trait>`, the value of any trait needing this one, which has the members those traits get
+        if (!forTraitsProps.empty())
+        {
+            TypeId implementorTrait = arena->addType(
+                ExternType{"trait<" + declName + ">", forTraitsProps, builtinTypes->traitType, std::nullopt, Tags{}, nullptr, module->name, classDecl->location}
+            );
+            getMutable<ExternType>(classInstanceTy)->traitInfo->implementorTrait = implementorTrait;
+        }
     }
 
     if (theTy)
@@ -2193,6 +2235,8 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
         std::vector<Needed> pending;
         DenseHashSet<const ExternType*> visited{nullptr};
         visited.insert(traitType);
+        // the needed trait each `inherit(traits)` copy came from
+        std::map<Name, const ExternType*> copiedFrom;
 
         // `from`'s needs. `fromArgs` are `from`'s own type arguments in this trait's generics, substituted into its entries.
         auto pushNeeds = [&](const ExternType* from, const std::optional<std::vector<TypeId>>& fromArgs)
@@ -2262,6 +2306,40 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
                     traitType->props()[name] = asSeenHere(prop);
                     traitType->traitInfo->fromNeeds.insert(name);
                 }
+            }
+
+            // `inherit(traits)`: this trait's value gets a copy of each member the needed trait gives the traits needing
+            // it, unless it has the name itself, and is a `trait<Needed>`
+            ExternType* traitValueType = classValueTypeOf(traitType);
+            const ExternType::TraitInfo* neededInfo = neededType->traitInfo ? &*neededType->traitInfo : nullptr;
+            if (traitValueType && neededInfo && neededInfo->implementorTrait)
+            {
+                for (const auto& [name, prop] : neededInfo->forTraitsProps)
+                {
+                    auto provider = copiedFrom.find(name);
+                    if (provider != copiedFrom.end() && provider->second != neededType)
+                        reportError(
+                            location,
+                            GenericError{format(
+                                "Trait '%s' gets '%s' from both '%s' and '%s'; define it in '%s' to choose",
+                                trait->name->name.value,
+                                name.c_str(),
+                                provider->second->name.c_str(),
+                                neededType->name.c_str(),
+                                trait->name->name.value
+                            )}
+                        );
+
+                    if (traitValueType->props().count(name))
+                        continue;
+
+                    // the copy is this trait's own: implementing classes don't get it
+                    traitValueType->props()[name] = asSeenHere(prop);
+                    traitType->traitInfo->traitOnly.insert(name);
+                    copiedFrom[name] = neededType;
+                }
+
+                traitValueType->implementedTraits.push_back(*neededInfo->implementorTrait);
             }
 
             const TableType* neededMetatable = neededType->metatable ? get<TableType>(follow(*neededType->metatable)) : nullptr;
@@ -2855,14 +2933,6 @@ std::map<Name, TypeId> ConstraintGenerator::implementTraits(const ScopePtr& scop
         }
     }
 
-    auto classValueTypeOf = [](const ExternType* objectType) -> ExternType*
-    {
-        if (!objectType->relation)
-            return nullptr;
-
-        const Klass* klass = get_if<Klass>(&*objectType->relation);
-        return klass ? getMutable<ExternType>(follow(klass->ty)) : nullptr;
-    };
 
     auto fieldNamesOf = [](const ExternType* objectType) -> std::set<Name>*
     {
@@ -7235,7 +7305,10 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
     {
         const ExternType* objectType = get<ExternType>(follow(enclosingClass->ty));
         const Klass* klass = objectType && objectType->relation ? get_if<Klass>(&*objectType->relation) : nullptr;
-        if (objectType && objectType->traitInfo)
+        bool forTraitsOnly = forTraitsOnlyFunctions.contains(fn);
+        if (objectType && objectType->traitInfo && forTraitsOnly)
+            classMethodSelf = objectType->traitInfo->implementorTrait;
+        else if (objectType && objectType->traitInfo)
             classMethodSelf = objectType->traitInfo->implementorClass;
         else if (klass)
             classMethodSelf = klass->ty;
