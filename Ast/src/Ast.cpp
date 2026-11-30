@@ -1290,6 +1290,13 @@ ClassMemberNamePlacement toClassMemberNamePlacement(AstClassMemberPlacement plac
     return ClassMemberNamePlacement::Shared;
 }
 
+AstClassMemberPlacement classMemberPlacementIn(bool isTrait, AstClassMemberPlacement placement)
+{
+    if (!isTrait && placement == AstClassMemberPlacement::TraitOnly)
+        return AstClassMemberPlacement::Static;
+    return placement;
+}
+
 AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
 {
     if (method.placement != AstClassMemberPlacement::Default)
