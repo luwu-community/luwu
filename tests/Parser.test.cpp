@@ -5956,6 +5956,27 @@ TEST_CASE_FIXTURE(Fixture, "scoped_members_share_names_with_unscoped_ones")
     CHECK(result.errors.empty());
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait qualifies a member with a trait it needs, to give that trait's scoped member
+// its version for the classes implementing it
+TEST_CASE_FIXTURE(Fixture, "traits_qualify_members_with_traits_they_need")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult result = tryParse(R"(
+        trait Pet needs Format
+            shared Format.tag = "pet"
+            function Format.detect(value) end
+        end
+    )");
+    CHECK(result.errors.empty());
+
+    matchParseError("trait T function F.f() end end", "Trait 'T' needs no traits, so it can't implement 'F.f'");
+    matchParseError(
+        "trait T needs F F.tag = 1 end",
+        "A trait can only give 'F.tag' a value on its classes: write 'shared F.tag = value' or 'static F.tag = value'"
+    );
+}
+
 // Luwu Traits (rfcs/classes/traits.md): `Trait:Self.name` reads the trait's own version, and `Self` can't name a class or trait
 TEST_CASE_FIXTURE(Fixture, "self_qualified_reads_parse")
 {

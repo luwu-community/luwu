@@ -3221,12 +3221,19 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         return false;
     };
 
-    // Luwu Traits (rfcs/classes/traits.md): a class member written `Json.name` is the class's version of trait Json's member
-    // `name`, for Json alone. Given the name's first part, parses the rest and returns the trait it's qualified with, leaving
-    // `name` as the member's name; nullptr when no `.` follows.
+    // Luwu Traits (rfcs/classes/traits.md): the traits a member can be qualified with: a class's `implements` list, or the
+    // traits a trait needs, whose scoped members it provides for the classes implementing it
+    auto qualifierTraits = [&]() -> const AstArray<AstClassTraitRef>&
+    {
+        return isTrait ? needs : implements;
+    };
+
+    // Luwu Traits (rfcs/classes/traits.md): a member written `Json.name` is the class's version of trait Json's member
+    // `name`, for Json alone, or a trait's version for the classes implementing it. Given the name's first part, parses the
+    // rest and returns the trait it's qualified with, leaving `name` as the member's name; nullptr when no `.` follows.
     auto parseMemberQualifier = [&](Name& name, const char* context) -> AstExpr*
     {
-        if (!FFlag::LuwuTraits || isTrait || lexer.current().type != '.' || lexer.lookahead().type != Lexeme::Name)
+        if (!FFlag::LuwuTraits || lexer.current().type != '.' || lexer.lookahead().type != Lexeme::Name)
             return nullptr;
 
         Location qualifierStart = name.location;
@@ -3246,10 +3253,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 name = next;
         }
 
-        if (implements.size == 0)
+        if (qualifierTraits().size == 0)
             report(
                 qualifierStart,
-                "Class '%s' implements no traits, so it can't implement '%s.%s'",
+                isTrait ? "Trait '%s' needs no traits, so it can't implement '%s.%s'" : "Class '%s' implements no traits, so it can't implement '%s.%s'",
                 nameLocal->name.value,
                 printedQualifier(qualifier).c_str(),
                 name.name.value
@@ -3262,11 +3269,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // name and a `.`, which would otherwise read as an assignment statement after a missing `end`
     auto startsQualifiedField = [&]()
     {
-        if (isTrait || lexer.current().type != Lexeme::Name || lexer.lookahead().type != '.')
+        if (lexer.current().type != Lexeme::Name || lexer.lookahead().type != '.')
             return false;
 
         AstName first(lexer.current().name);
-        for (const AstClassTraitRef& ref : implements)
+        for (const AstClassTraitRef& ref : qualifierTraits())
         {
             AstExpr* root = ref.trait;
             while (AstExprIndexName* index = root->as<AstExprIndexName>())
@@ -3755,6 +3762,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field, or a class's value for one
             bool scopedValue = (qualifiedTrait || scopedLocation) && placement == AstClassMemberPlacement::Default;
+
+            // Luwu Traits (rfcs/classes/traits.md): a trait provides a needed trait's scoped field for its classes as one
+            // value, not a value in each object
+            if (isTrait && qualifiedTrait && placement == AstClassMemberPlacement::Default)
+                report(
+                    propName->location,
+                    "A trait can only give '%s' a value on its classes: write 'shared %s = value' or 'static %s = value'",
+                    qualifiedName.c_str(),
+                    qualifiedName.c_str(),
+                    qualifiedName.c_str()
+                );
 
             std::optional<Location> equalsLocation;
             AstExpr* defaultValue = nullptr;
