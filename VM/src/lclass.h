@@ -288,29 +288,50 @@ LUAU_FORCEINLINE const TValue* luaR_classvalueoffset(const LuauClass* classdef, 
 }
 
 /**
+ * Luwu Traits (rfcs/classes/traits.md): the offset of trait `trait`'s member `name` as a qualified read
+ * (`obj:Trait.name`) finds it, or nil: its scoped member of that name (LuauClass::scopedtooffset), and otherwise what the
+ * trait value reads.
+ */
+template<typename Key>
+LUAU_FORCEINLINE const TValue* luaR_qualifiedoffset(const LuauClass* trait, Key key)
+{
+    if (LUAU_UNLIKELY(trait->scopedtooffset != NULL))
+    {
+        const TValue* shadow = luaR_membermapget(trait->scopedtooffset, key);
+        if (!ttisnil(shadow))
+            return shadow;
+    }
+
+    return luaR_classvalueoffset(trait, key);
+}
+
+/**
  * Luwu Traits (rfcs/classes/traits.md): maps the member `name` to `offset` in `map`, a members-to-offset table being
- * filled in offset order. A static member (`isstatic`) whose name an object field already has goes in `*shadows` instead,
- * which is created when it's first needed (see LuauClass::staticshadows).
+ * filled, with `flags` the members' flags. A static member whose name an object field already has goes in
+ * `*staticshadows` instead (LuauClass::staticshadows), and a trait's scoped member goes in `*scopedtooffset`
+ * (LuauClass::scopedtooffset). Each is created when it's first needed.
  */
 LUAI_FUNC void luaR_mapmembername(
     lua_State* L,
     LuaTable* map,
-    LuaTable** shadows,
+    LuaTable** staticshadows,
+    LuaTable** scopedtooffset,
     TString* name,
     uint32_t offset,
-    bool isstatic,
+    const uint16_t* flags,
     uint32_t numberofinstancemembers
 );
 
 /**
  * Add a new class member to `classdef` named `name` and with value `method`. As the naming implies
- * we only support methods today.
+ * we only support methods today. `scoped` says it's a trait's scoped function (LBC_NEWCLASSMEMBER_SCOPED).
  */
-LUAI_FUNC void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* method);
+LUAI_FUNC void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* method, bool scoped);
 
 // Luwu Traits (rfcs/classes/traits.md): gives the field `name` on the class value (LBC_CLASSMEMBER_CLASSFIELD) its value, as
-// the class statement runs (LBC_NEWCLASSMEMBER_FIELD)
-LUAI_FUNC void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value);
+// the class statement runs (LBC_NEWCLASSMEMBER_FIELD). `scoped` says it's a trait's scoped field
+// (LBC_NEWCLASSMEMBER_SCOPEDFIELD).
+LUAI_FUNC void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, bool scoped);
 
 // Luwu Traits (rfcs/classes/traits.md): adds the metamethod `name` of the class or trait value itself to its metatable, as
 // the class statement runs (LBC_NEWCLASSMEMBER_VALUEMETAMETHOD): `tostring(Cat)` calls a class's `function __tostring(Self)`
@@ -585,11 +606,19 @@ LUAI_FUNC void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId lis
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): records `copy` as `classdef`'s copy of `trait`'s function `name`
- * (LBC_NEWCLASSMEMBER_TRAITCOPY). The compiler made it from the trait's source, which is in the same file, so
+ * (LBC_NEWCLASSMEMBER_TRAITCOPY), or of its scoped function `name` when `scoped` is set
+ * (LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY). The compiler made it from the trait's source, which is in the same file, so
  * luaR_implementtraits uses it instead of copying the trait's function at runtime. Ignored once the class has
  * implemented its traits.
  */
-LUAI_FUNC void luaR_addcompiledtraitcopy(lua_State* L, LuauClass* classdef, const LuauClass* trait, TString* name, const TValue* copy);
+LUAI_FUNC void luaR_addcompiledtraitcopy(
+    lua_State* L,
+    LuauClass* classdef,
+    const LuauClass* trait,
+    TString* name,
+    const TValue* copy,
+    bool scoped
+);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): one run of LOP_INITTRAITS, which computes the fields an object gets from its

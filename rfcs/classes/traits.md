@@ -401,7 +401,8 @@ of `is_hostile` in `Bot` or setting `name = 10` would raise a TypeError.
 
 In classes and traits `Self` is now a `const` upvalue that refers to the concrete class the running code was reached through: the class itself
 in a class, and the class of `self` in a trait method. A trait function without `self` has no concrete class, so `Self` there is a syntax error.
-Like `self` in methods, `Self` may not be reassigned within the lexical scope of a class or trait definition block.
+Like `self` in methods, `Self` may not be reassigned within the lexical scope of a class or trait definition block. `Self` can't name a class
+or a trait.
 
 `scoped` marks trait-qualified members:
 
@@ -438,6 +439,41 @@ Writing a `const` scoped field raises, and so does writing a `scoped shared` fie
 
 To pick the trait at runtime, put an expression in brackets: `row:[formats[format]]:encode()` or `row:[Json].tag`. The expression's value has to be
 a trait, which is checked when the read or write runs.
+
+A scoped member belongs to the classes that implement the trait, so the trait's value doesn't have it: `Json.encode` never reads a scoped `encode`.
+That lets a trait declare a scoped member and an unscoped one with the same name, with different implementations and signatures. Here
+`Priced.price(cents)` is the function callers use, and each class's scoped `price` is the version a class can replace:
+
+```luwu
+trait Priced
+    static function price(cents: number): string
+        return `${cents / 100}`
+    end
+    scoped function price(self): string
+        return "free"
+    end
+end
+```
+
+Use `Trait:Self.name`, or `Trait:Trait.name`, to read the trait's own version of a scoped function or of a `scoped shared` or `scoped static`
+field. A class's version reaches the default it replaces this way:
+
+```luwu
+trait Move
+    scoped function up(self)
+        self.altitude += 100
+    end
+end
+class Boeing747 implements Move
+    altitude = 0
+    function Move.up(self)
+        print("climbing")
+        Move:Self.up(self)
+    end
+end
+```
+
+`Trait:Self.name` can't be written, and reading it raises for a per-object scoped field, an expected member, or another trait than the receiver.
 
 ### Class methods
 
