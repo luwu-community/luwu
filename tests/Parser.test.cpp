@@ -9887,6 +9887,8 @@ TEST_CASE_FIXTURE(Fixture, "declare_trait_mistakes")
     onlyError("trait type A\n    expect x = number\nend", "Expected fields can't have default values");
     onlyError("trait type A\n    c\nend", "Declared trait field 'c' needs a type: 'name: T', or 'name = T' if it has a default");
     onlyError("trait type A\n    function f(self, x)\nend", "All declaration parameters must be annotated");
+    onlyError("trait type A\n    function make(Self, x)\nend", "All declaration parameters must be annotated");
+    CHECK(sourceParseErrors("trait type A\n    function make(Self): A\n    scoped function read(Self, x: number): A\nend").empty());
     onlyError("trait type A\n    x: number = 1\nend", "In a declaration, a default is written as its type: 'name = T'");
     onlyError("trait type A implements B\nend", "Traits can't implement traits; did you mean 'needs'?");
     onlyError("trait A extends B\nend", "Traits can't extend traits; did you mean 'needs'?");
