@@ -730,6 +730,22 @@ static int luaR_traitmethod(lua_State* L)
     // a class method's receiver is the class itself (`function f(Self)`)
     bool classmethod = (trait->memberflags[traitoffset] & LBC_CLASSMEMBER_TAKESCLASS) != 0;
     const TValue* receiver = nargs > 0 ? L->base : NULL;
+
+    // an `own` class method is the trait value's alone, so the trait is its receiver
+    if (classmethod && luaR_istraitonly(trait->memberflags[traitoffset]))
+    {
+        bool istrait = receiver && ttisclass(receiver) && classvalue(receiver) == trait;
+        if (!istrait)
+            luaL_error(
+                L,
+                "'%s.%s' expects trait '%s', got %s",
+                getstr(trait->name),
+                getstr(name),
+                getstr(trait->name),
+                receiver ? luaT_objtypename(L, receiver) : "no value"
+            );
+        return luaR_calltraitmethod(L, &dispatcher->c.upvals[2], nargs);
+    }
     const LuauClass* cls = NULL;
     if (receiver && classmethod && ttisclass(receiver) && !classvalue(receiver)->istrait)
         cls = classvalue(receiver);
@@ -2049,9 +2065,16 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
 
             // A function is copied for the trait, like a class's copy of a trait's function. A method's slot holds the
             // dispatcher to the receiver's class, so the copy is of the trait's own closure.
-            if (!isfield && !(flags & LBC_CLASSMEMBER_FIELD) && ttisfunction(value))
+            // A C function belongs to no trait, so every needing trait shares it.
+            bool copied = !isfield && !(flags & LBC_CLASSMEMBER_FIELD) && ttisfunction(value);
+            const TValue* own = copied ? luaR_traitownfunction(needed, off) : NULL;
+            if (own && clvalue(own)->isC)
             {
-                Closure* copy = luaR_copytraitfunction(L, clvalue(luaR_traitownfunction(needed, off)));
+                setobj2s(L, L->top - 1, own);
+            }
+            else if (own)
+            {
+                Closure* copy = luaR_copytraitfunction(L, clvalue(own));
                 setclvalue(L, L->top - 1, copy);
                 luaR_stampownerclass(L, copy->l.p, trait);
             }
@@ -2413,8 +2436,8 @@ static void luaR_checkownexpectations(lua_State* L, LuaTable* edges, LuauClass* 
         {
             TString* name = needed->offsettomember[off];
             uint16_t flags = needed->memberflags[off];
-            bool ownexpected = name && (flags & LBC_CLASSMEMBER_EXPECTED) && luaR_istraitonly(flags) && !luaR_istraitinternal(name) &&
-                               luaR_expecttarget(needed, off) == LBC_EXPECTTARGET_TRAIT;
+            bool ownexpected = name && (flags & LBC_CLASSMEMBER_EXPECTED) && (flags & LBC_CLASSMEMBER_OWN) && !luaR_istraitinternal(name) &&
+                               luaR_istraitonly(flags) && luaR_expecttarget(needed, off) == LBC_EXPECTTARGET_TRAIT;
             if (!ownexpected)
                 continue;
 
@@ -2431,6 +2454,60 @@ static void luaR_checkownexpectations(lua_State* L, LuaTable* edges, LuauClass* 
                     getstr(needed->name)
                 );
         }
+    }
+}
+
+// Luwu Traits (rfcs/classes/traits.md): raises unless `listed`, a trait `classdef` implements directly, has each member a
+// trait it needs expects of the traits needing it (`expect inherit(traits)`), directly or through other traits. The
+// member is the trait's own or a copy from a trait between them, so a trait in between that gives the member to the traits
+// needing it (`inherit(traits)`) meets the expectation for them. `edges` maps each trait to the traits it needs
+// (luaR_collecttraits), and `seen` holds the traits already checked.
+static void luaR_checkforwardedexpectations(
+    lua_State* L,
+    LuaTable* edges,
+    LuaTable* seen,
+    const LuauClass* classdef,
+    LuauClass* listed,
+    LuauClass* trait
+)
+{
+    TValue key;
+    setclassvalue(L, &key, trait);
+    const TValue* list = luaH_get(edges, &key);
+    if (!ttistable(list))
+        return;
+
+    for (int n = 1; n <= luaH_getn(hvalue(list)); n++)
+    {
+        LuauClass* needed = classvalue(luaH_getnum(hvalue(list), n));
+        TValue neededkey;
+        setclassvalue(L, &neededkey, needed);
+        TValue* mark = luaH_set(L, seen, &neededkey);
+        if (!ttisnil(mark))
+            continue;
+        setbvalue(mark, true);
+
+        for (uint32_t off = 0; off < needed->numberofallmembers; off++)
+        {
+            TString* name = needed->offsettomember[off];
+            uint16_t flags = needed->memberflags[off];
+            bool fortraits = name && (flags & LBC_CLASSMEMBER_EXPECTED) && (flags & LBC_CLASSMEMBER_TRAITS);
+            if (!fortraits)
+                continue;
+
+            bool copied = listed->fromtraits && !ttisnil(luaH_getstr(listed->fromtraits, name));
+            if (!copied && !luaR_definesown(listed, name))
+                luaG_runerror(
+                    L,
+                    "Define 'own %s' in trait '%s', which class '%s' implements: trait '%s' expects it of the traits that need it",
+                    getstr(name),
+                    getstr(listed->name),
+                    getstr(classdef->name),
+                    getstr(needed->name)
+                );
+        }
+
+        luaR_checkforwardedexpectations(L, edges, seen, classdef, listed, needed);
     }
 }
 
@@ -2453,8 +2530,10 @@ static void luaR_checktraitexpectations(lua_State* L, LuauClass* classdef, StkId
             TString* name = trait->offsettomember[off];
             uint16_t expected = trait->memberflags[off];
 
-            // a scoped expectation is met by a qualified implementation (luaR_implementqualified)
-            if (!name || !(expected & LBC_CLASSMEMBER_EXPECTED) || luaR_isscoped(trait, off))
+            // a scoped expectation is met by a qualified implementation (luaR_implementqualified), and one only needing
+            // traits get by the traits the class implements (luaR_checkforwardedexpectations)
+            bool fortraitsonly = (expected & LBC_CLASSMEMBER_TRAITS) && luaR_istraitonly(expected);
+            if (!name || !(expected & LBC_CLASSMEMBER_EXPECTED) || luaR_isscoped(trait, off) || fortraitsonly)
                 continue;
 
             // `expect own`: whoever implements the trait defines the member as its own, the class on its value or a trait
@@ -3215,6 +3294,21 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     luaR_checktraitexpectations(L, classdef, L->base + first, numtraits, added);
     for (int i = 0; i < numtraits; i++)
         luaR_checkownexpectations(L, edges, traitat(i));
+
+    // Luwu Traits (rfcs/classes/traits.md): each listed trait has what the traits it needs expect of their needing traits.
+    // Resolving a trait's copies may run its `__needs`, which can move the stack.
+    luaD_checkstack(L, 1);
+    LuaTable* seen = luaH_new(L, 0, 4);
+    sethvalue(L, L->top, seen);
+    L->top++;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        LuauClass* listedtrait = classvalue(restorestack(L, listedslot) + i);
+        luaR_resolvetraitcopies(L, listedtrait);
+        luaH_clear(seen);
+        luaR_checkforwardedexpectations(L, edges, seen, classdef, listedtrait, listedtrait);
+    }
+    L->top--;
 
     // Luwu Traits (rfcs/classes/traits.md): the unnamed slots of the traits' per-object scoped fields that the class leaves
     // to the trait come after every named field, so no read by name can reach them (luaR_implementqualified records where
@@ -3982,9 +4076,16 @@ static bool luaR_isvalidnativemember(const luaR_NativeMember& member, bool istra
 #endif
 
 // Whether a native member is a field: one with neither a method nor the marker of a function without one
-static bool luaR_isnativefield(const luaR_NativeMember& member)
+static bool luaR_isnativefieldmember(const luaR_NativeMember& member)
 {
     return !member.method && !member.isfunction;
+}
+
+// Whether a native member is a field each object holds: objects read it, and the class value doesn't (luaR_isclassonly)
+static bool luaR_isnativefield(const luaR_NativeMember& member)
+{
+    uint16_t flags = luaR_nativememberflags(member);
+    return luaR_isnativefieldmember(member) && (flags & LBC_CLASSMEMBER_OBJECTS) && !(flags & LBC_CLASSMEMBER_ONVALUE);
 }
 
 // Whether a native member's slot stays empty: an expected function, which implementing classes define
@@ -4116,7 +4217,8 @@ static LuauClass* luaR_newnative(
     for (int idx = int(numfields); idx < count; idx++)
     {
         const luaR_NativeMember& member = members[idx];
-        if (luaR_isnativeexpected(member))
+        // a field on the class value stays nil until lua_setmemberdefault gives it a value
+        if (luaR_isnativeexpected(member) || luaR_isnativefieldmember(member))
             continue;
 
         if (member.method == luaR_falsemember)

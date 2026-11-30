@@ -2075,15 +2075,40 @@ static bool isvalidnamespace(const char* ns)
     return !componentempty;
 }
 
+static const int kClassMemberKinds = LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_CLASSMETHOD;
+static const int kClassMemberPlacement = LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS | LUA_CLASSMEMBER_TRAITS;
+// the words of a placement that put a member on a class or trait value
+static const int kClassMemberOnValue = LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES;
+
 static bool isfunctionmember(const lua_ClassMember& member)
 {
-    return (member.flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_CLASSMETHOD)) != 0;
+    return (member.flags & kClassMemberKinds) != 0;
 }
 
-// A static or class method, read through the class value only
-static bool isstaticmember(const lua_ClassMember& member)
+// Luwu Traits (rfcs/classes/traits.md): the member's placement, or the language's default for its kind when it names none:
+// a field is OBJECTS, a method SHARED and any other function STATIC
+static int memberplacement(const lua_ClassMember& member)
 {
-    return (member.flags & (LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_CLASSMETHOD)) != 0;
+    int placement = member.flags & kClassMemberPlacement;
+    if (placement != 0)
+        return placement;
+    if (!isfunctionmember(member))
+        return LUA_CLASSMEMBER_OBJECTS;
+    return (member.flags & LUA_CLASSMEMBER_METHOD) ? LUA_CLASSMEMBER_SHARED : LUA_CLASSMEMBER_STATIC;
+}
+
+// A member only the class or trait value reads: its placement has OWN or CLASSES but not OBJECTS
+static bool isclassonlymember(const lua_ClassMember& member)
+{
+    int placement = memberplacement(member);
+    return (placement & kClassMemberOnValue) && !(placement & LUA_CLASSMEMBER_OBJECTS);
+}
+
+// A field each object holds a value of: objects read it, and the class value doesn't
+static bool isobjectfield(const lua_ClassMember& member)
+{
+    int placement = memberplacement(member);
+    return !isfunctionmember(member) && (placement & LUA_CLASSMEMBER_OBJECTS) && !(placement & kClassMemberOnValue);
 }
 
 static bool isexpectedmember(const lua_ClassMember& member)
@@ -2092,7 +2117,7 @@ static bool isexpectedmember(const lua_ClassMember& member)
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether two members of one class or trait may have the same name. A scoped member
-// and an unscoped one may, and so may a static member and an object field.
+// and an unscoped one may, and so may a member only the class value reads and an object field.
 static bool maysharename(const lua_ClassMember& a, const lua_ClassMember& b)
 {
     bool ascoped = (a.flags & LUA_CLASSMEMBER_SCOPED) != 0;
@@ -2100,9 +2125,7 @@ static bool maysharename(const lua_ClassMember& a, const lua_ClassMember& b)
     if (ascoped != bscoped)
         return true;
 
-    bool afield = !isfunctionmember(a) && !isstaticmember(a);
-    bool bfield = !isfunctionmember(b) && !isstaticmember(b);
-    return !ascoped && ((afield && isstaticmember(b)) || (bfield && isstaticmember(a)));
+    return !ascoped && ((isobjectfield(a) && isclassonlymember(b)) || (isobjectfield(b) && isclassonlymember(a)));
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): raises unless `member` follows the rules a class or trait body holds a
@@ -2113,30 +2136,34 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     int flags = member.flags;
     const char* kind = istrait ? "trait" : "class";
     bool isfunction = isfunctionmember(member);
+    int placement = memberplacement(member);
 
-    int functionkinds = (flags & LUA_CLASSMEMBER_METHOD ? 1 : 0) + (flags & LUA_CLASSMEMBER_STATIC ? 1 : 0) +
-                        (flags & LUA_CLASSMEMBER_CLASSMETHOD ? 1 : 0);
-    if (functionkinds > 1)
-        luaG_runerror(L, "member '%s' of %s '%s' takes more than one of METHOD, STATIC and CLASSMETHOD", name, kind, classname);
+    int kinds = member.flags & kClassMemberKinds;
+    if ((kinds & (kinds - 1)) != 0)
+        luaG_runerror(L, "member '%s' of %s '%s' takes more than one of METHOD, FUNCTION and CLASSMETHOD", name, kind, classname);
 
     const int traitflags =
-        LUA_CLASSMEMBER_FINAL | LUA_CLASSMEMBER_EXPECTED | LUA_CLASSMEMBER_OPTIONAL | LUA_CLASSMEMBER_TRAITONLY | LUA_CLASSMEMBER_SCOPED;
+        LUA_CLASSMEMBER_FINAL | LUA_CLASSMEMBER_EXPECTED | LUA_CLASSMEMBER_OPTIONAL | LUA_CLASSMEMBER_SCOPED | LUA_CLASSMEMBER_TRAITS;
     if (!istrait && (flags & traitflags))
         luaG_runerror(L, "member '%s' of class '%s' uses a flag only traits have", name, classname);
 
     if ((flags & LUA_CLASSMEMBER_OPTIONAL) && !(flags & LUA_CLASSMEMBER_EXPECTED))
         luaG_runerror(L, "member '%s' of trait '%s' is optional, so it must be expected", name, classname);
 
-    if ((flags & LUA_CLASSMEMBER_TRAITONLY) && !isstaticmember(member))
-        luaG_runerror(L, "member '%s' of trait '%s' is trait-only, so it must be static", name, classname);
+    // a placement's readers pass the first parameter: objects pass `self`, and a class value `Self`
+    bool classesonly = (placement & LUA_CLASSMEMBER_CLASSES) && !(placement & LUA_CLASSMEMBER_OBJECTS);
+    if ((flags & LUA_CLASSMEMBER_METHOD) && classesonly)
+        luaG_runerror(L, "method '%s' of %s '%s' takes 'self', so CLASSES needs OBJECTS: a class value can't pass 'self'", name, kind, classname);
+    if ((flags & LUA_CLASSMEMBER_CLASSMETHOD) && (placement & LUA_CLASSMEMBER_OBJECTS))
+        luaG_runerror(L, "class method '%s' of %s '%s' can't have OBJECTS: an object would arrive as 'Self'", name, kind, classname);
 
     if (isfunction && (flags & LUA_CLASSMEMBER_CONST))
         luaG_runerror(L, "function '%s' of %s '%s' can't be const", name, kind, classname);
 
     if ((flags & LUA_CLASSMEMBER_SCOPED) && !isfunction)
         luaG_runerror(L, "field '%s' of trait '%s' can't be scoped from C yet: only functions can", name, classname);
-    if ((flags & LUA_CLASSMEMBER_SCOPED) && (flags & LUA_CLASSMEMBER_TRAITONLY))
-        luaG_runerror(L, "member '%s' of trait '%s' can't be both scoped and trait-only", name, classname);
+    if ((flags & LUA_CLASSMEMBER_SCOPED) && placement == LUA_CLASSMEMBER_OWN)
+        luaG_runerror(L, "member '%s' of trait '%s' can't be both SCOPED and only OWN: a scoped member is on each implementing class", name, classname);
 
     const Luau::ClassMemberName* special = Luau::findClassMemberName(name);
     bool reserved = name[0] == '_' && name[1] == '_';
@@ -2147,6 +2174,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
 
     using Luau::ClassMemberNameKind;
     bool isprivate = (flags & LUA_CLASSMEMBER_PRIVATE) != 0;
+    bool traitsown = istrait && isfunction && placement == LUA_CLASSMEMBER_OWN;
     bool allowed = false;
 
     if (!special)
@@ -2154,15 +2182,15 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     else if (special->kind == ClassMemberNameKind::Constructor)
         allowed = !istrait && (flags & LUA_CLASSMEMBER_METHOD);
     else if (special->kind == ClassMemberNameKind::Metamethod)
-        allowed = isfunction && (!(flags & LUA_CLASSMEMBER_STATIC) || special->onValues);
+        allowed = isfunction && (!isclassonlymember(member) || special->onValues);
     // Luwu ok operators: `__ok` can be a method of objects
     else if (special->kind == ClassMemberNameKind::Field)
         allowed = !isfunction || (flags & LUA_CLASSMEMBER_METHOD);
     else if (special->kind == ClassMemberNameKind::TraitHook)
-        allowed = istrait && (flags & LUA_CLASSMEMBER_TRAITONLY);
+        allowed = traitsown;
     // a native trait says what it needs with the function a trait's `needs` list compiles to
     else if (special->kind == ClassMemberNameKind::Internal)
-        allowed = istrait && strcmp(name, "__needs") == 0 && (flags & LUA_CLASSMEMBER_TRAITONLY);
+        allowed = traitsown && strcmp(name, "__needs") == 0;
 
     if (!allowed)
         luaG_runerror(L, "%s '%s' can't define '%s'", kind, classname, name);
@@ -2174,8 +2202,10 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): the LBC_CLASSMEMBER_* bits for a member's LUA_CLASSMEMBER_* flags
-static uint16_t nativememberflags(int flags)
+static uint16_t nativememberflags(const lua_ClassMember& member)
 {
+    int flags = member.flags;
+    int placement = memberplacement(member);
     uint16_t bits = 0;
     if (flags & LUA_CLASSMEMBER_PRIVATE)
         bits |= LBC_CLASSMEMBER_PRIVATE;
@@ -2187,26 +2217,30 @@ static uint16_t nativememberflags(int flags)
         bits |= LBC_CLASSMEMBER_EXPECTED;
     if (flags & LUA_CLASSMEMBER_OPTIONAL)
         bits |= LBC_CLASSMEMBER_OPTIONAL;
-    if (flags & LUA_CLASSMEMBER_STATIC)
-        bits |= LBC_CLASSMEMBER_ONVALUE;
-    if (flags & LUA_CLASSMEMBER_TRAITONLY)
-        bits = (bits & ~LBC_CLASSMEMBER_PLACEMENT) | LBC_CLASSMEMBER_OWN;
+    if (flags & LUA_CLASSMEMBER_SCOPED)
+        bits |= LBC_CLASSMEMBER_SCOPED;
     if (flags & LUA_CLASSMEMBER_METHOD)
         bits |= LBC_CLASSMEMBER_TAKESSELF;
     if (flags & LUA_CLASSMEMBER_CLASSMETHOD)
-        bits |= LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_TAKESCLASS;
-    if (flags & LUA_CLASSMEMBER_SCOPED)
-        bits |= LBC_CLASSMEMBER_SCOPED;
+        bits |= LBC_CLASSMEMBER_TAKESCLASS;
+    if (placement & LUA_CLASSMEMBER_OWN)
+        bits |= LBC_CLASSMEMBER_OWN;
+    if (placement & LUA_CLASSMEMBER_CLASSES)
+        bits |= LBC_CLASSMEMBER_CLASSES;
+    if (placement & LUA_CLASSMEMBER_OBJECTS)
+        bits |= LBC_CLASSMEMBER_OBJECTS;
+    if (placement & LUA_CLASSMEMBER_TRAITS)
+        bits |= LBC_CLASSMEMBER_TRAITS;
     return bits;
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): where a member goes in the class's layout, which luaR_newnativewith
-// takes in order: the fields, then the functions objects can read, then the statics
+// takes in order: the object fields, then the members objects can read, then the ones only the class value reads
 static int nativememberrank(const lua_ClassMember& member)
 {
-    if (!isfunctionmember(member))
+    if (isobjectfield(member))
         return 0;
-    return isstaticmember(member) ? 2 : 1;
+    return isclassonlymember(member) ? 2 : 1;
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): lua_newclass and lua_newtrait
@@ -2288,7 +2322,7 @@ static void newnativeclass(
                 continue;
             }
 
-            luaR_NativeMember native = {member.name, NULL, nativememberflags(member.flags), NULL, isfunctionmember(member)};
+            luaR_NativeMember native = {member.name, NULL, nativememberflags(member), NULL, isfunctionmember(member)};
             ordered[numordered++] = native;
 
             if (takesfunction)
@@ -2362,12 +2396,21 @@ void lua_setmemberdefault(lua_State* L, int idx, const char* name)
     api_checknelems(L, 1);
     LuauClass* classdef = checknativeclass(L, idx);
 
-    const TValue* offset = luaH_getstr(classdef->memberstooffset, luaS_new(L, name));
-    bool isfield = !ttisnil(offset) && uint32_t(nvalue(offset)) < classdef->numberofinstancemembers;
-    if (!isfield)
-        luaG_runerror(L, "'%s' has no field '%s' to give a default", getstr(classdef->name), name);
+    TString* fieldname = luaS_new(L, name);
+    const TValue* offset = luaH_getstr(classdef->memberstooffset, fieldname);
+    bool isobjectfield = !ttisnil(offset) && uint32_t(nvalue(offset)) < classdef->numberofinstancemembers;
 
-    luaR_setnativedefault(L, classdef, name, L->top - 1);
+    // Luwu Traits (rfcs/classes/traits.md): a field with OWN or CLASSES has one value, in its class or trait value's slot
+    const TValue* valueoffset = luaR_classvalueoffset(classdef, fieldname);
+    bool isvaluefield = !ttisnil(valueoffset) && (classdef->memberflags[uint32_t(nvalue(valueoffset))] & LBC_CLASSMEMBER_FIELD);
+
+    if (isobjectfield)
+        luaR_setnativedefault(L, classdef, name, L->top - 1);
+    else if (isvaluefield)
+        luaR_addclassfield(L, classdef, fieldname, L->top - 1, /* scoped= */ false);
+    else
+        luaG_runerror(L, "'%s' has no field '%s' to give a value", getstr(classdef->name), name);
+
     L->top--;
 }
 
