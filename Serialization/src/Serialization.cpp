@@ -37,7 +37,7 @@ void pushCodec(lua_State* L)
 void pushTreeParser(lua_State* L, int codec)
 {
     const lua_ClassMember members[] = {
-        {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+        {"__needs", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
     };
     lua_pushvalue(L, codec);
     lua_pushcclosure(L, pushNeed, "__needs", 1);
@@ -128,14 +128,14 @@ void pushJsonFormat(
     // Each format declares the scoped hooks itself: a scoped member is the slot of the trait declaring it, so a class can
     // give `Json` and `Jsonc` different ones
     const lua_ClassMember members[] = {
-        {"encode", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
-        {"decode", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+        {"encode", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
+        {"decode", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
         {"serialize", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
         {"deserialize", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SCOPED},
         {"decode", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SCOPED},
-        {"detect", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_SCOPED},
-        {"config", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_SCOPED},
-        {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+        {"detect", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_SCOPED},
+        {"config", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_SCOPED},
+        {"__needs", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
     };
 
     // each class's plan, which encoding and decoding share
