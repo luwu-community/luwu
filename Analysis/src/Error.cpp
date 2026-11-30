@@ -1066,7 +1066,8 @@ struct ErrorConverter
                 Helpifier{e.showHelp}.appendTo(
                     message,
                     "object field",
-                    {"Field '" + e.key + "' is a member of objects of class '" + name + "'; did you mean to access it on an object of '" +
+                    {std::string(e.functionOfItsObjects ? "Function '" : "Field '") + e.key + "' is a member of objects of class '" + name +
+                     "'; did you mean to access it on an object of '" +
                      name + "' instead of the class?"}
                 );
             }
@@ -2348,7 +2349,8 @@ UnknownSymbol unknownTypeReference(const Scope& scope, const AstTypeReference& r
 
 bool UnknownProperty::operator==(const UnknownProperty& rhs) const
 {
-    return *table == *rhs.table && key == rhs.key && fieldOfItsObjects == rhs.fieldOfItsObjects && traitScoped == rhs.traitScoped;
+    return *table == *rhs.table && key == rhs.key && fieldOfItsObjects == rhs.fieldOfItsObjects &&
+           functionOfItsObjects == rhs.functionOfItsObjects && traitScoped == rhs.traitScoped;
 }
 
 bool PropertyAccessViolation::operator==(const PropertyAccessViolation& rhs) const

@@ -2771,7 +2771,7 @@ void TypeChecker2::visit(AstStatClass* stat)
             for (const AstClassMember& member : stat->members)
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                if (prop && prop->name == paramName && prop->placement == AstClassMemberPlacement::Default && !prop->scopedLocation)
+                if (prop && prop->name == paramName && isObjectField(*prop))
                     restated = true;
             }
 
@@ -8161,6 +8161,20 @@ static bool isFieldOfItsObjects(TypeId tableTy, const std::string& prop)
     return object && object->props().count(prop) > 0;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether the class value `tableTy`'s objects have a function `prop` the class value
+// doesn't (`inherit(objects)`)
+static bool isFunctionOfItsObjects(TypeId tableTy, const std::string& prop)
+{
+    const ExternType* klass = get<ExternType>(follow(tableTy));
+    const Obj* obj = klass && klass->relation ? get_if<Obj>(&*klass->relation) : nullptr;
+    const ExternType* object = obj ? get<ExternType>(follow(obj->ty)) : nullptr;
+    if (!object)
+        return false;
+
+    auto found = object->props().find(prop);
+    return found != object->props().end() && found->second.readTy && get<FunctionType>(follow(*found->second.readTy));
+}
+
 void TypeChecker2::reportMissingProperty(TypeErrorData error, TypeId tableTy, const std::string& prop, const std::string& receiver, const Location& location)
 {
     // `cat.Animal` for `cat:Animal.species`
@@ -8176,6 +8190,7 @@ void TypeChecker2::reportMissingProperty(TypeErrorData error, TypeId tableTy, co
     if (UnknownProperty* unknown = get_if<UnknownProperty>(&error); unknown && isFieldOfItsObjects(tableTy, prop))
     {
         unknown->fieldOfItsObjects = true;
+        unknown->functionOfItsObjects = isFunctionOfItsObjects(tableTy, prop);
         unknown->showHelp = helpifier.enabled;
         reportError(std::move(error), location);
         return;

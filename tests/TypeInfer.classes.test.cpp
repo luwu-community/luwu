@@ -5981,6 +5981,68 @@ TEST_CASE_FIXTURE(ClassesFixture, "member_placements_are_typed")
     CHECK_EQ(toString(result.errors[3]), "'MAX' is a const field of class 'Cat' and can't be assigned");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): an `inherit(...)` pattern no keyword spells gives each reader it names the member,
+// and only those
+TEST_CASE_FIXTURE(ClassesFixture, "inherit_patterns_are_typed")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Pokeable
+            inherit(own & objects) able = true
+            inherit(classes) made = 0
+            inherit(classes & objects) kind = "poke"
+
+            inherit(objects) function poke(self): string
+                return "poked"
+            end
+
+            inherit(classes) function make(): string
+                return "made"
+            end
+        end
+
+        class Poker implements Pokeable
+            inherit(objects) function jab(self): string
+                return "jab"
+            end
+        end
+
+        local poker = Poker()
+        local a = poker.able
+        local b = Pokeable.able
+        local c = Poker.made
+        local d = Poker.kind
+        local e = poker.kind
+        local f = poker:poke()
+        local g = Poker.make()
+        local h = poker:jab()
+        local _ = Poker.jab
+        local _ = Poker.poke
+        local _ = Pokeable.made
+        local _ = Pokeable.poke
+        local _ = poker.made
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    CHECK_EQ("boolean", toString(requireType("a")));
+    CHECK_EQ("boolean", toString(requireType("b")));
+    CHECK_EQ("number", toString(requireType("c")));
+    CHECK_EQ("string", toString(requireType("d")));
+    CHECK_EQ("string", toString(requireType("e")));
+    CHECK_EQ("string", toString(requireType("f")));
+    CHECK_EQ("string", toString(requireType("g")));
+    CHECK_EQ("string", toString(requireType("h")));
+
+    // the class value doesn't have a member only objects read, the trait's value one without `own`, and objects one without
+    // `objects`
+    for (size_t i = 0; i < 5; ++i)
+    {
+        CHECK_EQ(result.errors[i].location.begin.line, 30 + i);
+        CHECK(get<UnknownProperty>(result.errors[i]));
+    }
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait's `static` and `shared` members land on implementing classes, and its
 // `traitonly` ones stay on the trait
 TEST_CASE_FIXTURE(ClassesFixture, "trait_member_placements_reach_implementing_classes")
