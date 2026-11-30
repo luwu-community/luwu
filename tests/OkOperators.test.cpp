@@ -1,0 +1,515 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+// Luwu ok operators: `a ? b`, `x ?= v` and the `?.`, `?:` and `?[` chain steps
+#include "Fixture.h"
+#include "Typewriter.h"
+
+#include "Luau/BytecodeBuilder.h"
+#include "Luau/Compiler.h"
+#include "Luau/PrettyPrinter.h"
+#include "ScopedFlags.h"
+#include "doctest.h"
+
+using namespace Luau;
+
+LUAU_FASTFLAG(DebugLuwuOkOperators)
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTINT(LuauRecursionLimit)
+
+TEST_SUITE_BEGIN("OkOperators");
+
+static AstExpr* localValue(AstStatBlock* block, size_t index)
+{
+    if (index >= block->body.size)
+        return nullptr;
+
+    AstStatLocal* local = block->body.data[index]->as<AstStatLocal>();
+    if (!local || local->values.size != 1)
+        return nullptr;
+
+    return local->values.data[0];
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_chain_wraps_its_steps")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    AstStatBlock* block = parse(R"(
+        local a = x?.y.z
+        local b = x?:m()?[k]
+        local c = (x?.y).z
+    )");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 3);
+
+    // `x?.y.z` is one chain: the step tests `x`, and `.y.z` is skipped when it fails
+    AstExprOkChain* a = localValue(block, 0)->as<AstExprOkChain>();
+    REQUIRE(a);
+    AstExprIndexName* z = a->expr->as<AstExprIndexName>();
+    REQUIRE(z);
+    AstExprIndexName* y = z->expr->as<AstExprIndexName>();
+    REQUIRE(y);
+    CHECK(y->expr->is<AstExprOkStep>());
+
+    AstExprOkChain* b = localValue(block, 1)->as<AstExprOkChain>();
+    REQUIRE(b);
+    AstExprIndexExpr* index = b->expr->as<AstExprIndexExpr>();
+    REQUIRE(index);
+    AstExprOkStep* afterCall = index->expr->as<AstExprOkStep>();
+    REQUIRE(afterCall);
+    CHECK(afterCall->expr->is<AstExprCall>());
+
+    // parentheses end the chain
+    AstExprIndexName* c = localValue(block, 2)->as<AstExprIndexName>();
+    REQUIRE(c);
+    AstExprGroup* group = c->expr->as<AstExprGroup>();
+    REQUIRE(group);
+    CHECK(group->expr->is<AstExprOkChain>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "coalescing_binds_looser_than_or_and_groups_to_the_right")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    AstStatBlock* block = parse(R"(
+        local a = x or y ? z
+        local b = x ? y ? z
+        local c = x ? 0.5
+        local d = -x ? 1
+    )");
+    REQUIRE(block);
+
+    AstExprOkCoalesce* a = localValue(block, 0)->as<AstExprOkCoalesce>();
+    REQUIRE(a);
+    CHECK(a->left->is<AstExprBinary>());
+
+    AstExprOkCoalesce* b = localValue(block, 1)->as<AstExprOkCoalesce>();
+    REQUIRE(b);
+    CHECK(b->left->is<AstExprGlobal>());
+    CHECK(b->right->is<AstExprOkCoalesce>());
+
+    AstExprOkCoalesce* c = localValue(block, 2)->as<AstExprOkCoalesce>();
+    REQUIRE(c);
+    CHECK(c->right->is<AstExprConstantNumber>());
+
+    AstExprOkCoalesce* d = localValue(block, 3)->as<AstExprOkCoalesce>();
+    REQUIRE(d);
+    CHECK(d->left->is<AstExprUnary>());
+}
+
+// Luwu ok operators: written against its value, `x?` is the ok test or a chain step; with a space before it, the fallback
+TEST_CASE_FIXTURE(Fixture, "spacing_decides_what_a_question_mark_is")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    AstStatBlock* block = parse(R"(
+        local a = x?
+        local b = not x? and y?
+        local c = t?.a?
+        local d = x ? y
+        x?= 1
+    )");
+    REQUIRE(block);
+
+    CHECK(localValue(block, 0)->is<AstExprOkTest>());
+
+    AstExprBinary* b = localValue(block, 1)->as<AstExprBinary>();
+    REQUIRE(b);
+    AstExprUnary* notX = b->left->as<AstExprUnary>();
+    REQUIRE(notX);
+    CHECK(notX->expr->is<AstExprOkTest>());
+    CHECK(b->right->is<AstExprOkTest>());
+
+    // the test is of the whole chain before it
+    AstExprOkTest* c = localValue(block, 2)->as<AstExprOkTest>();
+    REQUIRE(c);
+    CHECK(c->expr->is<AstExprOkChain>());
+
+    CHECK(localValue(block, 3)->is<AstExprOkCoalesce>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_question_mark_spaced_on_one_side_is_an_error")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    matchParseError("local a = x?y", "Put spaces around '?' to give a fallback: 'x ? y'");
+    matchParseError("local a = x ?y", "Put a space after '?' to give a fallback: 'x ? y'");
+    matchParseError("local a = x ?.5", "Put a space after '?' to give a fallback: 'x ? y'");
+    matchParseError("local a = x? .y", "Remove the space after '?': a chain step is written 'x?.'");
+    matchParseError("local a = x ?.y", "Remove the space before '?': a chain step is written 'x?.'");
+    matchParseError("local a = x ? .y", "Remove the spaces around '?': a chain step is written 'x?.'");
+    matchParseError("local a = x ? [1]", "Remove the spaces around '?': a chain step is written 'x?['");
+}
+
+TEST_CASE_FIXTURE(Fixture, "ok_assignments_and_chain_calls_are_statements")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    AstStatBlock* block = parse(R"(
+        x ?= 1
+        t[k] ?= 2
+        file?:close()
+    )");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 3);
+
+    AstStatOkAssign* assign = block->body.data[1]->as<AstStatOkAssign>();
+    REQUIRE(assign);
+    CHECK(assign->var->is<AstExprIndexExpr>());
+    // the read of the old value is a separate node over the same children
+    AstExprIndexExpr* read = assign->read->as<AstExprIndexExpr>();
+    REQUIRE(read);
+    CHECK(read != assign->var);
+    CHECK(read->index == assign->var->as<AstExprIndexExpr>()->index);
+
+    AstStatExpr* call = block->body.data[2]->as<AstStatExpr>();
+    REQUIRE(call);
+    CHECK(call->expr->is<AstExprOkChain>());
+}
+
+// Luwu ok operators: each `?` in a run counts towards the recursion limit, so a long run is an error instead of a stack
+// overflow
+TEST_CASE_FIXTURE(Fixture, "a_long_run_of_coalescing_reaches_the_recursion_limit")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+    ScopedFastInt sfis{FInt::LuauRecursionLimit, 10};
+
+    matchParseErrorPrefix("local a = x ? x ? x ? x ? x ? x ? x ? x ? x ? x ? x ? x", "Exceeded allowed recursion depth;");
+}
+
+// Luwu ok operators: `?=` is two tokens, so an optional type before `=` still parses as one
+TEST_CASE_FIXTURE(Fixture, "an_optional_type_before_an_equals_sign_stays_a_type")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    ParseResult result = tryParse("local x: number?= 5\ntype T = number?|string\n");
+    CHECK(result.errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_chain_can_not_be_assigned_to")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    ParseResult result = tryParse("x?.y = 1\nx?.y ?= 1\n");
+    CHECK_EQ(result.errors.size(), 2);
+}
+
+TEST_CASE_FIXTURE(Fixture, "ok_operators_are_gated_and_luwu_only")
+{
+    {
+        ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, false};
+        matchParseError("local a = x ? 1", "attempt to use disabled Luwu feature '?' operators; enable via FFlag 'DebugLuwuOkOperators'");
+    }
+
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    ParseOptions luau;
+    luau.language = Language::Luau;
+    ParseResult result = tryParse("local a = x?.y", luau);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: '?' operators");
+}
+
+TEST_CASE("prettyPrint_ok_operators")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    std::string code = R"(
+        local a = x?.y?:m()?[k]
+        local b = x  ?  y ? z
+        x ?= 1
+        t.k  ?=  2
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+static std::string compileOkFunction(const char* source)
+{
+    BytecodeBuilder bcb;
+    bcb.setDumpFlags(BytecodeBuilder::Dump_Code);
+
+    CompileOptions options;
+    options.optimizationLevel = 1;
+    compileOrThrow(bcb, source, options);
+
+    return bcb.dumpFunction(0);
+}
+
+// Luwu ok operators: a failed step jumps to the chain's end, moving the value it tested only when it isn't already in
+// the target
+TEST_CASE("OkOperatorsCompileToOkTestJumps")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    CHECK_EQ(
+        "\n" + compileOkFunction(R"(
+local function f(x, t)
+    local a = x?.y.z
+    local b = x ? t
+    t.k ?= 5
+    return a, b
+end
+)"),
+        R"(
+MOVE R2 R0
+OKTEST R3 R2
+JUMPIFNOT R3 L0
+GETTABLEKS R2 R2 K0 ['y']
+GETTABLEKS R2 R2 K1 ['z']
+L0: MOVE R3 R0
+OKTEST R4 R3
+JUMPIF R4 L1
+MOVE R3 R1
+L1: GETTABLEKS R4 R1 K2 ['k']
+OKTEST R5 R4
+JUMPIF R5 L2
+LOADN R4 5
+SETTABLEKS R4 R1 K2 ['k']
+L2: RETURN R2 2
+)"
+    );
+
+    // a chain into a temporary tests the value where the chain ends up
+    CHECK_EQ(
+        "\n" + compileOkFunction(R"(
+local function f(t)
+    return t.a?.b
+end
+)"),
+        R"(
+GETTABLEKS R1 R0 K0 ['a']
+OKTEST R2 R1
+JUMPIFNOT R2 L0
+GETTABLEKS R1 R1 K1 ['b']
+L0: RETURN R1 1
+)"
+    );
+
+    // a step whose value isn't in the chain's target moves it there
+    CHECK_EQ(
+        "\n" + compileOkFunction(R"(
+local function f(t, u)
+    u = t.a?.b
+    return u
+end
+)"),
+        R"(
+GETTABLEKS R2 R0 K0 ['a']
+OKTEST R3 R2
+JUMPIFNOT R3 L0
+GETTABLEKS R1 R2 K1 ['b']
+RETURN R1 1
+L0: MOVE R1 R2
+RETURN R1 1
+)"
+    );
+
+    // no constant has an `__ok`, so only nil isn't ok
+    CHECK_EQ(
+        "\n" + compileOkFunction(R"(
+local function f()
+    return 1 ? g(), nil ? 2
+end
+)"),
+        R"(
+LOADN R0 1
+LOADN R1 2
+RETURN R0 2
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_nil_and_none")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        type Inner = { b: number }
+        local function f(t: { a: Inner? }?, n: number?, s: string?)
+            local chained = t?.a?.b
+            local defaulted: number = n ? 5
+            local upper = s?:upper()
+            return chained, defaulted, upper
+        end
+        local chained, defaulted, upper = f(nil, nil, nil)
+        local wrong: string = (nil :: number?) ? 5
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 10);
+    CHECK_EQ(toString(requireType("chained")), "number?");
+    CHECK_EQ(toString(requireType("defaulted")), "number");
+    CHECK_EQ(toString(requireType("upper")), "string?");
+}
+
+// Luwu ok operators: an `Err`'s `__ok` is `false`, so `?` lets only the `Ok` through and a chain gives the `Err` back.
+// A `__ok` that's a function or a `boolean` narrows neither way.
+TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_values_whose_ok_is_false")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Maybe
+            private function __ok(self): boolean
+                return true
+            end
+        end
+        local function f(r: Result<number, string>, m: Maybe)
+            local coalesced = r ? 0
+            local chained = r?.value
+            local kept = m ? 0
+            return coalesced, chained, kept
+        end
+        local coalesced, chained, kept = f(Ok(1), Maybe())
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("coalesced")), "Ok<number> | number");
+    CHECK_EQ(toString(requireType("chained")), "Err<string> | number");
+    CHECK_EQ(toString(requireType("kept")), "Maybe | number");
+}
+
+// Luwu ok operators: `x?` is a boolean that narrows x like a truthiness test: to the part that isn't ok when it's true,
+// and to the ok part when it's false
+TEST_CASE_FIXTURE(BuiltinsFixture, "the_ok_test_narrows_both_ways")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function f(x: number?, r: Result<number, string>)
+            local ok = x?
+            if x? then
+                local empty: nil = x
+            else
+                local sure: number = x
+            end
+            if r? then
+                local failed: Err<string> = r
+                return
+            end
+            local value: number = r.value
+            print(ok)
+        end
+        local ok = (nil :: number?)?
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("ok")), "boolean");
+}
+
+// Luwu ok operators: after `x ?= v`, x is its old value's ok part or v, and v is checked like `x = v`
+TEST_CASE_FIXTURE(BuiltinsFixture, "ok_assignment_narrows_its_target")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local count: number? = nil
+        count ?= 0
+        local sure: number = count
+        local cache
+        cache ?= {}
+        local wrong: number? = nil
+        wrong ?= "text"
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+}
+
+TEST_CASE_FIXTURE(Fixture, "ok_assignment_initializes_a_local")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    LintResult result = lint(R"(
+        local cache
+        cache ?= {}
+        print(cache)
+    )");
+
+    CHECK(result.warnings.empty());
+}
+
+// `?` and chains give one value, so a call keeping only its first where the last value of a list would keep them all is
+// DiscardedValues
+TEST_CASE_FIXTURE(BuiltinsFixture, "coalescing_and_chains_truncate_calls_in_a_lint")
+{
+    ScopedFastFlag ok{FFlag::DebugLuwuOkOperators, true};
+
+    LintResult result = lint(R"(
+local function two(): (number, string)
+    return 1, "a"
+end
+local t = { two = two }
+local res: number? = nil
+local function a() return res ? two() end
+local function b() return res ? res ? two() end
+local function c() return t?.two() end
+local function d() return res ? (two()) end
+local function e() return (t?.two())?.x end
+local x = res ? two()
+return a, b, c, d, e, x
+)");
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : result.warnings)
+        if (warning.code == LintWarning::Code_DiscardedValues)
+            found.push_back(warning);
+
+    // parentheses silence, an index uses one value anyway, and `x` takes one value
+    REQUIRE_EQ(found.size(), 3);
+    CHECK_EQ(
+        found[0].text,
+        "This call is truncated to its first value at runtime because '?' gives one value. If this is intentional, wrap 'two()' in "
+        "parentheses to silence"
+    );
+    CHECK_EQ(found[1].location.begin.line, 7);
+    CHECK(found[2].text.find("because a '?' chain gives one value") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "typing_ok_operators")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+    const char* before = "local t: { a: { b: number }? }? = nil\nlocal n: number? = nil\nlocal s: string? = nil\n";
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated + 1)\n";
+
+    checkTypewriting(*this, before, "local b = t?.a?.b", after);
+    checkTypewriting(*this, before, "local v = n ? 1", after);
+    checkTypewriting(*this, before, "n ?= 2", after);
+    checkTypewriting(*this, before, "print(t?.a ? 3)", after);
+    checkTypewriting(*this, before, "print(s?:upper())", after);
+    checkTypewriting(*this, before, "local c = t?[\"a\"]?.b", after);
+    checkTypewriting(*this, before, "local d = n? and t?", after);
+    checkTypewriting(*this, before, "if n? then print(1) end", after);
+}
+
+TEST_SUITE_END();

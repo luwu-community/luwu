@@ -1120,3 +1120,75 @@ void luaV_pop(lua_State* L, StkId ra, StkId container)
     setnilvalue(luaH_setnum(L, h, n));
 }
 
+// Luwu ok operators: the `__ok` that `?` reads from an object or class value, or nil. A `private __ok` counts. An object
+// reads its field or method, and a class value its static member.
+static const TValue* findclassok(lua_State* L, const TValue* v)
+{
+    TString* name = L->global->tmname[TM_OK];
+
+    if (ttisobject(v))
+    {
+        LuauObject* object = objectvalue(v);
+        const TValue* offset = luaR_membermapget(object->lclass->memberstooffset, name);
+        if (ttisnil(offset) || uint32_t(nvalue(offset)) >= object->lclass->numberofobjectmembers)
+            return luaO_nilobject;
+
+        return luaR_lookupmemberatoffset(object, uint32_t(nvalue(offset)));
+    }
+
+    // An object method `__ok` is also in `staticmembers`, but it tests objects: only a `static __ok` counts here
+    LuauClass* classdef = classvalue(v);
+    const TValue* offset = luaR_classvalueoffset(classdef, name);
+    if (ttisnil(offset))
+        return luaO_nilobject;
+
+    uint32_t memberoffset = uint32_t(nvalue(offset));
+    bool isstatic = memberoffset >= classdef->numberofinstancemembers && luaR_isclassonly(classdef->memberflags[memberoffset]);
+    if (!isstatic)
+        return luaO_nilobject;
+
+    return &classdef->staticmembers[memberoffset - classdef->numberofinstancemembers];
+}
+
+// An int, not a bool, so native code reads the whole result register
+int luaV_isok(lua_State* L, const TValue* v)
+{
+    if (ttisnil(v) || ttissymnone(v))
+        return false;
+
+    // A table or a userdata reads its metatable's `__ok`
+    const TValue* ok = luaO_nilobject;
+    if (FFlag::LuwuClasses && (ttisobject(v) || ttisclass(v)))
+        ok = findclassok(L, v);
+    else if (ttisuserdata(v) || ttistable(v))
+        ok = luaT_gettmbyobj(L, v, TM_OK);
+
+    if (ttisnil(ok))
+        return true;
+
+    if (ttisboolean(ok))
+        return bvalue(ok) != 0;
+
+    if (!ttisfunction(ok))
+        luaG_runerror(L, "'__ok' must be a boolean or a function, got %s", luaT_objtypename(L, ok));
+
+    // Growing the stack moves `v`, which is usually a register
+    TValue fn;
+    TValue self;
+    setobj(L, &fn, ok);
+    setobj(L, &self, v);
+    luaD_checkstack(L, 2);
+    setobj2s(L, L->top, &fn);
+    setobj2s(L, L->top + 1, &self);
+    L->top += 2;
+
+    // Only the first result is read. A second one is reserved for a fallback value.
+    luaD_call(L, L->top - 2, 1);
+    L->top--;
+
+    const TValue* result = L->top;
+    if (!ttisboolean(result))
+        luaG_runerror(L, "'__ok' must return a boolean, got %s", luaT_objtypename(L, result));
+
+    return bvalue(result) != 0;
+}
