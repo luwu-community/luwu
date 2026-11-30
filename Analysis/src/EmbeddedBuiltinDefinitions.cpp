@@ -826,9 +826,9 @@ declare serialization: {
 static const char* kBuiltinDefinitionJsonFormatSrc = R"BUILTIN_SRC(
 trait type $NAME needs TreeParser
     --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
-    traitonly function encode(value: unknown, options: JsonWrite?): string
+    own function encode(value: unknown, options: JsonWrite?): string
     --- $READS `null` is `none`, and an empty array remembers it's an array.
-    traitonly function decode(text: string | buffer, options: JsonRead?): unknown
+    own function decode(text: string | buffer, options: JsonRead?): unknown
     --- How an object is written. The default writes its fields, private ones included, as an object.
     scoped function serialize(self, options: JsonWrite, out: Writer)
     --- How an object is built from the value `input` is at. The default calls the primary constructor with the map's values.
