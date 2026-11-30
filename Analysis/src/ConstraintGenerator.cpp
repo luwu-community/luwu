@@ -2502,9 +2502,14 @@ void ConstraintGenerator::checkQualifiedImplementation(
     std::optional<TypeId> expected;
     if (traitType)
     {
+        // a trait from another module has its scoped functions' types in its TraitInfo, since its value doesn't have them
         const std::map<Name, TypeId>* local = traitFunctionSignatures.find(trait);
+        const std::map<Name, TypeId>* scoped = traitType->traitInfo ? &traitType->traitInfo->scopedMembers : nullptr;
         if (auto it = local ? local->find(name) : std::map<Name, TypeId>::const_iterator{}; local && it != local->end())
             expected = it->second;
+        else if (auto found = scoped ? scoped->find(name) : std::map<Name, TypeId>::const_iterator{};
+                 scoped && found != scoped->end() && get<FunctionType>(follow(found->second)))
+            expected = follow(found->second);
         else if (const ExternType* traitValue = classValueOf(traitType))
         {
             auto prop = traitValue->props().find(name);
