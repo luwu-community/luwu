@@ -6415,7 +6415,11 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
 
     // the patterns no keyword spells
     CHECK_EQ(parse("trait T inherit(classes) x = 1 inherit(own & objects) y = 2 inherit(objects) function f(self) end end")->body.size, 1);
-    matchParseError("trait T inherit(traits) x = 1 end", "'inherit(traits)' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now");
+    CHECK_EQ(parse("trait T inherit(traits) x = 1 inherit(own & traits) function f(Self) end end")->body.size, 1);
+    matchParseError("class C inherit(own & traits) x = 1 end", "Remove 'traits': a class has no traits that need it, only a trait does");
+    matchParseError(
+        "trait T expect inherit(traits) x: number end", "'inherit(traits)' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now"
+    );
 }
 
 // Luwu Traits (rfcs/classes/traits.md): objects never read a static member, so it may share a name with an object field

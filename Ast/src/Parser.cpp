@@ -3797,8 +3797,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
         std::optional<Location> placementLocation;
         AstClassInheritPattern* inheritPattern = nullptr;
-        // a pattern with `traits`, which isn't implemented yet
-        bool unimplementedPattern = false;
+        // a pattern with `traits`: an expected one isn't implemented yet, and a class has no traits needing it
+        bool traitsPattern = false;
         std::optional<Location> scopedLocation;
         std::optional<Location> finalLocation;
         std::optional<Location> constLocation;
@@ -3958,7 +3958,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 inheritPattern = pattern;
                 std::optional<AstClassMemberPlacement> spelled = classPlacementOfPattern(classInheritBits(*pattern, isTrait));
 
-                unimplementedPattern = (pattern->bits & AstClassInherit_Traits) != 0;
+                traitsPattern = (pattern->bits & AstClassInherit_Traits) != 0;
 
                 // A pattern a keyword spells gets that keyword's placement. `inherit(objects)` is a field's default, and
                 // any other pattern keeps `Default`: classPlacementBits reads it from the pattern.
@@ -4069,6 +4069,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         else if (scopedLocation && placement == AstClassMemberPlacement::TraitOnly)
             report(*placementLocation, "Remove '%s': a scoped member is on each implementing class", placementText().c_str());
 
+        // Luwu Traits (rfcs/classes/traits.md): only traits are needed by other traits
+        if (traitsPattern && !isTrait)
+            report(inheritPattern->location, "Remove 'traits': a class has no traits that need it, only a trait does");
+        else if (traitsPattern && expectLocation)
+            reportUnimplementedInheritPattern(*inheritPattern);
+
         if (placement == AstClassMemberPlacement::TraitOnly && !isTrait)
             report(*placementLocation, "Only traits can have '%s' members", placementText().c_str());
         else if (expectLocation && placement == AstClassMemberPlacement::TraitOnly)
@@ -4121,8 +4127,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (finalLocation && constLocation)
                 report(*constLocation, "'final' fields are already const");
 
-            if (unimplementedPattern)
-                reportUnimplementedInheritPattern(*inheritPattern);
+
 
             std::optional<Name> propName = parseNameOpt("class field name");
             if (!propName)
@@ -4358,7 +4363,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             uint8_t placementBits = classPlacementBits(placement, inheritPattern, /* isField */ true);
-            bool isObjectField = (placementBits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0 && !scopedLocation;
+            bool perObject = (placementBits & AstClassInherit_Objects) && !(placementBits & (AstClassInherit_Own | AstClassInherit_Classes));
+            bool isObjectField = perObject && !scopedLocation;
             bool claimed = false;
             if (qualifiedTrait)
                 claimed = claimQualifiedName(qualifiedName, propName->location);
@@ -4534,8 +4540,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         inheritPattern->location,
                         "Remove 'objects': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
                     );
-                else if (unimplementedPattern)
-                    reportUnimplementedInheritPattern(*inheritPattern);
+
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a class value's own metamethod takes the class as `Self`, and a trait value's

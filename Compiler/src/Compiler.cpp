@@ -5391,6 +5391,72 @@ struct Compiler
     //   to the trait, not the class.
     // - Also copies each trait's `__traitinit`, which construction runs for every object (LOP_INITTRAITS), so the trait's
     //   fields are computed natively too.
+    // Luwu Traits (rfcs/classes/traits.md): whether a trait has a member that the traits needing it get a copy of
+    static bool hasMembersForTraits(AstStatClass* trait)
+    {
+        for (const AstClassMember& member : trait->members)
+        {
+            const AstClassProperty* prop = member.get_if<AstClassProperty>();
+            const AstClassMethod* method = member.get_if<AstClassMethod>();
+            uint8_t bits = prop ? classPlacementBits(*prop) : classPlacementBits(*method);
+
+            if (bits & AstClassInherit_Traits)
+                return true;
+        }
+
+        return false;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): where each trait that needs others gets its copies of their `inherit(traits)`
+    // members (LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES): right after the last statement among its own and those of the
+    // same-file traits it needs, directly or through others, once they all exist. A trait needing one from another
+    // module, through an expression the compiler can't follow, is resolved there too, since that module's traits exist by
+    // then. Traits whose needs have nothing to copy are left to resolve when first read.
+    void planTraitCopyResolution(AstStatBlock* root)
+    {
+        DenseHashMap<AstStatClass*, size_t> position{nullptr};
+        for (size_t i = 0; i < root->body.size; ++i)
+            if (AstStatClass* decl = root->body.data[i]->as<AstStatClass>())
+                position[decl] = i;
+
+        for (size_t i = 0; i < root->body.size; ++i)
+        {
+            AstStatClass* trait = root->body.data[i]->as<AstStatClass>();
+            if (!trait || !trait->isTrait || trait->needs.size == 0)
+                continue;
+
+            std::vector<AstStatClass*> closure{trait};
+            DenseHashSet<AstStatClass*> seen{nullptr};
+            seen.insert(trait);
+            bool reachesElsewhere = false;
+            bool anyCopies = false;
+            AstStatClass* last = trait;
+
+            for (size_t c = 0; c < closure.size(); ++c)
+            {
+                for (const AstClassTraitRef& ref : closure[c]->needs)
+                {
+                    AstStatClass* needed = sameFileTrait(ref.trait);
+                    reachesElsewhere |= !needed;
+
+                    if (!needed || seen.contains(needed))
+                        continue;
+
+                    seen.insert(needed);
+                    closure.push_back(needed);
+                    anyCopies |= hasMembersForTraits(needed);
+
+                    const size_t* at = position.find(needed);
+                    if (at && *at > *position.find(last))
+                        last = needed;
+                }
+            }
+
+            if (anyCopies || reachesElsewhere)
+                traitCopyResolution[last].push_back(trait);
+        }
+    }
+
     void buildTraitFunctionCopies(AstStatBlock* root, Allocator& allocator, std::vector<AstExprFunction*>& functionsToCompile)
     {
         for (AstStat* stat : root->body)
@@ -5505,6 +5571,25 @@ struct Compiler
         if (decl->isTrait && prop.finalLocation)
             flags |= LBC_CLASSMEMBER_FINAL | LBC_CLASSMEMBER_CONST;
         return flags;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): resolves the traits whose last needed trait `decl` is (planTraitCopyResolution)
+    void compileTraitCopyResolution(AstStatClass* decl)
+    {
+        const std::vector<AstStatClass*>* traits = traitCopyResolution.find(decl);
+        if (!traits)
+            return;
+
+        for (AstStatClass* trait : *traits)
+        {
+            AstLocal* const* binding = classLocals.find(trait->name->name);
+            LUAU_ASSERT(binding);
+            int reg = getLocalReg(*binding);
+            LUAU_ASSERT(reg >= 0);
+
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, uint8_t(reg), LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES, uint8_t(reg));
+            bytecode.emitAux(0);
+        }
     }
 
     void compileClassDeclaration(AstStatClass* decl)
@@ -5639,7 +5724,7 @@ struct Compiler
 
                         shape.propertyNames.emplace_back(propNameCid);
 
-                        uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_OBJECTS;
+                        uint16_t flags = LBC_CLASSMEMBER_FIELD | placementFlags(decl, classPlacementBits(prop));
                         if (prop.visibility == AstClassMemberVisibility::Private)
                             flags |= LBC_CLASSMEMBER_PRIVATE;
                         if (prop.isConst)
@@ -5663,6 +5748,17 @@ struct Compiler
                         int32_t defaultCid = -1;
 
                         bool constantDefault = decl->isTrait ? isTraitConstantField(prop) : podConstDefaults && prop.defaultValue;
+
+                        // Luwu Traits (rfcs/classes/traits.md): a needing trait's copy of a field of each object is its
+                        // default, which only a constant gives without running construction
+                        bool copiedForTraits = (flags & LBC_CLASSMEMBER_TRAITS) && !prop.expectLocation;
+                        if (copiedForTraits && !constantDefault)
+                            CompileError::raise(
+                                prop.nameLocation,
+                                "'%s' needs a constant default: the traits that need '%s' get a copy of it",
+                                prop.name.value,
+                                decl->name->name.value
+                            );
 
                         if (constantDefault)
                         {
@@ -9442,6 +9538,7 @@ struct Compiler
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
             compileClassDeclaration(node->as<AstStatClass>());
+            compileTraitCopyResolution(node->as<AstStatClass>());
         }
         else
         {
@@ -10918,6 +11015,9 @@ struct Compiler
 
     // Luwu Traits (rfcs/classes/traits.md): every trait declared so far, by name, while buildTraitFunctionCopies runs
     DenseHashMap<AstName, AstStatClass*> traitByName{AstName()};
+    // Luwu Traits (rfcs/classes/traits.md): the traits to resolve right after each class or trait statement
+    // (planTraitCopyResolution)
+    DenseHashMap<AstStatClass*, std::vector<AstStatClass*>> traitCopyResolution{nullptr};
     // Luwu Traits (rfcs/classes/traits.md): each class's copies of its same-file traits' functions
     DenseHashMap<AstStatClass*, std::vector<TraitFunctionCopy>> classTraitCopies{nullptr};
 
@@ -11191,7 +11291,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
     // Luwu Traits (rfcs/classes/traits.md): needs classLocals, from trackValues
     if (FFlag::LuwuClasses)
+    {
         compiler.buildTraitFunctionCopies(root, classSynthesisAllocator, functions);
+        compiler.planTraitCopyResolution(root);
+    }
 
     // this visitor tracks calls to getfenv/setfenv and disables some optimizations when they are found
     if (options.optimizationLevel >= 1 && (names.get("getfenv").value || names.get("setfenv").value))

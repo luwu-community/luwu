@@ -97,6 +97,9 @@ LuauClass* luaR_newclass(
     classdef->memberdefaults = NULL;
     classdef->istrait = false;
     classdef->expecttargets = NULL;
+    classdef->fromtraits = NULL;
+    classdef->fromtraitsby = NULL;
+    classdef->traitcopies = LUAR_TRAITCOPIES_PENDING;
     classdef->traitspending = false;
     classdef->numberofownmembers = numberofinstancemembers;
     classdef->traits = NULL;
@@ -396,7 +399,8 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
             // a member without `own` is only on the classes implementing the trait, or their objects
             uint16_t flags = classdef->memberflags[offset];
             bool notown = !(flags & (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_SCOPED));
-            if (notown && ttisstring(key) && !luaR_istraitinternal(tsvalue(key)))
+            bool onimplementers = (flags & (LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS)) != 0;
+            if (notown && onimplementers && ttisstring(key) && !luaR_istraitinternal(tsvalue(key)))
                 luaG_runerror(
                     L,
                     "'%s' is a member of %s implementing trait '%s', not of '%s' itself",
@@ -405,6 +409,10 @@ void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* c
                     getstr(classdef->name),
                     getstr(classdef->name)
                 );
+
+            // `inherit(traits)`: only the traits that need this one have it
+            if (notown && (flags & LBC_CLASSMEMBER_TRAITS) && ttisstring(key))
+                luaG_runerror(L, "'%s' is a member of traits that need trait '%s', not of '%s' itself", name, getstr(classdef->name), getstr(classdef->name));
 
             // the functions only the VM calls (see luaR_sealclassshape)
             luaG_runerror(L, "cannot read '%s' of trait '%s'", name, getstr(classdef->name));
@@ -1899,6 +1907,114 @@ static int luaR_collecttraits(lua_State* L, LuauClass* classdef, ptrdiff_t liste
 
     L->top--;
     return numtraits;
+}
+
+void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
+{
+    LUAU_ASSERT(trait->istrait);
+
+    if (trait->traitcopies != LUAR_TRAITCOPIES_PENDING)
+        return;
+
+    trait->traitcopies = LUAR_TRAITCOPIES_RESOLVING;
+    ptrdiff_t oldtop = savestack(L, L->top);
+
+    // Collecting from the trait itself gathers every trait it needs after it, checked like a class's `implements` list
+    luaD_checkstack(L, 1);
+    setclassvalue(L, L->top, trait);
+    L->top++;
+    int numtraits = luaR_collecttraits(L, trait, savestack(L, L->top - 1), 1);
+    int first = cast_int(L->top - L->base) - numtraits;
+
+    for (int i = 1; i < numtraits; i++)
+    {
+        LuauClass* needed = classvalue(L->base + first + i);
+
+        // A static member's value is in its slot. A field of each object (`inherit(objects & traits)`) gives the copy its
+        // constant default: the compiler refuses a computed one.
+        for (uint32_t off = 0; off < needed->numberofallmembers; off++)
+        {
+            TString* name = needed->offsettomember[off];
+            uint16_t flags = needed->memberflags[off];
+            bool isfield = off < needed->numberofinstancemembers;
+            bool fortraits = name && (flags & LBC_CLASSMEMBER_TRAITS) && !(flags & LBC_CLASSMEMBER_EXPECTED);
+            if (!fortraits || (isfield && !(flags & LBC_CLASSMEMBER_CONSTDEFAULT)))
+                continue;
+
+            // the trait's own member of the name wins
+            if (!ttisnil(luaR_classvalueoffset(trait, name)))
+                continue;
+
+            if (!trait->fromtraits)
+            {
+                trait->fromtraits = luaH_new(L, 0, 4);
+                luaC_objbarrier(L, trait, trait->fromtraits);
+                trait->fromtraitsby = luaH_new(L, 0, 4);
+                luaC_objbarrier(L, trait, trait->fromtraitsby);
+            }
+
+            const TValue* by = luaH_getstr(trait->fromtraitsby, name);
+            if (ttisclass(by))
+                luaG_runerror(
+                    L,
+                    "trait '%s' gets '%s' from both '%s' and '%s'; define it in '%s' to choose",
+                    getstr(trait->name),
+                    getstr(name),
+                    getstr(classvalue(by)->name),
+                    getstr(needed->name),
+                    getstr(trait->name)
+                );
+
+            const TValue* value = isfield ? &needed->memberdefaults[off] : &needed->staticmembers[off - needed->numberofinstancemembers];
+            luaD_checkstack(L, 1);
+            setobj2s(L, L->top, value);
+            L->top++;
+
+            // A function is copied for the trait, like a class's copy of a trait's function. A method's slot holds the
+            // dispatcher to the receiver's class, so the copy is of the trait's own closure.
+            if (!isfield && !(flags & LBC_CLASSMEMBER_FIELD) && ttisfunction(value))
+            {
+                Closure* copy = luaR_copytraitfunction(L, clvalue(luaR_traitownfunction(needed, off)));
+                setclvalue(L, L->top - 1, copy);
+                luaR_stampownerclass(L, copy->l.p, trait);
+            }
+
+            setobj2t(L, luaH_setstr(L, trait->fromtraits, name), L->top - 1);
+            luaC_barriert(L, trait->fromtraits, L->top - 1);
+            TValue* provider = luaH_setstr(L, trait->fromtraitsby, name);
+            setclassvalue(L, provider, needed);
+            luaC_barriert(L, trait->fromtraitsby, provider);
+            L->top--;
+        }
+    }
+
+    L->top = restorestack(L, oldtop);
+    trait->traitcopies = LUAR_TRAITCOPIES_RESOLVED;
+}
+
+const TValue* luaR_traitcopy(lua_State* L, LuauClass* trait, const TValue* key, const Closure* cl)
+{
+    TValue t;
+    setclassvalue(L, &t, trait);
+
+    if (!ttisstring(key))
+        luaG_missingmembererror(L, &t, key);
+
+    luaR_resolvetraitcopies(L, trait);
+
+    const TValue* copy = trait->fromtraits ? luaH_getstr(trait->fromtraits, tsvalue(key)) : luaO_nilobject;
+    if (ttisnil(copy))
+        luaG_missingmembererror(L, &t, key);
+
+    // A private copy is read by the trait's code and the declaring trait's
+    const LuauClass* provider = classvalue(luaH_getstr(trait->fromtraitsby, tsvalue(key)));
+    const TValue* offset = luaR_classvalueoffset(provider, tsvalue(key));
+    bool isprivate = (provider->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
+    bool owns = cl && (cl->isC || luaR_closureownsprivateaccess(trait, cl) || luaR_closureownsprivateaccess(provider, cl));
+    if (isprivate && !owns)
+        luaG_privateaccesserror(L, key, trait->name);
+
+    return copy;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether the member at `off` is read through the class value only

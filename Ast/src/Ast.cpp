@@ -1356,8 +1356,9 @@ uint8_t classPlacementBits(const AstClassMethod& method)
 
 bool isObjectField(const AstClassProperty& prop)
 {
-    bool onValue = (classPlacementBits(prop) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
-    return !onValue && !prop.scopedLocation && !prop.qualifiedTrait;
+    uint8_t bits = classPlacementBits(prop);
+    bool perObject = (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
+    return perObject && !prop.scopedLocation && !prop.qualifiedTrait;
 }
 
 bool isValueMetamethod(const AstClassMethod& method)

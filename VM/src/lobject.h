@@ -776,6 +776,17 @@ typedef struct LuauClass
     // those functions. Only set while the class statement runs: implementing drops it. Marked in traverseclass.
     struct LuaTable* compiledtraitcopies;
 
+    // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs, directly
+    // or through others, by name (luaR_resolvetraitcopies). Each function is copied for this trait, and any other value is
+    // the same value. `fromtraitsby` maps each name to the trait that declared it, whose flags say who may read it. NULL
+    // until the trait is resolved, and when it gets no copies. Marked in traverseclass.
+    struct LuaTable* fromtraits;
+    struct LuaTable* fromtraitsby;
+
+    // Luwu Traits (rfcs/classes/traits.md): how far a trait is through luaR_resolvetraitcopies: LUAR_TRAITCOPIES_PENDING,
+    // _RESOLVING or _RESOLVED
+    uint8_t traitcopies;
+
     // Luwu Traits (rfcs/classes/traits.md): the class's version of trait members read through a trait (luaR_getqualified),
     // keyed by the trait, each a table from a member's name to its function: the class's qualified implementations
     // (`function Json.name`) and its copies of the defaults of scoped members (`scoped function name`). Until the class

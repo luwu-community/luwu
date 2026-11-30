@@ -15,6 +15,11 @@ inline size_t luaR_objectsize(uint32_t nummembers)
     return sizeof(LuauObject) + size_t(nummembers) * sizeof(TValue);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): LuauClass::traitcopies
+#define LUAR_TRAITCOPIES_PENDING 0
+#define LUAR_TRAITCOPIES_RESOLVING 1
+#define LUAR_TRAITCOPIES_RESOLVED 2
+
 // LuauClass::memberflags entries use the LBC_CLASSMEMBER_* bits (see Luau/Bytecode.h), the same bits the compiler
 // serializes into LBC_CONSTANT_CLASS_SHAPE.
 
@@ -189,6 +194,20 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
     if (LUAU_UNLIKELY((classdef->memberflags[offset] & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
         luaR_checkprivateaccess(L, key, classdef, cl, offset);
 }
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): gives `trait` its copies of the `inherit(traits)` members of every trait it needs,
+ * directly or through others: a function copied for `trait`, and any other value as it is (LuauClass::fromtraits). Runs
+ * the traits' `__needs`, so it may run any code. Does nothing once the trait is resolved, or while it is resolving.
+ */
+LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait);
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): a read through the trait value `trait` of a name it has no member of: its copy of a
+ * needed trait's `inherit(traits)` member, resolving the copies first. Checks access against `cl`, and raises the
+ * missing member error for any other name. May run any code (luaR_resolvetraitcopies).
+ */
+LUAI_FUNC const TValue* luaR_traitcopy(lua_State* L, LuauClass* trait, const TValue* key, const Closure* cl);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): an object's read of a name its class's layout doesn't have. A field of one of the

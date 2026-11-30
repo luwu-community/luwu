@@ -149,6 +149,16 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             LuauClass* lco = classvalue(t);
             const TValue* res = luaR_classvalueoffset(lco, key);
 
+            // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs.
+            // Resolving them may run code, which may move the stack.
+            if (ttisnil(res) && lco->istrait)
+            {
+                ptrdiff_t valslot = savestack(L, val);
+                const TValue* copy = luaR_traitcopy(L, lco, key, accessor);
+                setobj2s(L, restorestack(L, valslot), copy);
+                return;
+            }
+
             // Class objects throw if you try to access a member that is not
             // present.
             if (ttisnil(res))

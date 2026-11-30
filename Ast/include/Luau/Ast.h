@@ -1550,8 +1550,8 @@ uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInhe
 uint8_t classPlacementBits(const AstClassProperty& prop);
 uint8_t classPlacementBits(const AstClassMethod& method);
 
-// Luwu Traits (rfcs/classes/traits.md): whether a field is each object's: neither `own` nor `classes` reads it, and it isn't
-// scoped to a trait or a class's value of a trait's scoped field
+// Luwu Traits (rfcs/classes/traits.md): whether a field is each object's: objects read it, neither `own` nor `classes` does,
+// and it isn't scoped to a trait or a class's value of a trait's scoped field
 bool isObjectField(const AstClassProperty& prop);
 
 // Luwu Traits (rfcs/classes/traits.md): whether a metamethod is the class or trait value's own rather than its objects':

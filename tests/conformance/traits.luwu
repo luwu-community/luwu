@@ -1477,6 +1477,71 @@ do
     end)
 end
 
+-- `inherit(traits)`: every trait that needs the declaring one, directly or through others, gets the member. A function is
+-- copied for the needing trait, and any other value is the same value.
+trait TreeParser
+    inherit(traits) parser_name = "tree"
+    inherit(own & traits) registry = {}
+    inherit(objects & traits) depth = 3
+
+    inherit(traits) function parse(Self, text)
+        return `{Self.parser_name} parsed {text}`
+    end
+end
+
+trait JsonFormat needs TreeParser
+    -- a needing trait's own member wins over the copy
+    inherit(own) parser_name = "json"
+end
+
+trait LuwonFormat needs JsonFormat
+end
+
+class JsonDoc implements JsonFormat
+end
+
+do
+    assert(JsonFormat.parser_name == "json" and JsonFormat:parse("x") == "json parsed x")
+    assert(LuwonFormat.parser_name == "tree" and LuwonFormat:parse("y") == "tree parsed y")
+    assert(JsonFormat.registry == TreeParser.registry and LuwonFormat.registry == TreeParser.registry)
+    assert(JsonFormat.depth == 3 and JsonDoc().depth == 3)
+    assert(JsonFormat.parse ~= LuwonFormat.parse, "each needing trait has its own copy")
+
+    local function fails(expected, f)
+        local ok, err = pcall(f)
+        assert(not ok and string.find(err, expected, 1, true), err)
+    end
+
+    fails("'parse' is a member of traits that need trait 'TreeParser', not of 'TreeParser' itself", function()
+        return TreeParser.parse
+    end)
+    -- the copy is the needing trait's own: its implementing classes don't get it
+    fails("does not have a member named 'parser_name'", function()
+        return JsonDoc.parser_name
+    end)
+
+    -- two needed traits declaring the same member leave the needing trait to choose
+    fails("trait 'C' gets 'x' from both 'A' and 'B'; define it in 'C' to choose", function()
+        return chunk([[
+            trait A inherit(traits) x = 1 end
+            trait B inherit(traits) x = 2 end
+            trait C needs A, B end
+            return C
+        ]])
+    end)
+
+    -- a needed trait the compiler can't follow is resolved when the copy is first read
+    local Late = chunk(
+        [[
+            local found = ...
+            trait Late needs found.tree end
+            return Late
+        ]],
+        { tree = TreeParser }
+    )
+    assert(Late.parser_name == "tree")
+end
+
 -- a private static function isn't named to code outside its class
 class Safe
     private function combination()

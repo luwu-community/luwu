@@ -494,6 +494,10 @@ static void traverseclass(global_State* g, LuauClass* classdef)
         markobject(g, classdef->compiledtraitcopies);
     if (classdef->qualified)
         markobject(g, classdef->qualified);
+    if (classdef->fromtraits)
+        markobject(g, classdef->fromtraits);
+    if (classdef->fromtraitsby)
+        markobject(g, classdef->fromtraitsby);
 }
 
 static void traverseobject(global_State* g, LuauObject* object)

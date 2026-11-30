@@ -839,6 +839,10 @@ enum LuauClassExpectTarget
 #define LBC_NEWCLASSMEMBER_SCOPEDFIELD 12
 // Luwu Traits (rfcs/classes/traits.md): LBC_NEWCLASSMEMBER_TRAITCOPY for a copy of a trait's scoped function
 #define LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY 13
+// Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER that resolves the trait in A's copies of the
+// `inherit(traits)` members of the traits it needs (luaR_resolvetraitcopies). The compiler emits it once every trait the
+// trait needs is declared. C and AUX are unused.
+#define LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES 14
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,

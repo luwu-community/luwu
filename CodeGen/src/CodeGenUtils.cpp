@@ -628,6 +628,12 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
             else
             {
                 const TValue* offset = luaR_classvalueoffset(lco, tsvalue(kv));
+                // Luwu Traits (rfcs/classes/traits.md): a trait's copies of needed traits' members may run code to resolve
+                if (ttisnil(offset) && lco->istrait)
+                {
+                    VM_PROTECT(luaV_gettable(L, rb, kv, ra));
+                    return pc;
+                }
                 if (ttisnil(offset))
                     luaG_missingmembererror(L, rb, kv);
                 const uint32_t offsetnum = uint32_t(nvalue(offset));
@@ -1121,6 +1127,13 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
     {
         VM_PROTECT(luaR_implementtraits(L, classvalue(ra), rc, aux));
+        return pc;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the trait's copies of the `inherit(traits)` members of the traits it needs
+    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
+    {
+        VM_PROTECT(luaR_resolvetraitcopies(L, classvalue(ra)));
         return pc;
     }
 
