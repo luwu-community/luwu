@@ -559,6 +559,16 @@ const std::string& ParseError::getMessage() const
     return message;
 }
 
+const std::optional<ParseError::Note>& ParseError::getNote() const
+{
+    return note;
+}
+
+void ParseError::setNote(const Location& noteLocation, std::string noteMessage)
+{
+    note = Note{noteLocation, std::move(noteMessage)};
+}
+
 // LUAU_NOINLINE is used to limit the stack cost of this function due to std::string object / exception plumbing
 LUAU_NOINLINE void ParseError::raise(const Location& location, const char* format, ...)
 {
@@ -854,8 +864,9 @@ AstStatBlock* Parser::parseChunk()
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a class reads its traits when its statement runs, so a trait declared further down
-// the chunk is nil there. Its name in the `implements` list parsed as a global, which would fail at runtime. Classes
-// and traits are only declared at the top level, so the whole chunk says whether that global is really a later trait.
+// the chunk is nil there. The same goes for the traits those traits need: implementing the class resolves their
+// `needs`. Its name in the `implements` list parsed as a global, which would fail at runtime. Classes and traits are only
+// declared at the top level, so the whole chunk says whether that global is really a later trait.
 void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
 {
     DenseHashMap<AstName, const AstStatClass*> traits{AstName()};
@@ -867,6 +878,57 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
             traits[trait->name->name] = trait;
     }
 
+    // A trait of the chunk a reference names. One declared above it is a local by then, and one below a global.
+    auto chunkTrait = [&](AstExpr* expr) -> const AstStatClass*
+    {
+        AstName name;
+        if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
+            name = global->name;
+        else if (const AstExprLocal* local = expr->as<AstExprLocal>())
+            name = local->local->name;
+
+        const AstStatClass* const* trait = name.value ? traits.find(name) : nullptr;
+        return trait ? *trait : nullptr;
+    };
+
+    // `class Cat` or `trait B`, which the error and its note span
+    auto header = [](const AstStatClass* decl)
+    {
+        return Location(decl->location.begin, decl->name->location.end);
+    };
+
+    // The error goes on the class and a note on the trait to move it below
+    auto reportOrder = [&](const AstStatClass* cls, const AstStatClass* trait, const AstStatClass* neededBy)
+    {
+        std::string note = format("Move '%s' below this trait", cls->name->name.value);
+        unsigned line = trait->location.begin.line + 1;
+
+        if (neededBy)
+            reportWithNote(
+                header(cls),
+                header(trait),
+                note,
+                "Move this class below trait '%s' (line %u): class '%s' relies on '%s' (needed by trait '%s') being fully initialized "
+                "before its declaration",
+                trait->name->name.value,
+                line,
+                cls->name->name.value,
+                trait->name->name.value,
+                neededBy->name->name.value
+            );
+        else
+            reportWithNote(
+                header(cls),
+                header(trait),
+                note,
+                "Move this class below trait '%s' (line %u): class '%s' relies on '%s' being fully initialized before its declaration",
+                trait->name->name.value,
+                line,
+                cls->name->name.value,
+                trait->name->name.value
+            );
+    };
+
     for (AstStat* stat : chunk->body)
     {
         const AstStatClass* cls = stat->as<AstStatClass>();
@@ -875,11 +937,37 @@ void Parser::checkTraitsDeclaredBeforeUse(AstStatBlock* chunk)
 
         for (const AstClassTraitRef& ref : cls->implements)
         {
-            const AstExprGlobal* global = ref.trait->as<AstExprGlobal>();
-            const AstStatClass* const* trait = global ? traits.find(global->name) : nullptr;
+            const AstStatClass* listed = chunkTrait(ref.trait);
+            if (!listed)
+                continue;
 
-            if (trait && (*trait)->location.begin > cls->location.begin)
-                report(ref.trait->location, "Trait '%s' must be declared before class '%s'", global->name.value, cls->name->name.value);
+            if (listed->location.begin > cls->location.begin)
+            {
+                reportOrder(cls, listed, nullptr);
+                continue;
+            }
+
+            // The traits the listed one needs, directly or through others, are implemented with it. Each is reported once.
+            std::vector<const AstStatClass*> pending{listed};
+            DenseHashSet<const AstStatClass*> visited{nullptr};
+            while (!pending.empty())
+            {
+                const AstStatClass* trait = pending.back();
+                pending.pop_back();
+
+                for (const AstClassTraitRef& needed : trait->needs)
+                {
+                    const AstStatClass* neededTrait = chunkTrait(needed.trait);
+                    if (!neededTrait || visited.contains(neededTrait))
+                        continue;
+
+                    visited.insert(neededTrait);
+                    pending.push_back(neededTrait);
+
+                    if (neededTrait->location.begin > cls->location.begin)
+                        reportOrder(cls, neededTrait, trait);
+                }
+            }
         }
     }
 }
@@ -9705,6 +9793,20 @@ void Parser::report(const Location& location, const char* format, ...)
     va_start(args, format);
     report(location, format, args);
     va_end(args);
+}
+
+void Parser::reportWithNote(const Location& location, const Location& noteLocation, const std::string& noteMessage, const char* format, ...)
+{
+    size_t reported = parseErrors.size();
+
+    va_list args;
+    va_start(args, format);
+    report(location, format, args);
+    va_end(args);
+
+    // an error at the same location as the last one isn't reported again (see report)
+    if (parseErrors.size() > reported)
+        parseErrors.back().setNote(noteLocation, noteMessage);
 }
 
 LUAU_NOINLINE void Parser::reportNameError(const char* context)

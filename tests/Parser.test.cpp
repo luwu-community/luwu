@@ -6115,7 +6115,29 @@ TEST_CASE_FIXTURE(Fixture, "trait_syntax_errors")
     matchParseError("trait A end trait T needs A(1) end", "Traits in a 'needs' list can't take arguments; the implementing class passes them");
     matchParseError("class A end trait A end", "A class or trait named 'A' has already been declared in this module");
     matchParseError("class C function __create() end end", "Only traits can define '__create'; did you mean '__init'?");
-    matchParseError("class C implements Later end trait Later end", "Trait 'Later' must be declared before class 'C'");
+    // A class implements its traits as its statement runs, so they come first, and so do the traits they need. The error
+    // spans the class's header and a note the trait's.
+    ParseResult later = matchParseError(
+        "class C implements Later end\ntrait Later end",
+        "Move this class below trait 'Later' (line 2): class 'C' relies on 'Later' being fully initialized before its declaration",
+        Location{{0, 0}, {0, 7}}
+    );
+    REQUIRE(!later.errors.empty());
+    REQUIRE(later.errors[0].getNote());
+    CHECK_EQ(later.errors[0].getNote()->location, Location{{1, 0}, {1, 11}});
+    CHECK_EQ(later.errors[0].getNote()->message, "Move 'C' below this trait");
+
+    matchParseError(
+        "trait A needs B end\nclass C implements A end\ntrait B end",
+        "Move this class below trait 'B' (line 3): class 'C' relies on 'B' (needed by trait 'A') being fully initialized before its "
+        "declaration"
+    );
+    matchParseError(
+        "trait A needs B end\ntrait B needs Z end\nclass C implements A end\ntrait Z end",
+        "Move this class below trait 'Z' (line 4): class 'C' relies on 'Z' (needed by trait 'B') being fully initialized before its "
+        "declaration"
+    );
+    CHECK_EQ(parse("trait A needs B end trait B needs A end trait D end class C implements A, D end")->body.size, 4);
     matchParseError("trait T expect function __create() end", "'__create' can't be expected");
     matchParseError("trait T(x) function __create() end end", "Traits with parameters can't define '__create'");
     matchParseError("trait T function __create(self) end end", "'__create' can't take 'self'");

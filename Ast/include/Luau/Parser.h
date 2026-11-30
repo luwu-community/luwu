@@ -635,6 +635,9 @@ private:
 
     void report(const Location& location, const char* format, va_list args);
     void report(const Location& location, const char* format, ...) LUAU_PRINTF_ATTR(3, 4);
+    // Luwu: an error with a note at `noteLocation` (ParseError::Note)
+    void reportWithNote(const Location& location, const Location& noteLocation, const std::string& noteMessage, const char* format, ...)
+        LUAU_PRINTF_ATTR(5, 6);
 
     void reportNameError(const char* context);
 
