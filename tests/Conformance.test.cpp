@@ -6331,7 +6331,7 @@ static int newNativeClassFromCall(lua_State* L)
     const NativeClassCall* call = static_cast<const NativeClassCall*>(lua_tolightuserdata(L, 1));
     for (int i = 0; i < call->count; i++)
     {
-        if (call->members[i].flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_STATIC))
+        if (call->members[i].flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION))
             lua_pushcfunction(L, nativeCounterZero, call->members[i].name);
     }
     lua_newclass(L, call->namespacename, call->name, call->members, call->count, 0);
@@ -6379,7 +6379,7 @@ TEST_CASE("NativeClassesCApi")
         {"secret", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_PRIVATE},
         {"__init", LUA_CLASSMEMBER_METHOD},
         {"bump", LUA_CLASSMEMBER_METHOD},
-        {"zero", LUA_CLASSMEMBER_STATIC},
+        {"zero", LUA_CLASSMEMBER_FUNCTION},
         {"__tostring", LUA_CLASSMEMBER_METHOD},
     };
 
@@ -6463,6 +6463,16 @@ TEST_CASE("NativeClassesCApi")
         CHECK(newNativeClassError(L, {"@test/bad", "D", traitFlag, 1}).find("only traits have") != std::string::npos);
         const lua_ClassMember constMethod[] = {{"x", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_CONST}};
         CHECK(newNativeClassError(L, {"@test/bad", "E", constMethod, 1}).find("can't be const") != std::string::npos);
+
+        // Luwu Traits (rfcs/classes/traits.md): a placement's readers have to be able to pass the first parameter
+        const lua_ClassMember twoKinds[] = {{"x", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION}};
+        CHECK(newNativeClassError(L, {"@test/bad", "F", twoKinds, 1}).find("more than one of") != std::string::npos);
+        const lua_ClassMember classesMethod[] = {{"x", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_CLASSES}};
+        CHECK(newNativeClassError(L, {"@test/bad", "G", classesMethod, 1}).find("CLASSES needs OBJECTS") != std::string::npos);
+        const lua_ClassMember objectsClassMethod[] = {{"x", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SHARED}};
+        CHECK(newNativeClassError(L, {"@test/bad", "H", objectsClassMethod, 1}).find("can't have OBJECTS") != std::string::npos);
+        const lua_ClassMember traitsInClass[] = {{"x", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_TRAITS}};
+        CHECK(newNativeClassError(L, {"@test/bad", "I", traitsInClass, 1}).find("only traits have") != std::string::npos);
     }
 }
 
@@ -6655,7 +6665,7 @@ static int nativeTraitNeeds(lua_State* L)
 static int newSharedNameTrait(lua_State* L)
 {
     const lua_ClassMember members[] = {
-        {"kind", LUA_CLASSMEMBER_STATIC},
+        {"kind", LUA_CLASSMEMBER_FUNCTION},
         {"kind", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
     };
     lua_pushcfunction(L, nativeTraitKind, "kind");
@@ -6667,7 +6677,7 @@ static int newSharedNameTrait(lua_State* L)
 static int newDuplicateMemberTrait(lua_State* L)
 {
     const lua_ClassMember members[] = {
-        {"kind", LUA_CLASSMEMBER_STATIC},
+        {"kind", LUA_CLASSMEMBER_FUNCTION},
         {"kind", LUA_CLASSMEMBER_METHOD},
     };
     lua_pushcfunction(L, nativeTraitKind, "kind");
@@ -6723,9 +6733,9 @@ TEST_CASE("NativeTraitsCApi")
         {"name", LUA_CLASSMEMBER_FIELD},
         {"describe", LUA_CLASSMEMBER_METHOD},
         {"title", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_EXPECTED},
-        {"kind", LUA_CLASSMEMBER_STATIC},
+        {"kind", LUA_CLASSMEMBER_FUNCTION},
         {"make", LUA_CLASSMEMBER_CLASSMETHOD},
-        {"__implemented", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+        {"__implemented", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
     };
 
     lua_pushcfunction(L, nativeTraitDescribe, "describe");
@@ -6798,10 +6808,83 @@ TEST_CASE("NativeTraitsCApi")
         CHECK(!lua_toboolean(L, -2));
     }
 
+    SUBCASE("Placements put members where inherit(...) does")
+    {
+        const lua_ClassMember placedMembers[] = {
+            {"registry", LUA_CLASSMEMBER_OWN},
+            {"limit", LUA_CLASSMEMBER_STATIC},
+            {"count", LUA_CLASSMEMBER_SHARED},
+            {"render", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_OBJECTS},
+            {"poke", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_TRAITS},
+        };
+        lua_pushcfunction(L, nativeTraitDescribe, "render");
+        lua_pushcfunction(L, nativeTraitMake, "poke");
+        lua_newtrait(L, "@test/traits", "Placed", placedMembers, int(sizeof(placedMembers) / sizeof(placedMembers[0])));
+        lua_newtable(L);
+        lua_setmemberdefault(L, -2, "registry");
+        lua_pushnumber(L, 10);
+        lua_setmemberdefault(L, -2, "limit");
+        lua_pushnumber(L, 3);
+        lua_setmemberdefault(L, -2, "count");
+        lua_setglobal(L, "Placed");
+
+        const char* source = R"(
+            trait Sleepy needs Placed
+            end
+            class Box implements Placed
+                public name = "box"
+
+                public function title(self)
+                    return "described"
+                end
+            end
+            local box = Box()
+            local function raised(f)
+                local ok, err = pcall(f)
+                return if ok then "" else err
+            end
+            return type(Placed.registry), Box.limit, box.count, box:render(), Sleepy:poke(),
+                raised(function() return Box.registry end), raised(function() return Box.render(box) end),
+                raised(function() return Placed.poke end)
+        )";
+        REQUIRE(runNativeClassSource(L, source, 8) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -8), "table") == 0);
+        CHECK(lua_tonumber(L, -7) == 10);
+        CHECK(lua_tonumber(L, -6) == 3);
+        CHECK(strcmp(lua_tostring(L, -5), "box the described") == 0);
+        CHECK(strcmp(lua_tostring(L, -4), "Sleepy") == 0);
+        CHECK(strstr(lua_tostring(L, -3), "registry") != nullptr);
+        CHECK(strstr(lua_tostring(L, -2), "member of objects of 'Box'") != nullptr);
+        CHECK(strstr(lua_tostring(L, -1), "member of traits that need trait 'Placed'") != nullptr);
+
+        // a class's fields on the class value, one that objects read and one they don't
+        const lua_ClassMember tallyMembers[] = {
+            {"count", LUA_CLASSMEMBER_FIELD},
+            {"total", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_SHARED},
+            {"registry", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_STATIC},
+        };
+        lua_newclass(L, "@test/traits", "Tally", tallyMembers, 3, 0);
+        lua_pushnumber(L, 5);
+        lua_setmemberdefault(L, -2, "total");
+        lua_pushliteral(L, "registry");
+        lua_setmemberdefault(L, -2, "registry");
+        lua_setglobal(L, "Tally");
+
+        const char* tallySource = R"(
+            local tally = Tally()
+            return tally.total, Tally.total, Tally.registry, tally.count
+        )";
+        REQUIRE(runNativeClassSource(L, tallySource, 4) == LUA_OK);
+        CHECK(lua_tonumber(L, -4) == 5);
+        CHECK(lua_tonumber(L, -3) == 5);
+        CHECK(strcmp(lua_tostring(L, -2), "registry") == 0);
+        CHECK(lua_isnil(L, -1));
+    }
+
     SUBCASE("A native trait needs another through __needs")
     {
         const lua_ClassMember labeledMembers[] = {
-            {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
+            {"__needs", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
         };
         lua_getglobal(L, "Described");
         lua_pushcclosure(L, nativeTraitNeeds, "__needs", 1);
