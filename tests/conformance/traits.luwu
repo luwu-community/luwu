@@ -2440,4 +2440,42 @@ do
     assert(not ok and string.find(err, "can't reach its static field 'cats'", 1, true), err)
 end
 
+-- `expect inherit(traits)`: each trait a class implements has the member, here as TreeParser's copy
+trait ExpectCodec
+    expect trait to implement inherit(traits) function encode(Self, value: unknown): string
+end
+
+trait ExpectTreeParser needs ExpectCodec
+    inherit(traits) function encode(Self, value: unknown): string
+        return `{class.name(Self)} encoded {value}`
+    end
+end
+
+trait ExpectJson needs ExpectTreeParser
+end
+
+class ExpectDoc implements ExpectJson
+end
+
+-- an `own` class method is the trait value's, called with the trait
+trait OwnMaker
+    own function make(Self): string
+        return class.name(Self)
+    end
+end
+
+do
+    assert(ExpectJson:encode(1) == "ExpectJson encoded 1")
+
+    local missing = loadstring(
+        "trait C expect inherit(traits) function encode(Self): string end trait T needs C end class D implements T end"
+    )
+    local ok, err = pcall(missing)
+    assert(not ok and string.find(err, "Define 'own encode' in trait 'T', which class 'D' implements", 1, true), err)
+
+    assert(OwnMaker:make() == "OwnMaker")
+    local called, callerr = pcall(OwnMaker.make, 1)
+    assert(not called and string.find(callerr, "'OwnMaker.make' expects trait 'OwnMaker', got number", 1, true), callerr)
+end
+
 return 'OK'

@@ -579,6 +579,26 @@ A trait can say who provides an expected member: `expect class to implement` ask
 trait that needs this one. Without a target, either can. `expect own x` asks for an `own` member of the class or trait that provides it, and
 `expect trait to implement own x` asks a needing trait for its own `x`.
 
+An expected member with `traits` asks every trait that needs the declaring one for it. It's checked for each trait a class implements, which
+has to have the member as its own or as a copy from a trait between them, so a trait in between can provide it for the traits that need it:
+
+```luwu
+trait Codec
+    expect trait to implement inherit(traits) function encode(Self, value: unknown): string
+end
+trait TreeParser needs Codec
+    inherit(traits) function encode(Self, value: unknown): string
+        return `{class.name(Self)} encoded {value}`
+    end
+end
+trait Json needs TreeParser
+end
+class Doc implements Json
+end
+
+print(Json:encode(1)) -- Json encoded 1
+```
+
 ### Class library
 
 A new function is added: `class.implements(object, trait)`. It returns `true` if the object implements `trait` or false if it doesn't.
