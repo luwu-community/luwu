@@ -1131,6 +1131,35 @@ void luaV_pop(lua_State* L, StkId ra, StkId container)
 
 // Luwu ok operators: the `__ok` that `?` reads from an object or class value, or nil. A `private __ok` counts. An object
 // reads its field or method, and a class value its static member.
+// Luwu ok operators: whether a class or trait value tests its `__ok` with these member flags. A field counts when its
+// placement puts it on the value (`onvalue`). A function counts only when objects can't read it: one they can tests
+// objects, and gets an object as `self`.
+static bool valuereadsok(uint16_t flags, uint16_t onvalue)
+{
+    if (flags & LBC_CLASSMEMBER_FIELD)
+        return (flags & onvalue) != 0;
+    return (flags & onvalue) && !(flags & LBC_CLASSMEMBER_OBJECTS);
+}
+
+// Luwu ok operators: a trait's copy of the `__ok` a trait it needs gives the traits needing it (`inherit(traits)`), or nil.
+// Resolving the trait's copies may run its `__needs`.
+static const TValue* findtraitcopyok(lua_State* L, LuauClass* trait, TString* name)
+{
+    luaR_resolvetraitcopies(L, trait);
+    if (!trait->fromtraits)
+        return luaO_nilobject;
+
+    const TValue* provider = luaH_getstr(trait->fromtraitsby, name);
+    if (!ttisclass(provider))
+        return luaO_nilobject;
+
+    // the copy is the trait's own (`own`), from a member the needed trait gives traits
+    LuauClass* needed = classvalue(provider);
+    const TValue* offset = luaR_classvalueoffset(needed, name);
+    bool reads = !ttisnil(offset) && valuereadsok(needed->memberflags[uint32_t(nvalue(offset))], LBC_CLASSMEMBER_TRAITS);
+    return reads ? luaH_getstr(trait->fromtraits, name) : luaO_nilobject;
+}
+
 static const TValue* findclassok(lua_State* L, const TValue* v)
 {
     TString* name = L->global->tmname[TM_OK];
@@ -1145,15 +1174,18 @@ static const TValue* findclassok(lua_State* L, const TValue* v)
         return luaR_lookupmemberatoffset(object, uint32_t(nvalue(offset)));
     }
 
-    // An object method `__ok` is also in `staticmembers`, but it tests objects: only a `static __ok` counts here
+    // A class or trait value tests the `__ok` its placement puts on it: `own` on a trait, `own` or `classes` on a class, and
+    // on a trait a copy from a trait it needs (`inherit(traits)`)
     LuauClass* classdef = classvalue(v);
     const TValue* offset = luaR_classvalueoffset(classdef, name);
     if (ttisnil(offset))
-        return luaO_nilobject;
+        return classdef->istrait ? findtraitcopyok(L, classdef, name) : luaO_nilobject;
 
     uint32_t memberoffset = uint32_t(nvalue(offset));
-    bool isstatic = memberoffset >= classdef->numberofinstancemembers && luaR_isclassonly(classdef->memberflags[memberoffset]);
-    if (!isstatic)
+    uint16_t flags = classdef->memberflags[memberoffset];
+    uint16_t onvalue = classdef->istrait ? LBC_CLASSMEMBER_OWN : LBC_CLASSMEMBER_ONVALUE;
+    bool readsvalue = memberoffset >= classdef->numberofinstancemembers && valuereadsok(flags, onvalue);
+    if (!readsvalue)
         return luaO_nilobject;
 
     return &classdef->staticmembers[memberoffset - classdef->numberofinstancemembers];
@@ -1164,6 +1196,11 @@ int luaV_isok(lua_State* L, const TValue* v)
 {
     if (ttisnil(v) || ttissymnone(v))
         return false;
+
+    // Finding a trait's `__ok` may run code that moves `v`, which is usually a register
+    TValue value;
+    setobj(L, &value, v);
+    v = &value;
 
     // A table or a userdata reads its metatable's `__ok`
     const TValue* ok = luaO_nilobject;
@@ -1181,7 +1218,6 @@ int luaV_isok(lua_State* L, const TValue* v)
     if (!ttisfunction(ok))
         luaG_runerror(L, "'__ok' must be a boolean or a function, got %s", luaT_objtypename(L, ok));
 
-    // Growing the stack moves `v`, which is usually a register
     TValue fn;
     TValue self;
     setobj(L, &fn, ok);

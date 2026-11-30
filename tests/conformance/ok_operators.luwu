@@ -608,4 +608,38 @@ do
     assert(not count()? and calls == 1)
 end
 
+-- a class or trait value tests the `__ok` its placement puts on it, and a function only when objects can't read it
+trait SharedNotOk
+    private shared __ok = false
+end
+trait PatternNotOk
+    private inherit(own & traits & classes & objects) __ok = false
+end
+trait NeedsPatternNotOk needs PatternNotOk
+end
+trait ObjectsNotOk
+    private inherit(classes & objects) __ok = false
+end
+class FromSharedNotOk implements SharedNotOk
+end
+class MethodNotOk
+    private function __ok(self)
+        return false
+    end
+end
+class StaticNotOk
+    private static __ok = false
+end
+
+do
+    local function isok(value: unknown): boolean
+        return (value ? "not ok") ~= "not ok"
+    end
+
+    assert(not isok(SharedNotOk) and not isok(PatternNotOk) and not isok(NeedsPatternNotOk))
+    assert(isok(ObjectsNotOk) and not isok(FromSharedNotOk) and not isok(FromSharedNotOk()))
+    assert(isok(MethodNotOk) and not isok(MethodNotOk()))
+    assert(not isok(StaticNotOk) and isok(StaticNotOk()))
+end
+
 return "OK"
