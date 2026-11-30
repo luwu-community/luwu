@@ -208,6 +208,9 @@ struct ConstraintGenerator
     DenseHashMap<AstExpr*, Inference> inferredExprCache{nullptr};
 
     DenseHashMap<AstLocal*, std::unique_ptr<ClassDeclRecord>> classDeclRecords{nullptr};
+    // Luwu Traits (rfcs/classes/traits.md): a trait's class methods only the traits needing it get (`inherit(traits)` without
+    // `classes`), whose `Self` is `trait<Trait>` (TraitInfo::implementorTrait)
+    DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
 
     DcrLogger* logger;
 

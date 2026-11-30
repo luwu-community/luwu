@@ -33,7 +33,7 @@ enum ClassMemberNameScope : uint8_t
     ClassMemberName_InTraits = 1 << 1,
 };
 
-// Luwu Traits (rfcs/classes/traits.md): a member's placement, as `shared`, `static` and `traitonly` write it
+// Luwu Traits (rfcs/classes/traits.md): a member's placement, as `shared`, `static` and `own` write it
 enum class ClassMemberNamePlacement : uint8_t
 {
     Shared,
@@ -84,7 +84,7 @@ struct ClassMemberName
     // what a function of this name must return
     ClassMemberNameReturn returns;
     // Luwu Traits (rfcs/classes/traits.md): whether a metamethod can also be the class or trait value's own:
-    // `function __tostring(Self)` in a class, `traitonly function __tostring(trait)` in a trait
+    // `function __tostring(Self)` in a class, `own function __tostring(trait)` in a trait
     bool onValues;
     // the access specifiers it may be declared with
     ClassMemberNameAccess access;

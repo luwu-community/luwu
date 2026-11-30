@@ -622,7 +622,7 @@ typedef struct LuauClass
     // Mapping from member name to offset.
     LuaTable* memberstooffset;
 
-    // Luwu Traits (rfcs/classes/traits.md): the static members (LBC_CLASSMEMBER_STATIC) that share their name with an
+    // Luwu Traits (rfcs/classes/traits.md): the members only the class value reads (luaR_isclassonly) that share their name with an
     // object field, by name. `memberstooffset` maps such a name to the field, which is what objects read, and reads
     // through the class value look here (luaR_classvalueoffset). NULL when there are none.
     LuaTable* staticshadows;
@@ -664,7 +664,7 @@ typedef struct LuauClass
     uint32_t numberofallmembers;
 
     // Luwu Traits (rfcs/classes/traits.md): the members an object of this class can read, from offset 0 up to this one.
-    // The static slots past it hold the members only the class value can read (LBC_CLASSMEMBER_STATIC), so an object's
+    // The static slots past it hold the members only the class value can read (luaR_isclassonly), so an object's
     // slot check against this count leaves them out at no extra cost.
     uint32_t numberofobjectmembers;
 
@@ -689,8 +689,9 @@ typedef struct LuauClass
     // LBC_CLASSMEMBER_* in Luau/Bytecode.h). Owned by this class object; freed in luaR_freeclass.
     uint16_t* memberflags;
 
-    // True if any entry in `memberflags` has LBC_CLASSMEMBER_PRIVATE set. Lets a member access whose
-    // slot is already cached skip the private-access check entirely for classes without one.
+    // True if any entry in `memberflags` has LBC_CLASSMEMBER_PRIVATE set, or the class has a static member the class value
+    // doesn't read (`inherit(objects)`). Lets a member access whose slot is already cached skip the access check entirely
+    // for classes without one.
     bool hasprivatemembers;
 
     // Luwu Classes (rfcs/classes): the class value's `__tostring` (`private function __tostring(Self)`) is private, so only
@@ -727,9 +728,14 @@ typedef struct LuauClass
     // class object; freed in luaR_freeclass and marked in traverseclass.
     TValue* memberdefaults;
 
-    // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and none of its members
-    // can be read through it (the VM sets LBC_CLASSMEMBER_INITBLOCKED on all of them): implementing classes get copies.
+    // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
+    // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
+
+    // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget
+    // per member offset (0 when anyone may). NULL when no member says. A trait's layout never changes, so the offsets
+    // stay valid. Owned by this class; freed in luaR_freeclass.
+    uint8_t* expecttargets;
 
     // Luwu Traits (rfcs/classes/traits.md): the class has an `implements` list that luaR_implementtraits hasn't finished implementing.
     // Implementing grows the layout, so an object made before then would be too small for it: construction refuses.
@@ -783,6 +789,17 @@ typedef struct LuauClass
     // Luwu collections: a builtin class's fast methods by member offset, with NULL for the members that have none. NULL
     // for every other class. Owned by this class.
     luaR_FastMethod* fastmethods;
+
+    // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs, directly
+    // or through others, by name (luaR_resolvetraitcopies). Each function is copied for this trait, and any other value is
+    // the same value. `fromtraitsby` maps each name to the trait that declared it, whose flags say who may read it. NULL
+    // until the trait is resolved, and when it gets no copies. Marked in traverseclass.
+    struct LuaTable* fromtraits;
+    struct LuaTable* fromtraitsby;
+
+    // Luwu Traits (rfcs/classes/traits.md): how far a trait is through luaR_resolvetraitcopies: LUAR_TRAITCOPIES_PENDING,
+    // _RESOLVING or _RESOLVED
+    uint8_t traitcopies;
 
     // Luwu Traits (rfcs/classes/traits.md): the class's version of trait members read through a trait (luaR_getqualified),
     // keyed by the trait, each a table from a member's name to its function: the class's qualified implementations
