@@ -232,7 +232,7 @@ static const luaR_NativeMember kSomeMembers[] = {
     {"expect", payloadexpect<LUWU_BUILTIN_SOME>, 0, payloadexpectfast},
     {"__eq", payloadeq<LUWU_BUILTIN_SOME>, 0},
     {"__tostring", payloadtostring<LUWU_BUILTIN_SOME>, 0},
-    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
 static const luaR_NativeMember kOkMembers[] = {
@@ -242,7 +242,7 @@ static const luaR_NativeMember kOkMembers[] = {
     {"err", okerr, 0, nonefast},
     {"__eq", payloadeq<LUWU_BUILTIN_OK>, 0},
     {"__tostring", payloadtostring<LUWU_BUILTIN_OK>, 0},
-    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
 static const luaR_NativeMember kErrMembers[] = {
@@ -256,7 +256,7 @@ static const luaR_NativeMember kErrMembers[] = {
     {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE},
     {"__eq", payloadeq<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", payloadtostring<LUWU_BUILTIN_ERR>, 0},
-    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
 // `none:get()`: an empty option has no value, so `none`
@@ -902,7 +902,7 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
 // a variant's objects print through `varianttostring` and aren't ok, and the variant itself prints like every builtin
 // class
 #define LUWU_VARIANT_MEMBERS(kind) \
-    {"__tostring", varianttostring<kind>, 0}, {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE}, {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_STATIC}
+    {"__tostring", varianttostring<kind>, 0}, {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE}, {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE}
 
 static const luaR_NativeMember kRuntimeMembers[] = {
     {"kind", NULL, kPayloadField},

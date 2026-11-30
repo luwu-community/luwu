@@ -498,6 +498,10 @@ static void traverseclass(global_State* g, LuauClass* classdef)
         markobject(g, classdef->typeofname);
     if (classdef->nativenamespace)
         markobject(g, classdef->nativenamespace);
+    if (classdef->fromtraits)
+        markobject(g, classdef->fromtraits);
+    if (classdef->fromtraitsby)
+        markobject(g, classdef->fromtraitsby);
 }
 
 static void traverseobject(global_State* g, LuauObject* object)
