@@ -6474,9 +6474,12 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     matchParseError("trait T expect class to x: number end", "Expected 'implement' after 'class to', got 'x'");
     matchParseError("trait T expect class to override x: number end", "Write 'implement' here: 'class to implement'");
 
-    // `expect`, the override targets, `own` and `scoped` are only for traits
+    // in a class, `own` means `static`
+    CHECK_EQ(parse("class C own x = 1 own function f() end end")->body.size, 1);
+    CHECK_EQ(parse("trait T expect scoped static x: number end class C implements T own T.x = 1 end")->body.size, 2);
+
+    // `expect`, the override targets and `scoped` are only for traits
     matchParseError("class C expect class to implement x: number end", "Only traits can 'expect' members");
-    matchParseError("class C own x = 1 end", "Only traits can have 'own' members");
     matchParseError("class C scoped function f(self) end end", "Only traits can have 'scoped' members");
     matchParseError("trait T scoped own x = 1 end", "Remove 'own': a scoped member is on each implementing class");
 
@@ -6630,9 +6633,7 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     CHECK_EQ(parse("trait T inherit(classes) x = 1 inherit(own & objects) y = 2 inherit(objects) function f(self) end end")->body.size, 1);
     CHECK_EQ(parse("trait T inherit(traits) x = 1 inherit(own & traits) function f(Self) end end")->body.size, 1);
     matchParseError("class C inherit(own & traits) x = 1 end", "Remove 'traits': a class has no traits that need it, only a trait does");
-    matchParseError(
-        "trait T expect inherit(traits) x: number end", "'inherit(traits)' isn't implemented yet; write 'shared', 'static' or 'own' for now"
-    );
+    CHECK_EQ(parse("trait T expect inherit(traits) x: number expect trait to implement inherit(traits) function f(Self) end")->body.size, 1);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): objects never read a static member, so it may share a name with an object field
@@ -6740,7 +6741,6 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
 
     matchParseError("trait T end class C implements T T.x end", "'T.x' needs a value: write 'T.x = value'");
     matchParseError("trait T end class C implements T T.x = 1 T.x = 2 end", "Duplicate class member 'T.x'");
-    matchParseError("trait T end class C implements T own T.x = 1 end", "Only traits can have 'own' members");
     matchParseError("trait T end class C implements T const T.x = 1 end", "Remove 'const': 'T.x' only gives a trait's scoped field its value for this class");
     matchParseError("class C T.x = 1 end", "Expected 'end' (to close 'class' at line 1), got 'T'");
 }
