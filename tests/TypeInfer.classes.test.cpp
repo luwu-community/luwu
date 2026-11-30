@@ -7159,6 +7159,38 @@ TEST_CASE_FIXTURE(ClassesFixture, "scoped_members_share_names_with_unscoped_ones
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a class implements the scoped functions of a trait from another module, whose
+// value doesn't have them
+TEST_CASE_FIXTURE(ClassesFixture, "qualified_implementations_of_a_required_traits_scoped_functions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuauExportValueSyntax, true},
+        {FFlag::LuauExportValueTypecheck, true},
+    };
+
+    fileResolver.source["game/A"] = R"(
+        export trait Json
+            scoped function serialize(self, indent: number): string
+                return ""
+            end
+        end
+    )";
+
+    fileResolver.source["game/B"] = R"(
+        local A = require(game.A)
+        class Cat implements A.Json
+            function A.Json.serialize(self, indent: number): string
+                return "cat"
+            end
+        end
+        local text = Cat():A.Json:serialize(2)
+    )";
+
+    CheckResult result = getFrontend().check("game/B");
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): `Trait:Self.name` and `Trait:Trait.name` read the trait's own version of a scoped
 // member
 TEST_CASE_FIXTURE(ClassesFixture, "self_qualified_reads_get_the_traits_version")
