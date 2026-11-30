@@ -421,7 +421,7 @@ end
 ```
 
 A scoped field has a value in each object unless it's `scoped shared`, one value on the class that objects can read, or `scoped static`, one value on
-the class value only. `scoped traitonly` is a syntax error. You can write a scoped field qualified, the same way you read it:
+the class value only. `scoped own` is a syntax error. You can write a scoped field qualified, the same way you read it:
 
 ```luwu
 trait Counted
@@ -515,6 +515,69 @@ Button:bump()
 
 `Self` must be the first parameter, can't be annotated and is `const`. The class is checked when the method is called, so `Button.bump()` raises. In
 a trait, `Self` is the implementing class the method is called on, and calling it on the trait itself raises.
+
+### Member placements
+
+A placement modifier says which values have a member. Write it after the member's access specifier and `scoped`, and give a member one placement
+at most. `inherit(...)` lists the values that read the member, joined with `&`:
+
+- `own`: the class or trait value that declares the member.
+- `classes`: the class values of the classes that implement the trait.
+- `objects`: the objects of those classes, or in a class, the class's objects.
+- `traits`: every trait that needs the declaring trait, directly or through other traits.
+
+`static`, `shared` and `own` are the same as `inherit(own & classes)`, `inherit(own & classes & objects)` and `inherit(own)`. A member without a
+placement gets the default for its kind: a field is `inherit(objects)`, a method (`function f(self)`) is `shared`, and any other function is
+`static`. In a class, `own` and `classes` both name the class value, so `own` means the same as `static` there.
+
+```luwu
+trait Theme
+    static function contrast(a: string, b: string): number
+        return 4.5
+    end
+    inherit(objects) function render(self): string
+        return "themed"
+    end
+    own registry = {}
+end
+class Button implements Theme
+end
+
+Button.contrast("#000", "#fff") -- `static` reaches the class value
+Button():render() -- `inherit(objects)` reaches objects
+Theme.registry -- `own` stays on the trait
+```
+
+Reading a member through a value its placement leaves out raises, and Analysis reports it as a type error: `Button.render(button)` raises
+"Function 'render' is a member of objects of 'Button' but not the 'Button' class itself".
+
+A field's placement also decides where its value is stored. With `objects` alone, each object gets its own copy of the default. With `own` or
+`classes` as well, objects read one value instead: the class's when `classes` is in the pattern, and otherwise the declaring trait's.
+
+Use `traits` to give each needing trait a member of its own. On the needing trait the member is `own`, so its classes don't get it; write
+`inherit(classes & traits)` to give it to the classes too. A function is copied for each needing trait, so a class method's `Self` is the trait it
+was called on, and any other value is shared:
+
+```luwu
+trait Pokeable
+    inherit(traits) function poke(Self): string
+        return `poked {class.name(Self)}`
+    end
+    inherit(own & traits) sounds = {}
+end
+trait Sleepy needs Pokeable
+end
+
+print(Sleepy:poke()) -- poked Sleepy
+print(Sleepy.sounds == Pokeable.sounds) -- true
+```
+
+A word written twice and an empty `inherit()` are syntax errors. So are a method with `classes` but without `objects`, since a class value can't
+pass `self`, and a class method with `objects`, since an object would arrive as `Self`. Only a trait can use `traits`.
+
+A trait can say who provides an expected member: `expect class to implement` asks an implementing class for it, and `expect trait to implement` a
+trait that needs this one. Without a target, either can. `expect own x` asks for an `own` member of the class or trait that provides it, and
+`expect trait to implement own x` asks a needing trait for its own `x`.
 
 ### Class library
 
