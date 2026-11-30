@@ -7238,11 +7238,19 @@ TEST_CASE_FIXTURE(ClassesFixture, "qualified_class_methods_have_the_receivers_cl
         class User(public n: number) implements Maker
         end
 
+        class Strict(public n: number) implements Maker
+            public function Maker.make(Self, n: string): Strict
+                return Strict(1)
+            end
+        end
+
         local made = User:Maker:make(1)
         local built = User:Maker:build()
     )");
 
-    LUAU_REQUIRE_NO_ERRORS(result);
+    // a class's own version is checked without its `Self` parameter, as an override is without `self`
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 15);
     CHECK_EQ(toString(requireType("made")), "User");
     CHECK_EQ(toString(requireType("built")), "User");
 }
