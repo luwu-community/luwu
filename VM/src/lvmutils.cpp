@@ -142,7 +142,10 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             // Objects throw if you try to access a member that is not
             // present. Luwu Traits (rfcs/classes/traits.md): a member only the class value reads is missing too.
             if (ttisnil(offsettval) || uint32_t(nvalue(offsettval)) >= inst->lclass->numberofobjectmembers)
-                luaG_missingmembererror(L, t, key);
+            {
+                setobj2s(L, val, luaR_objectmiss(L, t, key, accessor));
+                return;
+            }
 
             const uint32_t offset = uint32_t(nvalue(offsettval));
             luaR_checkprivateaccessfast(L, key, inst->lclass, accessor, offset);
@@ -153,6 +156,16 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         {
             LuauClass* lco = classvalue(t);
             const TValue* res = luaR_classvalueoffset(lco, key);
+
+            // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs.
+            // Resolving them may run code, which may move the stack.
+            if (ttisnil(res) && lco->istrait)
+            {
+                ptrdiff_t valslot = savestack(L, val);
+                const TValue* copy = luaR_traitcopy(L, lco, key, accessor);
+                setobj2s(L, restorestack(L, valslot), copy);
+                return;
+            }
 
             // Class objects throw if you try to access a member that is not
             // present.
@@ -175,7 +188,7 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             if (offset < lco->numberofinstancemembers)
                 luaG_instancefieldonclasserror(L, t, key);
 
-            luaR_checkprivateaccessfast(L, key, lco, accessor, offset);
+            luaR_checkclassvalueaccessfast(L, key, lco, accessor, offset);
 
             setobj2s(L, val, &lco->staticmembers[offset - lco->numberofinstancemembers]);
             return;
@@ -346,7 +359,7 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
                 luaG_missingmembererror(L, t, key);
             const uint32_t offsetnum = uint32_t(nvalue(offset));
             LUAU_ASSERT(offsetnum < inst->lclass->numberofallmembers);
-            if (offsetnum >= inst->lclass->numberofinstancemembers && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_CLASSFIELD))
+            if (offsetnum >= inst->lclass->numberofinstancemembers && (inst->lclass->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD))
                 luaR_sharedfieldwriteerror(L, inst, key);
             if (offsetnum >= inst->lclass->numberofinstancemembers)
                 luaG_indexerror(L, t, key);
@@ -370,7 +383,8 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
             // member, or a name the class doesn't have, raises as it always has.
             LuauClass* lco = classvalue(t);
             const TValue* offset = luaR_classvalueoffset(lco, key);
-            bool classfield = !ttisnil(offset) && (lco->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_CLASSFIELD);
+            bool onvalue = !ttisnil(offset) && uint32_t(nvalue(offset)) >= lco->numberofinstancemembers;
+            bool classfield = onvalue && (lco->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FIELD);
             if (classfield)
             {
                 Closure* cl = isLua(L->ci) ? clvalue(L->ci->func) : nullptr;

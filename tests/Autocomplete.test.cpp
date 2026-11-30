@@ -1233,7 +1233,7 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_metamethods_where_a_member_sta
     CHECK(ac.entryMap.count("public"));
 }
 
-// Luwu Traits (rfcs/classes/traits.md): where a member starts, its placement modifiers; `traitonly` and `scoped` only in a
+// Luwu Traits (rfcs/classes/traits.md): where a member starts, its placement modifiers; `own` and `scoped` only in a
 // trait
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_member_placements")
 {
@@ -1254,14 +1254,46 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_member_placements")
     auto inClass = autocomplete('1');
     CHECK(inClass.entryMap.count("shared"));
     CHECK(inClass.entryMap.count("static"));
-    CHECK(!inClass.entryMap.count("traitonly"));
+    CHECK(!inClass.entryMap.count("own"));
     CHECK(!inClass.entryMap.count("scoped"));
 
     auto inTrait = autocomplete('2');
     CHECK(inTrait.entryMap.count("shared"));
-    CHECK(inTrait.entryMap.count("traitonly"));
+    CHECK(inTrait.entryMap.count("own"));
     CHECK(inTrait.entryMap.count("scoped"));
     CHECK(inTrait.entryMap.count("expect"));
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `inherit` starts a member, and inside its parentheses the words it doesn't have yet
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_inherit_pattern_words")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    check(R"(
+        trait Pet
+            @1
+            inherit(own & @2
+        end
+        class Cat
+            inherit(@3) x = 1
+        end
+    )");
+
+    CHECK(autocomplete('1').entryMap.count("inherit"));
+
+    auto inTrait = autocomplete('2');
+    CHECK(!inTrait.entryMap.count("own"));
+    CHECK(inTrait.entryMap.count("classes"));
+    CHECK(inTrait.entryMap.count("objects"));
+    CHECK(inTrait.entryMap.count("traits"));
+
+    // a class has no traits needing it
+    auto inClass = autocomplete('3');
+    CHECK(inClass.entryMap.count("own"));
+    CHECK(!inClass.entryMap.count("traits"));
 }
 
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_a_traits_special_functions")

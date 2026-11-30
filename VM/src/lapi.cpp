@@ -1890,7 +1890,7 @@ int lua_ismemberconst(lua_State* L, int idx, const char* membername)
 
     uint32_t offsetnum = uint32_t(nvalue(offset));
     // functions (static members) are always immutable; a field on the class value is unless it's const
-    bool function = offsetnum >= classdef->numberofinstancemembers && !(classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_CLASSFIELD);
+    bool function = offsetnum >= classdef->numberofinstancemembers && !(classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_FIELD);
     return function || (classdef->memberflags[offsetnum] & LBC_CLASSMEMBER_CONST) != 0;
 }
 
@@ -2209,13 +2209,13 @@ static uint16_t nativememberflags(int flags)
     if (flags & LUA_CLASSMEMBER_OPTIONAL)
         bits |= LBC_CLASSMEMBER_OPTIONAL;
     if (flags & LUA_CLASSMEMBER_STATIC)
-        bits |= LBC_CLASSMEMBER_STATIC;
+        bits |= LBC_CLASSMEMBER_ONVALUE;
     if (flags & LUA_CLASSMEMBER_TRAITONLY)
-        bits |= LBC_CLASSMEMBER_TRAITONLY;
+        bits = (bits & ~LBC_CLASSMEMBER_PLACEMENT) | LBC_CLASSMEMBER_OWN;
     if (flags & LUA_CLASSMEMBER_METHOD)
         bits |= LBC_CLASSMEMBER_TAKESSELF;
     if (flags & LUA_CLASSMEMBER_CLASSMETHOD)
-        bits |= LBC_CLASSMEMBER_STATIC | LBC_CLASSMEMBER_TAKESCLASS;
+        bits |= LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_TAKESCLASS;
     if (flags & LUA_CLASSMEMBER_SCOPED)
         bits |= LBC_CLASSMEMBER_SCOPED;
     return bits;

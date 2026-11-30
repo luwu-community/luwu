@@ -1990,6 +1990,25 @@ static const Property* classValueMember(const ExternType* objectType, const Name
     return classValue ? findNominalMember(classValue, name) : nullptr;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether a trait `classType` implements, other than `expecting`, defines `name` as its own
+// member (on its value), which meets `expecting`'s `expect own`
+static bool traitDefinesOwnMember(const ExternType* classType, const ExternType* expecting, const Name& name)
+{
+    for (TypeId trait : classType->implementedTraits)
+    {
+        const ExternType* traitType = get<ExternType>(follow(trait));
+        if (!traitType || traitType == expecting || !traitType->traitInfo || traitType->traitInfo->expectations.count(name))
+            continue;
+
+        const Klass* klass = traitType->relation ? get_if<Klass>(&*traitType->relation) : nullptr;
+        const ExternType* traitValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
+        if (traitValue && traitValue->props().count(name))
+            return true;
+    }
+
+    return false;
+}
+
 void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
 {
     NotNull<Scope> scope{findInnermostScope(stat->location)};
@@ -2061,6 +2080,17 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
 
         for (const auto& [name, optional] : traitType->traitInfo->expectations)
         {
+            // Luwu Traits (rfcs/classes/traits.md): `expect own`, a member whoever implements the trait defines as its own. A
+            // trait needing this one may define it instead of the class, unless the expectation is the class's alone.
+            bool ownExpectation = traitType->traitInfo->traitOnly.count(name) > 0;
+            auto target = traitType->traitInfo->expectTargets.find(name);
+            bool hasTarget = target != traitType->traitInfo->expectTargets.end();
+            if (ownExpectation && hasTarget && target->second == ExternType::TraitInfo::Provider::Trait)
+                continue;
+            bool classMustDefine = hasTarget && target->second == ExternType::TraitInfo::Provider::Class;
+            if (ownExpectation && !classMustDefine && traitDefinesOwnMember(classType, traitType, name))
+                continue;
+
             // A static member is on the class value only: objects don't read it
             const Property* expected = findNominalMember(traitType, name);
             bool isStatic = !expected && name != "__init";
@@ -2787,7 +2817,7 @@ void TypeChecker2::visit(AstStatClass* stat)
             for (const AstClassMember& member : stat->members)
             {
                 const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                if (prop && prop->name == paramName && prop->placement == AstClassMemberPlacement::Default && !prop->scopedLocation)
+                if (prop && prop->name == paramName && isObjectField(*prop))
                     restated = true;
             }
 
@@ -8535,6 +8565,20 @@ static bool isFieldOfItsObjects(TypeId tableTy, const std::string& prop)
     return object && object->props().count(prop) > 0;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether the class value `tableTy`'s objects have a function `prop` the class value
+// doesn't (`inherit(objects)`)
+static bool isFunctionOfItsObjects(TypeId tableTy, const std::string& prop)
+{
+    const ExternType* klass = get<ExternType>(follow(tableTy));
+    const Obj* obj = klass && klass->relation ? get_if<Obj>(&*klass->relation) : nullptr;
+    const ExternType* object = obj ? get<ExternType>(follow(obj->ty)) : nullptr;
+    if (!object)
+        return false;
+
+    auto found = object->props().find(prop);
+    return found != object->props().end() && found->second.readTy && get<FunctionType>(follow(*found->second.readTy));
+}
+
 void TypeChecker2::reportMissingProperty(TypeErrorData error, TypeId tableTy, const std::string& prop, const std::string& receiver, const Location& location)
 {
     // `cat.Animal` for `cat:Animal.species`
@@ -8550,6 +8594,7 @@ void TypeChecker2::reportMissingProperty(TypeErrorData error, TypeId tableTy, co
     if (UnknownProperty* unknown = get_if<UnknownProperty>(&error); unknown && isFieldOfItsObjects(tableTy, prop))
     {
         unknown->fieldOfItsObjects = true;
+        unknown->functionOfItsObjects = isFunctionOfItsObjects(tableTy, prop);
         unknown->showHelp = helpifier.enabled;
         reportError(std::move(error), location);
         return;

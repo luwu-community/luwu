@@ -237,9 +237,14 @@ class Stack implements Low, High, Mid end
 assert(Stack():high() == "high:mid:low")
 assert(class.implements(Stack(), Low) and class.implements(Stack(), Mid) and class.implements(Stack(), High))
 
--- A trait implemented before it is declared would be nil when the class statement runs, so it doesn't parse
-expectfail("implement a trait declared later", "Trait 'Later' must be declared before class 'Early'", function()
+-- A trait implemented before it is declared would be nil when the class statement runs, so it doesn't parse. Neither
+-- does a class above a trait its traits need, since implementing the class resolves their `needs`.
+expectfail("implement a trait declared later", "Move this class below trait 'Later' (line 1)", function()
     compile([[class Early implements Later end trait Later end]])()
+end)
+
+expectfail("implement a trait that needs one declared later", "relies on 'Later' (needed by trait 'Needy')", function()
+    compile([[trait Needy needs Later end class Early implements Needy end trait Later end]])()
 end)
 
 -- traits as first-class values ------------------------------------------------------------------------------------

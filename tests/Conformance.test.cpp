@@ -4937,6 +4937,8 @@ TEST_CASE("TryExpressions")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        // a function without `self` is static, which objects can't reach
+        {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
@@ -4999,6 +5001,8 @@ TEST_CASE("Classes")
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuGenericNominals, true},
+        // a function without `self` is static, which objects can't reach
+        {FFlag::LuwuTraits, true},
     };
 
     runConformance(
@@ -6934,7 +6938,7 @@ TEST_CASE("ClassesNativeMembersFollowTheRegistry")
     const luaR_NativeMember members[] = {
         {"label", nullptr, 0, nullptr},
         {"__tostring", nativeObjectToString, 0, nullptr},
-        {"__tostring", nativeClassValueToString, LBC_CLASSMEMBER_STATIC, nullptr},
+        {"__tostring", nativeClassValueToString, LBC_CLASSMEMBER_ONVALUE, nullptr},
         {"__len", nativeObjectLength, 0, nullptr},
     };
 
@@ -6987,7 +6991,7 @@ TEST_CASE("ClassesNativeStaticMethodsAreTheClassValues")
     const luaR_NativeMember members[] = {
         {"label", nullptr, 0, nullptr},
         {"__len", nativeObjectLength, 0, nullptr},
-        {"make", nativeStaticMake, LBC_CLASSMEMBER_STATIC, nullptr},
+        {"make", nativeStaticMake, LBC_CLASSMEMBER_ONVALUE, nullptr},
     };
 
     LuauClass* classdef = luaR_newnativeclass(L, "Widget", members, int(sizeof(members) / sizeof(members[0])), nullptr);

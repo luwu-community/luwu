@@ -60,8 +60,27 @@ inline size_t luaR_objectallocsize(const LuauObject* object)
     return luaR_objectsize(object->numberofmembers);
 }
 
-// LuauClass::memberflags entries use LBC_CLASSMEMBER_PRIVATE / LBC_CLASSMEMBER_CONST (see
-// Luau/Bytecode.h), the same bits the compiler serializes into LBC_CONSTANT_CLASS_SHAPE.
+// Luwu Traits (rfcs/classes/traits.md): LuauClass::traitcopies
+#define LUAR_TRAITCOPIES_PENDING 0
+#define LUAR_TRAITCOPIES_RESOLVING 1
+#define LUAR_TRAITCOPIES_RESOLVED 2
+
+// LuauClass::memberflags entries use the LBC_CLASSMEMBER_* bits (see Luau/Bytecode.h), the same bits the compiler
+// serializes into LBC_CONSTANT_CLASS_SHAPE.
+
+// Luwu Traits (rfcs/classes/traits.md): whether a member with these flags is read through the class value only
+// (`static`, `own`). Such members take the last static slots.
+inline bool luaR_isclassonly(uint16_t flags)
+{
+    return LBC_CLASSMEMBER_ISCLASSONLY(flags);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): whether implementing classes don't get a trait's member with these flags
+inline bool luaR_istraitonly(uint16_t flags)
+{
+    return LBC_CLASSMEMBER_ISTRAITONLY(flags);
+}
+
 
 /**
  * Allocate and return a new class value with room for its members, for the loader to fill in. The
@@ -187,7 +206,7 @@ LUAI_FUNC bool luaR_isopaque(lua_State* L, const TValue* value);
 /**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
  * of `classdef`'s own methods, or (via luaG_blockedinitaccesserror) if it is `__init`
- * (LBC_CLASSMEMBER_INITBLOCKED), whoever `cl` is. `key` is only used for the error message.
+ * (LBC_CLASSMEMBER_UNREADABLE), whoever `cl` is. `key` is only used for the error message.
  * Readers call it through luaR_checkprivateaccessfast.
  */
 LUAI_FUNC void luaR_checkprivateaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset);
@@ -201,7 +220,7 @@ LUAU_FORCEINLINE bool luaR_hasprivateconstructor(const LuauClass* classdef)
 /**
  * The private-constructor check construction performs: errors if `classdef`'s custom `__init` is
  * private and `cl` is not one of `classdef`'s own methods. Unlike luaR_checkprivateaccess this ignores
- * LBC_CLASSMEMBER_INITBLOCKED, which restricts reading `__init`, not constructing with it. Callers
+ * LBC_CLASSMEMBER_UNREADABLE, which restricts reading `__init`, not constructing with it. Callers
  * test luaR_hasprivateconstructor first.
  */
 LUAI_FUNC void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const Closure* cl);
@@ -239,11 +258,59 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
     const Instruction* pc = NULL
 )
 {
-    if (LUAU_UNLIKELY((classdef->memberflags[offset] & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_INITBLOCKED)) != 0))
+    if (LUAU_UNLIKELY((classdef->memberflags[offset] & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0))
     {
         if (pc)
             L->ci->savedpc = pc;
         luaR_checkprivateaccess(L, key, classdef, cl, offset);
+    }
+}
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): gives `trait` its copies of the `inherit(traits)` members of every trait it needs,
+ * directly or through others: a function copied for `trait`, and any other value as it is (LuauClass::fromtraits). Runs
+ * the traits' `__needs`, so it may run any code. Does nothing once the trait is resolved, or while it is resolving.
+ */
+LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait);
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): a read through the trait value `trait` of a name it has no member of: its copy of a
+ * needed trait's `inherit(traits)` member, resolving the copies first. Checks access against `cl`, and raises the
+ * missing member error for any other name. May run any code (luaR_resolvetraitcopies).
+ */
+LUAI_FUNC const TValue* luaR_traitcopy(lua_State* L, LuauClass* trait, const TValue* key, const Closure* cl);
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): an object's read of a name its class's layout doesn't have. A field of one of the
+ * class's traits that objects read on the trait (`inherit(own & objects)`) is returned from the trait, checking access
+ * against `cl`; anything else raises the missing member error.
+ */
+LUAI_FUNC const TValue* luaR_objectmiss(lua_State* L, const TValue* object, const TValue* key, const Closure* cl);
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): luaR_checkprivateaccess for a read through a class value, which also raises on a
+ * static member its placement doesn't give the class value: neither `own` nor `classes` (`inherit(objects)`). The VM's own
+ * members have no placement either, and they're private or unreadable. Readers call it through
+ * luaR_checkclassvalueaccessfast.
+ */
+LUAI_FUNC void luaR_checkclassvalueaccess(lua_State* L, const TValue* key, const LuauClass* classdef, const Closure* cl, uint32_t offset);
+
+LUAU_FORCEINLINE void luaR_checkclassvalueaccessfast(
+    lua_State* L,
+    const TValue* key,
+    const LuauClass* classdef,
+    const Closure* cl,
+    uint32_t offset,
+    const Instruction* pc = NULL
+)
+{
+    uint16_t flags = classdef->memberflags[offset];
+    bool restricted = (flags & (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE)) != 0 || (flags & LBC_CLASSMEMBER_ONVALUE) == 0;
+    if (LUAU_UNLIKELY(restricted))
+    {
+        if (pc)
+            L->ci->savedpc = pc;
+        luaR_checkclassvalueaccess(L, key, classdef, cl, offset);
     }
 }
 
@@ -338,7 +405,7 @@ LUAI_FUNC void luaR_mapmembername(
  */
 LUAI_FUNC void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* method, bool scoped);
 
-// Luwu Traits (rfcs/classes/traits.md): gives the field `name` on the class value (LBC_CLASSMEMBER_CLASSFIELD) its value, as
+// Luwu Traits (rfcs/classes/traits.md): gives the field `name` on the class value (LBC_CLASSMEMBER_FIELD) its value, as
 // the class statement runs (LBC_NEWCLASSMEMBER_FIELD). `scoped` says it's a trait's scoped field
 // (LBC_NEWCLASSMEMBER_SCOPEDFIELD).
 LUAI_FUNC void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, bool scoped);
@@ -355,7 +422,7 @@ LUAI_FUNC bool luaR_hidesprivatetostring(lua_State* L, const TValue* value);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): writes the field at `offset` of the class value `classdef`, `Cat.species = v`.
- * Raises unless it's a field on the class value (LBC_CLASSMEMBER_CLASSFIELD) that isn't const, and checks private
+ * Raises unless it's a field on the class value (LBC_CLASSMEMBER_FIELD) that isn't const, and checks private
  * access against `cl`. `key` is the field's name, for messages.
  */
 LUAI_FUNC void luaR_setclassfield(lua_State* L, LuauClass* classdef, const TValue* key, const Closure* cl, uint32_t offset, const TValue* value);
@@ -371,7 +438,7 @@ LUAI_FUNC void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
 
 // Luwu builtin classes: a member of a class built in C++. A field has no `method` and no `isfunction`; `flags` are LBC_CLASSMEMBER_* bits, which
 // place a member the way a class body's modifiers do. A name the language gives a meaning follows its entry in
-// Luau/ClassMemberNames.h: a metamethod goes on the objects, or with LBC_CLASSMEMBER_STATIC on the class value when the
+// Luau/ClassMemberNames.h: a metamethod goes on the objects, or with LBC_CLASSMEMBER_ONVALUE alone on the class value when the
 // registry allows it there (`__tostring`).
 struct luaR_NativeMember
 {
@@ -388,7 +455,8 @@ struct luaR_NativeMember
 /**
  * Luwu builtin classes: builds a class from C++, the way the loader builds one from bytecode, and leaves it on the
  * stack. `members` lists the fields first, in the order of their offsets, then the methods and metamethods, and the
- * static methods (LBC_CLASSMEMBER_STATIC) last. `init` is the class's `__init`, called with the new object and the
+ * static methods (LBC_CLASSMEMBER_ONVALUE without LBC_CLASSMEMBER_OBJECTS) last. A member without placement bits is
+ * placed by default: a field on each object, a function as a method. `init` is the class's `__init`, called with the new object and the
  * constructor's arguments; without one, the class constructs like a class without `__init`. Names must outlive the
  * state: methods use them as their debug names.
  */
