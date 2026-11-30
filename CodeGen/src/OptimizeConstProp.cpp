@@ -3672,8 +3672,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         state.invalidateUserCall();
         break;
     case IrCmd::FALLBACK_INITTRAITS:
-        // writes the runner or nil, and runs nothing; the CALL after it runs the initializers
+        // writes the count and the call frame, and puts back overridden constant fields; the CALL after it runs the
+        // initializer
         state.invalidate(OP_B(inst));
+        state.invalidateRegisterRange(vmRegOp(OP_C(inst)), 2 + function.intOp(OP_D(inst)));
+        state.invalidateHeap();
         break;
     case IrCmd::FALLBACK_GETQUALIFIED:
         // writes the function, and runs nothing

@@ -64,6 +64,9 @@ public:
         // `implements` list (LBC_CLASSSHAPE_IMPLEMENTS)
         bool isTrait = false;
         bool implementsTraits = false;
+        // Luwu Traits (rfcs/classes/traits.md): the trait's expected members that name who may provide them
+        // (LBC_CLASSSHAPE_EXPECTTARGETS), as a member index (properties, then methods) and a LuauClassExpectTarget
+        std::vector<std::pair<uint32_t, uint8_t>> expectTargets;
     };
 
     BytecodeBuilder(BytecodeEncoder* encoder = 0);

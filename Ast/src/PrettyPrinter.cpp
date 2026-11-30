@@ -1510,7 +1510,7 @@ struct Printer
                         [&](const AstClassProperty& prop)
                         {
                             visualizeExpectModifiers(prop.expectLocation, prop.expectTarget, prop.expectTargetLocation);
-                            ClassMemberModifierLocations after{prop.scopedLocation, prop.placement, prop.placementLocation, prop.finalLocation};
+                            ClassMemberModifierLocations after{prop.scopedLocation, prop.placement, prop.placementLocation, prop.inheritPattern, prop.finalLocation};
                             visualizeQualifiersAndAttributes(prop.attributes, prop.qualifierLocation, prop.visibility, prop.constLocation, &after);
                             // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value`
                             if (prop.qualifiedTrait)
@@ -1566,7 +1566,7 @@ struct Printer
                                     visualizeMethodAttributes();
                             }
 
-                            visualizePlacementAndFinal({method.scopedLocation, method.placement, method.placementLocation, method.finalLocation});
+                            visualizePlacementAndFinal({method.scopedLocation, method.placement, method.placementLocation, method.inheritPattern, method.finalLocation});
                             writer.advance(method.keywordLocation.begin);
                             writer.keyword("function");
                             // Luwu Traits (rfcs/classes/traits.md): `function Json.name`
@@ -1608,6 +1608,7 @@ struct Printer
         std::optional<Location> scopedLocation;
         AstClassMemberPlacement placement;
         std::optional<Location> placementLocation;
+        const AstClassInheritPattern* inheritPattern;
         std::optional<Location> finalLocation;
     };
 
@@ -1677,7 +1678,7 @@ struct Printer
         visualizeAttributesBefore(std::nullopt);
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): `expect` and `class to override` or `trait to override`
+    // Luwu Traits (rfcs/classes/traits.md): `expect` and `class to implement` or `trait to implement`
     void visualizeExpectModifiers(
         const std::optional<Location>& expectLocation,
         AstClassExpectTarget target,
@@ -1695,7 +1696,7 @@ struct Printer
             writer.advance(targetLocation->begin);
             writer.keyword(target == AstClassExpectTarget::Trait ? "trait" : "class");
             writer.keyword("to");
-            writer.keyword("override");
+            writer.keyword("implement");
         }
     }
 
@@ -1707,7 +1708,34 @@ struct Printer
             writer.keyword("scoped");
         }
 
-        if (modifiers.placementLocation)
+        if (const AstClassInheritPattern* pattern = modifiers.inheritPattern)
+        {
+            writer.advance(pattern->location.begin);
+            writer.keyword("inherit");
+            if (pattern->openParenLocation)
+            {
+                writer.advance(pattern->openParenLocation->begin);
+                writer.symbol("(");
+            }
+
+            for (const AstClassInheritWordAt& word : pattern->words)
+            {
+                if (word.ampersandLocation)
+                {
+                    writer.advance(word.ampersandLocation->begin);
+                    writer.symbol("&");
+                }
+                writer.advance(word.location.begin);
+                writer.identifier(toString(word.word));
+            }
+
+            if (pattern->closeParenLocation)
+            {
+                writer.advance(pattern->closeParenLocation->begin);
+                writer.symbol(")");
+            }
+        }
+        else if (modifiers.placementLocation)
         {
             writer.advance(modifiers.placementLocation->begin);
             writer.keyword(toString(modifiers.placement));

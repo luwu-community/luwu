@@ -279,7 +279,10 @@ private:
     // Luwu Traits (rfcs/classes/traits.md): the first parameter an override requires that the overridden function lacks
     std::optional<std::string> requiredExtraParameter(TypeId override, TypeId overridden);
     // Luwu Traits (rfcs/classes/traits.md): a trait function as a class has it, with the class for `Self`
-    TypeId traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function);
+    TypeId traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function, bool scoped = false);
+    // Luwu Traits (rfcs/classes/traits.md): a class's or trait's `function Trait.name` has to work as the trait's scoped
+    // function `name`, as an override does
+    void checkQualifiedFunction(AstStatClass* stat, const AstClassMethod& method);
     std::optional<TypeId> selfFieldFor(const ExternType* traitType, TypeId classTy, const Name& name);
     // Luwu Traits (rfcs/classes/traits.md): the class's fields against the types of the fields its traits expect
     void checkTraitFieldExpectations(AstStatClass* stat);
