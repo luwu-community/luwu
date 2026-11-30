@@ -226,7 +226,7 @@ uint8_t classInheritBits(const AstClassInheritPattern& pattern, bool isTrait)
 }
 
 // Luwu Traits (rfcs/classes/traits.md): the keyword placement `classInheritBits` spell, `Default` for
-// `inherit(objects)`, or nullopt for a pattern no keyword spells. Those aren't implemented yet.
+// `inherit(objects)`, or nullopt for a pattern no keyword spells
 std::optional<AstClassMemberPlacement> classPlacementOfPattern(uint8_t bits)
 {
     switch (bits)
@@ -4088,15 +4088,6 @@ bool Parser::classBodyLooksLikeStatement()
     return ident == "class" || ident == "export" || ident == "type" || (ident == "trait" && traitsEnabled());
 }
 
-void Parser::reportUnimplementedInheritPattern(const AstClassInheritPattern& pattern)
-{
-    report(
-        pattern.location,
-        "'%s' isn't implemented yet; write 'shared', 'static' or 'own' for now",
-        classInheritPatternText(pattern).c_str()
-    );
-}
-
 AstClassInheritPattern* Parser::parseClassInheritPattern(bool isTrait)
 {
     Location start = lexer.current().location;
@@ -4877,7 +4868,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
         std::optional<Location> placementLocation;
         AstClassInheritPattern* inheritPattern = nullptr;
-        // a pattern with `traits`: an expected one isn't implemented yet, and a class has no traits needing it
+        // a pattern with `traits`, which a class has no traits to give
         bool traitsPattern = false;
         std::optional<Location> scopedLocation;
         std::optional<Location> finalLocation;
@@ -5170,11 +5161,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // Luwu Traits (rfcs/classes/traits.md): only traits are needed by other traits
         if (traitsPattern && !isTrait)
             report(inheritPattern->location, "Remove 'traits': a class has no traits that need it, only a trait does");
-        else if (traitsPattern && expectLocation)
-            reportUnimplementedInheritPattern(*inheritPattern);
-
-        if (placement == AstClassMemberPlacement::TraitOnly && !isTrait)
-            report(*placementLocation, "Only traits can have '%s' members", placementText().c_str());
 
         if (finalLocation && !isTrait)
             report(*finalLocation, "Only trait members can be 'final'");
@@ -5242,19 +5228,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
                 // Luwu Traits (rfcs/classes/traits.md): the class spells the field's placement, `shared Animal.kind = v` for a
                 // `scoped shared` field and `static Animal.kind = v` for a `scoped static` one, which the runtime and Analysis
-                // check against the trait. A value in each object is written without one. `own` is already an error
-                // in a class.
+                // check against the trait. A value in each object is written without one. In a class, `own`
+                // means `static`.
                 const char* modifierMessage = "Remove '%s': '%s' only gives a trait's scoped field its value for this class";
                 if (scopedLocation)
                     report(*scopedLocation, modifierMessage, "scoped", qualifiedName.c_str());
                 if (constLocation)
                     report(*constLocation, modifierMessage, "const", qualifiedName.c_str());
 
-                if (placement == AstClassMemberPlacement::TraitOnly)
-                {
-                    placement = AstClassMemberPlacement::Default;
-                    placementLocation = std::nullopt;
-                }
                 scopedLocation = std::nullopt;
                 isConst = false;
             }

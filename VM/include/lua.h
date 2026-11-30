@@ -603,18 +603,24 @@ LUA_API int lua_isresulterr(lua_State* L, int idx);
 LUA_API int lua_getpayload(lua_State* L, int idx);
 
 // Luwu Native Classes (rfcs/native-classes.md): a member of a class or trait an embedder builds. A member with
-// LUA_CLASSMEMBER_METHOD or LUA_CLASSMEMBER_STATIC is a function, and any other member is a field.
+// LUA_CLASSMEMBER_METHOD, LUA_CLASSMEMBER_FUNCTION or LUA_CLASSMEMBER_CLASSMETHOD is a function, and any other member is
+// a field.
 typedef struct lua_ClassMember
 {
     const char* name;
     int flags; // LUA_CLASSMEMBER_*
 } lua_ClassMember;
 
+// What a member is. A member with none of these is a field.
 #define LUA_CLASSMEMBER_FIELD 0
-// a function its objects call with themselves as `self`
+// a function its objects call with themselves as `self` (`function f(self)`)
 #define LUA_CLASSMEMBER_METHOD (1 << 0)
-// a function read through the class value only, with no `self`
-#define LUA_CLASSMEMBER_STATIC (1 << 1)
+// a function without `self` (`function f()`)
+#define LUA_CLASSMEMBER_FUNCTION (1 << 1)
+// a function called with the class value as `Self` (`function f(Self)`), as `Cls:f()`
+#define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
+
+// How a member behaves
 #define LUA_CLASSMEMBER_CONST (1 << 2)
 #define LUA_CLASSMEMBER_PRIVATE (1 << 3)
 // traits only: implementing classes can't override it
@@ -623,13 +629,23 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_EXPECTED (1 << 5)
 // traits only, with LUA_CLASSMEMBER_EXPECTED: implementing classes may leave it out
 #define LUA_CLASSMEMBER_OPTIONAL (1 << 6)
-// traits only, with LUA_CLASSMEMBER_STATIC: the trait value's alone, like `__implemented`, which classes don't get
-#define LUA_CLASSMEMBER_TRAITONLY (1 << 7)
-// a function called on the class value with the class as its first argument (`function f(Self)`), as `Cls:f()`
-#define LUA_CLASSMEMBER_CLASSMETHOD (1 << 8)
 // traits only, on a function: implementing classes don't get it as a member, and code reaches it through the trait, as
 // `obj:Trait:name()` or `Cls:Trait:name()` (`scoped function name`)
 #define LUA_CLASSMEMBER_SCOPED (1 << 9)
+
+// Which values have a member: the words of `inherit(...)`, joined with `|` instead of `&`. A member with none of them gets
+// the language's default for its kind: a field is OBJECTS, a METHOD is SHARED, and any other function is STATIC.
+// the class or trait value that declares it
+#define LUA_CLASSMEMBER_OWN (1 << 7)
+// the class values of the classes that implement the trait; in a class, the same as OWN
+#define LUA_CLASSMEMBER_CLASSES (1 << 10)
+// the objects of those classes, or of the class
+#define LUA_CLASSMEMBER_OBJECTS (1 << 11)
+// traits only: each trait that needs this one, which gets the member as OWN
+#define LUA_CLASSMEMBER_TRAITS (1 << 12)
+// the placements the language spells with a keyword
+#define LUA_CLASSMEMBER_STATIC (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES)
+#define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS)
 
 /**
  * Luwu Native Classes (rfcs/native-classes.md): builds a class and pushes it. The functions of its function members are
@@ -648,8 +664,8 @@ LUA_API void lua_newclass(
     size_t nativesize
 );
 // Luwu Native Classes (rfcs/native-classes.md): lua_newclass for a trait, which classes written in Luwu or C implement.
-// Its METHODs and non-TRAITONLY STATICs become the implementing classes' functions. `__implemented`, a TRAITONLY STATIC,
-// is called with each implementing class once it's built. `__needs`, a TRAITONLY STATIC, returns the traits it needs.
+// The members' placements say which values get them, as in a trait body. `__implemented`, an OWN FUNCTION, is called with
+// each implementing class once it's built. `__needs`, an OWN FUNCTION, returns the traits it needs.
 LUA_API void lua_newtrait(
     lua_State* L,
     const char* namespacename,
@@ -657,8 +673,9 @@ LUA_API void lua_newtrait(
     const lua_ClassMember* members,
     int count
 );
-// Luwu Native Classes (rfcs/native-classes.md): pops a value and makes it the default of the field `name` of the class or
-// trait at `idx`, copied into each object as it's constructed. Call it before anything constructs or implements it.
+// Luwu Native Classes (rfcs/native-classes.md): pops a value into the field `name` of the class or trait at `idx`. A field
+// each object holds gets it as its default, copied into each object as it's constructed. A field with OWN or CLASSES gets
+// it as its one value. Call it before anything constructs or implements the class or trait.
 LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
 // Luwu Native Classes (rfcs/native-classes.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
 // implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
