@@ -585,6 +585,7 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match` and the `is` / `implements` operators
     bool matchExpressionsAvailable();
     bool patternFollows();
+    bool inheritsPatternFollows();
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start);
     Pattern parsePattern();
     PatternAlternative parsePatternAlternative();

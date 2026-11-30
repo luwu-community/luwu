@@ -9773,6 +9773,22 @@ local is_string = x is string
     );
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x inherits Animal` is reported as the pattern it means,
+// once, and the rest of the expression still parses. A variable named `inherit` is still one.
+TEST_CASE_FIXTURE(Fixture, "inherits_suggests_a_pattern")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuMatchExpressions, true};
+
+    matchParseError("local pet = 1 if pet inherits Animal then end", "Did you mean 'pet is/implements Animal'?");
+    matchParseError("local ok = pet inherit Animal and true", "Did you mean 'pet is/implements Animal'?");
+    matchParseError("local ok = f() inherits Animal", "Did you mean 'x is/implements Animal'?");
+
+    ParseResult result = tryParse("local pet = 1\nlocal ok = pet inherits Animal and pet == 1\nlocal after = 2");
+    CHECK_EQ(result.errors.size(), 1);
+
+    CHECK_EQ(parse("local inherit = 2\nprint(inherit + 1)")->body.size, 2);
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is None` compares with the global `None` like `x is
 // none`, but a local named `None` (a user's class) is tested against like any other class
 TEST_CASE_FIXTURE(Fixture, "is_None_compares_unless_a_local_shadows_it")

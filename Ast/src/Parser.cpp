@@ -7700,8 +7700,26 @@ AstExpr* Parser::parseBinaryTail(AstExpr* expr, const Location& start, unsigned 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is T` and `x implements T` bind like `==`
     const unsigned int patternPriority = binaryPriority[AstExprBinary::CompareEq].left;
 
-    while ((op && binaryPriority[*op].left > limit) || (!op && patternPriority > limit && patternFollows()))
+    while ((op && binaryPriority[*op].left > limit) || (!op && patternPriority > limit && (patternFollows() || inheritsPatternFollows())))
     {
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x inherits Animal` is reported, and the name after
+        // it is consumed so the rest of the expression still parses
+        if (!op && inheritsPatternFollows())
+        {
+            const char* subject = "x";
+            if (AstExprLocal* local = expr->as<AstExprLocal>())
+                subject = local->local->name.value;
+            else if (AstExprGlobal* global = expr->as<AstExprGlobal>())
+                subject = global->name.value;
+
+            report(lexer.current().location, "Did you mean '%s is/implements %s'?", subject, lexer.lookahead().name);
+            nextLexeme(); // `inherits`
+            parsePrimaryExpr(/* asStatement= */ false);
+            op = parseBinaryOp(lexer.current());
+            incrementRecursionCounter("expression");
+            continue;
+        }
+
         if (!op)
         {
             expr = parseMatchPatternExpr(expr, /* subject= */ nullptr, start);
@@ -9153,6 +9171,19 @@ bool Parser::patternFollows()
                    next.type == Lexeme::ReservedTrue || next.type == Lexeme::ReservedFalse || next.type == '-';
     return literal || next.type == Lexeme::Name || next.type == Lexeme::ReservedNot || next.type == Lexeme::ReservedFunction ||
            next.type == Lexeme::ReservedNil;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x inherits Animal`, written for `x is Animal` or
+// `x implements Animal`. Like patternFollows, only in Luwu files and only with a name after it on the same line.
+bool Parser::inheritsPatternFollows()
+{
+    if (!matchExpressionsAvailable() || lexer.current().type != Lexeme::Name)
+        return false;
+
+    AstName word(lexer.current().name);
+    const Lexeme& next = lexer.lookahead();
+    bool nameOnLine = next.type == Lexeme::Name && next.location.begin.line == lexer.current().location.begin.line;
+    return nameOnLine && (word == "inherits" || word == "inherit");
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `library.function(args)` on the global `library`, never a local that shadows it
