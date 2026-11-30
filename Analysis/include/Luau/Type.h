@@ -877,6 +877,9 @@ struct ExternType
         Props classesOnlyProps;
         // The trait's members that each trait needing it gets (`inherit(traits)`), as those traits' values read them
         Props forTraitsProps;
+        // The members the trait expects of the traits needing it (`expect inherit(traits)`). A trait a class implements has
+        // each as its own member or a copy from a trait between them.
+        std::set<Name> forTraitsExpectations;
         // `trait<Trait>`: the value of any trait that needs this one, with `forTraitsProps`. A class method only needing
         // traits get (`inherit(traits) function f(Self)`) has it for `Self`, and needing traits' values are subtypes of it.
         std::optional<TypeId> implementorTrait;

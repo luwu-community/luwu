@@ -6042,7 +6042,7 @@ struct Compiler
                 else
                 {
                     compileExprTemp(prop->defaultValue, qualifiedRegs);
-                    bool isStatic = prop->placement == AstClassMemberPlacement::Static;
+                    bool isStatic = classMemberPlacementIn(decl->isTrait, prop->placement) == AstClassMemberPlacement::Static;
                     form = isStatic ? LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC : LBC_NEWCLASSMEMBER_QUALIFIEDSHARED;
                 }
 
