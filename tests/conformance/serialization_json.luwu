@@ -210,7 +210,7 @@ class Wrapped(public const x: number) implements serialization.Json
     public function Json.serialize(self, options, out)
         out:map()
         out:key("wrapped")
-        serialization.Json.serialize(self, options, out)
+        serialization.Json:Self.serialize(self, options, out)
         out:close()
     end
 end
