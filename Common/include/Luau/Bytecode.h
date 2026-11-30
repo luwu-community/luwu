@@ -586,12 +586,11 @@ enum LuauOpcode
     // INITTRAITS: Luwu Traits (rfcs/classes/traits.md): starts initializing the fields an object gets from its class's
     // traits, which construction does after allocating the object and before the class's own fields. Emitted at the
     // top of a class's `__init`, in a class's synthesized `__implements`, and after NEWOBJECT's ALLOC form, as a loop:
-    // `INITTRAITS A; CALL F, N + 2, 2; JUMPBACK` to the INITTRAITS. Each run lays out the CALL's frame for the class's
+    // `INITTRAITS A; CALL F, N + 2, 1; JUMPBACK` to the INITTRAITS. Each run lays out the CALL's frame for the class's
     // copy of the next trait's `__traitinit`, in dependency order: the function in F, the object in F + 1, and that
-    // trait's `implements` arguments from F + 2, padded with nil to N values. After those come the class's values of
-    // per-object scoped fields: the next run stores the result such a call leaves in F. Once every initializer has run,
-    // it puts back the overridden constant fields (LuauClass::overriddenconsts) and jumps past the loop. The
-    // initializers are ordinary calls, so they may yield.
+    // trait's `implements` arguments from F + 2, padded with nil to N values. Once every initializer has run, it puts
+    // back the overridden constant fields (LuauClass::overriddenconsts) and jumps past the loop. The initializers are
+    // ordinary calls, so they may yield.
     // A: how many initializers have run, 0 at first; A + 1 holds the object, and A + 2 onwards the N `implements`
     //    arguments (every entry's, in list order, one value each)
     // D: jump offset (-32768..32767) past the loop, taken once every initializer has run
