@@ -2087,6 +2087,25 @@ static const Property* classValueMember(const ExternType* objectType, const Name
     return classValue ? findNominalMember(classValue, name) : nullptr;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether a trait `classType` implements, other than `expecting`, defines `name` as its own
+// member (on its value), which meets `expecting`'s `expect own`
+static bool traitDefinesOwnMember(const ExternType* classType, const ExternType* expecting, const Name& name)
+{
+    for (TypeId trait : classType->implementedTraits)
+    {
+        const ExternType* traitType = get<ExternType>(follow(trait));
+        if (!traitType || traitType == expecting || !traitType->traitInfo || traitType->traitInfo->expectations.count(name))
+            continue;
+
+        const Klass* klass = traitType->relation ? get_if<Klass>(&*traitType->relation) : nullptr;
+        const ExternType* traitValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
+        if (traitValue && traitValue->props().count(name))
+            return true;
+    }
+
+    return false;
+}
+
 void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
 {
     NotNull<Scope> scope{findInnermostScope(stat->location)};
@@ -2158,6 +2177,17 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
 
         for (const auto& [name, optional] : traitType->traitInfo->expectations)
         {
+            // Luwu Traits (rfcs/classes/traits.md): `expect own`, a member whoever implements the trait defines as its own. A
+            // trait needing this one may define it instead of the class, unless the expectation is the class's alone.
+            bool ownExpectation = traitType->traitInfo->traitOnly.count(name) > 0;
+            auto target = traitType->traitInfo->expectTargets.find(name);
+            bool hasTarget = target != traitType->traitInfo->expectTargets.end();
+            if (ownExpectation && hasTarget && target->second == ExternType::TraitInfo::Provider::Trait)
+                continue;
+            bool classMustDefine = hasTarget && target->second == ExternType::TraitInfo::Provider::Class;
+            if (ownExpectation && !classMustDefine && traitDefinesOwnMember(classType, traitType, name))
+                continue;
+
             // A static member is on the class value only: objects don't read it
             const Property* expected = findNominalMember(traitType, name);
             bool isStatic = !expected && name != "__init";

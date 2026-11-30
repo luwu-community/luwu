@@ -25,7 +25,7 @@ const ClassMemberName kNames[] = {
     {"__implemented", ClassMemberNameKind::TraitHook, ClassMemberName_InTraits, ClassMemberNamePlacement::TraitOnly, kTraitOnly, true, "(cls)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Any},
 
     // The VM finds a metamethod on the object's class by name, so it's always shared. `__tostring` can also be the class
-    // value's (`static`, taking `Self`) or the trait value's (`traitonly`). Operators are public. Outside its class,
+    // value's (`static`, taking `Self`) or the trait value's (`own`). Operators are public. Outside its class,
     // `tostring` ignores a private `__tostring` and gives the default text.
     {"__tostring", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kStaticOrTraitOnly, false, "(self): string", ClassMemberNameReturn::String, true, ClassMemberNameAccess::Any},
     {"__eq", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other): boolean", ClassMemberNameReturn::Boolean, false, ClassMemberNameAccess::Public},

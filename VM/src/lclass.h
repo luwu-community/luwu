@@ -24,7 +24,7 @@ inline size_t luaR_objectsize(uint32_t nummembers)
 // serializes into LBC_CONSTANT_CLASS_SHAPE.
 
 // Luwu Traits (rfcs/classes/traits.md): whether a member with these flags is read through the class value only
-// (`static`, `traitonly`). Such members take the last static slots.
+// (`static`, `own`). Such members take the last static slots.
 inline bool luaR_isclassonly(uint16_t flags)
 {
     return LBC_CLASSMEMBER_ISCLASSONLY(flags);

@@ -1923,7 +1923,7 @@ struct Printer
         visualizeAttributesBefore(std::nullopt);
     }
 
-    // Luwu Traits (rfcs/classes/traits.md): `expect` and `class to override` or `trait to override`
+    // Luwu Traits (rfcs/classes/traits.md): `expect` and `class to implement` or `trait to implement`
     void visualizeExpectModifiers(
         const std::optional<Location>& expectLocation,
         AstClassExpectTarget target,
@@ -1941,7 +1941,7 @@ struct Printer
             writer.advance(targetLocation->begin);
             writer.keyword(target == AstClassExpectTarget::Trait ? "trait" : "class");
             writer.keyword("to");
-            writer.keyword("override");
+            writer.keyword("implement");
         }
     }
 

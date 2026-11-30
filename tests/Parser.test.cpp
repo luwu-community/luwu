@@ -6173,8 +6173,8 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
 
     AstStatBlock* block = parse(R"(
         trait Animal
-            expect class to override shared species: string
-            expect trait to override scoped function encode(self)
+            expect class to implement shared species: string
+            expect trait to implement scoped function encode(self)
             expect function make(): Animal
             shared sound = "..."
             static registry = {}
@@ -6246,13 +6246,13 @@ TEST_CASE_FIXTURE(Fixture, "member_modifiers_go_in_one_order")
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
     const std::string order =
-        "modifiers go in the order expect, 'class to override' or 'trait to override', public or private, scoped, shared, static or "
+        "modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, scoped, shared, static or "
         "own, final, const";
 
     matchParseError("trait T public expect x: number end", "Write 'expect public' instead: " + order);
     matchParseError("trait T shared expect x: number end", "Write 'expect shared' instead: " + order);
     matchParseError("trait T final private function f(self) end end", "Write 'private final' instead: " + order);
-    matchParseError("trait T private expect class to override x: number end", "Write 'expect class to override private' instead: " + order);
+    matchParseError("trait T private expect class to implement x: number end", "Write 'expect class to implement private' instead: " + order);
     matchParseError("class C const static x = 1 end", "Write 'static const' instead: " + order);
     matchParseError("trait T final shared x = 1 end", "Write 'shared final' instead: " + order);
     matchParseError("class C shared shared x = 1 end", "Remove the second 'shared'");
@@ -6271,12 +6271,13 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     matchParseError("trait T traitonly x = 1 end", "Write 'own' here: 'traitonly' isn't a modifier");
     matchParseError("trait T expect final function f(self) end", "Expected members can't be 'final'");
     matchParseError("trait T shared final const x = 1 end", "'final' fields are already const");
-    matchParseError("trait T expect own x: number end", "Expected members can't be 'own': no class or other trait could provide them");
-    matchParseError("trait T class to override x: number end", "Write 'expect' before 'class to override': it says who provides an expected member");
-    matchParseError("trait T expect class to x: number end", "Expected 'override' after 'class to', got 'x'");
+    CHECK_EQ(parse("trait T expect own x: number expect trait to implement own y: number expect class to implement own z: number end")->body.size, 1);
+    matchParseError("trait T class to implement x: number end", "Write 'expect' before 'class to implement': it says who provides an expected member");
+    matchParseError("trait T expect class to x: number end", "Expected 'implement' after 'class to', got 'x'");
+    matchParseError("trait T expect class to override x: number end", "Write 'implement' here: 'class to implement'");
 
     // `expect`, the override targets, `own` and `scoped` are only for traits
-    matchParseError("class C expect class to override x: number end", "Only traits can 'expect' members");
+    matchParseError("class C expect class to implement x: number end", "Only traits can 'expect' members");
     matchParseError("class C own x = 1 end", "Only traits can have 'own' members");
     matchParseError("class C scoped function f(self) end end", "Only traits can have 'scoped' members");
     matchParseError("trait T scoped own x = 1 end", "Remove 'own': a scoped member is on each implementing class");

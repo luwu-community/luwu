@@ -1542,6 +1542,52 @@ do
     assert(Late.parser_name == "tree")
 end
 
+-- `expect own`: whoever implements the trait defines the member as its own, a class on its value or a trait that needs it
+trait Setup
+    expect own function setup(): string
+end
+
+trait SetupByTrait needs Setup
+    own function setup(): string
+        return "by trait"
+    end
+end
+
+class SetupByClass implements Setup
+    static function setup(): string
+        return "by class"
+    end
+end
+
+class SetupThroughTrait implements SetupByTrait
+end
+
+do
+    assert(SetupByTrait.setup() == "by trait" and SetupByClass.setup() == "by class")
+    assert(SetupThroughTrait() ~= nil)
+
+    local function fails(expected, f)
+        local ok, err = pcall(f)
+        assert(not ok and string.find(err, expected, 1, true), err)
+    end
+
+    fails("missing function 'h' required for 'X' to implement 'N'", function()
+        return chunk("trait N expect own function h() end class X implements N end")
+    end)
+    -- `expect trait to implement own` asks every trait that needs it to define the member
+    fails("Define 'own h' in trait 'M': trait 'N', which it needs, expects it", function()
+        return chunk("trait N expect trait to implement own function h() end trait M needs N end")
+    end)
+    -- `expect class to implement own` is the class's to define, not a trait's
+    fails("missing function 'h' required for 'X' to implement 'N'", function()
+        return chunk([[
+            trait N expect class to implement own function h() end
+            trait M needs N own function h() end end
+            class X implements M end
+        ]])
+    end)
+end
+
 -- a private static function isn't named to code outside its class
 class Safe
     private function combination()
@@ -1609,11 +1655,11 @@ do
     fails("trait T function f(self) end end class C implements T function f(other) end end", "'f' must be shared for 'C' to implement 'T'")
     fails("trait T expect shared x: number end class C implements T static x = 2 end", "'x' must be shared for 'C' to implement 'T'")
     fails(
-        "trait T expect trait to override function f(self) end class C implements T function f(self) end end",
+        "trait T expect trait to implement function f(self) end class C implements T function f(self) end end",
         "class 'C' can't provide 'f': trait 'T' expects a trait that needs it to provide it"
     )
     fails(
-        "trait T expect class to override function f(self) end trait U needs T function f(self) end end class C implements U end",
+        "trait T expect class to implement function f(self) end trait U needs T function f(self) end end class C implements U end",
         "trait 'U' can't provide 'f': trait 'T' expects an implementing class to provide it"
     )
 

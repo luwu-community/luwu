@@ -782,7 +782,7 @@ struct ExternType
         // needs it declares them.
         std::map<Name, bool> scopedExpectations;
         // The trait's members that implementing classes and `class<Trait>` don't get: neither `classes` nor `objects` reads
-        // them (`traitonly`, `inherit(traits)`). Its `__init`, `__create` and `__implemented` are the trait's alone too,
+        // them (`own`, `inherit(traits)`). Its `__init`, `__create` and `__implemented` are the trait's alone too,
         // without being listed here.
         std::set<Name> traitOnly;
         // The trait's members that objects of implementing classes read and their class values don't
@@ -796,8 +796,8 @@ struct ExternType
         // `trait<Trait>`: the value of any trait that needs this one, with `forTraitsProps`. A class method only needing
         // traits get (`inherit(traits) function f(Self)`) has it for `Self`, and needing traits' values are subtypes of it.
         std::optional<TypeId> implementorTrait;
-        // Who may provide an expected member, for the members whose `expect` says so (`expect class to override`,
-        // `expect trait to override`). Any provider may fill the others.
+        // Who may provide an expected member, for the members whose `expect` says so (`expect class to implement`,
+        // `expect trait to implement`). Any provider may fill the others.
         enum class Provider
         {
             Class,
