@@ -1390,7 +1390,7 @@ enum class AstClassMemberPlacement
     Shared,
     // `static`: on the class value only
     Static,
-    // `traitonly`: on the trait value only; implementing classes don't get it
+    // `own`: on the trait value only; implementing classes don't get it
     TraitOnly,
 };
 
@@ -1418,7 +1418,7 @@ struct AstClassInheritWordAt
 };
 
 // Luwu Traits (rfcs/classes/traits.md): a placement written as the readers it has, `inherit(own & classes)`. `static`,
-// `shared` and `traitonly` are spellings of a pattern, and a member that has one of those patterns also gets that
+// `shared` and `own` are spellings of a pattern, and a member that has one of those patterns also gets that
 // keyword's AstClassMemberPlacement.
 struct AstClassInheritPattern
 {
@@ -1484,7 +1484,7 @@ struct AstClassProperty
     // `trait to implement` phrase that says so
     AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
     std::optional<Location> expectTargetLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `traitonly`, and where it's written
+    // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `own`, and where it's written
     AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
     std::optional<Location> placementLocation = std::nullopt;
     // Luwu Traits (rfcs/classes/traits.md): the placement written as `inherit(...)`, or nullptr. `placementLocation` is
@@ -1521,7 +1521,7 @@ struct AstClassMethod
     // `trait to implement` phrase that says so
     AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
     std::optional<Location> expectTargetLocation = std::nullopt;
-    // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `traitonly`, and where it's written
+    // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `own`, and where it's written
     AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
     std::optional<Location> placementLocation = std::nullopt;
     // Luwu Traits (rfcs/classes/traits.md): the placement written as `inherit(...)`, or nullptr. `placementLocation` is
@@ -1538,7 +1538,7 @@ struct AstClassMethod
 using AstClassMember = Variant<AstClassProperty, AstClassMethod>;
 
 // Luwu Traits (rfcs/classes/traits.md): where a function lives when it's written without `shared`, `static` or
-// `traitonly`: a name the language gives a meaning has its own placement (ClassMemberNames.h), a method (`self`) is
+// `own`: a name the language gives a meaning has its own placement (ClassMemberNames.h), a method (`self`) is
 // shared, and any other function, a class method (`Self`) among them, is static. A placement written on the function is
 // returned as written.
 AstClassMemberPlacement effectivePlacement(const AstClassMethod& method);
@@ -1555,7 +1555,7 @@ uint8_t classPlacementBits(const AstClassMethod& method);
 bool isObjectField(const AstClassProperty& prop);
 
 // Luwu Traits (rfcs/classes/traits.md): whether a metamethod is the class or trait value's own rather than its objects':
-// `function __tostring(Self)` (or `static function __tostring(Self)`) in a class, `traitonly function __tostring(trait)`
+// `function __tostring(Self)` (or `static function __tostring(Self)`) in a class, `own function __tostring(trait)`
 // in a trait. ClassMemberName::onValues says which names can be.
 bool isValueMetamethod(const AstClassMethod& method);
 

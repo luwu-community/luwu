@@ -3258,7 +3258,7 @@ void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& w
 // traitMember ::= classMember | [access] [`scoped'] [placement] `final' `function' Name funcbody [`;']
 //              | `expect' [target] [access] [`scoped'] [placement] [`const'] Name [`:' Type] [`;']
 //              | `expect' [target] [access] [`scoped'] [placement] `function' Name [`?'] funcsignature [`;']
-// placement ::= `shared' | `static' | `traitonly'
+// placement ::= `shared' | `static' | `own' | `inherit' `(' word {`&' word} `)'
 // target ::= `class' `to' `implement' | `trait' `to' `implement'
 // A class member may be `shared' or `static' too, after its access specifier.
 LUAU_NOINLINE AstStat* Parser::parseClassStat(
@@ -3789,7 +3789,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             parseMemberAttributes();
 
         // Luwu Traits (rfcs/classes/traits.md): a member's modifiers, in this order:
-        //   expect, `class to implement` or `trait to implement`, public or private, scoped, shared, static or traitonly,
+        //   expect, `class to implement` or `trait to implement`, public or private, scoped, shared, static, own or inherit(...),
         //   final, const
         // Each word is a modifier only where a member follows it, so `expect: number` is a field named `expect`. The
         // words are collected first and their order checked after, so a misordered member still parses as written.
@@ -3853,7 +3853,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             std::optional<AstClassMemberPlacement> placementWord = FFlag::LuwuTraits ? classMemberPlacementOf(word) : std::nullopt;
 
-            // Luwu Traits (rfcs/classes/traits.md): `traitonly` is spelled `own`
+            // Luwu Traits (rfcs/classes/traits.md): `own` is spelled `own`
             bool writtenTraitOnly = FFlag::LuwuTraits && word == "traitonly" && memberFollows;
             if (writtenTraitOnly)
             {
@@ -4164,7 +4164,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
                 // Luwu Traits (rfcs/classes/traits.md): the class spells the field's placement, `shared Animal.kind = v` for a
                 // `scoped shared` field and `static Animal.kind = v` for a `scoped static` one, which the runtime and Analysis
-                // check against the trait. A value in each object is written without one. `traitonly` is already an error
+                // check against the trait. A value in each object is written without one. `own` is already an error
                 // in a class.
                 const char* modifierMessage = "Remove '%s': '%s' only gives a trait's scoped field its value for this class";
                 if (scopedLocation)
@@ -4511,7 +4511,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 checkSpecialNameAccess(*special, name.name, name.location, visibility, qualifierLocation, placement, body);
 
             // Luwu Traits (rfcs/classes/traits.md): the VM finds these where they always are, so a placement modifier can only
-            // restate the one a name already has (`traitonly function __create`)
+            // restate the one a name already has (`own function __create`)
             bool placedSpecialName =
                 placementLocation && specialName && !scopedLocation && !allowsPlacement(*special, toClassMemberNamePlacement(placement));
             if (placedSpecialName)
@@ -4562,7 +4562,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a class value's own metamethod takes the class as `Self`, and a trait value's
-            // own is `traitonly` and is given the trait. Only the names the registry allows can be one (ClassMemberName::onValues).
+            // own is `own` and is given the trait. Only the names the registry allows can be one (ClassMemberName::onValues).
             bool metamethod = special && special->kind == ClassMemberNameKind::Metamethod && !scopedOrQualified;
             bool placedOnValue = placement == AstClassMemberPlacement::Static || placement == AstClassMemberPlacement::TraitOnly;
             bool valueForm = metamethod && (takesClass || placedOnValue);

@@ -162,7 +162,7 @@ static bool belongsToTraitAlone(const std::string& name)
     return special && special->traitAlone;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait's members that implementing classes don't get, with its `traitonly` ones
+// Luwu Traits (rfcs/classes/traits.md): a trait's members that implementing classes don't get, with its `own` ones
 static bool belongsToTraitAlone(const ExternType::TraitInfo& info, const std::string& name)
 {
     return belongsToTraitAlone(name) || info.traitOnly.count(name) > 0;
@@ -1412,7 +1412,7 @@ void ConstraintGenerator::prototypeClass(
                         (classPlacementBits(classProp) & AstClassInherit_Traits))
                         addForTraits(classProp.name, propertyType, classProp.nameLocation, classProp.visibility == AstClassMemberVisibility::Private);
 
-                    // Luwu Traits (rfcs/classes/traits.md): a `shared`, `static` or `traitonly` field is one value on the class
+                    // Luwu Traits (rfcs/classes/traits.md): a `shared`, `static` or `own` field is one value on the class
                     // value, written through it unless it's const. A shared one is read through objects too, but not written.
                     // The trait's value has its scoped fields' values too, which objects only reach qualified.
                     if (!isObjectField(classProp))

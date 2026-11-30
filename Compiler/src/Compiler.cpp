@@ -207,7 +207,7 @@ static bool isTraitConstantField(const AstClassProperty& prop)
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether a field is one of each object's, rather than one value on the class or
-// trait (`shared`, `static`, `traitonly`), which lives in a static slot like a function. A scoped field and a class's
+// trait (`shared`, `static`, `own`), which lives in a static slot like a function. A scoped field and a class's
 // value for one (`Animal.species = value`) aren't the class's fields either.
 // Luwu Traits (rfcs/classes/traits.md): a trait's scoped field that each object has a value of, and whose default isn't a
 // constant. Every object gets a fresh value, like a field default: the trait's `__traitinit` writes it, qualified.
@@ -5387,7 +5387,7 @@ struct Compiler
     //   name clashes behave exactly as they do for a trait from another module.
     // - Copies every function with a body, including defaults the class overrides: an override can still call the trait's
     //   version with `Trait.method(self)`, and that runs the trait's code through this copy. Skips `expect` functions
-    //   (no body), and `traitonly` functions (a factory's `__create` and the `__implemented` hook among them), which belong
+    //   (no body), and `own` functions (a factory's `__create` and the `__implemented` hook among them), which belong
     //   to the trait, not the class.
     // - Also copies each trait's `__traitinit`, which construction runs for every object (LOP_INITTRAITS), so the trait's
     //   fields are computed natively too.

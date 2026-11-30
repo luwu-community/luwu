@@ -779,7 +779,7 @@ struct ExternType
         // needs it declares them.
         std::map<Name, bool> scopedExpectations;
         // The trait's members that implementing classes and `class<Trait>` don't get: neither `classes` nor `objects` reads
-        // them (`traitonly`, `inherit(traits)`). Its `__init`, `__create` and `__implemented` are the trait's alone too,
+        // them (`own`, `inherit(traits)`). Its `__init`, `__create` and `__implemented` are the trait's alone too,
         // without being listed here.
         std::set<Name> traitOnly;
         // The trait's members that objects of implementing classes read and their class values don't

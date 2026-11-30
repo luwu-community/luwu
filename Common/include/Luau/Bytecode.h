@@ -764,7 +764,7 @@ enum LuwuBytecodeTag
 // - CLASSES: implementing classes' values (`Cat.x`). In a class, OWN and CLASSES both mean the class value.
 // - OBJECTS: objects (`cat.x`).
 // - TRAITS: each trait that needs the declaring one gets a copy.
-// `static` is OWN | CLASSES, `shared` and a method are OWN | CLASSES | OBJECTS, `traitonly` is OWN, and an object
+// `static` is OWN | CLASSES, `shared` and a method are OWN | CLASSES | OBJECTS, `own` is OWN, and an object
 // field is OBJECTS. A member with OWN or CLASSES and no OBJECTS is read through the class value only: those take the
 // last static slots, from LuauClass::numberofobjectmembers on, so an object's slot check leaves them out. A member
 // with none of the four (`__init`, `__defaults`) is the VM's.
@@ -775,9 +775,9 @@ enum LuwuBytecodeTag
 // The pattern bits together, and the two that mean the class or trait value
 #define LBC_CLASSMEMBER_PLACEMENT (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TRAITS)
 #define LBC_CLASSMEMBER_ONVALUE (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES)
-// Whether a member is read through the class value only (`static`, `traitonly`)
+// Whether a member is read through the class value only (`static`, `own`)
 #define LBC_CLASSMEMBER_ISCLASSONLY(flags) (((flags) & LBC_CLASSMEMBER_ONVALUE) != 0 && ((flags) & LBC_CLASSMEMBER_OBJECTS) == 0)
-// Whether implementing classes don't get a trait's member: neither `classes` nor `objects` reads it (`traitonly`,
+// Whether implementing classes don't get a trait's member: neither `classes` nor `objects` reads it (`own`,
 // `inherit(traits)`, and the trait's `__create` and `__implemented`)
 #define LBC_CLASSMEMBER_ISTRAITONLY(flags) (((flags) & (LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS)) == 0)
 
@@ -828,7 +828,7 @@ enum LuauClassExpectTarget
 #define LBC_NEWCLASSMEMBER_QUALIFIEDSHARED 6
 #define LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC 7
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a metamethod of the class or trait value itself
-// (`function __tostring(Self)`, a trait's `traitonly function __tostring(trait)`): C holds the function and AUX names it
+// (`function __tostring(Self)`, a trait's `own function __tostring(trait)`): C holds the function and AUX names it
 #define LBC_NEWCLASSMEMBER_VALUEMETAMETHOD 8
 // Luwu Classes (rfcs/classes): LBC_NEWCLASSMEMBER_VALUEMETAMETHOD for one declared `private`
 #define LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD 10

@@ -714,7 +714,7 @@ static int luaR_traitmethod(lua_State* L)
             receiver ? luaT_objtypename(L, receiver) : "no value"
         );
 
-    // a `traitonly` method isn't the class's: it runs as the trait wrote it
+    // a `own` method isn't the class's: it runs as the trait wrote it
     if (luaR_istraitonly(trait->memberflags[traitoffset]))
         return luaR_calltraitmethod(L, &dispatcher->c.upvals[2], nargs);
 
@@ -2989,7 +2989,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             bool isfield = off < trait->numberofinstancemembers;
             bool isclassfield = !isfield && (flags & LBC_CLASSMEMBER_FIELD) != 0;
 
-            // a `traitonly` member, the trait's `__create` and `__implemented` among them, belongs to the trait alone, and objects
+            // a `own` member, the trait's `__create` and `__implemented` among them, belongs to the trait alone, and objects
             // read an `inherit(own & objects)` field on the trait
             bool provided = name && !(flags & LBC_CLASSMEMBER_EXPECTED) && !luaR_istraitonly(flags) && !luaR_istraitinternal(name) &&
                             !luaR_isscoped(trait, off) && !luaR_isforwardedfield(trait, off);
