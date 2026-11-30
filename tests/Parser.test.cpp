@@ -5094,7 +5094,7 @@ TEST_CASE_FIXTURE(Fixture, "trait_names_are_not_class_keywords")
 {
     ScopedFastFlag flags[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
-    for (const char* name : {"class", "trait", "public", "private", "const", "extends", "implements", "needs", "expect", "final", "shared", "static", "traitonly", "scoped"})
+    for (const char* name : {"class", "trait", "public", "private", "const", "extends", "implements", "needs", "expect", "final", "shared", "static", "own", "scoped"})
     {
         std::string code = std::string("trait ") + name + "\nend";
         ParseResult result = tryParse(code);
@@ -5896,7 +5896,7 @@ TEST_CASE_FIXTURE(Fixture, "dotted_trait_qualifiers_parse")
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a first parameter named `Self` makes a class method, and is const like `self`
-// Luwu Traits (rfcs/classes/traits.md): a class value's own `__tostring` takes `Self`, a trait value's own is `traitonly`, and
+// Luwu Traits (rfcs/classes/traits.md): a class value's own `__tostring` takes `Self`, a trait value's own is `own`, and
 // either can sit next to the objects' one
 TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
 {
@@ -5911,7 +5911,7 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
             static function __tostring(Self) return "Dog" end
         end
         trait Json
-            traitonly function __tostring(trait) return "Json" end
+            own function __tostring(trait) return "Json" end
             function __tostring(self) return "json" end
         end
     )");
@@ -5939,12 +5939,12 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     );
     matchParseError(
         "trait T function __tostring(Self) end end",
-        "Write 'traitonly function __tostring(trait)' to give the trait value its own '__tostring'; each class writes its own "
+        "Write 'own function __tostring(trait)' to give the trait value its own '__tostring'; each class writes its own "
         "'function __tostring(Self)'"
     );
     matchParseError(
-        "trait T traitonly function __tostring(self) end end",
-        "Rename 'self': a trait value's own '__tostring' is given the trait, as in 'traitonly function __tostring(trait)'"
+        "trait T own function __tostring(self) end end",
+        "Rename 'self': a trait value's own '__tostring' is given the trait, as in 'own function __tostring(trait)'"
     );
     matchParseError(
         "class C function __tostring(Self) end static function __tostring(Self) end end", "Duplicate class member 'Self.__tostring'"
@@ -6165,8 +6165,8 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
             expect function make(): Animal
             shared sound = "..."
             static registry = {}
-            traitonly hooks = 0
-            traitonly function count() end
+            own hooks = 0
+            own function count() end
             shared final function describe(self) end
         end
 
@@ -6234,7 +6234,7 @@ TEST_CASE_FIXTURE(Fixture, "member_modifiers_go_in_one_order")
 
     const std::string order =
         "modifiers go in the order expect, 'class to override' or 'trait to override', public or private, scoped, shared, static or "
-        "traitonly, final, const";
+        "own, final, const";
 
     matchParseError("trait T public expect x: number end", "Write 'expect public' instead: " + order);
     matchParseError("trait T shared expect x: number end", "Write 'expect shared' instead: " + order);
@@ -6254,18 +6254,19 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
-    matchParseError("trait T traitonly final function f() end end", "Remove 'final': nothing can override a 'traitonly' member");
+    matchParseError("trait T own final function f() end end", "Remove 'final': nothing can override an 'own' member");
+    matchParseError("trait T traitonly x = 1 end", "Write 'own' here: 'traitonly' isn't a modifier");
     matchParseError("trait T expect final function f(self) end", "Expected members can't be 'final'");
     matchParseError("trait T shared final const x = 1 end", "'final' fields are already const");
-    matchParseError("trait T expect traitonly x: number end", "Expected members can't be 'traitonly': no class or other trait could provide them");
+    matchParseError("trait T expect own x: number end", "Expected members can't be 'own': no class or other trait could provide them");
     matchParseError("trait T class to override x: number end", "Write 'expect' before 'class to override': it says who provides an expected member");
     matchParseError("trait T expect class to x: number end", "Expected 'override' after 'class to', got 'x'");
 
-    // `expect`, the override targets, `traitonly` and `scoped` are only for traits
+    // `expect`, the override targets, `own` and `scoped` are only for traits
     matchParseError("class C expect class to override x: number end", "Only traits can 'expect' members");
-    matchParseError("class C traitonly x = 1 end", "Only traits can have 'traitonly' members");
+    matchParseError("class C own x = 1 end", "Only traits can have 'own' members");
     matchParseError("class C scoped function f(self) end end", "Only traits can have 'scoped' members");
-    matchParseError("trait T scoped traitonly x = 1 end", "Remove 'traitonly': a scoped member is on each implementing class");
+    matchParseError("trait T scoped own x = 1 end", "Remove 'own': a scoped member is on each implementing class");
 
     // a parameter is a field of each object
     matchParseError("class C(n: number) shared n = 1 end", "'n' is a parameter, so it's a field of each object and can't be 'shared'");
@@ -6273,7 +6274,7 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     // the VM finds metamethods and constructors where they always are
     matchParseError("class C static function __tostring(self) end end", "A class value's own '__tostring' takes the class as 'Self': write 'function __tostring(Self)'");
     matchParseError("class C shared function __init(self) end end", "'__init' can't be 'shared'");
-    CHECK_EQ(parse("trait T traitonly function __create() end end")->body.size, 1);
+    CHECK_EQ(parse("trait T own function __create() end end")->body.size, 1);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `inherit(...)` spells a placement as the readers it has. A pattern a keyword spells
@@ -6418,7 +6419,7 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     CHECK_EQ(parse("trait T inherit(traits) x = 1 inherit(own & traits) function f(Self) end end")->body.size, 1);
     matchParseError("class C inherit(own & traits) x = 1 end", "Remove 'traits': a class has no traits that need it, only a trait does");
     matchParseError(
-        "trait T expect inherit(traits) x: number end", "'inherit(traits)' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now"
+        "trait T expect inherit(traits) x: number end", "'inherit(traits)' isn't implemented yet; write 'shared', 'static' or 'own' for now"
     );
 }
 
@@ -6527,7 +6528,7 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
 
     matchParseError("trait T end class C implements T T.x end", "'T.x' needs a value: write 'T.x = value'");
     matchParseError("trait T end class C implements T T.x = 1 T.x = 2 end", "Duplicate class member 'T.x'");
-    matchParseError("trait T end class C implements T traitonly T.x = 1 end", "Only traits can have 'traitonly' members");
+    matchParseError("trait T end class C implements T own T.x = 1 end", "Only traits can have 'own' members");
     matchParseError("trait T end class C implements T const T.x = 1 end", "Remove 'const': 'T.x' only gives a trait's scoped field its value for this class");
     matchParseError("class C T.x = 1 end", "Expected 'end' (to close 'class' at line 1), got 'T'");
 }
@@ -6629,7 +6630,7 @@ TEST_CASE_FIXTURE(Fixture, "const_is_never_a_function_modifier")
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
     matchParseError("class C shared const function f() end end", "Functions in a class are always const; remove 'const' here");
-    matchParseError("trait T traitonly const function f() end end", "Functions in a trait are always const; remove 'const' here");
+    matchParseError("trait T own const function f() end end", "Functions in a trait are always const; remove 'const' here");
     matchParseError("trait T shared const function f() end end", "Functions in a trait are always const; remove 'const' here");
 
     // written first, `const` is out of order too, and still not a function's modifier

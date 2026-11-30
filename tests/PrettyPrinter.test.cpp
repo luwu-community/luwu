@@ -2202,9 +2202,9 @@ TEST_CASE("traits_and_member_modifiers_print_as_written")
 trait Animal
     shared sound = "..."
     static registry = {}
-    traitonly hooks = 0
+    own hooks = 0
     shared final kind = "animal"
-    traitonly function count()
+    own function count()
         return Animal.hooks
     end
     scoped function encode(self)

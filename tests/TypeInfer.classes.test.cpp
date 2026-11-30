@@ -6093,7 +6093,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "inherit_traits_members_reach_needing_traits")
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a trait's `static` and `shared` members land on implementing classes, and its
-// `traitonly` ones stay on the trait
+// `own` ones stay on the trait
 TEST_CASE_FIXTURE(ClassesFixture, "trait_member_placements_reach_implementing_classes")
 {
     ScopedFastFlag _{FFlag::LuwuTraits, true};
@@ -6102,8 +6102,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_member_placements_reach_implementing_cl
         trait Animal
             shared sound = "..."
             static registry: { string } = {}
-            traitonly hooks = 0
-            traitonly function count(): number
+            own hooks = 0
+            own function count(): number
                 return Animal.hooks
             end
         end
@@ -6374,7 +6374,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "value_metamethods_are_typed")
         end
 
         trait Json
-            traitonly function __tostring(trait)
+            own function __tostring(trait)
                 return "json"
             end
         end
@@ -6458,7 +6458,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "typing_member_placements")
     const char* inTrait = "trait Codec\n"
                           "    expect class to override name: string\n"
                           "    expect trait to override scoped function encode(self): string\n"
-                          "    traitonly registry = {}\n"
+                          "    own registry = {}\n"
                           "    shared final kind = \"codec\"\n"
                           "end";
     checkTypewriting(*this, before, inTrait, kTraitTypewriterAfter);

@@ -1662,6 +1662,9 @@ public:
     std::optional<Location> needsLocation = std::nullopt;
     // Luwu Traits (rfcs/classes/traits.md): a trait's `needs` list; entries never have trait arguments. Always empty on a class.
     AstArray<AstClassTraitRef> needs{nullptr, 0};
+    // Luwu Traits (rfcs/classes/traits.md): every `inherit(...)` written in the body, the ones whose member isn't typed yet
+    // included, for editors to complete
+    AstArray<AstClassInheritPattern*> inheritPatterns{nullptr, 0};
     // Luwu Classes (rfcs/classes): upstream Luau's `open class` and `extends Base`, which are parse errors since Luwu has
     // no inheritance. They're kept so tools can rewrite upstream classes. Null and nullopt when not written.
     std::optional<Location> openLocation = std::nullopt;

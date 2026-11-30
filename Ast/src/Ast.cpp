@@ -1249,7 +1249,7 @@ const char* toString(AstClassMemberPlacement placement)
     case AstClassMemberPlacement::Static:
         return "static";
     case AstClassMemberPlacement::TraitOnly:
-        return "traitonly";
+        return "own";
     case AstClassMemberPlacement::Default:
         break;
     }

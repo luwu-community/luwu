@@ -165,7 +165,7 @@ const std::unordered_set<std::string> CLASS_AND_TRAIT_KEYWORDS{
     "final",
     "shared",
     "static",
-    "traitonly",
+    "own",
     "scoped",
     "inherit",
 };
@@ -253,7 +253,7 @@ std::optional<AstClassMemberPlacement> classMemberPlacementOf(AstName word)
         return AstClassMemberPlacement::Shared;
     if (word == "static")
         return AstClassMemberPlacement::Static;
-    if (word == "traitonly")
+    if (word == "own")
         return AstClassMemberPlacement::TraitOnly;
     return std::nullopt;
 }
@@ -266,7 +266,7 @@ const char* classExpectTargetText(AstClassExpectTarget target)
 const char* const kConstFunctionError = "Functions in a %s are always const; remove 'const' here";
 
 const char* const kClassModifierOrder =
-    "expect, 'class to override' or 'trait to override', public or private, scoped, shared, static or traitonly, final, const";
+    "expect, 'class to override' or 'trait to override', public or private, scoped, shared, static or own, final, const";
 
 // Only ask this from a position that is unambiguously a field or a function, so the caller's message
 // can say which one it is.
@@ -3014,7 +3014,7 @@ void Parser::reportUnimplementedInheritPattern(const AstClassInheritPattern& pat
 {
     report(
         pattern.location,
-        "'%s' isn't implemented yet; write 'shared', 'static' or 'traitonly' for now",
+        "'%s' isn't implemented yet; write 'shared', 'static' or 'own' for now",
         classInheritPatternText(pattern).c_str()
     );
 }
@@ -3533,6 +3533,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         allocator.alloc<AstLocal>(name->name, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
 
     TempVector<AstClassMember> declarations(scratchClassDeclarations);
+    // Luwu Traits (rfcs/classes/traits.md): AstStatClass::inheritPatterns
+    std::vector<AstClassInheritPattern*> inheritPatternsWritten;
 
     // TODO: This does not seem particularly performant, but we need to
     // establish the invariant that properties and methods share a
@@ -3850,6 +3852,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             std::optional<AstClassMemberPlacement> placementWord = FFlag::LuwuTraits ? classMemberPlacementOf(word) : std::nullopt;
+
+            // Luwu Traits (rfcs/classes/traits.md): `traitonly` is spelled `own`
+            bool writtenTraitOnly = FFlag::LuwuTraits && word == "traitonly" && memberFollows;
+            if (writtenTraitOnly)
+            {
+                report(location, "Write 'own' here: 'traitonly' isn't a modifier");
+                placementWord = AstClassMemberPlacement::TraitOnly;
+            }
             // `class to override` or `trait to override`. Right after `expect`, `class` or `trait` followed by another
             // name on its line is the phrase too, half typed, since neither can name a field there.
             bool nameFollowsOnLine =
@@ -3933,6 +3943,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
                 AstClassInheritPattern* pattern = parseClassInheritPattern(isTrait);
                 written.push_back({WrittenClassModifier::Placement, "inherit", pattern->location});
+                inheritPatternsWritten.push_back(pattern);
 
                 // The member the pattern places may not be typed yet. A pattern that was already reported needs nothing
                 // more, and the class's `end` mustn't be read as the field's name.
@@ -4078,14 +4089,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         if (placement == AstClassMemberPlacement::TraitOnly && !isTrait)
             report(*placementLocation, "Only traits can have '%s' members", placementText().c_str());
         else if (expectLocation && placement == AstClassMemberPlacement::TraitOnly)
-            report(*placementLocation, "Expected members can't be 'traitonly': no class or other trait could provide them");
+            report(*placementLocation, "Expected members can't be 'own': no class or other trait could provide them");
 
         if (finalLocation && !isTrait)
             report(*finalLocation, "Only trait members can be 'final'");
         else if (finalLocation && expectLocation)
             report(*finalLocation, "Expected members can't be 'final'");
         else if (finalLocation && placement == AstClassMemberPlacement::TraitOnly)
-            report(*finalLocation, "Remove 'final': nothing can override a 'traitonly' member");
+            report(*finalLocation, "Remove 'final': nothing can override an 'own' member");
 
         // Attributes are parsed before the member kind is known, and both members can carry them, so
         // the only shapes rejected here are the ones that are no member at all -- the class's own
@@ -4557,7 +4568,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 report(
                     name.location,
-                    "Write 'traitonly function %s(trait)' to give the trait value its own '%s'; each class writes its own 'function %s(Self)'",
+                    "Write 'own function %s(trait)' to give the trait value its own '%s'; each class writes its own 'function %s(Self)'",
                     name.name.value,
                     name.name.value,
                     name.name.value
@@ -4567,7 +4578,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 report(
                     body->args.data[0]->location,
-                    "Rename '%s': a trait value's own '%s' is given the trait, as in 'traitonly function %s(trait)'",
+                    "Rename '%s': a trait value's own '%s' is given the trait, as in 'own function %s(trait)'",
                     firstParam,
                     name.name.value,
                     name.name.value
@@ -4813,6 +4824,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         location, nameLocal, copy(declarations), exported, classKeywordLocation, generics, genericPacks, primaryConstructor
     );
     cls->hasEnd = hasEnd;
+    cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
     cls->attributes = classAttributes;
     cls->isTrait = isTrait;
     cls->initSelf = selfClass ? selfClass->initSelf : nullptr;
