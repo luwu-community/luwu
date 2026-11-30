@@ -20,9 +20,6 @@ namespace
 // The namespace of the library's native traits and classes, which `typeof` of their objects starts with
 const char* const kNamespace = "serialization";
 
-// The stack slots opening the library uses at most
-const int kStackSlots = 40;
-
 int pushCodecNeed(lua_State* L)
 {
     lua_pushvalue(L, lua_upvalueindex(1));
@@ -101,6 +98,7 @@ void pushJsonFormat(lua_State* L, const char* name, bool strict, int codec, int 
         {"encode", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
         {"decode", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
         {"serialize", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
+        {"decode", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SCOPED},
         {"config", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_SCOPED},
         {"__needs", LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_TRAITONLY},
     };
@@ -108,6 +106,9 @@ void pushJsonFormat(lua_State* L, const char* name, bool strict, int codec, int 
     // each class's plan, which encoding and decoding share
     pushWeakKeyedTable(L);
     int plans = lua_gettop(L);
+    // the trait goes in this box once it's built, for the scoped `decode`'s closure, which implementing classes share
+    lua_createtable(L, 1, 0);
+    int traitbox = lua_gettop(L);
 
     pushCollectionClass(L, "Vec");
     pushCollectionClass(L, "VecDeque");
@@ -126,6 +127,9 @@ void pushJsonFormat(lua_State* L, const char* name, bool strict, int codec, int 
     lua_pushcclosure(L, Luau::Serialization::jsonDecode, "decode", 5);
 
     lua_pushcfunction(L, Luau::Serialization::jsonSerializeFields, "serialize");
+    lua_pushvalue(L, traitbox);
+    lua_pushvalue(L, plans);
+    lua_pushcclosure(L, Luau::Serialization::jsonDecodeObject, "decode", 2);
     lua_pushcfunction(L, Luau::Serialization::jsonDefaultConfig, "config");
 
     lua_pushvalue(L, codec);
@@ -143,6 +147,10 @@ void pushJsonFormat(lua_State* L, const char* name, bool strict, int codec, int 
     lua_setupvalue(L, -2, 4);
     lua_pop(L, 1);
 
+    lua_pushvalue(L, -1);
+    lua_rawseti(L, traitbox, 1);
+
+    lua_remove(L, traitbox);
     lua_remove(L, plans);
 }
 
@@ -171,9 +179,6 @@ int luaopen_serialization(lua_State* L)
 {
     if (!FFlag::DebugLuwuSerialization || !FFlag::LuwuClasses || !FFlag::LuwuTraits)
         return 0;
-
-    // lua_newclass and lua_newtrait copy their members' functions onto the stack
-    luaL_checkstack(L, kStackSlots, "opening the serialization library");
 
     lua_createtable(L, 0, 5);
     int library = lua_gettop(L);

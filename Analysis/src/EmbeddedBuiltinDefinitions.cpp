@@ -806,6 +806,8 @@ trait type $NAME needs Codec
     traitonly function decode(text: string | buffer, options: JsonRead?): unknown
     --- How an object is written. The default writes its fields, private ones included, as an object.
     scoped function serialize(self, options: JsonWrite, out: Writer)
+    --- How an object is built from a decoded map. The default calls the primary constructor with the map's values.
+    scoped function decode(Self, value: { [string]: unknown }, options: JsonRead?): Self
     --- How the default `serialize` writes the class's fields. Called once per class.
     scoped static function config(): FieldConfig
 end
@@ -826,9 +828,12 @@ std::string getSerializationDefinitionSource()
     return replaceAll(kBuiltinDefinitionSerializationSrc, "$JSON_FORMATS", json + jsonc);
 }
 
-bool serializationLibraryEnabled()
+bool serializationLibraryEnabled(SolverMode solver)
 {
-    return FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::LuwuDeclareStatements && FFlag::DebugLuwuSerialization;
+    // LuwuGenericNominals types `Self` in its traits' class methods
+    bool flags = FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::LuwuGenericNominals && FFlag::LuwuDeclareStatements &&
+                 FFlag::DebugLuwuSerialization;
+    return flags && solver == SolverMode::New;
 }
 
 bool classReflectionEnabled()

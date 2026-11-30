@@ -338,6 +338,33 @@ assert(class.isinstance(settings, Settings) and settings.threads == 8 and settin
 
 expectfail("not a class", "options.classes holds a number where a class goes", Json.decode, "1", { classes = { 1 } })
 
+-- a class's scoped Json.decode builds its objects from the decoded map, and Cls:Json:decode is the default otherwise
+class Money(public const cents: number) implements serialization.Json
+    public function Json.config()
+        return { tag = "Money" }
+    end
+
+    public function Json.decode(Self, value, options)
+        return Self(value.dollars * 100)
+    end
+end
+local wallet = Json.decode('[{"$tag": "Money", "fields": {"dollars": 2}}]', { classes = { Money } })
+assert(class.isinstance(wallet[1], Money) and wallet[1].cents == 200)
+assert(Money:Json:decode({ dollars = 3 }).cents == 300)
+local cat = Cat:Json:decode({ name = "Taz", age = 3 })
+assert(class.isinstance(cat, Cat) and cat.age == 3)
+
+class Liar(public const n: number) implements serialization.Json
+    public function Json.config()
+        return { tag = true }
+    end
+
+    public function Json.decode(Self, value, options)
+        return 1
+    end
+end
+expectfail("wrong decode result", "Json.decode of 'Liar' must return a Liar, but returned a number", Json.decode, '{"$tag": "Liar", "fields": {}}', { classes = { Liar } })
+
 -- the library and the trait
 assert(typeof(Json) == "trait" and typeof(Jsonc) == "trait" and typeof(serialization.Codec) == "trait")
 class Config(public const name: string) implements serialization.Json

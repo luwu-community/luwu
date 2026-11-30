@@ -6361,6 +6361,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_library_is_typed")
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuSerialization, true},
+        {FFlag::LuwuGenericNominals, true},
     };
 
     CheckResult result = check(R"(
@@ -6400,6 +6401,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_library_is_typed")
             end
         end
         local decoded = serialization.Json.decode('{"name": "a"}', { classes = { User, Tagged } })
+        local built = User:Json:decode({ name = "a" })
 
         local function write(out: serialization.Writer)
             Color(1):Json:serialize({}, out)

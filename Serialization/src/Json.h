@@ -28,6 +28,11 @@ int jsonSerializeFields(lua_State* L);
 // Luwu Serialization (rfcs/serialization.md): `Json.config()`'s default, which renames and skips nothing
 int jsonDefaultConfig(lua_State* L);
 
+// Luwu Serialization (rfcs/serialization.md): `Cls:Json:decode(value, options?)`'s default, which builds an object of the
+// class from a decoded map (the default build of a decode's classes). Upvalue 1 is a table holding the format trait at
+// index 1, and upvalue 2 the table of class plans.
+int jsonDecodeObject(lua_State* L);
+
 // Luwu Serialization (rfcs/serialization.md): pushes the class of the writer objects a class's `Json.serialize` gets,
 // which implements the trait `Writer` at `writertrait`
 void pushJsonWriterClass(lua_State* L, int writertrait);

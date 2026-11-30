@@ -4387,6 +4387,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsSerializationInLuauFiles")
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuSerialization, true},
+        {FFlag::LuwuGenericNominals, true},
     };
 
     fileResolver.source["game/a"] = R"(

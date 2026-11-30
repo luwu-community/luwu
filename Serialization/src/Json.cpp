@@ -1464,24 +1464,163 @@ static int writerClose(lua_State* L)
 namespace
 {
 
+// Registry references a decode holds, freed when it ends however it ends
+struct DecodeRefs
+{
+    lua_State* L;
+    int trait;
+    int cache;
+
+    ~DecodeRefs()
+    {
+        lua_unref(L, trait);
+        lua_unref(L, cache);
+    }
+};
+
+// A class decoding may build: its plan's keys, the keys of its primary constructor's parameters (empty for a parameter the
+// format skips), its tag, whether it has a recognizer function, and whether it writes its own `decode`
+struct DecodeCandidate
+{
+    int classRef = LUA_NOREF;
+    int planRef = LUA_NOREF;
+    std::string tag;
+    bool hasRecognizer = false;
+    bool hasDecodeHook = false;
+    std::vector<std::string> keys;
+    std::vector<int> slots;
+    std::vector<std::string> positionalKeys;
+};
+
+// The candidate for the class at `cls`, whose plan is at `plan`, for the format trait at `trait`. It holds references the
+// caller frees.
+static DecodeCandidate makeCandidate(lua_State* L, int cls, int plan, int trait)
+{
+    DecodeCandidate candidate;
+    candidate.classRef = lua_ref(L, cls);
+    candidate.planRef = lua_ref(L, plan);
+
+    if (lua_rawgetfield(L, plan, "tag") == LUA_TSTRING)
+        candidate.tag = lua_tostring(L, -1);
+    lua_pop(L, 1);
+    candidate.hasRecognizer = lua_rawgetfield(L, plan, "recognize") == LUA_TFUNCTION;
+    lua_pop(L, 1);
+
+    lua_getqualified(L, cls, trait, "decode");
+    candidate.hasDecodeHook = lua_tocfunction(L, -1) != jsonDecodeObject;
+    lua_pop(L, 1);
+
+    int entries = lua_objlen(L, plan) / 2;
+    for (int i = 0; i < entries; i++)
+    {
+        lua_rawgeti(L, plan, 2 * i + 1);
+        candidate.slots.push_back(int(lua_tonumber(L, -1)));
+        lua_rawgeti(L, plan, 2 * i + 2);
+        candidate.keys.push_back(lua_tostring(L, -1));
+        lua_pop(L, 2);
+    }
+
+    int positions = lua_getpositionalcount(L, cls);
+    for (int position = 1; position <= positions; position++)
+    {
+        int slot = lua_getpositionalslot(L, cls, position);
+        auto found = std::find(candidate.slots.begin(), candidate.slots.end(), slot);
+        bool written = found != candidate.slots.end();
+        candidate.positionalKeys.push_back(written ? candidate.keys[found - candidate.slots.begin()] : std::string());
+    }
+
+    return candidate;
+}
+
+static void releaseCandidate(lua_State* L, const DecodeCandidate& candidate)
+{
+    lua_unref(L, candidate.classRef);
+    lua_unref(L, candidate.planRef);
+}
+
+// Frees a candidate's references however the scope ends
+struct CandidateGuard
+{
+    lua_State* L;
+    const DecodeCandidate& candidate;
+
+    ~CandidateGuard()
+    {
+        releaseCandidate(L, candidate);
+    }
+};
+
+// Pushes an object of `candidate`'s class built from the map at `map`: the default `decode`. A class with a primary
+// constructor is called with its parameters' values, and its other fields are written by slot; a class without one gets
+// the POD constructor's table of field values. Keys that aren't fields are ignored.
+static void buildObject(lua_State* L, const DecodeCandidate& candidate, int map)
+{
+    lua_getref(L, candidate.classRef);
+    int cls = lua_gettop(L);
+
+    if (lua_getpositionalcount(L, cls) >= 0)
+    {
+        for (const std::string& key : candidate.positionalKeys)
+        {
+            if (key.empty())
+                lua_pushnil(L);
+            else
+                lua_rawgetfield(L, map, key.c_str());
+        }
+        lua_newobject(L, cls);
+
+        // the fields that aren't the constructor's parameters
+        for (size_t i = 0; i < candidate.keys.size(); i++)
+        {
+            bool positional = std::find(candidate.positionalKeys.begin(), candidate.positionalKeys.end(), candidate.keys[i]) !=
+                              candidate.positionalKeys.end();
+            if (positional)
+                continue;
+            if (lua_rawgetfield(L, map, candidate.keys[i].c_str()) == LUA_TNIL)
+            {
+                lua_pop(L, 1);
+                continue;
+            }
+            lua_setfieldslot(L, cls, candidate.slots[i]);
+        }
+        return;
+    }
+
+    lua_createtable(L, 0, int(candidate.keys.size()));
+    int fields = lua_gettop(L);
+    for (size_t i = 0; i < candidate.keys.size(); i++)
+    {
+        bool present = lua_rawgetfield(L, map, candidate.keys[i].c_str()) != LUA_TNIL;
+        if (!present || lua_getfieldinfo(L, cls, candidate.slots[i]) < 0)
+        {
+            lua_settop(L, fields);
+            continue;
+        }
+        lua_insert(L, -2);
+        lua_rawset(L, fields);
+    }
+    lua_newobject(L, cls);
+}
+
 // Luwu Serialization (rfcs/serialization.md): the classes `options.classes` gives a decode, which recognize their objects
 // among the maps it reads by a tag, a recognizer function or their fields (SERIALIZATION.CLAUDE.md has the rules)
 class ClassRecognizer
 {
 public:
-    ClassRecognizer(lua_State* L, FieldPlans& plans)
+    // `optionsidx` holds the decode's options, which a class's own `decode` gets
+    ClassRecognizer(lua_State* L, FieldPlans& plans, int traitRef, int optionsidx)
         : L(L)
         , plans(plans)
+        , traitRef(traitRef)
     {
+        optionsRef = lua_ref(L, optionsidx);
     }
 
     ~ClassRecognizer()
     {
-        for (const Candidate& candidate : candidates)
-        {
-            lua_unref(L, candidate.classRef);
-            lua_unref(L, candidate.planRef);
-        }
+        for (const DecodeCandidate& candidate : candidates)
+            releaseCandidate(L, candidate);
+        lua_unref(L, optionsRef);
     }
 
     ClassRecognizer(const ClassRecognizer&) = delete;
@@ -1501,7 +1640,8 @@ public:
                 return fail("options.classes holds a " + std::string(lua_typename(L, lua_type(L, cls))) + " where a class goes");
             if (!plans.pushPlan(cls))
                 return fail(plans.problem);
-            addCandidate(cls, lua_gettop(L));
+            lua_getref(L, traitRef);
+            candidates.push_back(makeCandidate(L, cls, cls + 1, cls + 2));
             lua_settop(L, cls - 1);
         }
         return true;
@@ -1524,7 +1664,7 @@ public:
         if (tagged)
         {
             const char* tag = lua_tostring(L, top + 1);
-            for (const Candidate& candidate : candidates)
+            for (const DecodeCandidate& candidate : candidates)
             {
                 if (candidate.tag == tag)
                     return buildInto(candidate, top + 2, idx, top);
@@ -1534,7 +1674,7 @@ public:
         }
         lua_settop(L, top);
 
-        for (const Candidate& candidate : candidates)
+        for (const DecodeCandidate& candidate : candidates)
         {
             if (!candidate.hasRecognizer)
                 continue;
@@ -1549,7 +1689,7 @@ public:
                 return buildInto(candidate, idx, idx, top);
         }
 
-        for (const Candidate& candidate : candidates)
+        for (const DecodeCandidate& candidate : candidates)
         {
             if (candidate.tag.empty() && !candidate.hasRecognizer && fieldsMatch(candidate, idx))
                 return buildInto(candidate, idx, idx, top);
@@ -1558,63 +1698,19 @@ public:
     }
 
 private:
-    // A class decoding may build: its plan's keys, the keys of its primary constructor's parameters (empty for a
-    // parameter the format skips), its tag, and whether it has a recognizer function
-    struct Candidate
-    {
-        int classRef = LUA_NOREF;
-        int planRef = LUA_NOREF;
-        std::string tag;
-        bool hasRecognizer = false;
-        std::vector<std::string> keys;
-        std::vector<int> slots;
-        std::vector<std::string> positionalKeys;
-    };
-
     // The stack slots recognizing and building one object use beyond the map
     static constexpr int kRecognizeSlots = 32;
 
     lua_State* L;
     FieldPlans& plans;
-    std::vector<Candidate> candidates;
+    int traitRef;
+    int optionsRef = LUA_NOREF;
+    std::vector<DecodeCandidate> candidates;
 
     bool fail(std::string message)
     {
         problem = std::move(message);
         return false;
-    }
-
-    void addCandidate(int cls, int plan)
-    {
-        Candidate candidate;
-        candidate.classRef = lua_ref(L, cls);
-        candidate.planRef = lua_ref(L, plan);
-
-        if (lua_rawgetfield(L, plan, "tag") == LUA_TSTRING)
-            candidate.tag = lua_tostring(L, -1);
-        lua_pop(L, 1);
-        candidate.hasRecognizer = lua_rawgetfield(L, plan, "recognize") == LUA_TFUNCTION;
-        lua_pop(L, 1);
-
-        int entries = lua_objlen(L, plan) / 2;
-        for (int i = 0; i < entries; i++)
-        {
-            lua_rawgeti(L, plan, 2 * i + 1);
-            candidate.slots.push_back(int(lua_tonumber(L, -1)));
-            lua_rawgeti(L, plan, 2 * i + 2);
-            candidate.keys.push_back(lua_tostring(L, -1));
-            lua_pop(L, 2);
-        }
-
-        int positions = lua_getpositionalcount(L, cls);
-        for (int position = 1; position <= positions; position++)
-        {
-            int slot = lua_getpositionalslot(L, cls, position);
-            auto found = std::find(candidate.slots.begin(), candidate.slots.end(), slot);
-            candidate.positionalKeys.push_back(found == candidate.slots.end() ? std::string() : candidate.keys[found - candidate.slots.begin()]);
-        }
-
-        candidates.push_back(std::move(candidate));
     }
 
     int entryCount(int idx)
@@ -1629,7 +1725,7 @@ private:
     }
 
     // Whether every key of the map at `idx` is one the class writes, and it has every constructor parameter's key
-    bool fieldsMatch(const Candidate& candidate, int idx)
+    bool fieldsMatch(const DecodeCandidate& candidate, int idx)
     {
         bool any = false;
         for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
@@ -1654,57 +1750,38 @@ private:
         return any;
     }
 
-    // Builds an object of `candidate` from the map at `map`, puts it at `idx` in place of the table there, and leaves the
-    // stack at `top`
-    bool buildInto(const Candidate& candidate, int map, int idx, int top)
+    // Builds an object of `candidate` from the map at `map`, through the class's own `decode` when it writes one, puts it
+    // at `idx` in place of the table there, and leaves the stack at `top`
+    bool buildInto(const DecodeCandidate& candidate, int map, int idx, int top)
     {
+        if (!candidate.hasDecodeHook)
+        {
+            buildObject(L, candidate, map);
+            lua_replace(L, idx);
+            lua_settop(L, top);
+            return true;
+        }
+
+        // `Cls:Json:decode(value, options)`
         lua_getref(L, candidate.classRef);
         int cls = lua_gettop(L);
-        int positions = lua_getpositionalcount(L, cls);
+        lua_getref(L, traitRef);
+        lua_getqualified(L, cls, -1, "decode");
+        lua_remove(L, -2);
+        lua_pushvalue(L, cls);
+        lua_pushvalue(L, map);
+        lua_getref(L, optionsRef);
+        lua_call(L, 3, 1);
 
-        if (positions >= 0)
+        if (!lua_classis(L, -1, cls))
         {
-            for (const std::string& key : candidate.positionalKeys)
-            {
-                if (key.empty())
-                    lua_pushnil(L);
-                else
-                    lua_rawgetfield(L, map, key.c_str());
-            }
-            lua_newobject(L, cls);
-
-            // the fields that aren't the constructor's parameters
-            for (size_t i = 0; i < candidate.keys.size(); i++)
-            {
-                if (std::find(candidate.positionalKeys.begin(), candidate.positionalKeys.end(), candidate.keys[i]) != candidate.positionalKeys.end())
-                    continue;
-                if (lua_rawgetfield(L, map, candidate.keys[i].c_str()) == LUA_TNIL)
-                {
-                    lua_pop(L, 1);
-                    continue;
-                }
-                lua_setfieldslot(L, cls, candidate.slots[i]);
-            }
-        }
-        else
-        {
-            // a class without a primary constructor gets the POD constructor's table of field values
-            lua_createtable(L, 0, int(candidate.keys.size()));
-            int fields = lua_gettop(L);
-            for (size_t i = 0; i < candidate.keys.size(); i++)
-            {
-                if (lua_rawgetfield(L, map, candidate.keys[i].c_str()) == LUA_TNIL || lua_getfieldinfo(L, cls, candidate.slots[i]) < 0)
-                {
-                    lua_settop(L, fields);
-                    continue;
-                }
-                lua_insert(L, -2);
-                lua_rawset(L, fields);
-            }
-            lua_newobject(L, cls);
+            lua_getref(L, traitRef);
+            std::string name = lua_getclassname(L, cls);
+            std::string message = std::string(lua_getclassname(L, -1)) + ".decode of '" + name + "' must return a " + name +
+                                  ", but returned a " + lua_typename(L, lua_type(L, -2));
+            return fail(message);
         }
 
-        lua_settop(L, cls);
         lua_replace(L, idx);
         lua_settop(L, top);
         return true;
@@ -1718,20 +1795,6 @@ static bool recognizeObject(ClassRecognizer& recognizer, int idx, const char*& p
     problem = recognizer.problem.c_str();
     return false;
 }
-
-// Registry references a decode holds, freed when it ends however it ends
-struct DecodeRefs
-{
-    lua_State* L;
-    int trait;
-    int cache;
-
-    ~DecodeRefs()
-    {
-        lua_unref(L, trait);
-        lua_unref(L, cache);
-    }
-};
 
 } // namespace
 
@@ -1752,7 +1815,7 @@ int jsonDecode(lua_State* L)
     {
         DecodeRefs refs{L, lua_ref(L, lua_upvalueindex(4)), lua_ref(L, lua_upvalueindex(5))};
         FieldPlans plans(L, refs.trait, refs.cache);
-        ClassRecognizer recognizer(L, plans);
+        ClassRecognizer recognizer(L, plans, refs.trait, 2);
         if (hasClasses && !recognizer.load(3))
         {
             lua_pushstring(L, recognizer.problem.c_str());
@@ -1791,6 +1854,30 @@ int jsonDecode(lua_State* L)
 int jsonDefaultConfig(lua_State* L)
 {
     lua_newtable(L);
+    return 1;
+}
+
+int jsonDecodeObject(lua_State* L)
+{
+    // (Self, value, options?)
+    luaL_checktype(L, 1, LUA_TCLASS);
+    luaL_checktype(L, 2, LUA_TTABLE);
+
+    lua_rawgeti(L, lua_upvalueindex(1), 1);
+    DecodeRefs refs{L, lua_ref(L, -1), lua_ref(L, lua_upvalueindex(2))};
+    lua_pop(L, 1);
+    FieldPlans plans(L, refs.trait, refs.cache);
+    if (!plans.pushPlan(1))
+    {
+        lua_pushstring(L, plans.problem.c_str());
+        lua_error(L);
+    }
+
+    int plan = lua_gettop(L);
+    lua_getref(L, refs.trait);
+    DecodeCandidate candidate = makeCandidate(L, 1, plan, plan + 1);
+    CandidateGuard guard{L, candidate};
+    buildObject(L, candidate, 2);
     return 1;
 }
 
