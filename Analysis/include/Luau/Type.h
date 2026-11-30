@@ -778,9 +778,9 @@ struct ExternType
         // The trait's `final` functions, which implementing classes can't define.
         std::set<Name> finals;
         // The functions and fields scoped to the trait (`scoped function name`, `scoped name = value`) and their types.
-        // Implementing classes don't get them as members: code reads them through the trait (`obj:Trait:name()`,
-        // `Class:Trait.name`). The trait's value has the ones with a body or a value. An optional expected function's type
-        // is `F?`.
+        // They belong to implementing classes, which don't get them as members: code reads them qualified
+        // (`obj:Trait:name()`, `Class:Trait.name`), never through the trait's value. An unscoped member may have the same
+        // name. An optional expected function's type is `F?`.
         std::map<Name, TypeId> scopedMembers;
         // Which of `scopedMembers` are fields. A class gives one its value with `Trait.name = value`.
         std::set<Name> scopedFields;
@@ -791,6 +791,7 @@ struct ExternType
         std::set<Name> scopedStatics;
         // Which of `scopedFields` are const (`const` or `final`)
         std::set<Name> scopedConsts;
+
         // The scoped members the trait expects (`expect scoped function name`, `expect scoped name: T`), and whether each is
         // optional. A class that lists the trait implements them (`function Trait.name`, `Trait.name = value`); a trait that
         // needs it declares them.

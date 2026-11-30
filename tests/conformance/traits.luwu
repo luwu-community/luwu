@@ -1131,14 +1131,18 @@ end
 do
     local l = Label("a")
 
-    -- the trait's own static, through the trait and through the class
-    assert(Encoder.encode(1) == "encoded 1")
+    -- a scoped static belongs to the class, and nothing reads a scoped member through the trait
     assert(Label:Encoder.encode(2) == "encoded 2")
+    expectfail("scoped through the trait", "does not have a member named 'encode'", function()
+        return Encoder.encode
+    end)
+    expectfail("scoped method through the trait", "does not have a member named 'write'", function()
+        return Encoder.write
+    end)
 
-    -- each trait's version, and the trait's default through `Trait.method(obj)`
+    -- each trait's version
     assert(l:Encoder:write() == "label a")
     assert(l:Printer:write() == "printed")
-    assert(Encoder.write(l) == "default a")
     assert(l:Encoder:tag() == "L")
     assert(Label:Encoder.tag(l) == "L")
 
@@ -1635,7 +1639,8 @@ do
     assert(k:Flora.species == "Plantae" and k:Creature.legs == 4)
     assert(Sparrow():Creature.legs == 2 and Sparrow:Creature.species == "Passer")
     assert(k:Creature:describe() == "Felis Catus on 4 legs, hidden")
-    assert(Creature.legs == 4)
+    -- a scoped field belongs to the class, so the trait has no member of that name
+    assert(not pcall(function() return Creature.legs end))
 
     -- only reads through the trait find a scoped field, and a private one only from the trait's code
     assert(not pcall(function() return k.species end))
@@ -2034,4 +2039,105 @@ do
     local labeled = LockedLabeled()
     assert(string.find(tostring(labeled), "^object: ") and labeled:label() == "labeled")
 end
+-- a scoped member may share its name with an unscoped one: `Trait.name` reads the unscoped one and `obj:Trait.name` the
+-- scoped one
+trait Codec
+    static function encode(value): string
+        return `entry {value}`
+    end
+
+    scoped function encode(self): string
+        return `default {self.label}`
+    end
+
+    shared tag = "unscoped"
+    scoped shared tag = "scoped"
+
+    count = 1
+    scoped count = 10
+end
+
+class SharedNameHook(public label: string) implements Codec
+    public function Codec.encode(self): string
+        return `named {self.label}`
+    end
+end
+
+class SharedNameDefault(public label: string) implements Codec
+end
+
+do
+    local named = SharedNameHook("a")
+    local plain = SharedNameDefault("b")
+
+    assert(Codec.encode(1) == "entry 1")
+    assert(SharedNameHook.encode(2) == "entry 2")
+    assert(named:Codec:encode() == "named a")
+    assert(plain:Codec:encode() == "default b")
+    assert(SharedNameHook:Codec.encode(named) == "named a")
+
+    assert(Codec.tag == "unscoped" and named.tag == "unscoped")
+    assert(SharedNameHook:Codec.tag == "scoped")
+    SharedNameHook:Codec.tag = "changed"
+    assert(SharedNameHook:Codec.tag == "changed" and SharedNameDefault:Codec.tag == "scoped" and named.tag == "unscoped")
+
+    assert(named.count == 1 and named:Codec.count == 10)
+    named:Codec.count += 1
+    named.count += 5
+    assert(named.count == 6 and named:Codec.count == 11 and plain:Codec.count == 10)
+end
+
+-- `Trait:Self.name` and `Trait:Trait.name` read the trait's own version of a scoped member, which is how a class's version
+-- reaches the default it replaces
+trait Move
+    private wings = 2
+
+    public scoped function up(self): string
+        return `{self.name} climbs on {self.wings} wings`
+    end
+
+    public scoped shared ceiling = 100
+
+    expect public scoped function down(self): string
+
+    -- `Self` alone is an error in a function without `self`, but not as the trait of a qualified read
+    public traitonly function base_ceiling(): number
+        return Move:Self.ceiling
+    end
+end
+
+trait Hover
+end
+
+class Boeing747(public name: string) implements Move
+    public function Move.up(self): string
+        return `cleared, then {Move:Self.up(self)}`
+    end
+
+    public function Move.down(self): string
+        return "landing"
+    end
+end
+
+do
+    local plane = Boeing747("jumbo")
+    assert(plane:Move:up() == "cleared, then jumbo climbs on 2 wings")
+    assert(Move:Move.up(plane) == "jumbo climbs on 2 wings")
+    assert(Move:Self.ceiling == 100)
+    assert(Move.base_ceiling() == 100)
+
+    expectfail("another trait's version", "a trait only has a version of its own scoped members", function()
+        return Hover:Move.up
+    end)
+    expectfail("an expectation", "trait 'Move' expects 'down' and has no version of it", function()
+        return Move:Self.down
+    end)
+    expectfail("not scoped", "trait 'Move' has no scoped function or field 'wings'", function()
+        return Move:Self.wings
+    end)
+    expectfail("written", "it needs an object or a class", function()
+        Move:Self.ceiling = 1
+    end)
+end
+
 return 'OK'

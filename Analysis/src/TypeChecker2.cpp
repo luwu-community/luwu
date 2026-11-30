@@ -4471,6 +4471,37 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
     const char* verb = context == ValueContext::LValue ? "write" : "read";
     const Location& location = indexName->location;
 
+    // `Trait:Self.name`: a trait's own version of its scoped function or class-level field. An object typed as a trait
+    // (`self` in the trait's methods) reads the class's version as usual.
+    if (throughClass && cls->traitInfo)
+    {
+        if (cls != trait)
+            reportError(
+                GenericError{format(
+                    "A trait only has a version of its own scoped members; read '%s' as '%s:Self.%s'",
+                    member.c_str(),
+                    trait->name.c_str(),
+                    name.c_str()
+                )},
+                location
+            );
+        else if (context == ValueContext::LValue)
+            reportError(GenericError{format("%s:Self.%s is the trait's version and can't be written", trait->name.c_str(), name.c_str())}, location);
+        else if (info.scopedObjectFields.count(name))
+            reportError(
+                GenericError{format(
+                    "%s:Self.%s is a field of each object; read it through an object of a class implementing '%s'",
+                    trait->name.c_str(),
+                    name.c_str(),
+                    trait->name.c_str()
+                )},
+                location
+            );
+        else if (info.scopedExpectations.count(name))
+            reportError(GenericError{format("Trait '%s' expects '%s' and has no version of it", trait->name.c_str(), name.c_str())}, location);
+        return;
+    }
+
     if (throughClass && info.scopedObjectFields.count(name))
         reportError(
             GenericError{format("%s:%s is a field of each object; %s it through an object of class '%s'", cls->name.c_str(), member.c_str(), verb, cls->name.c_str())},
@@ -4596,14 +4627,15 @@ void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
     {
         visit(indexName->expr, ValueContext::RValue);
 
+        AstExpr* traitExpr = indexName->traitExpr();
         const AstExprGlobal* unboundTrait = indexName->qualifiedTrait->as<AstExprGlobal>();
-        if (unboundTrait && !indexName->dynamicTrait && !stack.back()->lookup(unboundTrait->name))
+        if (unboundTrait && !indexName->dynamicTrait && !indexName->selfQualified && !stack.back()->lookup(unboundTrait->name))
         {
             reportUnknownTraitQualifier(indexName, unboundTrait);
             return;
         }
 
-        TypeId traitValue = lookupType(indexName->qualifiedTrait);
+        TypeId traitValue = lookupType(traitExpr);
         const ExternType* trait = traitOfValue(traitValue);
         bool scoped = trait && scopedMemberOf(traitValue, indexName->index.value);
 
@@ -4611,10 +4643,11 @@ void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
         bool unknownTrait = indexName->dynamicTrait && !trait;
         // a write to a trait's member that isn't a scoped field is checkScopedMemberAccess's to report
         bool traitWrite = trait && context == ValueContext::LValue;
-        if (scoped || unknownTrait || traitWrite)
-            visit(indexName->qualifiedTrait, ValueContext::RValue);
-        else
-            visitExprName(indexName->qualifiedTrait, indexName->location, indexName->index.value, context, builtinTypes->stringType, '.');
+        // `Trait:Self.name`'s trait is the receiver, which is visited already
+        if (!scoped && !unknownTrait && !traitWrite)
+            visitExprName(traitExpr, indexName->location, indexName->index.value, context, builtinTypes->stringType, '.');
+        else if (!indexName->selfQualified)
+            visit(traitExpr, ValueContext::RValue);
 
         if (scoped || traitWrite)
             checkScopedMemberAccess(indexName, trait, context);

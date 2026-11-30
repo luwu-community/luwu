@@ -5936,7 +5936,62 @@ TEST_CASE_FIXTURE(Fixture, "trait_scoped_functions_and_qualified_reads_parse_err
     matchParseError("trait T scoped function __tostring(self) end end", "'__tostring' can't be scoped to a trait: the VM looks it up as a member of the class");
     matchParseError("class C() function T.f(self) end end", "Class 'C' implements no traits, so it can't implement 'T.f'");
     matchParseError("class C() implements T function T.f(self) end function T.f(self) end end", "Duplicate class member 'T.f'");
+    matchParseError("trait T scoped function f(self) end scoped x = 1 scoped function x(self) end end", "Duplicate trait member 'x'");
 
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a scoped member may share its name with an unscoped one, since it's only read
+// qualified
+TEST_CASE_FIXTURE(Fixture, "scoped_members_share_names_with_unscoped_ones")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult result = tryParse(R"(
+        trait Json
+            static function encode(value) end
+            scoped function encode(self) end
+            tag = 1
+            scoped tag = 2
+        end
+    )");
+    CHECK(result.errors.empty());
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `Trait:Self.name` reads the trait's own version, and `Self` can't name a class or trait
+TEST_CASE_FIXTURE(Fixture, "self_qualified_reads_parse")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        local a = Move:Self.up
+        Move:Self:up()
+        local b = x:Self.path:up()
+    )");
+    REQUIRE(block);
+    REQUIRE(block->body.size == 3);
+
+    AstStatLocal* read = block->body.data[0]->as<AstStatLocal>();
+    REQUIRE(read);
+    AstExprIndexName* up = read->values.data[0]->as<AstExprIndexName>();
+    REQUIRE(up);
+    CHECK(up->selfQualified);
+    CHECK_EQ(up->traitExpr(), up->expr);
+
+    AstStatExpr* call = block->body.data[1]->as<AstStatExpr>();
+    REQUIRE(call);
+    AstExprIndexName* method = call->expr->as<AstExprCall>()->func->as<AstExprIndexName>();
+    REQUIRE(method);
+    CHECK(method->selfQualified);
+
+    // a path through `Self` names a trait
+    AstStatLocal* path = block->body.data[2]->as<AstStatLocal>();
+    REQUIRE(path);
+    AstExprIndexName* pathMethod = path->values.data[0]->as<AstExprCall>()->func->as<AstExprIndexName>();
+    REQUIRE(pathMethod);
+    CHECK(!pathMethod->selfQualified);
+
+    matchParseError("trait Self end", "A trait can't be named 'Self': 'Self' names the class or trait whose body it's in");
+    matchParseError("class Self end", "A class can't be named 'Self': 'Self' names the class or trait whose body it's in");
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `obj:Trait.name` is assignable, and `obj:[expr]` names the trait with any expression

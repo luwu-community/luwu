@@ -870,11 +870,19 @@ static int loadsafe(
                         lco->positionalmembers[position] = memberOffset;
                     }
 
-                    // Luwu Traits (rfcs/classes/traits.md): a static member may share an object field's name; the fields come
-                    // first, so the field is in the map by now
-                    bool isStatic = (flags & LBC_CLASSMEMBER_STATIC) != 0;
+                    // Luwu Traits (rfcs/classes/traits.md): a static member may share an object field's name, and a scoped
+                    // member an unscoped one's
                     if (!unnamed)
-                        luaR_mapmembername(L, lco->memberstooffset, &lco->staticshadows, tsvalue(memberName), memberOffset, isStatic, numProperties);
+                        luaR_mapmembername(
+                            L,
+                            lco->memberstooffset,
+                            &lco->staticshadows,
+                            &lco->scopedtooffset,
+                            tsvalue(memberName),
+                            memberOffset,
+                            lco->memberflags,
+                            numProperties
+                        );
                     memberOffset++;
                 }
 

@@ -6371,6 +6371,20 @@ static std::string newNativeClassError(lua_State* L, const NativeClassCall& call
     return message;
 }
 
+// Builds a class of 15 methods from a C function, whose frame has only the room every C function gets (LUA_MINSTACK)
+static int newManyMethodClass(lua_State* L)
+{
+    static const char* const names[] = {"m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15"};
+    lua_ClassMember members[15];
+    for (int i = 0; i < 15; i++)
+    {
+        members[i] = {names[i], LUA_CLASSMEMBER_METHOD};
+        lua_pushcfunction(L, nativeCounterZero, names[i]);
+    }
+    lua_newclass(L, "@test/stack", "Many", members, 15, 0);
+    return 1;
+}
+
 // Luwu Native Classes (rfcs/native-classes.md): a class an embedder builds through lua_newclass is a class like any other
 TEST_CASE("NativeClassesCApi")
 {
@@ -6439,6 +6453,13 @@ TEST_CASE("NativeClassesCApi")
         REQUIRE(runNativeClassSource(L, "return pcall(Counter().bump, {})", 2) == LUA_OK);
         CHECK(!lua_toboolean(L, -2));
         CHECK(strstr(lua_tostring(L, -1), "@test/counting.Counter expected") != nullptr);
+    }
+
+    SUBCASE("Building a class needs no stack room past its functions")
+    {
+        lua_pushcfunction(L, newManyMethodClass, "newManyMethodClass");
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK(lua_isclass(L, -1));
     }
 
     SUBCASE("Bad names, namespaces and members raise")
@@ -6653,6 +6674,61 @@ static int nativeTraitNeeds(lua_State* L)
 
 // Luwu Native Classes (rfcs/native-classes.md): a trait an embedder builds through lua_newtrait gives the classes that
 // implement it its C functions, whether they're written in Luwu or C
+static int newSharedNameTrait(lua_State* L)
+{
+    const lua_ClassMember members[] = {
+        {"kind", LUA_CLASSMEMBER_STATIC},
+        {"kind", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
+    };
+    lua_pushcfunction(L, nativeTraitKind, "kind");
+    lua_pushcfunction(L, nativeTraitTitle, "kind");
+    lua_newtrait(L, "@test/traits", "Tagged", members, 2);
+    return 1;
+}
+
+static int newDuplicateMemberTrait(lua_State* L)
+{
+    const lua_ClassMember members[] = {
+        {"kind", LUA_CLASSMEMBER_STATIC},
+        {"kind", LUA_CLASSMEMBER_METHOD},
+    };
+    lua_pushcfunction(L, nativeTraitKind, "kind");
+    lua_pushcfunction(L, nativeTraitTitle, "kind");
+    lua_newtrait(L, "@test/traits", "Twice", members, 2);
+    return 1;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a native trait's scoped member may share an unscoped one's name, like a Luwu trait's
+TEST_CASE("NativeTraitsShareNamesWithScopedMembers")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(L, newSharedNameTrait, "newSharedNameTrait");
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+    lua_setglobal(L, "Tagged");
+
+    const char* source = R"(
+        class Item implements Tagged
+        end
+        return Tagged.kind(), Item():Tagged:kind()
+    )";
+    REQUIRE(runNativeClassSource(L, source, 2) == LUA_OK);
+    CHECK_EQ(std::string(lua_tostring(L, -2)), "described");
+    CHECK_EQ(std::string(lua_tostring(L, -1)), "gadget");
+    lua_pop(L, 2);
+
+    lua_pushcfunction(L, newDuplicateMemberTrait, "newDuplicateMemberTrait");
+    REQUIRE(lua_pcall(L, 0, 1, 0) != LUA_OK);
+    CHECK(std::string(lua_tostring(L, -1)).find("trait 'Twice' has two members named 'kind'") != std::string::npos);
+}
+
 TEST_CASE("NativeTraitsCApi")
 {
     ScopedFastFlag sffs[] = {

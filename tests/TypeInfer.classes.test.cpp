@@ -7091,23 +7091,133 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_scoped_functions_and_qualified_implemen
         end
 
         local c = Cat("tom")
-        local a = Json.encode(1)
         local b = c:Json:serialize()
         local d = c:Json:tag()
         local e = Cat:Json.encode(2)
         local f: number = c:Json:tag()
         local g = c:serialize()
+        local h = Json.encode(1)
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(2, result);
-    CHECK_EQ(toString(requireType("a")), "string");
+    // a scoped member belongs to the class: neither the class's objects nor the trait read it unqualified
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
     CHECK_EQ(toString(requireType("b")), "string");
     CHECK_EQ(toString(requireType("d")), "string");
     CHECK_EQ(toString(requireType("e")), "string");
-    CHECK_EQ(result.errors[0].location.begin.line, 28);
+    CHECK_EQ(result.errors[0].location.begin.line, 27);
     CHECK(get<TypeMismatch>(result.errors[0]));
-    CHECK_EQ(result.errors[1].location.begin.line, 29);
+    CHECK_EQ(result.errors[1].location.begin.line, 28);
     CHECK(get<UnknownProperty>(result.errors[1]));
+    CHECK_EQ(result.errors[2].location.begin.line, 29);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a scoped member that shares its name with an unscoped one is only read qualified
+TEST_CASE_FIXTURE(ClassesFixture, "scoped_members_share_names_with_unscoped_ones")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Json
+            static function encode(value: unknown): string
+                return "entry"
+            end
+
+            scoped function encode(self, indent: number): boolean
+                return true
+            end
+
+            tag = 1
+            scoped tag = "scoped"
+        end
+
+        class Cat(public name: string) implements Json
+            public function Json.encode(self, indent: number): boolean
+                return indent > 0
+            end
+        end
+
+        local cat = Cat("tom")
+        local entry = Json.encode(cat)
+        local hook = cat:Json:encode(2)
+        local field = cat.tag
+        local scopedField = cat:Json.tag
+        local wrong = cat:Json:encode("x")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(toString(requireType("entry")), "string");
+    CHECK_EQ(toString(requireType("hook")), "boolean");
+    CHECK_EQ(toString(requireType("field")), "number");
+    CHECK_EQ(toString(requireType("scopedField")), "string");
+    CHECK_EQ(result.errors[0].location.begin.line, 25);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+
+    const char* typed = "trait Json\n"
+                        "    static function encode(value) end\n"
+                        "    scoped function encode(self) end\n"
+                        "end";
+    checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `Trait:Self.name` and `Trait:Trait.name` read the trait's own version of a scoped
+// member
+TEST_CASE_FIXTURE(ClassesFixture, "self_qualified_reads_get_the_traits_version")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Move
+            scoped function up(self, height: number): string
+                return "up"
+            end
+
+            scoped shared ceiling = 100
+            scoped legs = 2
+
+            expect scoped function down(self): string
+        end
+
+        trait Hover
+        end
+
+        class Boeing747(public name: string) implements Move
+            public function Move.up(self, height: number): string
+                return Move:Self.up(self, height)
+            end
+
+            public function Move.down(self): string
+                return "landing"
+            end
+        end
+
+        local plane = Boeing747("jumbo")
+        local base = Move:Move.up(plane, 3)
+        local ceiling = Move:Self.ceiling
+        local other = Hover:Move.up
+        local expected = Move:Self.down
+        local each = Move:Self.legs
+        Move:Self.ceiling = 1
+        local wrong = Move:Self.up(plane, "high")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    CHECK_EQ(toString(requireType("base")), "string");
+    CHECK_EQ(toString(requireType("ceiling")), "number");
+    CHECK_EQ(result.errors[0].location.begin.line, 28);
+    CHECK(toString(result.errors[0]).find("own scoped members") != std::string::npos);
+    CHECK_EQ(result.errors[1].location.begin.line, 29);
+    CHECK(toString(result.errors[1]).find("no version of it") != std::string::npos);
+    CHECK_EQ(result.errors[2].location.begin.line, 30);
+    CHECK(toString(result.errors[2]).find("field of each object") != std::string::npos);
+    CHECK_EQ(result.errors[3].location.begin.line, 31);
+    CHECK(toString(result.errors[3]).find("can't be written") != std::string::npos);
+    CHECK_EQ(result.errors[4].location.begin.line, 32);
+    CHECK(get<TypeMismatch>(result.errors[4]));
+
+    const char* before = "trait Move\n"
+                         "    scoped function up(self): string return \"up\" end\n"
+                         "end\n";
+    checkTypewriting(*this, before, "local up = Move:Self.up", kTraitTypewriterAfter);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): what a class's qualified implementations and a trait's `needs` have to agree with
