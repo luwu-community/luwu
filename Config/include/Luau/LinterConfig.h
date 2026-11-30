@@ -119,6 +119,7 @@ struct LintWarning
         Code_ConfusingGuard = 82,          // Luwu: `x and return`, a long or chained guard statement, or one returning several values
         Code_IsComparison = 83,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
         Code_UnneededPlaceholder = 84,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
+        Code_PlacementKeyword = 85,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
 
         Code__Count
     };
@@ -256,6 +257,7 @@ inline constexpr const char* kWarningNames[] = {
     "ConfusingGuard",
     "IsComparison",
     "UnneededPlaceholder",
+    "PlacementKeyword",
 };
 // clang-format on
 

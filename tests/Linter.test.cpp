@@ -3512,6 +3512,37 @@ return f, g
     CHECK_EQ(warnings[2].location, Location(Position(14, 13), Position(14, 14)));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a pattern a keyword spells reads better as the keyword, and the default as nothing
+TEST_CASE_FIXTURE(Fixture, "PlacementKeyword")
+{
+    ScopedFastFlag sff[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    LintResult result = lint(R"(
+trait Counter
+    inherit(own & classes) count = 0
+    inherit(own) hooks = 1
+    inherit(objects) total = 0
+    inherit(classes) made = 0
+    inherit(own & classes & objects) function describe(self) end
+end
+class Cat
+    inherit(classes & objects) kind = "cat"
+end
+return Counter, Cat
+)");
+
+    std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_PlacementKeyword);
+    REQUIRE_EQ(warnings.size(), 5);
+    CHECK_EQ(warnings[0].text, "Write 'static' here: 'inherit(own & classes)' is the same placement");
+    CHECK_EQ(warnings[0].location, Location(Position(2, 4), Position(2, 26)));
+    CHECK_EQ(warnings[1].text, "Write 'own' here: 'inherit(own)' is the same placement");
+    CHECK_EQ(warnings[2].text, "Remove 'inherit(objects)': a field has this placement without it");
+    // `inherit(classes)` in a trait has no keyword
+    CHECK_EQ(warnings[3].text, "Remove 'inherit(own & classes & objects)': a method has this placement without it");
+    // in a class, `classes` is the class value
+    CHECK_EQ(warnings[4].text, "Write 'shared' here: 'inherit(classes & objects)' is the same placement");
+}
+
 TEST_CASE_FIXTURE(Fixture, "UnflippedGuardInAnIf")
 {
     LintResult result = lint(R"(
