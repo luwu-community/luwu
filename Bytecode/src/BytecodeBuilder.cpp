@@ -2034,6 +2034,10 @@ void BytecodeBuilder::validateInstructions() const
                 VREGRANGE(LUAU_INSN_C(insn), 2);
                 VCONST(insns[i + 1], String);
             }
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_CONSTRUCTOR)
+            {
+                VREG(LUAU_INSN_C(insn));
+            }
             else
             {
                 LUAU_ASSERT(
@@ -2086,7 +2090,7 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_NEWOBJECT:
-            LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_ALLOC);
+            LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_APPLY);
             // with a user __init the instruction lays out `__init`, `self` and the arguments above A;
             // the other forms use one register per argument or per field
             VREG(LUAU_INSN_A(insn) + (LUAU_INSN_C(insn) == LBC_NEWOBJECT_INIT ? 2 : 0) + insns[i + 1]);
@@ -2094,7 +2098,7 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_INITTRAITS:
-            // the runner goes in A and the object is in A + 1; the CALL that follows covers the arguments
+            // the count is in A and the object in A + 1; the CALL that follows names the arguments and the frame
             VREG(LUAU_INSN_A(insn) + 1);
             VJUMP(LUAU_INSN_D(insn));
             break;
@@ -2896,6 +2900,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
             dumpConstant(result, *code, false);
             result.append("]\n");
         }
+        else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_CONSTRUCTOR)
+        {
+            formatAppend(result, "NEWCLASSMEMBER R%d CONSTRUCTOR R%d\n", LUAU_INSN_A(insn), LUAU_INSN_C(insn));
+        }
         else if (LUAU_INSN_B(insn) != 0)
         {
             const char* form = "FIELD";
@@ -2965,8 +2973,8 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_NEWOBJECT:
     {
-        static const char* const kForms[] = {"", " INIT", " FIELDS", " ALLOC"};
-        LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_ALLOC);
+        static const char* const kForms[] = {"", " INIT", " FIELDS", " ALLOC", " APPLY"};
+        LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_APPLY);
         formatAppend(result, "NEWOBJECT R%d R%d %d%s\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), *code++, kForms[LUAU_INSN_C(insn)]);
         break;
     }

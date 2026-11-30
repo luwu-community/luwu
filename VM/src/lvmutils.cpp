@@ -758,8 +758,13 @@ LUAU_NOINLINE void luaV_callTM(lua_State* L, int nparams, int res)
     --L->nCcalls;
 }
 
-LUAU_NOINLINE void luaV_tryfuncTM(lua_State* L, StkId func)
+LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
 {
+    // Luwu Classes (rfcs/classes): a call on a class runs its constructor in the class's place, with the arguments where
+    // they are
+    if (ttisclass(func) && luaR_prepareclasscall(L, func, argtop))
+        return 0;
+
     const TValue* tm = luaT_gettmbyobj(L, func, TM_CALL);
     if (!ttisfunction(tm))
         luaG_typeerror(L, func, "call");
@@ -767,4 +772,5 @@ LUAU_NOINLINE void luaV_tryfuncTM(lua_State* L, StkId func)
         setobj2s(L, p, p - 1);
     L->top++;              // stack space pre-allocated by the caller
     setobj2s(L, func, tm); // tag method is the new function to be called
+    return 1;
 }

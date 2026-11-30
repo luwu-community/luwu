@@ -481,6 +481,8 @@ static void traverseclass(global_State* g, LuauClass* classdef)
     markobject(g, classdef->metatable);
     if (classdef->instancemetatable)
         markobject(g, classdef->instancemetatable);
+    if (classdef->constructor)
+        markobject(g, classdef->constructor);
     for (uint32_t i = 0; i < classdef->numtraits; i++)
         markobject(g, classdef->traits[i]);
 
@@ -910,8 +912,6 @@ static void markroot(lua_State* L)
     // make global table be traversed before main stack
     markobject(g, g->mainthread->gt);
     markvalue(g, registry(L));
-    if (g->traitinitrunner)
-        markobject(g, g->traitinitrunner);
     g->gc_ref_gray = 0;
     for (int i = 0; i < g->ref_size; i++) {
         if (g->ref_array[i].tt != LUA_TNONE)
