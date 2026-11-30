@@ -474,6 +474,29 @@ end
 ```
 
 `Trait:Self.name` can't be written, and reading it raises for a per-object scoped field, an expected member, or another trait than the receiver.
+A trait can give a trait it needs its versions of that trait's scoped members, and every class that implements it gets them. A class's own version
+still wins, and a class that gets one member from two traits has to write its own to choose:
+
+```luwu
+trait Format
+    expect scoped shared tag: string
+    scoped function detect(value): boolean
+        return false
+    end
+end
+trait Pet needs Format
+    shared Format.tag = "pet"
+    function Format.detect(value): boolean
+        return value == "pet"
+    end
+end
+class Hamster implements Pet
+end
+
+print(Hamster:Format.tag) -- pet
+```
+
+A trait gives a scoped field one value on its classes, with `shared` or `static`. A value in each object is only the class's to give.
 
 ### Class methods
 

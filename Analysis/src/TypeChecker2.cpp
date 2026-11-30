@@ -1941,12 +1941,14 @@ static std::string conflictingTraitFunctionsMessage(
     return message;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait function as `classTy` has it, with the class for `Self`
-TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function)
+// Luwu Traits (rfcs/classes/traits.md): a trait function as `classTy` has it, with the class for `Self`. `scoped` says it's
+// one of the trait's scoped functions.
+TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function, bool scoped)
 {
     const ExternType::TraitInfo& info = *traitType->traitInfo;
-    auto self = info.selfFunctions.find(name);
-    if (self == info.selfFunctions.end())
+    const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
+    auto self = functions.find(name);
+    if (self == functions.end())
         return function;
 
     // As the class's copy of the trait function gets it (InstantiateNominalPropConstraint)
@@ -2111,6 +2113,31 @@ bool TypeChecker2::worksAsTraitFunction(TypeId function, TypeId as, NotNull<Scop
     if (requiredExtraParameter(function, as))
         return false;
     return subtyping->isSubtype(withoutSelfParameter(function), withoutSelfParameter(as), scope).isSubtype;
+}
+
+void TypeChecker2::checkQualifiedFunction(AstStatClass* stat, const AstClassMethod& method)
+{
+    const Name name = method.functionName.value;
+    TypeId traitValue = lookupType(method.qualifiedTrait);
+    const ExternType* trait = traitOfValue(traitValue);
+    std::optional<TypeId> scoped = trait ? scopedMemberOf(traitValue, name) : std::nullopt;
+    NotNull<Scope> scope{findInnermostScope(stat->location)};
+    std::optional<TypeFun> declaring = scope->lookupType(stat->name->name.value);
+    const ExternType* declaringType = declaring ? get<ExternType>(follow(declaring->type)) : nullptr;
+    if (!scoped || !declaringType || containsErrorType(*scoped))
+        return;
+
+    // an optional expected function reads as `F?`, and an implementation is the `F`
+    TypeId expected = follow(*scoped);
+    if (const UnionType* optional = get<UnionType>(expected); optional && optional->options.size() == 2)
+        expected = isNil(follow(optional->options[0])) ? optional->options[1] : optional->options[0];
+
+    // a class's version has the class for `Self`, and a trait's stays generic for the classes implementing it
+    if (!declaringType->traitInfo)
+        expected = traitFunctionFor(trait, declaring->type, name, expected, /* scoped= */ true);
+
+    if (get<FunctionType>(follow(expected)))
+        checkTraitFunctionOverride(declaringType, name, lookupType(method.function), {OverriddenTraitFunction{trait, expected}}, method.nameLocation);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a class's function in place of one or more traits' has to work as each of them,
@@ -2971,6 +2998,9 @@ void TypeChecker2::visit(AstStatClass* stat)
             }
 
             visit(method->function);
+
+            if (method->qualifiedTrait)
+                checkQualifiedFunction(stat, *method);
 
             // Luwu Classes (rfcs/classes): what a function the language gives a meaning must return (ClassMemberNames.h)
             const ClassMemberName* special = findClassMemberName(method->functionName.value);

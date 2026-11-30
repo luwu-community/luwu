@@ -548,6 +548,14 @@ private:
     Inference check(const ScopePtr& scope, AstExprGlobal* global);
     Inference checkIndexName(const ScopePtr& scope, const RefinementKey* key, AstExpr* indexee, const std::string& index, Location indexLocation);
     Inference check(const ScopePtr& scope, AstExprIndexName* indexName);
+    TypeId qualifiedMemberFor(
+        const ScopePtr& scope,
+        AstExprIndexName* indexName,
+        TypeId trait,
+        TypeId member,
+        TypeId receiver,
+        bool scoped
+    );
     Inference check(const ScopePtr& scope, AstExprIndexExpr* indexExpr);
     Inference check(const ScopePtr& scope, AstExprFunction* func, std::optional<TypeId> expectedType, bool generalize);
     Inference check(const ScopePtr& scope, AstExprUnary* unary);
