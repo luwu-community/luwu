@@ -85,6 +85,7 @@ LUAU_FASTFLAG(LuauCustomYieldablePcalls)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
+LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
@@ -6744,6 +6745,57 @@ TEST_CASE("DefaultArguments")
     runConformance("defaultarg.luwu");
 }
 
+TEST_CASE("Destructuring")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    runConformance("destructuring.luwu");
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): C code reads a class's positions, its primary constructor's parameters, in
+// their order, which isn't the order of the class's member slots
+TEST_CASE("PositionalSlotsFromC")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+        class Point(public const x: number, private y: number)
+            public label = "p"
+        end
+        class Plain
+            public z = 1
+        end
+        return Point(1, 2), Plain
+    )";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int loadResult = luau_load(L, "=PositionalSlotsFromC", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loadResult == 0);
+    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+
+    // the body's field takes the first slot, and the parameters' fields follow it
+    REQUIRE(lua_getpositionalcount(L, -2) == 2);
+    CHECK(lua_getpositionalslot(L, -2, 1) == 2);
+    CHECK(lua_getpositionalslot(L, -2, 2) == 3);
+    CHECK(lua_getpositionalslot(L, -2, 3) == 0);
+    CHECK(lua_getpositionalslot(L, -2, 0) == 0);
+
+    CHECK(lua_getpositionalcount(L, -1) == -1);
+    lua_pushnumber(L, 1);
+    CHECK(lua_getpositionalcount(L, -1) == -1);
+}
+
 TEST_CASE("None")
 {
     ScopedFastFlag sff{FFlag::LuwuNonePrimitive, true};
@@ -6888,6 +6940,7 @@ TEST_CASE("LuwuBytecodeHeader")
     {
         // a WIP feature's flag switches the version to LWBC_VERSION_WIP
         ScopedFastFlag luwuClassesOff{FFlag::LuwuClasses, false};
+        ScopedFastFlag destructuringOff{FFlag::LuwuDestructuring, false};
         std::string bytecode = Luau::compile("return 1");
         REQUIRE(bytecode.size() > LWBC_HEADER_SIZE);
         CHECK(uint8_t(bytecode[0]) == LWBC_MAGIC);
