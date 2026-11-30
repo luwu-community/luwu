@@ -6265,13 +6265,13 @@ Parser::Binding Parser::parseDeclaredClassBinding(std::optional<Location>& decla
     return Binding(*name, annotation);
 }
 
-// A declared method is a signature, so everything but `self` needs a type.
+// A declared method is a signature, so everything but `self` or `Self` needs a type.
 void Parser::checkDeclaredClassMethod(AstExprFunction* function)
 {
     for (size_t i = 0; i < function->args.size; ++i)
     {
         AstLocal* arg = function->args.data[i];
-        bool isSelf = i == 0 && arg->name == "self";
+        bool isSelf = i == 0 && (arg->name == "self" || arg->name == "Self");
         if (!isSelf && !arg->annotation)
             report(arg->location, "All declaration parameters must be annotated");
     }
