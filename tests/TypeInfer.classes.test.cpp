@@ -5974,6 +5974,43 @@ TEST_CASE_FIXTURE(ClassesFixture, "inherit_patterns_are_typed")
 
 // Luwu Traits (rfcs/classes/traits.md): `inherit(traits)` gives every trait needing the declaring one, through any chain, the
 // member on its value. A class method's `Self` there is `trait<Trait>`, which those traits' values are.
+TEST_CASE_FIXTURE(ClassesFixture, "inherit_traits_expectations_are_met_by_the_traits_a_class_implements")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Codec
+            expect trait to implement inherit(traits) function encode(Self, value: unknown): string
+        end
+
+        trait TreeParser needs Codec
+            inherit(traits) function encode(Self, value: unknown): string
+                return "tree"
+            end
+        end
+
+        trait Json needs TreeParser
+        end
+
+        class Doc implements Json
+        end
+
+        trait Plain needs Codec
+        end
+
+        class Note implements Plain
+        end
+
+        local encoded = Json:encode(1)
+    )");
+
+    // Json has TreeParser's copy of `encode`, and Plain has none
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ("string", toString(requireType("encoded")));
+    CHECK_EQ(result.errors[0].location.begin.line, 20);
+    CHECK(toString(result.errors[0]).find("Define 'own encode' in trait 'Plain'") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "inherit_traits_members_reach_needing_traits")
 {
     ScopedFastFlag _{FFlag::LuwuTraits, true};

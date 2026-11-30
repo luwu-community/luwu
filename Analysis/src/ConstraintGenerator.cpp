@@ -1703,6 +1703,10 @@ void ConstraintGenerator::prototypeClass(
             else if (!qualified && (bits & AstClassInherit_Objects) && !(bits & AstClassInherit_Classes))
                 info.notOnClassValues.insert(memberName.value);
 
+            bool expected = written ? written->expectLocation.has_value() : writtenMethod->expectLocation.has_value();
+            if (expected && (bits & AstClassInherit_Traits))
+                info.forTraitsExpectations.insert(memberName.value);
+
             AstClassExpectTarget target = written ? written->expectTarget : writtenMethod->expectTarget;
             if (target != AstClassExpectTarget::Any)
                 info.expectTargets[memberName.value] = target == AstClassExpectTarget::Class ? ExternType::TraitInfo::Provider::Class
@@ -2359,8 +2363,8 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
             for (const auto& [name, optional] : neededInfo.expectations)
             {
                 auto target = neededInfo.expectTargets.find(name);
-                bool ownExpectation = neededInfo.traitOnly.count(name) && target != neededInfo.expectTargets.end() &&
-                                      target->second == ExternType::TraitInfo::Provider::Trait;
+                bool ownExpectation = neededInfo.traitOnly.count(name) && !neededInfo.forTraitsExpectations.count(name) &&
+                                      target != neededInfo.expectTargets.end() && target->second == ExternType::TraitInfo::Provider::Trait;
                 if (!ownExpectation || definesOwnMember(trait, name))
                     continue;
 
@@ -2685,7 +2689,7 @@ void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClas
     {
         reportError(prop.nameLocation, GenericError{format("'%s' is final in trait '%s' and can't be overridden", name, traitType->name.c_str())});
     }
-    else if (info && prop.placement != placement)
+    else if (info && classMemberPlacementIn(cls->isTrait, prop.placement) != placement)
     {
         const char* traitName = traitType->name.c_str();
         const char* modifier = toString(placement);
