@@ -5936,7 +5936,83 @@ TEST_CASE_FIXTURE(Fixture, "trait_scoped_functions_and_qualified_reads_parse_err
     matchParseError("trait T scoped function __tostring(self) end end", "'__tostring' can't be scoped to a trait: the VM looks it up as a member of the class");
     matchParseError("class C() function T.f(self) end end", "Class 'C' implements no traits, so it can't implement 'T.f'");
     matchParseError("class C() implements T function T.f(self) end function T.f(self) end end", "Duplicate class member 'T.f'");
+    matchParseError("trait T scoped function f(self) end scoped x = 1 scoped function x(self) end end", "Duplicate trait member 'x'");
 
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a scoped member may share its name with an unscoped one, since it's only read
+// qualified
+TEST_CASE_FIXTURE(Fixture, "scoped_members_share_names_with_unscoped_ones")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult result = tryParse(R"(
+        trait Json
+            static function encode(value) end
+            scoped function encode(self) end
+            tag = 1
+            scoped tag = 2
+        end
+    )");
+    CHECK(result.errors.empty());
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait qualifies a member with a trait it needs, to give that trait's scoped member
+// its version for the classes implementing it
+TEST_CASE_FIXTURE(Fixture, "traits_qualify_members_with_traits_they_need")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult result = tryParse(R"(
+        trait Pet needs Format
+            shared Format.tag = "pet"
+            function Format.detect(value) end
+        end
+    )");
+    CHECK(result.errors.empty());
+
+    matchParseError("trait T function F.f() end end", "Trait 'T' needs no traits, so it can't implement 'F.f'");
+    matchParseError(
+        "trait T needs F F.tag = 1 end",
+        "A trait can only give 'F.tag' a value on its classes: write 'shared F.tag = value' or 'static F.tag = value'"
+    );
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `Trait:Self.name` reads the trait's own version, and `Self` can't name a class or trait
+TEST_CASE_FIXTURE(Fixture, "self_qualified_reads_parse")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        local a = Move:Self.up
+        Move:Self:up()
+        local b = x:Self.path:up()
+    )");
+    REQUIRE(block);
+    REQUIRE(block->body.size == 3);
+
+    AstStatLocal* read = block->body.data[0]->as<AstStatLocal>();
+    REQUIRE(read);
+    AstExprIndexName* up = read->values.data[0]->as<AstExprIndexName>();
+    REQUIRE(up);
+    CHECK(up->selfQualified);
+    CHECK_EQ(up->traitExpr(), up->expr);
+
+    AstStatExpr* call = block->body.data[1]->as<AstStatExpr>();
+    REQUIRE(call);
+    AstExprIndexName* method = call->expr->as<AstExprCall>()->func->as<AstExprIndexName>();
+    REQUIRE(method);
+    CHECK(method->selfQualified);
+
+    // a path through `Self` names a trait
+    AstStatLocal* path = block->body.data[2]->as<AstStatLocal>();
+    REQUIRE(path);
+    AstExprIndexName* pathMethod = path->values.data[0]->as<AstExprCall>()->func->as<AstExprIndexName>();
+    REQUIRE(pathMethod);
+    CHECK(!pathMethod->selfQualified);
+
+    matchParseError("trait Self end", "A trait can't be named 'Self': 'Self' names the class or trait whose body it's in");
+    matchParseError("class Self end", "A class can't be named 'Self': 'Self' names the class or trait whose body it's in");
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `obj:Trait.name` is assignable, and `obj:[expr]` names the trait with any expression
@@ -10043,6 +10119,8 @@ TEST_CASE_FIXTURE(Fixture, "declare_trait_mistakes")
     onlyError("trait type A\n    expect x = number\nend", "Expected fields can't have default values");
     onlyError("trait type A\n    c\nend", "Declared trait field 'c' needs a type: 'name: T', or 'name = T' if it has a default");
     onlyError("trait type A\n    function f(self, x)\nend", "All declaration parameters must be annotated");
+    onlyError("trait type A\n    function make(Self, x)\nend", "All declaration parameters must be annotated");
+    CHECK(sourceParseErrors("trait type A\n    function make(Self): A\n    scoped function read(Self, x: number): A\nend").empty());
     onlyError("trait type A\n    x: number = 1\nend", "In a declaration, a default is written as its type: 'name = T'");
     onlyError("trait type A implements B\nend", "Traits can't implement traits; did you mean 'needs'?");
     onlyError("trait A extends B\nend", "Traits can't extend traits; did you mean 'needs'?");

@@ -476,7 +476,8 @@ enum LuauOpcode
     // field, `Animal.species = value`: C holds its object slot, C+1 the trait. B is LBC_NEWCLASSMEMBER_QUALIFIEDSHARED or
     // LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC for one on the class: C holds the value.
     // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_FIELD for a field on the class value (`shared x = 1`):
-    // C holds its value and AUX names it.
+    // C holds its value and AUX names it. A trait's scoped function and scoped field on the class value take
+    // LBC_NEWCLASSMEMBER_SCOPED and LBC_NEWCLASSMEMBER_SCOPEDFIELD instead, since an unscoped member can have the same name.
     // Luwu Traits (rfcs/classes/traits.md): B is LBC_NEWCLASSMEMBER_TRAITCOPY for the class's own copy of a trait's
     // function, which the compiler made because the trait is declared in the same file. C holds the copy, C+1 the trait,
     // and AUX names the trait's function as a constant string. Emitted before the IMPLEMENTS form, which uses the copy
@@ -589,12 +590,11 @@ enum LuauOpcode
     // INITTRAITS: Luwu Traits (rfcs/classes/traits.md): starts initializing the fields an object gets from its class's
     // traits, which construction does after allocating the object and before the class's own fields. Emitted at the
     // top of a class's `__init`, in a class's synthesized `__implements`, and after NEWOBJECT's ALLOC form, as a loop:
-    // `INITTRAITS A; CALL F, N + 2, 2; JUMPBACK` to the INITTRAITS. Each run lays out the CALL's frame for the class's
+    // `INITTRAITS A; CALL F, N + 2, 1; JUMPBACK` to the INITTRAITS. Each run lays out the CALL's frame for the class's
     // copy of the next trait's `__traitinit`, in dependency order: the function in F, the object in F + 1, and that
-    // trait's `implements` arguments from F + 2, padded with nil to N values. After those come the class's values of
-    // per-object scoped fields: the next run stores the result such a call leaves in F. Once every initializer has run,
-    // it puts back the overridden constant fields (LuauClass::overriddenconsts) and jumps past the loop. The
-    // initializers are ordinary calls, so they may yield.
+    // trait's `implements` arguments from F + 2, padded with nil to N values. Once every initializer has run, it puts
+    // back the overridden constant fields (LuauClass::overriddenconsts) and jumps past the loop. The initializers are
+    // ordinary calls, so they may yield.
     // A: how many initializers have run, 0 at first; A + 1 holds the object, and A + 2 onwards the N `implements`
     //    arguments (every entry's, in list order, one value each)
     // D: jump offset (-32768..32767) past the loop, taken once every initializer has run
@@ -880,6 +880,13 @@ enum LuwuBytecodeTag
 // Luwu Classes (rfcs/classes): LBC_NEWCLASSMEMBER_VALUEMETAMETHOD for one declared `private`
 #define LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD 10
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER adds a metamethod of the class or trait value
+// Luwu Traits (rfcs/classes/traits.md): a trait's scoped function (form 0 otherwise), and a scoped field on the class value
+// (LBC_NEWCLASSMEMBER_FIELD otherwise). They tell a scoped member from an unscoped one of the same name.
+#define LBC_NEWCLASSMEMBER_SCOPED 11
+#define LBC_NEWCLASSMEMBER_SCOPEDFIELD 12
+// Luwu Traits (rfcs/classes/traits.md): LBC_NEWCLASSMEMBER_TRAITCOPY for a copy of a trait's scoped function
+#define LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY 13
+#define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
 // with the trait in C+1
