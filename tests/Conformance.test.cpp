@@ -4759,6 +4759,8 @@ TEST_CASE("Classes")
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuGenericNominals, true},
+        // a function without `self` is static, which objects can't reach
+        {FFlag::LuwuTraits, true},
     };
 
     runConformance(
