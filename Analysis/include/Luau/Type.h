@@ -811,6 +811,9 @@ struct ExternType
             TypeId selfType = nullptr;
         };
         std::map<Name, SelfFunction> selfFunctions;
+        // The same for the scoped functions (`scopedMembers`), which may share a name with an unscoped one. A qualified
+        // read through a known class has the class for `Self`.
+        std::map<Name, SelfFunction> scopedSelfFunctions;
     };
     std::optional<TraitInfo> traitInfo;
 

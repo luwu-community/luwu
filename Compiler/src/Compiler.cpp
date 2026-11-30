@@ -5257,8 +5257,10 @@ struct Compiler
                 {
                     const AstClassMethod* method = member.get_if<AstClassMethod>();
 
+                    // a version of a needed trait's scoped member (`function Json.detect`) is copied by the VM, which
+                    // picks which trait's version a class gets
                     bool traitOnly = method && (classFunctionPlacementFlags(*method) & LBC_CLASSMEMBER_TRAITONLY) != 0;
-                    if (!method || method->expectLocation || traitOnly)
+                    if (!method || method->expectLocation || traitOnly || method->qualifiedTrait)
                         continue;
 
                     AstExprFunction* copy = copyTraitFunction(decl, method->function, method->nameLocation, allocator, functionsToCompile);

@@ -2400,7 +2400,8 @@ TypeId ConstraintGenerator::qualifiedMemberTrait(
 
     if (!traitType)
     {
-        reportError(qualifiedTrait->location, GenericError{format("Qualify '%s' with a trait '%s' implements", name, cls->name->name.value)});
+        const char* verb = cls->isTrait ? "needs" : "implements";
+        reportError(qualifiedTrait->location, GenericError{format("Qualify '%s' with a trait '%s' %s", name, cls->name->name.value, verb)});
         return nullptr;
     }
 
@@ -2409,7 +2410,7 @@ TypeId ConstraintGenerator::qualifiedMemberTrait(
         const char* traitName = traitType->name.c_str();
         reportError(
             qualifiedTrait->location,
-            GenericError{format("'%s' %s of '%s', so it has to implement '%s'", cls->name->name.value, what, traitName, traitName)}
+            GenericError{format("'%s' %s of '%s', so it has to %s '%s'", cls->name->name.value, what, traitName, cls->isTrait ? "need" : "implement", traitName)}
         );
         return nullptr;
     }
@@ -2496,6 +2497,8 @@ void ConstraintGenerator::checkQualifiedImplementation(
 {
     const char* name = method.functionName.value;
     TypeId trait = qualifiedMemberTrait(scope, cls, record, method.qualifiedTrait, name, "implements a function");
+    // TypeChecker2 checks the implementation against the trait's function through the qualifier's type
+    check(scope, method.qualifiedTrait);
     const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
 
     // the trait's function, as its own code has it
@@ -2549,8 +2552,8 @@ void ConstraintGenerator::checkQualifiedImplementation(
 
 void ConstraintGenerator::checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls)
 {
-    // whether `cls` declares the scoped member `name` for `trait`: `scoped function name` or `scoped name` in a trait,
-    // `function Trait.name` or `Trait.name = value` in a class
+    // whether `cls` declares the scoped member `name` for `trait`: `scoped function name` or `scoped name` in a trait, or
+    // its version `function Trait.name` or `Trait.name = value` in a class or a trait that needs `trait`
     auto declares = [&](TypeId trait, const Name& name)
     {
         for (const AstClassMember& member : cls->members)
@@ -2565,7 +2568,7 @@ void ConstraintGenerator::checkScopedExpectations(const ScopePtr& scope, AstStat
             AstExpr* qualifiedTrait = method ? method->qualifiedTrait : prop->qualifiedTrait;
             if (cls->isTrait && scoped)
                 return true;
-            if (!cls->isTrait && qualifiedTrait && resolveTraitRef(scope, qualifierTraitRef(qualifiedTrait)) == trait)
+            if (qualifiedTrait && resolveTraitRef(scope, qualifierTraitRef(qualifiedTrait)) == trait)
                 return true;
         }
 
@@ -5159,7 +5162,11 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     // Luwu Traits (rfcs/classes/traits.md): what an implementing class replaces in its copy (implementTraits)
                     ExternType* selfTrait = sig.traitSelf ? getMutable<ExternType>(follow(classDeclRecord->ty)) : nullptr;
                     if (selfTrait && selfTrait->traitInfo)
-                        selfTrait->traitInfo->selfFunctions[method.functionName.value] = {sig.traitSelf, sig.traitSelfType};
+                    {
+                        ExternType::TraitInfo& info = *selfTrait->traitInfo;
+                        auto& functions = method.scopedLocation ? info.scopedSelfFunctions : info.selfFunctions;
+                        functions[method.functionName.value] = {sig.traitSelf, sig.traitSelfType};
+                    }
 
                     Checkpoint start = checkpoint(this);
                     // a declared method, and a trait's expected function (Luwu Traits (rfcs/classes/traits.md)), are only a signature
@@ -6142,13 +6149,64 @@ Inference ConstraintGenerator::checkIndexName(
         return Inference{result};
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the object type of a qualified read's receiver when it's a class or an object of
+// one, and not a trait or an object typed as one: the class a scoped function's `Self` is
+static std::optional<TypeId> receiverClassObject(NotNull<BuiltinTypes> builtinTypes, TypeId receiver)
+{
+    std::optional<TypeId> object = objectTypeOfClassValue(builtinTypes, receiver);
+    if (!object)
+    {
+        const ExternType* type = get<ExternType>(follow(receiver));
+        bool isObject = type && type->relation && type->relation->get_if<Klass>();
+        object = isObject ? std::optional<TypeId>{receiver} : std::nullopt;
+    }
+
+    const ExternType* objectType = object ? get<ExternType>(follow(*object)) : nullptr;
+    if (!objectType || objectType->traitInfo)
+        return std::nullopt;
+
+    return object;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait's member of type `member` as a qualified read through `receiver` gets
+// it: a function generic over `Self` has the receiver's class for it when that's known, as an implementing class's copy
+// of the function does. `scoped` says the member is a scoped one.
+TypeId ConstraintGenerator::qualifiedMemberFor(
+    const ScopePtr& scope,
+    AstExprIndexName* indexName,
+    TypeId trait,
+    TypeId member,
+    TypeId receiver,
+    bool scoped
+)
+{
+    const ExternType::TraitInfo& info = *get<ExternType>(follow(trait))->traitInfo;
+    const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
+    auto self = functions.find(indexName->index.value);
+    std::optional<TypeId> object = self != functions.end() ? receiverClassObject(builtinTypes, receiver) : std::nullopt;
+    if (!object)
+        return member;
+
+    TraitInstantiation instantiation;
+    instantiation.instantiated = trait;
+    instantiation.params.push_back(self->second.generic);
+    instantiation.args.push_back(*object);
+    if (self->second.selfType)
+    {
+        instantiation.params.push_back(self->second.selfType);
+        instantiation.args.push_back(*object);
+    }
+
+    return instantiateTraitMember(scope, indexName->location, trait, instantiation, member);
+}
+
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* indexName)
 {
     // Luwu Traits (rfcs/classes/traits.md): `obj:Trait:name` and `Class:Trait.name` have the type of `Trait.name`. A call
     // passes `obj` as the first argument, which the method's `self` checks.
     if (indexName->qualifiedTrait)
     {
-        check(scope, indexName->expr);
+        TypeId receiver = check(scope, indexName->expr).ty;
 
         // `obj:[expr].name` and a path that names no imported trait (`obj:formats.Json:name()`) are typed through the trait
         // value's type once it's known
@@ -6170,11 +6228,14 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexName* in
             if (scoped != traitType->traitInfo->scopedMembers.end())
             {
                 check(scope, traitExpr);
-                return Inference{scoped->second};
+                return Inference{qualifiedMemberFor(scope, indexName, trait, scoped->second, receiver, /* scoped= */ true)};
             }
         }
 
-        return checkIndexName(scope, nullptr, traitExpr, indexName->index.value, indexName->indexLocation);
+        Inference read = checkIndexName(scope, nullptr, traitExpr, indexName->index.value, indexName->indexLocation);
+        if (traitType && traitType->traitInfo)
+            return Inference{qualifiedMemberFor(scope, indexName, trait, read.ty, receiver, /* scoped= */ false)};
+        return read;
     }
 
     const RefinementKey* key = dfg->getRefinementKey(indexName);

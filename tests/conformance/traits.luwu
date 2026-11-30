@@ -2132,4 +2132,61 @@ do
     end)
 end
 
+-- a trait gives a trait it needs its versions of that trait's scoped members, and every class implementing it gets them
+trait Format
+    expect public scoped shared tag: string
+
+    public scoped function detect(value): boolean
+        return false
+    end
+
+    public scoped function describe(self): string
+        return "plain"
+    end
+end
+
+trait Pet needs Format
+    shared Format.tag = "pet"
+
+    function Format.detect(value): boolean
+        return value == "pet"
+    end
+
+    function Format.describe(self): string
+        return `pet, then {Format:Self.describe(self)}`
+    end
+end
+
+class Hamster implements Pet
+end
+
+class Parrot implements Pet
+    shared Format.tag = "parrot"
+
+    function Format.describe(self): string
+        return "parrot"
+    end
+end
+
+trait Toy needs Format
+    function Format.detect(value): boolean
+        return true
+    end
+end
+
+do
+    local hamster = Hamster()
+    assert(hamster:Format.tag == "pet" and Hamster:Format.detect("pet") and not Hamster:Format.detect("toy"))
+    assert(hamster:Format:describe() == "pet, then plain")
+    assert(Parrot:Format.tag == "parrot" and Parrot():Format:describe() == "parrot" and Parrot:Format.detect("pet"))
+
+    -- two traits' versions make the class choose
+    local both = loadstring(
+        "trait F scoped function f() end end trait A needs F function F.f() end end trait B needs F function F.f() end end "
+            .. "class C implements A, B end"
+    )
+    local ok, err = pcall(both)
+    assert(not ok and string.find(err, "class 'C' gets 'F.f' from both 'A' and 'B'; implement it in the class to choose", 1, true), err)
+end
+
 return 'OK'

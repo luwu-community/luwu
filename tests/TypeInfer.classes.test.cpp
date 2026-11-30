@@ -6834,6 +6834,86 @@ TEST_CASE_FIXTURE(ClassesFixture, "scoped_members_share_names_with_unscoped_ones
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait gives a trait it needs its versions of that trait's scoped members, which
+// are checked like a class's
+TEST_CASE_FIXTURE(ClassesFixture, "traits_provide_scoped_members_of_traits_they_need")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Format
+            expect scoped shared tag: string
+            scoped function detect(value: unknown): boolean
+                return false
+            end
+        end
+
+        trait Unrelated
+        end
+
+        trait Pet needs Format
+            shared Format.tag = "pet"
+            function Format.detect(value: unknown): boolean
+                return value == "pet"
+            end
+        end
+
+        trait Wrong needs Format
+            shared Format.tag = 1
+            function Format.detect(value: unknown): string
+                return ""
+            end
+            function Unrelated.x()
+            end
+        end
+
+        class Hamster implements Pet
+        end
+
+        local tag = Hamster():Format.tag
+        local detected = Hamster:Format.detect("pet")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(toString(requireType("tag")), "string");
+    CHECK_EQ(toString(requireType("detected")), "boolean");
+    // the trait's version has to fit the scoped member, and a trait implements only the traits it needs
+    CHECK_EQ(result.errors[0].location.begin.line, 23);
+    CHECK(toString(result.errors[0]).find("has to need 'Unrelated'") != std::string::npos);
+    CHECK_EQ(result.errors[1].location.begin.line, 19);
+    CHECK(get<TypeMismatch>(result.errors[1]));
+    CHECK_EQ(result.errors[2].location.begin.line, 20);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a qualified call of a trait's class method through a class has that class for
+// `Self`, scoped or not
+TEST_CASE_FIXTURE(ClassesFixture, "qualified_class_methods_have_the_receivers_class_for_self")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        trait Maker
+            scoped function make(Self, n: number): Self
+                return Self:Maker:make(n)
+            end
+
+            function build(Self): Self
+                return Self:build()
+            end
+        end
+
+        class User(public n: number) implements Maker
+        end
+
+        local made = User:Maker:make(1)
+        local built = User:Maker:build()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("made")), "User");
+    CHECK_EQ(toString(requireType("built")), "User");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a class implements the scoped functions of a trait from another module, whose
 // value doesn't have them
 TEST_CASE_FIXTURE(ClassesFixture, "qualified_implementations_of_a_required_traits_scoped_functions")
