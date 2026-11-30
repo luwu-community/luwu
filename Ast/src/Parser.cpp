@@ -4095,9 +4095,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         else if (traitsPattern && expectLocation)
             reportUnimplementedInheritPattern(*inheritPattern);
 
-        if (placement == AstClassMemberPlacement::TraitOnly && !isTrait)
-            report(*placementLocation, "Only traits can have '%s' members", placementText().c_str());
-
         if (finalLocation && !isTrait)
             report(*finalLocation, "Only trait members can be 'final'");
         else if (finalLocation && expectLocation)
@@ -4164,19 +4161,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
                 // Luwu Traits (rfcs/classes/traits.md): the class spells the field's placement, `shared Animal.kind = v` for a
                 // `scoped shared` field and `static Animal.kind = v` for a `scoped static` one, which the runtime and Analysis
-                // check against the trait. A value in each object is written without one. `own` is already an error
-                // in a class.
+                // check against the trait. A value in each object is written without one. In a class, `own`
+                // means `static`.
                 const char* modifierMessage = "Remove '%s': '%s' only gives a trait's scoped field its value for this class";
                 if (scopedLocation)
                     report(*scopedLocation, modifierMessage, "scoped", qualifiedName.c_str());
                 if (constLocation)
                     report(*constLocation, modifierMessage, "const", qualifiedName.c_str());
 
-                if (placement == AstClassMemberPlacement::TraitOnly)
-                {
-                    placement = AstClassMemberPlacement::Default;
-                    placementLocation = std::nullopt;
-                }
                 scopedLocation = std::nullopt;
                 isConst = false;
             }

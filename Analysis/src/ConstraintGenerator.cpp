@@ -2613,7 +2613,7 @@ void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClas
     {
         reportError(prop.nameLocation, GenericError{format("'%s' is final in trait '%s' and can't be overridden", name, traitType->name.c_str())});
     }
-    else if (info && prop.placement != placement)
+    else if (info && classMemberPlacementIn(cls->isTrait, prop.placement) != placement)
     {
         const char* traitName = traitType->name.c_str();
         const char* modifier = toString(placement);

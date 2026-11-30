@@ -2415,4 +2415,29 @@ do
     assert(not ok and string.find(err, "class 'C' gets 'F.f' from both 'A' and 'B'; implement it in the class to choose", 1, true), err)
 end
 
+-- `own` in a class means `static`: the class value has the member, and objects don't
+trait OwnKind
+    expect scoped static label: string
+    expect own breed: string
+end
+
+class OwnCat implements OwnKind
+    own cats = {}
+    own OwnKind.label = "cat"
+    own breed = "Maine Coon"
+
+    own function make(): OwnCat
+        return OwnCat()
+    end
+end
+
+do
+    assert(type(OwnCat.cats) == "table" and class.name(OwnCat.make()) == "OwnCat")
+    assert(OwnCat:OwnKind.label == "cat" and OwnCat.breed == "Maine Coon")
+    local ok, err = pcall(function()
+        return OwnCat().cats
+    end)
+    assert(not ok and string.find(err, "can't reach its static field 'cats'", 1, true), err)
+end
+
 return 'OK'
