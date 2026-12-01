@@ -3512,6 +3512,13 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     TypeId rightType = follow(lookupType(expr->right));
     TypeId expectedResult = follow(lookupType(expr));
 
+    // Luwu: a compound assignment's fake expression has no type of its own, so its result is the statement's. Checked the
+    // way lookupType checks an expression's type, it reports an operator with no overload for the operands, as `a - 10`
+    // does. Upstream reads `any` here, so `size -= 10` with `__sub(self, other: Size)` reported nothing.
+    AstStat* compoundAssign = overrideKey ? overrideKey->as<AstStatCompoundAssign>() : nullptr;
+    if (TypeId* compoundResult = compoundAssign ? module->astCompoundAssignResultTypes.find(compoundAssign) : nullptr)
+        expectedResult = follow(checkForTypeFunctionInhabitance(follow(*compoundResult), expr->location));
+
     if (get<TypeFunctionInstanceType>(expectedResult))
     {
         checkForInternalTypeFunction(expectedResult, expr->location);
