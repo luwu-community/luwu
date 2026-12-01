@@ -718,10 +718,11 @@ static void addcontextargument(luaL_Strbuf* b, const TValue* argument)
         luaL_addstring(b, "the value");
 }
 
-// Adds "a" or "an" and the type name `name`
+// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object"
 static void addtypename(luaL_Strbuf* b, const char* name)
 {
-    bool vowel = name[0] != '\0' && strchr("aeiou", name[0]) != NULL;
+    char first = name[0] == '\'' ? name[1] : name[0];
+    bool vowel = first != '\0' && strchr("aeiouAEIOU", first) != NULL;
     luaL_addstring(b, vowel ? "an " : "a ");
     luaL_addstring(b, name);
 }
@@ -828,21 +829,12 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
     if (kind == LUWU_BUILTIN_ERR_UNEXPECTEDTYPE)
     {
         luaL_addstring(b, ", but got ");
-        // a missing argument is `none`, and a container is named with what it holds
-        bool container = ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
-        if (ttissymnone(value))
-        {
-            luaL_addstring(b, "nothing");
-        }
-        else if (container)
-        {
-            luaL_addstring(b, "a ");
-            luaR_addcontainertype(b, objectvalue(value));
-        }
-        else
-        {
+        // an opaque value's placeholder is named by its type; anything else as luaR_addvaluetype names it: "nothing"
+        // for a missing argument, "a Vec of tables", "an 'Account' object"
+        if (fields.isopaque(LUWU_CONTEXT_VALUE))
             addtypename(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
-        }
+        else
+            luaR_addvaluetype(b, value);
         return;
     }
     if (kind == LUWU_BUILTIN_ERR_NAN)

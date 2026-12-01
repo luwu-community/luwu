@@ -150,10 +150,10 @@ do
     assert(#options == 4 and options:at(1) == none and options:at(2):get() == 1 and options:at(4):get() == none)
     raises(function()
         options:push(Ok(1))
-    end, "this Vec can only accept options, but you passed an 'Ok' object")
+    end, "Vec:push: expected 'value' to be an option, but got an 'Ok' object")
     raises(function()
         options:push(nil)
-    end, "this Vec can only accept options, but you passed nil")
+    end, "Vec:push: expected 'value' to be an option, but got nil")
 
     const results = collections.VecDeque()
     results:pushback(Ok(1))
@@ -161,13 +161,13 @@ do
     assert(results:front():err() == "no" and results:back():ok() == 1)
     raises(function()
         results:pushback(none)
-    end, "this VecDeque can only accept results, but you passed none")
+    end, "VecDeque:pushback: expected 'value' to be a result, but got nothing")
 
     const pairs = collections.VecDeque()
     pairs:pushback(bundle.pack(1, 2))
     raises(function()
         pairs:pushback(Some(1))
-    end, "this VecDeque can only accept bundles of 2 values, but you passed a 'Some' object")
+    end, "VecDeque:pushback: expected 'value' to be a bundle of 2 values, but got a 'Some' object")
 end
 
 -- a container method that only takes some element types raises `Error.UnexpectedType` about `self`
@@ -178,6 +178,24 @@ do
     assert(class.isinstance(e, Error.UnexpectedType) and e.expected == "Vec of strings or numbers")
     assert(e.context.functionname == "Vec:concat" and e.context.argument == "self" and e.context.value == tables)
     assert(tostring(e) == "Vec:concat: expected 'self' to be a Vec of strings or numbers, but got a Vec of tables")
+end
+
+-- every collection error is an error variant `try` catches as an object
+do
+    const numbers = collections.Vec(1, 2)
+    const range = (try numbers:at(5)).error
+    assert(class.isinstance(range, Error.OutOfRange) and range.context.value == 5)
+    assert(range.context.functionname == "Vec:at" and range.context.argument == "position")
+
+    const mistyped = (try numbers:push("x")).error
+    assert(class.isinstance(mistyped, Error.UnexpectedType) and mistyped.expected == "number")
+
+    const map = collections.OrderedMap()
+    const missing = (try map:move("k", 1)).error
+    assert(class.isinstance(missing, Error.NotFound) and missing.context.value == "k")
+
+    const empty = (try collections.Vec():at(1)).error
+    assert(class.isinstance(empty, Error.InvalidState))
 end
 
 -- `v.type` is an option: `none` until the first value fixes the element type, then `Some` of it
