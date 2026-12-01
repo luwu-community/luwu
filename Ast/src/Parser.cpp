@@ -73,6 +73,12 @@ LUAU_FASTFLAGVARIABLE(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAGVARIABLE(LuwuGenericNominals)
 // Luwu Octal Literals (rfcs/octal-literals.md): `0o755` number literals. With the flag off they're a "Malformed number" parse error like in upstream.
 LUAU_FASTFLAGVARIABLE(LuwuOctalLiterals)
+// Luwu: `.5` is a parse error in Luwu files that asks for `0.5`. Upstream, and Luau and Lua files here, accept `.5`.
+// On by default; an embedder can turn it off to keep compiling Luwu code that writes `.5`.
+namespace FFlag
+{
+Luau::FValue<bool> LuwuDecimalsNeedLeadingZero("LuwuDecimalsNeedLeadingZero", true, false);
+}
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
@@ -13974,6 +13980,11 @@ AstExpr* Parser::parseNumber()
     AstArray<char> sourceData;
     if (options.storeCstData)
         sourceData = copy(scratchData);
+
+    // Luwu: report `.5` in a Luwu file and keep its value for the rest of the parse.
+    bool needsLeadingZero = FFlag::LuwuDecimalsNeedLeadingZero && options.language == Language::Luwu && scratchData[0] == '.';
+    if (needsLeadingZero)
+        report(start, "Write '0%s' instead of '%s'; numbers in Luwu files start with a digit", scratchData.c_str(), scratchData.c_str());
 
     // Remove all internal _ - they don't hold any meaning and this allows parsing code to just pass the string pointer to strtod et al
     if (scratchData.find('_') != std::string::npos)
