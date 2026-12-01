@@ -359,6 +359,13 @@ do
     assert(tostring(Error.InvalidArgument(nan, "a count of bytes", "NaN")) == "fs.size: expected 'count' to be a count of bytes, but got NaN: nan")
     assert(tostring(Error.InvalidArgument(context("f", "x"), nil, "nothing useful")) == "f: expected 'x' to be valid, but got nothing useful")
 
+    -- an expected phrase or a reason that brings its own verb isn't joined with a second one
+    const cat = context("Cat.meow", "message", "dogs are cool")
+    assert(tostring(Error.InvalidArgument(cat, "to contain something about cats", "a message about rivals, dogs")) == "Cat.meow: expected 'message' to contain something about cats, but got a message about rivals, dogs: \"dogs are cool\"")
+    assert(tostring(Error.InvalidArgument(cat, "be about cats")) == "Cat.meow: expected 'message' to be about cats, but got \"dogs are cool\"")
+    assert(tostring(Error.InvalidArgument(cat, "about cats", "got dogs instead")) == "Cat.meow: expected 'message' to be about cats, but got dogs instead: \"dogs are cool\"")
+    assert(tostring(Error.Negative(context(nil, "n", -1), "to count up from zero")) == "expected 'n' to count up from zero, but got a negative number: -1")
+
     -- an expected phrase that starts with the function's name is the whole message
     assert(tostring(Error.InvalidArgument(count, "fs.size: no negative sizes")) == "fs.size: no negative sizes")
 

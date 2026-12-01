@@ -638,14 +638,31 @@ static bool takescontext(LuwuBuiltinClass kind)
     }
 }
 
+// Whether `text` is a string that starts with the `length` characters at `prefix`
+static bool startswith(const TValue* text, const char* prefix, size_t length)
+{
+    return ttisstring(text) && tsvalue(text)->len >= length && memcmp(svalue(text), prefix, length) == 0;
+}
+
 // Whether `message` starts with the function's name, like "fs.size: expected ..."; such a message is used as it is
 static bool namesfunction(const TValue* message, const TValue* functionname)
 {
-    if (!ttisstring(message) || !ttisstring(functionname))
+    if (!ttisstring(functionname))
         return false;
 
     size_t length = tsvalue(functionname)->len;
-    return length > 0 && tsvalue(message)->len >= length && memcmp(svalue(message), svalue(functionname), length) == 0;
+    return length > 0 && startswith(message, svalue(functionname), length);
+}
+
+// The words between an argument and what's expected of it. An expected phrase that brings its own verb ("to contain
+// something about cats", "be positive") replaces the "to be" or the "be" it would repeat.
+static const char* expectedjoin(const TValue* expected)
+{
+    if (startswith(expected, "to ", 3))
+        return " ";
+    if (startswith(expected, "be ", 3))
+        return " to ";
+    return " to be ";
 }
 
 // Adds the context's value the way a constructor call shows it, followed by its label: `-3 bytes`
@@ -831,7 +848,8 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
     if (!hasreason && ttisnil(value))
         return;
 
-    luaL_addstring(b, ", but got ");
+    // a reason that brings its own "got" doesn't get a second one
+    luaL_addstring(b, startswith(reason, "got ", 4) ? ", but " : ", but got ");
     if (!ttisnil(reason))
         addvariantstring(b, reason);
     else if (phrase)
@@ -904,7 +922,7 @@ static void addargumentmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Vari
     addfunctionprefix(b, fields, luaO_nilobject);
     luaL_addstring(b, "expected ");
     addcontextargument(b, argument);
-    luaL_addstring(b, " to be ");
+    luaL_addstring(b, expectedjoin(phrased ? expected : luaO_nilobject));
     addexpected(b, kind, fields);
     addgot(b, kind, fields);
 }
