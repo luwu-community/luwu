@@ -2897,8 +2897,8 @@ const luau_FastFunction luauF_table[256] = {
     luauF_collectionmethod<LBF_VECDEQUE_PUSHFRONT>,
     luauF_collectionmethod<LBF_VECDEQUE_POPBACK>,
     luauF_collectionmethod<LBF_VECDEQUE_POPFRONT>,
-    luauF_collectionmethod<LBF_VECDEQUE_FRONT>,
-    luauF_collectionmethod<LBF_VECDEQUE_BACK>,
+    luauF_collectionmethod<LBF_COLLECTION_FRONT>,
+    luauF_collectionmethod<LBF_COLLECTION_BACK>,
 
 // When adding builtins, add them above this line; what follows is 64 "dummy" entries with luauF_missing fallback.
 // This is important so that older versions of the runtime that don't support newer builtins automatically fall back via luauF_missing.

@@ -1640,8 +1640,8 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
         return; // table.insert does not modify result registers.
     case LBF_COLLECTION_AT:
     case LBF_COLLECTION_GET:
-    case LBF_VECDEQUE_FRONT:
-    case LBF_VECDEQUE_BACK:
+    case LBF_COLLECTION_FRONT:
+    case LBF_COLLECTION_BACK:
         break;
     case LBF_VEC_PUSH:
     case LBF_VEC_POP:

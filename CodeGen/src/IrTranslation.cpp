@@ -2370,10 +2370,10 @@ static StorageMethodInfo storageMethodOfBuiltin(int bfid)
         return {StorageMethod::PopBack, LUAR_STORAGE_RING, 0};
     case LBF_VECDEQUE_POPFRONT:
         return {StorageMethod::PopFront, LUAR_STORAGE_RING, 0};
-    case LBF_VECDEQUE_FRONT:
-        return {StorageMethod::Front, LUAR_STORAGE_RING, 0};
-    case LBF_VECDEQUE_BACK:
-        return {StorageMethod::Back, LUAR_STORAGE_RING, 0};
+    case LBF_COLLECTION_FRONT:
+        return {StorageMethod::Front, LUAR_STORAGE_CONTAINER, 0};
+    case LBF_COLLECTION_BACK:
+        return {StorageMethod::Back, LUAR_STORAGE_CONTAINER, 0};
     case LBF_COLLECTION_AT:
     case LBF_COLLECTION_GET:
         return {StorageMethod::Entry, LUAR_STORAGE_CONTAINER, 1};

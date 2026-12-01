@@ -75,7 +75,7 @@
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
-//   Luwu collections: LBF_VEC_PUSH to LBF_VECDEQUE_BACK, the `Vec` and `VecDeque` method builtins.
+//   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK, the `Vec` and `VecDeque` method builtins.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -1143,8 +1143,8 @@ enum LuauBuiltinFunction
     LBF_VECDEQUE_PUSHFRONT,
     LBF_VECDEQUE_POPBACK,
     LBF_VECDEQUE_POPFRONT,
-    LBF_VECDEQUE_FRONT,
-    LBF_VECDEQUE_BACK,
+    LBF_COLLECTION_FRONT,
+    LBF_COLLECTION_BACK,
 };
 
 // Capture type, used in LOP_CAPTURE
