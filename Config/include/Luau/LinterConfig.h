@@ -123,8 +123,9 @@ struct LintWarning
         Code_UncaughtErrors = 86,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
         Code_ErrorStrings = 87,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
         Code_Todo = 88,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
-        Code_UnneededPlaceholder = 89,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
-        Code_PlacementKeyword = 90,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
+        Code_LuaIntegerUse = 89,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
+        Code_UnneededPlaceholder = 90,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
+        Code_PlacementKeyword = 91,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
 
         Code__Count
     };
@@ -266,6 +267,7 @@ inline constexpr const char* kWarningNames[] = {
     "UncaughtErrors",
     "ErrorStrings",
     "Todo",
+    "LuaIntegerUse",
     "UnneededPlaceholder",
     "PlacementKeyword",
 };

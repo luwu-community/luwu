@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/TypeChecker2.h"
+#include "Luau/LuaIntegers.h"
 
 #include "Luau/LuwuFlags.h"
 #include "Luau/UnreachableProof.h"
@@ -16,6 +17,7 @@
 #include "Luau/Error.h"
 #include "Luau/Instantiation.h"
 #include "Luau/Instantiation2.h"
+#include "Luau/IntegerModes.h"
 #include "Luau/MismatchExplanation.h"
 #include "Luau/MismatchWording.h"
 #include "Luau/RepeatedTypeNames.h"
@@ -69,6 +71,7 @@ LUAU_FASTFLAGVARIABLE(LuauBetterPackAndVariadicMismatchErrors)
 LUAU_FASTFLAGVARIABLE(LuwuHelpfulSubtypingErrors)
 
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 
 namespace Luau
@@ -3588,7 +3591,8 @@ void TypeChecker2::visit(AstExprConstantNumber* expr)
 void TypeChecker2::visit(AstExprConstantInteger* expr)
 {
 #if defined(LUAU_ENABLE_ASSERT)
-    const TypeId bestType = builtinTypes->integerType;
+    bool knownMode = FFlag::DebugLuwuIntegers && expr->mode < kIntegerModeCount;
+    const TypeId bestType = knownMode ? builtinTypes->integerModeTypes[expr->mode] : builtinTypes->integerType;
     const TypeId inferredType = lookupType(expr);
     NotNull<Scope> scope{findInnermostScope(expr->location)};
 
@@ -5390,6 +5394,15 @@ void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
         return;
     }
 
+    // Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions get an error of their own instead of an unknown property
+    // of `math`. A Lua module, which is rarely type checked, gets the LuaIntegerUse lint instead.
+    if (std::optional<std::string> luaInteger = luaIntegerName(indexName))
+    {
+        if (module->language != Language::Lua)
+            reportError(LuaIntegerUse{*luaInteger, module->language}, indexName->location);
+        return;
+    }
+
     // If we're indexing like _.foo - foo could either be a prop or a string.
     visitExprName(indexName->expr, indexName->location, indexName->index.value, context, builtinTypes->stringType, indexName->op);
 }
@@ -6293,7 +6306,13 @@ void TypeChecker2::visit(AstExprUnary* expr)
     }
     else if (expr->op == AstExprUnary::Op::Minus)
     {
-        testIsSubtype(operandType, builtinTypes->numberType, expr->location);
+        // Luwu Integers (rfcs/integers.md): a signed integer can be negated too. Upstream's integers have no operators.
+        TypeId integerType = collapseIntegerUnion(builtinTypes, *module->internalTypes, operandType);
+        bool integerOperand = FFlag::DebugLuwuIntegers && isInteger(integerType);
+        if (!integerOperand)
+            testIsSubtype(operandType, builtinTypes->numberType, expr->location);
+        else if (std::optional<std::string> error = integerNegationError(integerType, getIdentifierOfBaseVar(expr->expr)))
+            reportError(GenericError{std::move(*error)}, expr->location);
     }
     else if (expr->op == AstExprUnary::Op::Not)
     {
@@ -6430,6 +6449,20 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
     reportError(GenericError{luwuNominalTypeComparisonMessage(query->function, comparedName, queriedTy, kind, comparesEqual)}, expr->location);
 }
 
+bool TypeChecker2::reportIntegerLiteralSuggestion(AstExprBinary* expr, TypeId leftType, TypeId rightType)
+{
+    // `^` has no integer form to suggest
+    if (!FFlag::DebugLuwuIntegers || expr->op == AstExprBinary::Pow)
+        return false;
+
+    std::optional<std::string> suggestion = integerLiteralSuggestion(expr, follow(leftType), follow(rightType));
+    if (!suggestion)
+        return false;
+
+    reportError(GenericError{std::move(*suggestion)}, expr->location);
+    return true;
+}
+
 TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 {
     std::optional<InConditionalContext> inContext;
@@ -6501,6 +6534,9 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     {
         if (!isOkToCompare(normalizer, typesHaveIntersection, normLeft, normRight))
         {
+            if (reportIntegerLiteralSuggestion(expr, leftType, rightType))
+                return builtinTypes->errorType;
+
             CannotCompareUnrelatedTypes error{leftType, rightType, expr->op, bindingName(expr->left), bindingName(expr->right)};
             reportError(std::move(error), expr->location);
             return builtinTypes->errorType;
@@ -6671,7 +6707,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         {
             if ((leftMt && !isString(leftType)) || (rightMt && !isString(rightType)))
             {
-                if (isComparison)
+                if (isComparison && !reportIntegerLiteralSuggestion(expr, leftType, rightType))
                 {
                     reportError(CannotCompareUnrelatedTypes{leftType, rightType, expr->op}, expr->location);
                 }
@@ -6724,10 +6760,24 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     case AstExprBinary::Op::FloorDiv:
     case AstExprBinary::Op::Pow:
     case AstExprBinary::Op::Mod:
+    {
+        // Luwu Integers (rfcs/integers.md): arithmetic on integers of one mode gives that mode. Upstream's integers have no
+        // operators.
+        TypeId leftInteger = collapseIntegerUnion(builtinTypes, *module->internalTypes, leftType);
+        TypeId rightInteger = collapseIntegerUnion(builtinTypes, *module->internalTypes, rightType);
+        if (FFlag::DebugLuwuIntegers && isIntegerArithmetic(leftInteger, rightInteger))
+        {
+            std::optional<std::string> error = integerOperandsError(expr->op, leftInteger, rightInteger);
+            if (error && !reportIntegerLiteralSuggestion(expr, leftInteger, rightInteger))
+                reportError(GenericError{std::move(*error)}, expr->location);
+            return integerArithmeticResult(builtinTypes, *module->internalTypes, leftInteger, rightInteger);
+        }
+
         testIsSubtype(leftType, builtinTypes->numberType, expr->left->location);
         testIsSubtype(rightType, builtinTypes->numberType, expr->right->location);
 
         return builtinTypes->numberType;
+    }
     case AstExprBinary::Op::Concat:
     {
         const TypeId numberOrString = module->internalTypes->addType(UnionType{{builtinTypes->numberType, builtinTypes->stringType}});
@@ -6758,6 +6808,13 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         if (subtyping->isSubtype(leftType, builtinTypes->stringType, scope).isSubtype)
         {
             testIsSubtype(rightType, builtinTypes->stringType, expr->right->location);
+            return builtinTypes->booleanType;
+        }
+
+        // Luwu Integers (rfcs/integers.md): integers are ordered. Upstream's integers have no operators.
+        if (FFlag::DebugLuwuIntegers && subtyping->isSubtype(leftType, builtinTypes->integerType, scope).isSubtype)
+        {
+            testIsSubtype(rightType, builtinTypes->integerType, expr->right->location);
             return builtinTypes->booleanType;
         }
 
@@ -7065,12 +7122,15 @@ void TypeChecker2::visit(AstTypeReference* ty)
     }
 
     // Luwu Traits (rfcs/classes/traits.md): `trait<T>` is resolved by ConstraintGenerator (resolveReferenceType), which
-    // reports a misuse; there is no `trait` alias to check it against
+    // reports a misuse; there is no `trait` alias to check it against. Luwu Integers (rfcs/integers.md): neither is there
+    // for `integer<T>`, whose `integer` alias has no parameters.
     // Luwu literal types: `literal<B>` is resolved by ConstraintGenerator (resolveReferenceType), which also reports a
     // misuse; there is no `literal` alias to check it against
     bool isLiteralParameter = scope && isLiteralTypeReference(*scope, ty);
-    bool isTraitValue = FFlag::LuwuTraits && !ty->prefix.has_value() && ty->name == "trait" && ty->hasParameterList;
-    if (isLiteralParameter || isTraitValue)
+    bool namesTrait = FFlag::LuwuTraits && !ty->prefix.has_value() && ty->name == "trait" && ty->hasParameterList;
+    Scope* referenceScope = findInnermostScope(ty->location);
+    bool namesIntegerWithMode = referenceScope && isIntegerWithMode(builtinTypes, *referenceScope, ty);
+    if (isLiteralParameter || namesTrait || namesIntegerWithMode)
     {
         // Unresolved when `literal<B>` is misused outside a parameter, which ConstraintGenerator reported
         AstType* base = isLiteralParameter && ty->parameters.size == 1 ? ty->parameters.data[0].type : nullptr;
