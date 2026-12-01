@@ -435,6 +435,34 @@ do
     end, "OrderedMap changed while it was being sorted")
 end
 
+-- a comparator that adds a key and removes another keeps the count but still changes the map
+do
+    const map = collections.OrderedMap()
+    for i = 1, 4 do
+        map:set(i, i)
+    end
+
+    local changed = false
+    raises(function()
+        map:sort(function(a, b)
+            if not changed then
+                changed = true
+                map:set("added", 0)
+                map:remove(1)
+            end
+            return (a or 0) < (b or 0)
+        end)
+    end, "OrderedMap changed while it was being sorted")
+
+    map:remove(2)
+    map:remove("added")
+    assert(#map == 2)
+    for position = 1, #map do
+        const key = map:at(position)
+        assert(map:index(key) == position)
+    end
+end
+
 -- removed entries free their ids for new keys
 do
     const map = collections.OrderedMap()
@@ -1037,10 +1065,10 @@ do
 
     raises(function()
         collections.Vec({}):concat()
-    end, "concat needs a Vec of strings or numbers, not one of tables")
+    end, "Vec:concat: expected 'self' to be a Vec of strings or numbers, but got a Vec of tables")
     raises(function()
         collections.VecDeque(true):concat()
-    end, "concat needs a VecDeque of strings or numbers, not one of booleans")
+    end, "VecDeque:concat: expected 'self' to be a VecDeque of strings or numbers, but got a VecDeque of booleans")
 end
 
 -- `buffer` gives a frozen view of a container's numbers, which the container copies away from before it changes, or a
@@ -1071,7 +1099,146 @@ do
     assert(buffer.len(collections.Vec():buffer()) == 0)
     raises(function()
         collections.Vec({}):buffer()
-    end, "buffer needs a Vec of numbers or strings, not one of tables")
+    end, "Vec:buffer: expected 'self' to be a Vec of numbers or strings, but got a Vec of tables")
+end
+
+-- positions out of an integer's range, and NaN, are refused before they're converted
+do
+    const pair = bundle.pack(1, 2)
+    raises(function()
+        bundle.unpack(pair, 1e300)
+    end, "range 1e+300 to nil is out of range 1 to 2")
+    raises(function()
+        bundle.unpack(pair, 0 / 0)
+    end, "is out of range 1 to 2")
+    const vec = collections.Vec(1, 2)
+    assert(vec:get(1e300) == nil and vec:get(-1e300) == nil and vec:get(0 / 0) == nil)
+
+    const iterate = class.of(pair).__iter
+    assert(select("#", iterate(pair, 1e300)) == 0)
+    assert(select("#", iterate(pair, 0 / 0)) == 0)
+
+    raises(function()
+        class.of(pair).__lt(pair)
+    end, "missing argument #2")
+    raises(function()
+        class.of(pair).__eq(pair)
+    end, "missing argument #2")
+end
+
+-- `Vec.of(t, ...)` fixes the element type up front: a value of `types`, a class, or a trait (below)
+do
+    const strings = collections.VecDeque.of(types.string)
+    assert(strings.type == types.string and #strings == 0)
+    raises(function()
+        strings:pushback(1)
+    end, "this VecDeque can only accept strings, but you passed a number")
+    const points = collections.Vec.of(Point, Point { x = 1 })
+    assert(points.type == Point and #points == 1)
+    raises(function()
+        collections.Vec.of(5)
+    end, "Vec.of needs a type from 'types', a class or a trait, but you passed a number")
+end
+
+-- `presized(size, initial, t)` makes room for `size` entries, filled with `initial` when there is one
+do
+    const zeros = collections.Vec.presized(5, 0)
+    assert(#zeros == 5 and zeros:concat(",") == "0,0,0,0,0")
+
+    const queue = collections.VecDeque.presized(100)
+    assert(#queue == 0 and queue.type == nil)
+    for _ in queue do
+        error("an empty container has no entries")
+    end
+    queue:pushback("x")
+    assert(queue.type == types.string and #queue == 1)
+
+    const typed = collections.VecDeque.presized(10, nil, types.number)
+    assert(typed.type == types.number and #typed == 0)
+    raises(function()
+        collections.Vec.presized(-1)
+    end, "Vec.presized needs a size from 0 to 67108864, not -1")
+    raises(function()
+        collections.Vec.presized(3, "x", types.number)
+    end, "this Vec can only accept numbers, but you passed a string")
+end
+
+-- `sub(i, j)` copies the entries from `i` to `j` into a new container with the same element type
+do
+    const letters = collections.Vec("a", "b", "c", "d")
+    assert(letters:sub(2, 3):concat() == "bc" and letters:sub():concat() == "abcd")
+    assert(#letters:sub(3, 2) == 0 and letters:sub(3, 2).type == types.string)
+    raises(function()
+        letters:sub(0, 2)
+    end, "range 0 to 2 is out of range 1 to 4")
+
+    const ring = collections.VecDeque()
+    for i = 1, 6 do
+        ring:pushfront(i)
+    end
+    assert(ring:sub(2, 4):concat(",") == "5,4,3")
+    assert(#collections.Vec():sub() == 0)
+end
+
+-- `find(value, init)` gives the first position holding `value` from `init` on, counting from the end when it's negative
+do
+    const letters = collections.Vec("a", "b", "c", "d")
+    assert(letters:find("c") == 3 and letters:find("z") == nil and letters:find("a", 2) == nil)
+    assert(letters:find("d", -1) == 4 and letters:find(1) == nil)
+
+    const numbers = collections.Vec(1, 0 / 0, -0, 2)
+    assert(numbers:find(0) == 3 and numbers:find(0 / 0) == nil and numbers:find(2, -2) == 4)
+
+    const points = collections.Vec(Point { x = 1 })
+    const point = Point { x = 1 }
+    assert(points:find(point) == nil)
+    points:push(point)
+    assert(points:find(point) == 2)
+end
+
+-- a container whose element type is a trait takes objects of every class implementing it
+trait Pet
+    expect function name(self): string
+end
+
+class Cat implements Pet
+    public function name(self): string
+        return "cat"
+    end
+end
+
+class Dog implements Pet
+    public function name(self): string
+        return "dog"
+    end
+end
+
+class Rock
+end
+
+do
+    const pets = collections.Vec.of(Pet, Cat(), Dog())
+    assert(pets.type == Pet and #pets == 2)
+    pets:push(Cat())
+    raises(function()
+        pets:push(Rock())
+    end, "this Vec can only accept objects implementing 'Pet', but you passed a 'Rock' object")
+
+    const names = {}
+    for _, pet in pets do
+        table.insert(names, pet:name())
+    end
+    assert(table.concat(names, ",") == "cat,dog,cat")
+
+    const cat = Cat()
+    assert(pets:find(cat) == nil)
+    pets:push(cat)
+    assert(pets:find(cat) == 4 and pets:sub(4, 4):at(1) == cat and pets:sub(4, 4).type == Pet)
+
+    const queue = collections.VecDeque.presized(3, Dog(), Pet)
+    assert(#queue == 3 and queue.type == Pet)
+    queue:pushfront(Cat())
+    assert(queue:front():name() == "cat")
 end
 
 return "OK"

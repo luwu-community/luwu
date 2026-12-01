@@ -828,11 +828,21 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
     if (kind == LUWU_BUILTIN_ERR_UNEXPECTEDTYPE)
     {
         luaL_addstring(b, ", but got ");
-        // a missing argument is `none`
+        // a missing argument is `none`, and a container is named with what it holds
+        bool container = ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
         if (ttissymnone(value))
+        {
             luaL_addstring(b, "nothing");
+        }
+        else if (container)
+        {
+            luaL_addstring(b, "a ");
+            luaR_addcontainertype(b, objectvalue(value));
+        }
         else
+        {
             addtypename(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
+        }
         return;
     }
     if (kind == LUWU_BUILTIN_ERR_NAN)

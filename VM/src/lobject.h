@@ -949,10 +949,16 @@ typedef struct LuauStorage
 // the block's `elementtag` is the tag of every entry.
 #define LUAR_SLOT_PAYLOAD 3
 
+// Luwu collections: the slotshift of a block whose entries have the tag `tag`
+inline uint8_t luaR_slotshiftfortag(uint8_t tag)
+{
+    return tag == LUA_TNUMBER || tag == LUA_TSTRING ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
+}
+
 // Luwu collections: the slotshift of a block whose first value is `value`
 inline uint8_t luaR_slotshiftfor(const TValue* value)
 {
-    return ttisnumber(value) || ttisstring(value) ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
+    return luaR_slotshiftfortag(uint8_t(ttype(value)));
 }
 
 // Luwu collections: the member of a builtin container that points to its LuauStorage

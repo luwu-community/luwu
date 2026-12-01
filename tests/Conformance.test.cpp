@@ -4816,6 +4816,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -4871,6 +4872,7 @@ TEST_CASE("Collections")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -4903,6 +4905,7 @@ TEST_CASE("OptionAndResult")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -4917,6 +4920,7 @@ TEST_CASE("CollectionsFastPaths")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},

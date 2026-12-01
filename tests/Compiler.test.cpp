@@ -12933,6 +12933,7 @@ TEST_CASE("BundleLiteralKeysAreReadFromRegisters")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
     };

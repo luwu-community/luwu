@@ -170,6 +170,16 @@ do
     end, "this VecDeque can only accept bundles of 2 values, but you passed a 'Some' object")
 end
 
+-- a container method that only takes some element types raises `Error.UnexpectedType` about `self`
+do
+    const tables = collections.Vec({})
+    const result = try tables:concat()
+    const e = result.error
+    assert(class.isinstance(e, Error.UnexpectedType) and e.expected == "Vec of strings or numbers")
+    assert(e.context.functionname == "Vec:concat" and e.context.argument == "self" and e.context.value == tables)
+    assert(tostring(e) == "Vec:concat: expected 'self' to be a Vec of strings or numbers, but got a Vec of tables")
+end
+
 -- `v.type` is an option: `none` until the first value fixes the element type, then `Some` of it
 do
     const words = collections.Vec()

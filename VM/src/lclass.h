@@ -496,6 +496,10 @@ LUAI_FUNC int luaR_fieldsinit(lua_State* L);
 // shows it: strings quoted, everything else as `tostring` gives it
 LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
 
+// Luwu collections: adds what `container`, a `Vec` or `VecDeque`, holds to `b`: "Vec of strings", or "Vec" before its
+// first value
+LUAI_FUNC void luaR_addcontainertype(struct luaL_Strbuf* b, const LuauObject* container);
+
 // Luwu try expressions: a new `Some`, `Ok` or `Err` (`kind`) holding `value`, for the C API and `try`. Raises if the
 // library isn't open.
 LUAI_FUNC LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* value);
@@ -563,7 +567,8 @@ LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra);
 LUAI_FUNC int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams);
 
 // Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the
-// object's storage kind and leaves the storage member nil. Native code reads light userdata there as a block.
+// object's storage kind and leaves the storage member nil, and `presized` may put a size there. Native code reads light
+// userdata there as a block.
 LUAU_FORCEINLINE LuauStorage* luaR_storage(LuauObject* object)
 {
     if ((object->storagekind & LUAR_STORAGE_CONTAINER) == 0)
