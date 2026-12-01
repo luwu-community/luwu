@@ -969,34 +969,38 @@ l_noret luaG_notyieldableerror(lua_State* L)
     luaG_raiseerror(L, LUWU_BUILTIN_ERR_NOTYIELDABLE, 0, LUWU_ERRORAT_RUNNING, NULL, 0);
 }
 
-l_noret luaG_argumenterror(lua_State* L, int narg, const char* fname, const char* extramsg)
+// The context of an error about argument `narg` of the function `fname`: its position and value, with no label
+static void setargumentcontext(lua_State* L, TValue* fields, int narg, const char* fname)
 {
-    TValue fields[4];
-    const TValue* value = luaA_toobject(L, narg);
-    setoptionalobj(L, &fields[0], value);
-    setsvalue(L, &fields[1], luaS_new(L, extramsg));
-    setnvalue(&fields[2], narg);
-    setoptionalstring(L, &fields[3], fname ? luaS_new(L, fname) : NULL);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDARGUMENT, 0, LUWU_ERRORAT_CALLER, fields, 4);
-}
-
-l_noret luaG_unexpectedtypeerror(lua_State* L, int narg, const char* fname, const char* tname)
-{
-    TValue fields[4];
-    setsvalue(L, &fields[0], luaS_new(L, tname));
+    setoptionalstring(L, &fields[LUWU_CONTEXT_FUNCTIONNAME], fname ? luaS_new(L, fname) : NULL);
+    setnvalue(&fields[LUWU_CONTEXT_ARGUMENT], narg);
+    setnilvalue(&fields[LUWU_CONTEXT_LABEL]);
     // a missing argument is `none`, which tells it from a nil one
     const TValue* value = luaA_toobject(L, narg);
     if (value)
     {
-        setobj(L, &fields[1], value);
+        setobj(L, &fields[LUWU_CONTEXT_VALUE], value);
     }
     else
     {
-        setsymnonevalue(&fields[1]);
+        setsymnonevalue(&fields[LUWU_CONTEXT_VALUE]);
     }
-    setnvalue(&fields[2], narg);
-    setoptionalstring(L, &fields[3], fname ? luaS_new(L, fname) : NULL);
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNEXPECTEDTYPE, 0, LUWU_ERRORAT_CALLER, fields, 4);
+}
+
+l_noret luaG_argumenterror(lua_State* L, int narg, const char* fname, const char* extramsg)
+{
+    TValue fields[LUWU_CONTEXT__COUNT + 1];
+    setargumentcontext(L, fields, narg, fname);
+    setsvalue(L, &fields[LUWU_CONTEXT__COUNT], luaS_new(L, extramsg));
+    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDARGUMENT, 0, LUWU_ERRORAT_CALLER, fields, LUWU_CONTEXT__COUNT + 1);
+}
+
+l_noret luaG_unexpectedtypeerror(lua_State* L, int narg, const char* fname, const char* tname)
+{
+    TValue fields[LUWU_CONTEXT__COUNT + 1];
+    setargumentcontext(L, fields, narg, fname);
+    setsvalue(L, &fields[LUWU_CONTEXT__COUNT], luaS_new(L, tname));
+    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNEXPECTEDTYPE, 0, LUWU_ERRORAT_CALLER, fields, LUWU_CONTEXT__COUNT + 1);
 }
 
 l_noret luaG_assertionerror(lua_State* L, const TValue* message)

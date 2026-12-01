@@ -4883,11 +4883,12 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         }
 
         bool isGlobal = kind == LUWU_BUILTIN_SOME || kind == LUWU_BUILTIN_OK || kind == LUWU_BUILTIN_ERR;
-        bool isErrorVariant = kind >= LUWU_BUILTIN_ERR_FIRST && kind <= LUWU_BUILTIN_ERR_LAST;
+        // `Error.Context` is in `Error` without being a variant
+        bool inError = kind == LUWU_BUILTIN_ERRORCONTEXT || (kind >= LUWU_BUILTIN_ERR_FIRST && kind <= LUWU_BUILTIN_ERR_LAST);
         std::optional<Luau::TypeId> declared;
         if (isGlobal)
             declared = Luau::getGlobalBinding(frontend.globals, name.c_str());
-        else if (isErrorVariant)
+        else if (inError)
             declared = declaredClassValue(errors, name.substr(strlen("Error.")));
         else
             declared = declaredClassValue(library, name);
@@ -4942,6 +4943,8 @@ TEST_CASE("TryExpressions")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        // an `Error.Context`'s argument can be a `.(name, position)` bundle
+        {FFlag::DebugLuwuBundles, true},
     };
 
     runConformance("try.luwu");

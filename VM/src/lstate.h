@@ -211,9 +211,11 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR,
     // Luwu class reflection: `class.Member`
     LUWU_BUILTIN_CLASSMEMBER,
+    // Luwu structured runtime errors: `Error.Context`, what an error is about, which isn't a variant
+    LUWU_BUILTIN_ERRORCONTEXT,
     // Luwu structured runtime errors: the variants of the global `Error`, in the order of kErrorVariants in
     // lresultlib.cpp. The VM raises the ones up to LUWU_BUILTIN_ERR_STACKOVERFLOW, the libraries the ones up to
-    // LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT, and the rest are for user code.
+    // LUWU_BUILTIN_ERR_POSITIVE, and the rest are for user code.
     LUWU_BUILTIN_ERR_RUNTIME,
     LUWU_BUILTIN_ERR_NOTINDEXABLE,
     LUWU_BUILTIN_ERR_INVALIDKEY,
@@ -231,6 +233,10 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR_UNDERFLOW,
     LUWU_BUILTIN_ERR_CANNOTBEPARSED,
     LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT,
+    LUWU_BUILTIN_ERR_NAN,
+    LUWU_BUILTIN_ERR_INFINITE,
+    LUWU_BUILTIN_ERR_NEGATIVE,
+    LUWU_BUILTIN_ERR_POSITIVE,
     LUWU_BUILTIN_ERR_UNREACHABLE,
     LUWU_BUILTIN_ERR_UNIMPLEMENTED,
     LUWU_BUILTIN_ERR_UNSUPPORTED,
@@ -271,8 +277,22 @@ enum LuwuNameKind
     LUWU_NAME_METHOD,
 };
 
-// Luwu structured runtime errors: the most positions a variant raised through the error record has
-#define LUWU_ERROR_MAXFIELDS 4
+// Luwu structured runtime errors: the fields of an `Error.Context`. A variant that takes a context has it as its first
+// position, and the error record holds the context's fields there in this order, followed by the variant's other
+// positions.
+enum LuwuContextField
+{
+    LUWU_CONTEXT_FUNCTIONNAME,
+    LUWU_CONTEXT_ARGUMENT,
+    LUWU_CONTEXT_VALUE,
+    LUWU_CONTEXT_LABEL,
+
+    LUWU_CONTEXT__COUNT
+};
+
+// Luwu structured runtime errors: the most positions a variant raised through the error record has, with a context's
+// fields counted one by one (OutOfRange's context, min and max)
+#define LUWU_ERROR_MAXFIELDS (LUWU_CONTEXT__COUNT + 2)
 
 // Luwu structured runtime errors: an error the VM or a library raised, recorded instead of formatted. The raise site
 // fills it and throws a sentinel (luaG_iserrorrecord). The catch decides what the error becomes: `pcall` and the other
