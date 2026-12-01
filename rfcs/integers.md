@@ -334,6 +334,10 @@ to raising errors at runtime in Luwu vs. Luau.
 We add namespaces for each supported mode as objects of a builtin class `Mode`, exposed as `integer.Mode`.
 We chose to call this class `Mode` instead of `IntegerLibrary` or `IntegerMode` to prevent stuttering.
 
+A mode's `min` and `max` are the smallest and largest integers of that mode, such as `integer.u8.max == 255u8`. An `int`
+has no limit, so `integer.dynamic.min` and `integer.dynamic.max` are the smallest and largest `int` stored inline
+(`-9223372036854775808int` and `9223372036854775807int`). Past them, an `int` is a bigint.
+
 Although field access is fast, we further optimize field access on `Mode` through the `integer` library to be constant loads in safeenv
 (sandboxed mode) when the `integer` library isn't shadowed.
 
