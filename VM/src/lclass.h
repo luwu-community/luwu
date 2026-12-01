@@ -273,6 +273,12 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
  */
 LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait);
 
+/*
+ * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks luaR_implementtraits left pending, given the
+ * finished class (LBC_NEWCLASSMEMBER_IMPLEMENTED). May run any code.
+ */
+LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, LuauClass* classdef);
+
 /**
  * Luwu Traits (rfcs/classes/traits.md): a read through the trait value `trait` of a name it has no member of: its copy of a
  * needed trait's `inherit(traits)` member, resolving the copies first. Checks access against `cl`, and raises the
@@ -502,10 +508,6 @@ LUAI_FUNC LuauObject* luaR_checknativeself(lua_State* L, const LuauClass* classd
 // argument for it stays nil.
 LUAI_FUNC int luaR_fieldsinit(lua_State* L);
 
-// Luwu builtin classes: pops the value on top of the stack and adds it to `b` the way a constructor call in `__tostring`
-// shows it: strings quoted, everything else as `tostring` gives it
-LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
-
 // Luwu try expressions: a new `Some`, `Ok` or `Err` (`kind`) holding `value`, for the C API and `try`. Raises if the
 // library isn't open.
 LUAI_FUNC LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* value);
@@ -552,21 +554,40 @@ LUAI_FUNC bool luaR_methodchecksself(const TValue* fn);
  * false otherwise. The loop calls neither `__iter` nor anything per step: `ra` becomes a boolean, which FORGLOOP hands
  * to luaR_collectionnext, and `ra + 1` the container. `ra + 2` is the loop's state:
  *  - a `Vec` or `VecDeque` gets `ra` = true and the number of entries visited, as light userdata like a table loop's
- *    index (luaR_storagenext);
+ *    index (luaR_storagenext). `ra`'s extra field is the group size, 1 except for `v:groups(n)`, and negative for
+ *    `v:groups(n, true)`. A `groups` loop raises here when its container doesn't split into whole groups;
  *  - an `OrderedMap` gets `ra` = false and the previous key, nil at the start. `ra`'s extra field keeps that key's
  *    position, so a step only looks the key up when the entry there changed.
  */
 LUAI_FUNC bool luaR_collectionprep(lua_State* L, StkId ra);
 
 /**
- * Luwu collections: one step of a loop luaR_collectionprep set up. Writes the next key and value to `ra + 3` and
- * `ra + 4` and updates the state in `ra + 2`, or returns false at the end. It visits what `__iter` would, and raises the
- * same errors.
+ * Luwu collections: one step of a loop luaR_collectionprep set up. Writes the next key and values to the loop's `aux`
+ * variables from `ra + 3` on, nil past what it has, and updates the state in `ra + 2`, or returns false at the end. It
+ * visits what `__iter` would, and raises the same errors.
  */
-LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra);
+LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra, int aux);
+
+/**
+ * Luwu collections: the builtin `bfid` (LBF_VEC_PUSH to LBF_VECDEQUE_BACK) for a method call on `arg0`, with the
+ * builtin's usual arguments. It runs the method's fast method when `arg0` is an object of the builtin class that has
+ * it, and returns -1 for anything else, so the call falls back to the method lookup.
+ */
+LUAI_FUNC int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams);
+
+// Luwu builtin classes: pops the value on top of the stack and adds it to `b` the way a constructor call in `__tostring`
+// shows it: strings quoted, everything else as `tostring` gives it
+LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
+
+// Luwu collections: adds how an error names the type of `value` to `b`: "a number", "nil", "nothing" for `none`, "a
+// bundle of 2 values", "a Vec of strings"
+LUAI_FUNC void luaR_addvaluetype(struct luaL_Strbuf* b, const TValue* value);
+// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object"
+LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
 
 // Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the
-// object's storage kind and leaves the storage member nil. Native code reads light userdata there as a block.
+// object's storage kind and leaves the storage member nil, and `presized` may put a size there. Native code reads light
+// userdata there as a block.
 LUAU_FORCEINLINE LuauStorage* luaR_storage(LuauObject* object)
 {
     if ((object->storagekind & LUAR_STORAGE_CONTAINER) == 0)
@@ -581,17 +602,17 @@ LUAU_FORCEINLINE const LuauStorage* luaR_storage(const LuauObject* object)
     return luaR_storage(const_cast<LuauObject*>(object));
 }
 
-// Luwu collections: the size of a storage block with `capacity` slots
-LUAU_FORCEINLINE size_t luaR_storagesize(uint32_t capacity)
+// Luwu collections: the size of a storage block with `capacity` slots of 1 << `slotshift` bytes
+LUAU_FORCEINLINE size_t luaR_storagesize(uint32_t capacity, uint8_t slotshift)
 {
-    return offsetof(LuauStorage, items) + size_t(capacity) * sizeof(TValue);
+    return offsetof(LuauStorage, items) + (size_t(capacity) << slotshift);
 }
 
 // The memory `object` holds: its allocation and its storage block (luaR_storage), if it has one
 LUAU_FORCEINLINE size_t luaR_objectmemory(const LuauObject* object)
 {
     const LuauStorage* storage = luaR_storage(object);
-    return luaR_objectallocsize(object) + (storage ? luaR_storagesize(storage->capacity) : 0);
+    return luaR_objectallocsize(object) + (storage ? luaR_storagesize(storage->capacity, storage->slotshift) : 0);
 }
 
 // Luwu bundles: whether `object` is a bundle
@@ -612,17 +633,70 @@ LUAU_FORCEINLINE const LuauBundleKey* luaR_bundlekey(const LuauObject* object)
     return luaR_bundlekey(const_cast<LuauObject*>(object));
 }
 
-// Luwu collections: the slot of the entry `offset` places from the front of a `Vec` or `VecDeque`
-LUAU_FORCEINLINE TValue* luaR_storageentry(LuauStorage* storage, uint32_t offset)
+// Luwu collections: the address of slot `slot` (not an entry's position: see luaR_storageslot)
+LUAU_FORCEINLINE char* luaR_slotaddress(LuauStorage* storage, uint32_t slot)
 {
-    LUAU_ASSERT(offset < storage->count);
-    return &storage->items[(storage->head + offset) & (storage->capacity - 1)];
+    return reinterpret_cast<char*>(storage->items) + (size_t(slot) << storage->slotshift);
 }
 
-// Luwu collections: one step of a loop over a `Vec` or `VecDeque`, the case of luaR_collectionnext that FORGLOOP runs
-// inline
-LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, LuauObject* container, StkId ra)
+// Luwu collections: the slot of the entry `offset` places from the front of a `Vec` or `VecDeque`, which may be past the
+// last entry
+LUAU_FORCEINLINE uint32_t luaR_storageslot(const LuauStorage* storage, uint32_t offset)
 {
+    LUAU_ASSERT(offset < storage->capacity);
+    return (storage->head + offset) & (storage->capacity - 1);
+}
+
+// Luwu collections: copies the entry `offset` places from the front to `out`. A payload gets the block's element tag.
+LUAU_FORCEINLINE void luaR_storageread(LuauStorage* storage, uint32_t offset, TValue* out)
+{
+    LUAU_ASSERT(offset < storage->count);
+    const char* slot = luaR_slotaddress(storage, luaR_storageslot(storage, offset));
+    switch (storage->slotshift)
+    {
+    case LUAR_SLOT_PAYLOAD:
+        memcpy(&out->value, slot, sizeof(out->value.gc));
+        out->tt = storage->elementtag;
+        break;
+    default:
+        LUAU_ASSERT(storage->slotshift == LUAR_SLOT_TVALUE);
+        // note: a plain copy, since setobj needs lgc.h
+        *out = *reinterpret_cast<const TValue*>(slot);
+        break;
+    }
+}
+
+// Luwu collections: stores `value`, which has the element type, in slot `slot`. The caller runs the GC barrier.
+LUAU_FORCEINLINE void luaR_storagewrite(LuauStorage* storage, uint32_t slot, const TValue* value)
+{
+    char* address = luaR_slotaddress(storage, slot);
+    switch (storage->slotshift)
+    {
+    case LUAR_SLOT_PAYLOAD:
+        memcpy(address, &value->value, sizeof(value->value.gc));
+        break;
+    default:
+        LUAU_ASSERT(storage->slotshift == LUAR_SLOT_TVALUE);
+        *reinterpret_cast<TValue*>(address) = *value;
+        break;
+    }
+}
+
+// Luwu collections: the string in the payload slot `slot` of a block of strings
+LUAU_FORCEINLINE TString* luaR_slotstring(LuauStorage* storage, uint32_t slot)
+{
+    LUAU_ASSERT(storage->slotshift == LUAR_SLOT_PAYLOAD && storage->elementtag == LUA_TSTRING);
+    TString* string;
+    memcpy(&string, luaR_slotaddress(storage, slot), sizeof(string));
+    return string;
+}
+
+// Luwu collections: one step of a plain loop over a `Vec` or `VecDeque`, the case of luaR_collectionnext that FORGLOOP
+// runs inline: `ra`'s extra field is 1 (`v:groups(n)` loops step in luaR_collectionnext). The loop's `aux` variables
+// get the position and the entry, and nil past them.
+LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, LuauObject* container, StkId ra, int aux)
+{
+    LUAU_ASSERT(ra->extra[0] == 1);
     LuauStorage* storage = luaR_storage(container);
     uint32_t visited = uint32_t(reinterpret_cast<uintptr_t>(pvalue(ra + 2)));
     if (!storage || visited >= storage->count)
@@ -631,8 +705,9 @@ LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, LuauObject* container, StkI
     // Like a table loop's index, so native code can update only the low 32 bits
     setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(visited + 1)), LU_TAG_ITERATOR);
     setnvalue(ra + 3, double(visited + 1));
-    // note: a plain copy, since setobj2s needs lgc.h
-    *(ra + 4) = *luaR_storageentry(storage, visited);
+    luaR_storageread(storage, visited, ra + 4);
+    for (int i = 2; i < aux; ++i)
+        setnilvalue(ra + 3 + i);
     return true;
 }
 

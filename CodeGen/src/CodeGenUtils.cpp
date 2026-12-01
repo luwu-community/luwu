@@ -147,12 +147,7 @@ bool forgLoopNodeIter(lua_State* L, LuaTable* h, int index, TValue* ra)
 // One step of a loop over a builtin container: 1 to repeat, 0 at the end
 static int forgLoopCollection(lua_State* L, TValue* ra, int aux)
 {
-    if (!luaR_collectionnext(L, ra))
-        return 0;
-
-    for (int i = 2; i < aux; ++i)
-        setnilvalue(ra + 3 + i);
-    return 1;
+    return luaR_collectionnext(L, ra, aux) ? 1 : 0;
 }
 
 /*
@@ -992,6 +987,8 @@ const Instruction* executeFORGPREP(lua_State* L, const Instruction* pc, StkId ba
         bool collection = false;
         if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && ttisobject(ra)))
         {
+            // a `v:groups(n)` loop raises when its container doesn't split into whole groups
+            VM_PROTECT_PC();
             collection = luaR_collectionprep(L, ra);
             fn = collection ? NULL : luaT_gettmbyobj(L, ra, TM_ITER);
             // if the metamethod is not present, error.
@@ -1193,6 +1190,13 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
     if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
     {
         VM_PROTECT(luaR_resolvetraitcopies(L, classvalue(ra)));
+        return pc;
+    }
+
+    // Luwu Traits (rfcs/classes/traits.md): the `__implemented` hooks of the class's traits
+    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
+    {
+        VM_PROTECT(luaR_runimplementedhooks(L, classvalue(ra)));
         return pc;
     }
 
