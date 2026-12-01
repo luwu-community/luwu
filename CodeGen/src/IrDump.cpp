@@ -407,8 +407,8 @@ const char* getCmdName(IrCmd cmd)
         return "LOAD_STORAGE_INT";
     case IrCmd::STORE_STORAGE_INT:
         return "STORE_STORAGE_INT";
-    case IrCmd::LOAD_STORAGE_INTEGER:
-        return "LOAD_STORAGE_INTEGER";
+    case IrCmd::COPY_STORAGE_ENTRY:
+        return "COPY_STORAGE_ENTRY";
     case IrCmd::STORE_STORAGE_INTEGER:
         return "STORE_STORAGE_INTEGER";
     case IrCmd::GET_STORAGE_ENTRY_ADDR:

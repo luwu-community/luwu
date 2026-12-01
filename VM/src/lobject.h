@@ -952,7 +952,15 @@ typedef struct LuauStorage
     uint8_t elementtag;
     // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM, and the IntegerMode when it's LUAR_STORAGE_INTEGER
     uint8_t elementenum;
+    // Always 0: native code reads it with `elementenum` (StorageOps::mode in IrTranslation.cpp)
     uint8_t padding;
+    // Luwu Integers (rfcs/integers.md): the buffers `buffer` made that share these bytes. While there are any, the
+    // container copies the block before changing its bytes (luaR_unshare).
+    uint32_t views;
+    // Whether the container let go of the block while views still shared it: the last view frees it
+    uint8_t abandoned;
+    // The memory category the block was allocated in, for the view that frees it
+    uint8_t memcat;
     struct LuauClass* elementclass;
     // `capacity` TValues, or `capacity` integers of 1 << slotshift bytes each
     TValue items[1];

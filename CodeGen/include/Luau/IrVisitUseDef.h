@@ -77,6 +77,9 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
     case IrCmd::GET_CACHED_IMPORT:
         visitor.def(OP_A(inst));
         break;
+    case IrCmd::COPY_STORAGE_ENTRY:
+        visitor.def(OP_A(inst));
+        break;
     case IrCmd::CONCAT:
         visitor.useRange(vmRegOp(OP_A(inst)), function.uintOp(OP_B(inst)));
 

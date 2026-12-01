@@ -702,6 +702,19 @@ of a `Vec` of `u8` back as a string. Converting either way is a single copy.
 `buffer.tostring(b)` and `tostring(b)` differ for buffers. `push`, `at` and `get` on these vectors are builtin fast
 methods with native code lowering, like the integer methods.
 
+`v:buffer()` gives a frozen buffer over the bytes of a `Vec` or `VecDeque` of sized integers without copying them, in
+little-endian order for the wider modes. Changing the container afterwards copies its bytes first and leaves the buffer
+as it was. You can build bytes in a `Vec` and hand them to code that takes a buffer at no cost:
+
+```luwu
+const packet = Vec.from("GET /index.html")
+packet:push(0x0a_u8)
+send(packet:buffer()) -- any function that takes a buffer
+```
+
+Calling it on a container of anything else raises. An empty container with no element type gives an empty buffer. Going
+the other way, `Vec.from(b)` copies the buffer's bytes.
+
 A `buffer` is still the type for data with a layout of mixed widths, like a file header or a network packet. A list of
 bytes that grows, shrinks and gets iterated is a `Vec<integer.u8>`.
 

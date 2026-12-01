@@ -78,6 +78,8 @@
 //   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost: a varint count,
 //   then per range the varints start pc, end pc (exclusive) and handler pc, and a byte for the target register.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
+//   Luwu collections: LBF_VEC_PUSH to LBF_VECDEQUE_BACK, the `Vec` and `VecDeque` method builtins.
+//   Luwu Integers (rfcs/integers.md): LBF_INTEGER_MODE, LBF_INTEGER_CAST, and LBF_INTEGER_BAND to LBF_INTEGER_BSWAP.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -1129,9 +1131,42 @@ enum LuauBuiltinFunction
     LBF_BUNDLE_PACK,
     LBF_BUNDLE_UNPACK,
 
+    // Luwu collections: `Vec` and `VecDeque` methods (Luau/CollectionMethods.h). FASTCALL names the receiver's
+    // register, and the builtin runs only for a receiver of the builtin class; anything else falls back to the method
+    // call.
+    LBF_VEC_PUSH,
+    LBF_VEC_POP,
+    LBF_COLLECTION_AT,
+    LBF_COLLECTION_GET,
+    LBF_COLLECTION_SET,
+    LBF_VECDEQUE_PUSHBACK,
+    LBF_VECDEQUE_PUSHFRONT,
+    LBF_VECDEQUE_POPBACK,
+    LBF_VECDEQUE_POPFRONT,
+    LBF_VECDEQUE_FRONT,
+    LBF_VECDEQUE_BACK,
+
     // Luwu Integers (rfcs/integers.md): `integer.mode(i)` and `integer.cast(from, mode)` without a call frame
     LBF_INTEGER_MODE,
     LBF_INTEGER_CAST,
+
+    // Luwu Integers (rfcs/integers.md): the bit functions of the `integer` library and the same methods of integers
+    // (`integer.bxor(a, b)` and `a:bxor(b)`). A method call names the receiver's register, and anything but an integer
+    // falls back to the method call.
+    LBF_INTEGER_BAND,
+    LBF_INTEGER_BOR,
+    LBF_INTEGER_BXOR,
+    LBF_INTEGER_BNOT,
+    LBF_INTEGER_LSHIFT,
+    LBF_INTEGER_RSHIFT,
+    LBF_INTEGER_LROTATE,
+    LBF_INTEGER_RROTATE,
+    LBF_INTEGER_BTEST,
+    LBF_INTEGER_EXTRACT,
+    LBF_INTEGER_COUNTLZ,
+    LBF_INTEGER_COUNTRZ,
+    LBF_INTEGER_POPCOUNT,
+    LBF_INTEGER_BSWAP,
 };
 
 // Capture type, used in LOP_CAPTURE

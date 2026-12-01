@@ -3089,67 +3089,72 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.add(inst.regA64, inst.regA64, uint16_t(offsetof(LuauStorage, items)));
         break;
     }
-    case IrCmd::LOAD_STORAGE_INTEGER:
+    case IrCmd::COPY_STORAGE_ENTRY:
     {
-        // Luwu Integers (rfcs/integers.md): see the X64 lowering
-        RegisterA64 storage = regOp(OP_A(inst));
+        // Luwu collections: see the X64 lowering (emitCopyStorageEntry)
+        RegisterA64 storage = regOp(OP_B(inst));
         RegisterA64 slot = regs.allocTemp(KindA64::w);
         RegisterA64 mode = regs.allocTemp(KindA64::w);
         RegisterA64 address = regs.allocTemp(KindA64::x);
-        inst.regA64 = regs.allocReg(KindA64::x, index);
-        RegisterA64 resultw = castReg(KindA64::w, inst.regA64);
-        Label words;
-        Label dwords;
-        Label qwords;
+        RegisterA64 value = regs.allocTemp(KindA64::x);
+        RegisterA64 valuew = castReg(KindA64::w, value);
+        RegisterA64 boxed = regs.allocTemp(KindA64::q);
+        Label integers;
+        Label store;
         Label done;
 
-        // Loads the slot at `address`, sign-extended for the signed modes, which are odd
-        auto loadWidth = [&](int shift)
-        {
-            Label zeroExtend;
-            build.add(address, address, slot, shift); // implicit uxtw
-            build.tbz(mode, 0, zeroExtend);
-            if (shift == 0)
-                build.ldrsb(inst.regA64, mem(address));
-            else if (shift == 1)
-                build.ldrsh(inst.regA64, mem(address));
-            else
-                build.ldrsw(inst.regA64, mem(address));
-            build.b(done);
-            build.setLabel(zeroExtend);
-            if (shift == 0)
-                build.ldrb(resultw, mem(address));
-            else if (shift == 1)
-                build.ldrh(resultw, mem(address));
-            else
-                build.ldr(resultw, mem(address));
-            build.b(done);
-        };
-
-        emitStorageSlot(slot, storage, OP_B(inst), mode);
+        emitStorageSlot(slot, storage, OP_C(inst), mode);
         build.add(address, storage, uint16_t(offsetof(LuauStorage, items)));
         build.ldrb(mode, mem(storage, offsetof(LuauStorage, slotshift)));
-        build.cmp(mode, uint16_t(1));
-        build.b(ConditionA64::Equal, words);
-        build.cmp(mode, uint16_t(2));
-        build.b(ConditionA64::Equal, dwords);
-        build.cmp(mode, uint16_t(3));
-        build.b(ConditionA64::Equal, qwords);
-        build.ldrb(mode, mem(storage, offsetof(LuauStorage, elementenum)));
-        loadWidth(0);
+        build.cmp(mode, uint16_t(LUAR_SLOT_TVALUE));
+        build.b(ConditionA64::NotEqual, integers);
+        build.add(address, address, slot, kTValueSizeLog2); // implicit uxtw
+        build.ldr(boxed, mem(address));
+        build.str(boxed, tempAddr(OP_A(inst), 0));
+        build.b(done);
 
-        build.setLabel(words);
+        // One compare per mode, the byte modes first
+        build.setLabel(integers);
         build.ldrb(mode, mem(storage, offsetof(LuauStorage, elementenum)));
-        loadWidth(1);
-
-        build.setLabel(dwords);
-        build.ldrb(mode, mem(storage, offsetof(LuauStorage, elementenum)));
-        loadWidth(2);
+        const IntegerMode kModes[] = {IntegerMode_U8, IntegerMode_I8, IntegerMode_U16, IntegerMode_I16, IntegerMode_U32, IntegerMode_I32};
+        for (IntegerMode load : kModes)
+        {
+            Label next;
+            int shift = load <= IntegerMode_U8 ? 0 : load <= IntegerMode_U16 ? 1 : 2;
+            build.cmp(mode, uint16_t(load));
+            build.b(ConditionA64::NotEqual, next);
+            build.add(address, address, slot, shift); // implicit uxtw
+            if (isUnsignedIntegerMode(load))
+            {
+                if (shift == 0)
+                    build.ldrb(valuew, mem(address));
+                else if (shift == 1)
+                    build.ldrh(valuew, mem(address));
+                else
+                    build.ldr(valuew, mem(address));
+            }
+            else
+            {
+                if (shift == 0)
+                    build.ldrsb(value, mem(address));
+                else if (shift == 1)
+                    build.ldrsh(value, mem(address));
+                else
+                    build.ldrsw(value, mem(address));
+            }
+            build.b(store);
+            build.setLabel(next);
+        }
 
         // a u64 is the same 8 bytes as an i64
-        build.setLabel(qwords);
         build.add(address, address, slot, 3); // implicit uxtw
-        build.ldr(inst.regA64, mem(address));
+        build.ldr(value, mem(address));
+
+        build.setLabel(store);
+        build.str(value, tempAddr(OP_A(inst), offsetof(TValue, value)));
+        build.str(mode, tempAddr(OP_A(inst), offsetof(TValue, extra)));
+        build.mov(mode, LUA_TINTEGER);
+        build.str(mode, tempAddr(OP_A(inst), offsetof(TValue, tt)));
         build.setLabel(done);
         break;
     }

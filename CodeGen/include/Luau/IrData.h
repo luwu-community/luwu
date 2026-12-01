@@ -764,11 +764,12 @@ enum class IrCmd : uint8_t
     // B: int
     GET_STORAGE_ENTRY_ADDR,
 
-    // Luwu Integers (rfcs/integers.md): load the unboxed integer `B` places from the front of a storage block whose
-    // slots are integers (LuauStorage::slotshift), sign- or zero-extended by its element mode
-    // A: pointer (LuauStorage)
-    // B: int
-    LOAD_STORAGE_INTEGER,
+    // Luwu collections: copy the entry `C` places from the front of a storage block to a VM register. Luwu Integers
+    // (rfcs/integers.md): an unboxed integer (LuauStorage::slotshift) becomes an inline integer of the element mode.
+    // A: Rn
+    // B: pointer (LuauStorage)
+    // C: int
+    COPY_STORAGE_ENTRY,
 
     // Luwu Integers (rfcs/integers.md): store the low bytes of an integer `B` places from the front of a storage block
     // whose slots are integers

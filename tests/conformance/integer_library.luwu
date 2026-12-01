@@ -538,6 +538,62 @@ do
     assert(big:at(1) == 0x78_u8 and big:at(1000000) == 0x79_u8)
 end
 
+-- `v:buffer()` is a frozen buffer over a container's bytes without a copy. The container stays usable: its next
+-- change copies the bytes first, so the buffer keeps what it showed.
+do
+    const Vec = collections.Vec
+    const VecDeque = collections.VecDeque
+
+    const bytes = Vec.from("abc")
+    const view = bytes:buffer()
+    assert(buffer.tostring(view) == "abc")
+    assert(not pcall(buffer.writeu8, view, 0, 1))
+
+    -- every kind of change leaves the view alone, natively compiled pushes included
+    local function pushall(v, values)
+        for _, value in values do
+            v:push(value)
+        end
+    end
+    pushall(bytes, { 0x64_u8 })
+    bytes:set(1, 0x7a_u8)
+    assert(buffer.tostring(view) == "abc" and bytes:tostring() == "zbcd")
+    const second = bytes:buffer()
+    bytes:insert(1, 0x21_u8)
+    bytes:remove(2)
+    bytes:clear()
+    assert(buffer.tostring(view) == "abc" and buffer.tostring(second) == "zbcd" and #bytes == 0)
+
+    -- wider modes show their little-endian bytes
+    const words = Vec(0x0102_u16, 0x0304_u16)
+    const wordview = words:buffer()
+    assert(buffer.len(wordview) == 4 and buffer.readu16(wordview, 0) == 0x0102 and buffer.readu8(wordview, 2) == 0x04)
+
+    -- a ring that wraps around its block's end becomes one run first
+    const ring = VecDeque.from("cd")
+    ring:pushfront(0x62_u8)
+    ring:pushfront(0x61_u8)
+    assert(buffer.tostring(ring:buffer()) == "abcd")
+    ring:popfront()
+    assert(buffer.tostring(ring:buffer()) == "bcd")
+
+    -- views outlive their container, and an empty container gives an empty frozen buffer
+    local orphan = Vec.from("kept"):buffer()
+    collectgarbage()
+    assert(buffer.tostring(orphan) == "kept")
+    orphan = nil
+    collectgarbage()
+    assert(buffer.len(Vec():buffer()) == 0 and not pcall(buffer.writeu8, Vec():buffer(), 0, 1))
+
+    -- only containers of sized integers have bytes to show
+    assert(not pcall(function()
+        return Vec("a"):buffer()
+    end))
+    assert(not pcall(function()
+        return Vec(1int):buffer()
+    end))
+end
+
 -- methods are the library functions with the integer first
 do
     const size = 4096u64

@@ -1295,6 +1295,9 @@ static LuauStorage* newstorage(lua_State* L, LuauObject* container, const TValue
     storage->head = 0;
     storage->slotshift = slotshift;
     storage->padding = 0;
+    storage->views = 0;
+    storage->abandoned = 0;
+    storage->memcat = container->memcat;
     setelementtype(L, storage, first);
     setstorage(container, storage);
     if (storage->elementclass)
@@ -1325,10 +1328,27 @@ static LuauStorage* resizestorage(lua_State* L, LuauObject* container, uint32_t 
     return storage;
 }
 
+// Luwu Integers (rfcs/integers.md): the block of `container`, copied first when buffers from `buffer` share it, so
+// the views keep the bytes they had (copy-on-write). The shared block goes to the views, and the last one frees it.
+static LuauStorage* ownstorage(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage || storage->views == 0)
+        return storage;
+
+    size_t size = luaR_storagesize(storage->capacity, storage->slotshift);
+    LuauStorage* copy = static_cast<LuauStorage*>(luaM_new_(L, size, container->memcat));
+    memcpy(copy, storage, size);
+    copy->views = 0;
+    storage->abandoned = 1;
+    setstorage(container, copy);
+    return copy;
+}
+
 // The block of `container`, with room for `size` entries
 static LuauStorage* reservestorage(lua_State* L, LuauObject* container, uint32_t size)
 {
-    LuauStorage* storage = luaR_storage(container);
+    LuauStorage* storage = ownstorage(L, container);
     if (size <= storage->capacity)
         return storage;
     if (size > kMaxEntries)
@@ -1451,7 +1471,7 @@ static void addfront(lua_State* L, LuauObject* container, const NewEntries& entr
 // Empties `container` without changing its element type, and shrinks a grown block back
 static void clearstorage(lua_State* L, LuauObject* container)
 {
-    LuauStorage* storage = luaR_storage(container);
+    LuauStorage* storage = ownstorage(L, container);
     if (!storage)
         return;
 
@@ -1529,14 +1549,14 @@ static int entryatfast(lua_State* L, LuauObject* container, double position, Stk
 static bool fitsonemore(lua_State* L, LuauObject* container, StkId args, int nargs)
 {
     const LuauStorage* storage = luaR_storage(container);
-    return nargs == 1 && fitselement(L, storage, args) && storage->count < storage->capacity;
+    return nargs == 1 && fitselement(L, storage, args) && storage->count < storage->capacity && storage->views == 0;
 }
 
 // Whether a fast method can store `args + 1` at the position `args`
 static bool fitsset(lua_State* L, LuauObject* container, StkId args, int nargs)
 {
     return nargs >= 2 && ttisnumber(args) && isposition(nvalue(args), countof(container)) &&
-           fitselement(L, luaR_storage(container), args + 1);
+           fitselement(L, luaR_storage(container), args + 1) && luaR_storage(container)->views == 0;
 }
 
 // Luwu Integers (rfcs/integers.md): `Vec.from(t)` and `VecDeque.from(t)`. A table gives a container of its list's
@@ -1607,6 +1627,70 @@ static int bytestostring(lua_State* L, LuauObject* container)
         memcpy(out + first, storage->items, count - first);
     }
     luaL_pushresultsize(&b, count);
+    return 1;
+}
+
+// Luwu Integers (rfcs/integers.md): lets go of a buffer's share of the block `buffer` made it a view of
+static void releaseview(lua_State* L, void* data, size_t size, void* userdata)
+{
+    LuauStorage* storage = static_cast<LuauStorage*>(userdata);
+    LUAU_ASSERT(storage->views > 0);
+    storage->views--;
+    if (storage->views == 0 && storage->abandoned)
+        luaM_free_(L, storage, luaR_storagesize(storage->capacity, storage->slotshift), storage->memcat);
+}
+
+// Pushes a frozen buffer over `size` bytes at `data` that it doesn't own, with `release` run when it's collected. The
+// embedder API (lua_newexternalbuffer) has its own flag, which this doesn't need.
+static void pushview(lua_State* L, size_t size, void* data, void* userdata, lua_BufferFree release)
+{
+    luaC_threadbarrier(L);
+    Buffer* view = luaB_newexternalbuffer(L, size, data, userdata, release, LUA_BHOST_IMMUTABLE);
+    setbufvalue(L, L->top, view);
+    incr_top(L);
+}
+
+// Luwu Integers (rfcs/integers.md): `v:buffer()`, a frozen buffer over the bytes of a container of sized integers,
+// without copying them. The container copies its block on its next change instead (ownstorage).
+static int bufferview(lua_State* L, LuauObject* container)
+{
+    // before the view count goes up, so nothing can raise between that and the view taking its share
+    luaC_checkGC(L);
+
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+    {
+        // a buffer's data is never NULL: lua_tobuffer reads NULL as "not a buffer"
+        static char empty[1];
+        pushview(L, 0, empty, NULL, NULL);
+        return 1;
+    }
+
+    if (storage->slotshift == LUAR_SLOT_TVALUE)
+    {
+        luaL_Strbuf b;
+        luaL_buffinit(L, &b);
+        luaL_addstring(&b, "buffer() needs a ");
+        luaL_addstring(&b, getstr(container->lclass->name));
+        luaL_addstring(&b, " of sized integers, not one of ");
+        addtypeplural(&b, storage);
+        luaL_pushresult(&b);
+        luaL_error(L, "%s", lua_tostring(L, -1));
+    }
+
+    // A ring that wraps around the block's end is turned so its entries are one run
+    if (storage->head + storage->count > storage->capacity)
+    {
+        storage = ownstorage(L, container);
+        char* items = reinterpret_cast<char*>(storage->items);
+        std::rotate(items, luaR_slotaddress(storage, storage->head), luaR_slotaddress(storage, storage->capacity));
+        storage->head = 0;
+    }
+
+    // a failed allocation releases the share through releaseview
+    storage->views++;
+    size_t size = size_t(storage->count) << storage->slotshift;
+    pushview(L, size, luaR_slotaddress(storage, storage->head), storage, releaseview);
     return 1;
 }
 
@@ -1695,8 +1779,8 @@ static int vecdequeset(lua_State* L)
     LuauObject* dq = checkdeque(L, "set");
     luaL_checkany(L, 3);
     uint32_t position = checkposition(L, 2, countof(dq));
-    LuauStorage* storage = luaR_storage(dq);
-    checkelement(L, dq, storage, L->base + 2);
+    checkelement(L, dq, luaR_storage(dq), L->base + 2);
+    LuauStorage* storage = ownstorage(L, dq);
     storeentry(L, dq, storage, luaR_storageslot(storage, position - 1), L->base + 2);
     return 0;
 }
@@ -1744,6 +1828,11 @@ static int vecdequetostring(lua_State* L)
 static int vecdequebytes(lua_State* L)
 {
     return bytestostring(L, checkdeque(L, "tostring"));
+}
+
+static int vecdequeview(lua_State* L)
+{
+    return bufferview(L, checkdeque(L, "buffer"));
 }
 
 // VecDeque's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or
@@ -1857,6 +1946,7 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"__tostring", vecdequetostring, 0},
     // Luwu Integers (rfcs/integers.md)
     {"tostring", vecdequebytes, 0},
+    {"buffer", vecdequeview, 0},
     {"from", containerfrom<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
@@ -1904,8 +1994,8 @@ static int vecset(lua_State* L)
     LuauObject* vec = checkvec(L, "set");
     luaL_checkany(L, 3);
     uint32_t position = checkposition(L, 2, countof(vec));
-    LuauStorage* storage = luaR_storage(vec);
-    checkelement(L, vec, storage, L->base + 2);
+    checkelement(L, vec, luaR_storage(vec), L->base + 2);
+    LuauStorage* storage = ownstorage(L, vec);
     storeentry(L, vec, storage, position - 1, L->base + 2);
     return 0;
 }
@@ -1928,7 +2018,7 @@ static int vecremove(lua_State* L)
 {
     LuauObject* vec = checkvec(L, "remove");
     uint32_t position = checkposition(L, 2, countof(vec));
-    LuauStorage* storage = luaR_storage(vec);
+    LuauStorage* storage = ownstorage(L, vec);
     pushentry(L, storage, position - 1);
     char* slot = luaR_slotaddress(storage, position - 1);
     size_t slotsize = size_t(1) << storage->slotshift;
@@ -1982,6 +2072,11 @@ static int vecbytes(lua_State* L)
     return bytestostring(L, checkvec(L, "tostring"));
 }
 
+static int vecview(lua_State* L)
+{
+    return bufferview(L, checkvec(L, "buffer"));
+}
+
 // Vec's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or mistyped
 // value, growing, a missing argument and a position that isn't a number.
 
@@ -2012,9 +2107,75 @@ static const luaR_NativeMember kVecMembers[] = {
     {"__tostring", vectostring, 0},
     // Luwu Integers (rfcs/integers.md)
     {"tostring", vecbytes, 0},
+    {"buffer", vecview, 0},
     {"from", containerfrom<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
+
+int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    luaR_FastMethod method = NULL;
+    uint8_t kind = LUAR_STORAGE_CONTAINER;
+    int results = 1;
+    switch (bfid)
+    {
+    case LBF_VEC_PUSH:
+        method = vecpushfast;
+        kind = LUAR_STORAGE_VEC;
+        results = 0;
+        break;
+    case LBF_VEC_POP:
+        method = popbackfast;
+        kind = LUAR_STORAGE_VEC;
+        break;
+    case LBF_COLLECTION_AT:
+        method = containeratfast;
+        break;
+    case LBF_COLLECTION_GET:
+        method = containergetfast;
+        break;
+    case LBF_COLLECTION_SET:
+        method = containersetfast;
+        results = 0;
+        break;
+    case LBF_VECDEQUE_PUSHBACK:
+        method = vecdequepushbackfast;
+        kind = LUAR_STORAGE_RING;
+        results = 0;
+        break;
+    case LBF_VECDEQUE_PUSHFRONT:
+        method = vecdequepushfrontfast;
+        kind = LUAR_STORAGE_RING;
+        results = 0;
+        break;
+    case LBF_VECDEQUE_POPBACK:
+        method = popbackfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    case LBF_VECDEQUE_POPFRONT:
+        method = vecdequepopfrontfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    case LBF_VECDEQUE_FRONT:
+        method = vecdequefrontfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    case LBF_VECDEQUE_BACK:
+        method = vecdequebackfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    default:
+        LUAU_ASSERT(!"not a collection method builtin");
+        return -1;
+    }
+
+    // Only a builtin container's `__init` sets a storage kind, so it proves the receiver's class. A call that wants
+    // more results than the method gives goes through the call, which fills them with nil.
+    bool hasmethod = ttisobject(arg0) && (objectvalue(arg0)->storagekind & kind) != 0;
+    if (!hasmethod || nresults > results)
+        return -1;
+    return method(L, objectvalue(arg0), res, args, nparams - 1);
+}
 
 bool luaR_collectionprep(lua_State* L, StkId ra)
 {

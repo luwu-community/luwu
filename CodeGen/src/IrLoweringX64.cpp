@@ -2793,15 +2793,16 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.lea(inst.regX64, addr[inst.regX64 + storage + int32_t(offsetof(LuauStorage, items))]);
         break;
     }
-    case IrCmd::LOAD_STORAGE_INTEGER:
+    case IrCmd::COPY_STORAGE_ENTRY:
     {
-        RegisterX64 storage = regOp(OP_A(inst));
+        RegisterX64 storage = regOp(OP_B(inst));
         ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 temp{regs, SizeX64::qword};
         ScopedRegX64 mode{regs, SizeX64::dword};
-        inst.regX64 = regs.allocReg(SizeX64::qword, index);
+        ScopedRegX64 fp{regs, SizeX64::xmmword};
 
-        emitStorageSlot(slot.reg, storage, OP_B(inst), mode.reg);
-        emitLoadStorageInteger(build, inst.regX64, storage, slot.reg, mode.reg);
+        emitStorageSlot(slot.reg, storage, OP_C(inst), mode.reg);
+        emitCopyStorageEntry(build, vmRegOp(OP_A(inst)), storage, slot.reg, temp.reg, mode.reg, fp.reg);
         break;
     }
     case IrCmd::STORE_STORAGE_INTEGER:

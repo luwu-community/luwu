@@ -3,6 +3,8 @@
 
 #include "Luau/Ast.h"
 #include "Luau/BytecodeBuilder.h"
+#include "Luau/CollectionMethods.h"
+#include "Luau/IntegerBuiltins.h"
 #include "Luau/Common.h"
 #include "Luau/Parser.h"
 #include "Luau/InsertionOrderedMap.h"
@@ -1116,6 +1118,46 @@ struct Compiler
         }
     }
 
+    // The FASTCALL form for a call with `argCount` arguments (1 to 3). `secondIsConstant` picks FASTCALL2K, whose aux is a
+    // constant: the second argument, or a builtin's own constant (bit32.extract's packed field and width).
+    static LuauOpcode fastcallOpcode(size_t argCount, bool secondIsConstant)
+    {
+        if (argCount == 1)
+            return LOP_FASTCALL1;
+        if (secondIsConstant)
+            return LOP_FASTCALL2K;
+        if (argCount == 2)
+            return LOP_FASTCALL2;
+        return LOP_FASTCALL3;
+    }
+
+    // Emits `opc` for `bfid` with operands `args`: registers, or for FASTCALL2K a register and a constant index. `aux2K`,
+    // when set, replaces FASTCALL2K's constant.
+    void emitFastcallN(LuauOpcode opc, int bfid, const uint32_t args[3], int aux2K = -1)
+    {
+        bytecode.emitABC(opc, uint8_t(bfid), uint8_t(args[0]), 0);
+
+        if (opc == LOP_FASTCALL3)
+            bytecode.emitAux(args[1] | (args[2] << 8));
+        else if (opc != LOP_FASTCALL1)
+            bytecode.emitAux(aux2K >= 0 ? uint32_t(aux2K) : args[1]);
+    }
+
+    // Emits the NAMECALL that looks up `method` on the receiver in `selfreg`, leaving the function in `regs` and the
+    // receiver after it
+    void emitNamecall(AstExprIndexName* method, uint8_t regs, uint8_t selfreg)
+    {
+        setDebugLine(method->indexLocation);
+
+        BytecodeBuilder::StringRef iname = sref(method->index);
+        int32_t cid = bytecode.addConstantString(iname);
+        if (cid < 0)
+            CompileError::raise(method->location, "Exceeded constant limit; simplify the code to compile");
+
+        bytecode.emitABC(LOP_NAMECALL, regs, selfreg, uint8_t(BytecodeBuilder::getStringHash(iname)));
+        bytecode.emitAux(cid);
+    }
+
     void compileExprFastcallN(
         AstExprCall* expr,
         uint8_t target,
@@ -1133,16 +1175,8 @@ struct Compiler
         LUAU_ASSERT(bfid == LBF_BIT32_EXTRACTK ? bfK >= 0 : bfK < 0);
         LUAU_ASSERT(targetCount < 255);
 
-        LuauOpcode opc = LOP_NOP;
-
-        if (expr->args.size == 1)
-            opc = LOP_FASTCALL1;
-        else if (bfK >= 0 || (expr->args.size == 2 && isConstant(expr->args.data[1])))
-            opc = LOP_FASTCALL2K;
-        else if (expr->args.size == 2)
-            opc = LOP_FASTCALL2;
-        else
-            opc = LOP_FASTCALL3;
+        bool secondIsConstant = bfK >= 0 || (expr->args.size == 2 && isConstant(expr->args.data[1]));
+        LuauOpcode opc = fastcallOpcode(expr->args.size, secondIsConstant);
 
         uint32_t args[3] = {};
 
@@ -1177,17 +1211,8 @@ struct Compiler
 
         size_t fastcallLabel = bytecode.emitLabel();
 
-        bytecode.emitABC(opc, uint8_t(bfid), uint8_t(args[0]), 0);
-
-        if (opc == LOP_FASTCALL3)
-        {
-            LUAU_ASSERT(bfK < 0);
-            bytecode.emitAux(args[1] | (args[2] << 8));
-        }
-        else if (opc != LOP_FASTCALL1)
-        {
-            bytecode.emitAux(bfK >= 0 ? bfK : args[1]);
-        }
+        LUAU_ASSERT(opc != LOP_FASTCALL3 || bfK < 0);
+        emitFastcallN(opc, bfid, args, bfK);
 
         // Set up a traditional Lua stack for the subsequent LOP_CALL.
         // Note, as with other instructions that immediately follow FASTCALL, these are normally not executed and are used as a fallback for
@@ -4356,6 +4381,108 @@ struct Compiler
         return true;
     }
 
+    // Luwu collections: the builtin to try first for `x:name(...)` when `name` is a `Vec` or `VecDeque` method taking the
+    // call's argument count (Luau/CollectionMethods.h), or -1
+    int collectionMethodBuiltin(AstExprCall* expr)
+    {
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        if (!FFlag::DebugLuwuBuiltinClasses || !method || method->qualifiedTrait || method->selfQualified)
+            return -1;
+
+        const CollectionMethod* collectionMethod = findCollectionMethod(method->index.value);
+        bool argsFit = collectionMethod && int(expr->args.size) == collectionMethod->params &&
+                       (expr->args.size == 0 || !isExprMultRet(expr->args.data[expr->args.size - 1]));
+        return argsFit ? collectionMethod->bfid : -1;
+    }
+
+    // Luwu Integers (rfcs/integers.md): the builtin to try first for `i:name(...)` when `name` is a bit method of integers
+    // taking the call's argument count (Luau/IntegerBuiltins.h), or -1
+    int integerMethodBuiltin(AstExprCall* expr)
+    {
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        if (!FFlag::DebugLuwuIntegers || !method || method->qualifiedTrait || method->selfQualified)
+            return -1;
+
+        const IntegerBitBuiltin* bits = findIntegerBitBuiltin(method->index.value);
+        bool argsFit = bits && int(expr->args.size) >= bits->minArgs && int(expr->args.size) <= bits->maxArgs &&
+                       (expr->args.size == 0 || !isExprMultRet(expr->args.data[expr->args.size - 1]));
+        return argsFit ? bits->bfid : -1;
+    }
+
+    // `x:name(...)` as the fastcall of the builtin `bfid`, with the method call as its fallback. The builtin runs only for
+    // the receivers it was made for, so anything else reaches the NAMECALL and runs its own `name`. The fastcall reads its
+    // operands from the registers it names, since the receiver isn't in the call's first argument register until NAMECALL
+    // has run.
+    void compileMethodFastcall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop, bool multRet, uint8_t regs, int bfid)
+    {
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        LUAU_ASSERT(method && expr->args.size <= 2);
+
+        size_t operandCount = expr->args.size + 1;
+        bool secondIsConstant = operandCount == 2 && isConstant(expr->args.data[0]);
+        LuauOpcode opc = fastcallOpcode(operandCount, secondIsConstant);
+
+        uint8_t selfreg = regs;
+        if (int reg = getExprLocalReg(method->expr); reg >= 0)
+            selfreg = uint8_t(reg);
+        else
+            compileExprTempTop(method->expr, regs);
+
+        uint32_t operands[3] = {selfreg, 0, 0};
+        for (size_t i = 0; i < expr->args.size; ++i)
+        {
+            AstExpr* arg = expr->args.data[i];
+
+            if (opc == LOP_FASTCALL2K)
+            {
+                int32_t cid = getConstantIndex(arg);
+                if (cid < 0)
+                    CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+                operands[i + 1] = cid;
+            }
+            else if (int reg = getExprLocalReg(arg); reg >= 0)
+            {
+                operands[i + 1] = uint8_t(reg);
+            }
+            else
+            {
+                operands[i + 1] = uint8_t(regs + 2 + i);
+                compileExprTempTop(arg, uint8_t(operands[i + 1]));
+            }
+        }
+
+        if (bytecode.needsDebugRemarks())
+            bytecode.addDebugRemark("builtin method %s/%d", method->index.value, int(operandCount));
+
+        size_t fastcallLabel = bytecode.emitLabel();
+        emitFastcallN(opc, bfid, operands);
+
+        // the fallback: the arguments where CALL expects them after the receiver, then the method lookup
+        for (size_t i = 0; i < expr->args.size; ++i)
+        {
+            uint8_t argReg = uint8_t(regs + 2 + i);
+
+            if (opc == LOP_FASTCALL2K)
+                emitLoadK(argReg, operands[i + 1]);
+            else if (operands[i + 1] != argReg)
+                bytecode.emitABC(LOP_MOVE, argReg, uint8_t(operands[i + 1]), 0);
+        }
+
+        emitNamecall(method, regs, selfreg);
+
+        size_t callLabel = bytecode.emitLabel();
+        if (!bytecode.patchSkipC(fastcallLabel, callLabel))
+            CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
+
+        bytecode.emitABC(LOP_CALL, regs, uint8_t(operandCount + 1), multRet ? 0 : uint8_t(targetCount + 1));
+
+        if (!targetTop)
+        {
+            for (size_t i = 0; i < targetCount; ++i)
+                bytecode.emitABC(LOP_MOVE, uint8_t(target + i), uint8_t(regs + i), 0);
+        }
+    }
+
     void compileExprCall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop = false, bool multRet = false)
     {
         LUAU_ASSERT(targetCount < 255);
@@ -4509,6 +4636,15 @@ struct Compiler
         {
             if (const int* id = builtins.find(expr); id && *id != LBF_NONE)
                 bfid = *id;
+        }
+
+        // Luwu collections: a method call that may be on a `Vec` or `VecDeque` tries its builtin first
+        if (options.optimizationLevel >= 1 && expr->self)
+        {
+            if (int methodBfid = collectionMethodBuiltin(expr); methodBfid >= 0)
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+            if (int methodBfid = integerMethodBuiltin(expr); methodBfid >= 0)
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
         }
 
         if (bfid >= 0 && bytecode.needsDebugRemarks())

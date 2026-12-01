@@ -1589,6 +1589,20 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_BUNDLE_UNPACK:
     case LBF_INTEGER_MODE:
     case LBF_INTEGER_CAST:
+    case LBF_INTEGER_BAND:
+    case LBF_INTEGER_BOR:
+    case LBF_INTEGER_BXOR:
+    case LBF_INTEGER_BNOT:
+    case LBF_INTEGER_LSHIFT:
+    case LBF_INTEGER_RSHIFT:
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+    case LBF_INTEGER_BTEST:
+    case LBF_INTEGER_EXTRACT:
+    case LBF_INTEGER_COUNTLZ:
+    case LBF_INTEGER_COUNTRZ:
+    case LBF_INTEGER_POPCOUNT:
+    case LBF_INTEGER_BSWAP:
         break;
     case LBF_BUFFER_WRITEU8:
     case LBF_BUFFER_WRITEU16:
@@ -1601,6 +1615,21 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_TABLE_INSERT:
         state.invalidateHeap();
         return; // table.insert does not modify result registers.
+    case LBF_COLLECTION_AT:
+    case LBF_COLLECTION_GET:
+    case LBF_VECDEQUE_FRONT:
+    case LBF_VECDEQUE_BACK:
+        break;
+    case LBF_VEC_PUSH:
+    case LBF_VEC_POP:
+    case LBF_COLLECTION_SET:
+    case LBF_VECDEQUE_PUSHBACK:
+    case LBF_VECDEQUE_PUSHFRONT:
+    case LBF_VECDEQUE_POPBACK:
+    case LBF_VECDEQUE_POPFRONT:
+        // Luwu collections: the C fast methods write the container's storage block
+        state.invalidateHeap();
+        break;
     case LBF_RAWSET:
         state.invalidateHeap();
         break;
@@ -2758,9 +2787,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::LOAD_STORAGE_INT:
     case IrCmd::STORE_STORAGE_INT:
     case IrCmd::GET_STORAGE_ENTRY_ADDR:
-    case IrCmd::LOAD_STORAGE_INTEGER:
     case IrCmd::STORE_STORAGE_INTEGER:
         // Luwu collections: a storage block changes under calls and its own stores, so nothing is cached
+        break;
+    case IrCmd::COPY_STORAGE_ENTRY:
+        state.invalidate(OP_A(inst));
         break;
     case IrCmd::LOAD_OWNER_CLASS:
         // Proto::ownerclass is fixed for the executing closure; there is nothing to propagate

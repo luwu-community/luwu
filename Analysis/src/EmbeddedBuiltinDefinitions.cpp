@@ -478,6 +478,8 @@ class type Vec<T>
     -- Luwu Integers (rfcs/integers.md): a string or a buffer gives a Vec of its bytes as `u8` integers
     public function from<U>(items: {U} | string | buffer): Vec<U>
     public function tostring(self): string
+    -- a frozen buffer over the bytes of a Vec of sized integers, without copying them
+    public function buffer(self): buffer
 end
 
 class type VecDeque<T>
@@ -500,6 +502,8 @@ class type VecDeque<T>
     -- Luwu Integers (rfcs/integers.md): a string or a buffer gives a VecDeque of its bytes as `u8` integers
     public function from<U>(items: {U} | string | buffer): VecDeque<U>
     public function tostring(self): string
+    -- a frozen buffer over the bytes of a VecDeque of sized integers, without copying them
+    public function buffer(self): buffer
 end
 
 declare collections: {
