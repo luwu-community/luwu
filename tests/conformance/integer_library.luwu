@@ -54,6 +54,53 @@ do
     assert(integer.mode(100000000000000000000int) == integer.dynamic and integer.mode(id(-1i64)) == integer.i64)
 end
 
+-- integer.cast with a mode the compiler resolves runs inline in native code, and its fallback converts or raises
+do
+    const u8 = integer.u8
+    const u64 = integer.u64
+    local function tou8(x: number | integer): integer.u8
+        return integer.cast(x, u8)
+    end
+    local function toi16(x: number | integer): integer.i16
+        return integer.cast(x, integer.i16)
+    end
+    local function tou64(x: number | integer): integer.u64
+        return integer.cast(x, u64)
+    end
+    local function toint(x: number | integer): int
+        return integer.cast(x, integer.dynamic)
+    end
+
+    for _ = 1, 3 do
+        assert(tou8(200) == 200u8 and tou8(0) == 0u8 and tou8(7u8) == 7u8 and tou8(9i16) == 9u8 and tou8(200int) == 200u8)
+        assert(toi16(-32768) == -32768i16 and toi16(255u8) == 255i16 and toi16(-5int) == -5i16)
+        assert(tou64(4096) == 4096u64 and tou64(2 ^ 63) == 9223372036854775808u64 and tou64(5i8) == 5u64)
+        assert(toint(-7) == -7int and toint(2 ^ 70) == 1180591620717411303424int and toint(18446744073709551615u64) == 18446744073709551615int)
+        assert(raisesvariant(function()
+            tou8(256)
+        end, Error.Overflow))
+        assert(raisesvariant(function()
+            tou8(-1)
+        end, Error.Underflow))
+        assert(raisesvariant(function()
+            tou8(1.5)
+        end, Error.UnexpectedFloat))
+        assert(raisesvariant(function()
+            tou8(0 / 0)
+        end, Error.InvalidArgument))
+        assert(raisesvariant(function()
+            tou8(-1i8)
+        end, Error.Underflow))
+        assert(raisesvariant(function()
+            toi16(18446744073709551615u64)
+        end, Error.Overflow))
+        assert(raisesvariant(function()
+            tou64(-1)
+        end, Error.Underflow))
+        assert(typeof(tou64(1)) == "u64" and typeof(toint(1u8)) == "int")
+    end
+end
+
 -- the modes
 do
     assert(integer.u8.min == 0u8 and integer.u8.max == 255u8)
