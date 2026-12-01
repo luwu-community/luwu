@@ -412,7 +412,26 @@ std::optional<std::string> integerLiteralSuggestion(const AstExprBinary* expr, T
     std::string suffixed = toString(literal) + integerModeName(*mode);
     std::string left = lhsInteger ? toString(expr->left) : suffixed;
     std::string right = lhsInteger ? suffixed : toString(expr->right);
-    return format("Did you mean '%s %s %s'?", left.c_str(), toString(expr->op).c_str(), right.c_str());
+    std::string op = toString(expr->op);
+
+    // the types in the order they're written: `n < 0` is an int and a number, `0 == n` a number and an int
+    const char* leftType = lhsInteger ? integerModeName(*mode) : "number";
+    const char* rightType = lhsInteger ? "number" : integerModeName(*mode);
+    bool compares = expr->op == AstExprBinary::CompareEq || expr->op == AstExprBinary::CompareNe || expr->op == AstExprBinary::CompareLt ||
+                    expr->op == AstExprBinary::CompareLe || expr->op == AstExprBinary::CompareGt || expr->op == AstExprBinary::CompareGe;
+    std::string problem;
+    if (compares)
+        problem = format("Can't compare %s with %s", leftType, rightType);
+    else
+        problem = format("Can't mix %s and %s with '%s'", leftType, rightType, op.c_str());
+
+    return format(
+        "%s: integers and numbers don't convert implicitly. Did you mean '%s %s %s'?",
+        problem.c_str(),
+        left.c_str(),
+        op.c_str(),
+        right.c_str()
+    );
 }
 
 std::optional<std::string> integerNegationError(TypeId operand, const std::optional<std::string>& name)

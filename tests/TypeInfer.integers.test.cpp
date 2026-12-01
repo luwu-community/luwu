@@ -367,8 +367,11 @@ TEST_CASE_FIXTURE(IntegersFixture, "integer_next_to_a_number_literal_suggests_th
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK(mentions(result.errors[0], "Can't compare int with number"));
     CHECK(mentions(result.errors[0], "'n < 0int'"));
+    CHECK(mentions(result.errors[1], "Can't compare number with u8"));
     CHECK(mentions(result.errors[1], "'0u8 == small'"));
+    CHECK(mentions(result.errors[2], "Can't mix u8 and number with '+'"));
     CHECK(mentions(result.errors[2], "'small + 1u8'"));
     // 0.5 has no integer form
     CHECK(!mentions(result.errors[3], "Did you mean"));
