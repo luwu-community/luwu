@@ -1360,6 +1360,28 @@ local k = s.
     CHECK(inside.entryMap.count("key"));
 }
 
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_primary_constructor_parameters_in_field_defaults")
+{
+    ScopedFastFlag sff{FFlag::LuwuClasses, true};
+
+    check(R"(
+local function clamp(n: number): number return n end
+class Size(
+    bytes: number
+)
+    private stored = clamp(byt@1)
+    private copy = byt@2
+    private function f(self) return byt@3 end
+end
+    )");
+
+    CHECK(autocomplete('1').entryMap.count("bytes"));
+    // a cursor right after the default's last character
+    CHECK(autocomplete('2').entryMap.count("bytes"));
+    // methods can't read the parameters
+    CHECK_FALSE(autocomplete('3').entryMap.count("bytes"));
+}
+
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_expected_type_of_an_overloaded_call_starts_at_its_first_argument")
 {
     // An overloaded callee also resolves through its chosen overload; unlike a `__call`, nothing is

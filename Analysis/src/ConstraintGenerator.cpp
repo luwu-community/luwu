@@ -588,6 +588,13 @@ struct GlobalNameCollector : public AstVisitor
     }
 };
 
+// Luwu Classes (rfcs/classes): where a field default or trait argument can see the primary constructor's parameters.
+// The end column is included so a cursor right after the last character still finds the scope.
+Location initializerExpressionLocation(const AstExpr* expr)
+{
+    return Location{expr->location.begin, Position{expr->location.end.line, expr->location.end.column + 1}};
+}
+
 } // namespace
 
 ConstraintGenerator::ConstraintGenerator(
@@ -5295,6 +5302,21 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
             if (!FFlag::DebugLuauCFG)
                 initializerScope->lvalueTypes[dfg->getDef(param)] = paramTy;
+        }
+
+        // Autocomplete, hover and go-to-definition find a scope by position, so every expression that can read the
+        // parameters registers this scope too
+        for (const AstClassTraitRef& ref : statClass->implements)
+        {
+            for (AstExpr* arg : ref.args)
+                scopes.emplace_back(initializerExpressionLocation(arg), initializerScope);
+        }
+
+        for (const AstClassMember& member : statClass->members)
+        {
+            const AstClassProperty* prop = get_if<AstClassProperty>(&member);
+            if (prop && prop->defaultValue && !prop->qualifiedTrait && isObjectField(*prop))
+                scopes.emplace_back(initializerExpressionLocation(prop->defaultValue), initializerScope);
         }
     }
 
