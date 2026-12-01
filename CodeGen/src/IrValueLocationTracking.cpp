@@ -238,8 +238,8 @@ void IrValueLocationTracking::afterInstLowering(IrInst& inst, uint32_t instIdx)
 {
     switch (inst.cmd)
     {
+    // LOAD_EXTRA isn't restored from its register: an Int value restores from the TValue's value, not from `extra`
     case IrCmd::LOAD_TAG:
-    case IrCmd::LOAD_EXTRA:
     case IrCmd::LOAD_POINTER:
     case IrCmd::LOAD_DOUBLE:
     case IrCmd::LOAD_INT:

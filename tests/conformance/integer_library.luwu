@@ -777,4 +777,21 @@ do
     assert(concatenated() == 2)
 end
 
+
+-- an integer's mode that native code loaded and then spilled comes back from `extra`, not from the integer's value
+do
+    local function spilled(a)
+        local x = a:band(a)
+        local y = a:bnot()
+        local t = typeof(a)
+        local z = y:bnot()
+        return z, t, x
+    end
+
+    for _ = 1, 3 do
+        local z, t = spilled(4294967297u64)
+        assert(z == 4294967297u64 and typeof(z) == "u64" and t == "u64")
+    end
+end
+
 return "OK"
