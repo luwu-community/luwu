@@ -642,6 +642,21 @@ assert(table.concat(implementedorder, " ") == "Registered:Knob Widget:Knob Regis
 assert(class.isinstance(Registered("Knob"), Knob) and class.isinstance(Registered("Dial"), Dial))
 expectfail("__implemented through a class", "'__implemented'", function() return Knob.__implemented end)
 
+-- the hook sees the values of the fields on the class value, computed ones included
+local hooktags = {}
+trait HookTagged
+    expect shared const tag: string
+    final function __implemented(cls: class<HookTagged>)
+        table.insert(hooktags, `{cls.tag} {cls.width}`)
+    end
+end
+class HookTaggedDiv(public size = 0) implements HookTagged
+    public shared const tag = "div"
+    public static width = HookTaggedDiv(3).size * 2
+end
+
+assert(table.concat(hooktags) == "div 6", table.concat(hooktags))
+
 -- a hook that raises fails the class statement, and the hook can construct the class it's given
 expectfail("a failing hook", "refusing Bad", function()
     return chunk([[
