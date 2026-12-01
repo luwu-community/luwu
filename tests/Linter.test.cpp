@@ -9,6 +9,8 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
@@ -5915,6 +5917,37 @@ return good, bad, hit, empty, shadowed
     CHECK_EQ(names, std::vector<std::string>{"'Ok'", "'Err'", "'Some'", "'None'"});
 }
 
+// Luwu Integers (rfcs/integers.md): the `integer` members upstream Luau 0.730 didn't have, and `Error`
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsIntegerLibraryInLuauFiles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    fileResolver.source["game/a"] = R"(
+local cast = integer.cast
+local mode = integer.u8
+local power = integer.pow
+local band = integer.band
+local overflow = Error.Overflow
+return cast, mode, power, band, overflow
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<std::string> names;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            names.push_back(warning.text.substr(0, warning.text.find(' ')));
+
+    CHECK_EQ(names, std::vector<std::string>{"'integer.cast'", "'integer.u8'", "'integer.pow'", "'Error'"});
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsErrorGlobalsInLuauFiles")
 {
     ScopedFastFlag sffs[] = {
@@ -6215,6 +6248,40 @@ return a, b, c, d, e
 
     CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 3);
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
+}
+
+// Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions are a lint where nothing type checks them
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuaIntegerUseLintsUncheckedModules")
+{
+    auto luaIntegers = [&](const ModuleName& name, Language language, const std::string& source)
+    {
+        fileResolver.source[name] = source;
+        configResolver.configFiles[name].language = language;
+        std::vector<LintWarning> found;
+        for (const LintWarning& warning : lintModule(name).warnings)
+            if (warning.code == LintWarning::Code_LuaIntegerUse)
+                found.push_back(warning);
+        return found;
+    };
+
+    const std::string strict = "--!strict\nlocal a = math.tointeger(3)\nlocal b = math.ult(1, 2)\n";
+    std::vector<LintWarning> inLua = luaIntegers("game/a", Language::Lua, strict);
+    REQUIRE_EQ(inLua.size(), 2);
+    CHECK_EQ(inLua[0].location, Location({1, 10}, {1, 24}));
+
+    CHECK(luaIntegers("game/b", Language::Lua, "--!nolint LuaIntegerUse\nlocal a = math.tointeger(3)\n").empty());
+
+    // A checked Luau or Luwu module gets a type error instead
+    CHECK(luaIntegers("game/c", Language::Luau, strict).empty());
+
+    const std::string nocheck = "--!nocheck\nlocal a = math.maxinteger\n";
+    std::vector<LintWarning> inLuau = luaIntegers("game/d", Language::Luau, nocheck);
+    REQUIRE_EQ(inLuau.size(), 1);
+    CHECK(inLuau[0].text.find("Lua 5.1") != std::string::npos);
+
+    std::vector<LintWarning> inLuwu = luaIntegers("game/e", Language::Luwu, nocheck);
+    REQUIRE_EQ(inLuwu.size(), 1);
+    CHECK(inLuwu[0].text.find("integer.i64.max") != std::string::npos);
 }
 
 // Luwu try expressions: `types.raises` in a type function
