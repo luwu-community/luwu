@@ -47,6 +47,9 @@ LUALIB_API void* luaL_checkudata(lua_State* L, int ud, const char* tname);
 LUALIB_API void* luaL_checkudatatagged(lua_State* L, int ud, int tag);
 
 LUALIB_API void* luaL_checkbuffer(lua_State* L, int narg, size_t* len);
+// Luwu Native Classes (rfcs/native-classes.md): the native data of argument `narg`, raising unless it's an object of the
+// native class `name` of `namespacename` (lua_isnativeobject)
+LUALIB_API void* luaL_checknativeobject(lua_State* L, int narg, const char* namespacename, const char* name);
 LUALIB_API void* luaL_checkbuffermutable(lua_State* L, int narg, size_t* len);
 
 LUALIB_API void luaL_where(lua_State* L, int lvl);
@@ -142,6 +145,12 @@ LUALIB_API int luaopen_utf8(lua_State* L);
 
 #define LUA_CLASSLIBNAME "class"
 LUALIB_API int luaopen_class(lua_State* L);
+
+#define LUA_COLLECTIONSLIBNAME "collections"
+LUALIB_API int luaopen_collections(lua_State* L);
+
+#define LUA_BUNDLELIBNAME "bundle"
+LUALIB_API int luaopen_bundle(lua_State* L);
 
 #define LUA_MATHLIBNAME "math"
 LUALIB_API int luaopen_math(lua_State* L);
