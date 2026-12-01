@@ -217,7 +217,8 @@ struct Module
 
     // Luwu exhaustive fallthrough: an `if` without an `else` that can end a function's body runs none of its branches
     // only when every condition in its chain is false. The constraint generator records the types that the locals those
-    // conditions test have on that path, keyed by the `if` that has no `else`.
+    // conditions test have on that path, keyed by the `if` that has no `else`. A `match` without a catch-all arm records
+    // the type of the local its arms test when none of them matches.
     DenseHashMap<const AstStat*, std::vector<TypeId>> skipPathTypes{nullptr};
 
     // Luwu exhaustive fallthrough: the statements in skipPathTypes where one of the types is uninhabited. The path that
