@@ -302,6 +302,27 @@ l_noret luaG_aritherror(lua_State* L, const TValue* p1, const TValue* p2, TMS op
         luaG_runerror(L, "attempt to perform arithmetic (%s) on %s and %s", opname, t1, t2);
 }
 
+// Luwu Classes (rfcs/classes): an operand's class name for an object, its type name otherwise
+static const char* operandname(lua_State* L, const TValue* o)
+{
+    if (ttisobject(o))
+        return getstr(objectvalue(o)->lclass->name);
+
+    return luaT_objtypename(L, o);
+}
+
+// Luwu Classes (rfcs/classes): `3 - size` when `size`'s class has a `__sub` method but no `__rsub`
+l_noret luaG_noreflectederror(lua_State* L, const TValue* p1, const TValue* p2, TMS op)
+{
+    static const char* const symbols[] = {"+", "-", "*", "/", "//", "%", "^"};
+    LUAU_ASSERT((op >= TM_ADD && op <= TM_POW) || op == TM_CONCAT);
+    const char* symbol = op == TM_CONCAT ? ".." : symbols[op - TM_ADD];
+
+    const char* t1 = operandname(L, p1);
+    const char* t2 = operandname(L, p2);
+    luaG_runerror(L, "%s doesn't support %s %s %s (no __r%s)", t2, t1, symbol, t2, luaT_eventname[op] + 2);
+}
+
 l_noret luaG_ordererror(lua_State* L, const TValue* p1, const TValue* p2, TMS op)
 {
     const char* t1 = luaT_objtypename(L, p1);
