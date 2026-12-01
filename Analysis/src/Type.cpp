@@ -1045,13 +1045,20 @@ const char* nominalValueKind(const ExternType& etv)
 }
 
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the instantiation in `instantiations` of the same template
-// with the same type arguments as `etv`
+// with the same type arguments as `etv`, and the same name and kind (an object type or a class value). One without type
+// arguments is never bound: a class value and its object type can share a template.
 static std::optional<TypeId> findEqualInstantiation(const std::vector<TypeId>& instantiations, const ExternType& etv)
 {
+    bool hasArguments = !etv.instantiatedTypeParams.empty() || !etv.instantiatedTypePackParams.empty();
+    if (!hasArguments)
+        return std::nullopt;
+
     for (TypeId candidate : instantiations)
     {
         const ExternType* other = get<ExternType>(candidate);
-        bool same = other && follow(*other->genericTemplate) == follow(*etv.genericTemplate) &&
+        bool sameKind = other && other->name == etv.name && other->relation.has_value() == etv.relation.has_value() &&
+                        (!etv.relation || other->relation->index() == etv.relation->index());
+        bool same = sameKind && follow(*other->genericTemplate) == follow(*etv.genericTemplate) &&
                     other->instantiatedTypeParams.size() == etv.instantiatedTypeParams.size() &&
                     other->instantiatedTypePackParams == etv.instantiatedTypePackParams;
         for (size_t i = 0; same && i < etv.instantiatedTypeParams.size(); i++)
