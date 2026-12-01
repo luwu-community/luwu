@@ -1425,22 +1425,45 @@ static void pushentry(lua_State* L, LuauStorage* storage, uint32_t offset)
     luaA_pushvalue(L, &entry);
 }
 
-// The values one call adds to a container: the arguments from stack index `first` on (`v:push(a, b)`), or the items of
-// the list at `first` (`v:extend(items)`)
+static LuauObject* pushcopy(lua_State* L, LuauObject* container, uint32_t offset, uint32_t count);
+
+// Where the values one call adds to a container come from: the arguments from stack index `first` on (`v:push(a, b)`),
+// the items of the list at `first` (`v:extend(items)`), or the entries of the container at `first` (`v:extend(other)`)
+enum EntrySource
+{
+    ENTRIES_ARGUMENTS,
+    ENTRIES_LIST,
+    ENTRIES_CONTAINER,
+};
+
 struct NewEntries
 {
     int first;
-    bool fromlist;
+    EntrySource source;
     int count;
 };
 
 static NewEntries argumententries(lua_State* L, int first)
 {
-    return {first, false, lua_gettop(L) - first + 1};
+    return {first, ENTRIES_ARGUMENTS, lua_gettop(L) - first + 1};
 }
 
 static NewEntries listentries(lua_State* L, LuauObject* container, const char* method, int idx)
 {
+    const TValue* items = L->base + idx - 1;
+    bool fromcontainer = ttisobject(items) && (objectvalue(items)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    if (fromcontainer)
+    {
+        // A container added to itself is read from a copy, since adding moves its entries
+        LuauObject* source = objectvalue(items);
+        if (source == container)
+        {
+            pushcopy(L, source, 0, countof(source));
+            lua_replace(L, idx);
+        }
+        return {idx, ENTRIES_CONTAINER, int(countof(objectvalue(L->base + idx - 1)))};
+    }
+
     if (!lua_istable(L, idx))
     {
         luaL_Strbuf b;
@@ -1453,27 +1476,44 @@ static NewEntries listentries(lua_State* L, LuauObject* container, const char* m
         luaL_pushresult(&b);
         luaL_error(L, "%s", lua_tostring(L, -1));
     }
-    return {idx, true, lua_objlen(L, idx)};
+    return {idx, ENTRIES_LIST, lua_objlen(L, idx)};
 }
 
-// The `i`th value of `entries`, from 0
-static const TValue* newentry(lua_State* L, const NewEntries& entries, int i)
+// Copies the `i`th value of `entries`, from 0, to `out`
+static void newentry(lua_State* L, const NewEntries& entries, int i, TValue* out)
 {
-    if (entries.fromlist)
-        return luaH_getnum(hvalue(L->base + entries.first - 1), i + 1);
-    return L->base + entries.first - 1 + i;
+    const TValue* first = L->base + entries.first - 1;
+    switch (entries.source)
+    {
+    case ENTRIES_ARGUMENTS:
+        setobj(L, out, first + i);
+        break;
+    case ENTRIES_LIST:
+        setobj(L, out, luaH_getnum(hvalue(first), i + 1));
+        break;
+    case ENTRIES_CONTAINER:
+        luaR_storageread(luaR_storage(objectvalue(first)), uint32_t(i), out);
+        break;
+    }
 }
 
 // Checks every value of `entries` can go in `container` before any goes in, and returns its block with room for all of
 // them
 static LuauStorage* storageforall(lua_State* L, LuauObject* container, const NewEntries& entries)
 {
+    TValue entry;
     LuauStorage* storage = luaR_storage(container);
     if (!storage)
-        storage = newstorage(L, container, newentry(L, entries, 0));
+    {
+        newentry(L, entries, 0, &entry);
+        storage = newstorage(L, container, &entry);
+    }
 
     for (int i = 0; i < entries.count; i++)
-        checkelement(L, container, storage, newentry(L, entries, i));
+    {
+        newentry(L, entries, i, &entry);
+        checkelement(L, container, storage, &entry);
+    }
     return reservestorage(L, container, storage->count + uint32_t(entries.count));
 }
 
@@ -1486,7 +1526,9 @@ static void addback(lua_State* L, LuauObject* container, const NewEntries& entri
     LuauStorage* storage = storageforall(L, container, entries);
     for (int i = 0; i < entries.count; i++)
     {
-        storeentry(L, container, storage, luaR_storageslot(storage, storage->count), newentry(L, entries, i));
+        TValue entry;
+        newentry(L, entries, i, &entry);
+        storeentry(L, container, storage, luaR_storageslot(storage, storage->count), &entry);
         storage->count++;
     }
 }
@@ -1500,8 +1542,10 @@ static void addfront(lua_State* L, LuauObject* container, const NewEntries& entr
     LuauStorage* storage = storageforall(L, container, entries);
     for (int i = entries.count - 1; i >= 0; i--)
     {
+        TValue entry;
+        newentry(L, entries, i, &entry);
         storage->head = (storage->head - 1) & (storage->capacity - 1);
-        storeentry(L, container, storage, luaR_storageslot(storage, 0), newentry(L, entries, i));
+        storeentry(L, container, storage, luaR_storageslot(storage, 0), &entry);
         storage->count++;
     }
 }
@@ -1857,6 +1901,26 @@ static LuauObject* pushnewcontainer(lua_State* L, LuauClass* containerclass)
     return objectvalue(L->top - 1);
 }
 
+// Pushes a new container of the class and element type of `container`, holding its `count` entries from `offset` places
+// from the front
+static LuauObject* pushcopy(lua_State* L, LuauObject* container, uint32_t offset, uint32_t count)
+{
+    LuauObject* result = pushnewcontainer(L, container->lclass);
+    const LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+        return result;
+
+    LuauStorage* copy = newstoragelike(L, result, storage, count);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        TValue entry;
+        luaR_storageread(luaR_storage(container), offset + i, &entry);
+        storeentry(L, result, copy, i, &entry);
+    }
+    copy->count = count;
+    return result;
+}
+
 // The size at stack `idx` for `presized`: a whole number from 0 to kMaxEntries
 static uint32_t checksize(lua_State* L, int idx, LuauClass* containerclass)
 {
@@ -1876,7 +1940,7 @@ static int containerof(lua_State* L)
     int count = lua_gettop(L) - 1;
     LuauObject* container = pushnewcontainer(L, containerclass);
     newtypedstorage(L, container, type, uint32_t(count));
-    addback(L, container, {2, false, count});
+    addback(L, container, {2, ENTRIES_ARGUMENTS, count});
     return 1;
 }
 
@@ -1929,19 +1993,93 @@ static int containersub(lua_State* L, LuauObject* container)
     int first, last;
     checkrange(L, 2, int(storage ? storage->count : 0), &first, &last);
     lua_settop(L, 1);
-    LuauObject* result = pushnewcontainer(L, container->lclass);
-    if (!storage)
-        return 1;
+    pushcopy(L, container, uint32_t(first - 1), uint32_t(last - first + 1));
+    return 1;
+}
 
-    uint32_t count = uint32_t(last - first + 1);
-    LuauStorage* copy = newstoragelike(L, result, storage, count);
-    for (uint32_t i = 0; i < count; i++)
+// Moves `count` entries from `from` places from the front to `to` places from the front, in the order that's safe when
+// the two runs overlap
+static void moveentries(LuauStorage* storage, uint32_t from, uint32_t to, uint32_t count)
+{
+    size_t slotsize = size_t(1) << storage->slotshift;
+    for (uint32_t k = 0; k < count; k++)
     {
-        TValue entry;
-        luaR_storageread(storage, uint32_t(first - 1) + i, &entry);
-        storeentry(L, result, copy, i, &entry);
+        uint32_t i = to < from ? k : count - 1 - k;
+        memcpy(luaR_slotaddress(storage, luaR_storageslot(storage, to + i)), luaR_slotaddress(storage, luaR_storageslot(storage, from + i)), slotsize);
     }
-    copy->count = count;
+}
+
+// Removes the `n` entries `start` places from the front. A `VecDeque` moves whichever side of them is shorter; a `Vec`
+// keeps its head at slot 0, so it moves the entries after them.
+static void removeentries(LuauObject* container, LuauStorage* storage, uint32_t start, uint32_t n)
+{
+    uint32_t after = storage->count - start - n;
+    bool movefront = container->storagekind == LUAR_STORAGE_RING && start < after;
+    if (movefront)
+    {
+        moveentries(storage, 0, n, start);
+        storage->head = (storage->head + n) & (storage->capacity - 1);
+    }
+    else
+    {
+        moveentries(storage, start + n, start, after);
+    }
+    storage->count -= n;
+}
+
+// Makes room for `n` entries `start` places from the front, which the caller then stores, moving the shorter side as
+// removeentries does. The block must have room for them.
+static void openentries(LuauObject* container, LuauStorage* storage, uint32_t start, uint32_t n)
+{
+    LUAU_ASSERT(storage->count + n <= storage->capacity);
+    uint32_t after = storage->count - start;
+    bool movefront = container->storagekind == LUAR_STORAGE_RING && start < after;
+    if (movefront)
+    {
+        storage->head = (storage->head - n) & (storage->capacity - 1);
+        moveentries(storage, n, 0, start);
+    }
+    else
+    {
+        moveentries(storage, start, start + n, after);
+    }
+    storage->count += n;
+}
+
+// `v:insert(position, value)`: `value` goes in at `position`, from 1 to one past the last entry. Both are required: there
+// is no `table.insert(t, value)` form.
+static int containerinsert(lua_State* L, LuauObject* container)
+{
+    luaL_checkany(L, 3);
+    uint32_t position = checkposition(L, 2, countof(container) + 1);
+    LuauStorage* storage = storageforone(L, container, 3);
+    openentries(container, storage, position - 1, 1);
+    storeentry(L, container, storage, luaR_storageslot(storage, position - 1), L->base + 2);
+    return 0;
+}
+
+// `v:remove(position)`: removes and returns the entry at `position`, which is required and must be one of the entries.
+// There is no `table.remove(t)` form that takes the last entry; that's `pop`.
+static int containerremove(lua_State* L, LuauObject* container)
+{
+    uint32_t position = checkposition(L, 2, countof(container));
+    LuauStorage* storage = ownstorage(L, container);
+    pushentry(L, storage, position - 1);
+    removeentries(container, storage, position - 1, 1);
+    return 1;
+}
+
+// `v:drain(i, j)`: removes the entries from position `i` (1) to `j` (the last) and returns them in a new container of the
+// same class and element type, with `sub`'s rules for the range
+static int containerdrain(lua_State* L, LuauObject* container)
+{
+    int first, last;
+    checkrange(L, 2, int(countof(container)), &first, &last);
+    lua_settop(L, 1);
+    uint32_t count = uint32_t(last - first + 1);
+    pushcopy(L, container, uint32_t(first - 1), count);
+    if (count > 0)
+        removeentries(container, ownstorage(L, container), uint32_t(first - 1), count);
     return 1;
 }
 
@@ -1994,6 +2132,126 @@ static int containerfind(lua_State* L, LuauObject* container)
 
     lua_pushnil(L);
     return 1;
+}
+
+// A block with its entries in one run from slot 0: a ring that wraps around the block's end is turned first
+static LuauStorage* contiguousstorage(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = ownstorage(L, container);
+    if (storage->head + storage->count > storage->capacity)
+    {
+        char* items = reinterpret_cast<char*>(storage->items);
+        std::rotate(items, luaR_slotaddress(storage, storage->head), luaR_slotaddress(storage, storage->capacity));
+        storage->head = 0;
+    }
+    return storage;
+}
+
+// Numbers in ascending order, NaN after every other number so the order stays a strict weak ordering
+static bool numberbefore(double a, double b)
+{
+    return a < b || (a == a && b != b);
+}
+
+static bool stringbefore(const TString* a, const TString* b)
+{
+    return luaV_strcmp(a, b) < 0;
+}
+
+// Sorts a block of payloads in place: numbers ascending, strings by their bytes as `<` compares them
+static void sortpayloads(LuauStorage* storage)
+{
+    char* first = luaR_slotaddress(storage, storage->head);
+    if (storage->elementtag == LUA_TNUMBER)
+    {
+        double* numbers = reinterpret_cast<double*>(first);
+        std::sort(numbers, numbers + storage->count, numberbefore);
+    }
+    else
+    {
+        TString** strings = reinterpret_cast<TString**>(first);
+        std::sort(strings, strings + storage->count, stringbefore);
+    }
+}
+
+// Whether `comesbefore`, at stack index 2, says the entry at `a` comes before the one at `b`, both indices of the table
+// at stack index 3
+static bool callcomesbefore(lua_State* L, int a, int b)
+{
+    lua_pushvalue(L, 2);
+    lua_rawgeti(L, 3, a);
+    lua_rawgeti(L, 3, b);
+    lua_call(L, 2, 1);
+    bool before = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    return before;
+}
+
+// `v:sort(comesbefore)`. Without `comesbefore`, numbers sort ascending and strings by their bytes, in C. With it, a stable
+// merge sort calls `comesbefore(a, b)`, which says whether `a` goes first. The entries are sorted as a copy that the
+// stack holds, so a comparator that isn't consistent or that changes the container can't break the sort; changing it
+// raises when the sorted entries are put back.
+static int containersort(lua_State* L, LuauObject* container)
+{
+    bool hascomparator = !lua_isnoneornil(L, 2);
+    if (hascomparator)
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+    uint32_t count = countof(container);
+    if (count < 2)
+        return 0;
+
+    if (!hascomparator)
+    {
+        LuauStorage* storage = luaR_storage(container);
+        if (storage->slotshift != LUAR_SLOT_PAYLOAD)
+            needselementtype(L, container, storage, "sort", "numbers or strings");
+        sortpayloads(contiguousstorage(L, container));
+        return 0;
+    }
+
+    // The entries at 3, and two runs of positions into them at 4 and 5, merged back and forth
+    lua_settop(L, 2);
+    lua_createtable(L, int(count), 0);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        pushentry(L, luaR_storage(container), i);
+        lua_rawseti(L, 3, int(i + 1));
+    }
+    int* from = static_cast<int*>(lua_newbuffer(L, sizeof(int) * count));
+    int* to = static_cast<int*>(lua_newbuffer(L, sizeof(int) * count));
+    for (uint32_t i = 0; i < count; i++)
+        from[i] = int(i + 1);
+
+    for (uint32_t width = 1; width < count; width *= 2)
+    {
+        for (uint32_t low = 0; low < count; low += 2 * width)
+        {
+            uint32_t middle = low + width < count ? low + width : count;
+            uint32_t high = low + 2 * width < count ? low + 2 * width : count;
+            uint32_t left = low;
+            uint32_t right = middle;
+            for (uint32_t out = low; out < high; out++)
+            {
+                // the right run's entry goes first only when it comes strictly before, which keeps the sort stable
+                bool takeright = right < high && (left >= middle || callcomesbefore(L, from[right], from[left]));
+                to[out] = takeright ? from[right++] : from[left++];
+            }
+        }
+        std::swap(from, to);
+    }
+
+    if (countof(container) != count)
+        luaL_error(L, "%s:sort's comparator changed the %s", getstr(container->lclass->name), getstr(container->lclass->name));
+
+    LuauStorage* storage = ownstorage(L, container);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        lua_rawgeti(L, 3, from[i]);
+        checkelement(L, container, storage, L->top - 1);
+        storeentry(L, container, storage, luaR_storageslot(storage, i), L->top - 1);
+        lua_pop(L, 1);
+    }
+    return 0;
 }
 
 // VecDeque: a double-ended queue on a ring. Pushing at the front moves the head back one slot.
@@ -2142,6 +2400,26 @@ static int vecdequesub(lua_State* L)
     return containersub(L, checkdeque(L, "sub"));
 }
 
+static int vecdequeinsert(lua_State* L)
+{
+    return containerinsert(L, checkdeque(L, "insert"));
+}
+
+static int vecdequeremove(lua_State* L)
+{
+    return containerremove(L, checkdeque(L, "remove"));
+}
+
+static int vecdequedrain(lua_State* L)
+{
+    return containerdrain(L, checkdeque(L, "drain"));
+}
+
+static int vecdequesort(lua_State* L)
+{
+    return containersort(L, checkdeque(L, "sort"));
+}
+
 static int vecdequefind(lua_State* L)
 {
     return containerfind(L, checkdeque(L, "find"));
@@ -2261,6 +2539,10 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"buffer", vecdequebuffer, 0},
     {"sub", vecdequesub, 0},
     {"find", vecdequefind, 0},
+    {"insert", vecdequeinsert, 0},
+    {"remove", vecdequeremove, 0},
+    {"drain", vecdequedrain, 0},
+    {"sort", vecdequesort, 0},
     {"of", containerof<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
     {"presized", containerpresized<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
@@ -2317,29 +2599,22 @@ static int vecset(lua_State* L)
 
 static int vecinsert(lua_State* L)
 {
-    LuauObject* vec = checkvec(L, "insert");
-    luaL_checkany(L, 3);
-    uint32_t position = checkposition(L, 2, countof(vec) + 1);
-    LuauStorage* storage = storageforone(L, vec, 3);
-    char* slot = luaR_slotaddress(storage, position - 1);
-    size_t slotsize = size_t(1) << storage->slotshift;
-    memmove(slot + slotsize, slot, (storage->count - position + 1) * slotsize);
-    storeentry(L, vec, storage, position - 1, L->base + 2);
-    storage->count++;
-    return 0;
+    return containerinsert(L, checkvec(L, "insert"));
 }
 
 static int vecremove(lua_State* L)
 {
-    LuauObject* vec = checkvec(L, "remove");
-    uint32_t position = checkposition(L, 2, countof(vec));
-    LuauStorage* storage = ownstorage(L, vec);
-    pushentry(L, storage, position - 1);
-    char* slot = luaR_slotaddress(storage, position - 1);
-    size_t slotsize = size_t(1) << storage->slotshift;
-    memmove(slot, slot + slotsize, (storage->count - position) * slotsize);
-    storage->count--;
-    return 1;
+    return containerremove(L, checkvec(L, "remove"));
+}
+
+static int vecdrain(lua_State* L)
+{
+    return containerdrain(L, checkvec(L, "drain"));
+}
+
+static int vecsort(lua_State* L)
+{
+    return containersort(L, checkvec(L, "sort"));
 }
 
 static int vecclear(lua_State* L)
@@ -2435,6 +2710,8 @@ static const luaR_NativeMember kVecMembers[] = {
     {"buffer", vecbuffer, 0},
     {"sub", vecsub, 0},
     {"find", vecfind, 0},
+    {"drain", vecdrain, 0},
+    {"sort", vecsort, 0},
     {"of", containerof<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"presized", containerpresized<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},

@@ -1241,4 +1241,100 @@ do
     assert(queue:front():name() == "cat")
 end
 
+-- `extend` and `prepend` take a list or another container, the container itself included
+do
+    const numbers = collections.Vec(1, 2)
+    numbers:extend(collections.Vec(3, 4))
+    numbers:extend(collections.VecDeque(5))
+    numbers:extend(numbers)
+    assert(numbers:concat(",") == "1,2,3,4,5,1,2,3,4,5")
+    raises(function()
+        numbers:extend(collections.Vec("x"))
+    end, "this Vec can only accept numbers, but you passed a string")
+
+    const queue = collections.VecDeque(3)
+    queue:prepend(collections.Vec(1, 2))
+    queue:prepend(queue)
+    assert(queue:concat(",") == "1,2,3,1,2,3")
+end
+
+-- `insert` and `remove` take a position, always: a VecDeque moves whichever side is shorter, across the ring's end
+do
+    const queue = collections.VecDeque()
+    for i = 1, 6 do
+        queue:pushfront(i)
+    end
+    queue:insert(2, 100)
+    queue:insert(6, 200)
+    queue:insert(1, 0)
+    queue:insert(#queue + 1, 999)
+    assert(queue:concat(",") == "0,6,100,5,4,3,200,2,1,999")
+    assert(queue:remove(2) == 6 and queue:remove(#queue - 1) == 1 and queue:remove(1) == 0)
+    assert(queue:concat(",") == "100,5,4,3,200,2,999")
+    raises(function()
+        queue:remove()
+    end, "missing argument #2 to 'remove'")
+    raises(function()
+        queue:insert(1)
+    end, "missing argument #3")
+    raises(function()
+        queue:remove(#queue + 1)
+    end, "position 8 is out of range 1 to 7")
+end
+
+-- `drain(i, j)` removes a range and gives it back as a new container
+do
+    const numbers = collections.Vec(1, 2, 3, 4, 5, 6)
+    assert(numbers:drain(2, 4):concat(",") == "2,3,4" and numbers:concat(",") == "1,5,6")
+    assert(#numbers:drain(2, 1) == 0 and numbers:drain():concat(",") == "1,5,6" and #numbers == 0)
+
+    const ring = collections.VecDeque()
+    for i = 1, 8 do
+        ring:pushfront(i)
+    end
+    assert(ring:drain(6, 7):concat(",") == "3,2" and ring:concat(",") == "8,7,6,5,4,1")
+    assert(ring:drain(1, 2):concat(",") == "8,7" and ring:concat(",") == "6,5,4,1")
+end
+
+-- `sort()` orders numbers (NaN last) and strings in C; `sort(comesbefore)` is a stable sort with a comparator
+do
+    const numbers = collections.Vec(3, 0 / 0, -1, 10, 2)
+    numbers:sort()
+    assert(numbers:at(1) == -1 and numbers:at(4) == 10 and numbers:at(5) ~= numbers:at(5))
+
+    const fruit = collections.VecDeque("pear", "apple", "fig")
+    fruit:pushfront("kiwi")
+    fruit:sort()
+    assert(fruit:concat(",") == "apple,fig,kiwi,pear")
+    fruit:sort(function(a, b)
+        return #a < #b
+    end)
+    assert(fruit:concat(",") == "fig,kiwi,pear,apple")
+
+    const records = collections.Vec({ k = 2 }, { k = 1 }, { k = 2, second = true })
+    records:sort(function(a, b)
+        return a.k < b.k
+    end)
+    assert(records:at(1).k == 1 and records:at(3).second)
+    raises(function()
+        records:sort()
+    end, "sort needs a Vec of numbers or strings, not one of tables")
+    raises(function()
+        records:sort(function()
+            records:pop()
+            return false
+        end)
+    end, "Vec:sort's comparator changed the Vec")
+
+    -- a comparator that isn't a consistent order can't break the sort
+    const random = collections.Vec()
+    for i = 1, 200 do
+        random:push(i)
+    end
+    random:sort(function()
+        return true
+    end)
+    assert(#random == 200)
+end
+
 return "OK"
