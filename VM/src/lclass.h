@@ -536,6 +536,12 @@ LUAI_FUNC l_noret luaR_raisevariant(
 );
 
 /**
+ * Luwu Classes (rfcs/classes): whether `fn` is a method whose prologue checks that `self` is an object of its class.
+ * An operator written without `self` (`function __sub(lhs, rhs)`) doesn't check. Neither does a C function.
+ */
+LUAI_FUNC bool luaR_methodchecksself(const TValue* fn);
+
+/**
  * Luwu collections: sets up a generic for loop over the object at `ra` when it's a builtin container, and returns
  * false otherwise. The loop calls neither `__iter` nor anything per step: `ra` becomes a boolean, which FORGLOOP hands
  * to luaR_collectionnext, and `ra + 1` the container. `ra + 2` is the loop's state:
