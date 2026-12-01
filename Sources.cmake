@@ -11,6 +11,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/SmallVector.h
     Common/include/Luau/StringUtils.h
     Common/include/Luau/TimeTrace.h
+    Common/include/Luau/Unicode.h
     Common/include/Luau/Variant.h
     Common/include/Luau/VecDeque.h
 
@@ -18,6 +19,9 @@ target_sources(Luwu.Common PRIVATE
     Common/src/LuwuFlags.cpp
     Common/src/StringUtils.cpp
     Common/src/TimeTrace.cpp
+    Common/src/Unicode.cpp
+    Common/src/UnicodeTables.cpp
+    Common/src/UnicodeTables.h
 )
 
 # Luwu.Ast Sources
@@ -431,6 +435,8 @@ target_sources(Luwu.VM PRIVATE
     VM/src/ltablib.cpp
     VM/src/ltm.cpp
     VM/src/ludata.cpp
+    VM/src/lunicode.cpp
+    VM/src/lunicode.h
     VM/src/lutf8lib.cpp
     VM/src/lveclib.cpp
     VM/src/lintlib.cpp

@@ -13,6 +13,10 @@ LUAU_FASTFLAGVARIABLE(LuwuClasses)
 // startswith, endswith and contains fastcalls.
 LUAU_FASTFLAGVARIABLE(LuwuStringExtensions)
 
+// Luwu Unicode text handling: string.lowercase, uppercase, casefold, encoding, transcode, textsub and textlen, and
+// utf8.graphemes, normalize, sub and reverse. In progress, and off means the libraries are exactly upstream's.
+LUAU_FASTFLAGVARIABLE(LuwuUnicodeText)
+
 // Luwu: the `@[inline(reason)]` attribute. The compiler weighs a marked function by a third of its size at its call sites,
 // and a call it still can't inline is a compile error at the call. In progress, so a Debug flag.
 LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
