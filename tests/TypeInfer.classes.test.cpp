@@ -7518,6 +7518,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_classes_are_typed_from_their_dec
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7568,6 +7569,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_at_gives_the_element_and_get_an_
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7599,6 +7601,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_concat_and_buffer_need_strings_o
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7628,6 +7631,41 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_concat_and_buffer_need_strings_o
     checkTypewriting(*this, "local words = collections.Vec<<string>>()\n", "local joined = words:concat(\", \")\nprint(joined)", after);
 }
 
+// Luwu collections: `of` and `presized` are static functions whose element type comes from the values or an annotation,
+// and `sub` and `find` keep the element type
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_of_presized_sub_and_find_are_typed")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local words: collections.Vec<string> = collections.Vec.of(types.string)
+        local letters = collections.VecDeque.of(types.string, "a", "b")
+        local zeros = collections.Vec.presized(4, 0)
+        local part = letters:sub(1, 1)
+        local position = letters:find("a", -1)
+        local zero = zeros:at(1)
+        local wrong: string = zeros:at(1)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+    CHECK_EQ(toString(requireType("part")), "VecDeque<string>");
+    CHECK_EQ(toString(requireType("position")), "number?");
+    CHECK_EQ(toString(requireType("zero")), "number");
+
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
+    checkTypewriting(*this, "", "local letters = collections.Vec.of(types.string, \"a\")\nprint(letters:sub(1, 1):find(\"a\"))", after);
+}
+
 // The instantiations in the builtin definitions (`concat`'s `self: Vec<string> | Vec<number>`) build their members on
 // first read, after the builtin arena is frozen
 TEST_CASE_FIXTURE(BuiltinsFixture, "builtin_instantiations_build_their_members_after_the_arena_is_frozen")
@@ -7635,6 +7673,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "builtin_instantiations_build_their_members_a
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7700,6 +7739,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_constructors_type_their_elements
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7739,6 +7779,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "aliases_of_generic_class_instantiations_keep
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7781,6 +7822,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundle_literals_take_their_positions_expecte
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7819,6 +7861,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundle_literals_take_expected_types_everywhe
         {FFlag::LuauBidirectionalInferenceVariadics, true},
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7859,6 +7902,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundle_index_reads_have_each_position_type_o
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7889,6 +7933,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_empty_constructors_take_their_el
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7939,6 +7984,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_constructors_report_values_of_an
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7983,6 +8029,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_bundles_iterate_over_their_eleme
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -8019,6 +8066,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundle_functions_keep_each_position_type")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -8331,6 +8379,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typeof_narrows_to_builtin_classes")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -8358,6 +8407,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundles_compare_with_their_metamethods")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -8383,6 +8433,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "assigning_a_bundle_field_points_at_with")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -8406,6 +8457,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundle_types_print_as_dot_positional")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},

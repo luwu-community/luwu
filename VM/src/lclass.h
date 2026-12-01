@@ -503,7 +503,8 @@ LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra);
 LUAI_FUNC int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams);
 
 // Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the
-// object's storage kind and leaves the storage member nil. Native code reads light userdata there as a block.
+// object's storage kind and leaves the storage member nil, and `presized` may put a size there. Native code reads light
+// userdata there as a block.
 LUAU_FORCEINLINE LuauStorage* luaR_storage(LuauObject* object)
 {
     if ((object->storagekind & LUAR_STORAGE_CONTAINER) == 0)
