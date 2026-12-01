@@ -533,9 +533,17 @@ LUAI_FUNC void luaR_adderrorrecord(struct luaL_Strbuf* b, const LuwuErrorRecord&
 // others, or NULL when the result library (luaopen_result) isn't open. The record stays as it is.
 LUAI_FUNC LuauObject* luaR_newerrorvariant(lua_State* L);
 
-// Luwu structured runtime errors: raises error variant `kind` with the `nargs` values on top of the stack as its
-// positions, at the nearest Luwu code. `pcall` gets its message and `try` an object of the variant.
-LUAI_FUNC l_noret luaR_raisevariant(lua_State* L, LuwuBuiltinClass kind, int nargs);
+// Luwu structured runtime errors: raises error variant `kind`, which takes an `Error.Context`, at the nearest Luwu code.
+// The context holds the argument position `argument` and the value at stack index `value` (0 for either leaves it
+// out), and the `nargs` values on top of the stack are the variant's other positions. `pcall` gets its message and
+// `try` an object of the variant.
+LUAI_FUNC l_noret luaR_raisevariant(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    int argument,
+    int value,
+    int nargs
+);
 
 /**
  * Luwu collections: sets up a generic for loop over the object at `ra` when it's a builtin container, and returns

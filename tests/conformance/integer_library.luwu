@@ -42,7 +42,7 @@ do
     local err = raised(function()
         integer.cast(300int, integer.u8)
     end)
-    assert(class.isinstance(err, Error.Overflow) and err.value == 300int and err.info == integer.u8)
+    assert(class.isinstance(err, Error.Overflow) and err.context.value == 300int and err.info == integer.u8)
     assert(tostring(err) == "300 is too large for u8")
     -- `pcall` gets the message, with the position of the code that called the library
     local ok, message = pcall(function()
@@ -70,8 +70,8 @@ do
     local err = raised(function()
         integer.cast(1.5, integer.u8)
     end)
-    assert(class.isinstance(err, Error.UnexpectedFloat) and err.value == 1.5)
-    assert(tostring(err) == "expected a whole number, got 1.5")
+    assert(class.isinstance(err, Error.UnexpectedFloat) and err.context.value == 1.5)
+    assert(tostring(err) == "expected argument #1 to be a whole number, but got a non-whole number: 1.5")
     assert(raisesvariant(function()
         integer.u8(256)
     end, Error.Overflow))
@@ -102,13 +102,13 @@ do
     local err = raised(function()
         integer.cast("1412u8", integer.u64)
     end)
-    assert(class.isinstance(err, Error.Overflow) and err.value == 1412int and err.info == integer.u8)
+    assert(class.isinstance(err, Error.Overflow) and err.context.value == 1412int and err.info == integer.u8)
 
     for _, text in { "", "abc", "12abc", "1.5", "- 5", "_1", "1_", "0x", "u8", "0xfffffffffffffffff" } do
         local failed = raised(function()
             integer.cast(text)
         end)
-        assert(class.isinstance(failed, Error.CannotBeParsed) and failed.text == text, text)
+        assert(class.isinstance(failed, Error.CannotBeParsed) and failed.context.value == text, text)
     end
     assert(tostring(raised(function()
         integer.cast("abc")
@@ -136,22 +136,24 @@ do
         end,
     })
     assert(integer.u64(snowflake) == 1148720829839826944u64 and seen == integer.u64)
-    assert(raisesvariant(function()
+    local notinteger = raised(function()
         integer.cast(setmetatable({}, {
             __tointeger = function()
                 return 5
             end,
         }))
-    end, Error.InvalidArgument))
+    end)
+    assert(class.isinstance(notinteger, Error.InvalidArgument) and notinteger.context.value == 5)
+    assert(tostring(notinteger) == "invalid argument #1 (__tointeger has to return an integer)")
     assert(not pcall(integer.cast, {}) and not pcall(integer.cast, true))
 end
 
 -- `try` gives the variant
 do
     const res = try integer.cast("1412u8", integer.u64)
-    assert(class.isinstance(res, Err) and class.isinstance(res.error, Error.Overflow) and res.error.value == 1412int)
+    assert(class.isinstance(res, Err) and class.isinstance(res.error, Error.Overflow) and res.error.context.value == 1412int)
     const parsed = try integer.u8("nope")
-    assert(class.isinstance(parsed.error, Error.CannotBeParsed) and parsed.error.text == "nope")
+    assert(class.isinstance(parsed.error, Error.CannotBeParsed) and parsed.error.context.value == "nope")
 end
 
 -- integer.tonumber is exact or gives the nearest number
@@ -188,11 +190,11 @@ do
     local err = raised(function()
         integer.cadd(250u8, 10u8)
     end)
-    assert(class.isinstance(err, Error.Overflow) and err.value == 260int and err.info == integer.u8)
+    assert(class.isinstance(err, Error.Overflow) and err.context.value == 260int and err.info == integer.u8)
     err = raised(function()
         integer.csub(1u8, 2u8)
     end)
-    assert(class.isinstance(err, Error.Underflow) and err.value == -1int)
+    assert(class.isinstance(err, Error.Underflow) and err.context.value == -1int)
     assert(raisesvariant(function()
         integer.cmul(9223372036854775807i64, -2i64)
     end, Error.Underflow))
@@ -201,7 +203,7 @@ do
     err = raised(function()
         integer.cdiv(-128i8, -1i8)
     end)
-    assert(class.isinstance(err, Error.Overflow) and err.value == 128int)
+    assert(class.isinstance(err, Error.Overflow) and err.context.value == 128int)
     assert(raisesvariant(function()
         integer.cdiv(1u8, 0u8)
     end, Error.DivisionByZero))
@@ -220,7 +222,7 @@ do
     local err = raised(function()
         integer.cpow(2u8, 8u8)
     end)
-    assert(class.isinstance(err, Error.Overflow) and err.value == nil and tostring(err) == "the result is too large for u8")
+    assert(class.isinstance(err, Error.Overflow) and err.context == nil and tostring(err) == "the result is too large for u8")
     assert(raisesvariant(function()
         integer.cpow(-2i8, 9u8)
     end, Error.Underflow))

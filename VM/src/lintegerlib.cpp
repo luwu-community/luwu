@@ -101,20 +101,23 @@ static void pushint(lua_State* L, int64_t value, IntegerMode mode)
     incr_top(L);
 }
 
-// Raises error variant `kind` with the value at stack `idx` and the Mode object of `mode`
+// Raises error variant `kind` about the value at stack `idx`, with the Mode object of `mode` as its info
 static l_noret raisewithmode(lua_State* L, LuwuBuiltinClass kind, int idx, IntegerMode mode)
 {
-    lua_pushvalue(L, idx);
+    // read before the mode is pushed, which moves a relative index
+    idx = lua_absindex(L, idx);
     luaZ_pushmode(L, mode);
-    luaR_raisevariant(L, kind, 2);
+    luaR_raisevariant(L, kind, 0, idx, 1);
 }
 
-// Raises Error.InvalidArgument with the value at stack `idx` and `message`
-static l_noret invalidargument(lua_State* L, int idx, const char* message)
+// Raises Error.InvalidArgument about argument `argument`, whose value is at stack `idx`, saying `message`. An argument
+// known by its position alone prints as Luau's "invalid argument #2 (...)".
+static l_noret invalidargument(lua_State* L, int argument, int idx, const char* message)
 {
-    lua_pushvalue(L, idx);
+    // read before the message is pushed, which moves a relative index
+    idx = lua_absindex(L, idx);
     lua_pushstring(L, message);
-    luaR_raisevariant(L, LUWU_BUILTIN_ERR_INVALIDARGUMENT, 2);
+    luaR_raisevariant(L, LUWU_BUILTIN_ERR_INVALIDARGUMENT, argument, idx, 1);
 }
 
 // The count at `idx` (a shift, exponent or bit position): an integer of any mode that isn't negative. A bigint count
@@ -123,7 +126,7 @@ static uint64_t checkcount(lua_State* L, int idx, const char* what)
 {
     const TValue* o = checkinteger(L, idx);
     if (luaZ_sign(o) < 0)
-        invalidargument(L, idx, lua_pushfstring(L, "%s can't be negative", what));
+        invalidargument(L, idx, idx, lua_pushfstring(L, "%s can't be negative", what));
 
     if (ttype(o) == LUA_THEAPINTEGER)
     {
@@ -260,9 +263,10 @@ static int findsuffix(const char* text, size_t len, size_t* suffixlen)
 
 static l_noret cannotbeparsed(lua_State* L, int text, const char* message)
 {
-    lua_pushvalue(L, text);
+    // read before the message is pushed, which moves a relative index
+    text = lua_absindex(L, text);
     lua_pushstring(L, message);
-    luaR_raisevariant(L, LUWU_BUILTIN_ERR_CANNOTBEPARSED, 2);
+    luaR_raisevariant(L, LUWU_BUILTIN_ERR_CANNOTBEPARSED, 0, text, 1);
 }
 
 // Parses the string at stack `text` and pushes it as an integer. Without a `mode` (-1) the integer has the string's
@@ -346,13 +350,12 @@ static void pushfromnumber(lua_State* L, int idx, IntegerMode mode)
 {
     double n = lua_tonumber(L, idx);
     if (n != n)
-        invalidargument(L, idx, "NaN isn't an integer");
+        invalidargument(L, idx, idx, "NaN isn't an integer");
 
     bool fractional = !isinf(n) && n != floor(n);
     if (fractional)
     {
-        lua_pushvalue(L, idx);
-        luaR_raisevariant(L, LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT, 1);
+        luaR_raisevariant(L, LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT, idx, idx, 0);
     }
 
     TValue result;
@@ -394,7 +397,7 @@ static int castto(lua_State* L, int from, int mode)
     luaZ_pushmode(L, target);
     lua_call(L, 2, 1);
     if (!lua_isinteger64(L, -1) && !lua_isheapinteger(L, -1))
-        invalidargument(L, -1, "__tointeger has to return an integer");
+        invalidargument(L, from, -1, "__tointeger has to return an integer");
 
     converttomode(L, -1, target);
     return 1;
@@ -666,9 +669,8 @@ static int power(lua_State* L)
     }
 
     // the exact power can be far too large to build, so the error holds no value
-    lua_pushnil(L);
     luaZ_pushmode(L, mode);
-    luaR_raisevariant(L, fit == Fit_Above ? LUWU_BUILTIN_ERR_OVERFLOW : LUWU_BUILTIN_ERR_UNDERFLOW, 2);
+    luaR_raisevariant(L, fit == Fit_Above ? LUWU_BUILTIN_ERR_OVERFLOW : LUWU_BUILTIN_ERR_UNDERFLOW, 0, 0, 1);
 }
 
 // The integer square root of a 64-bit value: the estimate from a double, corrected
@@ -686,7 +688,7 @@ static int integer_sqrt(lua_State* L)
 {
     const TValue* i = checkinteger(L, 1);
     if (luaZ_sign(i) < 0)
-        invalidargument(L, 1, "can't take the square root of a negative integer");
+        invalidargument(L, 1, 1, "can't take the square root of a negative integer");
 
     if (ttype(i) == LUA_TINTEGER)
     {
@@ -723,7 +725,7 @@ static int integer_sqrt(lua_State* L)
 static void checkpositive(lua_State* L, const TValue* i)
 {
     if (luaZ_sign(i) <= 0)
-        invalidargument(L, 1, "the logarithm of an integer needs a positive integer");
+        invalidargument(L, 1, 1, "the logarithm of an integer needs a positive integer");
 }
 
 static int integer_log2(lua_State* L)
@@ -792,7 +794,7 @@ static int integer_bnot(lua_State* L)
 static uint64_t checkdynamicbits(lua_State* L, int idx, uint64_t bits)
 {
     if (bits > kMaxDynamicBits)
-        invalidargument(L, idx, "shifts and fields of a dynamically-sized integer can reach 2^32 bits at most");
+        invalidargument(L, idx, idx, "shifts and fields of a dynamically-sized integer can reach 2^32 bits at most");
     return bits;
 }
 
@@ -850,7 +852,7 @@ static const TValue* checksized(lua_State* L, int idx, const char* what)
 {
     const TValue* i = checkinteger(L, idx);
     if (integermode(i) == IntegerMode_Dynamic)
-        invalidargument(L, idx, lua_pushfstring(L, "a dynamically-sized integer has no width to %s", what));
+        invalidargument(L, idx, idx, lua_pushfstring(L, "a dynamically-sized integer has no width to %s", what));
     return i;
 }
 
@@ -902,7 +904,7 @@ static int integer_countrz(lua_State* L)
 
     // zero has no lowest set bit: a sized one counts its whole width, and a dynamically-sized one has none
     if (luaZ_sign(i) == 0 && mode == IntegerMode_Dynamic)
-        invalidargument(L, 1, "0int has no lowest set bit to count up to");
+        invalidargument(L, 1, 1, "0int has no lowest set bit to count up to");
     if (luaZ_sign(i) == 0)
     {
         pushint(L, luaZ_modewidth(mode), mode);
@@ -926,7 +928,7 @@ static int integer_popcount(lua_State* L)
     }
 
     if (luaZ_sign(i) < 0)
-        invalidargument(L, 1, "a negative dynamically-sized integer has infinitely many set bits");
+        invalidargument(L, 1, 1, "a negative dynamically-sized integer has infinitely many set bits");
 
     if (ttype(i) == LUA_TINTEGER)
     {
@@ -961,7 +963,7 @@ static void checkfield(lua_State* L, int fieldidx, IntegerMode mode, uint64_t* f
     *field = checkcount(L, fieldidx, "a field");
     *width = lua_isnoneornil(L, fieldidx + 1) ? 1 : checkcount(L, fieldidx + 1, "a width");
     if (*width == 0)
-        invalidargument(L, fieldidx + 1, "a width must be at least 1");
+        invalidargument(L, fieldidx + 1, fieldidx + 1, "a width must be at least 1");
 
     if (mode == IntegerMode_Dynamic)
     {
@@ -973,7 +975,7 @@ static void checkfield(lua_State* L, int fieldidx, IntegerMode mode, uint64_t* f
     uint64_t modewidth = uint64_t(luaZ_modewidth(mode));
     bool fits = *field < modewidth && *width <= modewidth - *field;
     if (!fits)
-        invalidargument(L, fieldidx, lua_pushfstring(L, "the field ends past the %d bits of a %s", int(modewidth), luaZ_modename(mode)));
+        invalidargument(L, fieldidx, fieldidx, lua_pushfstring(L, "the field ends past the %d bits of a %s", int(modewidth), luaZ_modename(mode)));
 }
 
 static uint64_t fieldmask(uint64_t width)
