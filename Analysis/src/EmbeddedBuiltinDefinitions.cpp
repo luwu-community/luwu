@@ -548,6 +548,15 @@ declare function todo(message: string?): never
 // of its own whose types are `Error.NotIndexable` and the others. The Conformance test
 // `BuiltinClassDeclarationsMatchTheVm` checks them against the VM's classes.
 static const char* const kBuiltinDefinitionErrorSrc = R"BUILTIN_SRC(
+-- what an error is about: the function, the argument (a name, a position or both as `.(name, position)`), its value
+-- and a label that follows the value in messages, like "bytes"
+class type Context<T = unknown>
+    public const functionname: string?
+    public const argument: (bundle.Bundle2<string, number> | string | number)?
+    public const value: T?
+    public const label: string?
+end
+
 class type Runtime(public const kind: string, public const message: string)
     public function __tostring(self): string
 end
@@ -576,7 +585,7 @@ class type ReadOnly(public const target: unknown, public const name: string?)
     public function __tostring(self): string
 end
 
-class type DivisionByZero
+class type DivisionByZero<T = unknown>(public const context = Context<T>?)
     public function __tostring(self): string
 end
 
@@ -588,11 +597,11 @@ class type StackOverflow
     public function __tostring(self): string
 end
 
-class type InvalidArgument<T = nil>(public const value = T, public const message = string?, public const position = number?, public const functionname = string?)
+class type InvalidArgument<T = unknown>(public const context = Context<T>?, public const expected = string?, public const reason = string?)
     public function __tostring(self): string
 end
 
-class type UnexpectedType(public const expected: string, public const value: unknown, public const position: number?, public const functionname: string?)
+class type UnexpectedType<T = unknown>(public const context = Context<T>?, public const expected = string?)
     public function __tostring(self): string
 end
 
@@ -600,19 +609,35 @@ class type AssertionFailed(public const message: string?)
     public function __tostring(self): string
 end
 
-class type Overflow<T, Info = nil>(public const value: T, public const info = Info)
+class type Overflow<T, Info = nil>(public const context = Context<T>?, public const info = Info)
     public function __tostring(self): string
 end
 
-class type Underflow<T, Info = nil>(public const value: T, public const info = Info)
+class type Underflow<T, Info = nil>(public const context = Context<T>?, public const info = Info)
     public function __tostring(self): string
 end
 
-class type CannotBeParsed(public const text: unknown, public const message: string?)
+class type CannotBeParsed<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
 end
 
-class type UnexpectedFloat(public const value: unknown)
+class type UnexpectedFloat<T = number>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type NaN<T = number>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type Infinite<T = number>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type Negative<T = number>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type Positive<T = number>(public const context = Context<T>?, public const expected = string?)
     public function __tostring(self): string
 end
 
@@ -620,39 +645,40 @@ class type Unreachable(public const message: string, public const invariants: un
     public function __tostring(self): string
 end
 
-class type Unimplemented(public const message: string?)
+class type Unimplemented<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
 end
 
-class type Unsupported(public const message: string?)
+class type Unsupported<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
 end
 
-class type NotFound<T = nil>(public const what = T, public const message = string?)
+class type NotFound<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
 end
 
-class type AlreadyExists<T = nil>(public const what = T, public const message = string?)
+class type AlreadyExists<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
 end
 
-class type PermissionDenied<T = nil>(public const what = T, public const message = string?)
+class type PermissionDenied<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
 end
 
-class type OutOfRange<T>(public const value: T, public const min = T?, public const max = T?)
+class type OutOfRange<T>(public const context = Context<T>?, public const min = T?, public const max = T?)
     public function __tostring(self): string
 end
 
-class type InvalidState(public const message: string?)
+class type InvalidState<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
 end
 
-class type TimedOut(public const message: string?)
+class type TimedOut<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
 end
 
 declare Error: {
+    read Context: class<Context>,
     read Runtime: class<Runtime>,
     read NotIndexable: class<NotIndexable>,
     read InvalidKey: class<InvalidKey>,
@@ -670,6 +696,10 @@ declare Error: {
     read Underflow: class<Underflow>,
     read CannotBeParsed: class<CannotBeParsed>,
     read UnexpectedFloat: class<UnexpectedFloat>,
+    read NaN: class<NaN>,
+    read Infinite: class<Infinite>,
+    read Negative: class<Negative>,
+    read Positive: class<Positive>,
     read Unreachable: class<Unreachable>,
     read Unimplemented: class<Unimplemented>,
     read Unsupported: class<Unsupported>,
@@ -745,7 +775,16 @@ bool classReflectionEnabled()
 
 std::string getErrorDefinitionSource()
 {
-    return kBuiltinDefinitionErrorSrc;
+    // `Error.Context`'s argument can be `.(name, position)` only when the `bundle` library is there to name its type
+    std::string source = kBuiltinDefinitionErrorSrc;
+    if (!bundleLibraryEnabled())
+    {
+        const std::string bundleArgument = "bundle.Bundle2<string, number> | ";
+        size_t at = source.find(bundleArgument);
+        LUAU_ASSERT(at != std::string::npos);
+        source.erase(at, bundleArgument.size());
+    }
+    return source;
 }
 
 bool resultLibraryEnabled()
