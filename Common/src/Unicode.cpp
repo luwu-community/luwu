@@ -118,26 +118,31 @@ void appendUtf8(std::string& out, int32_t codepoint)
     out.append(buffer, size);
 }
 
+size_t findNonAscii(const char* data, size_t size)
+{
+    size_t pos = 0;
+    // eight bytes at a time
+    while (pos + 8 <= size)
+    {
+        uint64_t word;
+        memcpy(&word, data + pos, 8);
+        if ((word & 0x8080808080808080ull) != 0)
+            break;
+        pos += 8;
+    }
+    while (pos < size && static_cast<unsigned char>(data[pos]) < 0x80)
+        pos++;
+    return pos;
+}
+
 size_t findInvalidUtf8(const char* data, size_t size)
 {
     size_t pos = 0;
     while (pos < size)
     {
-        if (pos + 8 <= size)
-        {
-            // eight ASCII bytes at a time
-            uint64_t word;
-            memcpy(&word, data + pos, 8);
-            if ((word & 0x8080808080808080ull) == 0)
-            {
-                pos += 8;
-                continue;
-            }
-        }
-
         if (static_cast<unsigned char>(data[pos]) < 0x80)
         {
-            pos++;
+            pos += findNonAscii(data + pos, size - pos);
             continue;
         }
 
@@ -452,14 +457,15 @@ static bool asciiNeedsLocale(char ch, CaseLocale locale)
 // Appends a run of ASCII text with A to Z or a to z changed.
 static void appendAsciiCase(std::string& out, const char* data, size_t size, bool upper)
 {
+    // append copies, which is cheaper than resize's zero fill, and the letters change in place
     size_t start = out.size();
-    out.resize(start + size);
+    out.append(data, size);
     char* written = &out[start];
 
     char first = upper ? 'a' : 'A';
     for (size_t i = 0; i < size; i++)
     {
-        char ch = data[i];
+        char ch = written[i];
         bool changes = unsigned(ch - first) < 26;
         written[i] = changes ? char(ch ^ 0x20) : ch;
     }

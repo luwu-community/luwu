@@ -1384,11 +1384,43 @@ static int str_replace(lua_State* L)
 // Luwu Unicode text handling: full Unicode case mapping. Bytes that aren't valid UTF-8 are copied unchanged.
 typedef void (*CaseFunction)(std::string& out, const char* data, size_t size, Luau::Unicode::CaseLocale locale);
 
-static int mapcase(lua_State* L, CaseFunction map)
+// In ASCII text and the default locale, every case function changes A to Z (or a to z for uppercase) and nothing
+// else. Text with nothing to change is returned as it is instead of making a new string.
+static int mapasciicase(lua_State* L, const char* text, size_t length, bool upper)
+{
+    char first = upper ? 'a' : 'A';
+    size_t unchanged = 0;
+    while (unchanged < length && unsigned(text[unchanged] - first) >= 26)
+        unchanged++;
+
+    if (unchanged == length)
+    {
+        lua_settop(L, 1);
+        return 1;
+    }
+
+    luaL_Strbuf b;
+    char* out = luaL_buffinitsize(L, &b, length);
+    memcpy(out, text, unchanged);
+    for (size_t i = unchanged; i < length; i++)
+    {
+        char ch = text[i];
+        bool changes = unsigned(ch - first) < 26;
+        out[i] = changes ? char(ch ^ 0x20) : ch;
+    }
+    luaL_pushresultsize(&b, length);
+    luaU_markascii(L);
+    return 1;
+}
+
+static int mapcase(lua_State* L, CaseFunction map, bool upper)
 {
     size_t length;
-    const char* text = luaL_checklstring(L, 1, &length);
+    bool ascii;
+    const char* text = luaU_checktext(L, 1, &length, &ascii);
     Luau::Unicode::CaseLocale locale = luaU_optcaselocale(L, 2);
+    if (ascii && locale == Luau::Unicode::CaseLocale::Default)
+        return mapasciicase(L, text, length, upper);
 
     std::string result;
     map(result, text, length, locale);
@@ -1398,17 +1430,17 @@ static int mapcase(lua_State* L, CaseFunction map)
 
 static int str_lowercase(lua_State* L)
 {
-    return mapcase(L, Luau::Unicode::lowercase);
+    return mapcase(L, Luau::Unicode::lowercase, /* upper */ false);
 }
 
 static int str_uppercase(lua_State* L)
 {
-    return mapcase(L, Luau::Unicode::uppercase);
+    return mapcase(L, Luau::Unicode::uppercase, /* upper */ true);
 }
 
 static int str_casefold(lua_State* L)
 {
-    return mapcase(L, Luau::Unicode::casefold);
+    return mapcase(L, Luau::Unicode::casefold, /* upper */ false);
 }
 
 // The names string.encoding returns and string.transcode takes, in the order of Luau::Unicode::Encoding.
@@ -1461,11 +1493,27 @@ static int countgraphemes(const char* text, size_t length)
     return count;
 }
 
+// In ASCII text, every byte is a grapheme cluster except that "\r\n" is one.
+static int countasciigraphemes(const char* text, size_t length)
+{
+    int count = int(length);
+    const char* end = text + length;
+    const char* cr = (const char*)memchr(text, '\r', length);
+    while (cr)
+    {
+        if (cr + 1 < end && cr[1] == '\n')
+            count--;
+        cr = (const char*)memchr(cr + 1, '\r', end - (cr + 1));
+    }
+    return count;
+}
+
 static int str_textlen(lua_State* L)
 {
     size_t length;
-    const char* text = luaU_checkutf8(L, 1, &length);
-    lua_pushinteger(L, countgraphemes(text, length));
+    bool ascii;
+    const char* text = luaU_checkutf8(L, 1, &length, &ascii);
+    lua_pushinteger(L, ascii ? countasciigraphemes(text, length) : countgraphemes(text, length));
     return 1;
 }
 
@@ -1473,14 +1521,18 @@ static int str_textlen(lua_State* L)
 static int str_textsub(lua_State* L)
 {
     size_t length;
-    const char* text = luaU_checkutf8(L, 1, &length);
+    bool ascii;
+    const char* text = luaU_checkutf8(L, 1, &length, &ascii);
     int first = luaL_checkinteger(L, 2);
     int last = luaL_optinteger(L, 3, -1);
+
+    // ASCII without a carriage return has one grapheme cluster per byte
+    bool bytes = ascii && memchr(text, '\r', length) == NULL;
 
     // negative positions count from the end, which needs the length first
     if (first < 0 || last < 0)
     {
-        int count = countgraphemes(text, length);
+        int count = bytes ? int(length) : countgraphemes(text, length);
         first = posrelat(first, count);
         last = posrelat(last, count);
     }
@@ -1489,6 +1541,12 @@ static int str_textsub(lua_State* L)
     if (first > last)
     {
         lua_pushliteral(L, "");
+        return 1;
+    }
+
+    if (bytes)
+    {
+        luaU_pushbytesub(L, text, length, first, last);
         return 1;
     }
 
