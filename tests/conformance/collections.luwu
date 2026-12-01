@@ -1571,5 +1571,52 @@ do
         collections.Vec.from({ 1, "x" })
     end, "expected 'value' to be a number, but got a string")
 end
+-- insert, remove, drain and swapremove move runs of entries that may wrap around a ring's block: they agree with a
+-- table doing the same, from every head position and at every size the blocks grow through
+do
+    local seed = 12345
+    local function random(n: number): number
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        return seed % n + 1
+    end
+
+    for start = 0, 17 do
+        const ring = collections.VecDeque()
+        const model = {}
+        for i = 1, start do
+            ring:pushback(i)
+            ring:popfront()
+        end
+        for step = 1, 600 do
+            const action = random(10)
+            if action <= 5 or #model == 0 then
+                const position = random(#model + 1)
+                ring:insert(position, step)
+                table.insert(model, position, step)
+            elseif action <= 7 then
+                const position = random(#model)
+                assert(ring:remove(position) == table.remove(model, position))
+            elseif action == 8 then
+                ring:pushfront(-step)
+                table.insert(model, 1, -step)
+            elseif action == 9 then
+                const position = random(#model)
+                assert(ring:swapremove(position) == model[position])
+                model[position] = model[#model]
+                model[#model] = nil
+            else
+                const first = random(#model)
+                const last = math.min(#model, first + random(5) - 1)
+                const drained = ring:drain(first, last)
+                for _ = first, last do
+                    table.remove(model, first)
+                end
+                assert(#drained == last - first + 1)
+            end
+            assert(#ring == #model)
+        end
+        assert(ring:concat(",") == table.concat(model, ","), `head start {start}`)
+    end
+end
 
 return "OK"

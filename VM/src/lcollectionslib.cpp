@@ -2217,15 +2217,46 @@ static int containersub(lua_State* L, LuauObject* container)
     return 1;
 }
 
-// Moves `count` entries from `from` places from the front to `to` places from the front, in the order that's safe when
-// the two runs overlap
+// The number of slots from the one holding the entry `offset` places from the front to the block's end
+static uint32_t slotstoend(const LuauStorage* storage, uint32_t offset)
+{
+    return storage->capacity - luaR_storageslot(storage, offset);
+}
+
+// Moves `count` entries from `from` places from the front to `to` places from the front. Each step moves the longest run
+// that wraps around the block's end on neither side, so a Vec moves in one memmove and a ring in at most three. The
+// runs go front to back when moving toward the front and back to front otherwise, so overlapping entries are read before
+// they're overwritten.
 static void moveentries(LuauStorage* storage, uint32_t from, uint32_t to, uint32_t count)
 {
-    size_t slotsize = size_t(1) << storage->slotshift;
-    for (uint32_t k = 0; k < count; k++)
+    bool forward = to < from;
+    uint32_t done = 0;
+    while (done < count)
     {
-        uint32_t i = to < from ? k : count - 1 - k;
-        memcpy(luaR_slotaddress(storage, luaR_storageslot(storage, to + i)), luaR_slotaddress(storage, luaR_storageslot(storage, from + i)), slotsize);
+        uint32_t left = count - done;
+        uint32_t run = left;
+        if (forward)
+        {
+            run = std::min(run, std::min(slotstoend(storage, from + done), slotstoend(storage, to + done)));
+            memmove(
+                luaR_slotaddress(storage, luaR_storageslot(storage, to + done)),
+                luaR_slotaddress(storage, luaR_storageslot(storage, from + done)),
+                size_t(run) << storage->slotshift
+            );
+        }
+        else
+        {
+            // the run ends at the last entry not yet moved, and starts no earlier than the slot 0 either side wraps to
+            uint32_t lastfrom = luaR_storageslot(storage, from + left - 1);
+            uint32_t lastto = luaR_storageslot(storage, to + left - 1);
+            run = std::min(run, std::min(lastfrom, lastto) + 1);
+            memmove(
+                luaR_slotaddress(storage, lastto + 1 - run),
+                luaR_slotaddress(storage, lastfrom + 1 - run),
+                size_t(run) << storage->slotshift
+            );
+        }
+        done += run;
     }
 }
 
