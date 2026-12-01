@@ -105,6 +105,8 @@ LuauClass* luaR_newclass(
     classdef->numberofownmembers = numberofinstancemembers;
     classdef->traits = NULL;
     classdef->numtraits = 0;
+    classdef->pendinghooks = NULL;
+    classdef->numpendinghooks = 0;
     classdef->traitinits = NULL;
     classdef->traitinitargs = NULL;
     classdef->numtraitinits = 0;
@@ -312,7 +314,7 @@ size_t luaR_classsize(const LuauClass* classdef)
            // ... plus who may provide a trait's expected members ...
            (classdef->expecttargets ? classdef->numberofallmembers * sizeof(uint8_t) : 0) +
            // ... plus what it keeps about the traits it implements ...
-           (classdef->numtraits * sizeof(LuauClass*)) + (classdef->numtraitinits * (sizeof(TValue) + 2 * sizeof(uint32_t))) +
+           ((classdef->numtraits + classdef->numpendinghooks) * sizeof(LuauClass*)) + (classdef->numtraitinits * (sizeof(TValue) + 2 * sizeof(uint32_t))) +
            (classdef->numoverriddenconsts * sizeof(uint32_t)) +
            // ... plus a builtin class's fast methods.
            (classdef->fastmethods ? classdef->numberofallmembers * sizeof(luaR_FastMethod) : 0);
@@ -1244,6 +1246,9 @@ void luaR_applyobjectargument(lua_State* L, LuauClass* classdef, LuauObject* obj
     if (LUAU_LIKELY(ttistable(arg) && hvalue(arg)->metatable == NULL))
     {
         luaR_applyobjectfields(L, classdef, object, hvalue(arg));
+        // NEWOBJECT's APPLY form runs after the site's trait fields and defaults, which can run the collector and
+        // leave `object` black while the argument table is still gray
+        luaC_barrierfast(L, object);
         return;
     }
 
@@ -1421,6 +1426,8 @@ void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
 
     if (classdef->traits)
         luaM_freearray(L, classdef->traits, classdef->numtraits, LuauClass*, classdef->memcat);
+    if (classdef->pendinghooks)
+        luaM_freearray(L, classdef->pendinghooks, classdef->numpendinghooks, LuauClass*, classdef->memcat);
     if (classdef->traitinits)
         luaM_freearray(L, classdef->traitinits, classdef->numtraitinits, TValue, classdef->memcat);
     if (classdef->traitinitargs)
@@ -1445,8 +1452,14 @@ void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
 
 void luaR_freeobject(lua_State* L, LuauObject* object, lua_Page* page)
 {
+    // A block that buffers from `buffer` share goes to them, and the last one frees it
     if (LuauStorage* storage = luaR_storage(object))
-        luaM_free_(L, storage, luaR_storagesize(storage->capacity), object->memcat);
+    {
+        if (storage->views > 0)
+            storage->abandoned = 1;
+        else
+            luaM_free_(L, storage, luaR_storagesize(storage->capacity, storage->slotshift), object->memcat);
+    }
 
     // Luwu Native Classes (rfcs/native-classes.md): like a userdata's destructor, this runs during the sweep, so it must
     // not run Luwu code or allocate GC objects
@@ -3741,23 +3754,66 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     if (!ttisnil(luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, LUWU_OPAQUE_MARK))))
         classdef->isopaque = true;
 
-    // Each trait's `__implemented` hook, given the finished class, in dependency order: a trait's needed traits' hooks run
-    // before its own. An error in one is raised from the class statement.
+    // The traits with an `__implemented` hook, in dependency order: a trait's needed traits' hooks run before its own.
+    // LBC_NEWCLASSMEMBER_IMPLEMENTED runs them once the fields on the class value have their values.
+    uint32_t numhooks = 0;
     for (int i = 0; i < numtraits; i++)
     {
-        LuauClass* trait = classvalue(L->base + orderbase + i);
-        const TValue* hook = luaR_findstaticmember(L, trait, "__implemented");
-        if (!hook)
-            continue;
+        if (luaR_findstaticmember(L, classvalue(L->base + orderbase + i), "__implemented"))
+            numhooks++;
+    }
 
-        luaD_checkstack(L, 2);
+    if (numhooks > 0)
+    {
+        LuauClass** hooks = luaM_newarray(L, numhooks, LuauClass*, classdef->memcat);
+        uint32_t next = 0;
+        for (int i = 0; i < numtraits; i++)
+        {
+            LuauClass* trait = classvalue(L->base + orderbase + i);
+            if (luaR_findstaticmember(L, trait, "__implemented"))
+                hooks[next++] = trait;
+        }
+        classdef->pendinghooks = hooks;
+        classdef->numpendinghooks = numhooks;
+    }
+
+    L->top = restorestack(L, oldtop);
+}
+
+void luaR_runimplementedhooks(lua_State* L, LuauClass* classdef)
+{
+    if (!classdef->pendinghooks)
+        return;
+
+    // Each hook goes on the stack before the array is freed, so the array is gone even when a hook raises. The hooks
+    // run once: a class statement that runs again finds none pending.
+    uint32_t numhooks = classdef->numpendinghooks;
+    luaD_checkstack(L, int(numhooks) + 2);
+    StkId first = L->top;
+    for (uint32_t i = 0; i < numhooks; i++)
+    {
+        const TValue* hook = luaR_findstaticmember(L, classdef->pendinghooks[i], "__implemented");
+        LUAU_ASSERT(hook);
+        setobj2s(L, L->top, hook);
+        L->top++;
+    }
+
+    luaM_freearray(L, classdef->pendinghooks, numhooks, LuauClass*, classdef->memcat);
+    classdef->pendinghooks = NULL;
+    classdef->numpendinghooks = 0;
+
+    // Each hook is given the finished class. An error in one is raised from the class statement.
+    ptrdiff_t firstslot = savestack(L, first);
+    for (uint32_t i = 0; i < numhooks; i++)
+    {
+        StkId hook = restorestack(L, firstslot) + i;
         setobj2s(L, L->top, hook);
         setclassvalue(L, L->top + 1, classdef);
         L->top += 2;
         luaD_call(L, L->top - 2, 0);
     }
 
-    L->top = restorestack(L, oldtop);
+    L->top = restorestack(L, firstslot);
 }
 
 bool luaR_nexttraitinit(lua_State* L, StkId state, StkId frame, int nargs)

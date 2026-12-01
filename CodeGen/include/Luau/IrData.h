@@ -768,6 +768,20 @@ enum class IrCmd : uint8_t
     // B: int
     GET_STORAGE_ENTRY_ADDR,
 
+    // Luwu collections: copy the entry `C` places from the front of a storage block to a VM register. A payload slot
+    // (LuauStorage::slotshift) gets the block's element tag.
+    // A: Rn
+    // B: pointer (LuauStorage)
+    // C: int
+    COPY_STORAGE_ENTRY,
+
+    // Luwu collections: store the value part of a TValue `B` places from the front of a storage block whose slots are
+    // payloads (LUAR_SLOT_PAYLOAD)
+    // A: pointer (LuauStorage)
+    // B: int
+    // C: TValue (the value, of the element type)
+    STORE_STORAGE_PAYLOAD,
+
     // Luwu collections: run a builtin class's fast method for a NAMECALL and its CALL (invokeFastMethod). Gives the number of
     // results, or -1 when there is none to run and the call has to be made.
     // A: pointer (LuauObject, the receiver)

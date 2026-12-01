@@ -670,6 +670,23 @@ BuiltinInfo getBuiltinInfo(int bfid)
     case LBF_BUNDLE_UNPACK:
         return {-1, -1}; // 1 to 3 parameters
 
+    // Luwu collections: the receiver counts as a parameter
+    case LBF_VEC_PUSH:
+    case LBF_VECDEQUE_PUSHBACK:
+    case LBF_VECDEQUE_PUSHFRONT:
+        return {2, 0};
+    case LBF_VEC_POP:
+    case LBF_VECDEQUE_POPBACK:
+    case LBF_VECDEQUE_POPFRONT:
+    case LBF_VECDEQUE_FRONT:
+    case LBF_VECDEQUE_BACK:
+        return {1, 1};
+    case LBF_COLLECTION_AT:
+    case LBF_COLLECTION_GET:
+        return {2, 1};
+    case LBF_COLLECTION_SET:
+        return {3, 0};
+
     case LBF_TABLE_INSERT:
         return {-1, 0}; // 2 or 3 parameters
 

@@ -1115,9 +1115,10 @@ static void enumobject(EnumContext* ctx, LuauObject* inst)
     LuauStorage* storage = luaR_storage(inst);
     for (uint32_t i = 0; storage && i < storage->count; i++)
     {
-        const TValue* entry = luaR_storageentry(storage, i);
-        if (iscollectable(entry))
-            enumedge(ctx, obj, gcvalue(entry), "entry");
+        TValue entry;
+        luaR_storageread(storage, i, &entry);
+        if (iscollectable(&entry))
+            enumedge(ctx, obj, gcvalue(&entry), "entry");
     }
 }
 

@@ -79,6 +79,7 @@
 //   then per range the varints start pc, end pc (exclusive) and handler pc, and a byte for the target register.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu ok operators: OKTEST.
+//   Luwu collections: LBF_VEC_PUSH to LBF_VECDEQUE_BACK, the `Vec` and `VecDeque` method builtins.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -902,6 +903,10 @@ enum LuauClassExpectTarget
 // `inherit(traits)` members of the traits it needs (luaR_resolvetraitcopies). The compiler emits it once every trait the
 // trait needs is declared. C and AUX are unused.
 #define LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES 14
+// Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER that runs the `__implemented` hooks of the traits
+// the class in A implements (luaR_runimplementedhooks). The compiler emits it after the IMPLEMENTS form and the values
+// of the fields on the class value, so a hook sees the finished class. C and AUX are unused.
+#define LBC_NEWCLASSMEMBER_IMPLEMENTED 15
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
@@ -1174,6 +1179,21 @@ enum LuauBuiltinFunction
     // Luwu bundles: `bundle.pack` and `bundle.unpack` without a call frame
     LBF_BUNDLE_PACK,
     LBF_BUNDLE_UNPACK,
+
+    // Luwu collections: `Vec` and `VecDeque` methods (Luau/CollectionMethods.h). FASTCALL names the receiver's
+    // register, and the builtin runs only for a receiver of the builtin class; anything else falls back to the method
+    // call.
+    LBF_VEC_PUSH,
+    LBF_VEC_POP,
+    LBF_COLLECTION_AT,
+    LBF_COLLECTION_GET,
+    LBF_COLLECTION_SET,
+    LBF_VECDEQUE_PUSHBACK,
+    LBF_VECDEQUE_PUSHFRONT,
+    LBF_VECDEQUE_POPBACK,
+    LBF_VECDEQUE_POPFRONT,
+    LBF_VECDEQUE_FRONT,
+    LBF_VECDEQUE_BACK,
 };
 
 // Capture type, used in LOP_CAPTURE

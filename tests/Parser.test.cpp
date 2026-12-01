@@ -10305,6 +10305,17 @@ TEST_CASE_FIXTURE(Fixture, "declare_trait_mistakes")
     CHECK(trait->shape->exported);
 }
 
+// A declaration can annotate `self` to limit a method to some instantiations of a generic class. A class body can't.
+TEST_CASE_FIXTURE(Fixture, "declared_methods_can_annotate_self")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuDeclareStatements, true}, {FFlag::LuwuClasses, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CHECK(sourceParseErrors("class type Box<T>\n    function describe(self: Box<string> | Box<number>): string\nend").empty());
+    std::vector<std::string> errors = sourceParseErrors("class Box\n    function describe(self: Box)\n    end\nend");
+    REQUIRE_EQ(errors.size(), 1);
+    CHECK_EQ(errors[0], "The 'self' parameter cannot have a type annotation");
+}
+
 TEST_CASE_FIXTURE(Fixture, "declare_class_mistakes")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuDeclareStatements, true}, {FFlag::LuwuClasses, true}};

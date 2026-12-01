@@ -35,5 +35,19 @@ BuiltinImplResult translateBuiltin(
     int pcpos
 );
 
+// Luwu collections: a `Vec` or `VecDeque` method builtin (Luau/CollectionMethods.h), translated with the NAMECALL path's
+// storage methods in IrTranslation.cpp
+BuiltinImplResult translateCollectionBuiltin(
+    IrBuilder& build,
+    int bfid,
+    int ra,
+    int arg,
+    IrOp args,
+    IrOp arg3,
+    int nresults,
+    IrOp fallback,
+    int pcpos
+);
+
 } // namespace CodeGen
 } // namespace Luau
