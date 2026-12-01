@@ -175,6 +175,8 @@ const char* getCmdName(IrCmd cmd)
         return "BITLSHIFT_INT64";
     case IrCmd::BITRSHIFT_INT64:
         return "BITRSHIFT_INT64";
+    case IrCmd::BITROTATE_INT64:
+        return "BITROTATE_INT64";
 
     case IrCmd::DIV_INT64:
         return "DIV_INT64";

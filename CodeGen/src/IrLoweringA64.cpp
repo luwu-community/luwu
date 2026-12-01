@@ -320,6 +320,9 @@ static const uint64_t kSubtypeMasks[18] = {
     0x8000000000000000ull, 0
 };
 
+// Luwu Integers (rfcs/integers.md): each IntegerMode's width minus one, which masks a rotation's count to the width
+static const uint64_t kRotationCountMasks[9] = {63, 7, 7, 15, 15, 31, 31, 63, 63};
+
 void IrLoweringA64::handleIntegerSubtypeWrapping(RegisterA64 reg, const IrOp& modeOp)
 {
     if (modeOp.kind == IrOpKind::Constant)
@@ -893,6 +896,39 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         if (OP_C(inst).kind != IrOpKind::None)
             handleIntegerSubtypeWrapping(inst.regA64, OP_C(inst));
         break;
+    case IrCmd::BITROTATE_INT64:
+    {
+        // Luwu Integers (rfcs/integers.md): see the X64 lowering. A variable shift takes its count modulo 64 here too.
+        RegisterA64 table = regs.allocTemp(KindA64::x);
+        RegisterA64 bits = regs.allocTemp(KindA64::x);
+        RegisterA64 count = regs.allocTemp(KindA64::x);
+        RegisterA64 countMask = regs.allocTemp(KindA64::x);
+        inst.regA64 = regs.allocReg(KindA64::x, index);
+        RegisterA64 mode = tempInt(OP_C(inst));
+
+        build.mov64(table, (uint64_t)kSubtypeMasks);
+        build.add(table, table, mode, 3); // implicit uxtw
+        build.ldr(countMask, mem(table));
+        build.and_(bits, tempInt64(OP_A(inst)), countMask);
+        build.mov64(table, (uint64_t)kRotationCountMasks);
+        build.add(table, table, mode, 3); // implicit uxtw
+        build.ldr(countMask, mem(table));
+
+        build.and_(count, tempInt64(OP_B(inst)), countMask);
+        if (intOp(OP_D(inst)) != 0)
+        {
+            build.sub(count, xzr, count);
+            build.and_(count, count, countMask);
+        }
+
+        build.lsl(inst.regA64, bits, count);
+        build.sub(count, countMask, count);
+        build.add(count, count, uint16_t(1));
+        build.lsr(bits, bits, count);
+        build.orr(inst.regA64, inst.regA64, bits);
+        handleIntegerSubtypeWrapping(inst.regA64, OP_C(inst));
+        break;
+    }
     case IrCmd::BITAND_INT64:
     case IrCmd::BITOR_INT64:
     case IrCmd::BITXOR_INT64:

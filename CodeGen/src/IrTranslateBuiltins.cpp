@@ -1636,8 +1636,8 @@ static void storeIntegerOfMode(IrBuilder& build, int ra, IrOp value, IntegerMode
     build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TINTEGER));
 }
 
-// Luwu Integers (rfcs/integers.md): the count of a shift in `count`, a register or a constant, when it's from 0 to 63.
-// A negative count raises and a larger one gives 0 or -1, which the fallback call handles. A u64 past INT64_MAX reads as
+// Luwu Integers (rfcs/integers.md): the count of a shift or rotation in `count`, a register or a constant, when it's from
+// 0 to 63. A negative count raises, and the fallback call handles that and larger counts. A u64 past INT64_MAX reads as
 // negative and fails the same unsigned compare.
 static IrOp checkIntegerShiftCount(IrBuilder& build, IrOp count, IrOp fallback)
 {
@@ -1667,7 +1667,7 @@ static BuiltinImplResult translateBuiltinIntegerBits(
 )
 {
     bool unary = bfid == LBF_INTEGER_BNOT;
-    bool shift = bfid == LBF_INTEGER_LSHIFT || bfid == LBF_INTEGER_RSHIFT;
+    bool shift = bfid == LBF_INTEGER_LSHIFT || bfid == LBF_INTEGER_RSHIFT || bfid == LBF_INTEGER_LROTATE || bfid == LBF_INTEGER_RROTATE;
     if (nresults > 1 || nparams != (unary ? 1 : 2))
         return {BuiltinImplType::None, -1};
 
@@ -1698,6 +1698,16 @@ static BuiltinImplResult translateBuiltinIntegerBits(
     case LBF_INTEGER_RSHIFT:
         result = build.inst(IrCmd::BITRSHIFT_INT64, value, checkIntegerShiftCount(build, args, fallback), mode);
         break;
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+    {
+        // an `int` has no width to rotate within, and the library raises
+        build.inst(IrCmd::CHECK_CMP_INT, mode, build.constInt(IntegerMode_Dynamic), build.cond(IrCondition::NotEqual), fallback);
+        IrOp count = checkIntegerShiftCount(build, args, fallback);
+        IrOp right = build.constInt(bfid == LBF_INTEGER_RROTATE ? 1 : 0);
+        result = build.inst(IrCmd::BITROTATE_INT64, value, count, mode, right);
+        break;
+    }
     default:
     {
         build.loadAndCheckTag(args, LUA_TINTEGER, fallback);
@@ -2032,6 +2042,8 @@ BuiltinImplResult translateBuiltin(
     case LBF_INTEGER_BNOT:
     case LBF_INTEGER_LSHIFT:
     case LBF_INTEGER_RSHIFT:
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
         return translateBuiltinIntegerBits(build, bfid, nparams, ra, arg, args, nresults, fallback);
     case LBF_VEC_PUSH:
     case LBF_VEC_POP:

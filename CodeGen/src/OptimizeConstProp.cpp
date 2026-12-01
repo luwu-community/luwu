@@ -2861,6 +2861,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::BITXOR_INT64:
     case IrCmd::BITLSHIFT_INT64:
     case IrCmd::BITRSHIFT_INT64:
+    case IrCmd::BITROTATE_INT64:
 
     case IrCmd::DIV_INT64:
     case IrCmd::IDIV_INT64:

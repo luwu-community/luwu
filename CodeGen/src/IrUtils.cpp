@@ -206,6 +206,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::BITXOR_INT64:
     case IrCmd::BITLSHIFT_INT64:
     case IrCmd::BITRSHIFT_INT64:
+    case IrCmd::BITROTATE_INT64:
 
     case IrCmd::ADD_INT64:
     case IrCmd::SUB_INT64:

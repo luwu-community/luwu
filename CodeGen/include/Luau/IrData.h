@@ -244,6 +244,14 @@ enum class IrCmd : uint8_t
     // C: int (optional)
     BITRSHIFT_INT64,
 
+    // Luwu Integers (rfcs/integers.md): rotate a sized integer's bits within the width of its IntegerMode, by the count
+    // modulo the width, and wrap the result to the mode
+    // A: int64
+    // B: int64 (the count, not negative)
+    // C: int (IntegerMode, not `int`)
+    // D: int (0 rotates left, 1 right)
+    BITROTATE_INT64,
+
     // Sign extend an 8-bit value
     // A: int
     SEXTI8_INT,

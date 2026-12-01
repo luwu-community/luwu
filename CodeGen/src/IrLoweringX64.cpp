@@ -53,6 +53,9 @@ static const uint64_t kSubtypeMasks[18] = {
     0x8000000000000000ull, 0
 };
 
+// Luwu Integers (rfcs/integers.md): each IntegerMode's width minus one, which masks a rotation's count to the width
+static const uint64_t kRotationCountMasks[9] = {63, 7, 7, 15, 15, 31, 31, 63, 63};
+
 void IrLoweringX64::handleIntegerSubtypeWrapping(RegisterX64 reg, const IrOp& modeOp)
 {
     if (modeOp.kind == IrOpKind::Constant)
@@ -898,6 +901,58 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.xor_(inst.regX64, rhs);
         if (OP_C(inst).kind != IrOpKind::None)
             handleIntegerSubtypeWrapping(inst.regX64, OP_C(inst));
+        break;
+    }
+    case IrCmd::BITROTATE_INT64:
+    {
+        // Luwu Integers (rfcs/integers.md): (bits << c) | (bits >> (width - c)) on the bits within the width, then the
+        // wrap masks off what passed the width. A shift by 64 shifts by 0, so a rotation by 0 of a 64-bit integer ORs its
+        // bits with themselves.
+        ScopedRegX64 shift{regs};
+        shift.take(rcx);
+        inst.regX64 = regs.allocReg(SizeX64::qword, index);
+
+        // the wrap below takes registers of its own, so these are freed first
+        {
+            ScopedRegX64 table{regs, SizeX64::qword};
+            ScopedRegX64 bits{regs, SizeX64::qword};
+            ScopedRegX64 countMask{regs, SizeX64::qword};
+            ScopedRegX64 modeTmp{regs, SizeX64::dword};
+
+            RegisterX64 mode = modeTmp.reg;
+            if (OP_C(inst).kind == IrOpKind::Constant)
+                build.mov(mode, intOp(OP_C(inst)));
+            else
+                mode = regOp(OP_C(inst));
+
+            build.mov64(table.reg, (uint64_t)kSubtypeMasks);
+            build.mov(bits.reg, memRegInt64Op(OP_A(inst)));
+            build.and_(bits.reg, qword[table.reg + qwordReg(mode) * 8]);
+            build.mov64(table.reg, (uint64_t)kRotationCountMasks);
+            build.mov(countMask.reg, qword[table.reg + qwordReg(mode) * 8]);
+
+            if (OP_B(inst).kind == IrOpKind::Constant)
+                build.mov64(rcx, int64Op(OP_B(inst)));
+            else
+                build.mov(rcx, regOp(OP_B(inst)));
+            build.and_(rcx, countMask.reg);
+            if (intOp(OP_D(inst)) != 0)
+            {
+                // rotating right by c is rotating left by width - c
+                build.neg(rcx);
+                build.and_(rcx, countMask.reg);
+            }
+
+            build.mov(inst.regX64, bits.reg);
+            build.shl(inst.regX64, cl);
+            build.neg(rcx);
+            build.add(rcx, countMask.reg);
+            build.inc(rcx);
+            build.shr(bits.reg, cl);
+            build.or_(inst.regX64, bits.reg);
+        }
+
+        handleIntegerSubtypeWrapping(inst.regX64, OP_C(inst));
         break;
     }
     case IrCmd::BITLSHIFT_INT64:
