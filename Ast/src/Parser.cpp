@@ -5886,9 +5886,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // is ok
             const ClassMemberName* special = findClassMemberName(propName->name.value);
             bool fieldName = special && special->kind == ClassMemberNameKind::Field;
-            if (strncmp(propName->name.value, "__", 2) == 0 && !fieldName && !qualifiedTrait)
+            // Luwu opaque values: a declaration describes the builtin trait itself, and other code implements it
+            bool builtinTraitField = special && special->kind == ClassMemberNameKind::BuiltinTraitField;
+            if (builtinTraitField && !declared && !qualifiedTrait)
+                report(propName->location, "Implement the builtin trait 'class.Opaque' to mark this class as non-reflectable");
+            else if (strncmp(propName->name.value, "__", 2) == 0 && !fieldName && !builtinTraitField && !qualifiedTrait)
                 report(propName->location, "%s fields cannot start with '__'", isTrait ? "Trait" : "Class");
-            else if (fieldName && !qualifiedTrait)
+            else if ((fieldName || builtinTraitField) && !qualifiedTrait)
                 checkSpecialNameAccess(*special, propName->name, propName->location, visibility, qualifierLocation, placement, nullptr);
 
             if (expectLocation && equalsLocation)
@@ -6060,7 +6064,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool scopedOrQualified = scopedLocation || qualifiedTrait;
             // Luwu Classes (rfcs/classes): a function name the language gives a meaning, which the VM looks up itself
             const ClassMemberName* special = findClassMemberName(name.name.value);
-            bool specialName = special && special->kind != ClassMemberNameKind::Field && special->kind != ClassMemberNameKind::Internal;
+            bool specialName = special && special->kind != ClassMemberNameKind::Field && special->kind != ClassMemberNameKind::BuiltinTraitField &&
+                               special->kind != ClassMemberNameKind::Internal;
             if (specialName && !scopedOrQualified)
                 checkSpecialNameAccess(*special, name.name, name.location, visibility, qualifierLocation, placement, body);
 
