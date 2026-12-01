@@ -406,8 +406,10 @@ static void applyBuiltinCall(LuauBuiltinFunction bfid, BytecodeTypes& types)
     case LBF_RESULT_ERR:
     case LBF_BUNDLE_PACK:
     case LBF_BUNDLE_UNPACK:
-        // Luwu collections, bundles and try expressions: FASTCALL's fallback calls whatever the library or global holds,
-        // so the result could be anything
+    case LBF_INTEGER_MODE:
+    case LBF_INTEGER_CAST:
+        // Luwu collections, bundles, integers and try expressions: FASTCALL's fallback calls whatever the library or global
+        // holds, so the result could be anything
         types.result = LBC_TYPE_ANY;
         break;
     case LBF_TABLE_UNPACK:

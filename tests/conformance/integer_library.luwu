@@ -17,6 +17,43 @@ local function raisesvariant(f: () -> (), variant: unknown): boolean
     return class.isinstance(raised(f), variant :: any)
 end
 
+-- integer.cast and integer.mode run as fastcalls when they can; every other case takes the call and gives the same result
+do
+    local function cast(from: unknown, mode: unknown): unknown
+        return integer.cast(from :: any, mode :: any)
+    end
+    assert(cast(14, integer.u8) == 14u8 and cast(255, integer.u8) == 255u8 and cast(-128, integer.i8) == -128i8)
+    assert(cast(7, integer.dynamic) == 7int and integer.cast(7) == 7int and cast(7u8, integer.u8) == 7u8)
+    assert(cast(7u8, integer.u16) == 7u16 and cast("100", integer.u64) == 100u64 and cast(2 ^ 70, nil) == 1180591620717411303424int)
+    assert(cast(2 ^ 63, integer.u64) == 9223372036854775808u64)
+    assert(cast(-5i32, integer.dynamic) == -5int and cast(200u8, integer.i16) == 200i16 and cast(100int, integer.i8) == 100i8)
+    assert(cast(18446744073709551615u64, integer.dynamic) == 18446744073709551615int)
+    assert(raisesvariant(function()
+        cast(-1i8, integer.u8)
+    end, Error.Underflow))
+    assert(raisesvariant(function()
+        cast(300int, integer.u8)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        cast(18446744073709551615u64, integer.i64)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        cast(256, integer.u8)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        cast(-1, integer.u64)
+    end, Error.Underflow))
+    assert(raisesvariant(function()
+        cast(1.5, integer.u8)
+    end, Error.UnexpectedFloat))
+    assert(raisesvariant(function()
+        cast(0 / 0, integer.u8)
+    end, Error.InvalidArgument))
+
+    assert(integer.mode(5u8) == integer.u8 and integer.mode(id(5int)) == integer.dynamic)
+    assert(integer.mode(100000000000000000000int) == integer.dynamic and integer.mode(id(-1i64)) == integer.i64)
+end
+
 -- the modes
 do
     assert(integer.u8.min == 0u8 and integer.u8.max == 255u8)

@@ -19,9 +19,6 @@
 // (`integer.u8`, ..., `integer.dynamic`), which casts when called. Most functions are methods of integers too, through
 // the integers' metatable.
 
-// The registry key of the array of Mode objects, indexed by IntegerMode + 1
-static const char* const kModesKey = "integer.modes";
-
 // The fields of a Mode object, in order
 enum ModeField
 {
@@ -30,30 +27,22 @@ enum ModeField
     ModeField_Name,
 };
 
-static LuauClass* modeclass(lua_State* L)
-{
-    return L->global->builtinclasses[LUWU_BUILTIN_INTEGERMODE];
-}
-
 void luaZ_pushmode(lua_State* L, IntegerMode mode)
 {
-    lua_getfield(L, LUA_REGISTRYINDEX, kModesKey);
-    lua_rawgeti(L, -1, int(mode) + 1);
-    lua_remove(L, -2);
+    LuauObject* object = L->global->integermodes[mode];
+    LUAU_ASSERT(object);
+    setobjectvalue(L, L->top, object);
+    incr_top(L);
 }
 
 int luaZ_modeof(lua_State* L, const TValue* o)
 {
-    if (!ttisobject(o) || objectvalue(o)->lclass != modeclass(L))
-        return -1;
-
-    const TValue* name = &luaR_members(objectvalue(o))[ModeField_Name];
-    if (!ttisstring(name))
+    if (!ttisobject(o))
         return -1;
 
     for (int mode = 0; mode <= IntegerMode_U64; mode++)
     {
-        if (tsvalue(name) == L->global->integermodename[mode])
+        if (objectvalue(o) == L->global->integermodes[mode])
             return mode;
     }
     return -1;
@@ -1087,7 +1076,6 @@ static void openmodes(lua_State* L)
     L->global->builtinclasses[LUWU_BUILTIN_INTEGERMODE] = classdef;
     lua_setfield(L, -2, "Mode");
 
-    lua_createtable(L, IntegerMode_U64 + 1, 0);
     for (int mode = 0; mode <= IntegerMode_U64; mode++)
     {
         // A new object is white, so storing into it needs no barrier
@@ -1105,15 +1093,12 @@ static void openmodes(lua_State* L)
             luaZ_setint(&members[ModeField_Max], largestof(IntegerMode(mode)), IntegerMode(mode));
         }
         setsvalue(L, &members[ModeField_Name], L->global->integermodename[mode]);
+        L->global->integermodes[mode] = object;
 
         setobjectvalue(L, L->top, object);
         incr_top(L);
-        lua_pushvalue(L, -1);
-        lua_setfield(L, -4, kFieldNames[mode]);
-        lua_rawseti(L, -2, mode + 1);
+        lua_setfield(L, -2, kFieldNames[mode]);
     }
-    lua_setreadonly(L, -1, true);
-    lua_setfield(L, LUA_REGISTRYINDEX, kModesKey);
 }
 
 // `integer.suffixes`: a bundle when the bundle library is open, and a frozen array otherwise

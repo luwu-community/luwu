@@ -1128,6 +1128,10 @@ enum LuauBuiltinFunction
     // Luwu bundles: `bundle.pack` and `bundle.unpack` without a call frame
     LBF_BUNDLE_PACK,
     LBF_BUNDLE_UNPACK,
+
+    // Luwu Integers (rfcs/integers.md): `integer.mode(i)` and `integer.cast(from, mode)` without a call frame
+    LBF_INTEGER_MODE,
+    LBF_INTEGER_CAST,
 };
 
 // Capture type, used in LOP_CAPTURE

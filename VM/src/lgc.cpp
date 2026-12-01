@@ -972,6 +972,11 @@ static void markroot(lua_State* L)
         if (g->builtinclasses[i])
             markobject(g, g->builtinclasses[i]);
     }
+    for (int i = 0; i <= IntegerMode_U64; i++)
+    {
+        if (g->integermodes[i])
+            markobject(g, g->integermodes[i]);
+    }
     markerrorrecord(g);
     if (g->nativeclassids)
         markobject(g, g->nativeclassids);

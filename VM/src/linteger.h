@@ -132,7 +132,7 @@ LUAI_FUNC void luaZ_pow(lua_State* L, StkId ra, const TValue* base, uint64_t exp
 
 // Pushes the `integer.Mode` object of `mode`; the integer library has to be open
 LUAI_FUNC void luaZ_pushmode(lua_State* L, IntegerMode mode);
-// The mode of `o` when it's an `integer.Mode` object, or -1
+// The mode of `o` when it's an `integer.Mode` object, or -1; the integer library has to be open for any to match
 LUAI_FUNC int luaZ_modeof(lua_State* L, const TValue* o);
 // The mode of the `integer.Mode` object at stack `idx`, or -1 when it isn't one
 LUAI_FUNC int luaZ_tomode(lua_State* L, int idx);
