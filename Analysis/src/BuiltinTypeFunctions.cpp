@@ -3335,12 +3335,11 @@ BuiltinTypeFunctions::BuiltinTypeFunctions()
     , classFunc{"class", classTypeFunction}
     , weakoptionalFunc{"weakoptional", weakoptionalTypeFunc}
     , unlessneverFunc{"unlessnever", unlessneverTypeFunction}
-    , qualifiedFunc{"qualified", qualifiedTypeFunction}
-    , oneofFunc{"oneof", oneofTypeFunction}
     , raisesFunc{"raises", raisesTypeFunction}
     , qualifiedFunc{"qualified", qualifiedTypeFunction}
     , okpartFunc{"okpart", okpartTypeFunction}
     , notokpartFunc{"notokpart", notokpartTypeFunction}
+    , oneofFunc{"oneof", oneofTypeFunction}
 {
 }
 
