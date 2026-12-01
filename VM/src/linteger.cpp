@@ -166,7 +166,7 @@ void luaZ_setunsigned(lua_State* L, TValue* res, uint64_t value, IntegerMode mod
 
 static l_noret divisionbyzero(lua_State* L)
 {
-    luaR_raisevariant(L, LUWU_BUILTIN_ERR_DIVISIONBYZERO, 0);
+    luaR_raisevariant(L, LUWU_BUILTIN_ERR_DIVISIONBYZERO, 0, 0, 0);
 }
 
 // Luwu structured runtime errors: ordering `l` and `r` with `op` (TM_LT or TM_LE) raises an Error.InvalidOperation

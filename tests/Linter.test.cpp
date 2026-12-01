@@ -4295,7 +4295,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsErrorGlobalsInLuauFiles")
     };
 
     fileResolver.source["game/a"] = R"(
-local missing = Error.NotFound("a.txt")
+local missing = Error.NotFound()
 local function check(ok: boolean)
     if not ok then
         unreachable("checked above")

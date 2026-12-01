@@ -253,7 +253,8 @@ function integer.tonumber(i: integer): Result<number, number>
 - If `from` is a string, parses `from` as an integer of mode `to`, raising one of `IntegerErrors` as needed.
   - If `from` ends with a suffix and `to` is `nil` or unspecified, casts into an integer of that suffix.
   - Raises underflow/overflow if `from` ends with a suffix (`"100u8"`) but the integer doesn't fit in that suffix.
-- If `from` is a number, casts it to mode `to`. If `from` has a fractional component, raises `Error.UnexpectedFloat(f)`.
+- If `from` is a number, casts it to mode `to`. If `from` has a fractional component, raises `Error.UnexpectedFloat`
+  with `f` as its context's value.
   A number above the mode's largest value raises `Error.Overflow` and one below its smallest value raises
   `Error.Underflow`, which includes `math.huge` and `-math.huge`. A NaN raises `Error.InvalidArgument`.
 - If `from` is an integer but is not an integer of mode `to`, performs a checked cast of `from` into mode `to`.
@@ -270,7 +271,7 @@ if foo:endswith(bundle.unpack(integer.suffixes)) then
 end
 const c = integer.cast("100u8", integer.u64) -- treats input text as u8s and converts to u64
 const converted = integer.cast(7int, integer.i8)
-const oops = integer.cast("1412u8", integer.u64) -- raises error variant Error.Overflow(1412int, integer.u8)
+const oops = integer.cast("1412u8", integer.u64) -- raises Error.Overflow about 1412int, with integer.u8 as its info
 ```
 
 `integer.tonumber` converts an `integer` to a `number`. It returns `Ok(n)` when `n` is exactly the integer's
@@ -290,7 +291,7 @@ const res = match integer.tonumber(foo())
         give lossy
 ```
 
-We raise error variants (builtin classes), such as `Error.Overflow(got, mode)` instead of returning `nil` because there's
+We raise error variants (builtin classes), such as `Error.Overflow(context, mode)` instead of returning `nil` because there's
 multiple reasons *why* a cast could fail.
 
 We expect casts to be used with Luwu's [try operator](<link the rfc when ready>) and pattern matching syntax, which
@@ -307,15 +308,15 @@ const picked = do
         match try integer.cast(input.readline("Pick an integer"))
         case is Ok(int) then
             give int
-        case is Err(is Error.UnexpectedFloat(got)) then
+        case is Err(is Error.UnexpectedFloat(context)) then
             retries -= 1
-            print(`Integers can't have decimal points (got {got})\n{try_again()}`)
+            print(`Integers can't have decimal points (got {context.value})\n{try_again()}`)
         case is Err(err is Error.CannotBeParsed) then
             retries -= 1
             print(`That's not a valid integer: {err}\n{try_again()}`)
-        case is Err(err is Error.Overflow(got, mode) | Error.Underflow(got, mode)) then
+        case is Err(err is Error.Overflow(context, mode) | Error.Underflow(context, mode)) then
             retries -= 1
-            print(`The integer you passed ({got}) is not valid for the chosen mode {mode}: {err}\n{try_again()}`)
+            print(`The integer you passed ({context.value}) is not valid for the chosen mode {mode}: {err}\n{try_again()}`)
         else
             unreachable("All cases should be handled here")
         end
