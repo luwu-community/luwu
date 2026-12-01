@@ -34,8 +34,8 @@ inline const CollectionMethod* findCollectionMethod(const char* name)
         {"pushfront", LBF_VECDEQUE_PUSHFRONT, 1, 0},
         {"popback", LBF_VECDEQUE_POPBACK, 0, 1},
         {"popfront", LBF_VECDEQUE_POPFRONT, 0, 1},
-        {"front", LBF_VECDEQUE_FRONT, 0, 1},
-        {"back", LBF_VECDEQUE_BACK, 0, 1},
+        {"front", LBF_COLLECTION_FRONT, 0, 1},
+        {"back", LBF_COLLECTION_BACK, 0, 1},
     };
 
     for (const CollectionMethod& method : kMethods)

@@ -2425,8 +2425,8 @@ BuiltinImplResult translateBuiltin(
     case LBF_VECDEQUE_PUSHFRONT:
     case LBF_VECDEQUE_POPBACK:
     case LBF_VECDEQUE_POPFRONT:
-    case LBF_VECDEQUE_FRONT:
-    case LBF_VECDEQUE_BACK:
+    case LBF_COLLECTION_FRONT:
+    case LBF_COLLECTION_BACK:
         return translateCollectionBuiltin(build, bfid, ra, arg, args, arg3, nresults, fallback, pcpos);
     default:
         return {BuiltinImplType::None, -1};

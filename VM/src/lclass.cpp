@@ -2710,6 +2710,19 @@ static l_noret luaR_scopedplacementerror(lua_State* L, const LuauClass* classdef
 
 void luaR_addqualified(lua_State* L, LuauClass* classdef, const TValue* trait, TString* name, const TValue* value, int form)
 {
+    // The class's value of a scoped field on the class replaces the placeholder its IMPLEMENTS form checked. A run of the
+    // class statement again writes it again, like a field on the class value.
+    if (form == LBC_NEWCLASSMEMBER_QUALIFIEDVALUE)
+    {
+        LuaTable* names = ttisclass(trait) ? luaR_qualifiedtable(L, classdef, classvalue(trait), false) : NULL;
+        if (!names)
+            return;
+
+        setobj2t(L, luaH_setstr(L, names, name), value);
+        luaC_barriert(L, names, value);
+        return;
+    }
+
     bool isfield = form != LBC_NEWCLASSMEMBER_QUALIFIED;
     // an implementation is a function (a C one from lua_setqualified), and a per-object field's value is the class's
     // object slot that holds it
@@ -3020,6 +3033,10 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
 
             if (implementedhere)
             {
+                // A value on the class is nil until LBC_NEWCLASSMEMBER_QUALIFIEDVALUE computes it, after this
+                if (isfield)
+                    setnilvalue(luaH_setstr(L, names, name));
+
                 // `Trait:Self.name` still runs the default
                 if (!expected && !isfield)
                     luaR_addtraitdefaultcopy(L, classdef, trait, off);
@@ -4507,10 +4524,11 @@ void luaR_getqualified(lua_State* L, StkId ra, const TValue* receiver, const TVa
         }
     }
 
-    // A scoped function the class doesn't have is an optional expected one, or one a needing trait was to implement
+    // A scoped function the class doesn't have is an optional expected one, or one a needing trait was to implement. A
+    // scoped field is nil until its value is computed.
     if (luaR_isscoped(trait, off))
     {
-        if (!(trait->memberflags[off] & LBC_CLASSMEMBER_OPTIONAL))
+        if (!(trait->memberflags[off] & LBC_CLASSMEMBER_OPTIONAL) && !luaR_isscopedfield(trait, off))
             luaG_runerror(L, "'%s' doesn't implement '%s.%s'", getstr(cls->name), getstr(trait->name), getstr(name));
 
         setnilvalue(ra);
