@@ -897,6 +897,10 @@ enum LuauClassExpectTarget
 // `inherit(traits)` members of the traits it needs (luaR_resolvetraitcopies). The compiler emits it once every trait the
 // trait needs is declared. C and AUX are unused.
 #define LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES 14
+// Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER that runs the `__implemented` hooks of the traits
+// the class in A implements (luaR_runimplementedhooks). The compiler emits it after the IMPLEMENTS form and the values
+// of the fields on the class value, so a hook sees the finished class. C and AUX are unused.
+#define LBC_NEWCLASSMEMBER_IMPLEMENTED 15
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,

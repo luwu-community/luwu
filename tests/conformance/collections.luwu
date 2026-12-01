@@ -1337,4 +1337,64 @@ do
     assert(#random == 200)
 end
 
+-- `groups(n)` loops over the entries `n` at a time: the position of each group's first entry, then its entries. A
+-- container that doesn't split into whole groups raises when the loop starts, unless `groups(n, true)` fills the last
+-- group with nil.
+do
+    const names = collections.Vec("a", "b", "c", "d", "e", "f")
+    const pairs = {}
+    for position, first, second in names:groups(2) do
+        table.insert(pairs, `{position}:{first}{second}`)
+    end
+    assert(table.concat(pairs, " ") == "1:ab 3:cd 5:ef")
+
+    const firsts = {}
+    for position, first in names:groups(3) do
+        table.insert(firsts, `{position}{first}`)
+    end
+    assert(table.concat(firsts, " ") == "1a 4d")
+    for _, first, second, third in names:groups(2) do
+        assert(second ~= nil and third == nil)
+    end
+
+    const odd = collections.Vec(1, 2, 3)
+    raises(function()
+        for _ in odd:groups(2) do
+            error("the loop shouldn't start")
+        end
+    end, "Vec:groups: invalid state: 3 entries don't split into groups of 2; groups(2, true) fills the last one with nil")
+    const filled = {}
+    for position, first, second in odd:groups(2, true) do
+        table.insert(filled, `{position}:{first},{second}`)
+    end
+    assert(table.concat(filled, " ") == "1:1,2 3:3,nil")
+
+    const ring = collections.VecDeque()
+    for i = 1, 6 do
+        ring:pushfront(i)
+    end
+    const reversed = {}
+    for _, first, second in ring:groups(2) do
+        table.insert(reversed, `{first}{second}`)
+    end
+    assert(table.concat(reversed, " ") == "65 43 21")
+
+    const shrinking = collections.Vec(1, 2, 3, 4)
+    raises(function()
+        for _ in shrinking:groups(2) do
+            shrinking:pop()
+        end
+    end, "Vec:groups: invalid state: the container changed during the loop and its last group can't be filled")
+    raises(function()
+        names:groups(0)
+    end, "Vec:groups: expected 'size' to be between 1 and 67108864, but got 0")
+
+    for _ in collections.Vec():groups(2) do
+        error("an empty container has no groups")
+    end
+    const step, groups, start = names:groups(2):__iter()
+    const position, first, second = step(groups, start)
+    assert(position == 1 and first == "a" and second == "b")
+end
+
 return "OK"

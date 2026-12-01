@@ -461,6 +461,11 @@ class type OrderedMap<K, V>
     public function __iter(self): ((OrderedMap<K, V>, K?) -> (K?, V), OrderedMap<K, V>, nil)
 end
 
+class type Groups<T>
+    public function __init(self, container: Vec<T> | VecDeque<T>, size: number, fill: boolean?)
+    public function __iter(self): ((Groups<T>, number?) -> (number?, ...T), Groups<T>, nil)
+end
+
 class type Vec<T>
     public const type: unknown
     public function __init(self, ...: T)
@@ -479,6 +484,7 @@ class type Vec<T>
     public function find(self, value: T, init: number?): number?
     public function drain(self, first: number?, last: number?): Vec<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
+    public function groups(self, size: number, fill: boolean?): Groups<T>
     public static function of<U>(type: unknown, ...: U): Vec<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
     public function __len(self): number
@@ -512,6 +518,7 @@ class type VecDeque<T>
     public function remove(self, position: number): T
     public function drain(self, first: number?, last: number?): VecDeque<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
+    public function groups(self, size: number, fill: boolean?): Groups<T>
     public static function of<U>(type: unknown, ...: U): VecDeque<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
     public function __len(self): number
@@ -526,6 +533,7 @@ declare collections: {
     OrderedMap: class<OrderedMap>,
     Vec: class<Vec>,
     VecDeque: class<VecDeque>,
+    Groups: class<Groups>,
 }
 
 declare extern type PrimitiveType with

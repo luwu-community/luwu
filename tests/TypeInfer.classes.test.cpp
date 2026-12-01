@@ -7662,8 +7662,19 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_of_presized_sub_and_find_are_typ
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK_EQ(result.errors[0].location.begin.line, 8);
     CHECK_EQ(toString(requireType("part")), "VecDeque<string>");
+
     CHECK_EQ(toString(requireType("position")), "number?");
     CHECK_EQ(toString(requireType("zero")), "number");
+    CheckResult grouped = check(R"(
+        --!strict
+        local names = collections.Vec.of(types.string, "a", "b")
+        for position, first, second in names:groups(2) do
+            local p: number = position
+            local f: string = first
+            local s: string = second
+        end
+    )");
+    LUAU_REQUIRE_NO_ERRORS(grouped);
 
     const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
     checkTypewriting(*this, "", "local letters = collections.Vec.of(types.string, \"a\")\nprint(letters:sub(1, 1):find(\"a\"))", after);
