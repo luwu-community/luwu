@@ -465,7 +465,7 @@ class type Vec<T>
     public const type: unknown
     public function __init(self, ...: T)
     public function push(self, value: T, ...: T)
-    public function extend(self, items: {T})
+    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
     public function pop(self): T?
     public function at(self, position: number): T
     public function get(self, position: number): T?
@@ -477,6 +477,8 @@ class type Vec<T>
     public function buffer(self: Vec<string> | Vec<number>): buffer
     public function sub(self, first: number?, last: number?): Vec<T>
     public function find(self, value: T, init: number?): number?
+    public function drain(self, first: number?, last: number?): Vec<T>
+    public function sort(self, comesbefore: ((T, T) -> boolean)?)
     public static function of<U>(type: unknown, ...: U): Vec<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
     public function __len(self): number
@@ -492,8 +494,8 @@ class type VecDeque<T>
     public function __init(self, ...: T)
     public function pushfront(self, value: T, ...: T)
     public function pushback(self, value: T, ...: T)
-    public function extend(self, items: {T})
-    public function prepend(self, items: {T})
+    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
+    public function prepend(self, items: {T} | Vec<T> | VecDeque<T>)
     public function popfront(self): T?
     public function popback(self): T?
     public function front(self): T?
@@ -506,6 +508,10 @@ class type VecDeque<T>
     public function buffer(self: VecDeque<string> | VecDeque<number>): buffer
     public function sub(self, first: number?, last: number?): VecDeque<T>
     public function find(self, value: T, init: number?): number?
+    public function insert(self, position: number, value: T)
+    public function remove(self, position: number): T
+    public function drain(self, first: number?, last: number?): VecDeque<T>
+    public function sort(self, comesbefore: ((T, T) -> boolean)?)
     public static function of<U>(type: unknown, ...: U): VecDeque<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
     public function __len(self): number

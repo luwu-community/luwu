@@ -733,14 +733,6 @@ static void addcontextargument(luaL_Strbuf* b, const TValue* argument)
         luaL_addstring(b, "the value");
 }
 
-// Adds "a" or "an" and the type name `name`
-static void addtypename(luaL_Strbuf* b, const char* name)
-{
-    bool vowel = name[0] != '\0' && strchr("aeiou", name[0]) != NULL;
-    luaL_addstring(b, vowel ? "an " : "a ");
-    luaL_addstring(b, name);
-}
-
 // Adds what an OutOfRange expects of its value: "between 1 and 3", "at least 1", "at most 3" or "in range"
 static void addrange(luaL_Strbuf* b, const TValue* low, const TValue* high)
 {
@@ -776,7 +768,7 @@ static void addexpected(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFiel
     {
     case LUWU_BUILTIN_ERR_UNEXPECTEDTYPE:
         LUAU_ASSERT(ttisstring(first));
-        addtypename(b, svalue(first));
+        luaR_addarticle(b, svalue(first));
         return;
     case LUWU_BUILTIN_ERR_OUTOFRANGE:
         addrange(b, first, fields.own(1));
@@ -843,21 +835,12 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
     if (kind == LUWU_BUILTIN_ERR_UNEXPECTEDTYPE)
     {
         luaL_addstring(b, ", but got ");
-        // a missing argument is `none`, and a container is named with what it holds
-        bool container = ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
-        if (ttissymnone(value))
-        {
-            luaL_addstring(b, "nothing");
-        }
-        else if (container)
-        {
-            luaL_addstring(b, "a ");
-            luaR_addcontainertype(b, objectvalue(value));
-        }
+        // an opaque value's placeholder is named by its type; anything else as luaR_addvaluetype names it: "nothing"
+        // for a missing argument, "a Vec of tables", "an 'Account' object"
+        if (fields.isopaque(LUWU_CONTEXT_VALUE))
+            luaR_addarticle(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
         else
-        {
-            addtypename(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
-        }
+            luaR_addvaluetype(b, value);
         return;
     }
     if (kind == LUWU_BUILTIN_ERR_NAN)

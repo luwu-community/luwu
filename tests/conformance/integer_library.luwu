@@ -680,7 +680,8 @@ do
     bytes:push(3u8)
     bytes:push(200u8)
     assert(bytes:find(200u8) == 2 and bytes:find(3u8) == 1)
-    assert(not pcall(bytes.push, bytes, 1u16))
+    const ok, message = pcall(bytes.push, bytes, 1u16)
+    assert(not ok and string.find(tostring(message), "expected 'value' to be a u8 integer, but got a u16 integer", 1, true))
 
     const wide = collections.Vec.of(integer.i64)
     wide:push(5i64)
