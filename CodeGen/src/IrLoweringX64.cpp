@@ -1803,6 +1803,23 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         }
         break;
     }
+    case IrCmd::OK_TEST:
+    {
+        CODEGEN_ASSERT(OP_A(inst).kind == IrOpKind::VmReg);
+
+        inst.regX64 = regs.allocReg(SizeX64::dword, index);
+
+        ScopedSpills spillGuard(regs);
+
+        IrCallWrapperX64 callWrap(regs, build);
+        callWrap.addArgument(SizeX64::qword, rState);
+        callWrap.addArgument(SizeX64::qword, luauRegAddress(vmRegOp(OP_A(inst))));
+        callWrap.setResultRegister(inst.regX64, index);
+        callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaV_isok)]);
+
+        emitUpdateBase(build);
+        break;
+    }
     case IrCmd::CMP_ANY:
     {
         CODEGEN_ASSERT(OP_A(inst).kind == IrOpKind::VmReg && OP_B(inst).kind == IrOpKind::VmReg);
