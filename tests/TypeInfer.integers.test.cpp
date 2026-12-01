@@ -242,6 +242,21 @@ TEST_CASE_FIXTURE(IntegersFixture, "unsigned_integers_cant_be_negated")
     CHECK(mentions(result.errors[0], "0u32 - size"));
 }
 
+TEST_CASE_FIXTURE(IntegersFixture, "mode_limits_have_the_mode")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local largest = integer.u64.max
+        local smallest = integer.i8.min
+        local inline = integer.dynamic.max
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("u64", toString(requireType("largest")));
+    CHECK_EQ("i8", toString(requireType("smallest")));
+    CHECK_EQ("int", toString(requireType("inline")));
+}
+
 TEST_CASE_FIXTURE(IntegersFixture, "integer_power_has_the_base_mode")
 {
     CheckResult result = check(R"(

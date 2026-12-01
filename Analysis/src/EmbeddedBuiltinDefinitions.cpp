@@ -333,8 +333,8 @@ declare vector: {
 // parameter is the mode's name. Bare `integer.Mode` is any mode, since its parameter is covariant (isIntegerModeClass).
 static const char* const kBuiltinDefinitionIntegerSrc = R"BUILTIN_SRC(
 class type Mode<T = "int" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64">
-    public const min: integer<T>?
-    public const max: integer<T>?
+    public const min: integer<T>
+    public const max: integer<T>
     public function __call(self, from: unknown): integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.UnexpectedFloat | Error.InvalidArgument
     public function __tostring(self): string
 end

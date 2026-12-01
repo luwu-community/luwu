@@ -1093,10 +1093,11 @@ static void openmodes(lua_State* L)
         // A new object is white, so storing into it needs no barrier
         LuauObject* object = luaR_newobjectuninit(L, classdef);
         TValue* members = luaR_members(object);
+        // an `int` has no limit, so its mode's are where it stops being inline and becomes a bigint
         if (mode == IntegerMode_Dynamic)
         {
-            setnilvalue(&members[ModeField_Min]);
-            setnilvalue(&members[ModeField_Max]);
+            luaZ_setint(&members[ModeField_Min], INT64_MIN, IntegerMode_Dynamic);
+            luaZ_setint(&members[ModeField_Max], INT64_MAX, IntegerMode_Dynamic);
         }
         else
         {
