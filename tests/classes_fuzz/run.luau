@@ -2,7 +2,7 @@
     Differential and crash fuzzer for Luwu classes. Requires seal 0.8.x at >= 0.8.1 (ChildProcess:status);
     seal 0.9.0 breaks the std APIs used here.
 
-        seal tests/classes_fuzz/run.luau --luau build-assert/luwu [--start 1] [--count 100] [--jobs 16] [--work DIR] [--keep] [--no-codegen]
+        seal tests/classes_fuzz/run.luau --luau build-assert/luwu [--start 1] [--count 2000] [--jobs 16] [--work DIR] [--keep] [--no-codegen]
 
     For every seed, gen.luau writes a random class program (a main module plus a required module, both .luwu) and this script
     runs it with the given `luau` CLI at -O0/-O1/-O2, each interpreted, with --codegen and with --codegen-cold. Use an
@@ -79,7 +79,7 @@ type OpResults = { [string]: string }
 const parsed = args.parse("classes_fuzz", "differential and crash fuzzing for Luwu classes"):simple(
     args.named("--luau", "path to the luau CLI to test (use an assert-enabled build)"):required(),
     args.named("--start", "first seed"):default("1"),
-    args.named("--count", "number of programs to generate"):default("100"),
+    args.named("--count", "number of programs to generate"):default("2000"),
     args.named("--jobs", "processes to run at once"):default("16"),
     args.named("--work", "directory for generated programs"):default("classes_fuzz_work"),
     args.flag("--keep", "keep every seed's files, not just the ones with problems"),
