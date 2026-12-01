@@ -78,6 +78,7 @@
 //   Luwu try expressions: WRAPRESULT, RESULTGET, and each function's protected ranges after its inlining cost: a varint count,
 //   then per range the varints start pc, end pc (exclusive) and handler pc, and a byte for the target register.
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
+//   Luwu collections: LBF_VEC_PUSH to LBF_VECDEQUE_BACK, the `Vec` and `VecDeque` method builtins.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -1166,6 +1167,21 @@ enum LuauBuiltinFunction
     // Luwu bundles: `bundle.pack` and `bundle.unpack` without a call frame
     LBF_BUNDLE_PACK,
     LBF_BUNDLE_UNPACK,
+
+    // Luwu collections: `Vec` and `VecDeque` methods (Luau/CollectionMethods.h). FASTCALL names the receiver's
+    // register, and the builtin runs only for a receiver of the builtin class; anything else falls back to the method
+    // call.
+    LBF_VEC_PUSH,
+    LBF_VEC_POP,
+    LBF_COLLECTION_AT,
+    LBF_COLLECTION_GET,
+    LBF_COLLECTION_SET,
+    LBF_VECDEQUE_PUSHBACK,
+    LBF_VECDEQUE_PUSHFRONT,
+    LBF_VECDEQUE_POPBACK,
+    LBF_VECDEQUE_POPFRONT,
+    LBF_VECDEQUE_FRONT,
+    LBF_VECDEQUE_BACK,
 };
 
 // Capture type, used in LOP_CAPTURE

@@ -31,6 +31,7 @@ LUAU_FASTFLAG(LuauBackedgeHeapCheck)
 LUAU_FASTFLAG(LuauCodegenConstVectorBufferRead)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 
@@ -8739,6 +8740,50 @@ bb_fallback_7:
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
   JUMP bb_1
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "CollectionMethodBuiltinsRunInline")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+
+    // Luwu collections: `v:at(i)` is the builtin's FASTCALL2 on an untyped receiver. The builtin reads the entry inline
+    // from the storage block after checking for a `Vec` or `VecDeque`, and anything else falls back to the NAMECALL.
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function at(v, i)
+    return v:at(i)
+end
+)",
+                   /* includeIrTypes= */ false,
+                   /* debugLevel= */ 1,
+                   /* optimizationLevel= */ 2
+               ),
+        R"(
+; function at($arg0, $arg1) line 2
+bb_bytecode_0:
+  implicit CHECK_SAFE_ENV exit(0)
+  CHECK_TAG R0, tobject, bb_fallback_1
+  %3 = LOAD_POINTER R0
+  CHECK_STORAGE %3, 3i, bb_fallback_1
+  %5 = LOAD_STORAGE %3
+  CHECK_TAG R1, tnumber, bb_fallback_1
+  %8 = LOAD_DOUBLE R1
+  %9 = TRY_NUM_TO_INDEX %8, bb_fallback_1
+  %10 = SUB_INT %9, 1i
+  %11 = LOAD_STORAGE_INT %5, 0i
+  CHECK_CMP_INT %10, %11, u_lt, bb_fallback_1
+  %13 = GET_STORAGE_ENTRY_ADDR %5, %10
+  %14 = LOAD_TVALUE %13
+  STORE_TVALUE R2, %14
+  ADJUST_STACK_TO_REG R2, 1i
+  JUMP bb_2
+bb_2:
+  INTERRUPT 6u
+  RETURN R2, -1i
 )"
     );
 }

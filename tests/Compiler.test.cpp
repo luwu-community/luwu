@@ -15024,6 +15024,67 @@ RETURN R2 1
     }
 }
 
+// Luwu collections: a call to a `Vec` or `VecDeque` method name with the method's argument count tries the method's
+// builtin first, naming the receiver's register, and keeps the method call as the fallback
+TEST_CASE("CollectionMethodsCompileToReceiverFastcalls")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(v, i, x)
+    v:set(i, x)
+    return v:at(i), v:get(1), v:pop()
+end
+)",
+                   0,
+                   1
+               ),
+        Luau::format(
+            R"(
+FASTCALL3 %d R0 R1 R2 L0
+MOVE R5 R1
+MOVE R6 R2
+NAMECALL R3 R0 K0 ['set']
+CALL R3 3 0
+L0: FASTCALL2 %d R0 R1 L1
+MOVE R5 R1
+NAMECALL R3 R0 K1 ['at']
+CALL R3 2 1
+L1: FASTCALL2K %d R0 K2 L2 [1]
+LOADK R6 K2 [1]
+NAMECALL R4 R0 K3 ['get']
+CALL R4 2 1
+L2: FASTCALL1 %d R0 L3
+NAMECALL R5 R0 K4 ['pop']
+CALL R5 1 -1
+L3: RETURN R3 -1
+)",
+            LBF_COLLECTION_SET,
+            LBF_COLLECTION_AT,
+            LBF_COLLECTION_GET,
+            LBF_VEC_POP
+        )
+    );
+
+    const char* calls[] = {
+        "local function f(v, a, b) v:push(a, b) end",
+        "local function f(v) v:at() end",
+        "local function f(v, ...) v:push(...) end",
+        "local function f(v, x) v:insert(1, x) end",
+        "local function f(v, x) v.push(v, x) end",
+    };
+    for (const char* source : calls)
+    {
+        INFO(source);
+        CHECK(compileFunction(source, 0, 1).find("FASTCALL") == std::string::npos);
+    }
+
+    ScopedFastFlag off{FFlag::DebugLuwuBuiltinClasses, false};
+    CHECK(compileFunction("local function f(v, x) v:push(x) end", 0, 1).find("FASTCALL") == std::string::npos);
+}
+
 // Luwu bundles: `for i, v in bundle.pack(a, b)` constructs no bundle. The position is only loaded when the body
 // reads it.
 TEST_CASE("LoopOverBundleConstructionBuildsNoBundle")
