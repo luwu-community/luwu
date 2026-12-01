@@ -307,7 +307,7 @@ const picked = do
         match try integer.cast(input.readline("Pick an integer"))
         case is Ok(int) then
             give int
-        case is Err(_ is Error.UnexpectedFloat(got)) then
+        case is Err(is Error.UnexpectedFloat(got)) then
             retries -= 1
             print(`Integers can't have decimal points (got {got})\n{try_again()}`)
         case is Err(err is Error.CannotBeParsed) then
@@ -317,7 +317,7 @@ const picked = do
             retries -= 1
             print(`The integer you passed ({got}) is not valid for the chosen mode {mode}: {err}\n{try_again()}`)
         else
-            error(Error.Unreachable("all cases should be handled here"))
+            unreachable("All cases should be handled here")
         end
     until retries == 0
     give 10int
@@ -673,7 +673,7 @@ first value fixes the mode, like the element type of any `Vec`, and pushing an i
 ```luwu
 const .{ Vec } = collections
 
-const bytes = Vec.from("héllo") -- 6 elements, since é takes two bytes
+const bytes = Vec.from("héllo") -- 6 elements because é takes two bytes
 bytes:push(0x21_u8)
 print(bytes:at(1)) -- 104
 const text = bytes:tostring() -- "héllo!"
@@ -853,9 +853,10 @@ const badflake = Snowflake(12i8) -- type error
 Of course you should probably be doing runtime checking:
 
 ```luwu
-class Snowflake(id: integer.u64)
+const .{u64} = integer
+class Snowflake(id: u64)
     id = do
-        if id is not integer.u64 then
+        if id is not u64 then
             error(`expected u64 got {typeof(id)}`)
         end
         if id < MINIMUM_SNOWFLAKE then
