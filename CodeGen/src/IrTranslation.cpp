@@ -1283,7 +1283,8 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
 
         if (protok.tt == LUA_TNUMBER)
             builtinArgs = build.constDouble(protok.value.n);
-        else if (protok.tt == LUA_TINTEGER)
+        // Luwu Integers (rfcs/integers.md): the bit builtins need the constant's mode too, so they read it from the constant
+        else if (protok.tt == LUA_TINTEGER && (bfid < LBF_INTEGER_BAND || bfid > LBF_INTEGER_BSWAP))
             builtinArgs = build.constInt64(protok.value.l);
     }
 

@@ -230,7 +230,32 @@ static uint8_t getBytecodeConstantTag(Proto* proto, unsigned ki)
 static void applyBuiltinCall(LuauBuiltinFunction bfid, BytecodeTypes& types)
 {
     switch (bfid)
-    {
+    {    case LBF_INTEGER_BAND:
+    case LBF_INTEGER_BOR:
+    case LBF_INTEGER_BXOR:
+    case LBF_INTEGER_LSHIFT:
+    case LBF_INTEGER_RSHIFT:
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+    case LBF_INTEGER_EXTRACT:
+        // Luwu Integers (rfcs/integers.md): a call that succeeds took integers and gave one. A hint, like the others.
+        types.result = LBC_TYPE_INTEGER;
+        types.a = LBC_TYPE_INTEGER;
+        types.b = LBC_TYPE_INTEGER;
+        break;
+    case LBF_INTEGER_BNOT:
+    case LBF_INTEGER_COUNTLZ:
+    case LBF_INTEGER_COUNTRZ:
+    case LBF_INTEGER_POPCOUNT:
+    case LBF_INTEGER_BSWAP:
+        types.result = LBC_TYPE_INTEGER;
+        types.a = LBC_TYPE_INTEGER;
+        break;
+    case LBF_INTEGER_BTEST:
+        types.result = LBC_TYPE_BOOLEAN;
+        types.a = LBC_TYPE_INTEGER;
+        types.b = LBC_TYPE_INTEGER;
+        break;
     case LBF_NONE:
     case LBF_ASSERT:
     case LBF_CLASS_OF:
@@ -408,20 +433,6 @@ static void applyBuiltinCall(LuauBuiltinFunction bfid, BytecodeTypes& types)
     case LBF_BUNDLE_UNPACK:
     case LBF_INTEGER_MODE:
     case LBF_INTEGER_CAST:
-    case LBF_INTEGER_BAND:
-    case LBF_INTEGER_BOR:
-    case LBF_INTEGER_BXOR:
-    case LBF_INTEGER_BNOT:
-    case LBF_INTEGER_LSHIFT:
-    case LBF_INTEGER_RSHIFT:
-    case LBF_INTEGER_LROTATE:
-    case LBF_INTEGER_RROTATE:
-    case LBF_INTEGER_BTEST:
-    case LBF_INTEGER_EXTRACT:
-    case LBF_INTEGER_COUNTLZ:
-    case LBF_INTEGER_COUNTRZ:
-    case LBF_INTEGER_POPCOUNT:
-    case LBF_INTEGER_BSWAP:
         // Luwu collections, bundles, integers and try expressions: FASTCALL's fallback calls whatever the library or global
         // holds, so the result could be anything
         types.result = LBC_TYPE_ANY;
