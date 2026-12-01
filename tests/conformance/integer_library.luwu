@@ -794,4 +794,11 @@ do
     end
 end
 
+-- a u64 rotation count past INT64_MAX rotates by its remainder in the fastcall as in the library
+do
+    local count = 9223372036854775808u64
+    assert(integer.lrotate(1u8, count) == 1u8 and (1u8):lrotate(count) == 1u8 and integer.rrotate(1u8, count) == 1u8)
+    assert(integer.lrotate(1u8, count) == select(2, pcall(integer.lrotate, 1u8, count)))
+end
+
 return "OK"
