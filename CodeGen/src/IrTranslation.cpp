@@ -1555,6 +1555,127 @@ void translateInstForGLoopIpairs(IrBuilder& build, const Instruction* pc, int pc
         build.beginBlock(loopExit);
 }
 
+// Luwu collections: one step of a loop over a `Vec` or `VecDeque` (luaR_storagenext), with `group` entries per step.
+// `ra` + 2 counts the entries visited. A container with fewer entries left than a group needs goes to `fallback`, which
+// raises.
+static void translateForGLoopStorage(IrBuilder& build, int ra, int aux, int group, IrOp loopRepeat, IrOp loopExit, IrOp fallback)
+{
+    // The storage member has no block before the first entry is added. The fallback ends the loop.
+    IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(ra + 1));
+    build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(LUAR_STORAGE_CONTAINER), fallback);
+    IrOp storage = build.inst(IrCmd::LOAD_STORAGE, object);
+
+    IrOp visited = build.inst(IrCmd::LOAD_INT, build.vmReg(ra + 2));
+    IrOp count = build.inst(IrCmd::LOAD_STORAGE_INT, storage, build.constInt(offsetof(LuauStorage, count)));
+    IrOp left = build.inst(IrCmd::SUB_INT, count, visited);
+
+    IrOp hasEntry = build.block(IrBlockKind::Internal);
+    build.inst(IrCmd::JUMP_CMP_INT, left, build.constInt(0), build.cond(IrCondition::LessEqual), loopExit, hasEntry);
+    build.beginBlock(hasEntry);
+
+    if (group > 1)
+    {
+        IrOp fullGroup = build.block(IrBlockKind::Internal);
+        build.inst(IrCmd::JUMP_CMP_INT, left, build.constInt(group), build.cond(IrCondition::Less), fallback, fullGroup);
+        build.beginBlock(fullGroup);
+    }
+
+    // the position of the group's first entry
+    IrOp position = build.inst(IrCmd::ADD_INT, visited, build.constInt(1));
+    build.inst(IrCmd::STORE_INT, build.vmReg(ra + 2), build.inst(IrCmd::ADD_INT, visited, build.constInt(group)));
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(ra + 3), build.inst(IrCmd::INT_TO_NUM, position));
+    build.inst(IrCmd::STORE_TAG, build.vmReg(ra + 3), build.constTag(LUA_TNUMBER));
+
+    for (int k = 0; k < group; k++)
+    {
+        IrOp offset = k == 0 ? visited : build.inst(IrCmd::ADD_INT, visited, build.constInt(k));
+        build.inst(IrCmd::COPY_STORAGE_ENTRY, build.vmReg(ra + 4 + k), storage, offset);
+    }
+
+    // the loop's variables past the group are nil
+    for (int i = group + 1; i < aux; ++i)
+        build.inst(IrCmd::STORE_TAG, build.vmReg(ra + 3 + i), build.constTag(LUA_TNIL));
+
+    build.inst(IrCmd::JUMP, loopRepeat);
+}
+
+// Luwu: upstream builds the generic loop step in IrBuilder: a check that `ra` is nil, then FORGLOOP for a table and
+// the fallback for the rest. Luwu also steps loops over a `Vec` or `VecDeque` here.
+void translateInstForGLoop(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+    int aux = int(pc[1]);
+    CODEGEN_ASSERT(aux >= 0);
+
+    IrOp loopRepeat = build.blockAtInst(pcpos + 1 + LUAU_INSN_D(*pc));
+    IrOp loopExit = build.blockAtInst(pcpos + getOpLength(LuauOpcode(LOP_FORGLOOP)));
+    IrOp fallback = build.fallbackBlock(pcpos);
+
+    build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
+
+    if (FFlag::LuauBackedgeHeapCheck)
+        build.inst(IrCmd::CHECK_GC);
+
+    if (!FFlag::LuwuClasses)
+    {
+        build.loadAndCheckTag(build.vmReg(ra), LUA_TNIL, fallback);
+        build.inst(IrCmd::FORGLOOP, build.vmReg(ra), build.constInt(aux), loopRepeat, loopExit);
+    }
+    else
+    {
+        // Luwu collections: luaR_collectionprep sets `ra` to true for a loop over a `Vec` or `VecDeque`, with the
+        // group size in its extra field: 1 for a plain loop, `n` for `v:groups(n)` and `-n` for `v:groups(n, true)`.
+        // A plain loop, and a group of `n` with a loop variable for each entry, step here. The others step in C.
+        // FORGLOOP needs every register free, so its block comes after the last use of `tag`.
+        IrOp tableLoop = build.block(IrBlockKind::Internal);
+        IrOp notTable = build.block(IrBlockKind::Internal);
+        IrOp tag = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
+        build.inst(IrCmd::JUMP_EQ_TAG, tag, build.constTag(LUA_TNIL), tableLoop, notTable);
+
+        build.beginBlock(notTable);
+        build.inst(IrCmd::CHECK_TAG, tag, build.constTag(LUA_TBOOLEAN), fallback);
+
+        // false is an `OrderedMap` loop
+        IrOp isTrue = build.block(IrBlockKind::Internal);
+        IrOp truth = build.inst(IrCmd::LOAD_INT, build.vmReg(ra));
+        build.inst(IrCmd::JUMP_CMP_INT, truth, build.constInt(0), build.cond(IrCondition::Equal), fallback, isTrue);
+        build.beginBlock(isTrue);
+
+        IrOp group = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(ra));
+        IrOp plain = build.block(IrBlockKind::Internal);
+        int values = aux > 2 ? aux - 1 : 1;
+
+        if (values > 1)
+        {
+            IrOp notPlain = build.block(IrBlockKind::Internal);
+            IrOp grouped = build.block(IrBlockKind::Internal);
+            build.inst(IrCmd::JUMP_CMP_INT, group, build.constInt(1), build.cond(IrCondition::Equal), plain, notPlain);
+
+            build.beginBlock(notPlain);
+            build.inst(IrCmd::JUMP_CMP_INT, group, build.constInt(values), build.cond(IrCondition::Equal), grouped, fallback);
+
+            build.beginBlock(grouped);
+            translateForGLoopStorage(build, ra, aux, values, loopRepeat, loopExit, fallback);
+        }
+        else
+        {
+            build.inst(IrCmd::JUMP_CMP_INT, group, build.constInt(1), build.cond(IrCondition::Equal), plain, fallback);
+        }
+
+        build.beginBlock(plain);
+        translateForGLoopStorage(build, ra, aux, 1, loopRepeat, loopExit, fallback);
+
+        build.beginBlock(tableLoop);
+        build.inst(IrCmd::FORGLOOP, build.vmReg(ra), build.constInt(aux), loopRepeat, loopExit);
+    }
+
+    build.beginBlock(fallback);
+    build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + 1));
+    build.inst(IrCmd::FORGLOOP_FALLBACK, build.vmReg(ra), build.constInt(aux), loopRepeat, loopExit);
+
+    build.beginBlock(loopExit);
+}
+
 void translateInstGetTableN(IrBuilder& build, const Instruction* pc, int pcpos)
 {
     int ra = LUAU_INSN_A(*pc);

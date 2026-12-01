@@ -13,7 +13,6 @@
 #include <string.h>
 
 LUAU_FASTFLAG(LuauCallFeedback)
-LUAU_FASTFLAG(LuauBackedgeHeapCheck)
 
 namespace Luau
 {
@@ -593,26 +592,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         }
         else
         {
-            int ra = LUAU_INSN_A(*pc);
-
-            IrOp loopRepeat = blockAtInst(i + 1 + LUAU_INSN_D(*pc));
-            IrOp loopExit = blockAtInst(i + getOpLength(LuauOpcode(LOP_FORGLOOP)));
-            IrOp fallback = fallbackBlock(i);
-
-            inst(IrCmd::INTERRUPT, constUint(i));
-
-            if (FFlag::LuauBackedgeHeapCheck)
-                inst(IrCmd::CHECK_GC);
-
-            loadAndCheckTag(vmReg(ra), LUA_TNIL, fallback);
-
-            inst(IrCmd::FORGLOOP, vmReg(ra), constInt(aux), loopRepeat, loopExit);
-
-            beginBlock(fallback);
-            inst(IrCmd::SET_SAVEDPC, constUint(i + 1));
-            inst(IrCmd::FORGLOOP_FALLBACK, vmReg(ra), constInt(aux), loopRepeat, loopExit);
-
-            beginBlock(loopExit);
+            translateInstForGLoop(*this, pc, i);
         }
         break;
     }
