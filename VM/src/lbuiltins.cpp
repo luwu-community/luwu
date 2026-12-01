@@ -1149,6 +1149,76 @@ static int luauF_class_isinstance(lua_State* L, StkId res, TValue* arg0, int nre
 }
 
 // Luwu Traits (rfcs/classes/traits.md): class.of(value) -> the class of an object, and nil for any other value
+// Luwu Integers (rfcs/integers.md): integer.mode(i), the Mode object of an integer
+static int luauF_integermode(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
+    {
+        if (LuauObject* mode = L->global->integermodes[integermode(arg0)])
+        {
+            setobjectvalue(L, res, mode);
+            return 1;
+        }
+    }
+
+    return -1;
+}
+
+// Luwu Integers (rfcs/integers.md): whether `value` is in the range of `mode`
+static bool fitsintegermode(int64_t value, IntegerMode mode)
+{
+    bool negativeUnsigned = isUnsignedIntegerMode(mode) && value < 0;
+    return wrapIntegerToMode(value, mode) == value && !negativeUnsigned;
+}
+
+// Luwu Integers (rfcs/integers.md): integer.cast(from, mode) for a whole number or an inline integer that fits the mode.
+// Anything else (a string, a fraction, a bigint, a cast that raises) takes the call.
+static int luauF_integercast(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    if (nparams < 1 || nresults > 1)
+        return -1;
+
+    int mode = nparams >= 2 ? luaZ_modeof(L, args) : int(IntegerMode_Dynamic);
+    if (mode < 0)
+        return -1;
+
+    if (ttisinteger(arg0) && integermode(arg0) == mode)
+    {
+        setobj2s(L, res, arg0);
+        return 1;
+    }
+
+    // a u64 past INT64_MAX holds its bits, which read as a negative int64_t
+    if (ttype(arg0) == LUA_TINTEGER)
+    {
+        int64_t value = arg0->value.l;
+        bool pastInt64 = integermode(arg0) == IntegerMode_U64 && value < 0;
+        if (pastInt64 || !fitsintegermode(value, IntegerMode(mode)))
+            return -1;
+
+        luaZ_setint(res, value, IntegerMode(mode));
+        return 1;
+    }
+
+    if (!ttisnumber(arg0))
+        return -1;
+
+    // 2^63: a number inside it converts to int64_t exactly when it's whole, and NaN and the infinities never pass. A u64
+    // past INT64_MAX takes the call.
+    const double kTwoTo63 = 9223372036854775808.0;
+    double n = nvalue(arg0);
+    if (!(n >= -kTwoTo63 && n < kTwoTo63))
+        return -1;
+
+    int64_t value = int64_t(n);
+    bool whole = double(value) == n;
+    if (!whole || !fitsintegermode(value, IntegerMode(mode)))
+        return -1;
+
+    luaZ_setint(res, value, IntegerMode(mode));
+    return 1;
+}
+
 static int luauF_class_of(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
     if (nparams >= 1 && nresults <= 1)
@@ -2377,6 +2447,9 @@ const luau_FastFunction luauF_table[256] = {
 
     // Luwu: string.format
     luauF_format,
+
+    luauF_integermode,
+    luauF_integercast,
 
 // When adding builtins, add them above this line; what follows is 64 "dummy" entries with luauF_missing fallback.
 // This is important so that older versions of the runtime that don't support newer builtins automatically fall back via luauF_missing.

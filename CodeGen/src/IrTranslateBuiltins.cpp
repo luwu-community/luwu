@@ -8,6 +8,8 @@
 #include "lstate.h"
 
 #include <math.h>
+#include <optional>
+#include <string.h>
 
 LUAU_FASTFLAGVARIABLE(LuauCodegenBufferInteger)
 
@@ -1554,6 +1556,176 @@ enum class Int64Binary
     Mod,
 };
 
+// Luwu Integers (rfcs/integers.md): the mode of `integer.<mode>` when the instruction right before the FASTCALL at
+// `fastcallPos`, in the same block, imports it into register `reg`. The compiler puts that import there for a mode it
+// resolves (compileIntegerModeImport); for any other mode the cast stays a fastcall.
+static std::optional<IntegerMode> importedIntegerMode(IrBuilder& build, int fastcallPos, int reg)
+{
+    // GETIMPORT and its import id
+    constexpr int kImportLength = 2;
+    constexpr uint32_t kNoBlock = ~0u;
+    constexpr uint32_t kNotAnInstruction = ~0u;
+
+    const Proto* proto = build.function.proto;
+    int importPos = fastcallPos - kImportLength;
+    if (!proto || importPos < 0)
+        return std::nullopt;
+
+    // the position has to start an instruction rather than be an aux word, and nothing may jump to the FASTCALL
+    bool startsInstruction = build.function.bcMapping[importPos].irLocation != kNotAnInstruction;
+    bool sameBlock = build.instIndexToBlock[fastcallPos] == kNoBlock;
+    if (!startsInstruction || !sameBlock)
+        return std::nullopt;
+
+    Instruction insn = proto->code[importPos];
+    if (LUAU_INSN_OP(insn) != LOP_GETIMPORT || LUAU_INSN_A(insn) != reg)
+        return std::nullopt;
+
+    // an import id is a path length in the top 2 bits, then constant indices of 10 bits each
+    uint32_t id = proto->code[importPos + 1];
+    if ((id >> 30) != 2)
+        return std::nullopt;
+
+    const TValue* library = &proto->k[(id >> 20) & 1023];
+    const TValue* field = &proto->k[(id >> 10) & 1023];
+    if (!ttisstring(library) || !ttisstring(field) || strcmp(svalue(library), "integer") != 0)
+        return std::nullopt;
+
+    if (strcmp(svalue(field), "dynamic") == 0)
+        return IntegerMode_Dynamic;
+
+    for (int mode = IntegerMode_I8; mode <= IntegerMode_U64; mode++)
+    {
+        if (strcmp(svalue(field), integerModeSuffix(IntegerMode(mode))) == 0)
+            return IntegerMode(mode);
+    }
+    return std::nullopt;
+}
+
+// Luwu Integers (rfcs/integers.md): stores the int64 `value` in register `ra` as an integer of `mode`, taking `fallback`
+// when the mode can't hold it
+static void storeIntegerOfMode(IrBuilder& build, int ra, IrOp value, IntegerMode mode, IrOp fallback)
+{
+    // an `int` and an `i64` hold every int64, and a u64 every one that isn't negative
+    if (mode == IntegerMode_U64)
+    {
+        build.inst(IrCmd::CHECK_CMP_INT64, value, build.constInt64(0), build.cond(IrCondition::GreaterEqual), fallback);
+    }
+    else if (mode != IntegerMode_Dynamic && mode != IntegerMode_I64)
+    {
+        int width = 0;
+        switch (mode)
+        {
+        case IntegerMode_I8:
+        case IntegerMode_U8:
+            width = 8;
+            break;
+        case IntegerMode_I16:
+        case IntegerMode_U16:
+            width = 16;
+            break;
+        default:
+            width = 32;
+            break;
+        }
+
+        bool isUnsigned = isUnsignedIntegerMode(mode);
+        int64_t smallest = isUnsigned ? 0 : -(int64_t(1) << (width - 1));
+        int64_t largest = isUnsigned ? (int64_t(1) << width) - 1 : (int64_t(1) << (width - 1)) - 1;
+        build.inst(IrCmd::CHECK_CMP_INT64, value, build.constInt64(smallest), build.cond(IrCondition::GreaterEqual), fallback);
+        build.inst(IrCmd::CHECK_CMP_INT64, value, build.constInt64(largest), build.cond(IrCondition::LessEqual), fallback);
+    }
+
+    build.inst(IrCmd::STORE_INT64, build.vmReg(ra), value);
+    build.inst(IrCmd::STORE_EXTRA, build.vmReg(ra), build.constInt(mode));
+    build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TINTEGER));
+}
+
+// Luwu Integers (rfcs/integers.md): integer.cast(from, mode) with a mode the compiler resolved, for a whole number or an
+// inline integer the mode holds. Everything else takes the fallback call, which converts or raises.
+static BuiltinImplResult translateBuiltinIntegerCast(
+    IrBuilder& build,
+    int nparams,
+    int ra,
+    int arg,
+    IrOp args,
+    int nresults,
+    IrOp fallback,
+    int pcpos
+)
+{
+    if (nparams != 2 || nresults > 1 || args.kind != IrOpKind::VmReg)
+        return {BuiltinImplType::None, -1};
+
+    // `pcpos` is the instruction after FASTCALL2 and its aux word
+    constexpr int kFastcall2Length = 2;
+    std::optional<IntegerMode> found = importedIntegerMode(build, pcpos - kFastcall2Length, vmRegOp(args));
+    if (!found)
+        return {BuiltinImplType::None, -1};
+
+    IntegerMode mode = *found;
+    IrOp fromNumber = build.block(IrBlockKind::Internal);
+    IrOp notNumber = build.block(IrBlockKind::Internal);
+    IrOp fromInteger = build.block(IrBlockKind::Internal);
+    IrOp next = build.block(IrBlockKind::Internal);
+
+    IrOp tag = build.inst(IrCmd::LOAD_TAG, build.vmReg(arg));
+    build.inst(IrCmd::JUMP_EQ_TAG, tag, build.constTag(LUA_TNUMBER), fromNumber, notNumber);
+
+    // a number inside [-2^63, 2^63) converts to int64 exactly when it's whole, and NaN fails both bounds
+    const double kTwoTo63 = 9223372036854775808.0;
+    build.beginBlock(fromNumber);
+    IrOp aboveSmallest = build.block(IrBlockKind::Internal);
+    IrOp inRange = build.block(IrBlockKind::Internal);
+    IrOp whole = build.block(IrBlockKind::Internal);
+    IrOp n = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(arg));
+    build.inst(IrCmd::JUMP_CMP_NUM, n, build.constDouble(-kTwoTo63), build.cond(IrCondition::GreaterEqual), aboveSmallest, fallback);
+
+    build.beginBlock(aboveSmallest);
+    build.inst(IrCmd::JUMP_CMP_NUM, n, build.constDouble(kTwoTo63), build.cond(IrCondition::Less), inRange, fallback);
+
+    build.beginBlock(inRange);
+    IrOp converted = build.inst(IrCmd::NUM_TO_INT64, n);
+    IrOp back = build.inst(IrCmd::INT64_TO_NUM, converted);
+    build.inst(IrCmd::JUMP_CMP_NUM, back, n, build.cond(IrCondition::NotEqual), fallback, whole);
+
+    build.beginBlock(whole);
+    storeIntegerOfMode(build, ra, converted, mode, fallback);
+    build.inst(IrCmd::JUMP, next);
+
+    // an inline integer: the same mode is a copy, and another is converted by value
+    build.beginBlock(notNumber);
+    build.inst(IrCmd::JUMP_EQ_TAG, tag, build.constTag(LUA_TINTEGER), fromInteger, fallback);
+
+    build.beginBlock(fromInteger);
+    IrOp sameMode = build.block(IrBlockKind::Internal);
+    IrOp otherMode = build.block(IrBlockKind::Internal);
+    IrOp sourceMode = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(arg));
+    build.inst(IrCmd::JUMP_CMP_INT, sourceMode, build.constInt(mode), build.cond(IrCondition::Equal), sameMode, otherMode);
+
+    build.beginBlock(sameMode);
+    build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), build.inst(IrCmd::LOAD_TVALUE, build.vmReg(arg)));
+    build.inst(IrCmd::JUMP, next);
+
+    // a u64 past INT64_MAX holds its bits, which read as a negative int64
+    build.beginBlock(otherMode);
+    IrOp fromU64 = build.block(IrBlockKind::Internal);
+    IrOp byValue = build.block(IrBlockKind::Internal);
+    IrOp value = build.inst(IrCmd::LOAD_INT64, build.vmReg(arg));
+    build.inst(IrCmd::JUMP_CMP_INT, sourceMode, build.constInt(IntegerMode_U64), build.cond(IrCondition::Equal), fromU64, byValue);
+
+    build.beginBlock(fromU64);
+    build.inst(IrCmd::CHECK_CMP_INT64, value, build.constInt64(0), build.cond(IrCondition::GreaterEqual), fallback);
+    build.inst(IrCmd::JUMP, byValue);
+
+    build.beginBlock(byValue);
+    storeIntegerOfMode(build, ra, value, mode, fallback);
+    build.inst(IrCmd::JUMP, next);
+
+    build.beginBlock(next);
+    return {BuiltinImplType::UsesFallback, 1};
+}
+
 int builtinFirstArgumentTag(int bfid)
 {
     switch (bfid)
@@ -1786,6 +1958,8 @@ BuiltinImplResult translateBuiltin(
         return translateBuiltinMathLerp(build, nparams, ra, arg, args, arg3, nresults, fallback, pcpos);
     case LBF_MATH_ISNAN:
         return translateBuiltinMathIsNan(build, nparams, ra, arg, args, nresults, pcpos);
+    case LBF_INTEGER_CAST:
+        return translateBuiltinIntegerCast(build, nparams, ra, arg, args, nresults, fallback, pcpos);
     default:
         return {BuiltinImplType::None, -1};
     }

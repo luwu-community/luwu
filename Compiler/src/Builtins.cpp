@@ -13,6 +13,7 @@ LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 
 namespace Luau
 {
@@ -102,6 +103,13 @@ int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& options)
 {
     if (FFlag::DebugLuwuBundles && builtin.object == "bundle")
         return getBundleFunctionId(builtin);
+
+    // Luwu Integers (rfcs/integers.md): FASTCALL's safe-env guard falls back to the real call when `integer` might have
+    // been replaced
+    if (FFlag::DebugLuwuIntegers && builtin.isMethod("integer", "mode"))
+        return LBF_INTEGER_MODE;
+    if (FFlag::DebugLuwuIntegers && builtin.isMethod("integer", "cast"))
+        return LBF_INTEGER_CAST;
 
     // Luwu try expressions: the constructors of options and results. FASTCALL's safe-env guard falls back to the real
     // call when the global might have been replaced.
@@ -607,6 +615,10 @@ BuiltinInfo getBuiltinInfo(int bfid)
         return {-1, 1}; // 0 to 12 parameters
     case LBF_BUNDLE_UNPACK:
         return {-1, -1}; // 1 to 3 parameters
+    case LBF_INTEGER_MODE:
+        return {1, 1};
+    case LBF_INTEGER_CAST:
+        return {-1, 1}; // the mode is optional
 
     case LBF_STRING_FORMAT:
         return {-1, 1};

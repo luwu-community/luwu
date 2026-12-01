@@ -941,6 +941,8 @@ struct TypeMapVisitor : AstVisitor
             case LBF_RESULT_ERR:
             case LBF_BUNDLE_PACK:
             case LBF_BUNDLE_UNPACK:
+            case LBF_INTEGER_MODE:
+            case LBF_INTEGER_CAST:
                 break;
             case LBF_MATH_ABS:
             case LBF_MATH_ACOS:

@@ -361,6 +361,9 @@ typedef struct global_State
     // Luwu builtin classes: each builtin class once its library has built it, NULL until then. A GC root, so a class
     // lives as long as the state even when no library table holds it. Native methods check `self` against these.
     struct LuauClass* builtinclasses[LUWU_BUILTIN__COUNT];
+    // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
+    // NULL until then. A GC root, like builtinclasses.
+    struct LuauObject* integermodes[IntegerMode_U64 + 1];
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names

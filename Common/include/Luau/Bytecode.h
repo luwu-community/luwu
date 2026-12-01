@@ -1231,6 +1231,10 @@ enum LuauBuiltinFunction
 
     // Luwu: string.format(format, ...) -> string, which interpolated strings compile to
     LBF_STRING_FORMAT,
+
+    // Luwu Integers (rfcs/integers.md): `integer.mode(i)` and `integer.cast(from, mode)` without a call frame
+    LBF_INTEGER_MODE,
+    LBF_INTEGER_CAST,
 };
 
 // Capture type, used in LOP_CAPTURE

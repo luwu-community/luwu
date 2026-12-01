@@ -1204,6 +1204,10 @@ struct Compiler
 
         for (size_t i = 0; i < expr->args.size; ++i)
         {
+            // Luwu Integers (rfcs/integers.md): a cast's mode is loaded by the import native code reads it from
+            bool castMode = bfid == LBF_INTEGER_CAST && i == 1 && opc != LOP_FASTCALL2K;
+            bool modeImported = castMode && compileIntegerModeImport(expr->args.data[i], uint8_t(regs + 1 + i));
+
             if (i > 0 && opc == LOP_FASTCALL2K)
             {
                 int32_t cid = getConstantIndex(expr->args.data[i]);
@@ -1211,6 +1215,10 @@ struct Compiler
                     CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
 
                 args[i] = cid;
+            }
+            else if (modeImported)
+            {
+                args[i] = uint8_t(regs + 1 + i);
             }
             else if (int reg = getExprLocalReg(expr->args.data[i]); reg >= 0)
             {
@@ -6211,6 +6219,17 @@ struct Compiler
 
         std::vector<ExpectTargetAt> expectTargets;
 
+        // The fields on the class value whose values are computed once the class is complete, in declaration order.
+        // A value like `static empty = Box(0)` constructs the class, so it needs `__init`, the constructor and the
+        // implemented traits.
+        struct StaticFieldValue
+        {
+            const AstClassProperty* prop;
+            int32_t nameCid;
+        };
+
+        std::vector<StaticFieldValue> staticFieldValues;
+
         auto addStaticSlot = [&](int32_t nameCid, uint16_t flags, uint8_t expectTarget)
         {
             bool classOnly = LBC_CLASSMEMBER_ISCLASSONLY(flags);
@@ -6248,9 +6267,14 @@ struct Compiler
 
                             if (prop.defaultValue && !prop.expectLocation && !isComputedScopedObjectField(prop))
                             {
+                                if (!prop.scopedLocation)
+                                {
+                                    staticFieldValues.push_back({&prop, propNameCid});
+                                    return;
+                                }
+
                                 compileExprTemp(prop.defaultValue, temp);
-                                uint8_t form = prop.scopedLocation ? LBC_NEWCLASSMEMBER_SCOPEDFIELD : LBC_NEWCLASSMEMBER_FIELD;
-                                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
+                                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_SCOPEDFIELD, temp);
                                 bytecode.emitAux(propNameCid);
                             }
                             return;
@@ -6626,6 +6650,13 @@ struct Compiler
 
             bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
             bytecode.emitAux(uint32_t(count));
+        }
+
+        for (const StaticFieldValue& field : staticFieldValues)
+        {
+            compileExprTemp(field.prop->defaultValue, temp);
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_FIELD, temp);
+            bytecode.emitAux(field.nameCid);
         }
 
         for (const ExpectTargetAt& at : expectTargets)
@@ -7179,9 +7210,9 @@ struct Compiler
             }
 
             // Luwu Integers (rfcs/integers.md): a mode of the `integer` library matches its integers, which `typeof` names
-            if (std::optional<const char*> mode = integerModeTypeofName(alternative.operand))
+            if (std::optional<IntegerMode> mode = integerModeNamedBy(alternative.operand))
             {
-                compileTypeofJump(pattern, value, *mode, alternative.location, notFlag, rs, jumps);
+                compileTypeofJump(pattern, value, integerModeSuffix(*mode), alternative.location, notFlag, rs, jumps);
                 return;
             }
 
@@ -7289,54 +7320,6 @@ struct Compiler
         jumps.push_back(bytecode.emitLabel());
         bytecode.emitAD(LOP_JUMPXEQKS, result, 0);
         bytecode.emitAux(uint32_t(cid) | notFlag);
-    }
-
-    // Luwu Integers (rfcs/integers.md): the name `typeof` gives the integers of the mode `operand` names, when it names one
-    // of the `integer` library's modes: `integer.u8`, or an unwritten local holding it (`const .{u8} = integer`). Anything
-    // else is left to JUMPXMATCH, which tests modes at runtime.
-    std::optional<const char*> integerModeTypeofName(AstExpr* operand)
-    {
-        if (!FFlag::DebugLuwuIntegers)
-            return std::nullopt;
-
-        AstExprIndexName* mode = initialValueOf(operand)->as<AstExprIndexName>();
-        if (!mode)
-            return std::nullopt;
-
-        AstExprGlobal* library = initialValueOf(mode->expr)->as<AstExprGlobal>();
-        if (!library || library->name != "integer" || !canImportChain(library))
-            return std::nullopt;
-
-        if (mode->index == "dynamic")
-            return "int";
-
-        static constexpr const char* kSizedModes[] = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
-        for (const char* sized : kSizedModes)
-        {
-            if (mode->index == sized)
-                return sized;
-        }
-        return std::nullopt;
-    }
-
-    // Luwu Integers (rfcs/integers.md): what `expr` holds when it's a local nothing writes, followed through such locals
-    AstExpr* initialValueOf(AstExpr* expr)
-    {
-        // a local's initializer can't name the local itself, but a bound keeps a malformed chain from looping
-        constexpr int kMaxLocals = 16;
-        for (int i = 0; i < kMaxLocals; ++i)
-        {
-            while (AstExprGroup* group = expr->as<AstExprGroup>())
-                expr = group->expr;
-
-            AstExprLocal* local = expr->as<AstExprLocal>();
-            const Variable* variable = local ? variables.find(local->local) : nullptr;
-            if (!variable || variable->written || !variable->init)
-                return expr;
-
-            expr = variable->init;
-        }
-        return expr;
     }
 
     // Luwu: the JUMPXEQK* that compares a register with the constant `operand` folds to, and its aux constant
@@ -10032,6 +10015,67 @@ struct Compiler
     bool canImport(AstExprGlobal* expr)
     {
         return options.optimizationLevel >= 1 && getGlobalState(globals, expr->name) != Global::Written;
+    }
+
+    // Luwu Integers (rfcs/integers.md): the mode `expr` names when it's one of the `integer` library's modes: `integer.u8`,
+    // or an unwritten local holding it (`const .{u8} = integer`)
+    std::optional<IntegerMode> integerModeNamedBy(AstExpr* expr)
+    {
+        if (!FFlag::DebugLuwuIntegers)
+            return std::nullopt;
+
+        AstExprIndexName* field = initialValueOf(expr)->as<AstExprIndexName>();
+        if (!field)
+            return std::nullopt;
+
+        AstExprGlobal* library = initialValueOf(field->expr)->as<AstExprGlobal>();
+        if (!library || library->name != "integer" || !canImportChain(library))
+            return std::nullopt;
+
+        if (field->index == "dynamic")
+            return IntegerMode_Dynamic;
+
+        for (int mode = IntegerMode_I8; mode <= IntegerMode_U64; mode++)
+        {
+            if (field->index == integerModeSuffix(IntegerMode(mode)))
+                return IntegerMode(mode);
+        }
+        return std::nullopt;
+    }
+
+    // Luwu Integers (rfcs/integers.md): what `expr` holds when it's a local nothing writes, followed through such locals
+    AstExpr* initialValueOf(AstExpr* expr)
+    {
+        // a local's initializer can't name the local itself, but a bound keeps a malformed chain from looping
+        constexpr int kMaxLocals = 16;
+        for (int i = 0; i < kMaxLocals; ++i)
+        {
+            while (AstExprGroup* group = expr->as<AstExprGroup>())
+                expr = group->expr;
+
+            AstExprLocal* local = expr->as<AstExprLocal>();
+            const Variable* variable = local ? variables.find(local->local) : nullptr;
+            if (!variable || variable->written || !variable->init)
+                return expr;
+
+            expr = variable->init;
+        }
+        return expr;
+    }
+
+    // Luwu Integers (rfcs/integers.md): compiles the mode `expr` names as `integer.<mode>` into `target` and returns true,
+    // when it names one. Native code reads the mode from that import (translateBuiltinIntegerCast).
+    bool compileIntegerModeImport(AstExpr* expr, uint8_t target)
+    {
+        std::optional<IntegerMode> mode = integerModeNamedBy(expr);
+        if (!mode)
+            return false;
+
+        const char* field = *mode == IntegerMode_Dynamic ? "dynamic" : integerModeSuffix(*mode);
+        AstExprGlobal library(expr->location, names.getOrAdd("integer"));
+        AstExprIndexName import(expr->location, &library, names.getOrAdd(field), expr->location, expr->location.begin, '.');
+        compileExprTempTop(&import, target);
+        return true;
     }
 
     bool canImportChain(AstExprGlobal* expr)
