@@ -5422,12 +5422,13 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         }
 
         std::optional<TypeId> mm;
-        if (std::optional<TypeId> leftMm = findMetatableEntry(builtinTypes, module->errors, leftType, it->second, expr->left->location))
-            mm = leftMm;
-        else if (std::optional<TypeId> rightMm = findMetatableEntry(builtinTypes, module->errors, rightType, it->second, expr->right->location))
+        if (std::optional<BinaryOperatorFunction> op = findBinaryOperatorFunction(
+                builtinTypes, module->errors, leftType, rightType, it->second, expr->left->location, expr->right->location
+            ))
         {
-            mm = rightMm;
-            std::swap(leftType, rightType);
+            mm = op->fn;
+            if (op->swapped)
+                std::swap(leftType, rightType);
         }
 
         if (mm)
