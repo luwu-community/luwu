@@ -1654,4 +1654,36 @@ do
     end, "Vec:startswith: expected 'items' to be a list or container, but got a number")
 end
 
+-- an `__eq` that grows the stack while find, contains, count or a bundle's `==` compares entries
+do
+    const function deep(n: number): number
+        if n == 0 then
+            return 0
+        end
+        const a, b, c, d, e, f, g, h = n, n, n, n, n, n, n, n
+        return deep(n - 1) + a + b + c + d + e + f + g + h
+    end
+
+    const grows = {
+        __eq = function(a, b)
+            deep(2000)
+            return false
+        end,
+    }
+    const items = collections.Vec(setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows))
+    const needle = setmetatable({}, grows)
+    assert(items:find(needle) == nil and not items:contains(needle) and items:count(needle) == 0)
+
+    const left = bundle.pack(setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows))
+    const right = bundle.pack(setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows))
+    assert(left ~= right)
+end
+
+-- a groups iterator called by hand with a position the loop never gives ends the loop
+do
+    const next_group, groups = collections.Vec(1, 2, 3):groups(2, true):__iter()
+    assert(next_group(groups, 1e300) == nil and next_group(groups, -1) == nil and next_group(groups, 1.5) == nil)
+    assert(select("#", next_group(groups, 1)) == 3)
+end
+
 return "OK"

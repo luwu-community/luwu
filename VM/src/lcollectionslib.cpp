@@ -620,9 +620,12 @@ static int bundleeq(lua_State* L)
         return 1;
     }
 
+    // `__eq` can grow the stack and free the block `other` points into, but the stack still anchors both bundles
+    const TValue* left = luaR_members(bundle);
+    const TValue* right = luaR_members(objectvalue(other));
     bool equal = true;
     for (uint32_t i = 0; equal && i < bundle->numberofmembers; i++)
-        equal = equalobj(L, &luaR_members(bundle)[i], &luaR_members(objectvalue(other))[i]);
+        equal = equalobj(L, &left[i], &right[i]);
     lua_pushboolean(L, equal);
     return 1;
 }
@@ -2445,9 +2448,12 @@ static int findentry(lua_State* L, LuauObject* container, const TValue* value, i
         return findpayload<TString*>(storage, tsvalue(value), first, last);
     }
 
+    // `__eq` can grow the stack and free the block a stack `value` points into, but the stack slot still anchors it
+    TValue copy;
+    setobj(L, &copy, value);
     for (int position = first; position <= last && position <= int(countof(container)); position++)
     {
-        if (entryequals(L, container, position, value))
+        if (entryequals(L, container, position, &copy))
             return position;
     }
     return 0;
@@ -2591,7 +2597,10 @@ static int containercount(lua_State* L, LuauObject* container)
     checkrange(L, 3, int(countof(container)), &first, &last);
     lua_settop(L, 2);
 
-    const TValue* value = L->base + 1;
+    // a copy, since each findentry below can grow the stack with `__eq`; the stack slot still anchors the value
+    TValue copy;
+    setobj(L, &copy, L->base + 1);
+    const TValue* value = &copy;
     if (isneedle(L, container, value))
     {
         NewEntries needle = needleentries(L, container, 2);
