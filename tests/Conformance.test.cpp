@@ -3144,6 +3144,68 @@ TEST_CASE("ApiAtoms")
     CHECK(a3 == -1);
 }
 
+// Luwu: lua_createstringarray makes the same interned strings lua_pushlstring does, across several batches and with
+// strings it already has, long ones and embedded zeros among them
+TEST_CASE("ApiCreateStringArray")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_callbacks(L)->useratom = [](lua_State* L, const char* s, size_t l) -> int16_t
+    {
+        return strcmp(s, "atom") == 0 ? 7 : -1;
+    };
+
+    std::vector<std::string> pieces;
+    for (int i = 0; i < 1000; i++)
+        pieces.push_back(i % 3 == 0 ? std::string("repeated") : "piece " + std::to_string(i));
+    pieces.push_back("");
+    pieces.push_back(std::string("with\0zero", 9));
+    pieces.push_back("a string long enough to take the hash's 12-byte blocks: " + std::string(40, 'x'));
+    pieces.push_back("atom");
+
+    std::vector<const char*> data;
+    std::vector<size_t> lens;
+    for (const std::string& piece : pieces)
+    {
+        data.push_back(piece.data());
+        lens.push_back(piece.size());
+    }
+
+    // a string that exists before the array is found, not made again
+    lua_pushstring(L, "repeated");
+    lua_createstringarray(L, data.data(), lens.data(), int(pieces.size()));
+    REQUIRE(lua_istable(L, -1));
+    CHECK(lua_objlen(L, -1) == int(pieces.size()));
+
+    lua_gc(L, LUA_GCCOLLECT, 0);
+
+    for (int i = 0; i < int(pieces.size()); i++)
+    {
+        lua_rawgeti(L, -1, i + 1);
+        lua_pushlstring(L, pieces[i].data(), pieces[i].size());
+        CHECK(lua_rawequal(L, -1, -2));
+        size_t len = 0;
+        const char* s = lua_tolstring(L, -2, &len);
+        CHECK(std::string(s, len) == pieces[i]);
+        lua_pop(L, 2);
+    }
+
+    lua_rawgeti(L, -1, 1);
+    CHECK(lua_rawequal(L, -1, -3));
+    lua_pop(L, 1);
+
+    int atom = 0;
+    lua_rawgeti(L, -1, int(pieces.size()));
+    lua_tostringatom(L, -1, &atom);
+    CHECK(atom == 7);
+    lua_pop(L, 1);
+
+    lua_createstringarray(L, NULL, NULL, 0);
+    REQUIRE(lua_istable(L, -1));
+    CHECK(lua_objlen(L, -1) == 0);
+}
+
 static bool endsWith(const std::string& str, const std::string& suffix)
 {
     if (suffix.length() > str.length())

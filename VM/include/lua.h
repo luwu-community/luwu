@@ -257,6 +257,10 @@ LUA_API int lua_rawget(lua_State* L, int idx);
 LUA_API int lua_rawgeti(lua_State* L, int idx, int n);
 LUA_API int lua_rawgetptagged(lua_State* L, int idx, void* p, int tag);
 LUA_API void lua_createtable(lua_State* L, int narr, int nrec);
+// Luwu: pushes a new table whose array part holds the `n` strings of `lens[i]` bytes from `data[i]`, in order. It's the
+// same as lua_createtable and then lua_pushlstring and lua_rawseti for each string, but makes the strings in batches
+// that overlap their string-table lookups, and writes the table directly.
+LUA_API void lua_createstringarray(lua_State* L, const char* const* data, const size_t* lens, int n);
 
 LUA_API void lua_setreadonly(lua_State* L, int idx, int enabled);
 LUA_API int lua_getreadonly(lua_State* L, int idx);

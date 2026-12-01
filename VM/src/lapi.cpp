@@ -968,6 +968,32 @@ void lua_createtable(lua_State* L, int narray, int nrec)
     api_incr_top(L);
 }
 
+void lua_createstringarray(lua_State* L, const char* const* data, const size_t* lens, int n)
+{
+    api_check(L, n >= 0);
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    ensure_stack(L, 1);
+    LuaTable* t = luaH_new(L, n, 0);
+    sethvalue(L, L->top, t);
+    api_incr_top(L);
+
+    // The table is on the stack and holds every finished batch, so the GC can step between batches
+    TString* batch[LUAS_BATCH];
+    for (int first = 0; first < n; first += LUAS_BATCH)
+    {
+        int count = n - first < LUAS_BATCH ? n - first : LUAS_BATCH;
+        luaS_newlstrbatch(L, data + first, lens + first, count, batch);
+        for (int i = 0; i < count; i++)
+        {
+            TValue* slot = &t->array[first + i];
+            setsvalue(L, slot, batch[i]);
+            luaC_barriert(L, t, slot);
+        }
+        luaC_checkGC(L);
+    }
+}
+
 void lua_setreadonly(lua_State* L, int objindex, int enabled)
 {
     const TValue* o = index2addr(L, objindex);

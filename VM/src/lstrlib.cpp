@@ -1077,6 +1077,45 @@ static int str_format(lua_State* L)
     return 1;
 }
 
+// Luwu: the pieces string.split has found, as spans of the string. Upstream makes each piece as it finds it, with
+// lua_pushlstring and lua_settable. Luwu collects the spans first and makes every piece with one lua_createstringarray
+// call, which looks the strings up in batches. The spans are in a userdata at stack index `slot`, so an error frees them.
+struct SplitSpans
+{
+    int slot;
+    int count;
+    int capacity;
+    const char** starts;
+    size_t* lens;
+};
+
+// Luwu: a new block for `spans` with room for `capacity` spans, holding the ones it has
+static void growsplitspans(lua_State* L, SplitSpans& spans, int capacity)
+{
+    char* block = static_cast<char*>(lua_newuserdata(L, size_t(capacity) * (sizeof(const char*) + sizeof(size_t))));
+    const char** starts = reinterpret_cast<const char**>(block);
+    size_t* lens = reinterpret_cast<size_t*>(block + size_t(capacity) * sizeof(const char*));
+    if (spans.count > 0)
+    {
+        memcpy(starts, spans.starts, size_t(spans.count) * sizeof(const char*));
+        memcpy(lens, spans.lens, size_t(spans.count) * sizeof(size_t));
+    }
+    lua_replace(L, spans.slot);
+
+    spans.starts = starts;
+    spans.lens = lens;
+    spans.capacity = capacity;
+}
+
+static void addsplitspan(lua_State* L, SplitSpans& spans, const char* start, size_t len)
+{
+    if (spans.count == spans.capacity)
+        growsplitspans(L, spans, spans.capacity * 2);
+    spans.starts[spans.count] = start;
+    spans.lens[spans.count] = len;
+    spans.count++;
+}
+
 static int str_split(lua_State* L)
 {
     size_t haystackLen;
@@ -1087,9 +1126,13 @@ static int str_split(lua_State* L)
     const char* begin = haystack;
     const char* end = haystack + haystackLen;
     const char* spanStart = begin;
-    int numMatches = 0;
 
-    lua_createtable(L, 0, 0);
+    // Luwu: collect the pieces as spans first (see SplitSpans)
+    const int kInitialSpans = 32;
+    lua_settop(L, 2);
+    lua_pushnil(L);
+    SplitSpans spans = {lua_gettop(L), 0, 0, NULL, NULL};
+    growsplitspans(L, spans, kInitialSpans);
 
     if (needleLen == 0)
         begin++;
@@ -1105,9 +1148,7 @@ static int str_split(lua_State* L)
         // exception.
         if (memcmp(iter, needle, needleLen) == 0)
         {
-            lua_pushinteger(L, ++numMatches);
-            lua_pushlstring(L, spanStart, iter - spanStart);
-            lua_settable(L, -3);
+            addsplitspan(L, spans, spanStart, iter - spanStart);
 
             spanStart = iter + needleLen;
             if (needleLen > 0)
@@ -1116,12 +1157,9 @@ static int str_split(lua_State* L)
     }
 
     if (needleLen > 0)
-    {
-        lua_pushinteger(L, ++numMatches);
-        lua_pushlstring(L, spanStart, end - spanStart);
-        lua_settable(L, -3);
-    }
+        addsplitspan(L, spans, spanStart, end - spanStart);
 
+    lua_createstringarray(L, spans.starts, spans.lens, spans.count);
     return 1;
 }
 
