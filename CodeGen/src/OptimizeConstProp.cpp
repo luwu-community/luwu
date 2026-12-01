@@ -2758,6 +2758,8 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::LOAD_STORAGE_INT:
     case IrCmd::STORE_STORAGE_INT:
     case IrCmd::GET_STORAGE_ENTRY_ADDR:
+    case IrCmd::LOAD_STORAGE_INTEGER:
+    case IrCmd::STORE_STORAGE_INTEGER:
         // Luwu collections: a storage block changes under calls and its own stores, so nothing is cached
         break;
     case IrCmd::LOAD_OWNER_CLASS:

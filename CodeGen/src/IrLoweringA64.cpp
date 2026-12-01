@@ -3084,13 +3084,114 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 mask = regs.allocTemp(KindA64::w);
         inst.regA64 = regs.allocReg(KindA64::x, index);
 
-        build.ldr(slot, mem(storage, offsetof(LuauStorage, head)));
-        build.add(slot, slot, tempInt(OP_B(inst)));
-        build.ldr(mask, mem(storage, offsetof(LuauStorage, capacity)));
-        build.sub(mask, mask, uint16_t(1));
-        build.and_(slot, slot, mask);
+        emitStorageSlot(slot, storage, OP_B(inst), mask);
         build.add(inst.regA64, storage, slot, kTValueSizeLog2); // implicit uxtw
         build.add(inst.regA64, inst.regA64, uint16_t(offsetof(LuauStorage, items)));
+        break;
+    }
+    case IrCmd::LOAD_STORAGE_INTEGER:
+    {
+        // Luwu Integers (rfcs/integers.md): see the X64 lowering
+        RegisterA64 storage = regOp(OP_A(inst));
+        RegisterA64 slot = regs.allocTemp(KindA64::w);
+        RegisterA64 mode = regs.allocTemp(KindA64::w);
+        RegisterA64 address = regs.allocTemp(KindA64::x);
+        inst.regA64 = regs.allocReg(KindA64::x, index);
+        RegisterA64 resultw = castReg(KindA64::w, inst.regA64);
+        Label words;
+        Label dwords;
+        Label qwords;
+        Label done;
+
+        // Loads the slot at `address`, sign-extended for the signed modes, which are odd
+        auto loadWidth = [&](int shift)
+        {
+            Label zeroExtend;
+            build.add(address, address, slot, shift); // implicit uxtw
+            build.tbz(mode, 0, zeroExtend);
+            if (shift == 0)
+                build.ldrsb(inst.regA64, mem(address));
+            else if (shift == 1)
+                build.ldrsh(inst.regA64, mem(address));
+            else
+                build.ldrsw(inst.regA64, mem(address));
+            build.b(done);
+            build.setLabel(zeroExtend);
+            if (shift == 0)
+                build.ldrb(resultw, mem(address));
+            else if (shift == 1)
+                build.ldrh(resultw, mem(address));
+            else
+                build.ldr(resultw, mem(address));
+            build.b(done);
+        };
+
+        emitStorageSlot(slot, storage, OP_B(inst), mode);
+        build.add(address, storage, uint16_t(offsetof(LuauStorage, items)));
+        build.ldrb(mode, mem(storage, offsetof(LuauStorage, slotshift)));
+        build.cmp(mode, uint16_t(1));
+        build.b(ConditionA64::Equal, words);
+        build.cmp(mode, uint16_t(2));
+        build.b(ConditionA64::Equal, dwords);
+        build.cmp(mode, uint16_t(3));
+        build.b(ConditionA64::Equal, qwords);
+        build.ldrb(mode, mem(storage, offsetof(LuauStorage, elementenum)));
+        loadWidth(0);
+
+        build.setLabel(words);
+        build.ldrb(mode, mem(storage, offsetof(LuauStorage, elementenum)));
+        loadWidth(1);
+
+        build.setLabel(dwords);
+        build.ldrb(mode, mem(storage, offsetof(LuauStorage, elementenum)));
+        loadWidth(2);
+
+        // a u64 is the same 8 bytes as an i64
+        build.setLabel(qwords);
+        build.add(address, address, slot, 3); // implicit uxtw
+        build.ldr(inst.regA64, mem(address));
+        build.setLabel(done);
+        break;
+    }
+    case IrCmd::STORE_STORAGE_INTEGER:
+    {
+        // Luwu Integers (rfcs/integers.md): see the X64 lowering
+        RegisterA64 storage = regOp(OP_A(inst));
+        RegisterA64 slot = regs.allocTemp(KindA64::w);
+        RegisterA64 temp = regs.allocTemp(KindA64::w);
+        RegisterA64 address = regs.allocTemp(KindA64::x);
+        RegisterA64 value = tempInt64(OP_C(inst));
+        RegisterA64 valuew = castReg(KindA64::w, value);
+        Label words;
+        Label dwords;
+        Label qwords;
+        Label done;
+
+        emitStorageSlot(slot, storage, OP_B(inst), temp);
+        build.add(address, storage, uint16_t(offsetof(LuauStorage, items)));
+        build.ldrb(temp, mem(storage, offsetof(LuauStorage, slotshift)));
+        build.cmp(temp, uint16_t(1));
+        build.b(ConditionA64::Equal, words);
+        build.cmp(temp, uint16_t(2));
+        build.b(ConditionA64::Equal, dwords);
+        build.cmp(temp, uint16_t(3));
+        build.b(ConditionA64::Equal, qwords);
+
+        build.add(address, address, slot); // implicit uxtw
+        build.strb(valuew, mem(address));
+        build.b(done);
+        build.setLabel(words);
+        build.add(address, address, slot, 1); // implicit uxtw
+        build.strh(valuew, mem(address));
+        build.b(done);
+        build.setLabel(dwords);
+        build.add(address, address, slot, 2); // implicit uxtw
+        build.str(valuew, mem(address));
+        build.b(done);
+        build.setLabel(qwords);
+        build.add(address, address, slot, 3); // implicit uxtw
+        build.str(value, mem(address));
+        build.setLabel(done);
         break;
     }
     case IrCmd::CHECK_STORAGE_ELEMENT:
@@ -4705,6 +4806,15 @@ AddressA64 IrLoweringA64::tempAddr(IrOp op, int offset, RegisterA64 tempStorage)
         CODEGEN_ASSERT(!"Unsupported instruction form");
         return noreg;
     }
+}
+
+void IrLoweringA64::emitStorageSlot(RegisterA64 slot, RegisterA64 storage, IrOp offset, RegisterA64 mask)
+{
+    build.ldr(slot, mem(storage, offsetof(LuauStorage, head)));
+    build.add(slot, slot, tempInt(offset));
+    build.ldr(mask, mem(storage, offsetof(LuauStorage, capacity)));
+    build.sub(mask, mask, uint16_t(1));
+    build.and_(slot, slot, mask);
 }
 
 AddressA64 IrLoweringA64::tempAddrBuffer(IrOp bufferOp, IrOp indexOp, uint8_t tag)

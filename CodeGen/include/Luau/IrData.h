@@ -764,6 +764,19 @@ enum class IrCmd : uint8_t
     // B: int
     GET_STORAGE_ENTRY_ADDR,
 
+    // Luwu Integers (rfcs/integers.md): load the unboxed integer `B` places from the front of a storage block whose
+    // slots are integers (LuauStorage::slotshift), sign- or zero-extended by its element mode
+    // A: pointer (LuauStorage)
+    // B: int
+    LOAD_STORAGE_INTEGER,
+
+    // Luwu Integers (rfcs/integers.md): store the low bytes of an integer `B` places from the front of a storage block
+    // whose slots are integers
+    // A: pointer (LuauStorage)
+    // B: int
+    // C: int64 (the value, already of the element mode)
+    STORE_STORAGE_INTEGER,
+
     // Luwu collections: run a builtin class's fast method for a NAMECALL and its CALL (invokeFastMethod). Gives the number of
     // results, or -1 when there is none to run and the call has to be made.
     // A: pointer (LuauObject, the receiver)

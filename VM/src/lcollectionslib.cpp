@@ -1255,7 +1255,7 @@ static const luaR_NativeMember kOrderedMapMembers[] = {
 };
 
 // Vec and VecDeque store their entries in a storage block (LuauStorage) from the first value on. Its capacity is a power
-// of two. The entry `i` places from the front (from 0) is in slot (head + i) & (capacity - 1) (luaR_storageentry): a
+// of two. The entry `i` places from the front (from 0) is in slot (head + i) & (capacity - 1) (luaR_storageslot): a
 // VecDeque's entries wrap around the block's end, and a Vec's start at slot 0 with head 0.
 
 // A container holds at most this many entries, as many as a table's array part
@@ -1268,13 +1268,6 @@ static uint32_t countof(const LuauObject* container)
 {
     const LuauStorage* storage = luaR_storage(container);
     return storage ? storage->count : 0;
-}
-
-// The slot of the entry `offset` places from the front, which may be past the last entry
-static TValue* storageslot(LuauStorage* storage, uint32_t offset)
-{
-    LUAU_ASSERT(offset < storage->capacity);
-    return &storage->items[(storage->head + offset) & (storage->capacity - 1)];
 }
 
 static void setstorage(LuauObject* container, LuauStorage* storage)
@@ -1294,10 +1287,13 @@ static LuauStorage* newstorage(lua_State* L, LuauObject* container, const TValue
 {
     checkfirstelement(L, container, first);
 
-    LuauStorage* storage = static_cast<LuauStorage*>(luaM_new_(L, luaR_storagesize(kInitialSlots), container->memcat));
+    // Luwu Integers (rfcs/integers.md): small integers are stored unboxed
+    uint8_t slotshift = ttisinteger(first) ? luaR_slotshiftof(integermode(first)) : LUAR_SLOT_TVALUE;
+    LuauStorage* storage = static_cast<LuauStorage*>(luaM_new_(L, luaR_storagesize(kInitialSlots, slotshift), container->memcat));
     storage->count = 0;
     storage->capacity = kInitialSlots;
     storage->head = 0;
+    storage->slotshift = slotshift;
     storage->padding = 0;
     setelementtype(L, storage, first);
     setstorage(container, storage);
@@ -1315,12 +1311,15 @@ static LuauStorage* resizestorage(lua_State* L, LuauObject* container, uint32_t 
     LUAU_ASSERT(capacity >= storage->count && (capacity & (capacity - 1)) == 0);
     LUAU_ASSERT(capacity > old || storage->count == 0);
 
-    storage = static_cast<LuauStorage*>(luaM_realloc_(L, storage, luaR_storagesize(old), luaR_storagesize(capacity), container->memcat));
+    uint8_t slotshift = storage->slotshift;
+    storage = static_cast<LuauStorage*>(
+        luaM_realloc_(L, storage, luaR_storagesize(old, slotshift), luaR_storagesize(capacity, slotshift), container->memcat)
+    );
     storage->capacity = capacity;
     if (storage->count == 0)
         storage->head = 0;
     else if (storage->head + storage->count > old)
-        memcpy(storage->items + old, storage->items, (storage->head + storage->count - old) * sizeof(TValue));
+        memcpy(luaR_slotaddress(storage, old), storage->items, size_t(storage->head + storage->count - old) << slotshift);
 
     setstorage(container, storage);
     return storage;
@@ -1353,10 +1352,19 @@ static LuauStorage* storageforone(lua_State* L, LuauObject* container, int idx)
     return reservestorage(L, container, storage->count + 1);
 }
 
-static void storeentry(lua_State* L, LuauObject* container, TValue* slot, const TValue* value)
+// Stores `value`, which has the element type, in slot `slot` of the block of `container`
+static void storeentry(lua_State* L, LuauObject* container, LuauStorage* storage, uint32_t slot, const TValue* value)
 {
-    setobj(L, slot, value);
+    luaR_storagewrite(storage, slot, value);
     luaC_barrier(L, container, value);
+}
+
+// Pushes the entry `offset` places from the front
+static void pushentry(lua_State* L, LuauStorage* storage, uint32_t offset)
+{
+    TValue entry;
+    luaR_storageread(storage, offset, &entry);
+    luaA_pushvalue(L, &entry);
 }
 
 // The values one call adds to a container: the arguments from stack index `first` on (`v:push(a, b)`), or the items of
@@ -1420,7 +1428,7 @@ static void addback(lua_State* L, LuauObject* container, const NewEntries& entri
     LuauStorage* storage = storageforall(L, container, entries);
     for (int i = 0; i < entries.count; i++)
     {
-        storeentry(L, container, storageslot(storage, storage->count), newentry(L, entries, i));
+        storeentry(L, container, storage, luaR_storageslot(storage, storage->count), newentry(L, entries, i));
         storage->count++;
     }
 }
@@ -1435,7 +1443,7 @@ static void addfront(lua_State* L, LuauObject* container, const NewEntries& entr
     for (int i = entries.count - 1; i >= 0; i--)
     {
         storage->head = (storage->head - 1) & (storage->capacity - 1);
-        storeentry(L, container, storageslot(storage, 0), newentry(L, entries, i));
+        storeentry(L, container, storage, luaR_storageslot(storage, 0), newentry(L, entries, i));
         storage->count++;
     }
 }
@@ -1457,7 +1465,7 @@ static void clearstorage(lua_State* L, LuauObject* container)
 static int pushentryat(lua_State* L, LuauObject* container, double position)
 {
     if (isposition(position, countof(container)))
-        luaA_pushvalue(L, luaR_storageentry(luaR_storage(container), uint32_t(position) - 1));
+        pushentry(L, luaR_storage(container), uint32_t(position) - 1);
     else
         lua_pushnil(L);
     return 1;
@@ -1486,7 +1494,7 @@ static int popback(lua_State* L, LuauObject* container)
         return 1;
     }
 
-    luaA_pushvalue(L, luaR_storageentry(storage, storage->count - 1));
+    pushentry(L, storage, storage->count - 1);
     storage->count--;
     return 1;
 }
@@ -1512,7 +1520,7 @@ static int entryatfast(lua_State* L, LuauObject* container, double position, Stk
         return 1;
     }
 
-    setobj2s(L, res, luaR_storageentry(luaR_storage(container), uint32_t(position) - 1));
+    luaR_storageread(luaR_storage(container), uint32_t(position) - 1, res);
     return 1;
 }
 
@@ -1559,13 +1567,13 @@ static int containerfrom(lua_State* L)
     if (len == 0)
         return 1;
 
-    // the first byte fixes the element type to `u8`; integers aren't collectable, so storing them needs no barrier
+    // The first byte fixes the element type to `u8`, whose slots are bytes. A new block's entries start at slot 0.
     TValue first;
     luaZ_setint(&first, uint8_t(bytes[0]), IntegerMode_U8);
     newstorage(L, container, &first);
     LuauStorage* storage = reservestorage(L, container, uint32_t(len));
-    for (size_t i = 0; i < len; i++)
-        luaZ_setint(storageslot(storage, uint32_t(i)), uint8_t(bytes[i]), IntegerMode_U8);
+    LUAU_ASSERT(storage->slotshift == 0 && storage->head == 0);
+    memcpy(storage->items, bytes, len);
     storage->count = uint32_t(len);
     return 1;
 }
@@ -1588,10 +1596,16 @@ static int bytestostring(lua_State* L, LuauObject* container)
         luaL_error(L, "%s", lua_tostring(L, -1));
     }
 
+    // The slots are bytes, in one run or, for a ring that wraps around the block's end, two
     luaL_Strbuf b;
     char* out = luaL_buffinitsize(L, &b, count);
-    for (uint32_t i = 0; i < count; i++)
-        out[i] = char(luaZ_bits(storageslot(storage, i)));
+    if (storage)
+    {
+        LUAU_ASSERT(storage->slotshift == 0);
+        uint32_t first = count < storage->capacity - storage->head ? count : storage->capacity - storage->head;
+        memcpy(out, luaR_slotaddress(storage, storage->head), first);
+        memcpy(out + first, storage->items, count - first);
+    }
     luaL_pushresultsize(&b, count);
     return 1;
 }
@@ -1648,7 +1662,7 @@ static int vecdequepopfront(lua_State* L)
         return 1;
     }
 
-    luaA_pushvalue(L, luaR_storageentry(storage, 0));
+    pushentry(L, storage, 0);
     storage->head = (storage->head + 1) & (storage->capacity - 1);
     storage->count--;
     return 1;
@@ -1683,7 +1697,7 @@ static int vecdequeset(lua_State* L)
     uint32_t position = checkposition(L, 2, countof(dq));
     LuauStorage* storage = luaR_storage(dq);
     checkelement(L, dq, storage, L->base + 2);
-    storeentry(L, dq, luaR_storageentry(storage, position - 1), L->base + 2);
+    storeentry(L, dq, storage, luaR_storageslot(storage, position - 1), L->base + 2);
     return 0;
 }
 
@@ -1741,7 +1755,7 @@ static int vecdequepushbackfast(lua_State* L, LuauObject* dq, StkId res, StkId a
         return -1;
 
     LuauStorage* storage = luaR_storage(dq);
-    storeentry(L, dq, storageslot(storage, storage->count), args);
+    storeentry(L, dq, storage, luaR_storageslot(storage, storage->count), args);
     storage->count++;
     return 0;
 }
@@ -1753,7 +1767,7 @@ static int vecdequepushfrontfast(lua_State* L, LuauObject* dq, StkId res, StkId 
 
     LuauStorage* storage = luaR_storage(dq);
     storage->head = (storage->head - 1) & (storage->capacity - 1);
-    storeentry(L, dq, storageslot(storage, 0), args);
+    storeentry(L, dq, storage, luaR_storageslot(storage, 0), args);
     storage->count++;
     return 0;
 }
@@ -1768,7 +1782,7 @@ static int popbackfast(lua_State* L, LuauObject* container, StkId res, StkId arg
         return 1;
     }
 
-    setobj2s(L, res, luaR_storageentry(storage, storage->count - 1));
+    luaR_storageread(storage, storage->count - 1, res);
     storage->count--;
     return 1;
 }
@@ -1782,7 +1796,7 @@ static int vecdequepopfrontfast(lua_State* L, LuauObject* dq, StkId res, StkId a
         return 1;
     }
 
-    setobj2s(L, res, luaR_storageentry(storage, 0));
+    luaR_storageread(storage, 0, res);
     storage->head = (storage->head + 1) & (storage->capacity - 1);
     storage->count--;
     return 1;
@@ -1819,7 +1833,8 @@ static int containersetfast(lua_State* L, LuauObject* container, StkId res, StkI
     if (!fitsset(L, container, args, nargs))
         return -1;
 
-    storeentry(L, container, luaR_storageentry(luaR_storage(container), uint32_t(nvalue(args)) - 1), args + 1);
+    LuauStorage* storage = luaR_storage(container);
+    storeentry(L, container, storage, luaR_storageslot(storage, uint32_t(nvalue(args)) - 1), args + 1);
     return 0;
 }
 
@@ -1891,7 +1906,7 @@ static int vecset(lua_State* L)
     uint32_t position = checkposition(L, 2, countof(vec));
     LuauStorage* storage = luaR_storage(vec);
     checkelement(L, vec, storage, L->base + 2);
-    storeentry(L, vec, &storage->items[position - 1], L->base + 2);
+    storeentry(L, vec, storage, position - 1, L->base + 2);
     return 0;
 }
 
@@ -1901,9 +1916,10 @@ static int vecinsert(lua_State* L)
     luaL_checkany(L, 3);
     uint32_t position = checkposition(L, 2, countof(vec) + 1);
     LuauStorage* storage = storageforone(L, vec, 3);
-    TValue* slot = &storage->items[position - 1];
-    memmove(slot + 1, slot, (storage->count - position + 1) * sizeof(TValue));
-    storeentry(L, vec, slot, L->base + 2);
+    char* slot = luaR_slotaddress(storage, position - 1);
+    size_t slotsize = size_t(1) << storage->slotshift;
+    memmove(slot + slotsize, slot, (storage->count - position + 1) * slotsize);
+    storeentry(L, vec, storage, position - 1, L->base + 2);
     storage->count++;
     return 0;
 }
@@ -1913,9 +1929,10 @@ static int vecremove(lua_State* L)
     LuauObject* vec = checkvec(L, "remove");
     uint32_t position = checkposition(L, 2, countof(vec));
     LuauStorage* storage = luaR_storage(vec);
-    TValue* slot = &storage->items[position - 1];
-    luaA_pushvalue(L, slot);
-    memmove(slot, slot + 1, (storage->count - position) * sizeof(TValue));
+    pushentry(L, storage, position - 1);
+    char* slot = luaR_slotaddress(storage, position - 1);
+    size_t slotsize = size_t(1) << storage->slotshift;
+    memmove(slot, slot + slotsize, (storage->count - position) * slotsize);
     storage->count--;
     return 1;
 }
@@ -1974,7 +1991,7 @@ static int vecpushfast(lua_State* L, LuauObject* vec, StkId res, StkId args, int
         return -1;
 
     LuauStorage* storage = luaR_storage(vec);
-    storeentry(L, vec, &storage->items[storage->count], args);
+    storeentry(L, vec, storage, storage->count, args);
     storage->count++;
     return 0;
 }

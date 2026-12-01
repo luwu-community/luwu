@@ -2788,16 +2788,62 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         ScopedRegX64 mask{regs, SizeX64::dword};
         inst.regX64 = regs.allocReg(SizeX64::qword, index);
 
-        build.mov(dwordReg(inst.regX64), dword[storage + offsetof(LuauStorage, head)]);
-        if (OP_B(inst).kind == IrOpKind::Constant)
-            build.add(dwordReg(inst.regX64), intOp(OP_B(inst)));
-        else
-            build.add(dwordReg(inst.regX64), regOp(OP_B(inst)));
-        build.mov(mask.reg, dword[storage + offsetof(LuauStorage, capacity)]);
-        build.dec(mask.reg);
-        build.and_(dwordReg(inst.regX64), mask.reg);
+        emitStorageSlot(inst.regX64, storage, OP_B(inst), mask.reg);
         build.shl(inst.regX64, kTValueSizeLog2);
         build.lea(inst.regX64, addr[inst.regX64 + storage + int32_t(offsetof(LuauStorage, items))]);
+        break;
+    }
+    case IrCmd::LOAD_STORAGE_INTEGER:
+    {
+        RegisterX64 storage = regOp(OP_A(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 mode{regs, SizeX64::dword};
+        inst.regX64 = regs.allocReg(SizeX64::qword, index);
+
+        emitStorageSlot(slot.reg, storage, OP_B(inst), mode.reg);
+        emitLoadStorageInteger(build, inst.regX64, storage, slot.reg, mode.reg);
+        break;
+    }
+    case IrCmd::STORE_STORAGE_INTEGER:
+    {
+        // Luwu Integers (rfcs/integers.md): the value's low bytes are the same in a signed and an unsigned mode
+        RegisterX64 storage = regOp(OP_A(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 value{regs, SizeX64::qword};
+        Label words;
+        Label dwords;
+        Label qwords;
+        Label done;
+        const int items = int(offsetof(LuauStorage, items));
+
+        // `value` is the mask until the slot is known
+        emitStorageSlot(slot.reg, storage, OP_B(inst), value.reg);
+        if (OP_C(inst).kind == IrOpKind::Constant)
+            build.mov64(value.reg, int64Op(OP_C(inst)));
+        else
+            build.mov(value.reg, regOp(OP_C(inst)));
+
+        build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], 1);
+        build.jcc(ConditionX64::Equal, words);
+        build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], 2);
+        build.jcc(ConditionX64::Equal, dwords);
+        build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], 3);
+        build.jcc(ConditionX64::Equal, qwords);
+
+        build.mov(byte[storage + slot.reg + items], byteReg(value.reg));
+        build.jmp(done);
+        build.setLabel(words);
+        build.shl(slot.reg, 1);
+        build.mov(word[storage + slot.reg + items], wordReg(value.reg));
+        build.jmp(done);
+        build.setLabel(dwords);
+        build.shl(slot.reg, 2);
+        build.mov(dword[storage + slot.reg + items], dwordReg(value.reg));
+        build.jmp(done);
+        build.setLabel(qwords);
+        build.shl(slot.reg, 3);
+        build.mov(qword[storage + slot.reg + items], value.reg);
+        build.setLabel(done);
         break;
     }
     case IrCmd::CHECK_STORAGE_ELEMENT:
@@ -4333,6 +4379,18 @@ RegisterX64 IrLoweringX64::regOp(IrOp op)
 
     CODEGEN_ASSERT(inst.regX64 != noreg);
     return inst.regX64;
+}
+
+void IrLoweringX64::emitStorageSlot(RegisterX64 slot, RegisterX64 storage, IrOp offset, RegisterX64 mask)
+{
+    build.mov(dwordReg(slot), dword[storage + offsetof(LuauStorage, head)]);
+    if (offset.kind == IrOpKind::Constant)
+        build.add(dwordReg(slot), intOp(offset));
+    else
+        build.add(dwordReg(slot), regOp(offset));
+    build.mov(dwordReg(mask), dword[storage + offsetof(LuauStorage, capacity)]);
+    build.dec(dwordReg(mask));
+    build.and_(dwordReg(slot), dwordReg(mask));
 }
 
 OperandX64 IrLoweringX64::bufferAddrOp(IrOp bufferOp, IrOp indexOp, uint8_t tag)

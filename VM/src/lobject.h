@@ -943,16 +943,46 @@ typedef struct LuauStorage
     uint32_t capacity;
     // A ring's front slot; always 0 for a `Vec`, so the ring's formula finds a `Vec`'s entries too
     uint32_t head;
+    // The log2 of a slot's size in bytes: LUAR_SLOT_TVALUE when each entry is a TValue, or the width of an unboxed
+    // integer (luaR_slotshiftof). Native code reads it with `elementtag` and `elementenum` as one uint32.
+    uint8_t slotshift;
     // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has, LUAR_STORAGE_ENUM when the
     // entries are the values of a builtin enum, or LUAR_STORAGE_INTEGER for integers. Entries tagged LUA_TOBJECT are
     // objects of `elementclass`.
     uint8_t elementtag;
     // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM, and the IntegerMode when it's LUAR_STORAGE_INTEGER
     uint8_t elementenum;
-    uint16_t padding;
+    uint8_t padding;
     struct LuauClass* elementclass;
+    // `capacity` TValues, or `capacity` integers of 1 << slotshift bytes each
     TValue items[1];
 } LuauStorage;
+
+// Luwu collections: LuauStorage::slotshift when every slot is a TValue
+#define LUAR_SLOT_TVALUE 4
+
+// Luwu Integers (rfcs/integers.md): LuauStorage::slotshift for integers of `mode`. Every sized mode is stored unboxed
+// at its width. An `int` can grow into a bigint, so its slots are TValues.
+inline uint8_t luaR_slotshiftof(IntegerMode mode)
+{
+    switch (mode)
+    {
+    case IntegerMode_I8:
+    case IntegerMode_U8:
+        return 0;
+    case IntegerMode_I16:
+    case IntegerMode_U16:
+        return 1;
+    case IntegerMode_I32:
+    case IntegerMode_U32:
+        return 2;
+    case IntegerMode_I64:
+    case IntegerMode_U64:
+        return 3;
+    default:
+        return LUAR_SLOT_TVALUE;
+    }
+}
 
 // Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
 #define LUAR_STORAGE_ENUM 0xff

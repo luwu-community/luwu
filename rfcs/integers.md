@@ -671,11 +671,12 @@ type integer = {
 }
 ```
 
-#### Vectors of small integers
+#### Vectors of sized integers
 
-`collections.Vec` and `collections.VecDeque` holding `u8`, `i8`, `u16` or `i16` integers store each element unboxed at
-its width: one byte for `u8` and `i8`, two for `u16` and `i16`, instead of a 16-byte value per element in a table. The
-first value fixes the mode, like the element type of any `Vec`, and pushing an integer of another mode raises.
+`collections.Vec` and `collections.VecDeque` holding sized integers store each element unboxed at its width: one byte
+for `u8` and `i8`, two for `u16` and `i16`, four for `u32` and `i32` and eight for `u64` and `i64`, instead of a 16-byte
+value per element in a table. A `Vec` of `int` stores 16-byte values because an `int` can grow into a bigint. The first
+value fixes the mode, like the element type of any `Vec`, and pushing an integer of another mode raises.
 
 ```luwu
 const .{ Vec } = collections

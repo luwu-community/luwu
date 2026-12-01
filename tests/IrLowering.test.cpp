@@ -8575,26 +8575,45 @@ bb_fallback_3:
   %27 = LOAD_POINTER R0
   CHECK_STORAGE %27, 1i, bb_fallback_7
   %29 = LOAD_STORAGE %27
-  %30 = LOAD_TAG R1
-  %31 = LOAD_POINTER R1
-  CHECK_STORAGE_ELEMENT %29, %30, %31, bb_fallback_2
-  %33 = LOAD_STORAGE_INT %29, 0i
-  %34 = LOAD_STORAGE_INT %29, 4i
-  CHECK_CMP_INT %33, %34, u_lt, bb_fallback_2
-  %36 = GET_STORAGE_ENTRY_ADDR %29, %33
-  %37 = LOAD_TVALUE R4
-  STORE_TVALUE %36, %37
-  %39 = ADD_INT %33, 1i
-  STORE_STORAGE_INT %29, 0i, %39
+  %30 = LOAD_STORAGE_INT %29, 12i
+  %31 = BITAND_UINT %30, 255i
+  JUMP_CMP_INT %31, 4i, eq, bb_fallback_9, bb_fallback_8
+bb_fallback_8:
+  CHECK_TAG R1, tinteger, bb_fallback_2
+  %35 = LOAD_EXTRA R1
+  %36 = BITRSHIFT_UINT %30, 16i
+  CHECK_CMP_INT %35, %36, eq, bb_fallback_2
+  %38 = LOAD_STORAGE_INT %29, 0i
+  %39 = LOAD_STORAGE_INT %29, 4i
+  CHECK_CMP_INT %38, %39, u_lt, bb_fallback_2
+  %41 = LOAD_INT64 R1
+  STORE_STORAGE_INTEGER %29, %38, %41
+  %43 = ADD_INT %38, 1i
+  STORE_STORAGE_INT %29, 0i, %43
+  JUMP bb_fallback_10
+bb_fallback_9:
+  %46 = LOAD_TAG R1
+  %47 = LOAD_POINTER R1
+  CHECK_STORAGE_ELEMENT %29, %46, %47, bb_fallback_2
+  %49 = LOAD_STORAGE_INT %29, 0i
+  %50 = LOAD_STORAGE_INT %29, 4i
+  CHECK_CMP_INT %49, %50, u_lt, bb_fallback_2
+  %52 = GET_STORAGE_ENTRY_ADDR %29, %49
+  %53 = LOAD_TVALUE R4
+  STORE_TVALUE %52, %53
+  %55 = ADD_INT %49, 1i
+  STORE_STORAGE_INT %29, 0i, %55
   BARRIER_OBJ %27, R1, undef
+  JUMP bb_fallback_10
+bb_fallback_10:
   JUMP bb_4
 bb_fallback_7:
-  %43 = LOAD_POINTER R0
-  %44 = TRY_OBJECT_NAMECALL_ADDR %43, 1u, K0 ('push'), bb_fallback_2
-  STORE_POINTER R3, %43
+  %60 = LOAD_POINTER R0
+  %61 = TRY_OBJECT_NAMECALL_ADDR %60, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %60
   STORE_TAG R3, tobject
-  %47 = LOAD_TVALUE %44
-  STORE_TVALUE R2, %47
+  %64 = LOAD_TVALUE %61
+  STORE_TVALUE R2, %64
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
@@ -8667,30 +8686,50 @@ bb_fallback_3:
   %27 = LOAD_POINTER R0
   CHECK_STORAGE %27, 3i, bb_fallback_8
   %29 = LOAD_STORAGE %27
+  %30 = LOAD_STORAGE_INT %29, 12i
+  %31 = BITAND_UINT %30, 255i
+  JUMP_CMP_INT %31, 4i, eq, bb_fallback_10, bb_fallback_9
+bb_fallback_9:
   CHECK_TAG R1, tnumber, bb_fallback_2
-  %32 = LOAD_DOUBLE R1
-  %33 = TRY_NUM_TO_INDEX %32, bb_fallback_2
-  %34 = SUB_INT %33, 1i
-  %35 = LOAD_STORAGE_INT %29, 0i
-  CHECK_CMP_INT %34, %35, u_lt, bb_fallback_2
-  %37 = GET_STORAGE_ENTRY_ADDR %29, %34
-  %38 = LOAD_TVALUE %37
-  STORE_TVALUE R2, %38
+  %35 = LOAD_DOUBLE R1
+  %36 = TRY_NUM_TO_INDEX %35, bb_fallback_2
+  %37 = SUB_INT %36, 1i
+  %38 = LOAD_STORAGE_INT %29, 0i
+  CHECK_CMP_INT %37, %38, u_lt, bb_fallback_2
+  %40 = LOAD_STORAGE_INTEGER %29, %37
+  %41 = BITRSHIFT_UINT %30, 16i
+  STORE_INT64 R2, %40
+  STORE_EXTRA R2, %41
+  STORE_TAG R2, tinteger
   ADJUST_STACK_TO_REG R2, 1i
+  JUMP bb_fallback_11
+bb_fallback_10:
+  CHECK_TAG R1, tnumber, bb_fallback_2
+  %49 = LOAD_DOUBLE R1
+  %50 = TRY_NUM_TO_INDEX %49, bb_fallback_2
+  %51 = SUB_INT %50, 1i
+  %52 = LOAD_STORAGE_INT %29, 0i
+  CHECK_CMP_INT %51, %52, u_lt, bb_fallback_2
+  %54 = GET_STORAGE_ENTRY_ADDR %29, %51
+  %55 = LOAD_TVALUE %54
+  STORE_TVALUE R2, %55
+  ADJUST_STACK_TO_REG R2, 1i
+  JUMP bb_fallback_11
+bb_fallback_11:
   JUMP bb_4
 bb_fallback_8:
-  %42 = LOAD_POINTER R0
-  %43 = INVOKE_FAST_METHOD %42, 1u, R2, 1i, -1i
-  CHECK_CMP_INT %43, 0i, ge, bb_fallback_7
-  ADJUST_STACK_TO_REG R2, %43
+  %60 = LOAD_POINTER R0
+  %61 = INVOKE_FAST_METHOD %60, 1u, R2, 1i, -1i
+  CHECK_CMP_INT %61, 0i, ge, bb_fallback_7
+  ADJUST_STACK_TO_REG R2, %61
   JUMP bb_4
 bb_fallback_7:
-  %47 = LOAD_POINTER R0
-  %48 = TRY_OBJECT_NAMECALL_ADDR %47, 1u, K0 ('get'), bb_fallback_2
-  STORE_POINTER R3, %47
+  %65 = LOAD_POINTER R0
+  %66 = TRY_OBJECT_NAMECALL_ADDR %65, 1u, K0 ('get'), bb_fallback_2
+  STORE_POINTER R3, %65
   STORE_TAG R3, tobject
-  %51 = LOAD_TVALUE %48
-  STORE_TVALUE R2, %51
+  %69 = LOAD_TVALUE %66
+  STORE_TVALUE R2, %69
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('get')

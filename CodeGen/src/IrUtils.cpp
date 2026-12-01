@@ -200,6 +200,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_DIV_INT64:
         return IrValueKind::None;
     case IrCmd::LOAD_INT64:
+    case IrCmd::LOAD_STORAGE_INTEGER:
     case IrCmd::ADD_INT64:
     case IrCmd::SUB_INT64:
     case IrCmd::MUL_INT64:
@@ -353,6 +354,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::STORE_STORAGE_INT:
+    case IrCmd::STORE_STORAGE_INTEGER:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
     case IrCmd::CHECK_BUFFER_LEN:

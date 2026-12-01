@@ -472,8 +472,6 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     build.mov(mask.reg, dword[storage.reg + offsetof(LuauStorage, capacity)]);
     build.dec(mask.reg);
     build.and_(dwordReg(slot.reg), mask.reg);
-    build.shl(slot.reg, kTValueSizeLog2);
-    build.add(slot.reg, storage.reg);
 
     // The low 32 bits of the light userdata in `ra + 2` count the entries visited
     build.inc(dwordReg(visited.reg));
@@ -483,7 +481,22 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     build.vmovsd(luauRegValue(ra + 3), fp.reg);
     build.mov(luauRegTag(ra + 3), LUA_TNUMBER);
 
+    // Luwu Integers (rfcs/integers.md): an unboxed integer becomes an inline integer of the element mode
+    Label boxed;
+    Label loaded;
+    build.cmp(byte[storage.reg + offsetof(LuauStorage, slotshift)], LUAR_SLOT_TVALUE);
+    build.jcc(ConditionX64::Equal, boxed);
+    emitLoadStorageInteger(build, visited.reg, storage.reg, slot.reg, mask.reg);
+    build.mov(luauRegValueInt64(ra + 4), visited.reg);
+    build.mov(luauRegTag(ra + 4), LUA_TINTEGER);
+    build.mov(luauRegExtra(ra + 4), mask.reg);
+    build.jmp(loaded);
+
+    build.setLabel(boxed);
+    build.shl(slot.reg, kTValueSizeLog2);
+    build.add(slot.reg, storage.reg);
     setLuauReg(build, fp.reg, ra + 4, xmmword[slot.reg + offsetof(LuauStorage, items)]);
+    build.setLabel(loaded);
 
     for (int i = 2; i < aux; ++i)
         build.mov(luauRegTag(ra + 3 + i), LUA_TNIL);
@@ -491,6 +504,66 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     build.jmp(loopRepeat);
 
     build.setLabel(notStorage);
+}
+
+// Luwu Integers (rfcs/integers.md): loads the unboxed integer in slot `slot` (a slot index, zero-extended, which is
+// clobbered) of `storage` into `result`, sign- or zero-extended by the element mode, which goes to `mode`
+void emitLoadStorageInteger(
+    AssemblyBuilderX64& build,
+    RegisterX64 result,
+    RegisterX64 storage,
+    RegisterX64 slot,
+    RegisterX64 mode
+)
+{
+    Label words;
+    Label dwords;
+    Label qwords;
+    Label done;
+    const int items = int(offsetof(LuauStorage, items));
+
+    // Scales the slot to bytes and loads it, sign-extended for the signed modes, which are odd
+    auto loadWidth = [&](OperandX64 size, uint8_t shift)
+    {
+        Label zeroExtend;
+        if (shift != 0)
+            build.shl(qwordReg(slot), shift);
+        OperandX64 value = size[storage + qwordReg(slot) + items];
+        build.test(dwordReg(mode), 1);
+        build.jcc(ConditionX64::Zero, zeroExtend);
+        if (shift == 2)
+            build.movsxd(qwordReg(result), value);
+        else
+            build.movsx(qwordReg(result), value);
+        build.jmp(done);
+        build.setLabel(zeroExtend);
+        if (shift == 2)
+            build.mov(dwordReg(result), value);
+        else
+            build.movzx(dwordReg(result), value);
+        build.jmp(done);
+    };
+
+    build.movzx(dwordReg(mode), byte[storage + offsetof(LuauStorage, elementenum)]);
+    build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], 1);
+    build.jcc(ConditionX64::Equal, words);
+    build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], 2);
+    build.jcc(ConditionX64::Equal, dwords);
+    build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], 3);
+    build.jcc(ConditionX64::Equal, qwords);
+
+    loadWidth(byte, 0);
+    build.setLabel(words);
+    loadWidth(word, 1);
+    build.setLabel(dwords);
+    loadWidth(dword, 2);
+
+    // a u64 is the same 8 bytes as an i64
+    build.setLabel(qwords);
+    build.shl(qwordReg(slot), 3);
+    build.mov(qwordReg(result), qword[storage + qwordReg(slot) + items]);
+
+    build.setLabel(done);
 }
 
 } // namespace X64
