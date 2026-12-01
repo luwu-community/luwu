@@ -3714,6 +3714,124 @@ bool luaR_collectionnext(lua_State* L, StkId ra, int aux)
     return true;
 }
 
+// The element tag of the host element type `kind` (LUA_VEC*), or -1 for no such type
+static int hostkindtag(int kind)
+{
+    return kind == LUA_VECNUMBER ? LUA_TNUMBER : -1;
+}
+
+// The container at stack `idx`, or NULL when the value there isn't a `Vec` or `VecDeque`
+static LuauObject* hostcontainer(lua_State* L, int idx)
+{
+    const TValue* value = luaA_toobject(L, idx);
+    bool iscontainer = value && ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    return iscontainer ? objectvalue(value) : NULL;
+}
+
+// The block of `container` with room for `capacity` entries in one run from slot 0, for the host to write, or NULL when
+// the container holds values of another type than `kind` or `capacity` is more than it can hold. An empty container
+// without an element type gets `kind`.
+static LuauStorage* hostwritable(lua_State* L, LuauObject* container, int kind, int capacity)
+{
+    int tag = hostkindtag(kind);
+    bool fits = tag >= 0 && capacity >= 0 && uint32_t(capacity) <= kMaxEntries;
+    if (!fits)
+        return NULL;
+
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+    {
+        GivenType type = {uint8_t(tag), NULL};
+        return newtypedstorage(L, container, type, uint32_t(capacity));
+    }
+    if (storage->elementtag != tag)
+        return NULL;
+
+    storage = contiguousstorage(L, container);
+    if (storage->head != 0)
+    {
+        memmove(storage->items, luaR_slotaddress(storage, storage->head), size_t(storage->count) << storage->slotshift);
+        storage->head = 0;
+    }
+    return reservestorage(L, container, uint32_t(capacity));
+}
+
+LUA_API void* lua_newvec(lua_State* L, int kind, int capacity)
+{
+    LuauClass* vecclass = builtinclass(L, LUWU_BUILTIN_VEC);
+    bool valid = vecclass && hostkindtag(kind) >= 0 && capacity >= 0 && uint32_t(capacity) <= kMaxEntries;
+    if (!valid)
+        return NULL;
+
+    LuauObject* vec = pushnewcontainer(L, vecclass);
+    return luaR_slotaddress(hostwritable(L, vec, kind, capacity), 0);
+}
+
+LUA_API void* lua_vecdata(lua_State* L, int idx, int kind, int capacity, int* count)
+{
+    LuauObject* container = hostcontainer(L, idx);
+    LuauStorage* storage = container ? hostwritable(L, container, kind, capacity) : NULL;
+    if (!storage)
+        return NULL;
+
+    if (count)
+        *count = int(storage->count);
+    return luaR_slotaddress(storage, 0);
+}
+
+LUA_API void lua_setveccount(lua_State* L, int idx, int count)
+{
+    LuauObject* container = hostcontainer(L, idx);
+    api_check(L, container && count >= 0);
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+    {
+        api_check(L, count == 0);
+        return;
+    }
+
+    // the host wrote a run from slot 0 that lua_newvec or lua_vecdata gave it, with nothing moving the head since
+    api_check(L, uint32_t(count) <= storage->capacity && (storage->head == 0 || uint32_t(count) <= storage->count));
+    api_check(L, storage->views == 0);
+    storage->count = uint32_t(count);
+}
+
+LUA_API int lua_vecview(lua_State* L, int idx, int kind, lua_VecView* view)
+{
+    view->data = NULL;
+    view->count = 0;
+    view->block = NULL;
+
+    LuauObject* container = hostcontainer(L, idx);
+    int tag = hostkindtag(kind);
+    if (!container || tag < 0)
+        return 0;
+
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+        return 1;
+    if (storage->elementtag != tag)
+        return 0;
+
+    // A view is one run of entries. Turning a ring that wraps moves its entries, so it happens before the view shares them.
+    if (storage->head + storage->count > storage->capacity)
+        storage = contiguousstorage(L, container);
+    storage->views++;
+    view->data = luaR_slotaddress(storage, storage->head);
+    view->count = int(storage->count);
+    view->block = storage;
+    return 1;
+}
+
+LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view)
+{
+    if (view->block)
+        releaseview(L, NULL, 0, view->block);
+    view->data = NULL;
+    view->count = 0;
+    view->block = NULL;
+}
+
 // Builds a class, records it as builtin `kind` and stores it in the library table on top of the stack. An `OrderedMap`
 // passes the field holding its length as `lengthfield`, for `#` to read; `Vec` and `VecDeque` read their storage.
 // `typeofname` is what `typeof` gives an object of the class
