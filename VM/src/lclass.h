@@ -538,18 +538,19 @@ LUAI_FUNC bool luaR_methodchecksself(const TValue* fn);
  * false otherwise. The loop calls neither `__iter` nor anything per step: `ra` becomes a boolean, which FORGLOOP hands
  * to luaR_collectionnext, and `ra + 1` the container. `ra + 2` is the loop's state:
  *  - a `Vec` or `VecDeque` gets `ra` = true and the number of entries visited, as light userdata like a table loop's
- *    index (luaR_storagenext);
+ *    index (luaR_storagenext). `ra`'s extra field is the group size, 1 except for `v:groups(n)`, and negative for
+ *    `v:groups(n, true)`. A `groups` loop raises here when its container doesn't split into whole groups;
  *  - an `OrderedMap` gets `ra` = false and the previous key, nil at the start. `ra`'s extra field keeps that key's
  *    position, so a step only looks the key up when the entry there changed.
  */
 LUAI_FUNC bool luaR_collectionprep(lua_State* L, StkId ra);
 
 /**
- * Luwu collections: one step of a loop luaR_collectionprep set up. Writes the next key and value to `ra + 3` and
- * `ra + 4` and updates the state in `ra + 2`, or returns false at the end. It visits what `__iter` would, and raises the
- * same errors.
+ * Luwu collections: one step of a loop luaR_collectionprep set up. Writes the next key and values to the loop's `aux`
+ * variables from `ra + 3` on, nil past what it has, and updates the state in `ra + 2`, or returns false at the end. It
+ * visits what `__iter` would, and raises the same errors.
  */
-LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra);
+LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra, int aux);
 
 /**
  * Luwu collections: the builtin `bfid` (LBF_VEC_PUSH to LBF_VECDEQUE_BACK) for a method call on `arg0`, with the
@@ -565,6 +566,8 @@ LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
 // Luwu collections: adds how an error names the type of `value` to `b`: "a number", "nil", "nothing" for `none`, "a
 // bundle of 2 values", "a Vec of strings"
 LUAI_FUNC void luaR_addvaluetype(struct luaL_Strbuf* b, const TValue* value);
+// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object"
+LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
 
 // Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the
 // object's storage kind and leaves the storage member nil, and `presized` may put a size there. Native code reads light
@@ -672,10 +675,12 @@ LUAU_FORCEINLINE TString* luaR_slotstring(LuauStorage* storage, uint32_t slot)
     return string;
 }
 
-// Luwu collections: one step of a loop over a `Vec` or `VecDeque`, the case of luaR_collectionnext that FORGLOOP runs
-// inline
-LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, LuauObject* container, StkId ra)
+// Luwu collections: one step of a plain loop over a `Vec` or `VecDeque`, the case of luaR_collectionnext that FORGLOOP
+// runs inline: `ra`'s extra field is 1 (`v:groups(n)` loops step in luaR_collectionnext). The loop's `aux` variables
+// get the position and the entry, and nil past them.
+LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, LuauObject* container, StkId ra, int aux)
 {
+    LUAU_ASSERT(ra->extra[0] == 1);
     LuauStorage* storage = luaR_storage(container);
     uint32_t visited = uint32_t(reinterpret_cast<uintptr_t>(pvalue(ra + 2)));
     if (!storage || visited >= storage->count)
@@ -685,6 +690,8 @@ LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, LuauObject* container, StkI
     setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(visited + 1)), LU_TAG_ITERATOR);
     setnvalue(ra + 3, double(visited + 1));
     luaR_storageread(storage, visited, ra + 4);
+    for (int i = 2; i < aux; ++i)
+        setnilvalue(ra + 3 + i);
     return true;
 }
 

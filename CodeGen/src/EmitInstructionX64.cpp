@@ -463,6 +463,53 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     build.jcc(ConditionX64::NotEqual, loopExit);
     build.mov(storage.reg, qword[storage.reg + member + offsetof(TValue, value)]);
 
+    // `ra`'s extra field is the group size: 1 for a plain loop, `n` for `v:groups(n)` and `-n` for `v:groups(n, true)`.
+    // A whole group of `n` runs inline when the loop has a variable for each of its entries, and in C otherwise.
+    const int values = aux > 2 ? aux - 1 : 1;
+    if (values > 1)
+    {
+        Label plain;
+        build.cmp(luauRegExtra(ra), 1);
+        build.jcc(ConditionX64::Equal, plain);
+        build.cmp(luauRegExtra(ra), values);
+        build.jcc(ConditionX64::NotEqual, notStorage);
+
+        // no entries left ends the loop, and a group the container can't fill raises in C
+        build.mov(dwordReg(visited.reg), luauRegValueInt(ra + 2));
+        build.mov(dwordReg(slot.reg), dword[storage.reg + offsetof(LuauStorage, count)]);
+        build.sub(dwordReg(slot.reg), dwordReg(visited.reg));
+        build.jcc(ConditionX64::Zero, loopExit);
+        build.cmp(dwordReg(slot.reg), values);
+        build.jcc(ConditionX64::Below, notStorage);
+
+        for (int k = 0; k < values; k++)
+        {
+            // slot = (head + visited + k) & (capacity - 1)
+            build.mov(dwordReg(slot.reg), dword[storage.reg + offsetof(LuauStorage, head)]);
+            build.add(dwordReg(slot.reg), dwordReg(visited.reg));
+            build.add(dwordReg(slot.reg), k);
+            build.mov(mask.reg, dword[storage.reg + offsetof(LuauStorage, capacity)]);
+            build.dec(mask.reg);
+            build.and_(dwordReg(slot.reg), mask.reg);
+            emitCopyStorageEntry(build, ra + 4 + k, storage.reg, slot.reg, qwordReg(mask.reg), fp.reg);
+        }
+
+        build.lea(qwordReg(slot.reg), addr[qwordReg(visited.reg) + 1]);
+        build.vcvtsi2sd(fp.reg, fp.reg, dwordReg(slot.reg));
+        build.vmovsd(luauRegValue(ra + 3), fp.reg);
+        build.mov(luauRegTag(ra + 3), LUA_TNUMBER);
+        build.add(dwordReg(visited.reg), values);
+        build.mov(luauRegValueInt(ra + 2), dwordReg(visited.reg));
+        build.jmp(loopRepeat);
+
+        build.setLabel(plain);
+    }
+    else
+    {
+        build.cmp(luauRegExtra(ra), 1);
+        build.jcc(ConditionX64::NotEqual, notStorage);
+    }
+
     build.mov(dwordReg(visited.reg), luauRegValueInt(ra + 2));
     build.cmp(dwordReg(visited.reg), dword[storage.reg + offsetof(LuauStorage, count)]);
     build.jcc(ConditionX64::NotBelow, loopExit);

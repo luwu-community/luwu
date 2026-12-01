@@ -718,15 +718,6 @@ static void addcontextargument(luaL_Strbuf* b, const TValue* argument)
         luaL_addstring(b, "the value");
 }
 
-// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object"
-static void addtypename(luaL_Strbuf* b, const char* name)
-{
-    char first = name[0] == '\'' ? name[1] : name[0];
-    bool vowel = first != '\0' && strchr("aeiouAEIOU", first) != NULL;
-    luaL_addstring(b, vowel ? "an " : "a ");
-    luaL_addstring(b, name);
-}
-
 // Adds what an OutOfRange expects of its value: "between 1 and 3", "at least 1", "at most 3" or "in range"
 static void addrange(luaL_Strbuf* b, const TValue* low, const TValue* high)
 {
@@ -762,7 +753,7 @@ static void addexpected(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFiel
     {
     case LUWU_BUILTIN_ERR_UNEXPECTEDTYPE:
         LUAU_ASSERT(ttisstring(first));
-        addtypename(b, svalue(first));
+        luaR_addarticle(b, svalue(first));
         return;
     case LUWU_BUILTIN_ERR_OUTOFRANGE:
         addrange(b, first, fields.own(1));
@@ -832,7 +823,7 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
         // an opaque value's placeholder is named by its type; anything else as luaR_addvaluetype names it: "nothing"
         // for a missing argument, "a Vec of tables", "an 'Account' object"
         if (fields.isopaque(LUWU_CONTEXT_VALUE))
-            addtypename(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
+            luaR_addarticle(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
         else
             luaR_addvaluetype(b, value);
         return;
