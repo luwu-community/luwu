@@ -164,6 +164,8 @@ IrValueKind getCmdValueKind(IrCmd cmd)
         return IrValueKind::None;
     case IrCmd::LOAD_TAG:
         return IrValueKind::Tag;
+    case IrCmd::LOAD_EXTRA:
+        return IrValueKind::Int;
     case IrCmd::LOAD_POINTER:
         return IrValueKind::Pointer;
     case IrCmd::LOAD_BUFFER_DATA:
@@ -196,34 +198,29 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::STORE_DOUBLE:
     case IrCmd::STORE_INT:
     case IrCmd::STORE_INT64:
+    case IrCmd::STORE_INTEGER:
     case IrCmd::STORE_VECTOR:
     case IrCmd::STORE_TVALUE:
     case IrCmd::STORE_SPLIT_TVALUE:
     case IrCmd::CHECK_DIV_INT64:
         return IrValueKind::None;
     case IrCmd::LOAD_INT64:
+    case IrCmd::BITAND_INT64:
+    case IrCmd::BITOR_INT64:
+    case IrCmd::BITXOR_INT64:
+    case IrCmd::BITLSHIFT_INT64:
+    case IrCmd::BITRSHIFT_INT64:
+    case IrCmd::BITROTATE_INT64:
+
     case IrCmd::ADD_INT64:
     case IrCmd::SUB_INT64:
     case IrCmd::MUL_INT64:
     case IrCmd::DIV_INT64:
     case IrCmd::IDIV_INT64:
-    case IrCmd::UDIV_INT64:
-    case IrCmd::REM_INT64:
-    case IrCmd::UREM_INT64:
     case IrCmd::MOD_INT64:
-    case IrCmd::SELECT_INT64:
-    case IrCmd::BITAND_INT64:
-    case IrCmd::BITXOR_INT64:
-    case IrCmd::BITOR_INT64:
-    case IrCmd::BITNOT_INT64:
-    case IrCmd::BITLSHIFT_INT64:
-    case IrCmd::BITRSHIFT_INT64:
-    case IrCmd::BITARSHIFT_INT64:
-    case IrCmd::BITLROTATE_INT64:
-    case IrCmd::BITRROTATE_INT64:
-    case IrCmd::BITCOUNTLZ_INT64:
-    case IrCmd::BITCOUNTRZ_INT64:
-    case IrCmd::BYTESWAP_INT64:
+    case IrCmd::ADD_INT64_CHECKED:
+    case IrCmd::SUB_INT64_CHECKED:
+    case IrCmd::MUL_INT64_CHECKED:
         return IrValueKind::Int64;
     case IrCmd::ADD_INT:
     case IrCmd::SUB_INT:
@@ -369,6 +366,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::STORE_STORAGE_INT:
     case IrCmd::STORE_STORAGE_PAYLOAD:
+    case IrCmd::STORE_STORAGE_INTEGER:
     case IrCmd::COPY_STORAGE_ENTRY:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
@@ -450,14 +448,11 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::BUFFER_READU16:
     case IrCmd::BUFFER_READI32:
         return IrValueKind::Int;
-    case IrCmd::BUFFER_READI64:
-        return IrValueKind::Int64;
     case IrCmd::BUFFER_WRITEI8:
     case IrCmd::BUFFER_WRITEI16:
     case IrCmd::BUFFER_WRITEI32:
     case IrCmd::BUFFER_WRITEF32:
     case IrCmd::BUFFER_WRITEF64:
-    case IrCmd::BUFFER_WRITEI64:
         return IrValueKind::None;
     case IrCmd::BUFFER_READF32:
         return IrValueKind::Float;
@@ -854,6 +849,22 @@ static void substituteWithTruncatedUint(IrFunction& function, IrBlock& block, Ir
         replace(function, block, function.getInstIndex(inst), IrInst{IrCmd::TRUNCATE_UINT, {op}});
     else
         substitute(function, inst, op);
+}
+
+// Luwu Integers (rfcs/integers.md): an int64 operation's folded result, wrapped to the mode `modeOp` names when it has one.
+// nullopt when the mode is only known at runtime, or when it's u64 and `isDivision` (the fold is signed), which leaves
+// the operation unfolded.
+static std::optional<int64_t> foldedInteger(IrFunction& function, IrOp modeOp, int64_t value, bool isDivision)
+{
+    if (modeOp.kind == IrOpKind::None)
+        return value;
+    if (modeOp.kind != IrOpKind::Constant)
+        return std::nullopt;
+
+    IntegerMode mode = IntegerMode(function.intOp(modeOp));
+    if (isDivision && mode == IntegerMode_U64)
+        return std::nullopt;
+    return wrapIntegerToMode(value, mode);
 }
 
 void foldConstants(IrBuilder& build, IrFunction& function, IrBlock& block, uint32_t index)
@@ -1347,7 +1358,8 @@ void foldConstants(IrBuilder& build, IrFunction& function, IrBlock& block, uint3
         {
             int64_t lhs = function.int64Op(OP_A(inst));
             int64_t rhs = function.int64Op(OP_B(inst));
-            substitute(function, inst, build.constInt64(int64_t(uint64_t(lhs) + uint64_t(rhs))));
+            if (std::optional<int64_t> folded = foldedInteger(function, OP_C(inst), int64_t(uint64_t(lhs) + uint64_t(rhs)), false))
+                substitute(function, inst, build.constInt64(*folded));
         }
         break;
     case IrCmd::SUB_INT64:
@@ -1355,7 +1367,8 @@ void foldConstants(IrBuilder& build, IrFunction& function, IrBlock& block, uint3
         {
             int64_t lhs = function.int64Op(OP_A(inst));
             int64_t rhs = function.int64Op(OP_B(inst));
-            substitute(function, inst, build.constInt64(int64_t(uint64_t(lhs) - uint64_t(rhs))));
+            if (std::optional<int64_t> folded = foldedInteger(function, OP_C(inst), int64_t(uint64_t(lhs) - uint64_t(rhs)), false))
+                substitute(function, inst, build.constInt64(*folded));
         }
         break;
     case IrCmd::MUL_INT64:
@@ -1363,7 +1376,8 @@ void foldConstants(IrBuilder& build, IrFunction& function, IrBlock& block, uint3
         {
             int64_t lhs = function.int64Op(OP_A(inst));
             int64_t rhs = function.int64Op(OP_B(inst));
-            substitute(function, inst, build.constInt64(int64_t(uint64_t(lhs) * uint64_t(rhs))));
+            if (std::optional<int64_t> folded = foldedInteger(function, OP_C(inst), int64_t(uint64_t(lhs) * uint64_t(rhs)), false))
+                substitute(function, inst, build.constInt64(*folded));
         }
         break;
     case IrCmd::DIV_INT64:
@@ -1372,7 +1386,10 @@ void foldConstants(IrBuilder& build, IrFunction& function, IrBlock& block, uint3
             int64_t lhs = function.int64Op(OP_A(inst));
             int64_t rhs = function.int64Op(OP_B(inst));
             if (rhs != 0 && !(lhs == INT64_MIN && rhs == -1))
-                substitute(function, inst, build.constInt64(lhs / rhs));
+            {
+                if (std::optional<int64_t> folded = foldedInteger(function, OP_C(inst), lhs / rhs, true))
+                    substitute(function, inst, build.constInt64(*folded));
+            }
         }
         break;
     case IrCmd::IDIV_INT64:
@@ -1386,35 +1403,9 @@ void foldConstants(IrBuilder& build, IrFunction& function, IrBlock& block, uint3
                 // Floored division: adjust if signs differ and there's a remainder
                 if ((lhs ^ rhs) < 0 && q * rhs != lhs)
                     q -= 1;
-                substitute(function, inst, build.constInt64(q));
+                if (std::optional<int64_t> folded = foldedInteger(function, OP_C(inst), q, true))
+                    substitute(function, inst, build.constInt64(*folded));
             }
-        }
-        break;
-    case IrCmd::UDIV_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            uint64_t lhs = uint64_t(function.int64Op(OP_A(inst)));
-            uint64_t rhs = uint64_t(function.int64Op(OP_B(inst)));
-            if (rhs != 0)
-                substitute(function, inst, build.constInt64(int64_t(lhs / rhs)));
-        }
-        break;
-    case IrCmd::REM_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            int64_t lhs = function.int64Op(OP_A(inst));
-            int64_t rhs = function.int64Op(OP_B(inst));
-            if (rhs != 0 && !(lhs == INT64_MIN && rhs == -1))
-                substitute(function, inst, build.constInt64(lhs % rhs));
-        }
-        break;
-    case IrCmd::UREM_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            uint64_t lhs = uint64_t(function.int64Op(OP_A(inst)));
-            uint64_t rhs = uint64_t(function.int64Op(OP_B(inst)));
-            if (rhs != 0)
-                substitute(function, inst, build.constInt64(int64_t(lhs % rhs)));
         }
         break;
     case IrCmd::MOD_INT64:
@@ -1450,167 +1441,6 @@ void foldConstants(IrBuilder& build, IrFunction& function, IrBlock& block, uint3
                 kill(function, inst);
             else
                 replace(function, block, index, {IrCmd::JUMP, {OP_D(inst)}});
-        }
-        break;
-    case IrCmd::BITAND_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            int64_t op1 = function.int64Op(OP_A(inst));
-            int64_t op2 = function.int64Op(OP_B(inst));
-            substitute(function, inst, build.constInt64(op1 & op2));
-        }
-        else
-        {
-            if (OP_A(inst).kind == IrOpKind::Constant && function.int64Op(OP_A(inst)) == 0) // (0 & b) -> 0
-            {
-                substitute(function, inst, build.constInt64(0));
-            }
-            else if (OP_A(inst).kind == IrOpKind::Constant && function.int64Op(OP_A(inst)) == -1) // (-1 & b) -> b
-            {
-                substitute(function, inst, OP_B(inst));
-            }
-            else if (OP_B(inst).kind == IrOpKind::Constant && function.int64Op(OP_B(inst)) == 0) // (a & 0) -> 0
-            {
-                substitute(function, inst, build.constInt64(0));
-            }
-            else if (OP_B(inst).kind == IrOpKind::Constant && function.int64Op(OP_B(inst)) == -1) // (a & -1) -> a
-            {
-                substitute(function, inst, OP_A(inst));
-            }
-        }
-        break;
-    case IrCmd::BITXOR_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            int64_t op1 = function.int64Op(OP_A(inst));
-            int64_t op2 = function.int64Op(OP_B(inst));
-            substitute(function, inst, build.constInt64(op1 ^ op2));
-        }
-        else
-        {
-            if (OP_A(inst).kind == IrOpKind::Constant && function.int64Op(OP_A(inst)) == 0) // (0 ^ b) -> b
-            {
-                substitute(function, inst, OP_B(inst));
-            }
-            else if (OP_B(inst).kind == IrOpKind::Constant && function.int64Op(OP_B(inst)) == 0) // (a ^ 0) -> a
-            {
-                substitute(function, inst, OP_A(inst));
-            }
-        }
-        break;
-    case IrCmd::BITOR_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            int64_t op1 = function.int64Op(OP_A(inst));
-            int64_t op2 = function.int64Op(OP_B(inst));
-            substitute(function, inst, build.constInt64(op1 | op2));
-        }
-        else
-        {
-            if (OP_A(inst).kind == IrOpKind::Constant && function.int64Op(OP_A(inst)) == 0) // (0 | b) -> b
-            {
-                substitute(function, inst, OP_B(inst));
-            }
-            else if (OP_A(inst).kind == IrOpKind::Constant && function.int64Op(OP_A(inst)) == -1) // (-1 | b) -> -1
-            {
-                substitute(function, inst, build.constInt64(-1));
-            }
-            else if (OP_B(inst).kind == IrOpKind::Constant && function.int64Op(OP_B(inst)) == 0) // (a | 0) -> a
-            {
-                substitute(function, inst, OP_A(inst));
-            }
-            else if (OP_B(inst).kind == IrOpKind::Constant && function.int64Op(OP_B(inst)) == -1) // (a | -1) -> -1
-            {
-                substitute(function, inst, build.constInt64(-1));
-            }
-        }
-        break;
-    case IrCmd::BITNOT_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant)
-        {
-            int64_t op1 = function.int64Op(OP_A(inst));
-            substitute(function, inst, build.constInt64(~op1));
-        }
-        break;
-    case IrCmd::BITLSHIFT_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            uint64_t n = uint64_t(function.int64Op(OP_A(inst)));
-            int64_t i = function.int64Op(OP_B(inst));
-            int64_t result;
-            if (i >= -63 && i <= 63)
-                result = int64_t((i < 0) ? (n >> (-i)) : (n << i));
-            else
-                result = 0;
-            substitute(function, inst, build.constInt64(result));
-        }
-        break;
-    case IrCmd::BITRSHIFT_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            uint64_t n = uint64_t(function.int64Op(OP_A(inst)));
-            int64_t i = function.int64Op(OP_B(inst));
-            int64_t result;
-            if (i >= -63 && i <= 63)
-                result = int64_t((i < 0) ? (n << (-i)) : (n >> i));
-            else
-                result = 0;
-            substitute(function, inst, build.constInt64(result));
-        }
-        break;
-    case IrCmd::BITARSHIFT_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            int64_t n = function.int64Op(OP_A(inst));
-            int64_t i = function.int64Op(OP_B(inst));
-            int64_t result;
-            if (i >= -63 && i <= 63)
-                result =
-                    (i < 0) ? int64_t(uint64_t(n) << (-i)) : (n >> i); // signed right shift is implementation-defined in C++17, well-defined in C++20
-            else if (i < -63)
-                result = 0;
-            else
-                result = (n < 0) ? int64_t(-1) : int64_t(0);
-            substitute(function, inst, build.constInt64(result));
-        }
-        break;
-    case IrCmd::BITLROTATE_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            uint64_t n = uint64_t(function.int64Op(OP_A(inst)));
-            unsigned s = unsigned(uint64_t(function.int64Op(OP_B(inst))) % 64);
-            substitute(function, inst, build.constInt64(int64_t(s != 0 ? (n << s) | (n >> (64 - s)) : n)));
-        }
-        break;
-    case IrCmd::BITRROTATE_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant && OP_B(inst).kind == IrOpKind::Constant)
-        {
-            uint64_t n = uint64_t(function.int64Op(OP_A(inst)));
-            unsigned s = unsigned(uint64_t(function.int64Op(OP_B(inst))) % 64);
-            substitute(function, inst, build.constInt64(int64_t(s != 0 ? (n >> s) | (n << (64 - s)) : n)));
-        }
-        break;
-    case IrCmd::BITCOUNTLZ_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant)
-        {
-            uint64_t n = uint64_t(function.int64Op(OP_A(inst)));
-            substitute(function, inst, build.constInt64(countlz(n)));
-        }
-        break;
-    case IrCmd::BITCOUNTRZ_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant)
-        {
-            uint64_t n = uint64_t(function.int64Op(OP_A(inst)));
-            substitute(function, inst, build.constInt64(countrz(n)));
-        }
-        break;
-    case IrCmd::BYTESWAP_INT64:
-        if (OP_A(inst).kind == IrOpKind::Constant)
-        {
-            uint64_t a = uint64_t(function.int64Op(OP_A(inst)));
-            uint64_t result = byteswap(a);
-
-            substitute(function, inst, build.constInt64(int64_t(result)));
         }
         break;
     case IrCmd::BITAND_UINT:

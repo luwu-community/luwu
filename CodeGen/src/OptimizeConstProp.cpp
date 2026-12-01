@@ -97,8 +97,10 @@ static uint8_t tryGetTagForTypename(std::string_view name, bool forTypeof)
     if (name == "number")
         return LUA_TNUMBER;
 
+    // Luwu Integers (rfcs/integers.md): `type` gives "integer" for an inline integer and a bigint, which have different
+    // tags, and `typeof` gives the mode
     if (name == "integer")
-        return LUA_TINTEGER;
+        return 0xff;
 
     // typeof(vector) can be changed by environment
     // TODO: support the environment option
@@ -543,6 +545,21 @@ struct ConstPropState
     }
 
     // VM register loads can use the value that was stored in the same Vm register earlier
+    // Luwu Integers (rfcs/integers.md): later LOAD_INT64 and LOAD_EXTRA of the register STORE_INTEGER wrote get the value
+    // and mode it stored. Only STORE_INTEGER records LOAD_EXTRA, and STORE_EXTRA bumps the register's version.
+    void forwardIntegerStore(IrInst& storeInst)
+    {
+        CODEGEN_ASSERT(OP_A(storeInst).kind == IrOpKind::VmReg);
+
+        if (function.cfg.captured.regs.test(vmRegOp(OP_A(storeInst))))
+            return;
+
+        if (OP_B(storeInst).kind == IrOpKind::Inst)
+            valueMap[versionedVmRegLoad(IrCmd::LOAD_INT64, OP_A(storeInst))] = OP_B(storeInst).index;
+        if (OP_C(storeInst).kind == IrOpKind::Inst)
+            valueMap[versionedVmRegLoad(IrCmd::LOAD_EXTRA, OP_A(storeInst))] = OP_C(storeInst).index;
+    }
+
     void forwardVmRegStoreToLoad(IrInst& storeInst, IrCmd loadCmd)
     {
         CODEGEN_ASSERT(OP_A(storeInst).kind == IrOpKind::VmReg);
@@ -1066,13 +1083,7 @@ struct ConstPropState
                             return;
                         }
                         break;
-                    case IrCmd::BUFFER_READI64:
-                        if (info.loadCmd == IrCmd::BUFFER_READI64)
-                        {
-                            substitute(function, loadInst, info.value);
-                            return;
-                        }
-                        break;
+
                     default:
                         CODEGEN_ASSERT(!"unknown load instruction");
                     }
@@ -1596,7 +1607,6 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_BUFFER_READU32:
     case LBF_BUFFER_READF32:
     case LBF_BUFFER_READF64:
-    case LBF_BUFFER_READINTEGER:
     case LBF_VECTOR_MAGNITUDE:
     case LBF_VECTOR_NORMALIZE:
     case LBF_VECTOR_CROSS:
@@ -1613,43 +1623,6 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_MATH_ISNAN:
     case LBF_MATH_ISINF:
     case LBF_MATH_ISFINITE:
-    case LBF_INTEGER_ADD:
-    case LBF_INTEGER_MUL:
-    case LBF_INTEGER_IDIV:
-    case LBF_INTEGER_LT:
-    case LBF_INTEGER_CREATE:
-    case LBF_INTEGER_MOD:
-    case LBF_INTEGER_SUB:
-    case LBF_INTEGER_LE:
-    case LBF_INTEGER_GT:
-    case LBF_INTEGER_GE:
-    case LBF_INTEGER_ULT:
-    case LBF_INTEGER_ULE:
-    case LBF_INTEGER_UGT:
-    case LBF_INTEGER_UGE:
-    case LBF_INTEGER_DIV:
-    case LBF_INTEGER_NEG:
-    case LBF_INTEGER_BSWAP:
-    case LBF_INTEGER_MIN:
-    case LBF_INTEGER_MAX:
-    case LBF_INTEGER_REM:
-    case LBF_INTEGER_UDIV:
-    case LBF_INTEGER_UREM:
-    case LBF_INTEGER_BAND:
-    case LBF_INTEGER_BOR:
-    case LBF_INTEGER_BNOT:
-    case LBF_INTEGER_BXOR:
-    case LBF_INTEGER_BTEST:
-    case LBF_INTEGER_COUNTRZ:
-    case LBF_INTEGER_COUNTLZ:
-    case LBF_INTEGER_LSHIFT:
-    case LBF_INTEGER_RSHIFT:
-    case LBF_INTEGER_ARSHIFT:
-    case LBF_INTEGER_LROTATE:
-    case LBF_INTEGER_RROTATE:
-    case LBF_INTEGER_CLAMP:
-    case LBF_INTEGER_EXTRACT:
-    case LBF_INTEGER_TONUMBER:
     case LBF_STRING_STARTSWITH:
     case LBF_STRING_ENDSWITH:
     case LBF_STRING_CONTAINS:
@@ -1658,13 +1631,29 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_RESULT_ERR:
     case LBF_BUNDLE_PACK:
     case LBF_BUNDLE_UNPACK:
+    case LBF_INTEGER_MODE:
+    case LBF_INTEGER_CAST:
+    case LBF_INTEGER_BAND:
+    case LBF_INTEGER_BOR:
+    case LBF_INTEGER_BXOR:
+    case LBF_INTEGER_BNOT:
+    case LBF_INTEGER_LSHIFT:
+    case LBF_INTEGER_RSHIFT:
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+    case LBF_INTEGER_BTEST:
+    case LBF_INTEGER_EXTRACT:
+    case LBF_INTEGER_COUNTLZ:
+    case LBF_INTEGER_COUNTRZ:
+    case LBF_INTEGER_POPCOUNT:
+    case LBF_INTEGER_BSWAP:
         break;
     case LBF_BUFFER_WRITEU8:
     case LBF_BUFFER_WRITEU16:
     case LBF_BUFFER_WRITEU32:
     case LBF_BUFFER_WRITEF32:
     case LBF_BUFFER_WRITEF64:
-    case LBF_BUFFER_WRITEINTEGER:
+
         state.invalidateHeapBufferData();
         break;
     case LBF_TABLE_INSERT:
@@ -1730,7 +1719,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             state.substituteOrRecordVmRegLoad(inst);
         }
         break;
-    case IrCmd::LOAD_BUFFER_DATA: 
+    case IrCmd::LOAD_BUFFER_DATA:
     {
         state.substituteOrRecord(inst, index);
         break;
@@ -2017,6 +2006,12 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         }
         break;
     case IrCmd::STORE_EXTRA:
+        // the register's LOAD_EXTRA recorded by STORE_INTEGER no longer holds
+        if (OP_A(inst).kind == IrOpKind::VmReg)
+        {
+            state.maxReg = vmRegOp(OP_A(inst)) > state.maxReg ? vmRegOp(OP_A(inst)) : state.maxReg;
+            state.invalidate(state.regs[vmRegOp(OP_A(inst))], /* invalidateTag */ false, /* invalidateValue */ false);
+        }
         break;
     case IrCmd::STORE_POINTER:
         if (OP_A(inst).kind == IrOpKind::VmReg)
@@ -2138,6 +2133,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             state.valueMap[state.versionedVmRegLoad(IrCmd::LOAD_FLOAT, OP_A(inst))] = index;
         }
         break;
+    case IrCmd::STORE_INTEGER:
+        state.invalidate(OP_A(inst));
+        state.saveTag(OP_A(inst), LUA_TINTEGER);
+        state.forwardIntegerStore(inst);
+        break;
     case IrCmd::STORE_TVALUE:
         if (OP_A(inst).kind == IrOpKind::VmReg || OP_A(inst).kind == IrOpKind::Inst)
         {
@@ -2203,11 +2203,33 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             else if (tag == LUA_TNUMBER &&
                      (value.kind == IrOpKind::Inst || (value.kind == IrOpKind::Constant && function.constOp(value).kind == IrConstKind::Double)))
                 canSplitTvalueStore = true;
-            else if (tag == LUA_TINTEGER &&
-                     (value.kind == IrOpKind::Inst || (value.kind == IrOpKind::Constant && function.constOp(value).kind == IrConstKind::Int64)))
-                canSplitTvalueStore = true;
             else if (tag != 0xff && isGCO(tag) && value.kind == IrOpKind::Inst)
                 canSplitTvalueStore = true;
+
+            // Luwu Integers (rfcs/integers.md): an integer's mode is in `extra`, which STORE_SPLIT_TVALUE doesn't write.
+            // Upstream splits integer stores: its integers have no mode.
+            if (tag == LUA_TINTEGER || tag == LUA_THEAPINTEGER)
+                canSplitTvalueStore = false;
+
+            // Luwu Integers (rfcs/integers.md): copying a register holding a known value and mode (a MOVE of a STORE_INTEGER's
+            // result) stores them again. Loading the whole TValue would wait for the separate stores that wrote it.
+            IrInst* source = function.asInstOp(OP_B(inst));
+            bool copiesInteger = tag == LUA_TINTEGER && OP_A(inst).kind == IrOpKind::VmReg && !HAS_OP_C(inst) && source &&
+                                 source->cmd == IrCmd::LOAD_TVALUE && OP_A(source).kind == IrOpKind::VmReg &&
+                                 state.tryGetRegLink(OP_B(inst)) != nullptr;
+            if (copiesInteger)
+            {
+                uint32_t* storedValue = state.getPreviousVersionedLoadIndex(IrCmd::LOAD_INT64, OP_A(source));
+                uint32_t* storedMode = state.getPreviousVersionedLoadIndex(IrCmd::LOAD_EXTRA, OP_A(source));
+                if (storedValue && storedMode)
+                {
+                    IrOp copiedValue{IrOpKind::Inst, *storedValue};
+                    IrOp copiedMode{IrOpKind::Inst, *storedMode};
+                    replace(function, block, index, {IrCmd::STORE_INTEGER, {OP_A(inst), copiedValue, copiedMode}});
+                    state.forwardIntegerStore(function.instructions[index]);
+                    break;
+                }
+            }
 
             if (canSplitTvalueStore)
             {
@@ -2661,12 +2683,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::BUFFER_WRITEF64:
         state.forwardBufferStoreToLoad(inst, IrCmd::BUFFER_READF64, 8);
         break;
-    case IrCmd::BUFFER_READI64:
-        state.substituteOrRecordBufferLoad(block, index, inst, 8);
-        break;
-    case IrCmd::BUFFER_WRITEI64:
-        state.forwardBufferStoreToLoad(inst, IrCmd::BUFFER_READI64, 8);
-        break;
+
     case IrCmd::CHECK_GC:
         // It is enough to perform a GC check once in a block
         if (state.checkedGc)
@@ -2730,6 +2747,13 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
 
         // These instructions don't have an effect on register/memory state we are tracking
     case IrCmd::NOP:
+    case IrCmd::LOAD_EXTRA:
+        // Luwu Integers (rfcs/integers.md): the mode STORE_INTEGER stored (forwardIntegerStore)
+        if (OP_A(inst).kind == IrOpKind::VmReg)
+        {
+            if (uint32_t* prevIdx = state.getPreviousVersionedLoadIndex(IrCmd::LOAD_EXTRA, OP_A(inst)))
+                substitute(function, inst, IrOp{IrOpKind::Inst, *prevIdx});
+        }
         break;
     case IrCmd::LOAD_ENV:
         if (state.loadEnvIdx != kInvalidInstIdx)
@@ -2847,6 +2871,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::STORE_STORAGE_INT:
     case IrCmd::GET_STORAGE_ENTRY_ADDR:
     case IrCmd::STORE_STORAGE_PAYLOAD:
+    case IrCmd::STORE_STORAGE_INTEGER:
         // Luwu collections: a storage block changes under calls and its own stores, so nothing is cached
         break;
     case IrCmd::COPY_STORAGE_ENTRY:
@@ -2862,13 +2887,20 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::ADD_INT64:
     case IrCmd::SUB_INT64:
     case IrCmd::MUL_INT64:
+    case IrCmd::BITAND_INT64:
+    case IrCmd::BITOR_INT64:
+    case IrCmd::BITXOR_INT64:
+    case IrCmd::BITLSHIFT_INT64:
+    case IrCmd::BITRSHIFT_INT64:
+    case IrCmd::BITROTATE_INT64:
+
     case IrCmd::DIV_INT64:
     case IrCmd::IDIV_INT64:
     case IrCmd::CHECK_DIV_INT64:
-    case IrCmd::UDIV_INT64:
-    case IrCmd::REM_INT64:
-    case IrCmd::UREM_INT64:
     case IrCmd::MOD_INT64:
+    case IrCmd::ADD_INT64_CHECKED:
+    case IrCmd::SUB_INT64_CHECKED:
+    case IrCmd::MUL_INT64_CHECKED:
     case IrCmd::ADD_INT:
     case IrCmd::SUB_INT:
     case IrCmd::SEXTI8_INT:
@@ -2936,7 +2968,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::ABS_NUM:
     case IrCmd::SIGN_NUM:
     case IrCmd::SELECT_NUM:
-    case IrCmd::SELECT_INT64:
     case IrCmd::SELECT_VEC:
     case IrCmd::MULADD_VEC:
     case IrCmd::EXTRACT_VEC:
@@ -3493,18 +3524,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::ADJUST_STACK_TO_REG: // Changes stack top, but not the values
     case IrCmd::ADJUST_STACK_TO_TOP: // Changes stack top, but not the values
     case IrCmd::CHECK_FASTCALL_RES:  // Changes stack top, but not the values
-    case IrCmd::BITAND_INT64:
-    case IrCmd::BITXOR_INT64:
-    case IrCmd::BITOR_INT64:
-    case IrCmd::BITNOT_INT64:
-    case IrCmd::BITLSHIFT_INT64:
-    case IrCmd::BITRSHIFT_INT64:
-    case IrCmd::BITARSHIFT_INT64:
-    case IrCmd::BITLROTATE_INT64:
-    case IrCmd::BITRROTATE_INT64:
-    case IrCmd::BITCOUNTLZ_INT64:
-    case IrCmd::BITCOUNTRZ_INT64:
-    case IrCmd::BYTESWAP_INT64:
     case IrCmd::BITAND_UINT:
     case IrCmd::BITXOR_UINT:
     case IrCmd::BITOR_UINT:

@@ -24,7 +24,15 @@ void emitInstReturn(AssemblyBuilderX64& build, ModuleHelpers& helpers, int ra, i
 void emitInstSetList(IrRegAllocX64& regs, AssemblyBuilderX64& build, int ra, int rb, int count, uint32_t index, int knownSize);
 void emitInstForGLoop(IrRegAllocX64& regs, AssemblyBuilderX64& build, int ra, int aux, Label& loopRepeat);
 void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int ra, int aux, Label& loopRepeat, Label& loopExit);
-void emitCopyStorageEntry(AssemblyBuilderX64& build, int ra, RegisterX64 storage, RegisterX64 slot, RegisterX64 temp, RegisterX64 fp);
+void emitCopyStorageEntry(
+    AssemblyBuilderX64& build,
+    int ra,
+    RegisterX64 storage,
+    RegisterX64 slot,
+    RegisterX64 temp,
+    RegisterX64 mode,
+    RegisterX64 fp
+);
 
 } // namespace X64
 } // namespace CodeGen

@@ -468,6 +468,8 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     const int values = aux > 2 ? aux - 1 : 1;
     if (values > 1)
     {
+        // Luwu Integers (rfcs/integers.md): emitCopyStorageEntry reads the element mode into it
+        ScopedRegX64 mode{regs, SizeX64::dword};
         Label plain;
         build.cmp(luauRegExtra(ra), 1);
         build.jcc(ConditionX64::Equal, plain);
@@ -491,7 +493,7 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
             build.mov(mask.reg, dword[storage.reg + offsetof(LuauStorage, capacity)]);
             build.dec(mask.reg);
             build.and_(dwordReg(slot.reg), mask.reg);
-            emitCopyStorageEntry(build, ra + 4 + k, storage.reg, slot.reg, qwordReg(mask.reg), fp.reg);
+            emitCopyStorageEntry(build, ra + 4 + k, storage.reg, slot.reg, qwordReg(mask.reg), mode.reg, fp.reg);
         }
 
         build.lea(qwordReg(slot.reg), addr[qwordReg(visited.reg) + 1]);
@@ -529,7 +531,7 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     build.vmovsd(luauRegValue(ra + 3), fp.reg);
     build.mov(luauRegTag(ra + 3), LUA_TNUMBER);
 
-    emitCopyStorageEntry(build, ra + 4, storage.reg, slot.reg, visited.reg, fp.reg);
+    emitCopyStorageEntry(build, ra + 4, storage.reg, slot.reg, visited.reg, mask.reg, fp.reg);
 
     for (int i = 2; i < aux; ++i)
         build.mov(luauRegTag(ra + 3 + i), LUA_TNIL);
@@ -540,17 +542,86 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
 }
 
 // Luwu collections: copies slot `slot` (a slot index, zero-extended, which is clobbered) of `storage` to VM register `ra`.
-// A payload slot gets the block's element tag. `temp` and `fp` are scratch registers.
-void emitCopyStorageEntry(AssemblyBuilderX64& build, int ra, RegisterX64 storage, RegisterX64 slot, RegisterX64 temp, RegisterX64 fp)
+// A payload slot gets the block's element tag. Luwu Integers (rfcs/integers.md): an unboxed integer becomes an inline
+// integer of the element mode. `temp`, `mode` and `fp` are scratch registers.
+void emitCopyStorageEntry(
+    AssemblyBuilderX64& build,
+    int ra,
+    RegisterX64 storage,
+    RegisterX64 slot,
+    RegisterX64 temp,
+    RegisterX64 mode,
+    RegisterX64 fp
+)
 {
+    Label unboxed;
     Label payload;
+    Label store;
     Label done;
     const int items = int(offsetof(LuauStorage, items));
 
     build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], LUAR_SLOT_TVALUE);
-    build.jcc(ConditionX64::NotEqual, payload);
+    build.jcc(ConditionX64::NotEqual, unboxed);
     build.shl(qwordReg(slot), kTValueSizeLog2);
     setLuauReg(build, fp, ra, xmmword[storage + qwordReg(slot) + items]);
+    build.jmp(done);
+
+    build.setLabel(unboxed);
+    build.cmp(byte[storage + offsetof(LuauStorage, elementtag)], LUAR_STORAGE_INTEGER);
+    build.jcc(ConditionX64::NotEqual, payload);
+
+    // One compare per mode, the byte modes first. Each mode's load has its width and extension built in.
+    struct ModeLoad
+    {
+        IntegerMode mode;
+        OperandX64 size;
+        uint8_t shift;
+    };
+    const ModeLoad kLoads[] = {
+        {IntegerMode_U8, byte, 0},
+        {IntegerMode_I8, byte, 0},
+        {IntegerMode_U16, word, 1},
+        {IntegerMode_I16, word, 1},
+        {IntegerMode_U32, dword, 2},
+        {IntegerMode_I32, dword, 2},
+    };
+
+    build.movzx(dwordReg(mode), byte[storage + offsetof(LuauStorage, elementenum)]);
+    for (const ModeLoad& load : kLoads)
+    {
+        Label next;
+        build.cmp(dwordReg(mode), load.mode);
+        build.jcc(ConditionX64::NotEqual, next);
+        if (load.shift != 0)
+            build.shl(qwordReg(slot), load.shift);
+
+        OperandX64 value = load.size[storage + qwordReg(slot) + items];
+        if (isUnsignedIntegerMode(load.mode))
+        {
+            if (load.shift == 2)
+                build.mov(dwordReg(temp), value);
+            else
+                build.movzx(dwordReg(temp), value);
+        }
+        else
+        {
+            if (load.shift == 2)
+                build.movsxd(qwordReg(temp), value);
+            else
+                build.movsx(qwordReg(temp), value);
+        }
+        build.jmp(store);
+        build.setLabel(next);
+    }
+
+    // a u64 is the same 8 bytes as an i64
+    build.shl(qwordReg(slot), 3);
+    build.mov(qwordReg(temp), qword[storage + qwordReg(slot) + items]);
+
+    build.setLabel(store);
+    build.mov(luauRegValueInt64(ra), qwordReg(temp));
+    build.mov(luauRegTag(ra), LUA_TINTEGER);
+    build.mov(luauRegExtra(ra), dwordReg(mode));
     build.jmp(done);
 
     build.setLabel(payload);
