@@ -13843,6 +13843,7 @@ TEST_CASE("BundleLiteralKeysAreReadFromRegisters")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
     };
@@ -14366,6 +14367,51 @@ R0: integer from 0 to 2
 LOADK R0 K0 [123]
 RETURN R0 1
 )");
+}
+
+// A bit method on a proven integer returns one value, so the call around it is a fastcall too. `y` isn't proven.
+TEST_CASE("IntegerProofNestsBitMethods")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, true};
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function mix(x, y)
+    assert(type(x) == "integer")
+    return x:bxor(x:lshift(13u8)), y:bxor(y:lshift(13u8))
+end
+)",
+                   0,
+                   2
+               ),
+        R"(
+FASTCALL1 40 R0 L0
+MOVE R5 R0
+GETIMPORT R4 1 [type]
+CALL R4 1 1
+L0: JUMPXEQKS R4 K2 L1 ['integer']
+LOADB R3 0 +1
+L1: LOADB R3 1
+L2: FASTCALL1 1 R3 L3
+GETIMPORT R2 4 [assert]
+CALL R2 1 0
+L3: FASTCALL2K 158 R0 K5 L4 [13]
+LOADK R6 K5 [13]
+NAMECALL R4 R0 K6 ['lshift']
+CALL R4 2 1
+L4: FASTCALL2 156 R0 R4 L5
+NAMECALL R2 R0 K7 ['bxor']
+CALL R2 2 1
+L5: FASTCALL2K 158 R1 K5 L6 [13]
+LOADK R7 K5 [13]
+NAMECALL R5 R1 K6 ['lshift']
+CALL R5 2 -1
+L6: NAMECALL R3 R1 K7 ['bxor']
+CALL R3 -1 -1
+RETURN R2 -1
+)"
+    );
 }
 
 TEST_CASE("NoinlineAttribute")
@@ -16335,6 +16381,67 @@ RETURN R2 1
         INFO(source);
         CHECK(compileFunction(source, 0, 1).find("NAMECALL") == std::string::npos);
     }
+}
+
+// Luwu collections: a call to a `Vec` or `VecDeque` method name with the method's argument count tries the method's
+// builtin first, naming the receiver's register, and keeps the method call as the fallback
+TEST_CASE("CollectionMethodsCompileToReceiverFastcalls")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(v, i, x)
+    v:set(i, x)
+    return v:at(i), v:get(1), v:pop()
+end
+)",
+                   0,
+                   1
+               ),
+        Luau::format(
+            R"(
+FASTCALL3 %d R0 R1 R2 L0
+MOVE R5 R1
+MOVE R6 R2
+NAMECALL R3 R0 K0 ['set']
+CALL R3 3 0
+L0: FASTCALL2 %d R0 R1 L1
+MOVE R5 R1
+NAMECALL R3 R0 K1 ['at']
+CALL R3 2 1
+L1: FASTCALL2K %d R0 K2 L2 [1]
+LOADK R6 K2 [1]
+NAMECALL R4 R0 K3 ['get']
+CALL R4 2 1
+L2: FASTCALL1 %d R0 L3
+NAMECALL R5 R0 K4 ['pop']
+CALL R5 1 -1
+L3: RETURN R3 -1
+)",
+            LBF_COLLECTION_SET,
+            LBF_COLLECTION_AT,
+            LBF_COLLECTION_GET,
+            LBF_VEC_POP
+        )
+    );
+
+    const char* calls[] = {
+        "local function f(v, a, b) v:push(a, b) end",
+        "local function f(v) v:at() end",
+        "local function f(v, ...) v:push(...) end",
+        "local function f(v, x) v:insert(1, x) end",
+        "local function f(v, x) v.push(v, x) end",
+    };
+    for (const char* source : calls)
+    {
+        INFO(source);
+        CHECK(compileFunction(source, 0, 1).find("FASTCALL") == std::string::npos);
+    }
+
+    ScopedFastFlag off{FFlag::DebugLuwuBuiltinClasses, false};
+    CHECK(compileFunction("local function f(v, x) v:push(x) end", 0, 1).find("FASTCALL") == std::string::npos);
 }
 
 // Luwu bundles: `for i, v in bundle.pack(a, b)` constructs no bundle. The position is only loaded when the body

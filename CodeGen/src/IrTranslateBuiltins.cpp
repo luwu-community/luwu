@@ -1641,6 +1641,108 @@ static void storeIntegerOfMode(IrBuilder& build, int ra, IrOp value, IntegerMode
     build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TINTEGER));
 }
 
+// Luwu Integers (rfcs/integers.md): the count of a shift or rotation in `count`, a register or a constant, when it's from
+// 0 to 63. Anything else goes to `exit`: the call raises for a negative count and handles a larger one. A u64 past
+// INT64_MAX reads as negative and fails the same unsigned compare.
+static IrOp checkIntegerShiftCount(IrBuilder& build, IrOp count, IrOp exit)
+{
+    // a constant count in range is an immediate, whatever its mode
+    if (count.kind == IrOpKind::VmConst)
+    {
+        const TValue& constant = build.function.proto->k[vmConstOp(count)];
+        if (constant.tt == LUA_TINTEGER && uint64_t(constant.value.l) < 64)
+            return build.constInt64(constant.value.l);
+    }
+
+    build.loadAndCheckTag(count, LUA_TINTEGER, exit);
+    IrOp value = build.inst(IrCmd::LOAD_INT64, count);
+    build.inst(IrCmd::CHECK_CMP_INT64, value, build.constInt64(64), build.cond(IrCondition::UnsignedLess), exit);
+    return value;
+}
+
+// Luwu Integers (rfcs/integers.md): `integer.band(a, b)` and the other hot bit functions, and the same methods, on two
+// inline integers of one mode. A sized value is sign- or zero-extended to 64 bits, so AND, OR and XOR of two of them is
+// already one of its mode, and NOT, a left shift and a right shift only need wrapping or the right fill. Shifting by the
+// width or more and wrapping gives 0, as the library does, so the IR only checks the count is below 64. Bigints, mixed
+// modes, an `int` shifted left (which may grow), a count past 63 and everything else exit to the VM, which makes the
+// call.
+static BuiltinImplResult translateBuiltinIntegerBits(
+    IrBuilder& build,
+    int bfid,
+    int nparams,
+    int ra,
+    int arg,
+    IrOp args,
+    int nresults,
+    int pcpos
+)
+{
+    bool unary = bfid == LBF_INTEGER_BNOT;
+    if (nresults > 1 || nparams != (unary ? 1 : 2))
+        return {BuiltinImplType::None, -1};
+
+    // The second operand is a register, or FASTCALL2K's constant (IR loads its value and mode like a register's)
+    bool loadable = args.kind == IrOpKind::VmReg || args.kind == IrOpKind::VmConst;
+    if (!unary && !loadable)
+        return {BuiltinImplType::None, -1};
+
+    // Like the number builtins, anything this doesn't handle exits to the VM at the call instead of joining a fallback, so
+    // the code after the call still knows the result it stored
+    IrOp exit = build.vmExit(pcpos);
+    build.loadAndCheckTag(build.vmReg(arg), LUA_TINTEGER, exit);
+    IrOp mode = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(arg));
+    IrOp value = build.inst(IrCmd::LOAD_INT64, build.vmReg(arg));
+
+    IrOp result;
+    switch (bfid)
+    {
+    case LBF_INTEGER_BNOT:
+        result = build.inst(IrCmd::BITXOR_INT64, value, build.constInt64(-1), mode);
+        break;
+    case LBF_INTEGER_LSHIFT:
+    {
+        build.inst(IrCmd::CHECK_CMP_INT, mode, build.constInt(IntegerMode_Dynamic), build.cond(IrCondition::NotEqual), exit);
+        IrOp count = checkIntegerShiftCount(build, args, exit);
+        result = build.inst(IrCmd::BITLSHIFT_INT64, value, count, mode);
+        break;
+    }
+    case LBF_INTEGER_RSHIFT:
+        result = build.inst(IrCmd::BITRSHIFT_INT64, value, checkIntegerShiftCount(build, args, exit), mode);
+        break;
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+    {
+        // an `int` has no width to rotate within, and the library raises
+        build.inst(IrCmd::CHECK_CMP_INT, mode, build.constInt(IntegerMode_Dynamic), build.cond(IrCondition::NotEqual), exit);
+        IrOp count = checkIntegerShiftCount(build, args, exit);
+        IrOp right = build.constInt(bfid == LBF_INTEGER_RROTATE ? 1 : 0);
+        result = build.inst(IrCmd::BITROTATE_INT64, value, count, mode, right);
+        break;
+    }
+    default:
+    {
+        build.loadAndCheckTag(args, LUA_TINTEGER, exit);
+        IrOp otherMode = build.inst(IrCmd::LOAD_EXTRA, args);
+        build.inst(IrCmd::CHECK_CMP_INT, mode, otherMode, build.cond(IrCondition::Equal), exit);
+        IrOp other = build.inst(IrCmd::LOAD_INT64, args);
+        IrCmd cmd = bfid == LBF_INTEGER_BOR ? IrCmd::BITOR_INT64 : bfid == LBF_INTEGER_BXOR ? IrCmd::BITXOR_INT64 : IrCmd::BITAND_INT64;
+        result = build.inst(cmd, value, other);
+
+        if (bfid == LBF_INTEGER_BTEST)
+        {
+            IrOp nonzero = build.inst(IrCmd::CMP_INT64, result, build.constInt64(0), build.cond(IrCondition::NotEqual));
+            build.inst(IrCmd::STORE_INT, build.vmReg(ra), nonzero);
+            build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TBOOLEAN));
+            return {BuiltinImplType::Full, 1};
+        }
+        break;
+    }
+    }
+
+    build.inst(IrCmd::STORE_INTEGER, build.vmReg(ra), result, mode);
+    return {BuiltinImplType::Full, 1};
+}
+
 // Luwu Integers (rfcs/integers.md): integer.cast(from, mode) with a mode the compiler resolved, for a whole number or an
 // inline integer the mode holds. Everything else takes the fallback call, which converts or raises.
 static BuiltinImplResult translateBuiltinIntegerCast(
@@ -1960,6 +2062,28 @@ BuiltinImplResult translateBuiltin(
         return translateBuiltinMathIsNan(build, nparams, ra, arg, args, nresults, pcpos);
     case LBF_INTEGER_CAST:
         return translateBuiltinIntegerCast(build, nparams, ra, arg, args, nresults, fallback, pcpos);
+    case LBF_INTEGER_BAND:
+    case LBF_INTEGER_BOR:
+    case LBF_INTEGER_BXOR:
+    case LBF_INTEGER_BTEST:
+    case LBF_INTEGER_BNOT:
+    case LBF_INTEGER_LSHIFT:
+    case LBF_INTEGER_RSHIFT:
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+        return translateBuiltinIntegerBits(build, bfid, nparams, ra, arg, args, nresults, pcpos);
+    case LBF_VEC_PUSH:
+    case LBF_VEC_POP:
+    case LBF_COLLECTION_AT:
+    case LBF_COLLECTION_GET:
+    case LBF_COLLECTION_SET:
+    case LBF_VECDEQUE_PUSHBACK:
+    case LBF_VECDEQUE_PUSHFRONT:
+    case LBF_VECDEQUE_POPBACK:
+    case LBF_VECDEQUE_POPFRONT:
+    case LBF_VECDEQUE_FRONT:
+    case LBF_VECDEQUE_BACK:
+        return translateCollectionBuiltin(build, bfid, ra, arg, args, arg3, nresults, fallback, pcpos);
     default:
         return {BuiltinImplType::None, -1};
     }

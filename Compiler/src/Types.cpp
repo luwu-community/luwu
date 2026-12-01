@@ -941,8 +941,33 @@ struct TypeMapVisitor : AstVisitor
             case LBF_RESULT_ERR:
             case LBF_BUNDLE_PACK:
             case LBF_BUNDLE_UNPACK:
+            case LBF_VEC_PUSH:
+            case LBF_VEC_POP:
+            case LBF_COLLECTION_AT:
+            case LBF_COLLECTION_GET:
+            case LBF_COLLECTION_SET:
+            case LBF_VECDEQUE_PUSHBACK:
+            case LBF_VECDEQUE_PUSHFRONT:
+            case LBF_VECDEQUE_POPBACK:
+            case LBF_VECDEQUE_POPFRONT:
+            case LBF_VECDEQUE_FRONT:
+            case LBF_VECDEQUE_BACK:
             case LBF_INTEGER_MODE:
             case LBF_INTEGER_CAST:
+            case LBF_INTEGER_BAND:
+            case LBF_INTEGER_BOR:
+            case LBF_INTEGER_BXOR:
+            case LBF_INTEGER_BNOT:
+            case LBF_INTEGER_LSHIFT:
+            case LBF_INTEGER_RSHIFT:
+            case LBF_INTEGER_LROTATE:
+            case LBF_INTEGER_RROTATE:
+            case LBF_INTEGER_BTEST:
+            case LBF_INTEGER_EXTRACT:
+            case LBF_INTEGER_COUNTLZ:
+            case LBF_INTEGER_COUNTRZ:
+            case LBF_INTEGER_POPCOUNT:
+            case LBF_INTEGER_BSWAP:
                 break;
             case LBF_MATH_ABS:
             case LBF_MATH_ACOS:

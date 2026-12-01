@@ -891,6 +891,13 @@ struct TypeFunctionEnvGlobalBinder : AstVisitor
     }
 };
 
+// Luwu Classes (rfcs/classes): where a field default or trait argument can see the primary constructor's parameters.
+// The end column is included so a cursor right after the last character still finds the scope.
+Location initializerExpressionLocation(const AstExpr* expr)
+{
+    return Location{expr->location.begin, Position{expr->location.end.line, expr->location.end.column + 1}};
+}
+
 } // namespace
 
 ConstraintGenerator::ConstraintGenerator(
@@ -2275,7 +2282,8 @@ void ConstraintGenerator::prototypeClass(
             std::move(classValueMethodTypes),
             std::move(staticMemberTypes),
             std::move(scopedMemberTypes),
-            std::move(valueMetamethodTypes)
+            std::move(valueMetamethodTypes),
+            declared
         }
     );
 }
@@ -6565,6 +6573,21 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             if (!FFlag::DebugLuauCFG)
                 initializerScope->lvalueTypes[dfg->getDef(param)] = paramTy;
         }
+
+        // Autocomplete, hover and go-to-definition find a scope by position, so every expression that can read the
+        // parameters registers this scope too
+        for (const AstClassTraitRef& ref : statClass->implements)
+        {
+            for (AstExpr* arg : ref.args)
+                scopes.emplace_back(initializerExpressionLocation(arg), initializerScope);
+        }
+
+        for (const AstClassMember& member : statClass->members)
+        {
+            const AstClassProperty* prop = get_if<AstClassProperty>(&member);
+            if (prop && prop->defaultValue && !prop->qualifiedTrait && isObjectField(*prop))
+                scopes.emplace_back(initializerExpressionLocation(prop->defaultValue), initializerScope);
+        }
     }
 
     if (FFlag::LuwuTraits && statClass->implements.size > 0)
@@ -9342,7 +9365,12 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
                 traitSelfType = selfType;
             }
             else if (enclosingClass != nullptr)
-                selfType = enclosingClass->ty;
+            {
+                // A declaration can annotate `self` to limit a method to some instantiations of a generic class. In a
+                // class body it's a parse error.
+                AstType* annotation = hasExplicitSelf && enclosingClass->declared ? fn->args.data[0]->annotation : nullptr;
+                selfType = annotation ? resolveType(signatureScope, annotation, /* inTypeArguments */ false) : enclosingClass->ty;
+            }
             else
                 selfType = freshType(signatureScope, Polarity::Negative);
 

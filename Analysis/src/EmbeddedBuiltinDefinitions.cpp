@@ -5,6 +5,7 @@
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
+LUAU_FASTFLAG(LuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
@@ -241,7 +242,7 @@ declare debug: {
 
 )BUILTIN_SRC";
 
-static constexpr const char* kBuiltinDefinitionUtf8Src = R"BUILTIN_SRC(
+static constexpr const char* kBuiltinDefinitionUtf8SrcCore = R"BUILTIN_SRC(
 
 declare utf8: {
     char: @checked (...number) -> string,
@@ -250,6 +251,18 @@ declare utf8: {
     codepoint: @checked (str: string, i: number?, j: number?) -> ...number,
     len: @checked (s: string, i: number?, j: number?) -> (number?, number?),
     offset: @checked (s: string, n: number?, i: number?) -> number,
+)BUILTIN_SRC";
+
+// Luwu Unicode text handling: grapheme clusters, normalization and codepoint slicing.
+static constexpr const char* kBuiltinDefinitionUtf8SrcUnicode = R"BUILTIN_SRC(
+    graphemes: @checked (s: string) -> () -> (number, string),
+    normalize: @checked (s: string, form: ("nfc" | "nfd" | "nfkc" | "nfkd")?) -> string,
+    sub: @checked (s: string, i: number, j: number?) -> string,
+    reverse: @checked (s: string) -> string,
+    unicodeversion: string,
+)BUILTIN_SRC";
+
+static constexpr const char* kBuiltinDefinitionUtf8SrcClose = R"BUILTIN_SRC(
 }
 
 )BUILTIN_SRC";
@@ -562,10 +575,16 @@ class type OrderedMap<K, V>
     public function __iter(self): ((OrderedMap<K, V>, K?) -> (K?, V), OrderedMap<K, V>, nil)
 end
 
+class type Groups<T>
+    public function __init(self, container: Vec<T> | VecDeque<T>, size: number, fill: boolean?)
+    public function __iter(self): ((Groups<T>, number?) -> (number?, ...T), Groups<T>, nil)
+end
+
 class type Vec<T>
+    public const type: unknown
     public function __init(self, ...: T)
     public function push(self, value: T, ...: T)
-    public function extend(self, items: {T})
+    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
     public function pop(self): T?
     public function at(self, position: number): T
     public function get(self, position: number): T?
@@ -573,6 +592,15 @@ class type Vec<T>
     public function insert(self, position: number, value: T)
     public function remove(self, position: number): T
     public function clear(self)
+    public function concat(self: Vec<string> | Vec<number>, separator: string?, first: number?, last: number?): string
+    public function buffer(self: Vec<string> | Vec<number>): buffer
+    public function sub(self, first: number?, last: number?): Vec<T>
+    public function find(self, value: T, init: number?): number?
+    public function drain(self, first: number?, last: number?): Vec<T>
+    public function sort(self, comesbefore: ((T, T) -> boolean)?)
+    public function groups(self, size: number, fill: boolean?): Groups<T>
+    public static function of<U>(type: unknown, ...: U): Vec<U>
+    public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
     public function __len(self): number
     public function __iter(self): ((Vec<T>, number?) -> (number?, T), Vec<T>, nil)
     public function __tostring(self): string
@@ -582,11 +610,12 @@ class type Vec<T>
 end
 
 class type VecDeque<T>
+    public const type: unknown
     public function __init(self, ...: T)
     public function pushfront(self, value: T, ...: T)
     public function pushback(self, value: T, ...: T)
-    public function extend(self, items: {T})
-    public function prepend(self, items: {T})
+    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
+    public function prepend(self, items: {T} | Vec<T> | VecDeque<T>)
     public function popfront(self): T?
     public function popback(self): T?
     public function front(self): T?
@@ -595,6 +624,17 @@ class type VecDeque<T>
     public function get(self, position: number): T?
     public function set(self, position: number, value: T)
     public function clear(self)
+    public function concat(self: VecDeque<string> | VecDeque<number>, separator: string?, first: number?, last: number?): string
+    public function buffer(self: VecDeque<string> | VecDeque<number>): buffer
+    public function sub(self, first: number?, last: number?): VecDeque<T>
+    public function find(self, value: T, init: number?): number?
+    public function insert(self, position: number, value: T)
+    public function remove(self, position: number): T
+    public function drain(self, first: number?, last: number?): VecDeque<T>
+    public function sort(self, comesbefore: ((T, T) -> boolean)?)
+    public function groups(self, size: number, fill: boolean?): Groups<T>
+    public static function of<U>(type: unknown, ...: U): VecDeque<U>
+    public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
     public function __len(self): number
     public function __iter(self): ((VecDeque<T>, number?) -> (number?, T), VecDeque<T>, nil)
     public function __tostring(self): string
@@ -607,6 +647,26 @@ declare collections: {
     OrderedMap: class<OrderedMap>,
     Vec: class<Vec>,
     VecDeque: class<VecDeque>,
+    Groups: class<Groups>,
+}
+
+declare extern type PrimitiveType with
+end
+
+declare types: {
+    read boolean: PrimitiveType,
+    read lightuserdata: PrimitiveType,
+    read number: PrimitiveType,
+    read vector: PrimitiveType,
+    read string: PrimitiveType,
+    read table: PrimitiveType,
+    read ["function"]: PrimitiveType,
+    read userdata: PrimitiveType,
+    read thread: PrimitiveType,
+    read buffer: PrimitiveType,
+    read ["class"]: PrimitiveType,
+    read option: PrimitiveType,
+    read result: PrimitiveType,
 }
 )BUILTIN_SRC";
 
@@ -874,7 +934,10 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     result += tableSrc;
 
     result += kBuiltinDefinitionDebugSrc;
-    result += kBuiltinDefinitionUtf8Src;
+    result += kBuiltinDefinitionUtf8SrcCore;
+    if (FFlag::LuwuUnicodeText)
+        result += kBuiltinDefinitionUtf8SrcUnicode;
+    result += kBuiltinDefinitionUtf8SrcClose;
     result += kBuiltinDefinitionBufferSrcCore;
     if (FFlag::LuwuBufferIsFrozen)
         result += kBuiltinDefinitionBufferSrcIsFrozen;
@@ -1231,7 +1294,7 @@ std::string getBundleDefinitionSource()
 
 bool collectionsLibraryEnabled()
 {
-    return FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::LuwuDeclareStatements;
+    return FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::DebugLuwuBuiltinClasses && FFlag::LuwuDeclareStatements;
 }
 
 bool bundleLibraryEnabled()
@@ -1268,6 +1331,27 @@ std::string getCollectionsDefinitionSource()
         size_t at = source.find(bundleInit);
         LUAU_ASSERT(at != std::string::npos);
         source.replace(at, bundleInit.size(), "public function __init(self)");
+    }
+
+    // Luwu Integers (rfcs/integers.md): `concat` takes containers of integers too, and `buffer` containers of sized ones
+    // (an `int` can be a bigint). The `integer` type is there only with the library. A container's type parameter is
+    // invariant, so each mode is listed.
+    if (integerLibraryEnabled())
+    {
+        for (const char* container : {"Vec", "VecDeque"})
+        {
+            for (const char* method : {"concat", "buffer"})
+            {
+                const std::string self = std::string(method) + "(self: " + container + "<string> | " + container + "<number>";
+                std::string withIntegers = self;
+                for (int mode = strcmp(method, "buffer") == 0 ? 1 : 0; mode < kIntegerModeCount; mode++)
+                    withIntegers += std::string(" | ") + container + "<integer<\"" + integerModeSuffix(IntegerMode(mode)) + "\">>";
+
+                size_t at = source.find(self);
+                LUAU_ASSERT(at != std::string::npos);
+                source.replace(at, self.size(), withIntegers);
+            }
+        }
     }
     return source;
 }

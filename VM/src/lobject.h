@@ -808,6 +808,12 @@ typedef struct LuauClass
     struct LuauClass** traits;
     uint32_t numtraits;
 
+    // Luwu Traits (rfcs/classes/traits.md): the traits whose `__implemented` hooks are still to run, in dependency order,
+    // from luaR_implementtraits until LBC_NEWCLASSMEMBER_IMPLEMENTED runs them. NULL otherwise. Owned by this class; every
+    // entry is also in `traits`, which keeps it alive.
+    struct LuauClass** pendinghooks;
+    uint32_t numpendinghooks;
+
     // Luwu Traits (rfcs/classes/traits.md): how construction initializes the fields the class gets from its traits
     // (LOP_INITTRAITS, luaR_nexttraitinit). NULL when no trait has a field that needs computing. Owned by this class;
     // marked in traverseclass.
@@ -969,19 +975,78 @@ typedef struct LuauStorage
     uint32_t capacity;
     // A ring's front slot; always 0 for a `Vec`, so the ring's formula finds a `Vec`'s entries too
     uint32_t head;
+    // The log2 of a slot's size in bytes: LUAR_SLOT_TVALUE when each entry is a TValue, LUAR_SLOT_PAYLOAD when each is
+    // the `value` of a TValue whose tag is `elementtag` (luaR_slotshiftfor), or the width of an unboxed integer
+    // (luaR_slotshiftof). Native code reads it with `elementtag` and `elementenum` as one uint32.
+    uint8_t slotshift;
     // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has, LUAR_STORAGE_ENUM when the
     // entries are the values of a builtin enum, or LUAR_STORAGE_INTEGER for integers. Entries tagged LUA_TOBJECT are
     // objects of `elementclass`.
     uint8_t elementtag;
-    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM, and the IntegerMode when it's LUAR_STORAGE_INTEGER
+    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM, the IntegerMode when it is LUAR_STORAGE_INTEGER, and 0
+    // otherwise
     uint8_t elementenum;
-    uint16_t padding;
+    // Always 0: native code reads it with `elementenum`
+    uint8_t padding;
+    // The buffers `buffer` made that share these bytes. While there are any, the container copies the block before
+    // changing it (ownstorage in lcollectionslib.cpp).
+    uint32_t views;
+    // Whether the container let go of the block while views still shared it: the last view frees it
+    uint8_t abandoned;
+    // The memory category the block was allocated in, for the view that frees it
+    uint8_t memcat;
     struct LuauClass* elementclass;
+    // `capacity` TValues, or `capacity` payloads or integers of 1 << slotshift bytes each
     TValue items[1];
 } LuauStorage;
 
+// Luwu collections: LuauStorage::slotshift when every slot is a TValue
+#define LUAR_SLOT_TVALUE 4
+
+// Luwu collections: LuauStorage::slotshift for numbers and strings. A slot holds the 8 bytes of a TValue's `value`, and
+// the block's `elementtag` is the tag of every entry.
+#define LUAR_SLOT_PAYLOAD 3
+
+// Luwu Integers (rfcs/integers.md): LuauStorage::slotshift for integers of `mode`. Every sized mode is stored unboxed
+// at its width. An `int` can grow into a bigint, so its slots are TValues.
+inline uint8_t luaR_slotshiftof(IntegerMode mode)
+{
+    switch (mode)
+    {
+    case IntegerMode_I8:
+    case IntegerMode_U8:
+        return 0;
+    case IntegerMode_I16:
+    case IntegerMode_U16:
+        return 1;
+    case IntegerMode_I32:
+    case IntegerMode_U32:
+        return 2;
+    case IntegerMode_I64:
+    case IntegerMode_U64:
+        return 3;
+    default:
+        return LUAR_SLOT_TVALUE;
+    }
+}
+
 // Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
 #define LUAR_STORAGE_ENUM 0xff
+
+// Luwu collections: the slotshift of a block whose entries have the tag `tag`
+inline uint8_t luaR_slotshiftfortag(uint8_t tag)
+{
+    return tag == LUA_TNUMBER || tag == LUA_TSTRING ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
+}
+
+// Luwu collections: the slotshift of a block whose first value is `value`. Luwu Integers (rfcs/integers.md): an
+// integer's mode, kept in `extra`, gives the width (luaR_slotshiftof).
+inline uint8_t luaR_slotshiftfor(const TValue* value)
+{
+    if (ttisinteger(value))
+        return luaR_slotshiftof(IntegerMode(value->extra[0]));
+    return luaR_slotshiftfortag(uint8_t(ttype(value)));
+}
 
 // Luwu Integers (rfcs/integers.md): LuauStorage::elementtag for integers of one mode, which no value's tag matches, so
 // native code's tag check sends every integer to the C method, which checks the mode too

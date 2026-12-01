@@ -230,7 +230,32 @@ static uint8_t getBytecodeConstantTag(Proto* proto, unsigned ki)
 static void applyBuiltinCall(LuauBuiltinFunction bfid, BytecodeTypes& types)
 {
     switch (bfid)
-    {
+    {    case LBF_INTEGER_BAND:
+    case LBF_INTEGER_BOR:
+    case LBF_INTEGER_BXOR:
+    case LBF_INTEGER_LSHIFT:
+    case LBF_INTEGER_RSHIFT:
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+    case LBF_INTEGER_EXTRACT:
+        // Luwu Integers (rfcs/integers.md): a call that succeeds took integers and gave one. A hint, like the others.
+        types.result = LBC_TYPE_INTEGER;
+        types.a = LBC_TYPE_INTEGER;
+        types.b = LBC_TYPE_INTEGER;
+        break;
+    case LBF_INTEGER_BNOT:
+    case LBF_INTEGER_COUNTLZ:
+    case LBF_INTEGER_COUNTRZ:
+    case LBF_INTEGER_POPCOUNT:
+    case LBF_INTEGER_BSWAP:
+        types.result = LBC_TYPE_INTEGER;
+        types.a = LBC_TYPE_INTEGER;
+        break;
+    case LBF_INTEGER_BTEST:
+        types.result = LBC_TYPE_BOOLEAN;
+        types.a = LBC_TYPE_INTEGER;
+        types.b = LBC_TYPE_INTEGER;
+        break;
     case LBF_NONE:
     case LBF_ASSERT:
     case LBF_CLASS_OF:
@@ -415,6 +440,20 @@ static void applyBuiltinCall(LuauBuiltinFunction bfid, BytecodeTypes& types)
     case LBF_STRING_FORMAT:
         types.result = LBC_TYPE_STRING;
         types.a = LBC_TYPE_STRING;
+        break;
+    case LBF_VEC_PUSH:
+    case LBF_VEC_POP:
+    case LBF_COLLECTION_AT:
+    case LBF_COLLECTION_GET:
+    case LBF_COLLECTION_SET:
+    case LBF_VECDEQUE_PUSHBACK:
+    case LBF_VECDEQUE_PUSHFRONT:
+    case LBF_VECDEQUE_POPBACK:
+    case LBF_VECDEQUE_POPFRONT:
+    case LBF_VECDEQUE_FRONT:
+    case LBF_VECDEQUE_BACK:
+        // Luwu collections: an entry, or whatever the receiver's own method gives
+        types.result = LBC_TYPE_ANY;
         break;
     case LBF_TABLE_UNPACK:
         types.result = LBC_TYPE_ANY;

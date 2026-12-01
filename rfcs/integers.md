@@ -671,11 +671,12 @@ type integer = {
 }
 ```
 
-#### Vectors of small integers
+#### Vectors of sized integers
 
-`collections.Vec` and `collections.VecDeque` holding `u8`, `i8`, `u16` or `i16` integers store each element unboxed at
-its width: one byte for `u8` and `i8`, two for `u16` and `i16`, instead of a 16-byte value per element in a table. The
-first value fixes the mode, like the element type of any `Vec`, and pushing an integer of another mode raises.
+`collections.Vec` and `collections.VecDeque` holding sized integers store each element unboxed at its width: one byte
+for `u8` and `i8`, two for `u16` and `i16`, four for `u32` and `i32` and eight for `u64` and `i64`, instead of a 16-byte
+value per element in a table. A `Vec` of `int` stores 16-byte values because an `int` can grow into a bigint. The first
+value fixes the mode, like the element type of any `Vec`, and pushing an integer of another mode raises.
 
 ```luwu
 const .{ Vec } = collections
@@ -700,6 +701,19 @@ of a `Vec` of `u8` back as a string. Converting either way is a single copy.
 `v:tostring()` raises on a `Vec` of anything else, while `tostring(v)` keeps showing the `Vec` itself, as
 `buffer.tostring(b)` and `tostring(b)` differ for buffers. `push`, `at` and `get` on these vectors are builtin fast
 methods with native code lowering, like the integer methods.
+
+`v:buffer()` gives a frozen buffer over the bytes of a `Vec` or `VecDeque` of sized integers without copying them, in
+little-endian order for the wider modes. Changing the container afterwards copies its bytes first and leaves the buffer
+as it was. You can build bytes in a `Vec` and hand them to code that takes a buffer at no cost:
+
+```luwu
+const packet = Vec.from("GET /index.html")
+packet:push(0x0a_u8)
+send(packet:buffer()) -- any function that takes a buffer
+```
+
+Calling it on a container of anything else raises. An empty container with no element type gives an empty buffer. Going
+the other way, `Vec.from(b)` copies the buffer's bytes.
 
 A `buffer` is still the type for data with a layout of mixed widths, like a file header or a network packet. A list of
 bytes that grows, shrinks and gets iterated is a `Vec<integer.u8>`.

@@ -59,6 +59,8 @@ struct IrLoweringA64
     RegisterA64 tempUint(IrOp op);
     AddressA64 tempAddr(IrOp op, int offset, RegisterA64 tempStorage = noreg); // Existing temporary register can be provided
     AddressA64 tempAddrBuffer(IrOp bufferOp, IrOp indexOp, uint8_t tag);
+    // Luwu collections: slot = (head + offset) & (capacity - 1) of a storage block
+    void emitStorageSlot(RegisterA64 slot, RegisterA64 storage, IrOp offset, RegisterA64 mask);
 
     // May emit restore instructions
     RegisterA64 regOp(IrOp op);

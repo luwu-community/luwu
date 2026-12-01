@@ -3,6 +3,7 @@
 
 #include "Luau/Bytecode.h"
 #include "Luau/Compiler.h"
+#include "Luau/IntegerBuiltins.h"
 #include "Luau/Lexer.h"
 
 #include <array>
@@ -110,6 +111,11 @@ int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& options)
         return LBF_INTEGER_MODE;
     if (FFlag::DebugLuwuIntegers && builtin.isMethod("integer", "cast"))
         return LBF_INTEGER_CAST;
+    if (FFlag::DebugLuwuIntegers && builtin.object == "integer")
+    {
+        if (const IntegerBitBuiltin* bits = findIntegerBitBuiltin(builtin.method.value))
+            return bits->bfid;
+    }
 
     // Luwu try expressions: the constructors of options and results. FASTCALL's safe-env guard falls back to the real
     // call when the global might have been replaced.
@@ -619,9 +625,44 @@ BuiltinInfo getBuiltinInfo(int bfid)
         return {1, 1};
     case LBF_INTEGER_CAST:
         return {-1, 1}; // the mode is optional
+    case LBF_INTEGER_BAND:
+    case LBF_INTEGER_BOR:
+    case LBF_INTEGER_BXOR:
+    case LBF_INTEGER_BTEST:
+        return {-1, 1}; // one or more integers
+    case LBF_INTEGER_BNOT:
+    case LBF_INTEGER_COUNTLZ:
+    case LBF_INTEGER_COUNTRZ:
+    case LBF_INTEGER_POPCOUNT:
+    case LBF_INTEGER_BSWAP:
+        return {1, 1};
+    case LBF_INTEGER_LSHIFT:
+    case LBF_INTEGER_RSHIFT:
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+        return {2, 1};
+    case LBF_INTEGER_EXTRACT:
+        return {-1, 1}; // the width is optional
 
     case LBF_STRING_FORMAT:
         return {-1, 1};
+
+    // Luwu collections: the receiver counts as a parameter
+    case LBF_VEC_PUSH:
+    case LBF_VECDEQUE_PUSHBACK:
+    case LBF_VECDEQUE_PUSHFRONT:
+        return {2, 0};
+    case LBF_VEC_POP:
+    case LBF_VECDEQUE_POPBACK:
+    case LBF_VECDEQUE_POPFRONT:
+    case LBF_VECDEQUE_FRONT:
+    case LBF_VECDEQUE_BACK:
+        return {1, 1};
+    case LBF_COLLECTION_AT:
+    case LBF_COLLECTION_GET:
+        return {2, 1};
+    case LBF_COLLECTION_SET:
+        return {3, 0};
 
     case LBF_TABLE_INSERT:
         return {-1, 0}; // 2 or 3 parameters

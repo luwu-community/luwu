@@ -176,6 +176,8 @@ public:
 
     void setSkipComments(bool skip);
     void setReadNames(bool read);
+    // Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): names may use XID_Start and XID_Continue characters.
+    void setUnicodeNames(bool allow);
 
     const Location& previousLocation() const
     {
@@ -245,6 +247,7 @@ private:
     void readBackslashInString();
 
     std::pair<AstName, Lexeme::Type> readName();
+    size_t unicodeNameCharSize(bool start) const;
 
     Lexeme readNumber(const Position& start, unsigned int startOffset);
 
@@ -267,6 +270,7 @@ private:
 
     bool skipComments;
     bool readNames;
+    bool unicodeNames;
 
     std::vector<BraceType> braceStack;
 };

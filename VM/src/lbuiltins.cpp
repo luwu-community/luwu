@@ -1164,6 +1164,179 @@ static int luauF_integermode(lua_State* L, StkId res, TValue* arg0, int nresults
     return -1;
 }
 
+// Luwu Integers (rfcs/integers.md): bit counts of a 64-bit value; `countlz64` and `countrz64` of 0 are 64
+static int countlz64(uint64_t bits)
+{
+#ifdef _MSC_VER
+    unsigned long index;
+    return _BitScanReverse64(&index, bits) ? 63 - int(index) : 64;
+#else
+    return bits == 0 ? 64 : __builtin_clzll(bits);
+#endif
+}
+
+static int countrz64(uint64_t bits)
+{
+#ifdef _MSC_VER
+    unsigned long index;
+    return _BitScanForward64(&index, bits) ? int(index) : 64;
+#else
+    return bits == 0 ? 64 : __builtin_ctzll(bits);
+#endif
+}
+
+static int popcount64(uint64_t bits)
+{
+    int count = 0;
+    for (; bits != 0; bits &= bits - 1)
+        count++;
+    return count;
+}
+
+// Luwu Integers (rfcs/integers.md): the count an inline integer gives a shift, rotation or field, or -1 when it's negative
+// or not an inline integer, which the library function raises for. A u64 count past INT64_MAX is still a count.
+static int64_t integercount(const TValue* o)
+{
+    if (ttype(o) != LUA_TINTEGER)
+        return -1;
+    if (integermode(o) == IntegerMode_U64 && o->value.l < 0)
+        return INT64_MAX;
+    return o->value.l;
+}
+
+/**
+ * Luwu Integers (rfcs/integers.md): `integer.band(a, b)` and the other bit functions, and the same methods of integers
+ * (`a:band(b)`). This handles inline integers; a bigint, an error, or an `int` that grows past 64 bits takes the call.
+ * A sized integer's bits within its width are `bits`; its value is them sign- or zero-extended (wrapIntegerToMode).
+ */
+template<int Bfid>
+static int luauF_integerbits(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    if (nparams < 1 || nresults > 1 || ttype(arg0) != LUA_TINTEGER)
+        return -1;
+
+    IntegerMode mode = integermode(arg0);
+    int64_t value = arg0->value.l;
+    int width = luaZ_modewidth(mode);
+    bool sized = mode != IntegerMode_Dynamic;
+    uint64_t mask = width == 64 || !sized ? UINT64_MAX : (uint64_t(1) << width) - 1;
+    uint64_t bits = uint64_t(value) & mask;
+    int64_t count = nparams >= 2 ? integercount(args) : 0;
+
+    int64_t result = 0;
+    switch (Bfid)
+    {
+    case LBF_INTEGER_BAND:
+    case LBF_INTEGER_BOR:
+    case LBF_INTEGER_BXOR:
+    case LBF_INTEGER_BTEST:
+    {
+        // the extended values combine into the extended result
+        result = value;
+        for (int i = 1; i < nparams; i++)
+        {
+            const TValue* o = args + (i - 1);
+            if (ttype(o) != LUA_TINTEGER || integermode(o) != mode)
+                return -1;
+            if (Bfid == LBF_INTEGER_BOR)
+                result |= o->value.l;
+            else if (Bfid == LBF_INTEGER_BXOR)
+                result ^= o->value.l;
+            else
+                result &= o->value.l;
+        }
+
+        if (Bfid == LBF_INTEGER_BTEST)
+        {
+            setbvalue(res, result != 0);
+            return 1;
+        }
+        break;
+    }
+    case LBF_INTEGER_BNOT:
+        // with infinitely many sign bits, an `int`'s ~ is the int64 one
+        result = wrapIntegerToMode(~value, mode);
+        break;
+    case LBF_INTEGER_LSHIFT:
+        if (nparams < 2 || count < 0)
+            return -1;
+        if (sized)
+        {
+            result = count >= width ? 0 : wrapIntegerToMode(int64_t(uint64_t(value) << count), mode);
+            break;
+        }
+
+        // an `int` that would grow past 64 bits takes the call, which makes a bigint
+        result = count >= 63 ? 0 : int64_t(uint64_t(value) << count);
+        if (count >= 63 || (result >> count) != value)
+            return -1;
+        break;
+    case LBF_INTEGER_RSHIFT:
+        if (nparams < 2 || count < 0)
+            return -1;
+        // a signed or dynamically-sized integer shifts arithmetically, and an unsigned one logically
+        if (isUnsignedIntegerMode(mode))
+            result = count >= width ? 0 : int64_t(bits >> count);
+        else
+            result = count >= (sized ? width : 64) ? (value < 0 ? -1 : 0) : value >> count;
+        break;
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+    {
+        if (!sized || nparams < 2 || count < 0)
+            return -1;
+        int left = int(count % width);
+        if (Bfid == LBF_INTEGER_RROTATE)
+            left = (width - left) % width;
+        uint64_t rotated = left == 0 ? bits : ((bits << left) | (bits >> (width - left))) & mask;
+        result = wrapIntegerToMode(int64_t(rotated), mode);
+        break;
+    }
+    case LBF_INTEGER_EXTRACT:
+    {
+        int64_t fieldwidth = nparams >= 3 ? integercount(args + 1) : 1;
+        bool fits = nparams >= 2 && count >= 0 && fieldwidth >= 1 && count < width && fieldwidth <= width - count;
+        if (!sized || !fits)
+            return -1;
+        uint64_t fieldmask = fieldwidth >= 64 ? UINT64_MAX : (uint64_t(1) << fieldwidth) - 1;
+        result = wrapIntegerToMode(int64_t((bits >> count) & fieldmask), mode);
+        break;
+    }
+    case LBF_INTEGER_COUNTLZ:
+        if (!sized)
+            return -1;
+        result = countlz64(bits) - (64 - width);
+        break;
+    case LBF_INTEGER_COUNTRZ:
+        // a sized zero counts its width, and a dynamically-sized one raises; a negative `int` counts like its absolute value
+        if (bits == 0 && !sized)
+            return -1;
+        result = bits == 0 ? width : countrz64(bits);
+        break;
+    case LBF_INTEGER_POPCOUNT:
+        if (!sized && value < 0)
+            return -1;
+        result = popcount64(bits);
+        break;
+    case LBF_INTEGER_BSWAP:
+    {
+        if (!sized)
+            return -1;
+        uint64_t swapped = 0;
+        for (int byte = 0; byte < width / 8; byte++)
+            swapped = (swapped << 8) | ((bits >> (byte * 8)) & 0xff);
+        result = wrapIntegerToMode(int64_t(swapped), mode);
+        break;
+    }
+    default:
+        LUAU_ASSERT(!"not an integer bit builtin");
+        return -1;
+    }
+
+    setintegersmi(res, result, mode);
+    return 1;
+}
+
 // Luwu Integers (rfcs/integers.md): whether `value` is in the range of `mode`
 static bool fitsintegermode(int64_t value, IntegerMode mode)
 {
@@ -1318,6 +1491,13 @@ static int luauF_bundleunpack(lua_State* L, StkId res, TValue* arg0, int nresult
     }
     expandstacklimit(L, res + count);
     return count;
+}
+
+// Luwu collections: a `Vec` or `VecDeque` method on any receiver (luaR_collectionfastcall)
+template<int Bfid>
+static int luauF_collectionmethod(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    return luaR_collectionfastcall(L, Bfid, res, arg0, nresults, args, nparams);
 }
 
 static int luauF_rawget(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
@@ -2448,8 +2628,35 @@ const luau_FastFunction luauF_table[256] = {
     // Luwu: string.format
     luauF_format,
 
+    luauF_collectionmethod<LBF_VEC_PUSH>,
+    luauF_collectionmethod<LBF_VEC_POP>,
+    luauF_collectionmethod<LBF_COLLECTION_AT>,
+    luauF_collectionmethod<LBF_COLLECTION_GET>,
+    luauF_collectionmethod<LBF_COLLECTION_SET>,
+    luauF_collectionmethod<LBF_VECDEQUE_PUSHBACK>,
+    luauF_collectionmethod<LBF_VECDEQUE_PUSHFRONT>,
+    luauF_collectionmethod<LBF_VECDEQUE_POPBACK>,
+    luauF_collectionmethod<LBF_VECDEQUE_POPFRONT>,
+    luauF_collectionmethod<LBF_VECDEQUE_FRONT>,
+    luauF_collectionmethod<LBF_VECDEQUE_BACK>,
+
     luauF_integermode,
     luauF_integercast,
+
+    luauF_integerbits<LBF_INTEGER_BAND>,
+    luauF_integerbits<LBF_INTEGER_BOR>,
+    luauF_integerbits<LBF_INTEGER_BXOR>,
+    luauF_integerbits<LBF_INTEGER_BNOT>,
+    luauF_integerbits<LBF_INTEGER_LSHIFT>,
+    luauF_integerbits<LBF_INTEGER_RSHIFT>,
+    luauF_integerbits<LBF_INTEGER_LROTATE>,
+    luauF_integerbits<LBF_INTEGER_RROTATE>,
+    luauF_integerbits<LBF_INTEGER_BTEST>,
+    luauF_integerbits<LBF_INTEGER_EXTRACT>,
+    luauF_integerbits<LBF_INTEGER_COUNTLZ>,
+    luauF_integerbits<LBF_INTEGER_COUNTRZ>,
+    luauF_integerbits<LBF_INTEGER_POPCOUNT>,
+    luauF_integerbits<LBF_INTEGER_BSWAP>,
 
 // When adding builtins, add them above this line; what follows is 64 "dummy" entries with luauF_missing fallback.
 // This is important so that older versions of the runtime that don't support newer builtins automatically fall back via luauF_missing.

@@ -36,6 +36,9 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
     case IrCmd::STORE_SPLIT_TVALUE:
         visitor.maybeDef(OP_A(inst)); // Argument can also be a pointer value
         break;
+    case IrCmd::STORE_INTEGER:
+        visitor.def(OP_A(inst));
+        break;
     case IrCmd::CMP_ANY:
         visitor.use(OP_A(inst));
         visitor.use(OP_B(inst));
@@ -78,6 +81,9 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         visitor.def(OP_A(inst));
         break;
     case IrCmd::GET_CACHED_IMPORT:
+        visitor.def(OP_A(inst));
+        break;
+    case IrCmd::COPY_STORAGE_ENTRY:
         visitor.def(OP_A(inst));
         break;
     case IrCmd::CONCAT:

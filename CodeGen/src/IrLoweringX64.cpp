@@ -50,6 +50,9 @@ static const uint64_t kSubtypeMasks[18] = {
     0x8000000000000000ull, 0
 };
 
+// Luwu Integers (rfcs/integers.md): each IntegerMode's width minus one, which masks a rotation's count to the width
+static const uint64_t kRotationCountMasks[9] = {63, 7, 7, 15, 15, 31, 31, 63, 63};
+
 void IrLoweringX64::handleIntegerSubtypeWrapping(RegisterX64 reg, const IrOp& modeOp)
 {
     if (modeOp.kind == IrOpKind::Constant)
@@ -480,6 +483,29 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         else
             CODEGEN_ASSERT(!"Unsupported instruction form");
         break;
+    case IrCmd::STORE_INTEGER:
+    {
+        // Luwu Integers (rfcs/integers.md): separate stores suit the separate loads that read an integer back; const prop
+        // turns a MOVE of one into another STORE_INTEGER instead of a whole-TValue load
+        int ra = vmRegOp(OP_A(inst));
+        if (OP_B(inst).kind == IrOpKind::Constant)
+        {
+            ScopedRegX64 tmp{regs, SizeX64::qword};
+            build.mov64(tmp.reg, int64Op(OP_B(inst)));
+            build.mov(luauRegValueInt64(ra), tmp.reg);
+        }
+        else
+        {
+            build.mov(luauRegValueInt64(ra), regOp(OP_B(inst)));
+        }
+
+        if (OP_C(inst).kind == IrOpKind::Constant)
+            build.mov(luauRegExtra(ra), intOp(OP_C(inst)));
+        else
+            build.mov(luauRegExtra(ra), regOp(OP_C(inst)));
+        build.mov(luauRegTag(ra), LUA_TINTEGER);
+        break;
+    }
     case IrCmd::STORE_INT64:
         if (OP_B(inst).kind == IrOpKind::Constant)
         {
@@ -840,6 +866,146 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         if (OP_C(inst).kind != IrOpKind::None)
             handleIntegerSubtypeWrapping(inst.regX64, OP_C(inst));
         break;
+    case IrCmd::BITAND_INT64:
+    case IrCmd::BITOR_INT64:
+    case IrCmd::BITXOR_INT64:
+    {
+        // Luwu Integers (rfcs/integers.md): a constant operand that doesn't fit an imm32 goes through a register
+        inst.regX64 = regs.allocRegOrReuse(SizeX64::qword, index, {OP_A(inst), OP_B(inst)});
+        ScopedRegX64 tmp{regs, SizeX64::qword};
+        OperandX64 rhs = noreg;
+        if (OP_B(inst).kind == IrOpKind::Constant)
+        {
+            build.mov64(tmp.reg, int64Op(OP_B(inst)));
+            rhs = tmp.reg;
+        }
+        else
+        {
+            rhs = regOp(OP_B(inst));
+        }
+
+        if (inst.regX64 == rhs.base && rhs.cat == CategoryX64::reg)
+        {
+            build.mov(tmp.reg, rhs);
+            rhs = tmp.reg;
+        }
+        build.mov(inst.regX64, memRegInt64Op(OP_A(inst)));
+        if (inst.cmd == IrCmd::BITAND_INT64)
+            build.and_(inst.regX64, rhs);
+        else if (inst.cmd == IrCmd::BITOR_INT64)
+            build.or_(inst.regX64, rhs);
+        else
+            build.xor_(inst.regX64, rhs);
+        if (OP_C(inst).kind != IrOpKind::None)
+            handleIntegerSubtypeWrapping(inst.regX64, OP_C(inst));
+        break;
+    }
+    case IrCmd::BITROTATE_INT64:
+    {
+        // Luwu Integers (rfcs/integers.md): (bits << c) | (bits >> (width - c)) on the bits within the width, then the
+        // wrap masks off what passed the width. A shift by 64 shifts by 0, so a rotation by 0 of a 64-bit integer ORs its
+        // bits with themselves.
+        ScopedRegX64 shift{regs};
+        shift.take(rcx);
+        inst.regX64 = regs.allocReg(SizeX64::qword, index);
+
+        // the wrap below takes registers of its own, so these are freed first
+        {
+            ScopedRegX64 table{regs, SizeX64::qword};
+            ScopedRegX64 bits{regs, SizeX64::qword};
+            ScopedRegX64 countMask{regs, SizeX64::qword};
+            ScopedRegX64 modeTmp{regs, SizeX64::dword};
+
+            RegisterX64 mode = modeTmp.reg;
+            if (OP_C(inst).kind == IrOpKind::Constant)
+                build.mov(mode, intOp(OP_C(inst)));
+            else
+                mode = regOp(OP_C(inst));
+
+            build.mov64(table.reg, (uint64_t)kSubtypeMasks);
+            build.mov(bits.reg, memRegInt64Op(OP_A(inst)));
+            build.and_(bits.reg, qword[table.reg + qwordReg(mode) * 8]);
+            build.mov64(table.reg, (uint64_t)kRotationCountMasks);
+            build.mov(countMask.reg, qword[table.reg + qwordReg(mode) * 8]);
+
+            if (OP_B(inst).kind == IrOpKind::Constant)
+                build.mov64(rcx, int64Op(OP_B(inst)));
+            else
+                build.mov(rcx, regOp(OP_B(inst)));
+            build.and_(rcx, countMask.reg);
+            if (intOp(OP_D(inst)) != 0)
+            {
+                // rotating right by c is rotating left by width - c
+                build.neg(rcx);
+                build.and_(rcx, countMask.reg);
+            }
+
+            build.mov(inst.regX64, bits.reg);
+            build.shl(inst.regX64, cl);
+            build.neg(rcx);
+            build.add(rcx, countMask.reg);
+            build.inc(rcx);
+            build.shr(bits.reg, cl);
+            build.or_(inst.regX64, bits.reg);
+        }
+
+        handleIntegerSubtypeWrapping(inst.regX64, OP_C(inst));
+        break;
+    }
+    case IrCmd::BITLSHIFT_INT64:
+    case IrCmd::BITRSHIFT_INT64:
+    {
+        // Luwu Integers (rfcs/integers.md): a shift count that isn't a constant has to be in cl
+        ScopedRegX64 shiftTmp{regs};
+        if (OP_B(inst).kind != IrOpKind::Constant)
+            shiftTmp.take(rcx);
+
+        inst.regX64 = regs.allocRegOrReuse(SizeX64::qword, index, {OP_A(inst)});
+        if (OP_A(inst).kind != IrOpKind::Inst || inst.regX64 != regOp(OP_A(inst)))
+            build.mov(inst.regX64, memRegInt64Op(OP_A(inst)));
+
+        OperandX64 count = noreg;
+        if (OP_B(inst).kind == IrOpKind::Constant)
+        {
+            count = int8_t(int64Op(OP_B(inst)) & 63);
+        }
+        else
+        {
+            build.mov(shiftTmp.reg, memRegInt64Op(OP_B(inst)));
+            count = byteReg(shiftTmp.reg);
+        }
+
+        if (inst.cmd == IrCmd::BITLSHIFT_INT64)
+        {
+            build.shl(inst.regX64, count);
+            if (OP_C(inst).kind != IrOpKind::None)
+                handleIntegerSubtypeWrapping(inst.regX64, OP_C(inst));
+        }
+        else if (OP_C(inst).kind == IrOpKind::None)
+        {
+            build.shr(inst.regX64, count);
+        }
+        else if (OP_C(inst).kind == IrOpKind::Constant)
+        {
+            if (intOp(OP_C(inst)) == IntegerMode_U64)
+                build.shr(inst.regX64, count);
+            else
+                build.sar(inst.regX64, count);
+        }
+        else
+        {
+            Label arithmetic;
+            Label done;
+            build.cmp(regOp(OP_C(inst)), IntegerMode_U64);
+            build.jcc(ConditionX64::NotEqual, arithmetic);
+            build.shr(inst.regX64, count);
+            build.jmp(done);
+            build.setLabel(arithmetic);
+            build.sar(inst.regX64, count);
+            build.setLabel(done);
+        }
+        break;
+    }
     case IrCmd::DIV_NUM:
         inst.regX64 = regs.allocRegOrReuse(SizeX64::xmmword, index, {OP_A(inst), OP_B(inst)});
 
@@ -2804,16 +2970,75 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         ScopedRegX64 mask{regs, SizeX64::dword};
         inst.regX64 = regs.allocReg(SizeX64::qword, index);
 
-        build.mov(dwordReg(inst.regX64), dword[storage + offsetof(LuauStorage, head)]);
-        if (OP_B(inst).kind == IrOpKind::Constant)
-            build.add(dwordReg(inst.regX64), intOp(OP_B(inst)));
-        else
-            build.add(dwordReg(inst.regX64), regOp(OP_B(inst)));
-        build.mov(mask.reg, dword[storage + offsetof(LuauStorage, capacity)]);
-        build.dec(mask.reg);
-        build.and_(dwordReg(inst.regX64), mask.reg);
+        emitStorageSlot(inst.regX64, storage, OP_B(inst), mask.reg);
         build.shl(inst.regX64, kTValueSizeLog2);
         build.lea(inst.regX64, addr[inst.regX64 + storage + int32_t(offsetof(LuauStorage, items))]);
+        break;
+    }
+    case IrCmd::COPY_STORAGE_ENTRY:
+    {
+        RegisterX64 storage = regOp(OP_B(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 temp{regs, SizeX64::qword};
+        ScopedRegX64 mode{regs, SizeX64::dword};
+        ScopedRegX64 fp{regs, SizeX64::xmmword};
+
+        emitStorageSlot(slot.reg, storage, OP_C(inst), mode.reg);
+        emitCopyStorageEntry(build, vmRegOp(OP_A(inst)), storage, slot.reg, temp.reg, mode.reg, fp.reg);
+        break;
+    }
+    case IrCmd::STORE_STORAGE_INTEGER:
+    {
+        // Luwu Integers (rfcs/integers.md): the value's low bytes are the same in a signed and an unsigned mode
+        RegisterX64 storage = regOp(OP_A(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 value{regs, SizeX64::qword};
+        Label words;
+        Label dwords;
+        Label qwords;
+        Label done;
+        const int items = int(offsetof(LuauStorage, items));
+
+        // `value` is the mask until the slot is known
+        emitStorageSlot(slot.reg, storage, OP_B(inst), value.reg);
+        if (OP_C(inst).kind == IrOpKind::Constant)
+            build.mov64(value.reg, int64Op(OP_C(inst)));
+        else
+            build.mov(value.reg, regOp(OP_C(inst)));
+
+        build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], 1);
+        build.jcc(ConditionX64::Equal, words);
+        build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], 2);
+        build.jcc(ConditionX64::Equal, dwords);
+        build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], 3);
+        build.jcc(ConditionX64::Equal, qwords);
+
+        build.mov(byte[storage + slot.reg + items], byteReg(value.reg));
+        build.jmp(done);
+        build.setLabel(words);
+        build.shl(slot.reg, 1);
+        build.mov(word[storage + slot.reg + items], wordReg(value.reg));
+        build.jmp(done);
+        build.setLabel(dwords);
+        build.shl(slot.reg, 2);
+        build.mov(dword[storage + slot.reg + items], dwordReg(value.reg));
+        build.jmp(done);
+        build.setLabel(qwords);
+        build.shl(slot.reg, 3);
+        build.mov(qword[storage + slot.reg + items], value.reg);
+        build.setLabel(done);
+        break;
+    }
+    case IrCmd::STORE_STORAGE_PAYLOAD:
+    {
+        // Luwu collections: the low 8 bytes of a TValue are its value
+        RegisterX64 storage = regOp(OP_A(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 mask{regs, SizeX64::dword};
+
+        emitStorageSlot(slot.reg, storage, OP_B(inst), mask.reg);
+        build.shl(slot.reg, LUAR_SLOT_PAYLOAD);
+        build.vmovsd(qword[storage + slot.reg + int32_t(offsetof(LuauStorage, items))], regOp(OP_C(inst)));
         break;
     }
     case IrCmd::CHECK_STORAGE_ELEMENT:
@@ -4341,6 +4566,20 @@ RegisterX64 IrLoweringX64::regOp(IrOp op)
 
     CODEGEN_ASSERT(inst.regX64 != noreg);
     return inst.regX64;
+}
+
+// Luwu collections: `slot` = (head + offset) & (capacity - 1) of the storage block in `storage`, zero-extended.
+// `mask` is a scratch register.
+void IrLoweringX64::emitStorageSlot(RegisterX64 slot, RegisterX64 storage, IrOp offset, RegisterX64 mask)
+{
+    build.mov(dwordReg(slot), dword[storage + offsetof(LuauStorage, head)]);
+    if (offset.kind == IrOpKind::Constant)
+        build.add(dwordReg(slot), intOp(offset));
+    else
+        build.add(dwordReg(slot), regOp(offset));
+    build.mov(dwordReg(mask), dword[storage + offsetof(LuauStorage, capacity)]);
+    build.dec(dwordReg(mask));
+    build.and_(dwordReg(slot), dwordReg(mask));
 }
 
 OperandX64 IrLoweringX64::bufferAddrOp(IrOp bufferOp, IrOp indexOp, uint8_t tag)

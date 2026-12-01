@@ -1057,7 +1057,36 @@ const char* nominalValueKind(const ExternType& etv)
     return nullptr;
 }
 
-void persist(TypeId ty)
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the instantiation in `instantiations` of the same template
+// with the same type arguments as `etv`, and the same name and kind (an object type or a class value). One without type
+// arguments is never bound: a class value and its object type can share a template.
+static std::optional<TypeId> findEqualInstantiation(const std::vector<TypeId>& instantiations, const ExternType& etv)
+{
+    bool hasArguments = !etv.instantiatedTypeParams.empty() || !etv.instantiatedTypePackParams.empty();
+    if (!hasArguments)
+        return std::nullopt;
+
+    for (TypeId candidate : instantiations)
+    {
+        const ExternType* other = get<ExternType>(candidate);
+        bool sameKind = other && other->name == etv.name && other->relation.has_value() == etv.relation.has_value() &&
+                        (!etv.relation || other->relation->index() == etv.relation->index());
+        bool same = sameKind && follow(*other->genericTemplate) == follow(*etv.genericTemplate) &&
+                    other->instantiatedTypeParams.size() == etv.instantiatedTypeParams.size() &&
+                    other->instantiatedTypePackParams == etv.instantiatedTypePackParams;
+        for (size_t i = 0; same && i < etv.instantiatedTypeParams.size(); i++)
+            same = follow(other->instantiatedTypeParams[i]) == follow(etv.instantiatedTypeParams[i]);
+        if (same)
+            return candidate;
+    }
+    return std::nullopt;
+}
+
+static void persistPack(TypePackId tp, std::vector<TypeId>& instantiations);
+
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `instantiations` are the instantiations seen so far in the
+// whole walk, which later equal ones are bound to
+static void persistType(TypeId ty, std::vector<TypeId>& instantiations)
 {
     VecDeque<TypeId> queue{ty};
 
@@ -1075,8 +1104,8 @@ void persist(TypeId ty)
             queue.push_back(btv->boundTo);
         else if (auto ftv = get<FunctionType>(t))
         {
-            persist(ftv->argTypes);
-            persist(ftv->retTypes);
+            persistPack(ftv->argTypes, instantiations);
+            persistPack(ftv->retTypes, instantiations);
         }
         else if (auto ttv = get<TableType>(t))
         {
@@ -1098,6 +1127,20 @@ void persist(TypeId ty)
         }
         else if (auto etv = get<ExternType>(t))
         {
+            // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the members of an instantiation are built here,
+            // since the arena is frozen after this. Each build makes new instantiations, so one equal to an instantiation
+            // already seen is bound to it. Otherwise `Vec<T>`'s `concat`, which takes `self: Vec<string>`, would build a
+            // `Vec<string>` whose `concat` builds another one, forever.
+            if (etv->genericTemplate)
+            {
+                if (std::optional<TypeId> same = findEqualInstantiation(instantiations, *etv))
+                {
+                    emplaceType<BoundType>(asMutable(t), *same);
+                    continue;
+                }
+                instantiations.push_back(t);
+            }
+
             for (const auto& [_name, prop] : etv->props())
             {
 
@@ -1131,7 +1174,7 @@ void persist(TypeId ty)
                 queue.push_back(ty);
 
             for (auto tp : tfit->packArguments)
-                persist(tp);
+                persistPack(tp, instantiations);
         }
         else
         {
@@ -1140,7 +1183,7 @@ void persist(TypeId ty)
     }
 }
 
-void persist(TypePackId tp)
+static void persistPack(TypePackId tp, std::vector<TypeId>& instantiations)
 {
     if (tp->persistent)
         return;
@@ -1150,13 +1193,13 @@ void persist(TypePackId tp)
     if (auto p = get<TypePack>(tp))
     {
         for (TypeId ty : p->head)
-            persist(ty);
+            persistType(ty, instantiations);
         if (p->tail)
-            persist(*p->tail);
+            persistPack(*p->tail, instantiations);
     }
     else if (auto vtp = get<VariadicTypePack>(tp))
     {
-        persist(vtp->ty);
+        persistType(vtp->ty, instantiations);
     }
     else if (get<GenericTypePack>(tp))
     {
@@ -1164,15 +1207,27 @@ void persist(TypePackId tp)
     else if (auto tfitp = get<TypeFunctionInstanceTypePack>(tp))
     {
         for (auto ty : tfitp->typeArguments)
-            persist(ty);
+            persistType(ty, instantiations);
 
         for (auto tp : tfitp->packArguments)
-            persist(tp);
+            persistPack(tp, instantiations);
     }
     else
     {
         LUAU_ASSERT(!"TypePackId is not supported in a persist call");
     }
+}
+
+void persist(TypeId ty)
+{
+    std::vector<TypeId> instantiations;
+    persistType(ty, instantiations);
+}
+
+void persist(TypePackId tp)
+{
+    std::vector<TypeId> instantiations;
+    persistPack(tp, instantiations);
 }
 
 const TypeLevel* getLevel(TypeId ty)

@@ -206,6 +206,8 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ORDEREDMAP,
     LUWU_BUILTIN_VEC,
     LUWU_BUILTIN_VECDEQUE,
+    // Luwu collections: what `v:groups(n)` gives
+    LUWU_BUILTIN_GROUPS,
     LUWU_BUILTIN_SOME,
     LUWU_BUILTIN_OK,
     LUWU_BUILTIN_ERR,

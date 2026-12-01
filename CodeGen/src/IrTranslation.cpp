@@ -3,6 +3,7 @@
 
 #include "Luau/Bytecode.h"
 #include "Luau/CodeGenOptions.h"
+#include "Luau/CollectionMethods.h"
 #include "Luau/IrBuilder.h"
 #include "Luau/IrUtils.h"
 
@@ -686,9 +687,7 @@ static bool lowersIntegerArith(IrOp opb, IrOp opc, TMS tm)
 // Luwu Integers (rfcs/integers.md): writes the int64 `value` to `ra` as an integer of `mode`
 static void storeInteger(IrBuilder& build, int ra, IrOp value, IrOp mode)
 {
-    build.inst(IrCmd::STORE_INT64, build.vmReg(ra), value);
-    build.inst(IrCmd::STORE_EXTRA, build.vmReg(ra), mode);
-    build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TINTEGER));
+    build.inst(IrCmd::STORE_INTEGER, build.vmReg(ra), value, mode);
 }
 
 // Luwu Integers (rfcs/integers.md): `ra = rb op rc`, or `ra = -rb` for TM_UNM, on inline integers of one mode, then on to
@@ -1349,7 +1348,8 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
 
         if (protok.tt == LUA_TNUMBER)
             builtinArgs = build.constDouble(protok.value.n);
-        else if (protok.tt == LUA_TINTEGER)
+        // Luwu Integers (rfcs/integers.md): the bit builtins need the constant's mode too, so they read it from the constant
+        else if (protok.tt == LUA_TINTEGER && (bfid < LBF_INTEGER_BAND || bfid > LBF_INTEGER_BSWAP))
             builtinArgs = build.constInt64(protok.value.l);
     }
 
@@ -2514,34 +2514,41 @@ struct StorageMethodInfo
     int params = 0;
 };
 
+// The method of a collection method builtin (Luau/CollectionMethods.h)
+static StorageMethodInfo storageMethodOfBuiltin(int bfid)
+{
+    switch (bfid)
+    {
+    case LBF_VEC_PUSH:
+        return {StorageMethod::PushBack, LUAR_STORAGE_VEC, 1};
+    case LBF_VECDEQUE_PUSHBACK:
+        return {StorageMethod::PushBack, LUAR_STORAGE_RING, 1};
+    case LBF_VECDEQUE_PUSHFRONT:
+        return {StorageMethod::PushFront, LUAR_STORAGE_RING, 1};
+    case LBF_VEC_POP:
+        return {StorageMethod::PopBack, LUAR_STORAGE_VEC, 0};
+    case LBF_VECDEQUE_POPBACK:
+        return {StorageMethod::PopBack, LUAR_STORAGE_RING, 0};
+    case LBF_VECDEQUE_POPFRONT:
+        return {StorageMethod::PopFront, LUAR_STORAGE_RING, 0};
+    case LBF_VECDEQUE_FRONT:
+        return {StorageMethod::Front, LUAR_STORAGE_RING, 0};
+    case LBF_VECDEQUE_BACK:
+        return {StorageMethod::Back, LUAR_STORAGE_RING, 0};
+    case LBF_COLLECTION_AT:
+    case LBF_COLLECTION_GET:
+        return {StorageMethod::Entry, LUAR_STORAGE_CONTAINER, 1};
+    case LBF_COLLECTION_SET:
+        return {StorageMethod::Set, LUAR_STORAGE_CONTAINER, 2};
+    default:
+        return {};
+    }
+}
+
 static StorageMethodInfo storageMethodOf(const TString* name)
 {
-    struct Entry
-    {
-        const char* name;
-        StorageMethodInfo info;
-    };
-
-    static const Entry kMethods[] = {
-        {"push", {StorageMethod::PushBack, LUAR_STORAGE_VEC, 1}},
-        {"pushback", {StorageMethod::PushBack, LUAR_STORAGE_RING, 1}},
-        {"pushfront", {StorageMethod::PushFront, LUAR_STORAGE_RING, 1}},
-        {"pop", {StorageMethod::PopBack, LUAR_STORAGE_VEC, 0}},
-        {"popback", {StorageMethod::PopBack, LUAR_STORAGE_RING, 0}},
-        {"popfront", {StorageMethod::PopFront, LUAR_STORAGE_RING, 0}},
-        {"front", {StorageMethod::Front, LUAR_STORAGE_RING, 0}},
-        {"back", {StorageMethod::Back, LUAR_STORAGE_RING, 0}},
-        {"at", {StorageMethod::Entry, LUAR_STORAGE_CONTAINER, 1}},
-        {"get", {StorageMethod::Entry, LUAR_STORAGE_CONTAINER, 1}},
-        {"set", {StorageMethod::Set, LUAR_STORAGE_CONTAINER, 2}},
-    };
-
-    for (const Entry& entry : kMethods)
-    {
-        if (strcmp(getstr(name), entry.name) == 0)
-            return entry.info;
-    }
-    return {};
+    const CollectionMethod* method = findCollectionMethod(getstr(name));
+    return method ? storageMethodOfBuiltin(method->bfid) : StorageMethodInfo{};
 }
 
 // Luwu collections: whether a builtin class has a fast method (luaR_FastMethod) named `name` that isn't translated to IR,
@@ -2557,43 +2564,127 @@ static bool isFastMethodName(const TString* name)
     return false;
 }
 
-// Writes a call's `nresults` results from `callra` on: when `storage` is given, the entry `offset` places from its
-// front first, then nils. A call taking every result (LUA_MULTRET) gets the entry, or nothing, and the stack top after
-// it. Nothing is loaded for a call that takes no results: the IR keeps instructions nothing uses.
-static void storeStorageResults(IrBuilder& build, int callra, int nresults, IrOp storage = {}, IrOp offset = {})
+// Luwu collections: where a storage method's arguments are. An argument's TValue is copied from `first` or `second`,
+// and its tag and value are read from `firstParts` or `secondParts`, which hold the same value (storageArgumentSource).
+// Each is a VM register, except that a position may be a constant number.
+struct StorageOperands
 {
-    bool hasValue = storage.kind != IrOpKind::None;
+    // The value `push` adds, or the position `at`, `get` and `set` take
+    IrOp first;
+    IrOp firstParts;
+    // The value `set` stores
+    IrOp second;
+    IrOp secondParts;
+};
+
+// Luwu collections: what a storage block's slots hold (LuauStorage::slotshift and elementtag)
+enum class StorageSlots
+{
+    // TValues
+    Boxed,
+    // the value part of TValues of the element tag (LUAR_SLOT_PAYLOAD)
+    Payload,
+    // Luwu Integers (rfcs/integers.md): integers of the element mode at its width
+    Integer,
+};
+
+// Luwu collections: a storage block in the IR, and what its slots hold
+struct StorageOps
+{
+    IrOp storage;
+    StorageSlots slots = StorageSlots::Boxed;
+
+    // Luwu Integers (rfcs/integers.md): the element mode of a block of integers, loaded where it's used: an instruction
+    // nothing uses keeps its register to the end of the function. The uint32 at `slotshift` also holds `elementtag` and
+    // `elementenum`, and the padding after them is 0.
+    IrOp mode(IrBuilder& build) const
+    {
+        IrOp kinds = build.inst(IrCmd::LOAD_STORAGE_INT, storage, build.constInt(offsetof(LuauStorage, slotshift)));
+        return build.inst(IrCmd::BITRSHIFT_UINT, kinds, build.constInt(16));
+    }
+};
+
+// Copies the entry `offset` places from the front of `block` to `reg`, whatever its slots hold (COPY_STORAGE_ENTRY)
+static void loadStorageEntry(IrBuilder& build, const StorageOps& block, IrOp offset, int reg)
+{
+    build.inst(IrCmd::COPY_STORAGE_ENTRY, build.vmReg(reg), block.storage, offset);
+}
+
+// Stores `value`, which checkStorageElement accepted, in the entry `offset` places from the front of `block`. `parts`
+// holds the same value (StorageOperands). The caller runs the GC barrier.
+static void storeStorageEntry(IrBuilder& build, const StorageOps& block, IrOp offset, IrOp value, IrOp parts)
+{
+    switch (block.slots)
+    {
+    case StorageSlots::Integer:
+        build.inst(IrCmd::STORE_STORAGE_INTEGER, block.storage, offset, build.inst(IrCmd::LOAD_INT64, parts));
+        break;
+    case StorageSlots::Payload:
+        build.inst(IrCmd::STORE_STORAGE_PAYLOAD, block.storage, offset, build.inst(IrCmd::LOAD_TVALUE, value));
+        break;
+    case StorageSlots::Boxed:
+    {
+        IrOp slot = build.inst(IrCmd::GET_STORAGE_ENTRY_ADDR, block.storage, offset);
+        build.inst(IrCmd::STORE_TVALUE, slot, build.inst(IrCmd::LOAD_TVALUE, value));
+        break;
+    }
+    }
+}
+
+// Writes a call's `nresults` results from `callra` on: when `offset` is given, the entry that many places from the front
+// of `block` first, then nils. A call taking every result (LUA_MULTRET) gets the entry, or nothing, and the stack top
+// after it. Nothing is loaded for a call that takes no results: the IR keeps instructions nothing uses.
+static void storeStorageResults(IrBuilder& build, int callra, int nresults, const StorageOps& block, IrOp offset = {})
+{
+    bool hasValue = offset.kind != IrOpKind::None;
     int stored = nresults == LUA_MULTRET ? int(hasValue) : nresults;
     for (int i = 0; i < stored; i++)
     {
         if (i == 0 && hasValue)
-        {
-            IrOp slot = build.inst(IrCmd::GET_STORAGE_ENTRY_ADDR, storage, offset);
-            build.inst(IrCmd::STORE_TVALUE, build.vmReg(callra), build.inst(IrCmd::LOAD_TVALUE, slot));
-        }
+            loadStorageEntry(build, block, offset, callra);
         else
-        {
             build.inst(IrCmd::STORE_TAG, build.vmReg(callra + i), build.constTag(LUA_TNIL));
-        }
     }
 
     if (nresults == LUA_MULTRET)
         build.inst(IrCmd::ADJUST_STACK_TO_REG, build.vmReg(callra), build.constInt(stored));
 }
 
-// Checks the value in `reg` has the element type of `storage`
-static void checkStorageElement(IrBuilder& build, IrOp storage, int reg, IrOp fallback)
+// Checks `value` can be stored in `block`: it has the element type. Luwu Integers (rfcs/integers.md): a block of integers
+// takes inline integers of its mode. A block that isn't boxed may also be shared with buffers from `buffer`, which the C
+// method copies it away from first.
+static void checkStorageElement(IrBuilder& build, const StorageOps& block, IrOp value, IrOp fallback)
 {
-    IrOp tag = build.inst(IrCmd::LOAD_TAG, build.vmReg(reg));
-    IrOp gco = build.inst(IrCmd::LOAD_POINTER, build.vmReg(reg));
-    build.inst(IrCmd::CHECK_STORAGE_ELEMENT, storage, tag, gco, fallback);
+    if (block.slots == StorageSlots::Integer)
+    {
+        build.loadAndCheckTag(value, LUA_TINTEGER, fallback);
+        IrOp mode = build.inst(IrCmd::LOAD_EXTRA, value);
+        build.inst(IrCmd::CHECK_CMP_INT, mode, block.mode(build), build.cond(IrCondition::Equal), fallback);
+    }
+    else
+    {
+        IrOp tag = build.inst(IrCmd::LOAD_TAG, value);
+        IrOp gco = build.inst(IrCmd::LOAD_POINTER, value);
+        build.inst(IrCmd::CHECK_STORAGE_ELEMENT, block.storage, tag, gco, fallback);
+    }
+
+    if (block.slots == StorageSlots::Boxed)
+        return;
+
+    IrOp views = build.inst(IrCmd::LOAD_STORAGE_INT, block.storage, build.constInt(offsetof(LuauStorage, views)));
+    build.inst(IrCmd::CHECK_CMP_INT, views, build.constInt(0), build.cond(IrCondition::Equal), fallback);
 }
 
-// The position from the front (from 0) that the number in `reg` names, when it's one of the entries
-static IrOp checkStoragePosition(IrBuilder& build, IrOp storage, int reg, IrOp fallback)
+// The position from the front (from 0) that the number in `number` names, when it's one of the entries
+static IrOp checkStoragePosition(IrBuilder& build, IrOp storage, IrOp number, IrOp fallback)
 {
-    build.loadAndCheckTag(build.vmReg(reg), LUA_TNUMBER, fallback);
-    IrOp position = build.inst(IrCmd::TRY_NUM_TO_INDEX, build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(reg)), fallback);
+    IrOp value = number;
+    if (number.kind == IrOpKind::VmReg)
+    {
+        build.loadAndCheckTag(number, LUA_TNUMBER, fallback);
+        value = build.inst(IrCmd::LOAD_DOUBLE, number);
+    }
+    IrOp position = build.inst(IrCmd::TRY_NUM_TO_INDEX, value, fallback);
     IrOp offset = build.inst(IrCmd::SUB_INT, position, build.constInt(1));
     IrOp count = build.inst(IrCmd::LOAD_STORAGE_INT, storage, build.constInt(offsetof(LuauStorage, count)));
     build.inst(IrCmd::CHECK_CMP_INT, offset, count, build.cond(IrCondition::UnsignedLess), fallback);
@@ -2649,36 +2740,26 @@ static int storageArgumentSource(IrBuilder& build, int pcpos, int reg, int first
     return reg;
 }
 
-/*
- * Luwu collections: a `Vec` or `VecDeque` method on `object` as IR, in place of its NAMECALL and CALL. The storage
- * block holds the entries (LuauStorage). Anything the IR doesn't handle goes to `fallback`, which makes the call: a
- * value without the element type, growing, an empty container, a position out of range or not a whole number. So
- * every error and every first value stays the C method's.
- */
-static void translateStorageMethod(
+// The method's IR for one kind of block: see translateStorageMethod
+static void translateStorageMethodOn(
     IrBuilder& build,
     StorageMethod method,
-    IrOp object,
-    int pcpos,
+    const StorageOps& block,
+    const StorageOperands& operands,
     int callra,
     int nresults,
     IrOp fallback
 )
 {
-    IrOp storage = build.inst(IrCmd::LOAD_STORAGE, object);
+    IrOp storage = block.storage;
     IrOp countOffset = build.constInt(offsetof(LuauStorage, count));
-
-    // An argument is copied whole from its own register, and its parts are read from where it came from
-    int arg = callra + 2;
-    int argParts = storageArgumentSource(build, pcpos, arg, arg);
-    int secondParts = storageArgumentSource(build, pcpos, arg + 1, arg);
 
     switch (method)
     {
     case StorageMethod::PushBack:
     case StorageMethod::PushFront:
     {
-        checkStorageElement(build, storage, argParts, fallback);
+        checkStorageElement(build, block, operands.firstParts, fallback);
         IrOp count = build.inst(IrCmd::LOAD_STORAGE_INT, storage, countOffset);
         IrOp capacity = build.inst(IrCmd::LOAD_STORAGE_INT, storage, build.constInt(offsetof(LuauStorage, capacity)));
         build.inst(IrCmd::CHECK_CMP_INT, count, capacity, build.cond(IrCondition::UnsignedLess), fallback);
@@ -2690,12 +2771,8 @@ static void translateStorageMethod(
             offset = build.constInt(0);
         }
 
-        // The barrier goes last: it may call, and nothing is live across it then
-        IrOp slot = build.inst(IrCmd::GET_STORAGE_ENTRY_ADDR, storage, offset);
-        build.inst(IrCmd::STORE_TVALUE, slot, build.inst(IrCmd::LOAD_TVALUE, build.vmReg(arg)));
+        storeStorageEntry(build, block, offset, operands.first, operands.firstParts);
         build.inst(IrCmd::STORE_STORAGE_INT, storage, countOffset, build.inst(IrCmd::ADD_INT, count, build.constInt(1)));
-        build.inst(IrCmd::BARRIER_OBJ, object, build.vmReg(argParts), build.undef());
-        storeStorageResults(build, callra, nresults);
         break;
     }
     case StorageMethod::PopBack:
@@ -2705,7 +2782,7 @@ static void translateStorageMethod(
         build.inst(IrCmd::CHECK_CMP_INT, count, build.constInt(0), build.cond(IrCondition::NotEqual), fallback);
         IrOp remaining = build.inst(IrCmd::SUB_INT, count, build.constInt(1));
 
-        storeStorageResults(build, callra, nresults, storage, method == StorageMethod::PopBack ? remaining : build.constInt(0));
+        storeStorageResults(build, callra, nresults, block, method == StorageMethod::PopBack ? remaining : build.constInt(0));
 
         if (method == StorageMethod::PopFront)
             moveStorageHead(build, storage, 1);
@@ -2720,24 +2797,21 @@ static void translateStorageMethod(
         if (nresults != 0)
         {
             IrOp offset = method == StorageMethod::Back ? build.inst(IrCmd::SUB_INT, count, build.constInt(1)) : build.constInt(0);
-            storeStorageResults(build, callra, nresults, storage, offset);
+            storeStorageResults(build, callra, nresults, block, offset);
         }
         break;
     }
     case StorageMethod::Entry:
     {
-        IrOp offset = checkStoragePosition(build, storage, argParts, fallback);
-        storeStorageResults(build, callra, nresults, storage, offset);
+        IrOp offset = checkStoragePosition(build, storage, operands.firstParts, fallback);
+        storeStorageResults(build, callra, nresults, block, offset);
         break;
     }
     case StorageMethod::Set:
     {
-        IrOp offset = checkStoragePosition(build, storage, argParts, fallback);
-        checkStorageElement(build, storage, secondParts, fallback);
-        IrOp slot = build.inst(IrCmd::GET_STORAGE_ENTRY_ADDR, storage, offset);
-        build.inst(IrCmd::STORE_TVALUE, slot, build.inst(IrCmd::LOAD_TVALUE, build.vmReg(arg + 1)));
-        build.inst(IrCmd::BARRIER_OBJ, object, build.vmReg(secondParts), build.undef());
-        storeStorageResults(build, callra, nresults);
+        IrOp offset = checkStoragePosition(build, storage, operands.firstParts, fallback);
+        checkStorageElement(build, block, operands.secondParts, fallback);
+        storeStorageEntry(build, block, offset, operands.second, operands.secondParts);
         break;
     }
     case StorageMethod::None:
@@ -2745,6 +2819,128 @@ static void translateStorageMethod(
         break;
     }
 }
+
+/*
+ * Luwu collections: a `Vec` or `VecDeque` method on the object in `receiver` as IR, in place of its NAMECALL and CALL.
+ * The storage block holds the entries (LuauStorage). Anything the IR doesn't handle goes to `fallback`, which makes the
+ * call: a value without the element type, growing, an empty container, a position out of range or not a whole number.
+ * So every error and every first value stays the C method's. The results go to `callra` on, and `pcpos` is the
+ * instruction the method's fallback blocks belong to.
+ *
+ * `push` and `set` get a separate copy of their IR for each kind of slot (StorageSlots), picked at runtime from the
+ * block's slot size and element tag, since the value's check and store differ. The other methods only read, and
+ * COPY_STORAGE_ENTRY reads any kind of block.
+ */
+static void translateStorageMethod(
+    IrBuilder& build,
+    StorageMethod method,
+    int receiver,
+    const StorageOperands& operands,
+    int pcpos,
+    int callra,
+    int nresults,
+    IrOp fallback
+)
+{
+    // One uint32 load reads the slot size, the element tag and the element mode (StorageOps::mode)
+    static_assert(offsetof(LuauStorage, elementtag) == offsetof(LuauStorage, slotshift) + 1, "LuauStorage layout");
+    static_assert(offsetof(LuauStorage, elementenum) == offsetof(LuauStorage, slotshift) + 2, "LuauStorage layout");
+    static_assert(offsetof(LuauStorage, padding) == offsetof(LuauStorage, slotshift) + 3, "LuauStorage layout");
+
+    auto loadStorage = [&]()
+    {
+        return build.inst(IrCmd::LOAD_STORAGE, build.inst(IrCmd::LOAD_POINTER, build.vmReg(receiver)));
+    };
+    auto loadKinds = [&]()
+    {
+        return build.inst(IrCmd::LOAD_STORAGE_INT, loadStorage(), build.constInt(offsetof(LuauStorage, slotshift)));
+    };
+    bool stores = method == StorageMethod::PushBack || method == StorageMethod::PushFront || method == StorageMethod::Set;
+    if (!stores)
+    {
+        translateStorageMethodOn(build, method, {loadStorage(), StorageSlots::Boxed}, operands, callra, nresults, fallback);
+        return;
+    }
+
+    // Each block loads the container from `receiver` again. A value from before a branch that one copy used would be
+    // live across the calls in the code after another copy, which optimization may lower in between.
+    IrOp slotshift = build.inst(IrCmd::BITAND_UINT, loadKinds(), build.constInt(0xff));
+
+    // The blocks are of the kind the method starts in. The dead store pass skips fallback blocks, so an internal block
+    // can't use their values.
+    bool inFallback = build.function.blocks[build.activeBlockIdx].kind == IrBlockKind::Fallback;
+    auto newBlock = [&]()
+    {
+        return inFallback ? build.fallbackBlock(pcpos) : build.block(IrBlockKind::Internal);
+    };
+    IrOp unboxed = newBlock();
+    IrOp integers = newBlock();
+    IrOp payload = newBlock();
+    IrOp boxed = newBlock();
+    IrOp done = newBlock();
+    build.inst(IrCmd::JUMP_CMP_INT, slotshift, build.constInt(LUAR_SLOT_TVALUE), build.cond(IrCondition::Equal), boxed, unboxed);
+
+    build.beginBlock(unboxed);
+    IrOp elementtag = build.inst(IrCmd::BITAND_UINT, build.inst(IrCmd::BITRSHIFT_UINT, loadKinds(), build.constInt(8)), build.constInt(0xff));
+    build.inst(IrCmd::JUMP_CMP_INT, elementtag, build.constInt(LUAR_STORAGE_INTEGER), build.cond(IrCondition::Equal), integers, payload);
+
+    build.beginBlock(integers);
+    translateStorageMethodOn(build, method, {loadStorage(), StorageSlots::Integer}, operands, callra, nresults, fallback);
+    build.inst(IrCmd::JUMP, done);
+
+    build.beginBlock(payload);
+    translateStorageMethodOn(build, method, {loadStorage(), StorageSlots::Payload}, operands, callra, nresults, fallback);
+    build.inst(IrCmd::JUMP, done);
+
+    build.beginBlock(boxed);
+    translateStorageMethodOn(build, method, {loadStorage(), StorageSlots::Boxed}, operands, callra, nresults, fallback);
+    build.inst(IrCmd::JUMP, done);
+
+    // A stored value's GC barrier runs after the copies join, since it may call: a block ending with values spilled must
+    // be followed by its only successor. An integer isn't collectable, so the barrier only checks its tag. The results
+    // come after it because they may overwrite `receiver`.
+    build.beginBlock(done);
+    IrOp stored = method == StorageMethod::Set ? operands.secondParts : operands.firstParts;
+    build.inst(IrCmd::BARRIER_OBJ, build.inst(IrCmd::LOAD_POINTER, build.vmReg(receiver)), stored, build.undef());
+    storeStorageResults(build, callra, nresults, StorageOps{});
+}
+
+BuiltinImplResult translateCollectionBuiltin(
+    IrBuilder& build,
+    int bfid,
+    int ra,
+    int arg,
+    IrOp args,
+    IrOp arg3,
+    int nresults,
+    IrOp fallback,
+    int pcpos
+)
+{
+    StorageMethodInfo info = storageMethodOfBuiltin(bfid);
+    CODEGEN_ASSERT(info.method != StorageMethod::None);
+
+    // A value to store is read from a register, and a position may also be a number constant (FASTCALL2K). Any other
+    // constant goes through the C builtin.
+    bool stores = info.method == StorageMethod::PushBack || info.method == StorageMethod::PushFront;
+    bool takesPosition = info.method == StorageMethod::Entry || info.method == StorageMethod::Set;
+    bool positionFits = args.kind == IrOpKind::VmReg || (args.kind == IrOpKind::Constant && build.function.constOp(args).kind == IrConstKind::Double);
+    bool operandsFit = (!stores || args.kind == IrOpKind::VmReg) && (!takesPosition || positionFits) &&
+                       (info.method != StorageMethod::Set || arg3.kind == IrOpKind::VmReg);
+    int results = stores || info.method == StorageMethod::Set ? 0 : 1;
+    if (!operandsFit || nresults > results)
+        return {BuiltinImplType::None, -1};
+
+    build.loadAndCheckTag(build.vmReg(arg), LUA_TOBJECT, fallback);
+    IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
+    build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(info.kind), fallback);
+
+    StorageOperands operands = {args, args, arg3, arg3};
+    int stored = nresults == LUA_MULTRET ? results : nresults;
+    translateStorageMethod(build, info.method, arg, operands, pcpos, ra, stored, fallback);
+    return {BuiltinImplType::UsesFallback, stored};
+}
+
 
 bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
 {
@@ -2928,7 +3124,15 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
                 IrOp notStorage = invokesFastMethod ? build.fallbackBlock(pcpos) : otherObject;
                 IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
                 build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(storageMethod.kind), notStorage);
-                translateStorageMethod(build, storageMethod.method, object, pcpos, callra, nresults, fallback);
+                // An argument is copied whole from its own register, and its parts are read from where it came from
+                int arg = callra + 2;
+                StorageOperands operands = {
+                    build.vmReg(arg),
+                    build.vmReg(storageArgumentSource(build, pcpos, arg, arg)),
+                    build.vmReg(arg + 1),
+                    build.vmReg(storageArgumentSource(build, pcpos, arg + 1, arg)),
+                };
+                translateStorageMethod(build, storageMethod.method, rb, operands, pcpos, callra, nresults, fallback);
                 build.inst(IrCmd::JUMP, afterCall);
 
                 if (invokesFastMethod)

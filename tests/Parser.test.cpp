@@ -27,6 +27,7 @@ LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
+LUAU_FASTFLAG(LuwuUnicodeIdentifiers)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuIfLocal)
@@ -2512,6 +2513,78 @@ TEST_CASE_FIXTURE(Fixture, "default_arguments_are_gated")
     ScopedFastFlag sff{FFlag::LuwuDefaultArguments, true};
 
     parse("local function foo(x = 1) end");
+}
+
+TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names")
+{
+    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, true};
+
+    AstStatBlock* block = parse(R"(
+local größe = 12
+local 名前 = "Luwu"
+local Δt2 = 0.5
+local point = { ÿ = 1 }
+print(point.ÿ, größe, 名前, Δt2)
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 5);
+
+    AstStatLocal* local = block->body.data[1]->as<AstStatLocal>();
+    REQUIRE(local);
+    CHECK_EQ(std::string(local->vars.data[0]->name.value), "名前");
+}
+
+TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_are_nfc")
+{
+    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, true};
+
+    // the first name is e followed by U+0301, the second U+00E9
+    AstStatBlock* block = parse("local cafe\xCC\x81 = 1\nprint(caf\xC3\xA9)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 2);
+
+    AstStatLocal* local = block->body.data[0]->as<AstStatLocal>();
+    REQUIRE(local);
+    CHECK_EQ(std::string(local->vars.data[0]->name.value), "caf\xC3\xA9");
+
+    AstStatExpr* print = block->body.data[1]->as<AstStatExpr>();
+    REQUIRE(print);
+    AstExprCall* call = print->expr->as<AstExprCall>();
+    REQUIRE(call);
+    REQUIRE_EQ(call->args.size, 1);
+    AstExprLocal* argument = call->args.data[0]->as<AstExprLocal>();
+    REQUIRE(argument);
+    CHECK_EQ(argument->local, local->vars.data[0]);
+}
+
+TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_reject_symbols")
+{
+    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, true};
+
+    // emoji aren't XID_Start, and digits of other scripts can't start a name
+    CHECK_FALSE(tryParse("local 🙂 = 1").errors.empty());
+    CHECK_FALSE(tryParse("local ٣x = 1").errors.empty());
+    CHECK(tryParse("local x٣ = 1").errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_in_a_luau_module")
+{
+    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, true};
+
+    ParseOptions runtime;
+    runtime.language = Language::Luau;
+
+    ParseResult result = tryParse("local größe = 12", runtime);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: Unicode names");
+}
+
+TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_flag_off")
+{
+    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, false};
+
+    ParseResult result = tryParse("local größe = 12");
+    CHECK_FALSE(result.errors.empty());
 }
 
 TEST_CASE_FIXTURE(Fixture, "luwu_features_are_errors_in_a_luau_module")
@@ -12470,6 +12543,17 @@ TEST_CASE_FIXTURE(Fixture, "declare_trait_mistakes")
     AstStatDeclareClass* trait = result.root->body.data[0]->as<AstStatDeclareClass>();
     REQUIRE(trait);
     CHECK(trait->shape->exported);
+}
+
+// A declaration can annotate `self` to limit a method to some instantiations of a generic class. A class body can't.
+TEST_CASE_FIXTURE(Fixture, "declared_methods_can_annotate_self")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuDeclareStatements, true}, {FFlag::LuwuClasses, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CHECK(sourceParseErrors("class type Box<T>\n    function describe(self: Box<string> | Box<number>): string\nend").empty());
+    std::vector<std::string> errors = sourceParseErrors("class Box\n    function describe(self: Box)\n    end\nend");
+    REQUIRE_EQ(errors.size(), 1);
+    CHECK_EQ(errors[0], "The 'self' parameter cannot have a type annotation");
 }
 
 TEST_CASE_FIXTURE(Fixture, "declare_class_mistakes")

@@ -26,6 +26,7 @@ LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAG(LuauCallFeedback)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 
@@ -8498,31 +8499,99 @@ bb_fallback_3:
   CHECK_TAG R0, tobject, bb_fallback_2
   %27 = LOAD_POINTER R0
   CHECK_STORAGE %27, 1i, bb_fallback_7
-  %29 = LOAD_STORAGE %27
-  %30 = LOAD_TAG R1
-  %31 = LOAD_POINTER R1
-  CHECK_STORAGE_ELEMENT %29, %30, %31, bb_fallback_2
-  %33 = LOAD_STORAGE_INT %29, 0i
-  %34 = LOAD_STORAGE_INT %29, 4i
-  CHECK_CMP_INT %33, %34, u_lt, bb_fallback_2
-  %36 = GET_STORAGE_ENTRY_ADDR %29, %33
-  %37 = LOAD_TVALUE R4
-  STORE_TVALUE %36, %37
-  %39 = ADD_INT %33, 1i
-  STORE_STORAGE_INT %29, 0i, %39
-  BARRIER_OBJ %27, R1, undef
+  %29 = LOAD_POINTER R0
+  %30 = LOAD_STORAGE %29
+  %31 = LOAD_STORAGE_INT %30, 12i
+  %32 = BITAND_UINT %31, 255i
+  JUMP_CMP_INT %32, 4i, eq, bb_fallback_9, bb_fallback_8
+bb_fallback_8:
+  %34 = LOAD_POINTER R0
+  %35 = LOAD_STORAGE %34
+  %36 = LOAD_TAG R1
+  %37 = LOAD_POINTER R1
+  CHECK_STORAGE_ELEMENT %35, %36, %37, bb_fallback_2
+  %39 = LOAD_STORAGE_INT %35, 16i
+  CHECK_CMP_INT %39, 0i, eq, bb_fallback_2
+  %41 = LOAD_STORAGE_INT %35, 0i
+  %42 = LOAD_STORAGE_INT %35, 4i
+  CHECK_CMP_INT %41, %42, u_lt, bb_fallback_2
+  %44 = LOAD_TVALUE R4
+  STORE_STORAGE_PAYLOAD %35, %41, %44
+  %46 = ADD_INT %41, 1i
+  STORE_STORAGE_INT %35, 0i, %46
+  JUMP bb_fallback_10
+bb_fallback_9:
+  %49 = LOAD_POINTER R0
+  %50 = LOAD_STORAGE %49
+  %51 = LOAD_TAG R1
+  %52 = LOAD_POINTER R1
+  CHECK_STORAGE_ELEMENT %50, %51, %52, bb_fallback_2
+  %54 = LOAD_STORAGE_INT %50, 0i
+  %55 = LOAD_STORAGE_INT %50, 4i
+  CHECK_CMP_INT %54, %55, u_lt, bb_fallback_2
+  %57 = GET_STORAGE_ENTRY_ADDR %50, %54
+  %58 = LOAD_TVALUE R4
+  STORE_TVALUE %57, %58
+  %60 = ADD_INT %54, 1i
+  STORE_STORAGE_INT %50, 0i, %60
+  JUMP bb_fallback_10
+bb_fallback_10:
+  %63 = LOAD_POINTER R0
+  BARRIER_OBJ %63, R1, undef
   JUMP bb_4
 bb_fallback_7:
-  %43 = LOAD_POINTER R0
-  %44 = TRY_OBJECT_NAMECALL_ADDR %43, 1u, K0 ('push'), bb_fallback_2
-  STORE_POINTER R3, %43
+  %66 = LOAD_POINTER R0
+  %67 = TRY_OBJECT_NAMECALL_ADDR %66, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %66
   STORE_TAG R3, tobject
-  %47 = LOAD_TVALUE %44
-  STORE_TVALUE R2, %47
+  %70 = LOAD_TVALUE %67
+  STORE_TVALUE R2, %70
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
   JUMP bb_1
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "CollectionMethodBuiltinsRunInline")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+
+    // Luwu collections: `v:at(i)` is the builtin's FASTCALL2 on an untyped receiver. The builtin reads the entry inline
+    // from the storage block after checking for a `Vec` or `VecDeque`, and anything else falls back to the NAMECALL.
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function at(v, i)
+    return v:at(i)
+end
+)",
+                   /* includeIrTypes= */ false,
+                   /* debugLevel= */ 1,
+                   /* optimizationLevel= */ 2
+               ),
+        R"(
+; function at(v, i) line 2
+bb_bytecode_0:
+  implicit CHECK_SAFE_ENV exit(0)
+  CHECK_TAG R0, tobject, bb_fallback_1
+  %3 = LOAD_POINTER R0
+  CHECK_STORAGE %3, 3i, bb_fallback_1
+  %6 = LOAD_STORAGE %3
+  CHECK_TAG R1, tnumber, bb_fallback_1
+  %9 = LOAD_DOUBLE R1
+  %10 = TRY_NUM_TO_INDEX %9, bb_fallback_1
+  %11 = SUB_INT %10, 1i
+  %12 = LOAD_STORAGE_INT %6, 0i
+  CHECK_CMP_INT %11, %12, u_lt, bb_fallback_1
+  COPY_STORAGE_ENTRY R2, %6, %11
+  ADJUST_STACK_TO_REG R2, 1i
+  JUMP bb_2
+bb_2:
+  INTERRUPT 6u
+  RETURN R2, -1i
 )"
     );
 }
@@ -8590,31 +8659,44 @@ bb_fallback_3:
   CHECK_TAG R0, tobject, bb_fallback_2
   %27 = LOAD_POINTER R0
   CHECK_STORAGE %27, 3i, bb_fallback_8
-  %29 = LOAD_STORAGE %27
+  %29 = LOAD_POINTER R0
+  %30 = LOAD_STORAGE %29
   CHECK_TAG R1, tnumber, bb_fallback_2
-  %32 = LOAD_DOUBLE R1
-  %33 = TRY_NUM_TO_INDEX %32, bb_fallback_2
-  %34 = SUB_INT %33, 1i
-  %35 = LOAD_STORAGE_INT %29, 0i
-  CHECK_CMP_INT %34, %35, u_lt, bb_fallback_2
-  %37 = GET_STORAGE_ENTRY_ADDR %29, %34
-  %38 = LOAD_TVALUE %37
-  STORE_TVALUE R2, %38
+  %33 = LOAD_DOUBLE R1
+  %34 = TRY_NUM_TO_INDEX %33, bb_fallback_2
+  %35 = SUB_INT %34, 1i
+  %36 = LOAD_STORAGE_INT %30, 0i
+  CHECK_CMP_INT %35, %36, u_lt, bb_fallback_2
+  COPY_STORAGE_ENTRY R2, %30, %35
   ADJUST_STACK_TO_REG R2, 1i
+  JUMP bb_fallback_11
+bb_fallback_10:
+  CHECK_TAG R1, tnumber, bb_fallback_2
+  %49 = LOAD_DOUBLE R1
+  %50 = TRY_NUM_TO_INDEX %49, bb_fallback_2
+  %51 = SUB_INT %50, 1i
+  %52 = LOAD_STORAGE_INT %29, 0i
+  CHECK_CMP_INT %51, %52, u_lt, bb_fallback_2
+  %54 = GET_STORAGE_ENTRY_ADDR %29, %51
+  %55 = LOAD_TVALUE %54
+  STORE_TVALUE R2, %55
+  ADJUST_STACK_TO_REG R2, 1i
+  JUMP bb_fallback_11
+bb_fallback_11:
   JUMP bb_4
 bb_fallback_8:
-  %42 = LOAD_POINTER R0
-  %43 = INVOKE_FAST_METHOD %42, 1u, R2, 1i, -1i
-  CHECK_CMP_INT %43, 0i, ge, bb_fallback_7
-  ADJUST_STACK_TO_REG R2, %43
+  %41 = LOAD_POINTER R0
+  %42 = INVOKE_FAST_METHOD %41, 1u, R2, 1i, -1i
+  CHECK_CMP_INT %42, 0i, ge, bb_fallback_7
+  ADJUST_STACK_TO_REG R2, %42
   JUMP bb_4
 bb_fallback_7:
-  %47 = LOAD_POINTER R0
-  %48 = TRY_OBJECT_NAMECALL_ADDR %47, 1u, K0 ('get'), bb_fallback_2
-  STORE_POINTER R3, %47
+  %46 = LOAD_POINTER R0
+  %47 = TRY_OBJECT_NAMECALL_ADDR %46, 1u, K0 ('get'), bb_fallback_2
+  STORE_POINTER R3, %46
   STORE_TAG R3, tobject
-  %51 = LOAD_TVALUE %48
-  STORE_TVALUE R2, %51
+  %50 = LOAD_TVALUE %47
+  STORE_TVALUE R2, %50
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('get')

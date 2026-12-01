@@ -448,6 +448,152 @@ do
     assert(#ints == 3 and ints:at(2) == 100000000000000000000int)
 end
 
+-- Vec and VecDeque store every sized mode unboxed, and give back integers of the element mode
+do
+    const Vec = collections.Vec
+    const VecDeque = collections.VecDeque
+
+    local function checkmode(low, high, other)
+        const mode = integer.mode(low)
+        const v = Vec(low)
+        for _ = 1, 3 do
+            v:push(high)
+            v:push(low)
+        end
+        assert(#v == 7 and v:at(1) == low and v:at(2) == high and v:get(7) == low and v:get(8) == nil)
+        assert(integer.mode(v:at(2)) == mode)
+        v:set(1, high)
+        assert(v:at(1) == high)
+        v:insert(2, low)
+        assert(#v == 8 and v:at(2) == low and v:at(3) == high)
+        assert(v:remove(2) == low and #v == 7 and v:at(2) == high)
+        assert(v:pop() == low and #v == 6)
+
+        local seen = 0
+        for i, value in v do
+            assert(value == (if i % 2 == 0 or i == 1 then high else low))
+            seen += 1
+        end
+        assert(seen == 6)
+
+        assert(not pcall(function()
+            v:push(other)
+        end))
+        assert(not pcall(function()
+            v:set(1, other)
+        end))
+        v:clear()
+        assert(#v == 0 and v:pop() == nil)
+        v:push(high)
+        assert(v:at(1) == high)
+
+        -- a ring that wraps around the end of its block while it grows
+        const dq = VecDeque()
+        for _ = 1, 10 do
+            dq:pushfront(low)
+            dq:pushback(high)
+        end
+        assert(#dq == 20 and dq:front() == low and dq:back() == high)
+        assert(dq:popfront() == low and dq:popback() == high and #dq == 18)
+        dq:set(1, high)
+        assert(dq:at(1) == high and dq:get(18) == high)
+        dq:prepend({ low, low })
+        dq:extend({ high })
+        assert(#dq == 21 and dq:at(1) == low and dq:at(21) == high)
+        local count = 0
+        for _, value in dq do
+            assert(integer.mode(value) == mode)
+            count += 1
+        end
+        assert(count == 21)
+    end
+
+    for _ = 1, 3 do
+        checkmode(0u8, 255u8, 1i8)
+        checkmode(-128i8, 127i8, 1u8)
+        checkmode(0u16, 65535u16, 1u8)
+        checkmode(-32768i16, 32767i16, 1i32)
+        checkmode(0u32, 4294967295u32, 1i32)
+        checkmode(-2147483648i32, 2147483647i32, 1u32)
+        checkmode(0u64, 18446744073709551615u64, 1i64)
+        checkmode(-9223372036854775808i64, 9223372036854775807i64, 1int)
+    end
+
+    -- tostring copies the bytes of a ring that wraps
+    const ring = VecDeque.from("cd")
+    ring:pushfront(0x62_u8)
+    ring:pushfront(0x61_u8)
+    ring:pushback(0x65_u8)
+    assert(ring:tostring() == "abcde")
+
+    -- a million bytes take about a megabyte, where a table of them takes 16
+    const text = string.rep("x", 1000000)
+    collectgarbage()
+    const before = collectgarbage("count")
+    const big = Vec.from(text)
+    const used = collectgarbage("count") - before
+    assert(used < 1100, `a Vec of a million u8 integers used {used} KB`)
+    big:set(1000000, 0x79_u8)
+    collectgarbage()
+    assert(big:at(1) == 0x78_u8 and big:at(1000000) == 0x79_u8)
+end
+
+-- `v:buffer()` is a frozen buffer over a container's bytes without a copy. The container stays usable: its next
+-- change copies the bytes first, so the buffer keeps what it showed.
+do
+    const Vec = collections.Vec
+    const VecDeque = collections.VecDeque
+
+    const bytes = Vec.from("abc")
+    const view = bytes:buffer()
+    assert(buffer.tostring(view) == "abc")
+    assert(not pcall(buffer.writeu8, view, 0, 1))
+
+    -- every kind of change leaves the view alone, natively compiled pushes included
+    local function pushall(v, values)
+        for _, value in values do
+            v:push(value)
+        end
+    end
+    pushall(bytes, { 0x64_u8 })
+    bytes:set(1, 0x7a_u8)
+    assert(buffer.tostring(view) == "abc" and bytes:tostring() == "zbcd")
+    const second = bytes:buffer()
+    bytes:insert(1, 0x21_u8)
+    bytes:remove(2)
+    bytes:clear()
+    assert(buffer.tostring(view) == "abc" and buffer.tostring(second) == "zbcd" and #bytes == 0)
+
+    -- wider modes show their little-endian bytes
+    const words = Vec(0x0102_u16, 0x0304_u16)
+    const wordview = words:buffer()
+    assert(buffer.len(wordview) == 4 and buffer.readu16(wordview, 0) == 0x0102 and buffer.readu8(wordview, 2) == 0x04)
+
+    -- a ring that wraps around its block's end becomes one run first
+    const ring = VecDeque.from("cd")
+    ring:pushfront(0x62_u8)
+    ring:pushfront(0x61_u8)
+    assert(buffer.tostring(ring:buffer()) == "abcd")
+    ring:popfront()
+    assert(buffer.tostring(ring:buffer()) == "bcd")
+
+    -- views outlive their container, and an empty container gives an empty frozen buffer
+    local orphan = Vec.from("kept"):buffer()
+    collectgarbage()
+    assert(buffer.tostring(orphan) == "kept")
+    orphan = nil
+    collectgarbage()
+    assert(buffer.len(Vec():buffer()) == 0 and not pcall(buffer.writeu8, Vec():buffer(), 0, 1))
+
+    -- a container of `int`, which can hold bigints, has no bytes to show
+    assert(not pcall(function()
+        return Vec({}):buffer()
+    end))
+    assert(not pcall(function()
+        return Vec(1int):buffer()
+    end))
+end
+
 -- methods are the library functions with the integer first
 do
     const size = 4096u64
@@ -458,6 +604,177 @@ do
     assert((0b0001_u8):bor(0b0100_u8) == 0b0101_u8 and (1int):lshift(3int) == 8int)
     assert((100000000000000000000int):sqrt() == 10000000000int)
     assert((5u8).min == nil and (5u8).mode == nil)
+end
+
+-- the bit functions and methods run as builtins, inline in native code, and give what the library functions give
+do
+    local library = {}
+    for name, fn in integer do
+        library[name] = fn
+    end
+
+    local function edges(mode)
+        if mode == integer.dynamic then
+            return { 0int, 1int, -1int, -8int, 123456789int, 9223372036854775807int, -9223372036854775808int, 100000000000000000000int }
+        end
+        local values = { mode(0), mode(1), mode(5), mode.max, mode.min, mode.max // mode(3) }
+        if mode.min < mode(0) then
+            table.insert(values, mode(-1))
+            table.insert(values, mode(-6))
+        end
+        return values
+    end
+
+    local function same(builtin, fn, ...)
+        local builtinok, builtinresult = pcall(builtin)
+        local libraryok, libraryresult = pcall(fn, ...)
+        assert(builtinok == libraryok)
+        assert(not builtinok or (builtinresult == libraryresult and typeof(builtinresult) == typeof(libraryresult)))
+    end
+
+    const modes = { integer.i8, integer.u8, integer.i16, integer.u16, integer.i32, integer.u32, integer.i64, integer.u64, integer.dynamic }
+    const counts = { 0u8, 1u8, 7u8, 8u8, 16u8, 31u8, 32u8, 63u8, 64u8, 200u8, -1i8 }
+    for _ = 1, 3 do
+        for _, mode in modes do
+            const values = edges(mode)
+            for _, a in values do
+                for _, b in values do
+                    same(function() return integer.band(a, b) end, library.band, a, b)
+                    same(function() return a:bor(b) end, library.bor, a, b)
+                    same(function() return integer.bxor(a, b) end, library.bxor, a, b)
+                    same(function() return a:btest(b) end, library.btest, a, b)
+                end
+                same(function() return a:bnot() end, library.bnot, a)
+                same(function() return a:countlz() end, library.countlz, a)
+                same(function() return integer.countrz(a) end, library.countrz, a)
+                same(function() return a:popcount() end, library.popcount, a)
+                same(function() return a:bswap() end, library.bswap, a)
+                for _, n in counts do
+                    same(function() return a:lshift(n) end, library.lshift, a, n)
+                    same(function() return integer.rshift(a, n) end, library.rshift, a, n)
+                    same(function() return a:lrotate(n) end, library.lrotate, a, n)
+                    same(function() return a:rrotate(n) end, library.rrotate, a, n)
+                    same(function() return integer.extract(a, n, 3u8) end, library.extract, a, n, 3u8)
+                end
+            end
+        end
+    end
+
+    -- a constant count, and a result moved into a local in a loop, give what the library functions give
+    local x = 2463534242u32
+    local expected = 2463534242u32
+    for _ = 1, 100 do
+        x = integer.bxor(x, integer.lshift(x, 13u8))
+        x = integer.bxor(x, integer.rshift(x, 17u8))
+        x = integer.bxor(x, integer.lshift(x, 5u8))
+        expected = library.bxor(expected, library.lshift(expected, 13u8))
+        expected = library.bxor(expected, library.rshift(expected, 17u8))
+        expected = library.bxor(expected, library.lshift(expected, 5u8))
+    end
+    assert(x == expected and x ~= 2463534242u32)
+end
+
+-- `Vec.of` and `presized` take an integer mode, and `find` compares integers of the mode
+do
+    const bytes = collections.Vec.of(integer.u8)
+    bytes:push(3u8)
+    bytes:push(200u8)
+    assert(bytes:find(200u8) == 2 and bytes:find(3u8) == 1)
+    const ok, message = pcall(bytes.push, bytes, 1u16)
+    assert(not ok and string.find(tostring(message), "expected 'value' to be a u8 integer, but got a u16 integer", 1, true))
+
+    const wide = collections.Vec.of(integer.i64)
+    wide:push(5i64)
+    wide:push(-7i64)
+    assert(wide:find(-7i64) == 2 and wide:find(9i64) == nil)
+
+    const words = collections.VecDeque.presized(4, nil, integer.u32)
+    words:pushback(9u32)
+    assert(#words == 1 and words:find(9u32) == 1)
+
+    const filled = collections.Vec.presized(3, 7u16)
+    assert(filled:concat(",") == "7,7,7" and buffer.len(filled:buffer()) == 6)
+end
+
+-- A bit method on a local that is proven to hold an integer returns one value, so a call nested in its arguments
+-- passes exactly one. The proof comes from the local's declaration and writes, a `type` test or an `assert`.
+do
+    local function always(n)
+        local x = 2463534242u32
+        for _ = 1, n do
+            x = x:bxor(x:lshift(13u8))
+            x = x:bxor(x:rshift(17u8))
+            x = x:bxor(x:lshift(5u8))
+        end
+        return x
+    end
+
+    local function guarded(x, n)
+        if type(x) == "integer" then
+            for _ = 1, n do
+                x = x:bxor(x:lshift(13u8)):bnot():bnot()
+            end
+        end
+        return x
+    end
+
+    local function asserted(x, n)
+        assert(type(x) == "integer")
+        for _ = 1, n do
+            x = x:bxor(x:lshift(13u8))
+        end
+        return x
+    end
+
+    local function reference(n)
+        local x = 2463534242
+        for _ = 1, n do
+            x = bit32.bxor(x, bit32.lshift(x, 13))
+            x = bit32.bxor(x, bit32.rshift(x, 17))
+            x = bit32.bxor(x, bit32.lshift(x, 5))
+        end
+        return x
+    end
+
+    assert(always(1000) == integer.u32(reference(1000)))
+    assert(guarded(7u64, 50) == asserted(7u64, 50))
+    assert(guarded("text", 50) == "text")
+
+    -- a table with the same method names returns as many values as it likes, and none of these locals is proven
+    const many = {
+        lshift = function(_, n)
+            return n, n
+        end,
+        bxor = function(_, ...)
+            return select("#", ...)
+        end,
+    }
+
+    local function rewritten(x)
+        if type(x) == "integer" then
+            x = many
+            return x:bxor(x:lshift(1))
+        end
+        return 0
+    end
+
+    local function reassigned()
+        local y = 1u8
+        y = many
+        return y:bxor(y:lshift(1))
+    end
+
+    local function concatenated()
+        local z = 1u8
+        if z == 2u8 then
+            z ..= "never"
+        end
+        return many:bxor(many:lshift(1)), z
+    end
+
+    assert(rewritten(3u8) == 2)
+    assert(reassigned() == 2)
+    assert(concatenated() == 2)
 end
 
 return "OK"

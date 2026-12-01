@@ -152,6 +152,14 @@ enum class IrCmd : uint8_t
     // B: int64
     STORE_INT64,
 
+    // Luwu Integers (rfcs/integers.md): store an inline integer of an IntegerMode. Const prop forwards its value and mode
+    // to later loads, and turns a MOVE of it into another STORE_INTEGER, so nothing loads the whole TValue back while
+    // its separate stores are pending.
+    // A: Rn
+    // B: int64
+    // C: int (IntegerMode)
+    STORE_INTEGER,
+
     // Store a vector into TValue
     // When optional 'E' tag is present, it is written out to the TValue as well
     // A: Rn
@@ -215,6 +223,34 @@ enum class IrCmd : uint8_t
     ADD_INT64_CHECKED,
     SUB_INT64_CHECKED,
     MUL_INT64_CHECKED,
+
+    // Luwu Integers (rfcs/integers.md): bitwise AND, OR and XOR of two int64s
+    // A, B: int64
+    // C: int (optional: the IntegerMode to wrap the result to)
+    BITAND_INT64,
+    BITOR_INT64,
+    BITXOR_INT64,
+
+    // Luwu Integers (rfcs/integers.md): shift an int64 left. The result is wrapped to the IntegerMode in C when given.
+    // A: int64
+    // B: int64 (the count, from 0 to 63)
+    // C: int (optional)
+    BITLSHIFT_INT64,
+
+    // Luwu Integers (rfcs/integers.md): shift an int64 right, filling with zeroes. Given the IntegerMode in C, only a
+    // `u64` fills with zeroes and every other mode copies the sign bit: the other unsigned modes' values are never negative.
+    // A: int64
+    // B: int64 (the count, from 0 to 63)
+    // C: int (optional)
+    BITRSHIFT_INT64,
+
+    // Luwu Integers (rfcs/integers.md): rotate a sized integer's bits within the width of its IntegerMode, by the count
+    // modulo the width, and wrap the result to the mode
+    // A: int64
+    // B: int64 (the count, not negative)
+    // C: int (IntegerMode, not `int`)
+    // D: int (0 rotates left, 1 right)
+    BITROTATE_INT64,
 
     // Sign extend an 8-bit value
     // A: int
@@ -767,6 +803,28 @@ enum class IrCmd : uint8_t
     // A: pointer (LuauStorage)
     // B: int
     GET_STORAGE_ENTRY_ADDR,
+
+    // Luwu collections: copy the entry `C` places from the front of a storage block to a VM register. A payload slot
+    // (LuauStorage::slotshift) gets the block's element tag. Luwu Integers (rfcs/integers.md): an unboxed integer
+    // becomes an inline integer of the element mode.
+    // A: Rn
+    // B: pointer (LuauStorage)
+    // C: int
+    COPY_STORAGE_ENTRY,
+
+    // Luwu collections: store the value part of a TValue `B` places from the front of a storage block whose slots are
+    // payloads (LUAR_SLOT_PAYLOAD)
+    // A: pointer (LuauStorage)
+    // B: int
+    // C: TValue (the value, of the element type)
+    STORE_STORAGE_PAYLOAD,
+
+    // Luwu Integers (rfcs/integers.md): store the low bytes of an integer `B` places from the front of a storage block
+    // whose slots are integers
+    // A: pointer (LuauStorage)
+    // B: int
+    // C: int64 (the value, already of the element mode)
+    STORE_STORAGE_INTEGER,
 
     // Luwu collections: run a builtin class's fast method for a NAMECALL and its CALL (invokeFastMethod). Gives the number of
     // results, or -1 when there is none to run and the call has to be made.

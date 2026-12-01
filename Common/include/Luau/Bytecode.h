@@ -81,6 +81,8 @@
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu string.format fastcall: LBF_STRING_FORMAT, including after the format string of an interpolated string.
 //   Luwu ok operators: OKTEST.
+//   Luwu collections: LBF_VEC_PUSH to LBF_VECDEQUE_BACK, the `Vec` and `VecDeque` method builtins.
+//   Luwu Integers (rfcs/integers.md): LBF_INTEGER_MODE, LBF_INTEGER_CAST, and LBF_INTEGER_BAND to LBF_INTEGER_BSWAP.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -990,6 +992,10 @@ enum LuauClassExpectTarget
 // `inherit(traits)` members of the traits it needs (luaR_resolvetraitcopies). The compiler emits it once every trait the
 // trait needs is declared. C and AUX are unused.
 #define LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES 14
+// Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER that runs the `__implemented` hooks of the traits
+// the class in A implements (luaR_runimplementedhooks). The compiler emits it after the IMPLEMENTS form and the values
+// of the fields on the class value, so a hook sees the finished class. C and AUX are unused.
+#define LBC_NEWCLASSMEMBER_IMPLEMENTED 15
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
@@ -1232,9 +1238,42 @@ enum LuauBuiltinFunction
     // Luwu: string.format(format, ...) -> string, which interpolated strings compile to
     LBF_STRING_FORMAT,
 
+    // Luwu collections: `Vec` and `VecDeque` methods (Luau/CollectionMethods.h). FASTCALL names the receiver's
+    // register, and the builtin runs only for a receiver of the builtin class; anything else falls back to the method
+    // call.
+    LBF_VEC_PUSH,
+    LBF_VEC_POP,
+    LBF_COLLECTION_AT,
+    LBF_COLLECTION_GET,
+    LBF_COLLECTION_SET,
+    LBF_VECDEQUE_PUSHBACK,
+    LBF_VECDEQUE_PUSHFRONT,
+    LBF_VECDEQUE_POPBACK,
+    LBF_VECDEQUE_POPFRONT,
+    LBF_VECDEQUE_FRONT,
+    LBF_VECDEQUE_BACK,
+
     // Luwu Integers (rfcs/integers.md): `integer.mode(i)` and `integer.cast(from, mode)` without a call frame
     LBF_INTEGER_MODE,
     LBF_INTEGER_CAST,
+
+    // Luwu Integers (rfcs/integers.md): the bit functions of the `integer` library and the same methods of integers
+    // (`integer.bxor(a, b)` and `a:bxor(b)`). A method call names the receiver's register, and anything but an integer
+    // falls back to the method call.
+    LBF_INTEGER_BAND,
+    LBF_INTEGER_BOR,
+    LBF_INTEGER_BXOR,
+    LBF_INTEGER_BNOT,
+    LBF_INTEGER_LSHIFT,
+    LBF_INTEGER_RSHIFT,
+    LBF_INTEGER_LROTATE,
+    LBF_INTEGER_RROTATE,
+    LBF_INTEGER_BTEST,
+    LBF_INTEGER_EXTRACT,
+    LBF_INTEGER_COUNTLZ,
+    LBF_INTEGER_COUNTRZ,
+    LBF_INTEGER_POPCOUNT,
+    LBF_INTEGER_BSWAP,
 };
 
 // Capture type, used in LOP_CAPTURE
