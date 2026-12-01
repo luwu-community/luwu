@@ -801,4 +801,18 @@ do
     assert(integer.lrotate(1u8, count) == select(2, pcall(integer.lrotate, 1u8, count)))
 end
 
+-- sorting 64-bit integers without a comparator raises like the other integer widths, since only numbers and strings sort
+do
+    local ok = pcall(function()
+        collections.Vec(0x41414141i64, 0x42424242i64, 3i64):sort()
+        return true
+    end)
+    assert(not ok)
+    ok = pcall(function()
+        collections.Vec(3u64, 1u64):sort()
+        return true
+    end)
+    assert(not ok)
+end
+
 return "OK"

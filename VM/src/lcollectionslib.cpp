@@ -2643,8 +2643,10 @@ static int containersort(lua_State* L, LuauObject* container)
 
     if (!hascomparator)
     {
+        // Luwu Integers (rfcs/integers.md): 64-bit integers have payload slots too, which sortpayloads would read as strings
         LuauStorage* storage = luaR_storage(container);
-        if (storage->slotshift != LUAR_SLOT_PAYLOAD)
+        bool sortable = storage->slotshift == LUAR_SLOT_PAYLOAD && storage->elementtag != LUAR_STORAGE_INTEGER;
+        if (!sortable)
             needselementtype(L, container, storage, "sort", "numbers or strings");
         sortpayloads(contiguousstorage(L, container));
         return 0;
