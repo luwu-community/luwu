@@ -7628,6 +7628,40 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_concat_and_buffer_need_strings_o
     checkTypewriting(*this, "local words = collections.Vec<<string>>()\n", "local joined = words:concat(\", \")\nprint(joined)", after);
 }
 
+// The instantiations in the builtin definitions (`concat`'s `self: Vec<string> | Vec<number>`) build their members on
+// first read, after the builtin arena is frozen
+TEST_CASE_FIXTURE(BuiltinsFixture, "builtin_instantiations_build_their_members_after_the_arena_is_frozen")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    std::optional<TypeFun> declared = getFrontend().globals.globalScope->lookupImportedType("collections", "Vec");
+    REQUIRE(declared);
+    const ExternType* vec = get<ExternType>(follow(declared->type));
+    REQUIRE(vec);
+    auto concat = vec->props().find("concat");
+    REQUIRE(concat != vec->props().end());
+    REQUIRE(concat->second.readTy);
+    const FunctionType* method = get<FunctionType>(follow(*concat->second.readTy));
+    REQUIRE(method);
+    std::optional<TypeId> self = first(method->argTypes);
+    REQUIRE(self);
+    const UnionType* selves = get<UnionType>(follow(*self));
+    REQUIRE(selves);
+    for (TypeId option : selves->options)
+    {
+        const ExternType* instantiation = get<ExternType>(follow(option));
+        REQUIRE(instantiation);
+        CHECK(instantiation->props().count("push"));
+    }
+}
+
 // A declaration can annotate `self` to limit a method to some instantiations of a generic class
 TEST_CASE_FIXTURE(BuiltinsFixture, "declared_methods_can_limit_self_to_some_instantiations")
 {
