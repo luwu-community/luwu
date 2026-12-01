@@ -40,6 +40,16 @@ typedef enum
     TM_PUSH,
     TM_POP,
 
+    // Luwu Classes (rfcs/classes): the reflected operators an object on the right of an operator can define
+    TM_RADD,
+    TM_RSUB,
+    TM_RMUL,
+    TM_RDIV,
+    TM_RIDIV,
+    TM_RMOD,
+    TM_RPOW,
+    TM_RCONCAT,
+
     // Luwu ok operators: whether an object, class value, userdata or table is ok (luaV_isok)
     TM_OK,
 

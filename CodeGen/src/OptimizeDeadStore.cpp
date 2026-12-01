@@ -1275,6 +1275,11 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
     case IrCmd::CHECK_CMP_INT64:
         state.checkLiveIns(OP_D(inst), index, true);
         break;
+    case IrCmd::ADD_INT64_CHECKED:
+    case IrCmd::SUB_INT64_CHECKED:
+    case IrCmd::MUL_INT64_CHECKED:
+        state.checkLiveIns(OP_C(inst), index, true);
+        break;
 
     case IrCmd::JUMP_IF_TRUTHY:
     case IrCmd::JUMP_IF_FALSY:

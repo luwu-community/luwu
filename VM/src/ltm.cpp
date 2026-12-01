@@ -75,6 +75,15 @@ const char* const luaT_eventname[] = {
     "__push",
     "__pop",
 
+    "__radd",
+    "__rsub",
+    "__rmul",
+    "__rdiv",
+    "__ridiv",
+    "__rmod",
+    "__rpow",
+    "__rconcat",
+
     "__ok",
 };
 // clang-format on

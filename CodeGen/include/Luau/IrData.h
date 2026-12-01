@@ -208,6 +208,14 @@ enum class IrCmd : uint8_t
     // C: block/vmexit/undef
     CHECK_DIV_INT64,
 
+    // Luwu Integers (rfcs/integers.md): add, subtract or multiply two int64s, taking C when the result overflows, which
+    // an `int` handles by growing into a bigint
+    // A, B: int64
+    // C: block/vmexit/undef
+    ADD_INT64_CHECKED,
+    SUB_INT64_CHECKED,
+    MUL_INT64_CHECKED,
+
     // Sign extend an 8-bit value
     // A: int
     SEXTI8_INT,

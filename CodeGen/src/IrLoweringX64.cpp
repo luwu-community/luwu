@@ -35,8 +35,8 @@ namespace X64
 // Unfortunately, bc we store all integers as subtypes on top of int64_t,
 // our JIT side can be dealing with a dynamic mode
 static const uint64_t kSubtypeMasks[18] = {
-    // Width Masks (Offsets 0 to 64)
-    0, 
+    // Width Masks (Offsets 0 to 64). Luwu Integers (rfcs/integers.md): an `int` never wraps, so its mask keeps every bit.
+    0xFFFFFFFFFFFFFFFFull,
     0xFFull, 0xFFull,
     0xFFFFull, 0xFFFFull,
     0xFFFFFFFFull, 0xFFFFFFFFull,
@@ -3819,6 +3819,41 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
             build.setLabel(skip);
         }
+        break;
+    }
+    case IrCmd::ADD_INT64_CHECKED:
+    case IrCmd::SUB_INT64_CHECKED:
+    case IrCmd::MUL_INT64_CHECKED:
+    {
+        // Luwu Integers (rfcs/integers.md): the overflow flag of the operation says whether the int64 result is exact
+        inst.regX64 = regs.allocRegOrReuse(SizeX64::qword, index, {OP_A(inst)});
+
+        if (OP_A(inst).kind == IrOpKind::Constant)
+            build.mov64(inst.regX64, int64Op(OP_A(inst)));
+        else if (inst.regX64 != regOp(OP_A(inst)))
+            build.mov(inst.regX64, regOp(OP_A(inst)));
+
+        ScopedRegX64 constant{regs};
+        RegisterX64 rhs;
+        if (OP_B(inst).kind == IrOpKind::Constant)
+        {
+            constant.alloc(SizeX64::qword);
+            build.mov64(constant.reg, int64Op(OP_B(inst)));
+            rhs = constant.reg;
+        }
+        else
+        {
+            rhs = regOp(OP_B(inst));
+        }
+
+        if (inst.cmd == IrCmd::ADD_INT64_CHECKED)
+            build.add(inst.regX64, rhs);
+        else if (inst.cmd == IrCmd::SUB_INT64_CHECKED)
+            build.sub(inst.regX64, rhs);
+        else
+            build.imul(inst.regX64, rhs);
+
+        jumpOrAbortOnUndef(ConditionX64::Overflow, OP_C(inst), index, next);
         break;
     }
     case IrCmd::CHECK_CMP_INT64:

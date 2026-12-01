@@ -169,6 +169,12 @@ const char* getCmdName(IrCmd cmd)
         return "IDIV_INT64";
     case IrCmd::CHECK_DIV_INT64:
         return "CHECK_DIV_INT64";
+    case IrCmd::ADD_INT64_CHECKED:
+        return "ADD_INT64_CHECKED";
+    case IrCmd::SUB_INT64_CHECKED:
+        return "SUB_INT64_CHECKED";
+    case IrCmd::MUL_INT64_CHECKED:
+        return "MUL_INT64_CHECKED";
     case IrCmd::MOD_INT64:
         return "MOD_INT64";
     case IrCmd::SEXTI8_INT:

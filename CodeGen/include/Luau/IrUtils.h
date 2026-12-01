@@ -81,6 +81,9 @@ inline bool isNonTerminatingJump(IrCmd cmd)
     case IrCmd::CHECK_CMP_INT:
     case IrCmd::CHECK_CMP_INT64:
     case IrCmd::CHECK_DIV_INT64:
+    case IrCmd::ADD_INT64_CHECKED:
+    case IrCmd::SUB_INT64_CHECKED:
+    case IrCmd::MUL_INT64_CHECKED:
         return true;
     default:
         break;

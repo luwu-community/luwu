@@ -41,6 +41,18 @@ const ClassMemberName kNames[] = {
     {"__pow", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
     {"__unm", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
     {"__concat", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+
+    // Luwu Classes (rfcs/classes): reflected operators for an object on the right. `3 * v` calls `v:__rmul(3)` when `3` has
+    // no `__mul`. The left operand's operator always comes first.
+    {"__radd", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+    {"__rsub", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+    {"__rmul", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+    {"__rdiv", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+    {"__ridiv", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+    {"__rmod", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+    {"__rpow", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+    {"__rconcat", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+
     {"__call", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, ...)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Public},
     {"__iter", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
     // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `<+` and `<-` call these. Completion leaves them out while
