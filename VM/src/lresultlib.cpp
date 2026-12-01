@@ -1489,10 +1489,38 @@ static_assert(
     "a class for every error variant"
 );
 
-l_noret luaR_raisevariant(lua_State* L, LuwuBuiltinClass kind, int nargs)
+l_noret luaR_raisevariant(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    int argument,
+    int value,
+    int nargs
+)
 {
-    LUAU_ASSERT(nargs <= LUWU_ERROR_MAXFIELDS);
-    luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_NEARESTLUA, L->top - nargs, nargs);
+    LUAU_ASSERT(takescontext(kind) && LUWU_CONTEXT__COUNT + nargs <= LUWU_ERROR_MAXFIELDS);
+    TValue fields[LUWU_ERROR_MAXFIELDS];
+    for (int i = 0; i < LUWU_CONTEXT__COUNT; i++)
+        setnilvalue(&fields[i]);
+    if (argument != 0)
+    {
+        setnvalue(&fields[LUWU_CONTEXT_ARGUMENT], argument);
+    }
+    // a value index past the top is a missing argument, which is `none`
+    if (value != 0)
+    {
+        const TValue* given = luaA_toobject(L, value);
+        if (given)
+        {
+            setobj(L, &fields[LUWU_CONTEXT_VALUE], given);
+        }
+        else
+        {
+            setsymnonevalue(&fields[LUWU_CONTEXT_VALUE]);
+        }
+    }
+    for (int i = 0; i < nargs; i++)
+        setobj(L, &fields[LUWU_CONTEXT__COUNT + i], L->top - nargs + i);
+    luaG_raiseerror(L, kind, 0, LUWU_ERRORAT_NEARESTLUA, fields, LUWU_CONTEXT__COUNT + nargs);
 }
 
 // `unreachable(message, invariants?)` raises `Error.Unreachable(message, invariants)` at the caller
