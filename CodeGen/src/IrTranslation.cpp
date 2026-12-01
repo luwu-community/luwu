@@ -3148,12 +3148,23 @@ void translateInstJumpXMatch(IrBuilder& build, const Instruction* pc, int pcpos)
     IrOp isInstance = build.inst(IrCmd::CLASS_ISINSTANCE, valueTag, valuePtr, classPtr);
     build.inst(IrCmd::JUMP_CMP_INT, isInstance, build.constInt(1), build.cond(IrCondition::Equal), matched, unmatched);
 
-    // values of different types are never equal
+    // values of different types are never equal, except an integer and its mode (below)
     build.beginBlock(compare);
     IrOp sameType = build.block(IrBlockKind::Internal);
+    IrOp differentTypes = build.block(IrBlockKind::Internal);
     IrOp tagA = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
     IrOp tagB = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
-    build.inst(IrCmd::JUMP_EQ_TAG, tagA, tagB, sameType, unmatched);
+    build.inst(IrCmd::JUMP_EQ_TAG, tagA, tagB, sameType, differentTypes);
+
+    // Luwu Integers (rfcs/integers.md): an object can be a mode (`integer.u8`), which matches its integers. The compiler
+    // tests the modes it can resolve with `typeof`, so the interpreter handles the rest.
+    build.beginBlock(differentTypes);
+    IrOp objectOperand = build.block(IrBlockKind::Internal);
+    IrOp operandTagAgain = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+    build.inst(IrCmd::JUMP_EQ_TAG, operandTagAgain, build.constTag(LUA_TOBJECT), objectOperand, unmatched);
+
+    build.beginBlock(objectOperand);
+    build.inst(IrCmd::JUMP, build.vmExit(pcpos));
 
     build.beginBlock(sameType);
     IrOp numbers = build.block(IrBlockKind::Internal);

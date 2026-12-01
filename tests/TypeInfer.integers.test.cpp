@@ -16,6 +16,8 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 
 namespace
 {
@@ -540,6 +542,55 @@ local d = math.maxinteger
     // A Lua module gets the LuaIntegerUse lint instead
     CheckResult lua = check("game/c", Language::Lua);
     LUAU_REQUIRE_NO_ERRORS(lua);
+}
+
+// Luwu Integers (rfcs/integers.md): `is int` and `is integer.u8` narrow to the mode, and what didn't match isn't that mode
+TEST_CASE_FIXTURE(IntegersFixture, "integer_patterns_narrow_to_the_mode")
+{
+    // patterns check as `class.isinstance` calls
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local u64 = integer.u64
+        local function f(n: integer.u64 | int | number)
+            if n is number then
+                local _number: number = n
+            elseif n is int then
+                local _sign: int = integer.signum(n)
+            else
+                local _rest: integer.u64 = n
+            end
+        end
+        local function g(n: integer.u8 | integer.u64)
+            if n is integer.u8 then
+                local _small: integer.u8 = n
+            elseif n is u64 then
+                local _large: integer.u64 = n
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_patterns")
+{
+    // patterns check as `class.isinstance` calls
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    const std::string before = "local n: integer.u8 | int = 5u8\n";
+    const std::string after = "\nlocal after = 2\nprint(after)\n";
+
+    checkTypewriting(*this, before, "local a = n is integer.u8", after);
+    checkTypewriting(*this, before, "local b = n is int", after);
+    checkTypewriting(*this, before, "local c = n is not integer.dynamic", after);
 }
 
 TEST_SUITE_END();
