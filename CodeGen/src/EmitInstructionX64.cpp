@@ -455,11 +455,12 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     build.cmp(luauRegValueInt(ra), 0);
     build.jcc(ConditionX64::Equal, notStorage);
 
-    // The storage member is nil until the first value and light userdata pointing to the block after it
+    // The storage member is light userdata pointing to the block once there is one. Before that it's nil, or the size
+    // `presized` asked for.
     const int member = int(LUAR_OBJECT_MEMBERS_OFFSET + LUAR_STORAGE_MEMBER * sizeof(TValue));
     build.mov(storage.reg, luauRegValue(ra + 1));
-    build.cmp(dword[storage.reg + member + offsetof(TValue, tt)], LUA_TNIL);
-    build.jcc(ConditionX64::Equal, loopExit);
+    build.cmp(dword[storage.reg + member + offsetof(TValue, tt)], LUA_TLIGHTUSERDATA);
+    build.jcc(ConditionX64::NotEqual, loopExit);
     build.mov(storage.reg, qword[storage.reg + member + offsetof(TValue, value)]);
 
     build.mov(dwordReg(visited.reg), luauRegValueInt(ra + 2));

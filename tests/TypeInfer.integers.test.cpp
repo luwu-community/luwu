@@ -17,6 +17,7 @@ LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(LuwuTraits)
 
 namespace
 {
@@ -547,6 +548,7 @@ local d = math.maxinteger
 TEST_CASE_FIXTURE(IntegersFixture, "collections_of_integers_concat_and_give_buffers")
 {
     ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
 
     CheckResult result = check(R"(
 local bytes = collections.Vec(1u8, 2u8)

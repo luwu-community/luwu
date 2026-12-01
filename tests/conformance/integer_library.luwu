@@ -674,4 +674,25 @@ do
     assert(x == expected and x ~= 2463534242u32)
 end
 
+-- `Vec.of` and `presized` take an integer mode, and `find` compares integers of the mode
+do
+    const bytes = collections.Vec.of(integer.u8)
+    bytes:push(3u8)
+    bytes:push(200u8)
+    assert(bytes:find(200u8) == 2 and bytes:find(3u8) == 1)
+    assert(not pcall(bytes.push, bytes, 1u16))
+
+    const wide = collections.Vec.of(integer.i64)
+    wide:push(5i64)
+    wide:push(-7i64)
+    assert(wide:find(-7i64) == 2 and wide:find(9i64) == nil)
+
+    const words = collections.VecDeque.presized(4, nil, integer.u32)
+    words:pushback(9u32)
+    assert(#words == 1 and words:find(9u32) == 1)
+
+    const filled = collections.Vec.presized(3, 7u16)
+    assert(filled:concat(",") == "7,7,7" and buffer.len(filled:buffer()) == 6)
+end
+
 return "OK"

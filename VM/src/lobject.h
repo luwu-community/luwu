@@ -1001,13 +1001,19 @@ inline uint8_t luaR_slotshiftof(IntegerMode mode)
 // Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
 #define LUAR_STORAGE_ENUM 0xff
 
+// Luwu collections: the slotshift of a block whose entries have the tag `tag`
+inline uint8_t luaR_slotshiftfortag(uint8_t tag)
+{
+    return tag == LUA_TNUMBER || tag == LUA_TSTRING ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
+}
+
 // Luwu collections: the slotshift of a block whose first value is `value`. Luwu Integers (rfcs/integers.md): an
 // integer's mode, kept in `extra`, gives the width (luaR_slotshiftof).
 inline uint8_t luaR_slotshiftfor(const TValue* value)
 {
     if (ttisinteger(value))
         return luaR_slotshiftof(IntegerMode(value->extra[0]));
-    return ttisnumber(value) || ttisstring(value) ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
+    return luaR_slotshiftfortag(uint8_t(ttype(value)));
 }
 
 // Luwu Integers (rfcs/integers.md): LuauStorage::elementtag for integers of one mode, which no value's tag matches, so
