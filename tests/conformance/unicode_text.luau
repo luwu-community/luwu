@@ -184,6 +184,7 @@ for _ = 1, 2 do
     assert(string.textsub("hello", 0, 2) == "he")
     assert(string.textsub("hello", 1) == "hello")
     assert(string.textsub("hello", 3, 2) == "")
+    assert(table.concat(graphemes("a\r\nb\r"), "|") == "a|\r\n|b|\r")
 
     assert(utf8.sub("hello", -2) == "lo")
     assert(utf8.sub("hello", 2, 3) == "el")
