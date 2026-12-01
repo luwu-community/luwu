@@ -406,6 +406,20 @@ static void applyBuiltinCall(LuauBuiltinFunction bfid, BytecodeTypes& types)
         // anything
         types.result = LBC_TYPE_ANY;
         break;
+    case LBF_VEC_PUSH:
+    case LBF_VEC_POP:
+    case LBF_COLLECTION_AT:
+    case LBF_COLLECTION_GET:
+    case LBF_COLLECTION_SET:
+    case LBF_VECDEQUE_PUSHBACK:
+    case LBF_VECDEQUE_PUSHFRONT:
+    case LBF_VECDEQUE_POPBACK:
+    case LBF_VECDEQUE_POPFRONT:
+    case LBF_VECDEQUE_FRONT:
+    case LBF_VECDEQUE_BACK:
+        // Luwu collections: an entry, or whatever the receiver's own method gives
+        types.result = LBC_TYPE_ANY;
+        break;
     case LBF_TABLE_UNPACK:
         types.result = LBC_TYPE_ANY;
         types.a = LBC_TYPE_TABLE;

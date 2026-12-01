@@ -658,4 +658,76 @@ do
     end, "attempt to index nil")
 end
 
+-- A method call with a container method's name tries the method's builtin first: it runs for a container, and
+-- anything else gets its own method
+class StringStack
+    items: { string } = {}
+
+    function push(self, value: string)
+        table.insert(self.items, value)
+    end
+
+    function pop(self): string?
+        return table.remove(self.items)
+    end
+
+    function at(self, position: number): string
+        return `stack {self.items[position]}`
+    end
+end
+
+do
+    local function useall(receiver, value)
+        receiver:push(value)
+        receiver:push(value)
+        local first = receiver:at(1)
+        local popped = receiver:pop()
+        return first, popped
+    end
+
+    for _ = 1, 3 do
+        local first, popped = useall(collections.Vec(), "x")
+        assert(first == "x" and popped == "x")
+        first, popped = useall(StringStack(), "y")
+        assert(first == "stack y" and popped == "y")
+        first, popped = useall({
+            push = function(self, value)
+                rawset(self, "last", value)
+            end,
+            at = function()
+                return "table"
+            end,
+            pop = function(self)
+                return self.last
+            end,
+        }, "z")
+        assert(first == "table" and popped == "z")
+    end
+
+    -- a VecDeque has no `push`, and a Vec no `pushback`
+    raises(function()
+        collections.VecDeque():push(1)
+    end, "push")
+    raises(function()
+        collections.Vec(1):pushback(1)
+    end, "pushback")
+
+    -- more results than the method gives are nil, and a constant position or value works like a register
+    local list = collections.Vec(10, 20)
+    local a, b = list:at(2)
+    assert(a == 20 and b == nil)
+    local none = list:push(30)
+    assert(none == nil and list:at(3) == 30 and list:get(5) == nil)
+    raises(function()
+        list:at(0)
+    end, "position 0 is out of range")
+    local words = collections.Vec("a")
+    words:push("b")
+    words:set(1, "c")
+    assert(words:at(1) == "c" and words:pop() == "b")
+    raises(function()
+        words:push(1)
+    end, "strings")
+end
+
 return "OK"

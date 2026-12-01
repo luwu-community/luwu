@@ -1835,6 +1835,71 @@ static const luaR_NativeMember kVecMembers[] = {
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
+int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    luaR_FastMethod method = NULL;
+    uint8_t kind = LUAR_STORAGE_CONTAINER;
+    int results = 1;
+    switch (bfid)
+    {
+    case LBF_VEC_PUSH:
+        method = vecpushfast;
+        kind = LUAR_STORAGE_VEC;
+        results = 0;
+        break;
+    case LBF_VEC_POP:
+        method = popbackfast;
+        kind = LUAR_STORAGE_VEC;
+        break;
+    case LBF_COLLECTION_AT:
+        method = containeratfast;
+        break;
+    case LBF_COLLECTION_GET:
+        method = containergetfast;
+        break;
+    case LBF_COLLECTION_SET:
+        method = containersetfast;
+        results = 0;
+        break;
+    case LBF_VECDEQUE_PUSHBACK:
+        method = vecdequepushbackfast;
+        kind = LUAR_STORAGE_RING;
+        results = 0;
+        break;
+    case LBF_VECDEQUE_PUSHFRONT:
+        method = vecdequepushfrontfast;
+        kind = LUAR_STORAGE_RING;
+        results = 0;
+        break;
+    case LBF_VECDEQUE_POPBACK:
+        method = popbackfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    case LBF_VECDEQUE_POPFRONT:
+        method = vecdequepopfrontfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    case LBF_VECDEQUE_FRONT:
+        method = vecdequefrontfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    case LBF_VECDEQUE_BACK:
+        method = vecdequebackfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    default:
+        LUAU_ASSERT(!"not a collection method builtin");
+        return -1;
+    }
+
+    // Only a builtin container's `__init` sets a storage kind, so it proves the receiver's class. A call that wants
+    // more results than the method gives goes through the call, which fills them with nil.
+    bool hasmethod = ttisobject(arg0) && (objectvalue(arg0)->storagekind & kind) != 0;
+    if (!hasmethod || nresults > results)
+        return -1;
+    return method(L, objectvalue(arg0), res, args, nparams - 1);
+}
+
 bool luaR_collectionprep(lua_State* L, StkId ra)
 {
     LuauObject* object = objectvalue(ra);

@@ -1069,6 +1069,13 @@ static int luauF_bundleunpack(lua_State* L, StkId res, TValue* arg0, int nresult
     return count;
 }
 
+// Luwu collections: a `Vec` or `VecDeque` method on any receiver (luaR_collectionfastcall)
+template<int Bfid>
+static int luauF_collectionmethod(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    return luaR_collectionfastcall(L, Bfid, res, arg0, nresults, args, nparams);
+}
+
 static int luauF_rawget(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
     if (nparams >= 2 && nresults <= 1 && ttistable(arg0))
@@ -2880,6 +2887,18 @@ const luau_FastFunction luauF_table[256] = {
 
     luauF_bundlepack,
     luauF_bundleunpack,
+
+    luauF_collectionmethod<LBF_VEC_PUSH>,
+    luauF_collectionmethod<LBF_VEC_POP>,
+    luauF_collectionmethod<LBF_COLLECTION_AT>,
+    luauF_collectionmethod<LBF_COLLECTION_GET>,
+    luauF_collectionmethod<LBF_COLLECTION_SET>,
+    luauF_collectionmethod<LBF_VECDEQUE_PUSHBACK>,
+    luauF_collectionmethod<LBF_VECDEQUE_PUSHFRONT>,
+    luauF_collectionmethod<LBF_VECDEQUE_POPBACK>,
+    luauF_collectionmethod<LBF_VECDEQUE_POPFRONT>,
+    luauF_collectionmethod<LBF_VECDEQUE_FRONT>,
+    luauF_collectionmethod<LBF_VECDEQUE_BACK>,
 
 // When adding builtins, add them above this line; what follows is 64 "dummy" entries with luauF_missing fallback.
 // This is important so that older versions of the runtime that don't support newer builtins automatically fall back via luauF_missing.
