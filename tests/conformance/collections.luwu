@@ -103,7 +103,7 @@ do
     assert(third == 3 and fourth == true)
     raises(function()
         bundle.unpack(record, 0, 2)
-    end, "range 0 to 2 is out of range 1 to 7")
+    end, "bundle.unpack: expected 'first' to be between 1 and 8, but got 0")
     raises(function()
         bundle.unpack({ 1, 2 })
     end, "bundle expected, got table")
@@ -114,7 +114,7 @@ do
     assert(record:with(2, "two")[2] == "two" and record[2] == nil)
     raises(function()
         record:with(8, 1)
-    end, "position 8 is out of range 1 to 7")
+    end, "bundle.with: expected 'position' to be between 1 and 7, but got 8")
 
     -- a method read from one bundle class works on a bundle of any size
     assert(bundle.pack(1, 2).sub(record, 7) == bundle.pack("g"))
@@ -127,7 +127,7 @@ do
     end, "bundle expected, got table")
     raises(function()
         bundle.with(record, 0, 1)
-    end, "position 0 is out of range 1 to 7")
+    end, "bundle.with: expected 'position' to be between 1 and 7, but got 0")
     assert(bundle.concat(bundle.pack(1, 2), bundle.pack(3), bundle.pack()) == bundle.pack(1, 2, 3))
     assert(class.name(bundle.concat(bundle.pack(1, 2, 3), bundle.pack(4, 5, 6, 7))) == "BigBundle")
     raises(function()
@@ -432,7 +432,7 @@ do
             end
             return (a or 0) < (b or 0)
         end)
-    end, "OrderedMap changed while it was being sorted")
+    end, "OrderedMap:sort: invalid state: the comparator changed the container")
 end
 
 -- a comparator that adds a key and removes another keeps the count but still changes the map
@@ -452,7 +452,7 @@ do
             end
             return (a or 0) < (b or 0)
         end)
-    end, "OrderedMap changed while it was being sorted")
+    end, "OrderedMap:sort: invalid state: the comparator changed the container")
 
     map:remove(2)
     map:remove("added")
@@ -504,16 +504,16 @@ do
     map:set("a", 1)
     raises(function()
         map:move("missing", 1)
-    end, `OrderedMap has no key "missing"`)
+    end, `OrderedMap:move: "missing" was not found`)
     raises(function()
         map:move("a", 2)
-    end, "position 2 is out of range 1 to 1")
+    end, "OrderedMap:move: expected 'position' to be between 1 and 1, but got 2")
     raises(function()
         map:insert(3, "b", 2)
-    end, "position 3 is out of range 1 to 2")
+    end, "OrderedMap:insert: expected 'position' to be between 1 and 2, but got 3")
     raises(function()
         map:move("a", 1.5)
-    end, "position 1.5 is out of range")
+    end, "OrderedMap:move: expected 'position' to be between 1 and 1, but got 1.5")
 
     const ok, err = pcall(function()
         map:move("missing", 1)
@@ -530,7 +530,7 @@ do
         for key in map do
             map:remove(key)
         end
-    end, `OrderedMap lost key "a" while it was being iterated`)
+    end, `OrderedMap:next: "a" was not found`)
 end
 
 -- private state stays private
@@ -578,16 +578,16 @@ do
     assert(list:at(2) == 25)
     raises(function()
         list:set(3, 1)
-    end, "position 3 is out of range 1 to 2")
+    end, "Vec:set: expected 'position' to be between 1 and 2, but got 3")
     raises(function()
         list:remove(0)
-    end, "position 0 is out of range 1 to 2")
+    end, "Vec:remove: expected 'position' to be between 1 and 2, but got 0")
     list:clear()
     assert(#list == 0)
     -- the element type outlives a clear
     raises(function()
         list:push("x")
-    end, "this Vec can only accept numbers, but you passed a string")
+    end, "Vec:push: expected 'value' to be a number, but got a string")
 end
 
 -- `at` raises for a position out of range, and `get` gives nil
@@ -600,15 +600,15 @@ do
         assert(list:get(position) == nil)
         raises(function()
             list:at(position)
-        end, `position {position} is out of range 1 to 2; get({position}) returns nil instead of raising`)
+        end, `Vec:at: expected 'position' to be between 1 and 2, but got {position} (get gives nil instead of raising)`)
     end
     assert(queue:get(4) == nil and queue:get(0) == nil)
     raises(function()
         queue:at(4)
-    end, "position 4 is out of range 1 to 3; get(4) returns nil instead of raising")
+    end, "VecDeque:at: expected 'position' to be between 1 and 3, but got 4 (get gives nil instead of raising)")
     raises(function()
         collections.VecDeque():at(1)
-    end, "position 1 is out of range 1 to 0")
+    end, "VecDeque:at: invalid state: it's empty")
     raises(function()
         list:get("x")
     end, "invalid argument #2 to 'get'")
@@ -655,37 +655,37 @@ end
 do
     raises(function()
         collections.VecDeque():pushback(nil)
-    end, "this VecDeque can't accept nil")
+    end, "VecDeque:pushback: expected 'value' to be not nil")
 
     const queue = collections.VecDeque()
     queue:pushback("a")
     raises(function()
         queue:pushfront({})
-    end, "this VecDeque can only accept strings, but you passed a table")
+    end, "VecDeque:pushfront: expected 'value' to be a string, but got a table")
     raises(function()
         queue:pushback(none)
-    end, "this VecDeque can only accept strings, but you passed none")
+    end, "VecDeque:pushback: expected 'value' to be a string, but got nothing")
 
     const bundles = collections.Vec()
     bundles:push(bundle.pack(1, 2))
     raises(function()
         bundles:push(collections.OrderedMap())
-    end, "this Vec can only accept bundles of 2 values, but you passed an 'OrderedMap' object")
+    end, "Vec:push: expected 'value' to be a bundle of 2 values, but got an 'OrderedMap' object")
     raises(function()
         bundles:insert(1, bundle.pack(1, 2, 3))
-    end, "this Vec can only accept bundles of 2 values, but you passed a bundle of 3 values")
+    end, "Vec:insert: expected 'value' to be a bundle of 2 values, but got a bundle")
     raises(function()
         collections.VecDeque(bundle.pack(1), bundle.pack())
-    end, "this VecDeque can only accept bundles of 1 value, but you passed a bundle of 0 values")
+    end, "VecDeque: expected 'value' to be a bundle of 1 value, but got a bundle of 0 values")
     raises(function()
         collections.Vec(bundle.pack(1, 2, 3, 4, 5, 6, 7), 1)
-    end, "this Vec can only accept bundles of more than 6 values, but you passed a number")
+    end, "Vec: expected 'value' to be a bundle of more than 6 values, but got a number")
 
     const flags = collections.Vec()
     flags:push(true)
     raises(function()
         flags:push(1)
-    end, "this Vec can only accept booleans, but you passed a number")
+    end, "Vec:push: expected 'value' to be a boolean, but got a number")
 end
 
 -- vec and vecdeque take their values as arguments, checked value by value like `push` does, and print as that call
@@ -713,13 +713,13 @@ do
 
     raises(function()
         collections.Vec(1, "two")
-    end, "this Vec can only accept numbers, but you passed a string")
+    end, "Vec: expected 'value' to be a number, but got a string")
     raises(function()
         collections.VecDeque(1, nil, 3)
-    end, "this VecDeque can only accept numbers, but you passed nil")
+    end, "VecDeque: expected 'value' to be a number, but got nil")
     raises(function()
         collections.Vec(nil)
-    end, "this Vec can't accept nil")
+    end, "Vec: expected 'value' to be not nil")
 end
 
 -- push, pushfront and pushback take several values; extend and prepend take a list. A value of the wrong type adds
@@ -732,13 +732,13 @@ do
     assert(tostring(list) == "Vec(1, 2, 3, 4)")
     raises(function()
         list:push(5, "six")
-    end, "this Vec can only accept numbers, but you passed a string")
+    end, "Vec:push: expected 'value' to be a number, but got a string")
     raises(function()
         list:extend({ 5, "six" })
-    end, "this Vec can only accept numbers, but you passed a string")
+    end, "Vec:extend: expected 'value' to be a number, but got a string")
     raises(function()
         list:extend(5)
-    end, "Vec:extend() takes a list of values, but you passed a number")
+    end, "Vec:extend: expected 'items' to be a list or container, but got a number")
     assert(#list == 4)
 
     const queue = collections.VecDeque(3)
@@ -796,13 +796,13 @@ do
 
     raises(function()
         collections.OrderedMap(1)
-    end, "OrderedMap() takes .(key, value) bundles, but argument 1 is a number")
+    end, "OrderedMap: expected 'argument 1' to be a bundle of 2 values, but got a number")
     raises(function()
         collections.OrderedMap({ entry, bundle.pack(1, 2, 3) })
-    end, "OrderedMap() takes .(key, value) bundles, but item 2 is a bundle of 3 values")
+    end, "OrderedMap: expected 'item 2' to be a bundle of 2 values, but got a bundle of 3 values")
     raises(function()
         collections.OrderedMap(entries, entry)
-    end, "OrderedMap() takes .(key, value) bundles, but argument 1 is a table")
+    end, "OrderedMap: expected 'argument 1' to be a bundle of 2 values, but got a table")
     raises(function()
         local key = nil
         collections.OrderedMap(bundle.pack(key, 1))
@@ -934,7 +934,7 @@ do
     strings:push("a")
     raises(function()
         strings:push(none)
-    end, "this Vec can only accept strings, but you passed none")
+    end, "Vec:push: expected 'value' to be a string, but got nothing")
 end
 
 -- every class's data lives in ordinary values, which collections keep alive
@@ -986,7 +986,7 @@ do
     assert(seen[1] == "a" and seen[2] == "xy" and #seen == 2)
     raises(function()
         words:push(1)
-    end, "this Vec can only accept strings, but you passed a number")
+    end, "Vec:push: expected 'value' to be a string, but got a number")
 
     const numbers = collections.VecDeque(1.5, 2)
     numbers:pushfront(-0.25)
@@ -1043,10 +1043,10 @@ do
     assert(collections.Vec():concat(",") == "")
     raises(function()
         words:concat(",", 0)
-    end, "position 0 is out of range 1 to 3")
+    end, "Vec:concat: expected 'first' to be between 1 and 3, but got 0")
     raises(function()
         words:concat(",", 1, 4)
-    end, "position 4 is out of range 1 to 3")
+    end, "Vec:concat: expected 'last' to be between 1 and 3, but got 4")
 
     -- a ring that wraps around its block's end
     const queue = collections.VecDeque()
@@ -1065,10 +1065,10 @@ do
 
     raises(function()
         collections.Vec({}):concat()
-    end, "concat needs a Vec of strings or numbers, not one of tables")
+    end, "Vec:concat: expected 'self' to be a Vec of strings or numbers, but got a Vec of tables")
     raises(function()
         collections.VecDeque(true):concat()
-    end, "concat needs a VecDeque of strings or numbers, not one of booleans")
+    end, "VecDeque:concat: expected 'self' to be a VecDeque of strings or numbers, but got a VecDeque of booleans")
 end
 
 -- `buffer` gives a frozen view of a container's numbers, which the container copies away from before it changes, or a
@@ -1099,7 +1099,7 @@ do
     assert(buffer.len(collections.Vec():buffer()) == 0)
     raises(function()
         collections.Vec({}):buffer()
-    end, "buffer needs a Vec of numbers or strings, not one of tables")
+    end, "Vec:buffer: expected 'self' to be a Vec of numbers or strings, but got a Vec of tables")
 end
 
 -- positions out of an integer's range, and NaN, are refused before they're converted
@@ -1107,10 +1107,10 @@ do
     const pair = bundle.pack(1, 2)
     raises(function()
         bundle.unpack(pair, 1e300)
-    end, "range 1e+300 to nil is out of range 1 to 2")
+    end, "bundle.unpack: expected 'first' to be between 1 and 3, but got 1e+300")
     raises(function()
         bundle.unpack(pair, 0 / 0)
-    end, "is out of range 1 to 2")
+    end, "bundle.unpack: expected 'first' to be between 1 and 3, but got nan")
     const vec = collections.Vec(1, 2)
     assert(vec:get(1e300) == nil and vec:get(-1e300) == nil and vec:get(0 / 0) == nil)
 
@@ -1132,12 +1132,12 @@ do
     assert(strings.type == types.string and #strings == 0)
     raises(function()
         strings:pushback(1)
-    end, "this VecDeque can only accept strings, but you passed a number")
+    end, "VecDeque:pushback: expected 'value' to be a string, but got a number")
     const points = collections.Vec.of(Point, Point { x = 1 })
     assert(points.type == Point and #points == 1)
     raises(function()
         collections.Vec.of(5)
-    end, "Vec.of needs a type from 'types', a class or a trait, but you passed a number")
+    end, "Vec.of: expected 'type' to be a type from 'types', a class or a trait, but got a number")
 end
 
 -- `presized(size, initial, t)` makes room for `size` entries, filled with `initial` when there is one
@@ -1157,10 +1157,10 @@ do
     assert(typed.type == types.number and #typed == 0)
     raises(function()
         collections.Vec.presized(-1)
-    end, "Vec.presized needs a size from 0 to 67108864, not -1")
+    end, "Vec.presized: expected 'size' to be between 0 and 67108864, but got -1")
     raises(function()
         collections.Vec.presized(3, "x", types.number)
-    end, "this Vec can only accept numbers, but you passed a string")
+    end, "Vec.presized: expected 'initial' to be a number, but got a string")
 end
 
 -- `sub(i, j)` copies the entries from `i` to `j` into a new container with the same element type
@@ -1170,7 +1170,7 @@ do
     assert(#letters:sub(3, 2) == 0 and letters:sub(3, 2).type == types.string)
     raises(function()
         letters:sub(0, 2)
-    end, "range 0 to 2 is out of range 1 to 4")
+    end, "Vec:sub: expected 'first' to be between 1 and 5, but got 0")
 
     const ring = collections.VecDeque()
     for i = 1, 6 do
@@ -1222,7 +1222,7 @@ do
     pets:push(Cat())
     raises(function()
         pets:push(Rock())
-    end, "this Vec can only accept objects implementing 'Pet', but you passed a 'Rock' object")
+    end, "Vec:push: expected 'value' to be an object implementing 'Pet', but got a 'Rock' object")
 
     const names = {}
     for _, pet in pets do
@@ -1250,7 +1250,7 @@ do
     assert(numbers:concat(",") == "1,2,3,4,5,1,2,3,4,5")
     raises(function()
         numbers:extend(collections.Vec("x"))
-    end, "this Vec can only accept numbers, but you passed a string")
+    end, "Vec:extend: expected 'value' to be a number, but got a string")
 
     const queue = collections.VecDeque(3)
     queue:prepend(collections.Vec(1, 2))
@@ -1279,7 +1279,7 @@ do
     end, "missing argument #3")
     raises(function()
         queue:remove(#queue + 1)
-    end, "position 8 is out of range 1 to 7")
+    end, "VecDeque:remove: expected 'position' to be between 1 and 7, but got 8")
 end
 
 -- `drain(i, j)` removes a range and gives it back as a new container
@@ -1318,13 +1318,13 @@ do
     assert(records:at(1).k == 1 and records:at(3).second)
     raises(function()
         records:sort()
-    end, "sort needs a Vec of numbers or strings, not one of tables")
+    end, "Vec:sort: expected 'self' to be a Vec of numbers or strings, but got a Vec of tables")
     raises(function()
         records:sort(function()
             records:pop()
             return false
         end)
-    end, "Vec:sort's comparator changed the Vec")
+    end, "Vec:sort: invalid state: the comparator changed the container")
 
     -- a comparator that isn't a consistent order can't break the sort
     const random = collections.Vec()

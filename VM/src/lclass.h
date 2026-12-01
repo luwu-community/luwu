@@ -502,6 +502,14 @@ LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra);
  */
 LUAI_FUNC int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams);
 
+// Luwu builtin classes: pops the value on top of the stack and adds it to `b` the way a constructor call in `__tostring`
+// shows it: strings quoted, everything else as `tostring` gives it
+LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
+
+// Luwu collections: adds how an error names the type of `value` to `b`: "a number", "nil", "nothing" for `none`, "a
+// bundle of 2 values", "a Vec of strings"
+LUAI_FUNC void luaR_addvaluetype(struct luaL_Strbuf* b, const TValue* value);
+
 // Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the
 // object's storage kind and leaves the storage member nil, and `presized` may put a size there. Native code reads light
 // userdata there as a block.
