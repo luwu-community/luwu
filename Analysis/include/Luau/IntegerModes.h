@@ -66,6 +66,10 @@ TypeId integerArithmeticResult(NotNull<BuiltinTypes> builtinTypes, TypeArena& ar
 // and something else, or `^`
 std::optional<std::string> integerOperandsError(AstExprBinary::Op op, TypeId lhs, TypeId rhs);
 
+// The fix for an integer next to a whole number literal (`n < 0`), as `Did you mean 'n < 0int'?`. nullopt when the
+// other side isn't such a literal or the integer's mode can't hold it.
+std::optional<std::string> integerLiteralSuggestion(const AstExprBinary* expr, TypeId lhs, TypeId rhs);
+
 // The error for `-operand` when the operand can only be unsigned. `name` is the operand's name, when it has one.
 std::optional<std::string> integerNegationError(TypeId operand, const std::optional<std::string>& name);
 
