@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 257 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 259 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -94,6 +94,8 @@ upstream hasn't taken.
 | `LuwuPcallMulti` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Enables `lua_pcallmulti`, whose error handler may return several values that are all passed back to the caller. |
 | `LuwuStringExtensions` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-10-22 | New | `string-extensions` | Adds `string.trim`, `trimstart`, `trimend`, `startswith`, `endswith`, `contains`, `replace` and `split`'s `maxpieces`, plus their fastcalls and fast string method calls. |
 | `LuwuStringFormatFastcall` | FFlag | Compiler | Perf | Dev Chrysalis Dalal | 2026-11-23 | New | `fast-string-format` | Compiles `string.format` and interpolated strings to the `LBF_STRING_FORMAT` fastcall and emits WIP bytecode version 200. |
+| `LuwuUnicodeIdentifiers` | FFlag | Ast | Feature | Dev Chrysalis Dalal | 2026-12-01 | New | `full-unicode-support` | Lets names in .luwu files use letters from every script (`XID_Start`/`XID_Continue`), normalized to NFC. |
+| `LuwuUnicodeText` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-01 | New | `full-unicode-support` | Adds `string.lowercase`, `uppercase`, `casefold`, `encoding`, `transcode`, `textlen` and `textsub`, and `utf8.graphemes`, `normalize`, `sub`, `reverse` and `unicodeversion`. |
 | `LuwuTableComprehensions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-07 | New | `expressive-control-flow` | Enables table comprehensions (`{ for ... when ... give item }`) and emits WIP bytecode with `PRESIZETABLE` and `APPENDTABLE`. |
 | `LuwuTableDiscard` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-18 | Recommended | master | Adds `table.discard(t, value, count?)` to the table library and its type definition (Luwu's rename of `table.drop`). |
 | `LuwuTableFunctionFields` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-08 | New | `expressive-control-flow` | Lets a table literal contain `function foo() end`, meaning `foo = function() end`. |
