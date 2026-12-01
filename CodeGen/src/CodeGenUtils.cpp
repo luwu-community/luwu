@@ -1193,6 +1193,13 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
         return pc;
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): the `__implemented` hooks of the class's traits
+    if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
+    {
+        VM_PROTECT(luaR_runimplementedhooks(L, classvalue(ra)));
+        return pc;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): the class's qualified implementation of a trait's function, or its value of a
     // trait's scoped field
     bool qualified = LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn));

@@ -2094,7 +2094,10 @@ void BytecodeBuilder::validateInstructions() const
                 VREGRANGE(LUAU_INSN_C(insn), 2);
                 VCONST(insns[i + 1], String);
             }
-            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_CONSTRUCTOR || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
+            else if (
+                LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_CONSTRUCTOR || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES ||
+                LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED
+            )
             {
                 VREG(LUAU_INSN_C(insn));
             }
@@ -2986,6 +2989,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
         {
             formatAppend(result, "NEWCLASSMEMBER R%d RESOLVETRAITCOPIES\n", LUAU_INSN_A(insn));
+        }
+        else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
+        {
+            formatAppend(result, "NEWCLASSMEMBER R%d IMPLEMENTED\n", LUAU_INSN_A(insn));
         }
         else if (LUAU_INSN_B(insn) != 0)
         {

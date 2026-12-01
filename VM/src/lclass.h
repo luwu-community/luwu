@@ -263,6 +263,12 @@ LUAU_FORCEINLINE void luaR_checkprivateaccessfast(
  */
 LUAI_FUNC void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait);
 
+/*
+ * Luwu Traits (rfcs/classes/traits.md): runs the `__implemented` hooks luaR_implementtraits left pending, given the
+ * finished class (LBC_NEWCLASSMEMBER_IMPLEMENTED). May run any code.
+ */
+LUAI_FUNC void luaR_runimplementedhooks(lua_State* L, LuauClass* classdef);
+
 /**
  * Luwu Traits (rfcs/classes/traits.md): a read through the trait value `trait` of a name it has no member of: its copy of a
  * needed trait's `inherit(traits)` member, resolving the copies first. Checks access against `cl`, and raises the
