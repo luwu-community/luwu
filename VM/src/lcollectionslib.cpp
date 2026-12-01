@@ -139,11 +139,11 @@ static void addexpectedprefix(luaL_Strbuf* b, const char* functionname, const ch
     luaL_addstring(b, "' to be ");
 }
 
-// Adds "a" or "an" and `name`, which may start with a quote: "an 'Account' object"
-static void addarticle(luaL_Strbuf* b, const char* name)
+void luaR_addarticle(luaL_Strbuf* b, const char* name)
 {
-    char first = name[0] == '\'' ? name[1] : name[0];
-    luaL_addstring(b, first != '\0' && strchr("aeiouAEIOU", first) ? "an " : "a ");
+    const char* word = name[0] == '\'' ? name + 1 : name;
+    bool vowel = word[0] != '\0' && strchr("aeiouAEIOU", word[0]);
+    luaL_addstring(b, vowel ? "an " : "a ");
     luaL_addstring(b, name);
 }
 
@@ -207,7 +207,7 @@ static l_noret raiseunexpectedtype(lua_State* L, const char* functionname, const
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
     addexpectedprefix(&b, functionname, argument);
-    addarticle(&b, expected);
+    luaR_addarticle(&b, expected);
     luaL_addstring(&b, ", but got ");
     luaR_addvaluetype(&b, value);
     luaL_pushresult(&b);
@@ -445,11 +445,11 @@ void luaR_addvaluetype(luaL_Strbuf* b, const TValue* value)
     {
         char name[128];
         snprintf(name, sizeof(name), "'%s' object", getstr(objectvalue(value)->lclass->name));
-        addarticle(b, name);
+        luaR_addarticle(b, name);
     }
     else
     {
-        addarticle(b, luaT_objtypename(b->L, value));
+        luaR_addarticle(b, luaT_objtypename(b->L, value));
     }
 }
 
@@ -1460,6 +1460,11 @@ static uint32_t countof(const LuauObject* container)
     return storage ? storage->count : 0;
 }
 
+// The members of a `Groups`: the container it loops over and how many entries each step gives
+static const int kGroupsContainer = 0;
+static const int kGroupsSize = 1;
+static const int kGroupsFill = 2;
+
 // The member of a `Vec` or `VecDeque` that `v.type` reads: nil until the first value fixes the element type
 static const int kTypeMember = LUAR_STORAGE_MEMBER + 1;
 
@@ -2444,6 +2449,108 @@ static int containersort(lua_State* L, LuauObject* container)
     return 0;
 }
 
+// Groups: what `v:groups(n)` gives, a loop over a container's entries `n` at a time. Each step gives the position of the
+// group's first entry and then its entries. A container that doesn't split into whole groups raises when the loop
+// starts, unless `v:groups(n, true)` asked for the last group to be filled with nil. luaR_collectionprep loops over it
+// without a call.
+
+static LuauObject* checkgroups(lua_State* L, const char* method)
+{
+    return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_GROUPS), method);
+}
+
+// `Groups(container, n, fill)`, which `v:groups(n, fill)` calls: `container` is a `Vec` or `VecDeque`, and `n` a whole
+// number from 1 on. With `fill`, a last group the container can't fill gets nil for its missing entries; without it, the
+// loop raises.
+static int groupsinit(lua_State* L)
+{
+    LuauObject* groups = objectvalue(L->base);
+    const TValue* container = L->base + 1;
+    bool iscontainer = lua_gettop(L) >= 2 && ttisobject(container) && (objectvalue(container)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    if (!iscontainer)
+        raiseunexpectedtype(L, "Groups", "container", lua_gettop(L) >= 2 ? container : luaO_nilobject, "Vec or VecDeque");
+
+    double size = luaL_checknumber(L, 3);
+    if (size != floor(size) || size < 1 || size > double(kMaxEntries))
+        raiseoutofrange(L, "Groups", "size", size, 1, double(kMaxEntries));
+
+    setfield(L, groups, kGroupsContainer, container);
+    setfield(L, groups, kGroupsSize, L->base + 2);
+    TValue fill;
+    setbvalue(&fill, lua_toboolean(L, 4));
+    setfield(L, groups, kGroupsFill, &fill);
+    return 0;
+}
+
+// `v:groups(n, fill)`
+static int containergroups(lua_State* L, LuauObject* container)
+{
+    double size = luaL_checknumber(L, 2);
+    if (size != floor(size) || size < 1 || size > double(kMaxEntries))
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseoutofrange(L, functionname, "size", size, 1, double(kMaxEntries));
+    }
+    lua_settop(L, 3);
+    setclassvalue(L, L->top, builtinclass(L, LUWU_BUILTIN_GROUPS));
+    incr_top(L);
+    lua_insert(L, 1);
+    lua_call(L, 3, 1);
+    return 1;
+}
+
+// The iterator `__iter` returns: given the position of the last group's first entry, the next group. It raises or fills
+// a last group the container can't fill as a loop does (groupsnextstep).
+static int groupsnext(lua_State* L)
+{
+    LuauObject* groups = checkgroups(L, "next");
+    const TValue* fields = luaR_members(groups);
+    LuauObject* container = objectvalue(&fields[kGroupsContainer]);
+    uint32_t size = uint32_t(nvalue(&fields[kGroupsSize]));
+    bool fill = !l_isfalse(&fields[kGroupsFill]);
+    uint32_t visited = lua_isnoneornil(L, 2) ? 0 : uint32_t(luaL_checknumber(L, 2)) - 1 + size;
+    uint32_t count = countof(container);
+    if (visited >= count)
+        return 0;
+
+    uint32_t left = count - visited;
+    if (left < size && !fill)
+    {
+        char functionname[96];
+        snprintf(functionname, sizeof(functionname), "%s:groups", getstr(container->lclass->name));
+        raiseinvalidstate(L, functionname, "the container's last group can't be filled");
+    }
+
+    lua_settop(L, 2);
+    luaL_checkstack(L, int(size) + 1, "groups");
+    lua_pushnumber(L, double(visited + 1));
+    for (uint32_t i = 0; i < size; i++)
+    {
+        if (i < left)
+            pushentry(L, luaR_storage(container), visited + i);
+        else
+            lua_pushnil(L);
+    }
+    return int(size) + 1;
+}
+
+static int groupsiter(lua_State* L)
+{
+    checkgroups(L, "__iter");
+    lua_pushcfunction(L, groupsnext, "next");
+    lua_pushvalue(L, 1);
+    lua_pushnil(L);
+    return 3;
+}
+
+static const luaR_NativeMember kGroupsMembers[] = {
+    {"container", NULL, kPrivateField},
+    {"size", NULL, kPrivateField},
+    {"fill", NULL, kPrivateField},
+    {"__iter", groupsiter, 0},
+};
+
 // VecDeque: a double-ended queue on a ring. Pushing at the front moves the head back one slot.
 
 static LuauObject* checkdeque(lua_State* L, const char* method)
@@ -2590,6 +2697,11 @@ static int vecdequesub(lua_State* L)
     return containersub(L, checkdeque(L, "sub"));
 }
 
+static int vecdequegroups(lua_State* L)
+{
+    return containergroups(L, checkdeque(L, "groups"));
+}
+
 static int vecdequeinsert(lua_State* L)
 {
     return containerinsert(L, checkdeque(L, "insert"));
@@ -2731,6 +2843,7 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"find", vecdequefind, 0},
     {"insert", vecdequeinsert, 0},
     {"remove", vecdequeremove, 0},
+    {"groups", vecdequegroups, 0},
     {"drain", vecdequedrain, 0},
     {"sort", vecdequesort, 0},
     {"of", containerof<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
@@ -2862,6 +2975,11 @@ static int vecsub(lua_State* L)
     return containersub(L, checkvec(L, "sub"));
 }
 
+static int vecgroups(lua_State* L)
+{
+    return containergroups(L, checkvec(L, "groups"));
+}
+
 static int vecfind(lua_State* L)
 {
     return containerfind(L, checkvec(L, "find"));
@@ -2902,6 +3020,7 @@ static const luaR_NativeMember kVecMembers[] = {
     {"find", vecfind, 0},
     {"drain", vecdrain, 0},
     {"sort", vecsort, 0},
+    {"groups", vecgroups, 0},
     {"of", containerof<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"presized", containerpresized<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
@@ -2985,12 +3104,36 @@ bool luaR_collectionprep(lua_State* L, StkId ra)
         return true;
     }
 
+    // `v:groups(n)` loops over its container `n` entries at a time, and raises now unless they split into whole groups
+    // or the last one is filled with nil
+    int group = 1;
+    if (object->lclass == builtins[LUWU_BUILTIN_GROUPS])
+    {
+        const TValue* fields = luaR_members(object);
+        group = int(nvalue(&fields[kGroupsSize]));
+        bool fill = !l_isfalse(&fields[kGroupsFill]);
+        LuauObject* container = objectvalue(&fields[kGroupsContainer]);
+        uint32_t count = countof(container);
+        if (!fill && count % uint32_t(group) != 0)
+        {
+            char functionname[96];
+            snprintf(functionname, sizeof(functionname), "%s:groups", getstr(container->lclass->name));
+            char detail[160];
+            snprintf(detail, sizeof(detail), "%u entries don't split into groups of %d; groups(%d, true) fills the last one with nil", count, group, group);
+            raiseinvalidstate(L, functionname, detail);
+        }
+        setobjectvalue(L, ra, container);
+        object = container;
+        group = fill ? -group : group;
+    }
+
     if (object->lclass != builtins[LUWU_BUILTIN_VEC] && object->lclass != builtins[LUWU_BUILTIN_VECDEQUE])
         return false;
 
     setobj2s(L, ra + 1, ra);
     setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(0)), LU_TAG_ITERATOR);
     setbvalue(ra, true);
+    ra->extra[0] = group;
     return true;
 }
 
@@ -3012,10 +3155,45 @@ static l_noret omlostkey(lua_State* L, StkId ra)
     LUAU_UNREACHABLE();
 }
 
-bool luaR_collectionnext(lua_State* L, StkId ra)
+// One step of a `v:groups(n)` loop (`ra`'s extra field is `n`, or `-n` for `v:groups(n, true)`): the position of the
+// group's first entry, then its entries. A container that changed during the loop so its last group can't be filled
+// raises, unless the loop fills it with nil.
+static bool groupsnextstep(lua_State* L, StkId ra, int aux)
+{
+    LuauObject* container = objectvalue(ra + 1);
+    LuauStorage* storage = luaR_storage(container);
+    uint32_t visited = uint32_t(reinterpret_cast<uintptr_t>(pvalue(ra + 2)));
+    bool fill = ra->extra[0] < 0;
+    uint32_t group = uint32_t(fill ? -ra->extra[0] : ra->extra[0]);
+    uint32_t count = storage ? storage->count : 0;
+    if (visited >= count)
+        return false;
+
+    uint32_t left = count - visited;
+    if (left < group && !fill)
+    {
+        char functionname[96];
+        snprintf(functionname, sizeof(functionname), "%s:groups", getstr(container->lclass->name));
+        raiseinvalidstate(L, functionname, "the container changed during the loop and its last group can't be filled");
+    }
+
+    setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(visited + group)), LU_TAG_ITERATOR);
+    setnvalue(ra + 3, double(visited + 1));
+    int values = aux > 2 ? aux - 1 : 1;
+    for (int i = 0; i < values; i++)
+    {
+        if (uint32_t(i) < group && uint32_t(i) < left)
+            luaR_storageread(storage, visited + uint32_t(i), ra + 4 + i);
+        else
+            setnilvalue(ra + 4 + i);
+    }
+    return true;
+}
+
+bool luaR_collectionnext(lua_State* L, StkId ra, int aux)
 {
     if (bvalue(ra))
-        return luaR_storagenext(L, objectvalue(ra + 1), ra);
+        return ra->extra[0] == 1 ? luaR_storagenext(L, objectvalue(ra + 1), ra, aux) : groupsnextstep(L, ra, aux);
 
     LuauObject* map = objectvalue(ra + 1);
     LUAU_ASSERT(map->lclass == builtinclass(L, LUWU_BUILTIN_ORDEREDMAP));
@@ -3045,6 +3223,8 @@ bool luaR_collectionnext(lua_State* L, StkId ra)
     setobj2s(L, ra + 4, luaH_getnum(omtable(map, OM_VALUES), int(id)));
     setobj2s(L, ra + 2, ra + 3);
     ra->extra[0] = int(position);
+    for (int i = 2; i < aux; ++i)
+        setnilvalue(ra + 3 + i);
     return true;
 }
 
@@ -3075,6 +3255,7 @@ int luaopen_collections(lua_State* L)
     addclass(L, LUWU_BUILTIN_ORDEREDMAP, "OrderedMap", "orderedmap", kOrderedMapMembers, orderedmapinit, OM_COUNT);
     addclass(L, LUWU_BUILTIN_VEC, "Vec", "vec", kVecMembers, vecinit);
     addclass(L, LUWU_BUILTIN_VECDEQUE, "VecDeque", "vecdeque", kVecDequeMembers, vecdequeinit);
+    addclass(L, LUWU_BUILTIN_GROUPS, "Groups", "groups", kGroupsMembers, groupsinit);
 
     // `types`, the values `v.type` compares with
     lua_createtable(L, 0, int(sizeof(kPrimitiveTypeNames) / sizeof(kPrimitiveTypeNames[0])));

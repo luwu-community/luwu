@@ -658,6 +658,7 @@ static const std::pair<const char*, const char*> kCollectionsTypeofNames[] = {
     {"orderedmap", "OrderedMap"},
     {"vec", "Vec"},
     {"vecdeque", "VecDeque"},
+    {"groups", "Groups"},
 };
 
 bool isBuiltinClassTypeofName(const std::string& name)

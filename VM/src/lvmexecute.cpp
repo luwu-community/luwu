@@ -2736,6 +2736,8 @@ reentry:
 
                         if (LUAU_UNLIKELY(fn == NULL && ttisobject(ra)))
                         {
+                            // a `v:groups(n)` loop raises when its container doesn't split into whole groups
+                            VM_PROTECT_PC();
                             collection = luaR_collectionprep(L, ra);
                             fn = collection ? NULL : luaT_gettmbyobj(L, ra, TM_ITER);
                             // if the metamethod is not present, error.
@@ -2931,20 +2933,16 @@ reentry:
                 else if (LUAU_UNLIKELY(ttisboolean(ra)))
                 {
                     bool more;
-                    if (bvalue(ra))
-                        more = luaR_storagenext(L, objectvalue(ra + 1), ra);
+                    if (bvalue(ra) && ra->extra[0] == 1)
+                        more = luaR_storagenext(L, objectvalue(ra + 1), ra, int(aux));
                     else
-                        VM_PROTECT(more = luaR_collectionnext(L, ra));
+                        VM_PROTECT(more = luaR_collectionnext(L, ra, int(aux)));
 
                     if (!more)
                     {
                         pc++;
                         VM_NEXT();
                     }
-
-                    ra = VM_REG(LUAU_INSN_A(insn));
-                    for (int i = 2; i < int(aux); ++i)
-                        setnilvalue(ra + 3 + i);
 
                     pc += LUAU_INSN_D(insn);
                     VM_ASSERT_PC(pc);
