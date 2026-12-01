@@ -76,6 +76,9 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
     case IrCmd::GET_CACHED_IMPORT:
         visitor.def(OP_A(inst));
         break;
+    case IrCmd::COPY_STORAGE_ENTRY:
+        visitor.def(OP_A(inst));
+        break;
     case IrCmd::CONCAT:
         visitor.useRange(vmRegOp(OP_A(inst)), function.uintOp(OP_B(inst)));
 
@@ -151,6 +154,12 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         // While ADJUST_STACK_TO_REG would semantically define the result range, we need to define it immediately
         visitor.defRange(vmRegOp(OP_B(inst)), function.intOp(OP_G(inst)));
         break;
+    case IrCmd::INVOKE_FAST_METHOD:
+        // Luwu collections: the arguments are read. So are the two registers before them, which may hold the receiver:
+        // when the method bails, nothing is written and the generic path after it reads them.
+        visitor.useRange(vmRegOp(OP_C(inst)), 2 + function.intOp(OP_D(inst)));
+        visitor.defRange(vmRegOp(OP_C(inst)), function.intOp(OP_E(inst)));
+        break;
     case IrCmd::FORGLOOP:
         // First register is not used by instruction, we check that it's still 'nil' with CHECK_TAG
         visitor.use(OP_A(inst), 1);
@@ -225,6 +234,15 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         visitor.use(OP_C(inst));
         visitor.use(OP_D(inst));
         visitor.def(OP_B(inst));
+        break;
+    case IrCmd::FALLBACK_TABLEBUNDLE:
+        visitor.use(OP_C(inst));
+        visitor.useRange(vmRegOp(OP_D(inst)), function.intOp(OP_E(inst)));
+
+        if (function.intOp(OP_F(inst)) != 0)
+            visitor.use(OP_B(inst));
+        else
+            visitor.def(OP_B(inst));
         break;
     case IrCmd::FALLBACK_SETQUALIFIED:
         visitor.use(OP_B(inst));

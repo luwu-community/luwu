@@ -4,6 +4,7 @@
 
 #include "lmem.h"
 #include "lobject.h"
+#include "lstate.h"
 #include "lbytecode.h"
 #include "ltable.h"
 
@@ -13,6 +14,50 @@
 inline size_t luaR_objectsize(uint32_t nummembers)
 {
     return sizeof(LuauObject) + size_t(nummembers) * sizeof(TValue);
+}
+
+// Luwu bundles: a bundle's allocation, its values followed by its key (LuauBundleKey)
+inline size_t luaR_bundleallocsize(uint32_t size)
+{
+    return luaR_objectsize(size) + sizeof(LuauBundleKey);
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the allocation of an object with native data, its members followed by
+// a LuauNativeData header and `nativesize` bytes
+inline size_t luaR_nativeallocsize(uint32_t nummembers, uint32_t nativesize)
+{
+    return luaR_objectsize(nummembers) + sizeof(LuauNativeData) + nativesize;
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the header of the native data that follows `object`'s members, or NULL
+// when it has none
+inline LuauNativeData* luaR_nativedata(LuauObject* object)
+{
+    if (object->storagekind != LUAR_STORAGE_NATIVE)
+        return NULL;
+    return reinterpret_cast<LuauNativeData*>(luaR_members(object) + object->numberofmembers);
+}
+
+inline const LuauNativeData* luaR_nativedata(const LuauObject* object)
+{
+    return luaR_nativedata(const_cast<LuauObject*>(object));
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the embedder's bytes in `object`, or NULL when it has no native data
+inline void* luaR_objectdata(LuauObject* object)
+{
+    LuauNativeData* native = luaR_nativedata(object);
+    return native ? native + 1 : NULL;
+}
+
+// The size of `object`'s allocation, which a bundle's key or native data makes larger than its members need
+inline size_t luaR_objectallocsize(const LuauObject* object)
+{
+    if (object->storagekind == LUAR_STORAGE_BUNDLE)
+        return luaR_bundleallocsize(object->numberofmembers);
+    if (const LuauNativeData* native = luaR_nativedata(object))
+        return luaR_nativeallocsize(object->numberofmembers, native->size);
+    return luaR_objectsize(object->numberofmembers);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): LuauClass::traitcopies
@@ -145,6 +190,15 @@ LUAI_FUNC bool luaR_isvminternalfunction(lua_State* L, const Closure* cl);
  * access still runs inside the same proto, whatever `self` is.
  */
 LUAI_FUNC bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl);
+
+// Luwu opaque values: the metafield that marks a table or userdata opaque when its value is truthy. The name isn't
+// final, so nothing else spells it.
+#define LUWU_OPAQUE_MARK "__opaque"
+
+// Luwu opaque values: whether `value` is opaque, a class or object of a class marked with lua_setclassopaque, or a table
+// or userdata whose metatable has a truthy LUWU_OPAQUE_MARK. An opaque value hides what it holds from error records and
+// reflection. Only error paths call this: it looks the metafield up by name.
+LUAI_FUNC bool luaR_isopaque(lua_State* L, const TValue* value);
 
 /**
  * Errors (via luaG_privateaccesserror) if the member at `offset` is private and `cl` is not one
@@ -344,7 +398,7 @@ LUAI_FUNC void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* na
 
 // Luwu Traits (rfcs/classes/traits.md): adds the metamethod `name` of the class or trait value itself to its metatable, as
 // the class statement runs (LBC_NEWCLASSMEMBER_VALUEMETAMETHOD): `tostring(Cat)` calls a class's `function __tostring(Self)`
-// with the class. The function is the class's code, for its `Self` check and private access. `isprivate` says it was
+// with the class. A Lua function is the class's code, for its `Self` check and private access. `isprivate` says it was
 // declared `private` (LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD).
 LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, const TValue* fn, bool isprivate);
 
@@ -367,6 +421,252 @@ LUAI_FUNC l_noret luaR_sharedfieldwriteerror(lua_State* L, const LuauObject* obj
 LUAI_FUNC const char* luaR_staticmemberkind(const LuauClass* classdef, TString* name);
 
 LUAI_FUNC void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page);
+
+// Luwu builtin classes: a member of a class built in C++. A field has no `method` and no `isfunction`; `flags` are LBC_CLASSMEMBER_* bits, which
+// place a member the way a class body's modifiers do. A name the language gives a meaning follows its entry in
+// Luau/ClassMemberNames.h: a metamethod goes on the objects, or with LBC_CLASSMEMBER_ONVALUE alone on the class value when the
+// registry allows it there (`__tostring`).
+struct luaR_NativeMember
+{
+    const char* name;
+    lua_CFunction method;
+    uint16_t flags;
+    // A method's frameless version for the interpreter, or NULL
+    luaR_FastMethod fast;
+    // Set for a function without a `method`: a trait's expected function (LBC_CLASSMEMBER_EXPECTED), or one the
+    // embedder passes on the stack (lua_newclass)
+    bool isfunction;
+};
+
+/**
+ * Luwu builtin classes: builds a class from C++, the way the loader builds one from bytecode, and leaves it on the
+ * stack. `members` lists the fields first, in the order of their offsets, then the methods and metamethods, and the
+ * static methods (LBC_CLASSMEMBER_ONVALUE without LBC_CLASSMEMBER_OBJECTS) last. A member without placement bits is
+ * placed by default: a field on each object, a function as a method. `init` is the class's `__init`, called with the new object and the
+ * constructor's arguments; without one, the class constructs like a class without `__init`. Names must outlive the
+ * state: methods use them as their debug names.
+ */
+LUAI_FUNC LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init);
+
+// Luwu builtin classes: builds a trait from C++ the way luaR_newnativeclass builds a class, and leaves it on the stack.
+// Classes implement it like a trait written in Luwu.
+LUAI_FUNC LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count);
+
+// Luwu Native Classes (rfcs/native-classes.md): luaR_newnativeclass or luaR_newnativetrait for lua_newclass and lua_newtrait.
+// Each function member without a `method` that isn't expected takes the next function on the stack from `functions` up.
+LUAI_FUNC LuauClass* luaR_newnativewith(
+    lua_State* L,
+    const char* name,
+    const luaR_NativeMember* members,
+    int count,
+    bool istrait,
+    StkId functions
+);
+
+// Luwu builtin classes: gives the field `name` of a class or trait from luaR_newnativeclass or luaR_newnativetrait the
+// constant default `value`, before anything constructs or implements it
+LUAI_FUNC void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const char* name, const TValue* value);
+
+// Luwu builtin classes: a builtin class value's `__tostring`, which prints it like a primitive, by name and without an
+// address. Builtin libraries list it as a static member (luaR_NativeMember).
+LUAI_FUNC int luaR_builtinclasstostring(lua_State* L);
+
+/**
+ * Luwu Native Classes (rfcs/native-classes.md): gives every object of `classdef` constructed from now on `size` bytes of
+ * native data, zeroed, and `dtor` as their destructor (or none). The destructor runs once, when the object is freed,
+ * whether or not its construction finished.
+ */
+LUAI_FUNC void luaR_setclassnativedata(LuauClass* classdef, uint32_t size, lua_Destructor dtor);
+
+/**
+ * Luwu builtin classes: the object a C method of `classdef` was called on, its first argument. Raises the error a
+ * Luwu method's prologue raises (luaG_selfclasserror) when that isn't an object of `classdef`.
+ */
+LUAI_FUNC LuauObject* luaR_checknativeself(lua_State* L, const LuauClass* classdef, const char* method);
+
+/**
+ * Luwu Classes (rfcs/classes): whether `fn` is a method whose prologue checks that `self` is an object of its class.
+ * An operator written without `self` (`function __sub(lhs, rhs)`) doesn't check. Neither does a C function.
+ */
+LUAI_FUNC bool luaR_methodchecksself(const TValue* fn);
+
+/**
+ * Luwu collections: sets up a generic for loop over the object at `ra` when it's a builtin container, and returns
+ * false otherwise. The loop calls neither `__iter` nor anything per step: `ra` becomes a boolean, which FORGLOOP hands
+ * to luaR_collectionnext, and `ra + 1` the container. `ra + 2` is the loop's state:
+ *  - a `Vec` or `VecDeque` gets `ra` = true and the number of entries visited, as light userdata like a table loop's
+ *    index (luaR_storagenext). `ra`'s extra field is the group size, 1 except for `v:groups(n)`, and negative for
+ *    `v:groups(n, true)`. A `groups` loop raises here when its container doesn't split into whole groups;
+ *  - an `OrderedMap` gets `ra` = false and the previous key, nil at the start. `ra`'s extra field keeps that key's
+ *    position, so a step only looks the key up when the entry there changed.
+ */
+LUAI_FUNC bool luaR_collectionprep(lua_State* L, StkId ra);
+
+/**
+ * Luwu collections: one step of a loop luaR_collectionprep set up. Writes the next key and values to the loop's `aux`
+ * variables from `ra + 3` on, nil past what it has, and updates the state in `ra + 2`, or returns false at the end. It
+ * visits what `__iter` would, and raises the same errors.
+ */
+LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra, int aux);
+
+/**
+ * Luwu collections: the builtin `bfid` (LBF_VEC_PUSH to LBF_VECDEQUE_BACK) for a method call on `arg0`, with the
+ * builtin's usual arguments. It runs the method's fast method when `arg0` is an object of the builtin class that has
+ * it, and returns -1 for anything else, so the call falls back to the method lookup.
+ */
+LUAI_FUNC int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams);
+
+// Luwu builtin classes: pops the value on top of the stack and adds it to `b` the way a constructor call in `__tostring`
+// shows it: strings quoted, everything else as `tostring` gives it
+LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
+
+// Luwu collections: adds how an error names the type of `value` to `b`: "a number", "nil", "nothing" for `none`, "a
+// bundle of 2 values", "a Vec of strings"
+LUAI_FUNC void luaR_addvaluetype(struct luaL_Strbuf* b, const TValue* value);
+// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object"
+LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
+
+// Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the
+// object's storage kind and leaves the storage member nil, and `presized` may put a size there. Native code reads light
+// userdata there as a block.
+LUAU_FORCEINLINE LuauStorage* luaR_storage(LuauObject* object)
+{
+    if ((object->storagekind & LUAR_STORAGE_CONTAINER) == 0)
+        return NULL;
+
+    const TValue* member = &luaR_members(object)[LUAR_STORAGE_MEMBER];
+    return ttislightuserdata(member) ? static_cast<LuauStorage*>(pvalue(member)) : NULL;
+}
+
+LUAU_FORCEINLINE const LuauStorage* luaR_storage(const LuauObject* object)
+{
+    return luaR_storage(const_cast<LuauObject*>(object));
+}
+
+// Luwu collections: the size of a storage block with `capacity` slots of 1 << `slotshift` bytes
+LUAU_FORCEINLINE size_t luaR_storagesize(uint32_t capacity, uint8_t slotshift)
+{
+    return offsetof(LuauStorage, items) + (size_t(capacity) << slotshift);
+}
+
+// The memory `object` holds: its allocation and its storage block (luaR_storage), if it has one
+LUAU_FORCEINLINE size_t luaR_objectmemory(const LuauObject* object)
+{
+    const LuauStorage* storage = luaR_storage(object);
+    return luaR_objectallocsize(object) + (storage ? luaR_storagesize(storage->capacity, storage->slotshift) : 0);
+}
+
+// Luwu bundles: whether `object` is a bundle
+LUAU_FORCEINLINE bool luaR_isbundle(const LuauObject* object)
+{
+    return object->storagekind == LUAR_STORAGE_BUNDLE;
+}
+
+// Luwu bundles: the key that follows a bundle's values
+LUAU_FORCEINLINE LuauBundleKey* luaR_bundlekey(LuauObject* object)
+{
+    LUAU_ASSERT(luaR_isbundle(object));
+    return reinterpret_cast<LuauBundleKey*>(luaR_members(object) + object->numberofmembers);
+}
+
+LUAU_FORCEINLINE const LuauBundleKey* luaR_bundlekey(const LuauObject* object)
+{
+    return luaR_bundlekey(const_cast<LuauObject*>(object));
+}
+
+// Luwu collections: the address of slot `slot` (not an entry's position: see luaR_storageslot)
+LUAU_FORCEINLINE char* luaR_slotaddress(LuauStorage* storage, uint32_t slot)
+{
+    return reinterpret_cast<char*>(storage->items) + (size_t(slot) << storage->slotshift);
+}
+
+// Luwu collections: the slot of the entry `offset` places from the front of a `Vec` or `VecDeque`, which may be past the
+// last entry
+LUAU_FORCEINLINE uint32_t luaR_storageslot(const LuauStorage* storage, uint32_t offset)
+{
+    LUAU_ASSERT(offset < storage->capacity);
+    return (storage->head + offset) & (storage->capacity - 1);
+}
+
+// Luwu collections: copies the entry `offset` places from the front to `out`. A payload gets the block's element tag.
+LUAU_FORCEINLINE void luaR_storageread(LuauStorage* storage, uint32_t offset, TValue* out)
+{
+    LUAU_ASSERT(offset < storage->count);
+    const char* slot = luaR_slotaddress(storage, luaR_storageslot(storage, offset));
+    switch (storage->slotshift)
+    {
+    case LUAR_SLOT_PAYLOAD:
+        memcpy(&out->value, slot, sizeof(out->value.gc));
+        out->tt = storage->elementtag;
+        break;
+    default:
+        LUAU_ASSERT(storage->slotshift == LUAR_SLOT_TVALUE);
+        // note: a plain copy, since setobj needs lgc.h
+        *out = *reinterpret_cast<const TValue*>(slot);
+        break;
+    }
+}
+
+// Luwu collections: stores `value`, which has the element type, in slot `slot`. The caller runs the GC barrier.
+LUAU_FORCEINLINE void luaR_storagewrite(LuauStorage* storage, uint32_t slot, const TValue* value)
+{
+    char* address = luaR_slotaddress(storage, slot);
+    switch (storage->slotshift)
+    {
+    case LUAR_SLOT_PAYLOAD:
+        memcpy(address, &value->value, sizeof(value->value.gc));
+        break;
+    default:
+        LUAU_ASSERT(storage->slotshift == LUAR_SLOT_TVALUE);
+        *reinterpret_cast<TValue*>(address) = *value;
+        break;
+    }
+}
+
+// Luwu collections: the string in the payload slot `slot` of a block of strings
+LUAU_FORCEINLINE TString* luaR_slotstring(LuauStorage* storage, uint32_t slot)
+{
+    LUAU_ASSERT(storage->slotshift == LUAR_SLOT_PAYLOAD && storage->elementtag == LUA_TSTRING);
+    TString* string;
+    memcpy(&string, luaR_slotaddress(storage, slot), sizeof(string));
+    return string;
+}
+
+// Luwu collections: one step of a plain loop over a `Vec` or `VecDeque`, the case of luaR_collectionnext that FORGLOOP
+// runs inline: `ra`'s extra field is 1 (`v:groups(n)` loops step in luaR_collectionnext). The loop's `aux` variables
+// get the position and the entry, and nil past them.
+LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, LuauObject* container, StkId ra, int aux)
+{
+    LUAU_ASSERT(ra->extra[0] == 1);
+    LuauStorage* storage = luaR_storage(container);
+    uint32_t visited = uint32_t(reinterpret_cast<uintptr_t>(pvalue(ra + 2)));
+    if (!storage || visited >= storage->count)
+        return false;
+
+    // Like a table loop's index, so native code can update only the low 32 bits
+    setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(visited + 1)), LU_TAG_ITERATOR);
+    setnvalue(ra + 3, double(visited + 1));
+    luaR_storageread(storage, visited, ra + 4);
+    for (int i = 2; i < aux; ++i)
+        setnilvalue(ra + 3 + i);
+    return true;
+}
+
+// Luwu collections: the length `#` gives `object` without calling `__len`, or -1 when its class has no such length. A
+// `Vec` and a `VecDeque` read their storage block, an `OrderedMap` its length field (LuauClass::lengthfield).
+LUAU_FORCEINLINE double luaR_objectlength(const LuauObject* object)
+{
+    if (object->storagekind & LUAR_STORAGE_CONTAINER)
+    {
+        const LuauStorage* storage = luaR_storage(object);
+        return storage ? double(storage->count) : 0;
+    }
+    if (luaR_isbundle(object))
+        return double(object->numberofmembers);
+
+    uint32_t field = object->lclass->lengthfield;
+    return field == LUAR_NO_LENGTH_FIELD ? -1 : nvalue(&luaR_members(object)[field]);
+}
 
 /**
  * The `__call` metamethod of every class, which constructs a class without a compiled constructor (one built from C)
@@ -464,6 +764,36 @@ LUAI_FUNC void luaR_setqualified(lua_State* L, const TValue* receiver, const TVa
 
 // Luwu Traits (rfcs/classes/traits.md): whether `classdef` implements `trait`, listed or implied through `needs`.
 LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait);
+
+// Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal
+// compares their values raw (no `__eq`), nested bundles by their values too.
+LUAI_FUNC unsigned int luaR_keyhash(const LuauObject* bundle);
+LUAI_FUNC bool luaR_keyequal(const LuauObject* a, const LuauObject* b);
+
+// Luwu bundles: whether comparing `bundle` by value could take too long, past a weight limit. Such a bundle is only equal
+// to itself.
+LUAI_FUNC bool luaR_bundletooheavy(const LuauObject* bundle);
+
+/**
+ * Luwu bundles: a new bundle of `size` values, of the class for its size. Its values are unset: fill all of them, with
+ * nothing in between that could run the collector, then call luaR_sealbundle. Raises when `size` is past
+ * LUWU_BUNDLE_LIMIT or the bundle library isn't open. `what` names the operation in that error.
+ */
+LUAI_FUNC LuauObject* luaR_newbundleuninit(lua_State* L, int size, const char* what);
+// Luwu bundles: computes the key of a bundle luaR_newbundleuninit made, once its values are set
+LUAI_FUNC void luaR_sealbundle(LuauObject* bundle);
+// Luwu bundles: the hash a bundle holding the `n` values at `values` would get, for a lookup that doesn't build it. False
+// when that bundle would be too heavy to compare by value, so it would equal no key.
+LUAI_FUNC bool luaR_bundlekeyprobe(const TValue* values, uint32_t n, unsigned int* hash);
+// Luwu bundles: whether `bundle`, a table key, equals a bundle holding the `n` values at `values` whose hash is `hash`
+LUAI_FUNC bool luaR_bundlekeyequals(const LuauObject* bundle, unsigned int hash, const TValue* values, uint32_t n);
+
+// Luwu bundles: the number of values in the bundle `value`, or -1 when it isn't a bundle
+LUAI_FUNC int luaR_bundlesize(const TValue* value);
+// Luwu bundles: `bundle[key]` into `val`, a position by number. Raises for any other key or a position out of range.
+LUAI_FUNC void luaR_getbundleposition(lua_State* L, const LuauObject* bundle, const TValue* key, StkId val);
+// Luwu bundles: raises for an assignment to a bundle, naming `with` for a position
+LUAI_FUNC l_noret luaR_bundleassignerror(lua_State* L, const TValue* key);
 
 // A member's offset is cached in its instruction's 8-bit C operand (the slot the fast paths check). A
 // larger offset doesn't fit: it is never cached, and that member is looked up by name every time.

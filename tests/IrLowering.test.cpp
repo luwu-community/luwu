@@ -27,6 +27,7 @@ LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAG(LuauCallFeedback)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 
 #define ensureVectorSize3() \
@@ -8567,6 +8568,264 @@ bb_linear_17:
   STORE_SPLIT_TVALUE %119, tnumber, %127, 0i
   INTERRUPT 10u
   RETURN R0, 0i
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "CollectionsMethodsRunInlineWithoutACall")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
+    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
+
+    // Luwu collections: a `Vec` or `VecDeque` method on an untyped receiver runs inline in the object path
+    // (translateStorageMethod). The table path stays as it is, and every slow path joins the one CALL.
+    //
+    // Expected: no CALL or FALLBACK_NAMECALL between CHECK_STORAGE and the JUMP past the call. `push` checks the element
+    // type and the room left, then stores with a barrier. The argument's parts are read from R1, which the MOVE into R4
+    // copied, and the TValue itself from R4.
+    assemblyOptions.includeOutlinedCode = true;
+
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function push(v, x)
+    v:push(x)
+end
+)",
+                   /* includeIrTypes= */ false,
+                   /* debugLevel= */ 1,
+                   /* optimizationLevel= */ 2
+               ),
+        R"(
+; function push($arg0, $arg1) line 2
+bb_bytecode_0:
+  %0 = LOAD_TVALUE R1
+  STORE_TVALUE R4, %0
+  CHECK_TAG R0, ttable, bb_fallback_3
+  %4 = LOAD_POINTER R0
+  %5 = GET_HASH_NODE_ADDR %4, 8031801u
+  JUMP_SLOT_MATCH %5, K0 ('push'), bb_5, bb_6
+bb_5:
+  STORE_POINTER R3, %4
+  STORE_TAG R3, ttable
+  %9 = LOAD_TVALUE %5, 0i
+  STORE_TVALUE R2, %9
+  JUMP bb_1
+bb_6:
+  CHECK_NODE_NO_NEXT %5, bb_fallback_2
+  %13 = TRY_CALL_FASTGETTM %4, 0i, bb_fallback_2
+  %14 = LOAD_TAG %13
+  CHECK_TAG %14, ttable, bb_fallback_2
+  %16 = LOAD_POINTER %13
+  %17 = GET_SLOT_NODE_ADDR %16, 1u, K0 ('push')
+  CHECK_SLOT_MATCH %17, K0 ('push'), bb_fallback_2
+  %19 = LOAD_POINTER R0
+  STORE_POINTER R3, %19
+  STORE_TAG R3, ttable
+  %22 = LOAD_TVALUE %17, 0i
+  STORE_TVALUE R2, %22
+  JUMP bb_1
+bb_1:
+  INTERRUPT 3u
+  SET_SAVEDPC 5u
+  CALL R2, 2i, 0i
+  JUMP bb_4
+bb_4:
+  INTERRUPT 5u
+  RETURN R0, 0i
+bb_fallback_3:
+  CHECK_TAG R0, tobject, bb_fallback_2
+  %27 = LOAD_POINTER R0
+  CHECK_STORAGE %27, 1i, bb_fallback_7
+  %29 = LOAD_POINTER R0
+  %30 = LOAD_STORAGE %29
+  %31 = LOAD_STORAGE_INT %30, 12i
+  %32 = BITAND_UINT %31, 255i
+  JUMP_CMP_INT %32, 4i, eq, bb_fallback_9, bb_fallback_8
+bb_fallback_8:
+  %34 = LOAD_POINTER R0
+  %35 = LOAD_STORAGE %34
+  %36 = LOAD_TAG R1
+  %37 = LOAD_POINTER R1
+  CHECK_STORAGE_ELEMENT %35, %36, %37, bb_fallback_2
+  %39 = LOAD_STORAGE_INT %35, 16i
+  CHECK_CMP_INT %39, 0i, eq, bb_fallback_2
+  %41 = LOAD_STORAGE_INT %35, 0i
+  %42 = LOAD_STORAGE_INT %35, 4i
+  CHECK_CMP_INT %41, %42, u_lt, bb_fallback_2
+  %44 = LOAD_TVALUE R4
+  STORE_STORAGE_PAYLOAD %35, %41, %44
+  %46 = ADD_INT %41, 1i
+  STORE_STORAGE_INT %35, 0i, %46
+  JUMP bb_fallback_10
+bb_fallback_9:
+  %49 = LOAD_POINTER R0
+  %50 = LOAD_STORAGE %49
+  %51 = LOAD_TAG R1
+  %52 = LOAD_POINTER R1
+  CHECK_STORAGE_ELEMENT %50, %51, %52, bb_fallback_2
+  %54 = LOAD_STORAGE_INT %50, 0i
+  %55 = LOAD_STORAGE_INT %50, 4i
+  CHECK_CMP_INT %54, %55, u_lt, bb_fallback_2
+  %57 = GET_STORAGE_ENTRY_ADDR %50, %54
+  %58 = LOAD_TVALUE R4
+  STORE_TVALUE %57, %58
+  %60 = ADD_INT %54, 1i
+  STORE_STORAGE_INT %50, 0i, %60
+  JUMP bb_fallback_10
+bb_fallback_10:
+  %63 = LOAD_POINTER R0
+  BARRIER_OBJ %63, R1, undef
+  JUMP bb_4
+bb_fallback_7:
+  %66 = LOAD_POINTER R0
+  %67 = TRY_OBJECT_NAMECALL_ADDR %66, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %66
+  STORE_TAG R3, tobject
+  %70 = LOAD_TVALUE %67
+  STORE_TVALUE R2, %70
+  JUMP bb_1
+bb_fallback_2:
+  FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
+  JUMP bb_1
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "CollectionMethodBuiltinsRunInline")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+
+    // Luwu collections: `v:at(i)` is the builtin's FASTCALL2 on an untyped receiver. The builtin reads the entry inline
+    // from the storage block after checking for a `Vec` or `VecDeque`, and anything else falls back to the NAMECALL.
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function at(v, i)
+    return v:at(i)
+end
+)",
+                   /* includeIrTypes= */ false,
+                   /* debugLevel= */ 1,
+                   /* optimizationLevel= */ 2
+               ),
+        R"(
+; function at($arg0, $arg1) line 2
+bb_bytecode_0:
+  implicit CHECK_SAFE_ENV exit(0)
+  CHECK_TAG R0, tobject, bb_fallback_1
+  %3 = LOAD_POINTER R0
+  CHECK_STORAGE %3, 3i, bb_fallback_1
+  %6 = LOAD_STORAGE %3
+  CHECK_TAG R1, tnumber, bb_fallback_1
+  %9 = LOAD_DOUBLE R1
+  %10 = TRY_NUM_TO_INDEX %9, bb_fallback_1
+  %11 = SUB_INT %10, 1i
+  %12 = LOAD_STORAGE_INT %6, 0i
+  CHECK_CMP_INT %11, %12, u_lt, bb_fallback_1
+  COPY_STORAGE_ENTRY R2, %6, %11
+  ADJUST_STACK_TO_REG R2, 1i
+  JUMP bb_2
+bb_2:
+  INTERRUPT 6u
+  RETURN R2, -1i
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "CollectionsFastMethodsRunWithoutACall")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
+    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
+
+    // Luwu collections: a method with an interpreter fast method, like `OrderedMap:get`, runs it through INVOKE_FAST_METHOD
+    // in the untyped receiver's object path. When there's none for the receiver, or it bails, the generic object path and
+    // the CALL follow. `get` is a `Vec` and `VecDeque` method too, so the inline storage read comes first.
+    assemblyOptions.includeOutlinedCode = true;
+
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function get(m, k)
+    return m:get(k)
+end
+)",
+                   /* includeIrTypes= */ false,
+                   /* debugLevel= */ 1,
+                   /* optimizationLevel= */ 2
+               ),
+        R"(
+; function get($arg0, $arg1) line 2
+bb_bytecode_0:
+  %0 = LOAD_TVALUE R1
+  STORE_TVALUE R4, %0
+  CHECK_TAG R0, ttable, bb_fallback_3
+  %4 = LOAD_POINTER R0
+  %5 = GET_HASH_NODE_ADDR %4, 223071u
+  JUMP_SLOT_MATCH %5, K0 ('get'), bb_5, bb_6
+bb_5:
+  STORE_POINTER R3, %4
+  STORE_TAG R3, ttable
+  %9 = LOAD_TVALUE %5, 0i
+  STORE_TVALUE R2, %9
+  JUMP bb_1
+bb_6:
+  CHECK_NODE_NO_NEXT %5, bb_fallback_2
+  %13 = TRY_CALL_FASTGETTM %4, 0i, bb_fallback_2
+  %14 = LOAD_TAG %13
+  CHECK_TAG %14, ttable, bb_fallback_2
+  %16 = LOAD_POINTER %13
+  %17 = GET_SLOT_NODE_ADDR %16, 1u, K0 ('get')
+  CHECK_SLOT_MATCH %17, K0 ('get'), bb_fallback_2
+  %19 = LOAD_POINTER R0
+  STORE_POINTER R3, %19
+  STORE_TAG R3, ttable
+  %22 = LOAD_TVALUE %17, 0i
+  STORE_TVALUE R2, %22
+  JUMP bb_1
+bb_1:
+  INTERRUPT 3u
+  SET_SAVEDPC 4u
+  CALL R2, 2i, -1i
+  JUMP bb_4
+bb_4:
+  INTERRUPT 4u
+  RETURN R2, -1i
+bb_fallback_3:
+  CHECK_TAG R0, tobject, bb_fallback_2
+  %27 = LOAD_POINTER R0
+  CHECK_STORAGE %27, 3i, bb_fallback_8
+  %29 = LOAD_POINTER R0
+  %30 = LOAD_STORAGE %29
+  CHECK_TAG R1, tnumber, bb_fallback_2
+  %33 = LOAD_DOUBLE R1
+  %34 = TRY_NUM_TO_INDEX %33, bb_fallback_2
+  %35 = SUB_INT %34, 1i
+  %36 = LOAD_STORAGE_INT %30, 0i
+  CHECK_CMP_INT %35, %36, u_lt, bb_fallback_2
+  COPY_STORAGE_ENTRY R2, %30, %35
+  ADJUST_STACK_TO_REG R2, 1i
+  JUMP bb_4
+bb_fallback_8:
+  %41 = LOAD_POINTER R0
+  %42 = INVOKE_FAST_METHOD %41, 1u, R2, 1i, -1i
+  CHECK_CMP_INT %42, 0i, ge, bb_fallback_7
+  ADJUST_STACK_TO_REG R2, %42
+  JUMP bb_4
+bb_fallback_7:
+  %46 = LOAD_POINTER R0
+  %47 = TRY_OBJECT_NAMECALL_ADDR %46, 1u, K0 ('get'), bb_fallback_2
+  STORE_POINTER R3, %46
+  STORE_TAG R3, tobject
+  %50 = LOAD_TVALUE %47
+  STORE_TVALUE R2, %50
+  JUMP bb_1
+bb_fallback_2:
+  FALLBACK_NAMECALL 1u, R2, R0, K0 ('get')
+  JUMP bb_1
 )"
     );
 }

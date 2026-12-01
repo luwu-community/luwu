@@ -18,6 +18,7 @@
 #include "lgc.h"
 
 LUAU_FASTFLAG(LuauCIProto)
+LUAU_FASTFLAG(LuwuClasses)
 
 namespace Luau
 {
@@ -25,6 +26,9 @@ namespace CodeGen
 {
 namespace X64
 {
+
+// Luwu collections: where a `Vec`'s or `VecDeque`'s storage member is in the object
+static const int kStorageMemberOffset = int(LUAR_OBJECT_MEMBERS_OFFSET + LUAR_STORAGE_MEMBER * sizeof(TValue));
 
 IrLoweringX64::IrLoweringX64(LogBuilder* logger, AssemblyBuilderX64& build, ModuleHelpers& helpers, IrFunction& function, LoweringStats* stats)
     : logger(logger)
@@ -2290,6 +2294,19 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         // Skipping high register bits clear, only consumer is CHECK_FASTCALL_RES which doesn't read them
         break;
     }
+    case IrCmd::INVOKE_FAST_METHOD:
+    {
+        IrCallWrapperX64 callWrap(regs, build, index);
+        callWrap.addArgument(SizeX64::qword, rState);
+        callWrap.addArgument(SizeX64::qword, regOp(OP_A(inst)), OP_A(inst));
+        callWrap.addArgument(SizeX64::dword, uintOp(OP_B(inst)));
+        callWrap.addArgument(SizeX64::dword, vmRegOp(OP_C(inst)));
+        callWrap.addArgument(SizeX64::dword, intOp(OP_D(inst)));
+        callWrap.addArgument(SizeX64::dword, intOp(OP_E(inst)));
+        callWrap.call(qword[rNativeContext + offsetof(NativeContext, invokeFastMethod)]);
+        inst.regX64 = regs.takeReg(eax, index);
+        break;
+    }
     case IrCmd::CHECK_FASTCALL_RES:
     {
         RegisterX64 res = regOp(OP_A(inst));
@@ -2734,6 +2751,104 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         break;
     }
+    case IrCmd::CHECK_STORAGE:
+    {
+        // Luwu collections: the object's storage kind, then light userdata in its storage member, which only a block
+        // gives it
+        RegisterX64 object = regOp(OP_A(inst));
+        int kind = intOp(OP_B(inst));
+        Label fresh;
+        if (kind == LUAR_STORAGE_CONTAINER)
+        {
+            build.test(byte[object + offsetof(LuauObject, storagekind)], uint8_t(LUAR_STORAGE_CONTAINER));
+            jumpOrAbortOnUndefNoFinalize(ConditionX64::Zero, OP_C(inst), index, next, fresh);
+        }
+        else
+        {
+            build.cmp(byte[object + offsetof(LuauObject, storagekind)], uint8_t(kind));
+            jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_C(inst), index, next, fresh);
+        }
+        build.cmp(dword[object + kStorageMemberOffset + offsetof(TValue, tt)], LUA_TLIGHTUSERDATA);
+        jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_C(inst), index, next, fresh);
+        finalizeTargetLabel(OP_C(inst), index, fresh);
+        break;
+    }
+    case IrCmd::LOAD_STORAGE:
+        inst.regX64 = regs.allocRegOrReuse(SizeX64::qword, index, {OP_A(inst)});
+        build.mov(inst.regX64, qword[regOp(OP_A(inst)) + kStorageMemberOffset + offsetof(TValue, value)]);
+        break;
+    case IrCmd::LOAD_STORAGE_INT:
+        inst.regX64 = regs.allocReg(SizeX64::dword, index);
+        build.mov(inst.regX64, dword[regOp(OP_A(inst)) + intOp(OP_B(inst))]);
+        break;
+    case IrCmd::STORE_STORAGE_INT:
+        if (OP_C(inst).kind == IrOpKind::Constant)
+            build.mov(dword[regOp(OP_A(inst)) + intOp(OP_B(inst))], intOp(OP_C(inst)));
+        else
+            build.mov(dword[regOp(OP_A(inst)) + intOp(OP_B(inst))], regOp(OP_C(inst)));
+        break;
+    case IrCmd::GET_STORAGE_ENTRY_ADDR:
+    {
+        // Luwu collections: items[(head + B) & (capacity - 1)]
+        RegisterX64 storage = regOp(OP_A(inst));
+        ScopedRegX64 mask{regs, SizeX64::dword};
+        inst.regX64 = regs.allocReg(SizeX64::qword, index);
+
+        emitStorageSlot(inst.regX64, storage, OP_B(inst), mask.reg);
+        build.shl(inst.regX64, kTValueSizeLog2);
+        build.lea(inst.regX64, addr[inst.regX64 + storage + int32_t(offsetof(LuauStorage, items))]);
+        break;
+    }
+    case IrCmd::COPY_STORAGE_ENTRY:
+    {
+        RegisterX64 storage = regOp(OP_B(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 temp{regs, SizeX64::qword};
+        ScopedRegX64 fp{regs, SizeX64::xmmword};
+
+        emitStorageSlot(slot.reg, storage, OP_C(inst), temp.reg);
+        emitCopyStorageEntry(build, vmRegOp(OP_A(inst)), storage, slot.reg, temp.reg, fp.reg);
+        break;
+    }
+    case IrCmd::STORE_STORAGE_PAYLOAD:
+    {
+        // Luwu collections: the low 8 bytes of a TValue are its value
+        RegisterX64 storage = regOp(OP_A(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 mask{regs, SizeX64::dword};
+
+        emitStorageSlot(slot.reg, storage, OP_B(inst), mask.reg);
+        build.shl(slot.reg, LUAR_SLOT_PAYLOAD);
+        build.vmovsd(qword[storage + slot.reg + int32_t(offsetof(LuauStorage, items))], regOp(OP_C(inst)));
+        break;
+    }
+    case IrCmd::CHECK_STORAGE_ELEMENT:
+    {
+        // Luwu collections: the tag matches the element tag, and an object's class the element class
+        RegisterX64 storage = regOp(OP_A(inst));
+        Label fresh;
+        Label matched;
+        ScopedRegX64 tmp{regs, SizeX64::qword};
+
+        if (OP_B(inst).kind == IrOpKind::Constant)
+            build.mov(dwordReg(tmp.reg), tagOp(OP_B(inst)));
+        else
+            build.mov(dwordReg(tmp.reg), regOp(OP_B(inst)));
+        build.cmp(byte[storage + offsetof(LuauStorage, elementtag)], byteReg(tmp.reg));
+        jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_D(inst), index, next, fresh);
+
+        if (OP_B(inst).kind != IrOpKind::Constant || tagOp(OP_B(inst)) == LUA_TOBJECT)
+        {
+            build.cmp(dwordReg(tmp.reg), LUA_TOBJECT);
+            build.jcc(ConditionX64::NotEqual, matched);
+            build.mov(tmp.reg, qword[regOp(OP_C(inst)) + offsetof(LuauObject, lclass)]);
+            build.cmp(tmp.reg, qword[storage + offsetof(LuauStorage, elementclass)]);
+            jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_D(inst), index, next, fresh);
+            build.setLabel(matched);
+        }
+        finalizeTargetLabel(OP_D(inst), index, fresh);
+        break;
+    }
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
     {
@@ -3096,6 +3211,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         break;
     case IrCmd::FORGLOOP_FALLBACK:
     {
+        // Luwu collections: a `Vec` or `VecDeque` steps inline
+        if (FFlag::LuwuClasses)
+            emitInstForGLoopStorage(regs, build, vmRegOp(OP_A(inst)), intOp(OP_B(inst)), labelOp(OP_C(inst)), labelOp(OP_D(inst)));
+
         IrCallWrapperX64 callWrap(regs, build, index);
         callWrap.addArgument(SizeX64::qword, rState);
         callWrap.addArgument(SizeX64::dword, vmRegOp(OP_A(inst)));
@@ -3255,6 +3374,9 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         break;
     case IrCmd::FALLBACK_NEWCLASSMEMBER:
         emitFallback(regs, build, offsetof(NativeContext, executeNEWCLASSMEMBER), uintOp(OP_A(inst)));
+        break;
+    case IrCmd::FALLBACK_TABLEBUNDLE:
+        emitFallback(regs, build, offsetof(NativeContext, executeTABLEBUNDLE), uintOp(OP_A(inst)));
         break;
     case IrCmd::FALLBACK_GETQUALIFIED:
         emitFallback(regs, build, offsetof(NativeContext, executeGETQUALIFIED), uintOp(OP_A(inst)));
@@ -4556,6 +4678,20 @@ RegisterX64 IrLoweringX64::regOp(IrOp op)
 
     CODEGEN_ASSERT(inst.regX64 != noreg);
     return inst.regX64;
+}
+
+// Luwu collections: `slot` = (head + offset) & (capacity - 1) of the storage block in `storage`, zero-extended.
+// `mask` is a scratch register.
+void IrLoweringX64::emitStorageSlot(RegisterX64 slot, RegisterX64 storage, IrOp offset, RegisterX64 mask)
+{
+    build.mov(dwordReg(slot), dword[storage + offsetof(LuauStorage, head)]);
+    if (offset.kind == IrOpKind::Constant)
+        build.add(dwordReg(slot), intOp(offset));
+    else
+        build.add(dwordReg(slot), regOp(offset));
+    build.mov(dwordReg(mask), dword[storage + offsetof(LuauStorage, capacity)]);
+    build.dec(dwordReg(mask));
+    build.and_(dwordReg(slot), dwordReg(mask));
 }
 
 OperandX64 IrLoweringX64::bufferAddrOp(IrOp bufferOp, IrOp indexOp, uint8_t tag)

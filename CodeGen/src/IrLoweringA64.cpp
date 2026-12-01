@@ -22,6 +22,9 @@ namespace CodeGen
 namespace A64
 {
 
+// Luwu collections: where a `Vec`'s or `VecDeque`'s storage member is in the object
+static const int kStorageMemberOffset = int(LUAR_OBJECT_MEMBERS_OFFSET + LUAR_STORAGE_MEMBER * sizeof(TValue));
+
 inline ConditionA64 getConditionFP(IrCondition cond)
 {
     switch (cond)
@@ -2891,6 +2894,155 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             emitAbort(build, abort);
         break;
     }
+    case IrCmd::INVOKE_FAST_METHOD:
+    {
+        RegisterA64 object = regOp(OP_A(inst)); // note: we need to call regOp before spill so that we don't do redundant reloads
+        regs.spill(index, {object});
+        build.mov(x1, object);
+        build.mov(x0, rState);
+        build.mov(w2, uintOp(OP_B(inst)));
+        build.mov(w3, vmRegOp(OP_C(inst)));
+        build.mov(w4, intOp(OP_D(inst)));
+        build.mov(w5, intOp(OP_E(inst)));
+        build.ldr(x6, mem(rNativeContext, offsetof(NativeContext, invokeFastMethod)));
+        build.blr(x6);
+        inst.regA64 = regs.takeReg(w0, index);
+        break;
+    }
+    case IrCmd::CHECK_STORAGE:
+    {
+        // Luwu collections: see the X64 lowering
+        Label fresh; // used when guard aborts execution or jumps to a VM exit
+        Label& fail = getTargetLabel(OP_C(inst), index, fresh);
+        RegisterA64 object = regOp(OP_A(inst));
+        RegisterA64 temp = regs.allocTemp(KindA64::w);
+        int kind = intOp(OP_B(inst));
+
+        build.ldrb(temp, mem(object, offsetof(LuauObject, storagekind)));
+        if (kind == LUAR_STORAGE_CONTAINER)
+        {
+            build.tst(temp, uint32_t(LUAR_STORAGE_CONTAINER));
+            build.b(ConditionA64::Equal, fail);
+        }
+        else
+        {
+            build.cmp(temp, uint16_t(kind));
+            build.b(ConditionA64::NotEqual, fail);
+        }
+        build.ldr(temp, mem(object, kStorageMemberOffset + offsetof(TValue, tt)));
+        build.cmp(temp, uint16_t(LUA_TLIGHTUSERDATA));
+        build.b(ConditionA64::NotEqual, fail);
+        finalizeTargetLabel(OP_C(inst), index, fresh);
+        break;
+    }
+    case IrCmd::LOAD_STORAGE:
+        inst.regA64 = regs.allocReuse(KindA64::x, index, {OP_A(inst)});
+        build.ldr(inst.regA64, mem(regOp(OP_A(inst)), kStorageMemberOffset + offsetof(TValue, value)));
+        break;
+    case IrCmd::LOAD_STORAGE_INT:
+        inst.regA64 = regs.allocReg(KindA64::w, index);
+        build.ldr(inst.regA64, mem(regOp(OP_A(inst)), intOp(OP_B(inst))));
+        break;
+    case IrCmd::STORE_STORAGE_INT:
+    {
+        AddressA64 addr = mem(regOp(OP_A(inst)), intOp(OP_B(inst)));
+        if (OP_C(inst).kind == IrOpKind::Constant && intOp(OP_C(inst)) == 0)
+            build.str(wzr, addr);
+        else
+            build.str(tempInt(OP_C(inst)), addr);
+        break;
+    }
+    case IrCmd::GET_STORAGE_ENTRY_ADDR:
+    {
+        // Luwu collections: items[(head + B) & (capacity - 1)]
+        RegisterA64 storage = regOp(OP_A(inst));
+        RegisterA64 slot = regs.allocTemp(KindA64::w);
+        RegisterA64 mask = regs.allocTemp(KindA64::w);
+        inst.regA64 = regs.allocReg(KindA64::x, index);
+
+        emitStorageSlot(slot, storage, OP_B(inst), mask);
+        build.add(inst.regA64, storage, slot, kTValueSizeLog2); // implicit uxtw
+        build.add(inst.regA64, inst.regA64, uint16_t(offsetof(LuauStorage, items)));
+        break;
+    }
+    case IrCmd::COPY_STORAGE_ENTRY:
+    {
+        // Luwu collections: see the X64 lowering (emitCopyStorageEntry)
+        RegisterA64 storage = regOp(OP_B(inst));
+        RegisterA64 slot = regs.allocTemp(KindA64::w);
+        RegisterA64 temp = regs.allocTemp(KindA64::w);
+        RegisterA64 address = regs.allocTemp(KindA64::x);
+        RegisterA64 value = regs.allocTemp(KindA64::x);
+        RegisterA64 boxed = regs.allocTemp(KindA64::q);
+        Label payload;
+        Label done;
+
+        emitStorageSlot(slot, storage, OP_C(inst), temp);
+        build.add(address, storage, uint16_t(offsetof(LuauStorage, items)));
+        build.ldrb(temp, mem(storage, offsetof(LuauStorage, slotshift)));
+        build.cmp(temp, uint16_t(LUAR_SLOT_TVALUE));
+        build.b(ConditionA64::NotEqual, payload);
+        build.add(address, address, slot, kTValueSizeLog2); // implicit uxtw
+        build.ldr(boxed, mem(address));
+        build.str(boxed, tempAddr(OP_A(inst), 0));
+        build.b(done);
+
+        build.setLabel(payload);
+        build.add(address, address, slot, LUAR_SLOT_PAYLOAD); // implicit uxtw
+        build.ldr(value, mem(address));
+        build.str(value, tempAddr(OP_A(inst), offsetof(TValue, value)));
+        build.ldrb(temp, mem(storage, offsetof(LuauStorage, elementtag)));
+        build.str(temp, tempAddr(OP_A(inst), offsetof(TValue, tt)));
+        build.setLabel(done);
+        break;
+    }
+    case IrCmd::STORE_STORAGE_PAYLOAD:
+    {
+        // Luwu collections: the low 8 bytes of a TValue are its value
+        RegisterA64 storage = regOp(OP_A(inst));
+        RegisterA64 slot = regs.allocTemp(KindA64::w);
+        RegisterA64 mask = regs.allocTemp(KindA64::w);
+        RegisterA64 address = regs.allocTemp(KindA64::x);
+
+        emitStorageSlot(slot, storage, OP_B(inst), mask);
+        build.add(address, storage, uint16_t(offsetof(LuauStorage, items)));
+        build.add(address, address, slot, LUAR_SLOT_PAYLOAD); // implicit uxtw
+        build.str(castReg(KindA64::d, regOp(OP_C(inst))), mem(address));
+        break;
+    }
+    case IrCmd::CHECK_STORAGE_ELEMENT:
+    {
+        // Luwu collections: see the X64 lowering
+        Label fresh; // used when guard aborts execution or jumps to a VM exit
+        Label& fail = getTargetLabel(OP_D(inst), index, fresh);
+        Label matched;
+        RegisterA64 storage = regOp(OP_A(inst));
+        RegisterA64 temp = regs.allocTemp(KindA64::w);
+        RegisterA64 lclass = regs.allocTemp(KindA64::x);
+        RegisterA64 expected = regs.allocTemp(KindA64::x);
+        bool knownNotObject = OP_B(inst).kind == IrOpKind::Constant && tagOp(OP_B(inst)) != LUA_TOBJECT;
+
+        build.ldrb(temp, mem(storage, offsetof(LuauStorage, elementtag)));
+        if (OP_B(inst).kind == IrOpKind::Constant)
+            build.cmp(temp, uint16_t(tagOp(OP_B(inst))));
+        else
+            build.cmp(temp, regOp(OP_B(inst)));
+        build.b(ConditionA64::NotEqual, fail);
+
+        if (!knownNotObject)
+        {
+            build.cmp(temp, uint16_t(LUA_TOBJECT));
+            build.b(ConditionA64::NotEqual, matched);
+            build.ldr(lclass, mem(regOp(OP_C(inst)), offsetof(LuauObject, lclass)));
+            build.ldr(expected, mem(storage, offsetof(LuauStorage, elementclass)));
+            build.cmp(lclass, expected);
+            build.b(ConditionA64::NotEqual, fail);
+            build.setLabel(matched);
+        }
+
+        finalizeTargetLabel(OP_D(inst), index, fresh);
+        break;
+    }
     case IrCmd::OBJECT_MEMBER_ADDR:
     {
         // See the X64 lowering: proven or freshly allocated object, constant offset, no check of any kind and no branch.
@@ -3605,6 +3757,14 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         regs.spill(index);
         emitFallback(build, offsetof(NativeContext, executeGETQUALIFIED), uintOp(OP_A(inst)));
+        break;
+    case IrCmd::FALLBACK_TABLEBUNDLE:
+        CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
+        CODEGEN_ASSERT(OP_C(inst).kind == IrOpKind::VmReg);
+        CODEGEN_ASSERT(OP_D(inst).kind == IrOpKind::VmReg);
+
+        regs.spill(index);
+        emitFallback(build, offsetof(NativeContext, executeTABLEBUNDLE), uintOp(OP_A(inst)));
         break;
     case IrCmd::FALLBACK_SETQUALIFIED:
         CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
@@ -4732,6 +4892,17 @@ AddressA64 IrLoweringA64::tempAddr(IrOp op, int offset, RegisterA64 tempStorage)
         CODEGEN_ASSERT(!"Unsupported instruction form");
         return noreg;
     }
+}
+
+// Luwu collections: `slot` = (head + offset) & (capacity - 1) of the storage block in `storage`. `mask` is a scratch
+// register.
+void IrLoweringA64::emitStorageSlot(RegisterA64 slot, RegisterA64 storage, IrOp offset, RegisterA64 mask)
+{
+    build.ldr(slot, mem(storage, offsetof(LuauStorage, head)));
+    build.add(slot, slot, tempInt(offset));
+    build.ldr(mask, mem(storage, offsetof(LuauStorage, capacity)));
+    build.sub(mask, mask, uint16_t(1));
+    build.and_(slot, slot, mask);
 }
 
 AddressA64 IrLoweringA64::tempAddrBuffer(IrOp bufferOp, IrOp indexOp, uint8_t tag)

@@ -2151,6 +2151,13 @@ void BytecodeBuilder::validateInstructions() const
             VREG(LUAU_INSN_B(insn));
             break;
 
+        case LOP_GETTABLEBUNDLE:
+        case LOP_SETTABLEBUNDLE:
+            VREG(LUAU_INSN_A(insn));
+            VREG(LUAU_INSN_B(insn));
+            VREGRANGE(LUAU_INSN_C(insn), int(insns[i + 1]));
+            break;
+
         default:
             LUAU_ASSERT(!"Unsupported opcode");
         }
@@ -3057,6 +3064,15 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         static const char* const kForms[] = {"ITER_ARRAY", "ITER_HASH", "RANGE_ARRAY", "RANGE_HASH", "TRIM"};
         LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_PRESIZE_TRIM);
         formatAppend(result, "PRESIZETABLE R%d R%d %s\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), kForms[LUAU_INSN_C(insn)]);
+        break;
+    }
+
+    case LOP_GETTABLEBUNDLE:
+    case LOP_SETTABLEBUNDLE:
+    {
+        const char* name = LUAU_INSN_OP(insn) == LOP_GETTABLEBUNDLE ? "GETTABLEBUNDLE" : "SETTABLEBUNDLE";
+        formatAppend(result, "%s R%d R%d R%d %d\n", name, LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn), int(*code));
+        code++;
         break;
     }
 

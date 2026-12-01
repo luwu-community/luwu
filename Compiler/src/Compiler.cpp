@@ -4,6 +4,7 @@
 #include "Luau/Ast.h"
 #include "Luau/BytecodeBuilder.h"
 #include "Luau/BytecodeUtils.h"
+#include "Luau/CollectionMethods.h"
 #include "Luau/Common.h"
 #include "Luau/Parser.h"
 #include "Luau/InsertionOrderedMap.h"
@@ -64,6 +65,8 @@ LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAGVARIABLE(LuauEmitCallFeedback)
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAGVARIABLE(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuStringExtensions)
@@ -4626,6 +4629,166 @@ struct Compiler
         }
     }
 
+    // Luwu collections: the `.(key, value)` bundles an `OrderedMap(...)` call builds for its entries, passed as its
+    // arguments or as the items of a list literal. Empty when the call passes anything else.
+    std::vector<AstExprCall*> orderedMapEntryBundles(AstExprCall* expr)
+    {
+        if (!FFlag::DebugLuwuBuiltinClasses || expr->self)
+            return {};
+
+        Builtin builtin = getBuiltin(expr->func, globals, variables);
+        if (!builtin.isMethod("collections", "OrderedMap"))
+            return {};
+
+        std::vector<AstExpr*> entries(expr->args.begin(), expr->args.end());
+        AstExprTable* list = expr->args.size == 1 ? expr->args.data[0]->as<AstExprTable>() : nullptr;
+        if (list)
+        {
+            entries.clear();
+            for (const AstExprTable::Item& item : list->items)
+            {
+                if (item.kind != AstExprTable::Item::Kind::List)
+                    return {};
+                entries.push_back(item.value);
+            }
+        }
+
+        std::vector<AstExprCall*> bundles;
+        for (AstExpr* entry : entries)
+        {
+            if (bundleConstructionSize(entry) != 2)
+                return {};
+            bundles.push_back(entry->as<AstExprCall>());
+        }
+        return bundles;
+    }
+
+    // Luwu collections: `OrderedMap(.(k, v), ...)` and `OrderedMap({ .(k, v), ... })` compile to `OrderedMap()` and a
+    // `set` call per entry, so neither the bundles nor the list are built
+    bool tryCompileOrderedMapFromBundles(AstExprCall* expr, uint8_t target)
+    {
+        if (options.optimizationLevel < 1)
+            return false;
+
+        std::vector<AstExprCall*> bundles = orderedMapEntryBundles(expr);
+        if (bundles.empty())
+            return false;
+
+        RegScope rs(this);
+        uint8_t map = allocReg(expr, 1u);
+        compileExprTemp(expr->func, map);
+        bytecode.emitABC(LOP_CALL, map, 1, 2);
+
+        BytecodeBuilder::StringRef setName = sref(AstName("set"));
+        int32_t setId = bytecode.addConstantString(setName);
+        if (setId < 0)
+            CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+
+        for (AstExprCall* bundle : bundles)
+        {
+            RegScope entryScope(this);
+            uint8_t regs = allocReg(bundle, 4u);
+            compileExprTempTop(bundle->args.data[0], uint8_t(regs + 2));
+            compileExprTempTop(bundle->args.data[1], uint8_t(regs + 3));
+
+            setDebugLine(bundle);
+            bytecode.emitABC(LOP_NAMECALL, regs, map, uint8_t(BytecodeBuilder::getStringHash(setName)));
+            bytecode.emitAux(setId);
+            bytecode.emitABC(LOP_CALL, regs, 4, 1);
+        }
+
+        bytecode.emitABC(LOP_MOVE, target, map, 0);
+        return true;
+    }
+
+    // Luwu collections: the builtin to try first for `x:name(...)` when `name` is a `Vec` or `VecDeque` method taking the
+    // call's argument count (Luau/CollectionMethods.h), or -1
+    int collectionMethodBuiltin(AstExprCall* expr)
+    {
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        if (!FFlag::DebugLuwuBuiltinClasses || !method || method->qualifiedTrait || method->selfQualified)
+            return -1;
+
+        const CollectionMethod* collectionMethod = findCollectionMethod(method->index.value);
+        bool argsFit = collectionMethod && int(expr->args.size) == collectionMethod->params &&
+                       (expr->args.size == 0 || !isExprMultRet(expr->args.data[expr->args.size - 1]));
+        return argsFit ? collectionMethod->bfid : -1;
+    }
+
+    // `x:name(...)` as the fastcall of the builtin `bfid`, with the method call as its fallback. The builtin runs only for
+    // the receivers it was made for, so anything else reaches the NAMECALL and runs its own `name`. The fastcall reads its
+    // operands from the registers it names, since the receiver isn't in the call's first argument register until NAMECALL
+    // has run.
+    void compileMethodFastcall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop, bool multRet, uint8_t regs, int bfid)
+    {
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        LUAU_ASSERT(method && expr->args.size <= 2);
+
+        size_t operandCount = expr->args.size + 1;
+        bool secondIsConstant = operandCount == 2 && isConstant(expr->args.data[0]);
+        LuauOpcode opc = fastcallOpcode(operandCount, secondIsConstant);
+
+        uint8_t selfreg = regs;
+        if (int reg = getExprLocalReg(method->expr); reg >= 0)
+            selfreg = uint8_t(reg);
+        else
+            compileExprTempTop(method->expr, regs);
+
+        uint32_t operands[3] = {selfreg, 0, 0};
+        for (size_t i = 0; i < expr->args.size; ++i)
+        {
+            AstExpr* arg = expr->args.data[i];
+
+            if (opc == LOP_FASTCALL2K)
+            {
+                int32_t cid = getConstantIndex(arg);
+                if (cid < 0)
+                    CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+                operands[i + 1] = cid;
+            }
+            else if (int reg = getExprLocalReg(arg); reg >= 0)
+            {
+                operands[i + 1] = uint8_t(reg);
+            }
+            else
+            {
+                operands[i + 1] = uint8_t(regs + 2 + i);
+                compileExprTempTop(arg, uint8_t(operands[i + 1]));
+            }
+        }
+
+        if (bytecode.needsDebugRemarks())
+            bytecode.addDebugRemark("builtin method %s/%d", method->index.value, int(operandCount));
+
+        size_t fastcallLabel = bytecode.emitLabel();
+        emitFastcallN(opc, bfid, operands);
+
+        // the fallback: the arguments where CALL expects them after the receiver, then the method lookup
+        for (size_t i = 0; i < expr->args.size; ++i)
+        {
+            uint8_t argReg = uint8_t(regs + 2 + i);
+
+            if (opc == LOP_FASTCALL2K)
+                emitLoadK(argReg, operands[i + 1]);
+            else if (operands[i + 1] != argReg)
+                bytecode.emitABC(LOP_MOVE, argReg, uint8_t(operands[i + 1]), 0);
+        }
+
+        emitNamecall(method, regs, selfreg);
+
+        size_t callLabel = bytecode.emitLabel();
+        if (!bytecode.patchSkipC(fastcallLabel, callLabel))
+            CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
+
+        bytecode.emitABC(LOP_CALL, regs, uint8_t(operandCount + 1), multRet ? 0 : uint8_t(targetCount + 1));
+
+        if (!targetTop)
+        {
+            for (size_t i = 0; i < targetCount; ++i)
+                bytecode.emitABC(LOP_MOVE, uint8_t(target + i), uint8_t(regs + i), 0);
+        }
+    }
+
     void compileExprCall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop = false, bool multRet = false)
     {
         LUAU_ASSERT(targetCount < 255);
@@ -4680,6 +4843,9 @@ struct Compiler
             if (tryCompileNewObject(expr, target))
                 return;
         }
+
+        if (!expr->self && !multRet && targetCount == 1 && tryCompileOrderedMapFromBundles(expr, target))
+            return;
 
         // Luwu Classes (rfcs/classes): inline `Cls.f(...)` calls of a class's static functions (see tryResolveStaticCall)
         if (options.optimizationLevel >= 2 && !expr->self && FFlag::LuwuClasses)
@@ -4767,6 +4933,13 @@ struct Compiler
 
             if (int methodBfid = stringMethodBuiltin(expr); methodBfid >= 0 && argsFit)
                 return compileStringMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+        }
+
+        // Luwu collections: a method call that may be on a `Vec` or `VecDeque` tries its builtin first
+        if (options.optimizationLevel >= 1 && expr->self)
+        {
+            if (int methodBfid = collectionMethodBuiltin(expr); methodBfid >= 0)
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
         }
 
         if (bfid >= 0 && bytecode.needsDebugRemarks())
@@ -9373,6 +9546,17 @@ struct Compiler
 
             hintTemporaryExprRegType(expr->expr, rt, LBC_TYPE_TABLE, /* instLength */ 2);
         }
+        else if (AstExprCall* key = bundleKeyLiteral(expr->index))
+        {
+            uint8_t rt = compileExprAuto(expr->expr, rs);
+            uint8_t values = compileBundleKeyValues(key);
+
+            setDebugLine(expr->index);
+            bytecode.emitABC(LOP_GETTABLEBUNDLE, target, rt, values);
+            bytecode.emitAux(uint32_t(key->args.size));
+
+            hintTemporaryExprRegType(expr->expr, rt, LBC_TYPE_TABLE, /* instLength */ 2);
+        }
         else
         {
             uint8_t rt = compileExprAuto(expr->expr, rs);
@@ -9842,6 +10026,8 @@ struct Compiler
             Kind_IndexName,
             Kind_IndexNumber,
             Kind_IndexExpr,
+            // Luwu bundles: a table indexed by a bundle literal, whose values are in `index` onwards, `number` of them
+            Kind_IndexBundle,
             // Luwu Traits (rfcs/classes/traits.md): `obj:Trait.name`, a trait's scoped field
             Kind_Qualified,
         };
@@ -9881,6 +10067,16 @@ struct Compiler
 
             return result;
         }
+        else if (AstExprCall* key = bundleKeyLiteral(index))
+        {
+            LValue result = {LValue::Kind_IndexBundle};
+            result.reg = reg;
+            result.index = compileBundleKeyValues(key);
+            result.number = uint8_t(key->args.size);
+            result.location = index->location;
+
+            return result;
+        }
         else
         {
             LValue result = {LValue::Kind_IndexExpr};
@@ -9891,6 +10087,35 @@ struct Compiler
             return result;
         }
     }
+
+    // Luwu bundles: a bundle literal used as a table key, `t[.(a, b)]`, which the lookup reads from its values in
+    // registers (GETTABLEBUNDLE, SETTABLEBUNDLE) instead of building it. Like a fastcall, this assumes `bundle` is the
+    // builtin library when the module never assigns it. Null for any other key.
+    AstExprCall* bundleKeyLiteral(AstExpr* index)
+    {
+        if (options.optimizationLevel < 1)
+            return nullptr;
+
+        unsigned size = bundleConstructionSize(index);
+        if (size == 0 || size > kMaxBundleKeyValues)
+            return nullptr;
+
+        return index->as<AstExprCall>();
+    }
+
+    // Luwu bundles: the values of the bundle literal `key`, in order, in new consecutive registers. Returns the first.
+    uint8_t compileBundleKeyValues(AstExprCall* key)
+    {
+        uint8_t values = allocReg(key, unsigned(key->args.size));
+
+        for (size_t i = 0; i < key->args.size; ++i)
+            compileExprTemp(key->args.data[i], uint8_t(values + i));
+
+        return values;
+    }
+
+    // Luwu bundles: the most values a bundle key read from registers has, which is the largest fixed-size bundle
+    static constexpr size_t kMaxBundleKeyValues = 6;
 
     LValue compileLValue(AstExpr* node, RegScope& rs)
     {
@@ -10067,6 +10292,11 @@ struct Compiler
                 if (AstExprIndexExpr* targetExprIndexExpr = targetExpr->as<AstExprIndexExpr>())
                     hintTemporaryExprRegType(targetExprIndexExpr->expr, lv.reg, LBC_TYPE_TABLE, /* instLength */ 1);
             }
+            break;
+
+        case LValue::Kind_IndexBundle:
+            bytecode.emitABC(set ? LOP_SETTABLEBUNDLE : LOP_GETTABLEBUNDLE, reg, lv.reg, lv.index);
+            bytecode.emitAux(lv.number);
             break;
 
         case LValue::Kind_IndexExpr:
@@ -10873,8 +11103,198 @@ struct Compiler
         loops.pop_back();
     }
 
+    // Luwu bundles: the most values a bundle holds (LUWU_BUNDLE_LIMIT in the VM). A larger construction raises.
+    static constexpr unsigned kMaxBundleValues = 1024;
+
+    // Luwu bundles: the size of the bundle `expr` constructs, a `bundle.pack` call (which `.(a, b)` is) whose last argument
+    // isn't a multiret. 0 for anything else.
+    unsigned bundleConstructionSize(AstExpr* expr)
+    {
+        AstExprCall* call = expr->as<AstExprCall>();
+        if (!FFlag::DebugLuwuBundles || !call || call->self || call->args.size > kMaxBundleValues)
+            return 0;
+
+        Builtin builtin = getBuiltin(call->func, globals, variables);
+        if (!builtin.isMethod("bundle", "pack"))
+            return 0;
+
+        bool spreads = call->args.size > 0 && isExprMultRet(call->args.data[call->args.size - 1]);
+        return spreads ? 0 : unsigned(call->args.size);
+    }
+
+    // Luwu collections: the most elements a loop header unfolds, from a table literal (`for _, v in { a, b }`) or a
+    // bundle's construction
+    static constexpr size_t kMaxUnfoldedLoopItems = 4;
+
+    // Luwu collections: the elements of the value a `for ... in` loop unfolds instead of building it (see
+    // tryCompileUnfoldedForIn). Empty when it can't be unfolded.
+    struct UnfoldedLoopValue
+    {
+        std::vector<AstExpr*> elements;
+        // A table skips its `nil` items when iterated; a bundle yields every slot
+        bool skipsNil = false;
+    };
+
+    UnfoldedLoopValue unfoldedLoopValue(AstExpr* value)
+    {
+        UnfoldedLoopValue unfolded;
+        unsigned bundleSize = bundleConstructionSize(value);
+        if (bundleSize > 0 && bundleSize <= kMaxUnfoldedLoopItems)
+        {
+            AstExprCall* call = value->as<AstExprCall>();
+            unfolded.elements.assign(call->args.begin(), call->args.end());
+            return unfolded;
+        }
+
+        AstExprTable* table = value->as<AstExprTable>();
+        if (!table || table->items.size == 0 || table->items.size > kMaxUnfoldedLoopItems)
+            return unfolded;
+
+        for (const AstExprTable::Item& item : table->items)
+        {
+            if (item.kind != AstExprTable::Item::Kind::List)
+                return {};
+        }
+
+        // a call or `...` as the last item adds as many items as it returns; a bundle's construction returns one
+        AstExpr* last = table->items.data[table->items.size - 1].value;
+        if (isExprMultRet(last) && bundleConstructionSize(last) == 0)
+            return unfolded;
+
+        for (const AstExprTable::Item& item : table->items)
+            unfolded.elements.push_back(item.value);
+        unfolded.skipsNil = true;
+        return unfolded;
+    }
+
+    // Luwu collections: whether `body` reads or writes `local`
+    static bool mentionsLocal(AstStat* body, AstLocal* local)
+    {
+        struct Visitor : AstVisitor
+        {
+            AstLocal* local = nullptr;
+            bool found = false;
+
+            bool visit(AstExprLocal* node) override
+            {
+                found = found || node->local == local;
+                return !found;
+            }
+        };
+
+        Visitor visitor;
+        visitor.local = local;
+        body->visit(&visitor);
+        return visitor.found;
+    }
+
+    // Luwu collections: `for i, v in bundle.Pair(a, b)`, and `for i, v in { a, b }` with up to four plain items,
+    // build no bundle or table. Each element goes into a register and the body is compiled once per element. Each copy
+    // binds `v` to its element's register and `i` to its position, and a closure in one copy captures that copy's `v`.
+    // A table literal's `nil` items are skipped the way iterating the table skips them. Like a fastcall, this assumes
+    // `collections` is the builtin library when the module never assigns it.
+    bool tryCompileUnfoldedForIn(AstStatForIn* stat)
+    {
+        if (stat->values.size != 1 || stat->vars.size == 0)
+            return false;
+
+        UnfoldedLoopValue unfolded = unfoldedLoopValue(stat->values.data[0]);
+        if (unfolded.elements.empty())
+            return false;
+
+        RegScope rs(this);
+        uint8_t elements = allocReg(stat, unsigned(unfolded.elements.size()));
+        for (size_t i = 0; i < unfolded.elements.size(); i++)
+        {
+            RegScope rsElement(this);
+            compileExpr(unfolded.elements[i], uint8_t(elements + i), /* targetTemp= */ true);
+        }
+
+        // the position and any extra variables only get a register when the body uses them
+        std::vector<uint8_t> extraRegs(stat->vars.size, kInvalidReg);
+        for (size_t v = 0; v < stat->vars.size; v++)
+        {
+            if (v != 1 && mentionsLocal(stat->body, stat->vars.data[v]))
+                extraRegs[v] = allocReg(stat, 1u);
+        }
+
+        size_t oldLocals = localStack.size();
+        size_t oldJumps = loopJumps.size();
+        loops.push_back({oldLocals, oldLocals, nullptr});
+        // Luwu: the body is compiled once per element
+        RepeatedCompile repeated(this);
+
+        for (size_t i = 0; i < unfolded.elements.size(); i++)
+        {
+            uint8_t element = uint8_t(elements + i);
+
+            Constant constant = getConstant(unfolded.elements[i]);
+            if (unfolded.skipsNil && constant.type == Constant::Type_Nil)
+                continue;
+
+            std::optional<size_t> skipLabel;
+            if (unfolded.skipsNil && constant.type == Constant::Type_Unknown)
+            {
+                skipLabel = bytecode.emitLabel();
+                bytecode.emitAD(LOP_JUMPXEQKNIL, element, 0);
+                bytecode.emitAux(0);
+            }
+
+            for (size_t v = 0; v < stat->vars.size; v++)
+            {
+                if (v == 1)
+                {
+                    pushLocal(stat->vars.data[v], element, kDefaultAllocPc);
+                    continue;
+                }
+
+                if (extraRegs[v] == kInvalidReg)
+                    continue;
+
+                if (v == 0)
+                    bytecode.emitAD(LOP_LOADN, extraRegs[v], int16_t(i + 1));
+                else
+                    bytecode.emitABC(LOP_LOADNIL, extraRegs[v], 0, 0);
+                pushLocal(stat->vars.data[v], extraRegs[v], kDefaultAllocPc);
+            }
+
+            size_t iterJumps = loopJumps.size();
+
+            compileStat(stat->body);
+
+            closeLocals(oldLocals);
+            popLocals(oldLocals);
+
+            // a `continue` and a skipped `nil` item go to the next element
+            size_t contLabel = bytecode.emitLabel();
+            for (size_t j = iterJumps; j < loopJumps.size(); ++j)
+            {
+                if (loopJumps[j].type == LoopJump::Continue)
+                    patchJump(stat, loopJumps[j].label, contLabel);
+            }
+            if (skipLabel)
+                patchJump(stat, *skipLabel, contLabel);
+        }
+
+        // a `break` goes past the last element
+        size_t endLabel = bytecode.emitLabel();
+        for (size_t j = oldJumps; j < loopJumps.size(); ++j)
+        {
+            if (loopJumps[j].type == LoopJump::Break)
+                patchJump(stat, loopJumps[j].label, endLabel);
+        }
+
+        loopJumps.resize(oldJumps);
+        loops.pop_back();
+        return true;
+    }
+
     void compileStatForIn(AstStatForIn* stat)
     {
+        // Luwu collections: a bundle or small table literal in the loop header is never built (tryCompileUnfoldedForIn)
+        if (options.optimizationLevel >= 1 && tryCompileUnfoldedForIn(stat))
+            return;
+
         RegScope rs(this);
 
         size_t oldLocals = localStack.size();
@@ -11041,9 +11461,10 @@ struct Compiler
         {
             const LValue& li = var.lvalue;
 
-            bool indexed = li.kind == LValue::Kind_IndexName || li.kind == LValue::Kind_IndexNumber || li.kind == LValue::Kind_IndexExpr ||
-                           li.kind == LValue::Kind_Qualified;
-            if (indexed && visitor.assigned[li.reg])
+            bool indexes = li.kind == LValue::Kind_IndexName || li.kind == LValue::Kind_IndexNumber || li.kind == LValue::Kind_IndexExpr ||
+                           li.kind == LValue::Kind_IndexBundle || li.kind == LValue::Kind_Qualified;
+
+            if (indexes && visitor.assigned[li.reg])
                 visitor.conflict[li.reg] = true;
 
             bool usesIndexReg = li.kind == LValue::Kind_IndexExpr || li.kind == LValue::Kind_Qualified;

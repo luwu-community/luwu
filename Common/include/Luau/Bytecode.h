@@ -75,6 +75,8 @@
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
 //   Luwu Destructuring: GETPOSITIONAL, and LBC_CLASSMEMBER_POSITIONAL with its position in LBC_CONSTANT_CLASS_SHAPE.
+//   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
+//   Luwu collections: LBF_VEC_PUSH to LBF_VECDEQUE_BACK, the `Vec` and `VecDeque` method builtins.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -651,6 +653,20 @@ enum LuauOpcode
     //   the jump is taken when R(A) doesn't match.
     LOP_JUMPXMATCH,
 
+    // GETTABLEBUNDLE: Luwu bundles: `t[.(a, b)]` without building the bundle. A table answers from its hash part, and
+    // only a miss in a table with `__index`, or a value that isn't a table, gets a new bundle and an ordinary lookup.
+    // A: target register
+    // B: register holding the table
+    // C: first of AUX registers holding the bundle's values
+    // AUX: how many values (1 to the largest fixed-size bundle)
+    LOP_GETTABLEBUNDLE,
+
+    // SETTABLEBUNDLE: Luwu bundles: `t[.(a, b)] = v`, building the bundle only to insert a new key or for a table that
+    // isn't plain
+    // A: source register
+    // B, C and AUX: as in GETTABLEBUNDLE
+    LOP_SETTABLEBUNDLE,
+
     // SETQUALIFIED: Luwu Traits (rfcs/classes/traits.md): writes a trait's scoped field, for `obj:Trait.name = value` (the
     // object's value) and `Class:Trait.name = value` (a `scoped shared` or `scoped static` field) (luaR_setqualified)
     // A: source register
@@ -1200,6 +1216,25 @@ enum LuauBuiltinFunction
     LBF_STRING_STARTSWITH,
     LBF_STRING_ENDSWITH,
     LBF_STRING_CONTAINS,
+
+    // Luwu bundles: `bundle.pack` and `bundle.unpack` without a call frame
+    LBF_BUNDLE_PACK,
+    LBF_BUNDLE_UNPACK,
+
+    // Luwu collections: `Vec` and `VecDeque` methods (Luau/CollectionMethods.h). FASTCALL names the receiver's
+    // register, and the builtin runs only for a receiver of the builtin class; anything else falls back to the method
+    // call.
+    LBF_VEC_PUSH,
+    LBF_VEC_POP,
+    LBF_COLLECTION_AT,
+    LBF_COLLECTION_GET,
+    LBF_COLLECTION_SET,
+    LBF_VECDEQUE_PUSHBACK,
+    LBF_VECDEQUE_PUSHFRONT,
+    LBF_VECDEQUE_POPBACK,
+    LBF_VECDEQUE_POPFRONT,
+    LBF_VECDEQUE_FRONT,
+    LBF_VECDEQUE_BACK,
 };
 
 // Capture type, used in LOP_CAPTURE
