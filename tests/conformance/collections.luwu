@@ -722,41 +722,41 @@ do
     end, "Vec: expected 'value' to be not nil")
 end
 
--- push, pushfront and pushback take several values; extend and prepend take a list. A value of the wrong type adds
--- none of them. Values added at the front keep their order.
+-- push, pushfront and pushback take several values; extend and prepend take a container of the same class. A value of
+-- the wrong type adds none of them. Values added at the front keep their order.
 do
     const list = collections.Vec()
     list:push(1, 2)
-    list:extend({ 3, 4 })
-    list:extend({})
+    list:extend(collections.Vec(3, 4))
+    list:extend(collections.Vec())
     assert(tostring(list) == "Vec(1, 2, 3, 4)")
     raises(function()
         list:push(5, "six")
     end, "Vec:push: expected 'value' to be a number, but got a string")
     raises(function()
-        list:extend({ 5, "six" })
+        list:extend(collections.Vec("six"))
     end, "Vec:extend: expected 'value' to be a number, but got a string")
     raises(function()
-        list:extend(5)
-    end, "Vec:extend: expected 'items' to be a list or container, but got a number")
+        list:extend({ 5 })
+    end, "Vec:extend: expected 'items' to be a Vec, but got a table")
     assert(#list == 4)
 
     const queue = collections.VecDeque(3)
     queue:pushfront(1, 2)
     queue:pushback(4, 5)
-    queue:prepend({ -1, 0 })
-    queue:extend({ 6, 7 })
+    queue:prepend(collections.VecDeque(-1, 0))
+    queue:extend(collections.VecDeque(6, 7))
     assert(tostring(queue) == "VecDeque(-1, 0, 1, 2, 3, 4, 5, 6, 7)")
 
     -- more values than the first block holds, at both ends, wrapping around the ring
-    const items = {}
+    const items = collections.VecDeque()
     for i = 1, 10000 do
-        items[i] = i
+        items:pushback(i)
     end
     const big = collections.VecDeque()
     big:extend(items)
     big:prepend(items)
-    big:pushfront(table.unpack(items, 1, 100))
+    big:pushfront(items:unpack(1, 100))
     assert(#big == 20100 and big:front() == 1 and big:at(101) == 1 and big:at(10101) == 1 and big:back() == 10000)
     for position = 1, 100 do
         assert(big:popfront() == position)
@@ -1247,21 +1247,79 @@ do
     assert(queue:front():name() == "cat")
 end
 
--- `extend` and `prepend` take a list or another container, the container itself included
+-- `extend` and `prepend` take a container of the same class, the container itself included
 do
     const numbers = collections.Vec(1, 2)
-    numbers:extend(collections.Vec(3, 4))
-    numbers:extend(collections.VecDeque(5))
+    numbers:extend(collections.Vec(3, 4, 5))
     numbers:extend(numbers)
     assert(numbers:concat(",") == "1,2,3,4,5,1,2,3,4,5")
     raises(function()
         numbers:extend(collections.Vec("x"))
     end, "Vec:extend: expected 'value' to be a number, but got a string")
+    raises(function()
+        numbers:extend(collections.VecDeque(5))
+    end, "Vec:extend: expected 'items' to be a Vec, but got a VecDeque")
 
     const queue = collections.VecDeque(3)
-    queue:prepend(collections.Vec(1, 2))
+    queue:prepend(collections.VecDeque(1, 2))
     queue:prepend(queue)
     assert(queue:concat(",") == "1,2,3,1,2,3")
+
+    -- an empty container without an element type takes the other's
+    const fresh = collections.Vec()
+    fresh:extend(collections.Vec.of(types.string))
+    fresh:extend(collections.Vec("a"))
+    assert(fresh.type == types.string and fresh:concat() == "a")
+end
+
+-- `absorb` moves a table's list or a container's entries in, at the end or before a position, and empties the source.
+-- Nothing moves when an item has the wrong type or the table is frozen.
+do
+    const numbers = collections.Vec(1, 2)
+    const list = { 3, 4, 5 }
+    numbers:absorb(list)
+    assert(numbers:concat(",") == "1,2,3,4,5" and #list == 0 and next(list) == nil)
+
+    const front = collections.Vec(-1, 0)
+    numbers:absorb(front, 1)
+    assert(numbers:concat(",") == "-1,0,1,2,3,4,5" and #front == 0 and front.type == types.number)
+
+    numbers:absorb({ 9 }, 8)
+    raises(function()
+        numbers:absorb(numbers)
+    end, "Vec:absorb: expected 'items' to be a different Vec, but found Nyla chasing her own tail: a Vec cannot absorb itself")
+    assert(numbers:concat(",") == "-1,0,1,2,3,4,5,9")
+
+    const bad = { 6, "seven" }
+    raises(function()
+        numbers:absorb(bad)
+    end, "Vec:absorb: expected 'value' to be a number, but got a string")
+    assert(#bad == 2 and #numbers == 8)
+    const frozen = table.freeze({ 6 })
+    assert(not pcall(numbers.absorb, numbers, frozen) and #frozen == 1 and #numbers == 8)
+    raises(function()
+        numbers:absorb(collections.VecDeque(1))
+    end, "Vec:absorb: expected 'items' to be a table or Vec, but got a VecDeque")
+
+    -- a ring whose entries wrap around its block's end: 0.5, then 4 to 10
+    const ring = collections.VecDeque()
+    for k = 1, 6 do
+        ring:pushback(k)
+    end
+    for _ = 1, 3 do
+        ring:popfront()
+    end
+    for k = 7, 10 do
+        ring:pushback(k)
+    end
+    ring:pushfront(0.5)
+    const big = table.create(1000, 7)
+    ring:absorb(big, 3)
+    assert(#ring == 1008 and ring:at(2) == 4 and ring:at(3) == 7 and ring:at(1003) == 5 and #big == 0)
+
+    const empty = collections.Vec()
+    empty:absorb({ "a", "b" })
+    assert(empty.type == types.string and empty:concat() == "ab")
 end
 
 -- `insert` and `remove` take a position, always: a VecDeque moves whichever side is shorter, across the ring's end

@@ -431,7 +431,7 @@ class type Vec<T>
     public const type: unknown
     public function __init(self, ...: T)
     public function push(self, value: T, ...: T)
-    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
+    public function extend(self, items: Vec<T>)
     public function pop(self): T?
     public function front(self): T?
     public function back(self): T?
@@ -465,6 +465,7 @@ class type Vec<T>
     public function swap(self, a: number, b: number)
     public function swapremove(self, position: number): T
     public function splice(self, items: Vec<T>, first: number, last: number?)
+    public function absorb(self, items: {T} | Vec<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): Vec<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
     public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): Vec<U>
@@ -478,8 +479,8 @@ class type VecDeque<T>
     public function __init(self, ...: T)
     public function pushfront(self, value: T, ...: T)
     public function pushback(self, value: T, ...: T)
-    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
-    public function prepend(self, items: {T} | Vec<T> | VecDeque<T>)
+    public function extend(self, items: VecDeque<T>)
+    public function prepend(self, items: VecDeque<T>)
     public function popfront(self): T?
     public function popback(self): T?
     public function front(self): T?
@@ -514,6 +515,7 @@ class type VecDeque<T>
     public function swap(self, a: number, b: number)
     public function swapremove(self, position: number): T
     public function splice(self, items: VecDeque<T>, first: number, last: number?)
+    public function absorb(self, items: {T} | VecDeque<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): VecDeque<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
     public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): VecDeque<U>

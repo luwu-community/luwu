@@ -487,9 +487,11 @@ static void checkelementnamed(lua_State* L, const LuauStorage* storage, const TV
 // Checks `value` can go in `container`, whose block is `storage`
 static void checkelement(lua_State* L, LuauObject* container, const LuauStorage* storage, const TValue* value)
 {
+    if (hastype(L, storage, value))
+        return;
+
     char functionname[96];
-    if (!hastype(L, storage, value))
-        runningfunction(L, functionname, sizeof(functionname));
+    runningfunction(L, functionname, sizeof(functionname));
     checkelementnamed(L, storage, value, functionname, "value");
 }
 
@@ -1716,12 +1718,27 @@ static void newentry(lua_State* L, const NewEntries& entries, int i, TValue* out
         setobj(L, out, first + i);
         break;
     case ENTRIES_LIST:
-        setobj(L, out, luaH_getnum(hvalue(first), i + 1));
+    {
+        // a list's items are usually all in its array part, which is read directly
+        LuaTable* list = hvalue(first);
+        const TValue* item = unsigned(i) < unsigned(list->sizearray) ? &list->array[i] : luaH_getnum(list, i + 1);
+        setobj(L, out, item);
         break;
+    }
     case ENTRIES_CONTAINER:
         luaR_storageread(luaR_storage(objectvalue(first)), uint32_t(i), out);
         break;
     }
+}
+
+// The items `entries` reads when they're all in a list's array part, or NULL
+static const TValue* arrayitems(lua_State* L, const NewEntries& entries)
+{
+    if (entries.source != ENTRIES_LIST)
+        return NULL;
+
+    LuaTable* list = hvalue(L->base + entries.first - 1);
+    return entries.count <= list->sizearray ? list->array : NULL;
 }
 
 // Checks every value of `entries` can go in `container` before any goes in, and returns its block with room for all of
@@ -1736,12 +1753,70 @@ static LuauStorage* storageforall(lua_State* L, LuauObject* container, const New
         storage = newstorage(L, container, &entry);
     }
 
-    for (int i = 0; i < entries.count; i++)
+    // A list's array part is checked by tag alone, and only an item with another tag goes through checkelement, which
+    // raises unless the element type takes it anyway
+    const TValue* items = arrayitems(L, entries);
+    if (items && storage->elementtag != LUA_TOBJECT)
     {
-        newentry(L, entries, i, &entry);
-        checkelement(L, container, storage, &entry);
+        for (int i = 0; i < entries.count; i++)
+        {
+            if (ttype(&items[i]) != storage->elementtag)
+                checkelement(L, container, storage, &items[i]);
+        }
+    }
+    else
+    {
+        for (int i = 0; i < entries.count; i++)
+        {
+            newentry(L, entries, i, &entry);
+            checkelement(L, container, storage, &entry);
+        }
     }
     return reservestorage(L, container, storage->count + uint32_t(entries.count));
+}
+
+// Adds the `n` items of a list's array part after the last entry, in one pass: each is checked and written past the
+// count, which only goes up once all of them are in, so an item that raises leaves the container as it was
+static void addarrayback(lua_State* L, LuauObject* container, const TValue* items, int n)
+{
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+        newstorage(L, container, &items[0]);
+    storage = reservestorage(L, container, luaR_storage(container)->count + uint32_t(n));
+
+    uint32_t count = storage->count;
+    for (int i = 0; i < n; i++)
+    {
+        if (ttype(&items[i]) != storage->elementtag)
+            checkelement(L, container, storage, &items[i]);
+        storeentry(L, container, storage, luaR_storageslot(storage, count + uint32_t(i)), &items[i]);
+    }
+    storage->count = count + uint32_t(n);
+}
+
+// Whether every entry of a block of `source`'s element type has `storage`'s, so copying needs no checks
+static bool sameelementtype(const LuauStorage* storage, const LuauStorage* source)
+{
+    bool sametype = storage->elementtag == source->elementtag && storage->elementenum == source->elementenum;
+    return sametype && storage->elementclass == source->elementclass && storage->slotshift == source->slotshift;
+}
+
+// Adds the `n` entries of `source`, a block with the element type of `container`'s or of an empty container without one,
+// after the last entry
+static void addsametypeback(lua_State* L, LuauObject* container, LuauStorage* source, int n)
+{
+    if (!luaR_storage(container))
+        newstoragelike(L, container, source, uint32_t(n));
+    LuauStorage* storage = reservestorage(L, container, luaR_storage(container)->count + uint32_t(n));
+
+    uint32_t count = storage->count;
+    for (int i = 0; i < n; i++)
+    {
+        TValue entry;
+        luaR_storageread(source, uint32_t(i), &entry);
+        storeentry(L, container, storage, luaR_storageslot(storage, count + uint32_t(i)), &entry);
+    }
+    storage->count = count + uint32_t(n);
 }
 
 // Adds `entries` after the last entry, in order
@@ -1750,7 +1825,24 @@ static void addback(lua_State* L, LuauObject* container, const NewEntries& entri
     if (entries.count == 0)
         return;
 
+    LuauStorage* source = entries.source == ENTRIES_CONTAINER ? luaR_storage(objectvalue(L->base + entries.first - 1)) : NULL;
+    bool copyable = source && (!luaR_storage(container) || sameelementtype(luaR_storage(container), source));
+    if (copyable)
+    {
+        addsametypeback(L, container, source, entries.count);
+        return;
+    }
+
+    const TValue* items = arrayitems(L, entries);
+    bool primitive = !luaR_storage(container) || luaR_storage(container)->elementtag != LUA_TOBJECT;
+    if (items && primitive && ttype(&items[0]) != LUA_TOBJECT)
+    {
+        addarrayback(L, container, items, entries.count);
+        return;
+    }
+
     LuauStorage* storage = storageforall(L, container, entries);
+
     for (int i = 0; i < entries.count; i++)
     {
         TValue entry;
@@ -2353,10 +2445,10 @@ static int containerinsert(lua_State* L, LuauObject* container)
     return 0;
 }
 
-// `v:extend(items)`: the entries of `items`, a list or container, go after the last entry
+// `v:extend(items)`: the entries of `items`, a container of the same class, go after the last entry
 static int containerextend(lua_State* L, LuauObject* container)
 {
-    addback(L, container, listentries(L, container, "extend", 2));
+    addback(L, container, sameclassentries(L, container, 2));
     return 0;
 }
 
@@ -2379,6 +2471,48 @@ static int containerremove(lua_State* L, LuauObject* container)
     checkrange(L, 2, int(countof(container)), &first, &last);
     if (last >= first)
         removeentries(container, ownstorage(L, container), uint32_t(first - 1), uint32_t(last - first + 1));
+    return 0;
+}
+
+// `v:absorb(items, position)`: moves the items of `items`, a table's list or a container of the same class, after the
+// last entry, or in before `position` (from 1 to one past the last entry), and then empties `items`. Nothing moves when
+// an item has the wrong type or `items` is a frozen table. A container can't absorb itself.
+static int containerabsorb(lua_State* L, LuauObject* container)
+{
+    lua_settop(L, 3);
+    const TValue* items = L->base + 1;
+    bool istable = lua_istable(L, 2);
+    bool sameclass = ttisobject(items) && objectvalue(items)->lclass == container->lclass;
+    if (!istable && !sameclass)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        char expected[64];
+        snprintf(expected, sizeof(expected), "table or %s", getstr(container->lclass->name));
+        raiseunexpectedtype(L, functionname, "items", items, expected);
+    }
+    if (sameclass && objectvalue(items) == container)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        const char* name = getstr(container->lclass->name);
+        char expected[160];
+        snprintf(expected, sizeof(expected), "a different %s, but found Nyla chasing her own tail: a %s cannot absorb itself", name, name);
+        raiseinvalidargument(L, functionname, "items", expected, NULL);
+    }
+    if (istable && hvalue(items)->readonly)
+        luaG_readonlyerror(L);
+
+    NewEntries entries = listentries(L, container, "absorb", 2);
+    if (lua_isnoneornil(L, 3))
+        addback(L, container, entries);
+    else
+        insertentries(L, container, checkposition(L, 3, countof(container) + 1), entries);
+
+    if (istable)
+        luaH_clear(hvalue(L->base + 1));
+    else
+        clearstorage(L, objectvalue(L->base + 1));
     return 0;
 }
 
@@ -3331,7 +3465,7 @@ static int vecdequepushfront(lua_State* L)
 static int vecdequeprepend(lua_State* L)
 {
     LuauObject* dq = checkdeque(L, "prepend");
-    addfront(L, dq, listentries(L, dq, "prepend", 2));
+    addfront(L, dq, sameclassentries(L, dq, 2));
     return 0;
 }
 
@@ -3596,6 +3730,7 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"swap", containermethod<LUWU_BUILTIN_VECDEQUE, containerswap>, 0},
     {"swapremove", containermethod<LUWU_BUILTIN_VECDEQUE, containerswapremove>, 0},
     {"splice", containermethod<LUWU_BUILTIN_VECDEQUE, containersplice>, 0},
+    {"absorb", containermethod<LUWU_BUILTIN_VECDEQUE, containerabsorb>, 0},
     {"startswith", containermethod<LUWU_BUILTIN_VECDEQUE, containerstartswith>, 0},
     {"endswith", containermethod<LUWU_BUILTIN_VECDEQUE, containerendswith>, 0},
     {"equals", containermethod<LUWU_BUILTIN_VECDEQUE, containerequals>, 0},
@@ -3784,6 +3919,7 @@ static const luaR_NativeMember kVecMembers[] = {
     {"swap", containermethod<LUWU_BUILTIN_VEC, containerswap>, 0},
     {"swapremove", containermethod<LUWU_BUILTIN_VEC, containerswapremove>, 0},
     {"splice", containermethod<LUWU_BUILTIN_VEC, containersplice>, 0},
+    {"absorb", containermethod<LUWU_BUILTIN_VEC, containerabsorb>, 0},
     {"startswith", containermethod<LUWU_BUILTIN_VEC, containerstartswith>, 0},
     {"endswith", containermethod<LUWU_BUILTIN_VEC, containerendswith>, 0},
     {"equals", containermethod<LUWU_BUILTIN_VEC, containerequals>, 0},

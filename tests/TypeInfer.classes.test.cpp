@@ -7833,10 +7833,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_constructors_type_their_elements
         --!strict
         local list = collections.Vec(1, 2, 3)
         list:push(4, 5)
-        list:extend({ 6, 7 })
+        list:absorb({ 6, 7 })
         local queue = collections.VecDeque("a", "b")
         queue:pushfront("y", "z")
-        queue:extend({ "c" })
+        queue:absorb({ "c" })
         local map = collections.OrderedMap(bundle.pack("a", 1), bundle.pack("b", 2))
         local listed = collections.OrderedMap({ bundle.pack(true, "x") })
         local value = map:get("a")
