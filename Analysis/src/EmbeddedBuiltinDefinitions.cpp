@@ -442,7 +442,7 @@ class type Vec<T>
     public function remove(self, position: number): T
     public function clear(self)
     public function concat(self: Vec<string> | Vec<number>, separator: string?, first: number?, last: number?): string
-    public function buffer(self: Vec<string> | Vec<number>): buffer
+    public function buffer(self: Vec<string> | Vec<number>, first: number?, last: number?): buffer
     public function sub(self, first: number, last: number?): Vec<T>
     public function find(self, value: T | {T} | Vec<T> | VecDeque<T>, init: number?): number?
     public function drain(self, first: number?, last: number?): Vec<T>
@@ -488,7 +488,7 @@ class type VecDeque<T>
     public function set(self, position: number, value: T)
     public function clear(self)
     public function concat(self: VecDeque<string> | VecDeque<number>, separator: string?, first: number?, last: number?): string
-    public function buffer(self: VecDeque<string> | VecDeque<number>): buffer
+    public function buffer(self: VecDeque<string> | VecDeque<number>, first: number?, last: number?): buffer
     public function sub(self, first: number, last: number?): VecDeque<T>
     public function find(self, value: T | {T} | Vec<T> | VecDeque<T>, init: number?): number?
     public function insert(self, position: number, value: T)

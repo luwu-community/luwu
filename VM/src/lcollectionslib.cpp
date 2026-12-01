@@ -2024,11 +2024,14 @@ static void pushview(lua_State* L, size_t size, void* data, void* userdata, lua_
     incr_top(L);
 }
 
-// `v:buffer()`: the bytes of a container's entries. A container of numbers gives a frozen view of its 8-byte doubles
-// without copying them, and copies its block on its next change instead (ownstorage). A container of strings gives a
-// new buffer holding their bytes one after another.
+// `v:buffer(i, j)`: the bytes of the entries from position `i` (1) to `j` (the last), with `sub`'s rules for the range.
+// A container of numbers gives a frozen view of their 8-byte doubles without copying them, and copies its block on its
+// next change instead (ownstorage). A container of strings gives a new buffer holding their bytes one after another.
 static int containerbuffer(lua_State* L, LuauObject* container)
 {
+    int first, last;
+    checkrange(L, 2, int(countof(container)), &first, &last);
+
     // before the view count goes up, so nothing can raise between that and the view taking its share
     luaC_checkGC(L);
 
@@ -2047,9 +2050,9 @@ static int containerbuffer(lua_State* L, LuauObject* container)
     // The buffer is allocated before the strings are copied into it, so nothing moves them
     if (storage->elementtag == LUA_TSTRING)
     {
-        size_t size = joinedsize(storage, 1, storage->count, 0);
+        size_t size = joinedsize(storage, uint32_t(first), uint32_t(last), 0);
         char* out = static_cast<char*>(lua_newbuffer(L, size));
-        joinstrings(storage, 1, storage->count, "", 0, out);
+        joinstrings(storage, uint32_t(first), uint32_t(last), "", 0, out);
         return 1;
     }
 
@@ -2063,9 +2066,11 @@ static int containerbuffer(lua_State* L, LuauObject* container)
     }
 
     // a failed allocation releases the share through releaseview
+    // the entries are one run from the head now, so the range's bytes are too
     storage->views++;
-    size_t size = size_t(storage->count) << storage->slotshift;
-    pushview(L, size, luaR_slotaddress(storage, storage->head), storage, releaseview);
+    char* data = luaR_slotaddress(storage, storage->head) + (size_t(first - 1) << storage->slotshift);
+    size_t size = size_t(last - first + 1) << storage->slotshift;
+    pushview(L, size, data, storage, releaseview);
     return 1;
 }
 
