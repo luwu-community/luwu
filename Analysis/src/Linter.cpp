@@ -116,6 +116,12 @@ struct LintContext
     {
         return module ? &module->neverReturningCalls : nullptr;
     }
+
+    // Luwu exhaustive fallthrough: the `if` statements whose conditions cover every value, if there is a module
+    const DenseHashSet<const AstStat*>* exhaustiveStatements() const
+    {
+        return module ? &module->exhaustiveStatements : nullptr;
+    }
 };
 
 struct WarningComparator
@@ -2673,7 +2679,7 @@ private:
 
     bool visit(AstExprFunction* node) override
     {
-        const AstStat* bodyf = getFallthrough(node->body, context->neverReturningCalls());
+        const AstStat* bodyf = getFallthrough(node->body, context->neverReturningCalls(), context->exhaustiveStatements());
         AstStat* vret = getValueReturn(node->body);
 
         if (bodyf && vret)

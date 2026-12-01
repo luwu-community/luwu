@@ -15,17 +15,13 @@
 #include <math.h>
 #include <string.h>
 
-static const char* const kModeNames[] = {"int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
-
-static_assert(sizeof(kModeNames) / sizeof(kModeNames[0]) == IntegerMode_U64 + 1, "one name per IntegerMode");
-
 // The bits in a bigint's digit
 static const int kDigitBits = 64;
 
 const char* luaZ_modename(IntegerMode mode)
 {
     LUAU_ASSERT(mode <= IntegerMode_U64);
-    return kModeNames[mode];
+    return integerModeSuffix(mode);
 }
 
 int luaZ_modewidth(IntegerMode mode)
@@ -199,11 +195,6 @@ static l_noret negatedunsigned(lua_State* L, IntegerMode mode)
     luaG_runerror(L, "attempt to negate a %s, which can't be negative; write 0%s - x for its wrapped negation", name, name);
 }
 
-static l_noret integerpower(lua_State* L)
-{
-    luaG_runerror(L, "integers have no '^' operator; use x:pow(e), which wraps, or x:spow(e) or x:cpow(e)");
-}
-
 // An operator on two sized integers of `mode`
 static void sizedarith(lua_State* L, StkId ra, int64_t a, int64_t b, IntegerMode mode, TMS op)
 {
@@ -238,8 +229,6 @@ static void sizedarith(lua_State* L, StkId ra, int64_t a, int64_t b, IntegerMode
             negatedunsigned(L, mode);
         result = 0 - x;
         break;
-    case TM_POW:
-        integerpower(L);
     default:
         LUAU_ASSERT(!"not an integer operator");
     }
@@ -280,8 +269,6 @@ static bool inlinearith(lua_State* L, StkId ra, int64_t a, int64_t b, TMS op)
             return false;
         result = -a;
         break;
-    case TM_POW:
-        integerpower(L);
     default:
         LUAU_ASSERT(!"not an integer operator");
     }
@@ -333,8 +320,6 @@ static void bigarith(lua_State* L, StkId ra, const Integer& a, const Integer& b,
     case TM_UNM:
         result = luaZB_heapinteger_neg(L, x.heap);
         break;
-    case TM_POW:
-        integerpower(L);
     default:
         LUAU_ASSERT(!"not an integer operator");
     }
@@ -342,8 +327,83 @@ static void bigarith(lua_State* L, StkId ra, const Integer& a, const Integer& b,
     setbigint(ra, result);
 }
 
+// `base ^ exponent` wrapped to 64 bits, which wraps to any sized mode
+static uint64_t wrappingpower(uint64_t base, uint64_t exponent)
+{
+    uint64_t result = 1;
+    while (exponent != 0)
+    {
+        if (exponent & 1)
+            result *= base;
+        base *= base;
+        exponent >>= 1;
+    }
+    return result;
+}
+
+uint64_t luaZ_count(const TValue* o)
+{
+    LUAU_ASSERT(luaZ_sign(o) >= 0);
+    if (ttype(o) == LUA_THEAPINTEGER)
+    {
+        bool odd = (((const HeapInteger*)o->value.gc)->digits[0] & 1) != 0;
+        return odd ? UINT64_MAX : UINT64_MAX - 1;
+    }
+    return luaZ_bits(o);
+}
+
+void luaZ_pow(lua_State* L, StkId ra, const TValue* base, uint64_t exponent)
+{
+    IntegerMode mode = integermode(base);
+    if (mode != IntegerMode_Dynamic)
+    {
+        luaZ_setint(ra, int64_t(wrappingpower(luaZ_bits(base), exponent)), mode);
+        return;
+    }
+
+    // a base past -1..1 grows by at least a bit per step
+    uint64_t bits = luaZ_bitlength(base);
+    uint64_t growth = bits > 1 ? bits - 1 : 0;
+    if (growth > 0 && exponent > kMaxDynamicBits / growth)
+        luaG_runerror(L, "the power is too large: an int can hold at most 2^32 bits");
+
+    // an `int` grows, and every step stays on the stack so the collector sees it. Growing the stack can move `ra`.
+    ptrdiff_t result = savestack(L, ra);
+    TValue squared = *base;
+    luaD_checkstack(L, 2);
+    StkId accumulated = L->top;
+    luaZ_setint(accumulated, 1, IntegerMode_Dynamic);
+    setobj2s(L, accumulated + 1, &squared);
+    L->top += 2;
+
+    while (exponent != 0)
+    {
+        // the collector can reallocate the stack, so the slots are found again each step
+        accumulated = L->top - 2;
+        StkId square = L->top - 1;
+        if (exponent & 1)
+            luaZ_arith(L, accumulated, accumulated, square, TM_MUL);
+        exponent >>= 1;
+        if (exponent != 0)
+            luaZ_arith(L, square, square, square, TM_MUL);
+        luaC_checkGC(L);
+    }
+
+    setobj2s(L, restorestack(L, result), L->top - 2);
+    L->top -= 2;
+}
+
 void luaZ_arith(lua_State* L, StkId ra, const TValue* rb, const TValue* rc, TMS op)
 {
+    // `^` works like integer.pow: the exponent can have any mode, and the result has the base's mode
+    if (op == TM_POW)
+    {
+        if (luaZ_sign(rc) < 0)
+            luaG_runerror(L, "attempt to raise an integer to a negative power");
+        luaZ_pow(L, ra, rb, luaZ_count(rc));
+        return;
+    }
+
     Integer a = unpack(rb);
     Integer b = op == TM_UNM ? a : unpack(rc);
 

@@ -9,6 +9,7 @@
 #include "Luau/Ast.h"
 #include "Luau/AstUtils.h"
 #include "Luau/AstQuery.h"
+#include "Luau/Parser.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/Common.h"
@@ -783,8 +784,12 @@ const AstStat* TypeChecker2::getFallthrough(const AstStat* node)
 
             return nullptr;
         }
-        else
-            return stat;
+
+        // Luwu exhaustive fallthrough: the conditions cover every value, so no path skips every branch
+        if (module->exhaustiveStatements.contains(stat))
+            return nullptr;
+
+        return stat;
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
@@ -1168,23 +1173,27 @@ static FallthroughSite classifyFallthrough(const AstStat* fallthrough)
     return {FallthroughKind::CodePath, fallthrough->location};
 }
 
-static std::string describeFallthrough(FallthroughKind kind, TypePackId expectedReturnType)
+static std::string describeFallthrough(FallthroughKind kind, TypePackId expectedReturnType, const Helpifier& helpifier)
 {
-    const std::string returns = "return '" + toString(expectedReturnType) + "'.";
+    const std::string expected = "'" + toString(expectedReturnType) + "'";
 
     switch (kind)
     {
     case FallthroughKind::IfWithoutElse:
-        return "This 'if' has no 'else', so the code path that skips it doesn't " + returns;
+        return "'if' may be missing an 'else' that returns " + expected + ".";
     case FallthroughKind::MatchWithoutElse:
-        return "This 'match' has no 'else', so the code path where no arm matches doesn't " + returns;
+    {
+        std::string message = "Not all cases return " + expected + ".";
+        appendMatchCatchAllHelp(message, helpifier);
+        return message;
+    }
     case FallthroughKind::Loop:
-        return "This loop may not run, so the code path that skips it doesn't " + returns;
+        return "Nothing returns " + expected + " if this loop doesn't run.";
     case FallthroughKind::CodePath:
         break;
     }
 
-    return "This code path doesn't " + returns;
+    return "This code path doesn't return " + expected + ".";
 }
 
 // Luwu (helpful subtyping errors): does this function body contain a `return` at all? "Not all codepaths" is
@@ -5738,7 +5747,7 @@ void TypeChecker2::visit(AstExprFunction* fn)
 
                 const FallthroughSite site = classifyFallthrough(fallthrough);
                 FunctionExitsWithoutReturning pathError{inferredFtv->retTypes};
-                pathError.overrideMessage = describeFallthrough(site.kind, inferredFtv->retTypes);
+                pathError.overrideMessage = describeFallthrough(site.kind, inferredFtv->retTypes, helpifier);
                 reportError(std::move(pathError), site.location);
             }
         }
@@ -6508,17 +6517,19 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
     reportError(GenericError{luwuNominalTypeComparisonMessage(query->function, comparedName, queriedTy, kind, comparesEqual)}, expr->location);
 }
 
-bool TypeChecker2::reportIntegerLiteralSuggestion(AstExprBinary* expr, TypeId leftType, TypeId rightType)
+bool TypeChecker2::reportIntegerNumberMix(AstExprBinary* expr, TypeId leftType, TypeId rightType)
 {
-    // `^` has no integer form to suggest
-    if (!FFlag::DebugLuwuIntegers || expr->op == AstExprBinary::Pow)
+    if (!FFlag::DebugLuwuIntegers)
         return false;
 
-    std::optional<std::string> suggestion = integerLiteralSuggestion(expr, follow(leftType), follow(rightType));
-    if (!suggestion)
+    // `u64 | int` is one integer type with two modes
+    TypeId left = collapseIntegerUnion(builtinTypes, *module->internalTypes, follow(leftType));
+    TypeId right = collapseIntegerUnion(builtinTypes, *module->internalTypes, follow(rightType));
+    std::optional<std::string> error = integerNumberMixError(expr, left, right);
+    if (!error)
         return false;
 
-    reportError(GenericError{std::move(*suggestion)}, expr->location);
+    reportError(GenericError{std::move(*error)}, expr->location);
     return true;
 }
 
@@ -6593,7 +6604,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     {
         if (!isOkToCompare(normalizer, typesHaveIntersection, normLeft, normRight))
         {
-            if (reportIntegerLiteralSuggestion(expr, leftType, rightType))
+            if (reportIntegerNumberMix(expr, leftType, rightType))
                 return builtinTypes->errorType;
 
             CannotCompareUnrelatedTypes error{leftType, rightType, expr->op, bindingName(expr->left), bindingName(expr->right)};
@@ -6766,7 +6777,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         {
             if ((leftMt && !isString(leftType)) || (rightMt && !isString(rightType)))
             {
-                if (isComparison && !reportIntegerLiteralSuggestion(expr, leftType, rightType))
+                if (isComparison && !reportIntegerNumberMix(expr, leftType, rightType))
                 {
                     reportError(CannotCompareUnrelatedTypes{leftType, rightType, expr->op}, expr->location);
                 }
@@ -6827,9 +6838,14 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         if (FFlag::DebugLuwuIntegers && isIntegerArithmetic(leftInteger, rightInteger))
         {
             std::optional<std::string> error = integerOperandsError(expr->op, leftInteger, rightInteger);
-            if (error && !reportIntegerLiteralSuggestion(expr, leftInteger, rightInteger))
+            if (error && !reportIntegerNumberMix(expr, leftInteger, rightInteger))
                 reportError(GenericError{std::move(*error)}, expr->location);
-            return integerArithmeticResult(builtinTypes, *module->internalTypes, leftInteger, rightInteger);
+
+            if (std::optional<std::string> overflow = integerPowerOverflowError(expr))
+                reportError(GenericError{std::move(*overflow)}, expr->location);
+
+            bool power = expr->op == AstExprBinary::Pow;
+            return integerArithmeticResult(builtinTypes, *module->internalTypes, leftInteger, rightInteger, power);
         }
 
         testIsSubtype(leftType, builtinTypes->numberType, expr->left->location);

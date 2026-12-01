@@ -88,6 +88,15 @@ bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
 namespace Luau
 {
 
+void appendMatchCatchAllHelp(std::string& message, const Helpifier& helpifier)
+{
+    helpifier.appendTo(
+        message,
+        "unmatched cases",
+        {"Add 'else' to handle every case no arm matches", "Or end with 'case other then' to also bind the unmatched value to 'other'"}
+    );
+}
+
 static bool isCompoundAssignment(const Lexeme& l)
 {
     switch (l.type)
@@ -13719,15 +13728,16 @@ AstExpr* Parser::parseMatchExpr(AstExprTry* tried, AstExpr* okSubject, std::opti
     }
 
     // An unfinished header or arm has already said what's missing, so it gets no second error
-    const char* missingArm = arms.empty() ? "Expected 'case' after the value 'match' tests"
-                                          : "A 'match' expression must be exhaustive; add an 'else' branch to handle all unhandled cases";
+    std::string missingArm = arms.empty() ? "Expected 'case' after the value 'match' tests" : "Not all cases evaluate to a value.";
+    if (!arms.empty())
+        appendMatchCatchAllHelp(missingArm, Helpifier{});
     bool endsInCatchAll = !arms.empty() && arms.back().catchAll;
     bool reportMissingArm = parseErrors.size() == errorsBefore && !endsInCatchAll;
-    if (skipArmBeingTyped(reportMissingArm, missingArm))
+    if (skipArmBeingTyped(reportMissingArm, missingArm.c_str()))
         reportMissingArm = false;
     // with no arms, the missing `case` goes at the end of the line being typed rather than on the next one
     if (reportMissingArm && arms.empty())
-        report(lexer.previousLocation(), "%s", missingArm);
+        report(lexer.previousLocation(), "%s", missingArm.c_str());
 
     if (lexer.current().type == Lexeme::ReservedElse)
     {
@@ -13744,7 +13754,7 @@ AstExpr* Parser::parseMatchExpr(AstExprTry* tried, AstExpr* okSubject, std::opti
     }
     else if (reportMissingArm && !arms.empty())
     {
-        report(start, "%s", missingArm);
+        report(start, "%s", missingArm.c_str());
     }
 
     restoreLocals(localsBegin);

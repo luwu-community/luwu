@@ -60,6 +60,14 @@ enum IntegerMode : unsigned char
 // Luwu Integers (rfcs/integers.md): the number of modes
 constexpr int kIntegerModeCount = IntegerMode_U64 + 1;
 
+// Luwu Integers (rfcs/integers.md): the suffix of a literal of `mode` ("u8"), which is also its type's name and what
+// `typeof` gives. A dynamic integer's is "int".
+inline const char* integerModeSuffix(IntegerMode mode)
+{
+    static const char* const kSuffixes[kIntegerModeCount] = {"int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
+    return kSuffixes[mode];
+}
+
 // Luwu Integers (rfcs/integers.md): whether `mode` holds no negative values
 inline bool isUnsignedIntegerMode(IntegerMode mode)
 {

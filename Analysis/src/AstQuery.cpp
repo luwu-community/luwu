@@ -530,6 +530,30 @@ struct FindExprOrLocal : public AstVisitor
         return true;
     }
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `case name` arm declares its name where it's
+    // written. The clause that binds it is one a pattern made, which this visitor skips.
+    void visitArmBindings(const AstArray<AstMatchArm>& arms)
+    {
+        for (const AstMatchArm& arm : arms)
+        {
+            if (arm.binding)
+                visitLocal(arm.binding);
+        }
+    }
+
+    bool visit(AstStatMatch* match) override
+    {
+        visitArmBindings(match->arms);
+        return true;
+    }
+
+    bool visit(AstExprMatch* match) override
+    {
+        visit(static_cast<AstExpr*>(match));
+        visitArmBindings(match->arms);
+        return true;
+    }
+
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the names a pattern binds are declared where they're
     // written in it
     bool visit(AstExprMatchPattern* pattern) override

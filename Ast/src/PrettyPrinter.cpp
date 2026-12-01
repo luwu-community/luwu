@@ -671,18 +671,17 @@ struct Printer
             }
             else
             {
-                if (a->value >= 0)
-                {
-                    char buffer[100];
-                    size_t len = snprintf(buffer, sizeof(buffer), "%lldi", (long long)a->value);
-                    writer.literal(std::string_view{buffer, len});
-                }
+                // Luwu Integers (rfcs/integers.md): the value with its mode's suffix (`5u8`). Upstream writes `5i`, which
+                // Luwu doesn't parse. A u64 past INT64_MAX holds its bits, so it's written unsigned.
+                IntegerMode mode = IntegerMode(a->mode);
+                std::string digits;
+                if (a->parseResult == ConstantNumberParseResult::HeapInteger && a->stringValue)
+                    digits = a->stringValue;
+                else if (mode == IntegerMode_U64)
+                    digits = std::to_string((unsigned long long)a->value);
                 else
-                {
-                    char buffer[100];
-                    size_t len = snprintf(buffer, sizeof(buffer), "0x%llxi", (unsigned long long)a->value);
-                    writer.literal(std::string_view{buffer, len});
-                }
+                    digits = std::to_string((long long)a->value);
+                writer.literal(digits + integerModeSuffix(mode));
             }
         }
         else if (const auto& a = expr.as<AstExprConstantString>())

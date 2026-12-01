@@ -12,6 +12,9 @@
 
 #define integermode(o) (IntegerMode((o)->extra[0]))
 
+// The most bits a shift, field or power of a dynamically-sized integer may reach, so a typo can't ask for gigabytes
+static const uint64_t kMaxDynamicBits = uint64_t(1) << 32;
+
 // What converting a value to an integer of some mode gave
 enum IntegerConversion
 {
@@ -120,6 +123,12 @@ LUAU_FORCEINLINE bool luaZ_fastarith(TValue* ra, const TValue* rb, const TValue*
 
 // The number of zero bits below the lowest set bit of nonzero `o`'s absolute value
 LUAI_FUNC uint64_t luaZ_trailingzeros(const TValue* o);
+
+// A count (an exponent, a shift) that isn't negative as 64 bits. A bigint count becomes a count past every width with the
+// same parity, which is all a power of 0, 1 or -1 needs.
+LUAI_FUNC uint64_t luaZ_count(const TValue* o);
+// Writes `base ^ exponent` to `ra`: a sized result wraps, and an `int` grows
+LUAI_FUNC void luaZ_pow(lua_State* L, StkId ra, const TValue* base, uint64_t exponent);
 
 // Pushes the `integer.Mode` object of `mode`; the integer library has to be open
 LUAI_FUNC void luaZ_pushmode(lua_State* L, IntegerMode mode);

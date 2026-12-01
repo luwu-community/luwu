@@ -15,8 +15,6 @@ LUAU_FASTFLAG(DebugLuwuIntegers)
 namespace Luau
 {
 
-static const char* const kIntegerModeNames[kIntegerModeCount] = {"int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
-
 // How a mode's value is written in a suggested fix: `integer.u8`, or `integer.dynamic` for `int`
 static std::string modeValueName(IntegerMode mode)
 {
@@ -36,14 +34,14 @@ bool isIntegerWithMode(NotNull<BuiltinTypes> builtinTypes, const Scope& scope, c
 const char* integerModeName(IntegerMode mode)
 {
     LUAU_ASSERT(int(mode) < kIntegerModeCount);
-    return kIntegerModeNames[mode];
+    return integerModeSuffix(mode);
 }
 
 std::optional<IntegerMode> integerModeNamed(std::string_view name)
 {
     for (int mode = 0; mode < kIntegerModeCount; ++mode)
     {
-        if (name == kIntegerModeNames[mode])
+        if (name == integerModeSuffix(IntegerMode(mode)))
             return IntegerMode(mode);
     }
     return std::nullopt;
@@ -300,8 +298,11 @@ bool isIntegerArithmetic(TypeId lhs, TypeId rhs)
     return (lhsInteger && (rhsInteger || isNumber(rhs))) || (rhsInteger && isNumber(lhs));
 }
 
-TypeId integerArithmeticResult(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId lhs, TypeId rhs)
+TypeId integerArithmeticResult(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId lhs, TypeId rhs, bool power)
 {
+    if (power && isInteger(lhs) && isInteger(rhs))
+        return lhs;
+
     std::optional<IntegerModeSet> lhsModes = integerModesOf(lhs);
     std::optional<IntegerModeSet> rhsModes = integerModesOf(rhs);
 
@@ -342,20 +343,14 @@ std::optional<std::string> integerOperandsError(AstExprBinary::Op op, TypeId lhs
     if (!lhsInteger && !rhsInteger)
         return std::nullopt;
 
-    if (op == AstExprBinary::Op::Pow)
-        return "Use ':pow()' to raise an integer to a power: '^' raises an error on integers";
+    // `^` takes an exponent of any mode
+    if (op == AstExprBinary::Op::Pow && lhsInteger && rhsInteger)
+        return std::nullopt;
 
+    // an integer and a number get integerNumberMixError, which can quote the operands
     std::string opName = toString(op);
-    TypeId integerTy = lhsInteger ? lhs : rhs;
-    TypeId otherTy = lhsInteger ? rhs : lhs;
-
     if (!lhsInteger || !rhsInteger)
-    {
-        std::string message = format("Operator '%s' can't mix %s and %s", opName.c_str(), toString(lhs).c_str(), toString(rhs).c_str());
-        if (std::optional<IntegerMode> mode = singleModeOf(integerTy); mode && isNumber(otherTy))
-            message += format("; convert the number with integer.cast(n, %s)", modeValueName(*mode).c_str());
-        return message;
-    }
+        return format("Operator '%s' can't mix %s and %s", opName.c_str(), toString(lhs).c_str(), toString(rhs).c_str());
 
     std::optional<IntegerModeSet> lhsModes = integerModesOf(lhs);
     std::optional<IntegerModeSet> rhsModes = integerModesOf(rhs);
@@ -398,40 +393,120 @@ static std::optional<int64_t> wholeLiteralIn(const AstExpr* expr, IntegerMode mo
     return integer;
 }
 
-std::optional<std::string> integerLiteralSuggestion(const AstExprBinary* expr, TypeId lhs, TypeId rhs)
+std::optional<std::string> integerNumberMixError(const AstExprBinary* expr, TypeId lhs, TypeId rhs)
 {
     bool lhsInteger = isInteger(lhs);
-    if (lhsInteger == isInteger(rhs))
+    TypeId integerTy = lhsInteger ? lhs : rhs;
+    TypeId otherTy = lhsInteger ? rhs : lhs;
+    if (lhsInteger == isInteger(rhs) || !isNumber(otherTy))
         return std::nullopt;
-
-    std::optional<IntegerMode> mode = singleModeOf(lhsInteger ? lhs : rhs);
-    AstExpr* literal = lhsInteger ? expr->right : expr->left;
-    if (!mode || !wholeLiteralIn(literal, *mode))
-        return std::nullopt;
-
-    std::string suffixed = toString(literal) + integerModeName(*mode);
-    std::string left = lhsInteger ? toString(expr->left) : suffixed;
-    std::string right = lhsInteger ? suffixed : toString(expr->right);
-    std::string op = toString(expr->op);
 
     // the types in the order they're written: `n < 0` is an int and a number, `0 == n` a number and an int
-    const char* leftType = lhsInteger ? integerModeName(*mode) : "number";
-    const char* rightType = lhsInteger ? "number" : integerModeName(*mode);
+    std::string integerName = toString(integerTy);
+    std::string leftType = lhsInteger ? integerName : "number";
+    std::string rightType = lhsInteger ? "number" : integerName;
+    std::string op = toString(expr->op);
+
     bool compares = expr->op == AstExprBinary::CompareEq || expr->op == AstExprBinary::CompareNe || expr->op == AstExprBinary::CompareLt ||
                     expr->op == AstExprBinary::CompareLe || expr->op == AstExprBinary::CompareGt || expr->op == AstExprBinary::CompareGe;
     std::string problem;
     if (compares)
-        problem = format("Can't compare %s with %s", leftType, rightType);
+        problem = format("Can't compare %s with %s", leftType.c_str(), rightType.c_str());
     else
-        problem = format("Can't mix %s and %s with '%s'", leftType, rightType, op.c_str());
+        problem = format("Can't mix %s and %s with '%s'", leftType.c_str(), rightType.c_str(), op.c_str());
 
+    const char* const reason = "Luwu doesn't implicitly convert numbers to integers";
+    AstExpr* integerExpr = lhsInteger ? expr->left : expr->right;
+    AstExpr* numberExpr = lhsInteger ? expr->right : expr->left;
+
+    // a whole number literal the mode holds only needs its suffix
+    std::optional<IntegerMode> mode = singleModeOf(integerTy);
+    if (mode && wholeLiteralIn(numberExpr, *mode))
+    {
+        std::string suffixed = toString(numberExpr) + integerModeName(*mode);
+        std::string left = lhsInteger ? toString(expr->left) : suffixed;
+        std::string right = lhsInteger ? suffixed : toString(expr->right);
+        return format(
+            "%s. %s; use an integer literal instead: '%s %s %s'",
+            problem.c_str(),
+            reason,
+            left.c_str(),
+            op.c_str(),
+            right.c_str()
+        );
+    }
+
+    std::string integerText = toString(integerExpr);
+    std::string numberText = toString(numberExpr);
     return format(
-        "%s: integers and numbers don't convert implicitly. Did you mean '%s %s %s'?",
+        "%s. %s; convert one side with 'integer.cast(%s, integer.mode(%s))' or 'integer.tonumber(%s)'",
         problem.c_str(),
-        left.c_str(),
-        op.c_str(),
-        right.c_str()
+        reason,
+        numberText.c_str(),
+        integerText.c_str(),
+        integerText.c_str()
     );
+}
+
+// The largest value of a sized `mode`
+static uint64_t largestOf(IntegerMode mode)
+{
+    LUAU_ASSERT(mode != IntegerMode_Dynamic);
+    uint64_t largest = 0;
+    switch (mode)
+    {
+    case IntegerMode_I8:
+        largest = INT8_MAX;
+        break;
+    case IntegerMode_U8:
+        largest = UINT8_MAX;
+        break;
+    case IntegerMode_I16:
+        largest = INT16_MAX;
+        break;
+    case IntegerMode_U16:
+        largest = UINT16_MAX;
+        break;
+    case IntegerMode_I32:
+        largest = INT32_MAX;
+        break;
+    case IntegerMode_U32:
+        largest = UINT32_MAX;
+        break;
+    case IntegerMode_I64:
+        largest = INT64_MAX;
+        break;
+    default:
+        largest = UINT64_MAX;
+        break;
+    }
+    return largest;
+}
+
+std::optional<std::string> integerPowerOverflowError(const AstExprBinary* expr)
+{
+    const AstExprConstantInteger* base = expr->left->as<AstExprConstantInteger>();
+    const AstExprConstantInteger* exponent = expr->right->as<AstExprConstantInteger>();
+    bool literals = base && exponent && base->parseResult != ConstantNumberParseResult::HeapInteger &&
+                    exponent->parseResult != ConstantNumberParseResult::HeapInteger;
+    if (expr->op != AstExprBinary::Pow || !literals || base->mode == IntegerMode_Dynamic)
+        return std::nullopt;
+
+    // a literal is never negative (`-2i8 ^ 3i8` is `-(2i8 ^ 3i8)`), and a u64 past INT64_MAX holds its bits
+    IntegerMode mode = IntegerMode(base->mode);
+    uint64_t largest = largestOf(mode);
+    uint64_t value = uint64_t(base->value);
+    uint64_t result = 1;
+    for (uint64_t step = 0; step < uint64_t(exponent->value) && value > 1; ++step)
+    {
+        if (result > largest / value)
+        {
+            std::string written = toString(expr->left) + " ^ " + toString(expr->right);
+            return format("'%s' doesn't fit in %s and would wrap; use a wider mode", written.c_str(), integerModeName(mode));
+        }
+        result *= value;
+    }
+    return std::nullopt;
 }
 
 std::optional<std::string> integerNegationError(TypeId operand, const std::optional<std::string>& name)

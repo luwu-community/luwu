@@ -224,6 +224,10 @@ struct ConstraintGenerator
     // visited, and the declaration's visit binds its placeholder to the declared type.
     DenseHashMap<AstName, TypeId> hoistedDeclarations{AstName{}};
 
+    // Luwu exhaustive fallthrough: each `if` without an `else` that can end a function's body, mapped to the `if` that
+    // starts its `elseif` chain. Only these record their skip path's types (Module::skipPathTypes).
+    DenseHashMap<const AstStatIf*, const AstStatIf*> tailIfChains{nullptr};
+
     NotNull<const DataFlowGraph> dfg;
     RefinementArena refinementArena;
 
@@ -801,6 +805,10 @@ private:
         TypeId placeholder;
     };
     std::optional<PendingLiteral> pendingLiteral;
+
+    // Luwu exhaustive fallthrough: records in Module::skipPathTypes the types that the locals tested by the conditions
+    // from `head` to `last` have in `skipScope`, the scope where all of those conditions are false
+    void recordSkipPathTypes(const ScopePtr& skipScope, const AstStatIf* head, const AstStatIf* last);
 
     // Specializations of 'resolveType' below
     TypeId resolveReferenceType(const ScopePtr& scope, AstType* ty, AstTypeReference* ref, bool inTypeArguments, bool replaceErrorWithFresh);

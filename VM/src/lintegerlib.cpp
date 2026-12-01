@@ -30,9 +30,6 @@ enum ModeField
     ModeField_Name,
 };
 
-// The most bits a shift or a field of a dynamically-sized integer may reach, so a typo can't ask for gigabytes
-static const uint64_t kMaxDynamicBits = uint64_t(1) << 32;
-
 static LuauClass* modeclass(lua_State* L)
 {
     return L->global->builtinclasses[LUWU_BUILTIN_INTEGERMODE];
@@ -128,20 +125,14 @@ static l_noret invalidargument(lua_State* L, int argument, int idx, const char* 
     luaR_raisevariant(L, LUWU_BUILTIN_ERR_INVALIDARGUMENT, argument, idx, 1);
 }
 
-// The count at `idx` (a shift, exponent or bit position): an integer of any mode that isn't negative. A bigint count
-// becomes a count past every width with the same parity, which is all a power of 0, 1 or -1 needs.
+// The count at `idx` (a shift, exponent or bit position): an integer of any mode that isn't negative (luaZ_count)
 static uint64_t checkcount(lua_State* L, int idx, const char* what)
 {
     const TValue* o = checkinteger(L, idx);
     if (luaZ_sign(o) < 0)
         invalidargument(L, idx, idx, lua_pushfstring(L, "%s can't be negative", what));
 
-    if (ttype(o) == LUA_THEAPINTEGER)
-    {
-        bool odd = (((const HeapInteger*)o->value.gc)->digits[0] & 1) != 0;
-        return odd ? UINT64_MAX : UINT64_MAX - 1;
-    }
-    return luaZ_bits(o);
+    return luaZ_count(o);
 }
 
 // The bits of an inline sized integer, masked to its width
@@ -576,20 +567,6 @@ static int integer_cdiv(lua_State* L)
     return 1;
 }
 
-// `base ^ exponent` wrapped to 64 bits, which wraps to any sized mode
-static uint64_t wrappingpower(uint64_t base, uint64_t exponent)
-{
-    uint64_t result = 1;
-    while (exponent != 0)
-    {
-        if (exponent & 1)
-            result *= base;
-        base *= base;
-        exponent >>= 1;
-    }
-    return result;
-}
-
 // `base ^ exponent` in sized `mode`, or which side of the range it's on when it doesn't fit
 static Fit exactpower(IntegerMode mode, int64_t base, uint64_t exponent, int64_t* result)
 {
@@ -613,29 +590,6 @@ static Fit exactpower(IntegerMode mode, int64_t base, uint64_t exponent, int64_t
     return Fit_Fits;
 }
 
-// Pushes `i ^ exponent` for the dynamically-sized integer at stack `idx`, keeping every step on the stack
-static void pushdynamicpower(lua_State* L, int idx, uint64_t exponent)
-{
-    int result = lua_gettop(L) + 1;
-    pushint(L, 1, IntegerMode_Dynamic);
-    lua_pushvalue(L, idx);
-    int square = result + 1;
-
-    while (exponent != 0)
-    {
-        // the collector can reallocate the stack, so the slots are found again each step
-        StkId accumulated = L->base + (result - 1);
-        StkId squared = L->base + (square - 1);
-        if (exponent & 1)
-            luaZ_arith(L, accumulated, accumulated, squared, TM_MUL);
-        exponent >>= 1;
-        if (exponent != 0)
-            luaZ_arith(L, squared, squared, squared, TM_MUL);
-        luaC_checkGC(L);
-    }
-    lua_pop(L, 1);
-}
-
 enum PowerKind
 {
     PowerKind_Wrapping,
@@ -650,15 +604,12 @@ static int power(lua_State* L)
     uint64_t exponent = checkcount(L, 2, "an exponent");
     IntegerMode mode = integermode(i);
 
-    if (mode == IntegerMode_Dynamic)
+    // an `int` never overflows, so every kind grows it
+    if (mode == IntegerMode_Dynamic || Kind == PowerKind_Wrapping)
     {
-        pushdynamicpower(L, 1, exponent);
-        return 1;
-    }
-
-    if (Kind == PowerKind_Wrapping)
-    {
-        pushint(L, int64_t(wrappingpower(luaZ_bits(i), exponent)), mode);
+        setnilvalue(L->top);
+        incr_top(L);
+        luaZ_pow(L, L->top - 1, i, exponent);
         return 1;
     }
 

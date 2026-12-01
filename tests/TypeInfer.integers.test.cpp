@@ -208,7 +208,7 @@ TEST_CASE_FIXTURE(IntegersFixture, "integer_arithmetic_with_a_number")
     CHECK_EQ(Location({2, 18}, {2, 31}), result.errors[0].location);
     CHECK(mentions(result.errors[0], "u8"));
     CHECK(mentions(result.errors[0], "number"));
-    CHECK(mentions(result.errors[0], "integer.u8"));
+    CHECK(mentions(result.errors[0], "'integer.cast(math.pi, integer.mode(5u8))'"));
 }
 
 TEST_CASE_FIXTURE(IntegersFixture, "integer_comparisons_need_one_mode")
@@ -244,16 +244,35 @@ TEST_CASE_FIXTURE(IntegersFixture, "unsigned_integers_cant_be_negated")
     CHECK(mentions(result.errors[0], "0u32 - size"));
 }
 
-TEST_CASE_FIXTURE(IntegersFixture, "integers_have_no_power_operator")
+TEST_CASE_FIXTURE(IntegersFixture, "integer_power_has_the_base_mode")
 {
     CheckResult result = check(R"(
         --!strict
-        local a = 2int ^ 3int
+        local KIBI = 2u64 ^ 10u64
+        local mixed = 2u16 ^ 3int
+        local grown = 2int ^ 100int
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ(Location({2, 18}, {2, 29}), result.errors[0].location);
-    CHECK(mentions(result.errors[0], ":pow()"));
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("u64", toString(requireType("KIBI")));
+    CHECK_EQ("u16", toString(requireType("mixed")));
+    CHECK_EQ("int", toString(requireType("grown")));
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "integer_power_of_literals_that_overflows_is_an_error")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local wraps = 4u8 ^ 4u8
+        local fits = 3u8 ^ 5u8
+        local number = 2 ^ 10u64
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(Location({2, 22}, {2, 31}), result.errors[0].location);
+    CHECK(mentions(result.errors[0], "'4u8 ^ 4u8' doesn't fit in u8"));
+    // a number base gets the literal it should have been
+    CHECK(mentions(result.errors[1], "'2u64 ^ 10u64'"));
 }
 
 TEST_CASE_FIXTURE(IntegersFixture, "integer_library_keeps_the_mode")
@@ -356,27 +375,29 @@ TEST_CASE_FIXTURE(IntegersFixture, "typeof_names_of_modes_are_known_types")
         CHECK_MESSAGE(warning.code != LintWarning::Code_UnknownType, warning.text);
 }
 
-TEST_CASE_FIXTURE(IntegersFixture, "integer_next_to_a_number_literal_suggests_the_suffix")
+TEST_CASE_FIXTURE(IntegersFixture, "integer_next_to_a_number_says_how_to_convert")
 {
     CheckResult result = check(R"(
         --!strict
-        local function f(n: int, small: integer.u8)
+        local function f(n: int, small: integer.u8, count: number)
             local negative = n < 0
             local zero = 0 == small
             local next = small + 1
             local fraction = n < 0.5
+            local counted = n < count
         end
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
     CHECK(mentions(result.errors[0], "Can't compare int with number"));
     CHECK(mentions(result.errors[0], "'n < 0int'"));
     CHECK(mentions(result.errors[1], "Can't compare number with u8"));
     CHECK(mentions(result.errors[1], "'0u8 == small'"));
     CHECK(mentions(result.errors[2], "Can't mix u8 and number with '+'"));
     CHECK(mentions(result.errors[2], "'small + 1u8'"));
-    // 0.5 has no integer form
-    CHECK(!mentions(result.errors[3], "Did you mean"));
+    // 0.5 has no integer form, and `count` isn't a literal
+    CHECK(mentions(result.errors[3], "'integer.cast(0.5, integer.mode(n))'"));
+    CHECK(mentions(result.errors[4], "'integer.cast(count, integer.mode(n))' or 'integer.tonumber(n)'"));
 }
 
 TEST_CASE_FIXTURE(IntegersWithoutTryFixture, "integer_library_without_try_expressions")
@@ -416,10 +437,9 @@ TEST_CASE_FIXTURE(IntegersFixture, "integers_and_numbers_dont_mix")
         local b = 2int ^ 3int
     )");
 
-    // `+` with a number, and `^`, which integers don't have
-    LUAU_REQUIRE_ERROR_COUNT(2, result);
-    CHECK(Location({2, 18}, {2, 29}).encloses(result.errors[0].location));
-    CHECK(Location({3, 18}, {3, 30}).encloses(result.errors[1].location));
+    // `+` with a number; `^` on two integers is fine
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(Location({2, 18}, {2, 26}).encloses(result.errors[0].location));
 }
 
 TEST_CASE_FIXTURE(IntegersFixture, "integer_library_and_methods")

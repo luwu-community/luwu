@@ -55,20 +55,25 @@ TypeId complementOfIntegers(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena
 TypeId collapseIntegerUnion(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId ty);
 
 // Whether an operator works on `lhs` and `rhs` as integer arithmetic: one is an integer and the other an integer or a
-// number. Mixing in a number is an error integerOperandsError reports.
+// number. Mixing in a number is an error integerNumberMixError reports.
 bool isIntegerArithmetic(TypeId lhs, TypeId rhs);
 
-// The type an arithmetic operator gives when one of its operands is an integer: the mode both operands share. An
-// operation integers don't allow gives the integer operand's type, and integerOperandsError reports it.
-TypeId integerArithmeticResult(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId lhs, TypeId rhs);
+// The type an arithmetic operator gives when one of its operands is an integer: the mode both operands share, or the
+// base's for `^` (`power`), whose exponent can have any mode. An operation integers don't allow gives the integer
+// operand's type, and integerOperandsError reports it.
+TypeId integerArithmeticResult(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId lhs, TypeId rhs, bool power);
 
-// The error for arithmetic on `lhs` and `rhs` when one is an integer and the operation can't work: two modes, an integer
-// and something else, or `^`
+// The error for arithmetic on `lhs` and `rhs` when one is an integer and the operation can't work: two modes, or an
+// integer and something else
 std::optional<std::string> integerOperandsError(AstExprBinary::Op op, TypeId lhs, TypeId rhs);
 
-// The error for an integer next to a whole number literal (`n < 0`), ending in `Did you mean 'n < 0int'?`. nullopt when the
-// other side isn't such a literal or the integer's mode can't hold it.
-std::optional<std::string> integerLiteralSuggestion(const AstExprBinary* expr, TypeId lhs, TypeId rhs);
+// The error for `^` on two integer literals whose result doesn't fit the base's sized mode (`4u8 ^ 4u8`), which would
+// wrap at runtime
+std::optional<std::string> integerPowerOverflowError(const AstExprBinary* expr);
+
+// The error for an integer next to a number (`n < 0`, `n + count`), with the fix: an integer literal for a whole number
+// literal, a cast otherwise. nullopt when the operands aren't an integer and a number.
+std::optional<std::string> integerNumberMixError(const AstExprBinary* expr, TypeId lhs, TypeId rhs);
 
 // The error for `-operand` when the operand can only be unsigned. `name` is the operand's name, when it has one.
 std::optional<std::string> integerNegationError(TypeId operand, const std::optional<std::string>& name);
