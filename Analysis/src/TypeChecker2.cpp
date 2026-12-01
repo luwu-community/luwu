@@ -794,7 +794,7 @@ const AstStat* TypeChecker2::getFallthrough(const AstStat* node)
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
     if (node->is<AstStatMatch>())
-        return Luau::getFallthrough(node);
+        return Luau::getFallthrough(node, &module->neverReturningCalls, &module->exhaustiveStatements);
 
     if (node->is<AstStatReturn>())
         return nullptr;

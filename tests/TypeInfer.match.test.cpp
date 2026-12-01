@@ -833,6 +833,87 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_match_statement_without_else_can_fall_thro
     CHECK(toString(result.errors[1]).find("'case other then'") != std::string::npos);
 }
 
+// Luwu exhaustive fallthrough: a `match` without an `else`, or an `if` chain of `is` patterns, whose arms cover every
+// value of the subject's type doesn't fall through
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_exhaustive_match_or_is_chain_doesnt_fall_through")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function viaMatch(v: string | number): number
+            match v
+                case is string then
+                    return 1
+                case is number then
+                    return 2
+            end
+        end
+
+        local function viaNamedMatch(v: string | number): number
+            match const w = v
+                case is string then
+                    return 1
+                case is number then
+                    return 2
+            end
+        end
+
+        local function viaIs(v: string | number): number
+            if v is string then
+                return 1
+            elseif v is number then
+                return 2
+            end
+        end
+
+        local function missed(v: string | number | boolean): number
+            match v
+                case is string then
+                    return 1
+                case is number then
+                    return 2
+            end
+        end
+
+        print(viaMatch, viaNamedMatch, viaIs, missed)
+    )");
+
+    // `missed` lets a boolean through: one error on its `end`, and one on the `match`
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    for (const TypeError& error : result.errors)
+        CHECK(get<FunctionExitsWithoutReturning>(error));
+    CHECK_EQ(result.errors[0].location.begin.line, 35);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_exhaustive_match_typewriting")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    checkTypewriting(
+        *this,
+        "",
+        "local function f(v: string | number): number\n"
+        "match v\n"
+        "case is string then\n"
+        "return 1\n"
+        "case is number then\n"
+        "return 2\n"
+        "end\n"
+        "end\n"
+        "print(f)",
+        "\nlocal after = 2\nprint(after)\n"
+    );
+}
+
 // Arms indented under `match` can close with an `end` at their indent before the match's `end`. A single `end` there
 // still closes only the match, and the next `end` to its left closes the function.
 TEST_CASE_FIXTURE(BuiltinsFixture, "indented_match_arms_can_close_with_their_own_end")

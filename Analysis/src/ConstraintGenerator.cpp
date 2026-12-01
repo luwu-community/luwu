@@ -475,30 +475,40 @@ struct LocalAssignmentFinder : AstVisitor
     }
 };
 
-// Luwu exhaustive fallthrough: adds to `chains` each `if` without an `else` that `getFallthrough` can hand back for
-// `stat`, mapped to the `if` that starts its `elseif` chain. `chainHead` is that `if` when `stat` is an `elseif`.
-static void findTailIfChains(const AstStat* stat, const AstStatIf* chainHead, DenseHashMap<const AstStatIf*, const AstStatIf*>& chains)
+// Luwu exhaustive fallthrough: adds to `branches` each statement that `getFallthrough` can hand back for `stat` because
+// it may run none of its branches. An `if` without an `else` maps to the `if` that starts its `elseif` chain, which is
+// `chainHead` when `stat` is an `elseif`.
+static void findTailBranches(const AstStat* stat, const AstStatIf* chainHead, DenseHashMap<const AstStat*, const AstStatIf*>& branches)
 {
     if (const AstStatBlock* block = stat->as<AstStatBlock>())
     {
         if (block->body.size != 0)
-            findTailIfChains(block->body.data[block->body.size - 1], nullptr, chains);
+            findTailBranches(block->body.data[block->body.size - 1], nullptr, branches);
     }
     else if (const AstStatIf* ifStatement = stat->as<AstStatIf>())
     {
         const AstStatIf* head = chainHead ? chainHead : ifStatement;
-        findTailIfChains(ifStatement->thenbody, nullptr, chains);
+        findTailBranches(ifStatement->thenbody, nullptr, branches);
 
         if (!ifStatement->elsebody)
-            chains[ifStatement] = head;
+            branches[ifStatement] = head;
         else if (ifStatement->elsebody->is<AstStatIf>())
-            findTailIfChains(ifStatement->elsebody, head, chains);
+            findTailBranches(ifStatement->elsebody, head, branches);
         else
-            findTailIfChains(ifStatement->elsebody, nullptr, chains);
+            findTailBranches(ifStatement->elsebody, nullptr, branches);
     }
     else if (const AstStatRepeat* repeat = stat->as<AstStatRepeat>())
     {
-        findTailIfChains(repeat->body, nullptr, chains);
+        findTailBranches(repeat->body, nullptr, branches);
+    }
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` without a catch-all arm
+    else if (const AstStatMatch* match = stat->as<AstStatMatch>())
+    {
+        for (const AstMatchArm& arm : match->arms)
+            findTailBranches(arm.body, nullptr, branches);
+
+        if (!matchesEveryValue(match->arms))
+            branches[match] = nullptr;
     }
 }
 
@@ -529,6 +539,35 @@ struct TestedLocalFinder : AstVisitor
         return false;
     }
 };
+
+// Luwu exhaustive fallthrough: the locals the conditions of an `elseif` chain test, from `head` to the `if` without an `else`
+static std::vector<DefId> chainTestedLocals(const DataFlowGraph& dfg, const AstStatIf* head)
+{
+    TestedLocalFinder finder;
+    for (const AstStatIf* link = head; link; link = link->elsebody ? link->elsebody->as<AstStatIf>() : nullptr)
+        link->condition->visit(&finder);
+
+    std::vector<DefId> tested;
+    for (const AstExprLocal* local : finder.locals)
+    {
+        if (std::optional<DefId> def = dfg.getDefOptional(local))
+            tested.push_back(*def);
+    }
+
+    return tested;
+}
+
+// Luwu exhaustive fallthrough: the local a `match` statement's arms test
+static std::vector<DefId> matchSubjectDefs(const DataFlowGraph& dfg, const AstMatchSubject& subject)
+{
+    if (subject.declaration && subject.local)
+        return {dfg.getDef(subject.local)};
+
+    if (std::optional<DefId> def = subject.value ? dfg.getDefOptional(subject.value) : std::nullopt)
+        return {*def};
+
+    return {};
+}
 
 // The `require(...)` call that `local` is declared with by a statement of `block`, if it is
 static const AstExprCall* requireInitializer(AstStatBlock* block, const AstLocal* local)
@@ -5557,8 +5596,8 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatIf* ifState
 
         if (!ifStatement->elsebody)
         {
-            if (const AstStatIf* const* head = tailIfChains.find(ifStatement))
-                recordSkipPathTypes(elseScope, *head, ifStatement);
+            if (const AstStatIf* const* head = tailBranches.find(ifStatement))
+                recordSkipPathTypes(elseScope, ifStatement, chainTestedLocals(*dfg, *head));
         }
 
         ControlFlow thencf = visit(thenScope, ifStatement->thenbody);
@@ -5676,7 +5715,13 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatMatch* matc
 ControlFlow ConstraintGenerator::visitMatchArms(const ScopePtr& scope, AstStatMatch* match, size_t index)
 {
     if (index == match->arms.size)
+    {
+        // Luwu exhaustive fallthrough: here no arm matched
+        if (tailBranches.contains(match))
+            recordSkipPathTypes(scope, match, matchSubjectDefs(*dfg, match->subject));
+
         return ControlFlow::None;
+    }
 
     const AstMatchArm& arm = match->arms.data[index];
     if (!arm.condition)
@@ -9902,7 +9947,7 @@ void ConstraintGenerator::checkFunctionBody(const ScopePtr& scope, AstExprFuncti
         raisedErrors.push_back(std::move(raised));
     }
 
-    findTailIfChains(fn->body, nullptr, tailIfChains);
+    findTailBranches(fn->body, nullptr, tailBranches);
 
     // If it is possible for execution to reach the end of the function, the return type must be compatible with ()
     ControlFlow cf = visitBlockWithoutChildScope(scope, fn->body);
@@ -10069,20 +10114,13 @@ std::optional<TypeId> ConstraintGenerator::returnErrorHint(
     return arena->addType(UnionType{{*declared, hint}});
 }
 
-void ConstraintGenerator::recordSkipPathTypes(const ScopePtr& skipScope, const AstStatIf* head, const AstStatIf* last)
+void ConstraintGenerator::recordSkipPathTypes(const ScopePtr& skipScope, const AstStat* statement, const std::vector<DefId>& tested)
 {
-    TestedLocalFinder finder;
-    for (const AstStatIf* link = head; link; link = link->elsebody ? link->elsebody->as<AstStatIf>() : nullptr)
-        link->condition->visit(&finder);
-
-    std::vector<TypeId>& types = module->skipPathTypes[last];
-    for (const AstExprLocal* local : finder.locals)
+    std::vector<TypeId>& types = module->skipPathTypes[statement];
+    for (DefId def : tested)
     {
-        if (std::optional<DefId> def = dfg->getDefOptional(local))
-        {
-            if (std::optional<TypeId> ty = skipScope->lookup(*def))
-                types.push_back(*ty);
-        }
+        if (std::optional<TypeId> ty = skipScope->lookup(def))
+            types.push_back(*ty);
     }
 }
 
