@@ -7434,7 +7434,7 @@ struct Compiler
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `library.function(value, argument)`, or
     // `library(value)` with no function, on the global `library` even where a local shadows it, for the code at `site`.
-    // Gives the register holding its first result.
+    // Gives the register holding its first result. A builtin (`typeof`, `type`) gets the fastcall a written call would.
     uint8_t compileLibraryCall(
         AstName library,
         std::optional<AstName> function,
@@ -7446,22 +7446,40 @@ struct Compiler
     {
         unsigned argumentCount = argument ? 2 : 1;
         uint8_t base = allocReg(site, 1 + argumentCount);
+        uint8_t argumentReg = uint8_t(base + 2);
         const Location& location = site->location;
 
         AstExprGlobal global(location, library);
-        if (function)
+        AstExprIndexName member(location, &global, function.value_or(AstName()), location, location.begin, '.');
+        AstExpr* callee = function ? static_cast<AstExpr*>(&member) : &global;
+
+        int bfid = -1;
+        if (options.optimizationLevel >= 1)
+            bfid = getBuiltinFunctionId(getBuiltin(callee, globals, variables), options);
+
+        // the fastcall reads the argument, so it's computed first
+        if (argument)
+            compileExprTemp(argument, argumentReg);
+
+        size_t fastcallLabel = 0;
+        if (bfid >= 0)
         {
-            AstExprIndexName callee(location, &global, *function, location, location.begin, '.');
-            compileExprTemp(&callee, base);
-        }
-        else
-        {
-            compileExprTemp(&global, base);
+            fastcallLabel = bytecode.emitLabel();
+            bytecode.emitABC(argument ? LOP_FASTCALL2 : LOP_FASTCALL1, uint8_t(bfid), value, 0);
+            if (argument)
+                bytecode.emitAux(argumentReg);
         }
 
+        // the call the fastcall falls back to, which it skips when it succeeds
         bytecode.emitABC(LOP_MOVE, uint8_t(base + 1), value, 0);
-        if (argument)
-            compileExprTemp(argument, uint8_t(base + 2));
+        compileExprTemp(callee, base);
+
+        if (bfid >= 0)
+        {
+            size_t callLabel = bytecode.emitLabel();
+            if (!bytecode.patchSkipC(fastcallLabel, callLabel))
+                CompileError::raise(location, "Exceeded jump distance limit; simplify the code to compile");
+        }
 
         bytecode.emitABC(LOP_CALL, base, uint8_t(argumentCount + 1), 2);
         return base;

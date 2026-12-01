@@ -98,7 +98,7 @@ static int getBundleFunctionId(const Builtin& builtin)
     return -1;
 }
 
-static int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& options)
+int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& options)
 {
     if (FFlag::DebugLuwuBundles && builtin.object == "bundle")
         return getBundleFunctionId(builtin);

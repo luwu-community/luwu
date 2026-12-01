@@ -37,6 +37,10 @@ struct Builtin
 
 Builtin getBuiltin(AstExpr* node, const DenseHashMap<AstName, Global>& globals, const DenseHashMap<AstLocal*, Variable>& variables);
 
+// Luwu: the fastcall id of `builtin`, or -1. Upstream keeps it private to Builtins.cpp; Luwu's pattern tests call builtins
+// they make up (`typeof(value) == "u8"`), which no AstExprCall in the source names.
+int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& options);
+
 void analyzeBuiltins(
     DenseHashMap<AstExprCall*, int>& result,
     const DenseHashMap<AstName, Global>& globals,
