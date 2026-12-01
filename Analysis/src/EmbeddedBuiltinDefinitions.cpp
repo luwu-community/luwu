@@ -14,6 +14,9 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuwuGenericNominals)
 
 namespace Luau
 {
@@ -471,8 +474,8 @@ end
 )CLASS_SRC";
 
 // Luwu collections: the `collections` library's classes. The VM builds them in C++ (lcollectionslib.cpp); these are
-// their public members, which the Conformance test `CollectionsDeclarationsMatchTheVm` checks against the VM's classes.
-// The types are the library's exports, not globals (registerBuiltinGlobals).
+// their public members, which the Conformance test `BuiltinClassDeclarationsMatchTheVm` checks against the VM's
+// classes. The types are the library's exports, not globals (registerBuiltinGlobals).
 static const char* kBuiltinDefinitionCollectionsSrc = R"BUILTIN_SRC(
 class type OrderedMap<K, V>
     public function __init(self, ...: bundle.Bundle2<K, V> | {bundle.Bundle2<K, V>})
@@ -576,8 +579,226 @@ declare types: {
     read thread: PrimitiveType,
     read buffer: PrimitiveType,
     read ["class"]: PrimitiveType,
+    read option: PrimitiveType,
+    read result: PrimitiveType,
 }
 )BUILTIN_SRC";
+
+// Luwu try expressions: options and results, global classes the VM builds in C++ (lresultlib.cpp). These are their
+// public members, which the Conformance test `BuiltinClassDeclarationsMatchTheVm` checks against the VM's classes.
+// Capitalized names read as classes, and leave the common names `option`, `result`, `ok` and `err` to locals.
+static const char* kBuiltinDefinitionResultSrc = R"BUILTIN_SRC(
+class type Some<T>(public const value: T)
+    public function get(self): T
+    public function expect(self, message: string?): T
+    public function __eq(self, other: Some<T>): boolean
+    public function __tostring(self): string
+end
+
+class type Ok<T>(public const value: T)
+    public function ok(self): T
+    public function expect(self, message: string?): T
+    public function err(self): none
+    public function __eq(self, other: Ok<T>): boolean
+    public function __tostring(self): string
+end
+
+-- `module`, `line` and `traceback` say where the error was raised. A `try` expression fills them in.
+class type Err<E>(
+    public const error: E,
+    public const module: string?,
+    public const line: number?,
+    public const traceback: string?
+)
+    public function ok(self): none
+    public function expect(self, message: string?): never
+    public function err(self): E
+    public function __eq(self, other: Err<E>): boolean
+    public function __tostring(self): string
+end
+
+-- An empty option is `none` itself, which has `get` and `expect` (makeNoneMetatable). `None` is the same value.
+export type Option<T> = Some<T> | none
+export type Result<T, E> = Ok<T> | Err<E>
+
+declare Some: class<Some>
+declare Ok: class<Ok>
+declare Err: class<Err>
+declare None: none
+
+-- Luwu structured runtime errors: raise `Error.Unreachable` and `Error.Unimplemented` at the caller
+declare function unreachable(message: string, invariants: { [unknown]: unknown }?): never
+declare function todo(message: string?): never
+)BUILTIN_SRC";
+
+// Luwu structured runtime errors: the builtin error classes in the global `Error` (lresultlib.cpp), a definition file
+// of its own whose types are `Error.NotIndexable` and the others. The Conformance test
+// `BuiltinClassDeclarationsMatchTheVm` checks them against the VM's classes.
+static const char* const kBuiltinDefinitionErrorSrc = R"BUILTIN_SRC(
+-- what an error is about: the function, the argument (a name, a position or both as `.(name, position)`), its value
+-- and a label that follows the value in messages, like "bytes"
+class type Context<T = unknown>
+    public const functionname: string?
+    public const argument: (bundle.Bundle2<string, number> | string | number)?
+    public const value: T?
+    public const label: string?
+end
+
+class type Runtime(public const kind: string, public const message: string)
+    public function __tostring(self): string
+end
+
+class type NotIndexable(public const name: string?, public const kind: string?, public const indexed: unknown, public const index: unknown)
+    public function __tostring(self): string
+end
+
+class type InvalidKey(public const indexed: unknown, public const key: unknown)
+    public function __tostring(self): string
+end
+
+class type NotCallable(public const name: string?, public const kind: string?, public const called: unknown)
+    public function __tostring(self): string
+end
+
+class type InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
+    public function __tostring(self): string
+end
+
+class type MissingMember(public const object: unknown, public const name: string)
+    public function __tostring(self): string
+end
+
+class type ReadOnly(public const target: unknown, public const name: string?)
+    public function __tostring(self): string
+end
+
+class type DivisionByZero<T = unknown>(public const context = Context<T>?)
+    public function __tostring(self): string
+end
+
+class type NotYieldable
+    public function __tostring(self): string
+end
+
+class type StackOverflow
+    public function __tostring(self): string
+end
+
+class type InvalidArgument<T = unknown>(public const context = Context<T>?, public const expected = string?, public const reason = string?)
+    public function __tostring(self): string
+end
+
+class type UnexpectedType<T = unknown>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type AssertionFailed(public const message: string?)
+    public function __tostring(self): string
+end
+
+class type Overflow<T, Info = nil>(public const context = Context<T>?, public const info = Info)
+    public function __tostring(self): string
+end
+
+class type Underflow<T, Info = nil>(public const context = Context<T>?, public const info = Info)
+    public function __tostring(self): string
+end
+
+class type CannotBeParsed<T = unknown>(public const context = Context<T>?, public const message = string?)
+    public function __tostring(self): string
+end
+
+class type UnexpectedFloat<T = number>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type NaN<T = number>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type Infinite<T = number>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type Negative<T = number>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type Positive<T = number>(public const context = Context<T>?, public const expected = string?)
+    public function __tostring(self): string
+end
+
+class type Unreachable(public const message: string, public const invariants: unknown)
+    public function __tostring(self): string
+end
+
+class type Unimplemented<T = unknown>(public const context = Context<T>?, public const message = string?)
+    public function __tostring(self): string
+end
+
+class type Unsupported<T = unknown>(public const context = Context<T>?, public const message = string?)
+    public function __tostring(self): string
+end
+
+class type NotFound<T = unknown>(public const context = Context<T>?, public const message = string?)
+    public function __tostring(self): string
+end
+
+class type AlreadyExists<T = unknown>(public const context = Context<T>?, public const message = string?)
+    public function __tostring(self): string
+end
+
+class type PermissionDenied<T = unknown>(public const context = Context<T>?, public const message = string?)
+    public function __tostring(self): string
+end
+
+class type OutOfRange<T>(public const context = Context<T>?, public const min = T?, public const max = T?)
+    public function __tostring(self): string
+end
+
+class type InvalidState<T = unknown>(public const context = Context<T>?, public const message = string?)
+    public function __tostring(self): string
+end
+
+class type TimedOut<T = unknown>(public const context = Context<T>?, public const message = string?)
+    public function __tostring(self): string
+end
+
+declare Error: {
+    read Context: class<Context>,
+    read Runtime: class<Runtime>,
+    read NotIndexable: class<NotIndexable>,
+    read InvalidKey: class<InvalidKey>,
+    read NotCallable: class<NotCallable>,
+    read InvalidOperation: class<InvalidOperation>,
+    read MissingMember: class<MissingMember>,
+    read ReadOnly: class<ReadOnly>,
+    read DivisionByZero: class<DivisionByZero>,
+    read NotYieldable: class<NotYieldable>,
+    read StackOverflow: class<StackOverflow>,
+    read InvalidArgument: class<InvalidArgument>,
+    read UnexpectedType: class<UnexpectedType>,
+    read AssertionFailed: class<AssertionFailed>,
+    read Overflow: class<Overflow>,
+    read Underflow: class<Underflow>,
+    read CannotBeParsed: class<CannotBeParsed>,
+    read UnexpectedFloat: class<UnexpectedFloat>,
+    read NaN: class<NaN>,
+    read Infinite: class<Infinite>,
+    read Negative: class<Negative>,
+    read Positive: class<Positive>,
+    read Unreachable: class<Unreachable>,
+    read Unimplemented: class<Unimplemented>,
+    read Unsupported: class<Unsupported>,
+    read NotFound: class<NotFound>,
+    read AlreadyExists: class<AlreadyExists>,
+    read PermissionDenied: class<PermissionDenied>,
+    read OutOfRange: class<OutOfRange>,
+    read InvalidState: class<InvalidState>,
+    read TimedOut: class<TimedOut>,
+}
+)BUILTIN_SRC";
+
 
 std::string getBuiltinDefinitionSource(bool classLibraryModule)
 {
@@ -648,7 +869,30 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         }
     }
 
+    if (resultLibraryEnabled())
+        result += kBuiltinDefinitionResultSrc;
+
     return result;
+}
+
+std::string getErrorDefinitionSource()
+{
+    // `Error.Context`'s argument can be `.(name, position)` only when the `bundle` library is there to name its type
+    std::string source = kBuiltinDefinitionErrorSrc;
+    if (!bundleLibraryEnabled())
+    {
+        const std::string bundleArgument = "bundle.Bundle2<string, number> | ";
+        size_t at = source.find(bundleArgument);
+        LUAU_ASSERT(at != std::string::npos);
+        source.erase(at, bundleArgument.size());
+    }
+    return source;
+}
+
+bool resultLibraryEnabled()
+{
+    return FFlag::LuwuClasses && FFlag::LuwuGenericNominals && FFlag::LuwuNonePrimitive && FFlag::LuwuDeclareStatements &&
+           FFlag::DebugLuwuTryExpressions;
 }
 
 // Luwu bundles: the `bundle` library's functions, and its classes (lcollectionslib.cpp): one per size up to 6, then
