@@ -10992,6 +10992,28 @@ TEST_CASE_FIXTURE(Fixture, "destructuring_parse_errors")
     matchOnlyDestructuringError(*this, "@deprecated local .{x} = t", "Attributes can't be applied to a destructuring declaration");
 }
 
+TEST_CASE_FIXTURE(Fixture, "destructuring_pattern_ends_at_a_stray_closing_bracket")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    // Skipping a malformed field stops at a closer without consuming it, so a closer that isn't the pattern's ends it
+    const char* sources[] = {
+        "local {)",
+        "local .{x] = t",
+        "local t.(} = t",
+        "local t.[x) = t",
+        "local .{a.{)}} = t",
+        "local .{a.(})} = t",
+        "type T.{)} = x",
+    };
+    for (const char* source : sources)
+    {
+        INFO(source);
+        ParseResult result = tryParse(source);
+        CHECK(!result.errors.empty());
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "exported_destructuring_exports_every_name_it_binds")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuDestructuring, true}, {FFlag::LuauExportValueSyntax, true}};
