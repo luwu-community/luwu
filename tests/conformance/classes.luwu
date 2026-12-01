@@ -316,6 +316,30 @@ expectfail("an object without the reflected operator raises", "attempt to perfor
     return 3 + Meters { x = 1 }
 end)
 
+class DiskSize(public bytes: number)
+    public function __sub(self, other: number): DiskSize
+        return DiskSize(self.bytes - other)
+    end
+    public function __concat(self, other: string): string
+        return `{self.bytes}{other}`
+    end
+    public function __div(self, ...)
+        return self
+    end
+end
+
+expectfail("an operator method without its reflected operator names it", "DiskSize doesn't support number - DiskSize (no __rsub)", function()
+    return 10 - DiskSize(1)
+end)
+
+expectfail("concatenating onto an object without __rconcat names it", "DiskSize doesn't support string .. DiskSize (no __rconcat)", function()
+    return "size: " .. DiskSize(1)
+end)
+
+expectfail("a vararg operator method without its reflected operator names it", "DiskSize doesn't support Meters / DiskSize (no __rdiv)", function()
+    return Meters { x = 1 } / DiskSize(1)
+end)
+
 expectpass("class instantiate first class function", function ()
     local function makeone(C, args)
         return C(args)
