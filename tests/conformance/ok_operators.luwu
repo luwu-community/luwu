@@ -252,7 +252,7 @@ do
     assert((try parse("12"))?.value == 12)
     assert(class.isinstance((try parse("x"))?.value, Err))
 
-    assert((Error.NotFound("path") ? "fallback") == "fallback")
+    assert((Error.NotFound() ? "fallback") == "fallback")
     assert((Some(1) ? "fallback") ~= "fallback")
 end
 
