@@ -15,17 +15,13 @@
 #include <math.h>
 #include <string.h>
 
-static const char* const kModeNames[] = {"int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
-
-static_assert(sizeof(kModeNames) / sizeof(kModeNames[0]) == IntegerMode_U64 + 1, "one name per IntegerMode");
-
 // The bits in a bigint's digit
 static const int kDigitBits = 64;
 
 const char* luaZ_modename(IntegerMode mode)
 {
     LUAU_ASSERT(mode <= IntegerMode_U64);
-    return kModeNames[mode];
+    return integerModeSuffix(mode);
 }
 
 int luaZ_modewidth(IntegerMode mode)
