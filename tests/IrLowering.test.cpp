@@ -8770,6 +8770,116 @@ bb_fallback_2:
     );
 }
 
+TEST_CASE_FIXTURE(LoweringFixture, "CollectionLoopStepsInline")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
+
+    // Luwu collections: a generic `for` over a `Vec` or `VecDeque` steps in the IR, a plain loop one entry at a time and
+    // `v:groups(2)` two at a time when the loop has a variable for each. A table steps with FORGLOOP, and anything else
+    // in the fallback.
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function pairsum(v)
+    local total = 0
+    for _, a, b in v do
+        total += a
+    end
+    return total
+end
+)",
+                   /* includeIrTypes= */ false,
+                   /* debugLevel= */ 1,
+                   /* optimizationLevel= */ 2
+               ),
+        R"(
+; function pairsum($arg0) line 2
+bb_bytecode_0:
+  STORE_DOUBLE R1, 0
+  STORE_TAG R1, tnumber
+  %2 = LOAD_TVALUE R0
+  STORE_TVALUE R2, %2
+  STORE_TAG R3, tnil
+  STORE_TAG R4, tnil
+  CHECK_TAG R0, ttable, bb_fallback_3
+  %8 = LOAD_POINTER R0
+  CHECK_NO_METATABLE %8, bb_fallback_3
+  STORE_POINTER R3, %8
+  STORE_TAG R3, ttable
+  STORE_POINTER R4, 0i
+  STORE_EXTRA R4, 128i
+  STORE_TAG R4, tlightuserdata
+  STORE_TAG R2, tnil
+  JUMP bb_bytecode_2
+bb_bytecode_1:
+  CHECK_TAG R1, tnumber, exit(5)
+  CHECK_TAG R6, tnumber, bb_fallback_4
+  %22 = LOAD_DOUBLE R1
+  %24 = ADD_NUM %22, R6
+  STORE_DOUBLE R1, %24
+  JUMP bb_bytecode_2
+bb_bytecode_2:
+  INTERRUPT 6u
+  CHECK_GC
+  %32 = LOAD_TAG R2
+  JUMP_EQ_TAG %32, tnil, bb_7, bb_8
+bb_8:
+  CHECK_TAG %32, tboolean, bb_fallback_6
+  %35 = LOAD_INT R2
+  JUMP_CMP_INT %35, 0i, eq, bb_fallback_6, bb_9
+bb_9:
+  %37 = LOAD_EXTRA R2
+  JUMP_CMP_INT %37, 1i, eq, bb_10, bb_11
+bb_11:
+  JUMP_CMP_INT %37, 2i, eq, bb_12, bb_fallback_6
+bb_12:
+  %40 = LOAD_POINTER R3
+  CHECK_STORAGE %40, 3i, bb_fallback_6
+  %42 = LOAD_STORAGE %40
+  %43 = LOAD_INT R4
+  %44 = LOAD_STORAGE_INT %42, 0i
+  %45 = SUB_INT %44, %43
+  JUMP_CMP_INT %45, 0i, le, bb_5, bb_13
+bb_13:
+  JUMP_CMP_INT %45, 2i, lt, bb_fallback_6, bb_14
+bb_14:
+  %48 = ADD_INT %43, 1i
+  %49 = ADD_INT %43, 2i
+  STORE_INT R4, %49
+  %51 = INT_TO_NUM %48
+  STORE_DOUBLE R5, %51
+  STORE_TAG R5, tnumber
+  COPY_STORAGE_ENTRY R6, %42, %43
+  COPY_STORAGE_ENTRY R7, %42, %48
+  JUMP bb_bytecode_1
+bb_10:
+  %58 = LOAD_POINTER R3
+  CHECK_STORAGE %58, 3i, bb_fallback_6
+  %60 = LOAD_STORAGE %58
+  %61 = LOAD_INT R4
+  %62 = LOAD_STORAGE_INT %60, 0i
+  %63 = SUB_INT %62, %61
+  JUMP_CMP_INT %63, 0i, le, bb_5, bb_15
+bb_15:
+  %65 = ADD_INT %61, 1i
+  STORE_INT R4, %65
+  %68 = INT_TO_NUM %65
+  STORE_DOUBLE R5, %68
+  STORE_TAG R5, tnumber
+  COPY_STORAGE_ENTRY R6, %60, %61
+  STORE_TAG R7, tnil
+  JUMP bb_bytecode_1
+bb_7:
+  FORGLOOP R2, 3i, bb_bytecode_1, bb_5
+bb_5:
+  INTERRUPT 8u
+  RETURN R1, 1i
+)"
+    );
+}
+
 TEST_CASE_FIXTURE(LoweringFixture, "CollectionMethodBuiltinsRunInline")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -9655,6 +9765,7 @@ TEST_SUITE_END();
 TEST_CASE_FIXTURE(LoweringFixture, "GenericForOverPlainTableSetsUpIterationInline")
 {
     ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
+    numberBlocksWithoutClasses();
 
     // Luwu: `for k, v in t` over a table without a metatable sets up builtin iteration with stores. Only a value that
     // isn't such a table reaches FALLBACK_FORGPREP, from the fallback block.

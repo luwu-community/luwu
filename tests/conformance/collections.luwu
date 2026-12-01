@@ -1163,10 +1163,16 @@ do
     end, "Vec.presized: expected 'initial' to be a number, but got a string")
 end
 
--- `sub(i, j)` copies the entries from `i` to `j` into a new container with the same element type
+-- `sub(i, j)` copies the entries from `i` to `j` into a new container with the same element type, and `clone` copies them all
 do
     const letters = collections.Vec("a", "b", "c", "d")
-    assert(letters:sub(2, 3):concat() == "bc" and letters:sub():concat() == "abcd")
+    assert(letters:sub(2, 3):concat() == "bc" and letters:sub(2):concat() == "bcd")
+    const copy = letters:clone()
+    copy:push("e")
+    assert(copy:concat() == "abcde" and letters:concat() == "abcd")
+    raises(function()
+        letters:sub()
+    end, "Vec:sub: expected 'first' to be a number, but got nil")
     assert(#letters:sub(3, 2) == 0 and letters:sub(3, 2).type == types.string)
     raises(function()
         letters:sub(0, 2)
@@ -1177,7 +1183,7 @@ do
         ring:pushfront(i)
     end
     assert(ring:sub(2, 4):concat(",") == "5,4,3")
-    assert(#collections.Vec():sub() == 0)
+    assert(#collections.Vec():clone() == 0 and #ring:clone() == 6 and ring:clone():concat(",") == ring:concat(","))
 end
 
 -- `find(value, init)` gives the first position holding `value` from `init` on, counting from the end when it's negative
@@ -1395,6 +1401,289 @@ do
     const step, groups, start = names:groups(2):__iter()
     const position, first, second = step(groups, start)
     assert(position == 1 and first == "a" and second == "b")
+end
+
+-- a VecDeque whose entries wrap around the end of its block: 0.5, then 4 to 10
+local function wrapped(): any
+    const ring = collections.VecDeque()
+    for i = 1, 6 do
+        ring:pushback(i)
+    end
+    for _ = 1, 3 do
+        ring:popfront()
+    end
+    for i = 7, 10 do
+        ring:pushback(i)
+    end
+    ring:pushfront(0.5)
+    return ring
+end
+
+-- `sum`, `min` and `max` read a range of a container of numbers, wrapped rings included
+do
+    const numbers = collections.Vec(3, 1, 2, 1, 3)
+    assert(numbers:sum() == 10 and numbers:sum(2, 3) == 3 and numbers:sum(3, 2) == 0)
+    assert(numbers:min() == 1 and numbers:max() == 3 and numbers:max(2, 4) == 2)
+
+    const ring = wrapped()
+    assert(ring:concat(",") == "0.5,4,5,6,7,8,9,10")
+    assert(ring:sum() == 49.5 and ring:sum(2, 6) == 30 and ring:min() == 0.5 and ring:max() == 10)
+
+    -- long enough to split into pairwise blocks and lanes
+    const long = collections.Vec()
+    for i = 1, 1001 do
+        long:push(i)
+    end
+    assert(long:sum() == 1001 * 1002 / 2 and long:min() == 1 and long:max() == 1001 and long:max(3, 997) == 997)
+
+    const nan = 0 / 0
+    const withnan = collections.Vec(1, nan, 2)
+    assert(withnan:max() ~= withnan:max() and withnan:min() ~= withnan:min() and withnan:min(3) == 2)
+
+    assert(collections.Vec():sum() == 0 and collections.Vec.of(types.number):sum() == 0)
+    raises(function()
+        collections.Vec():min()
+    end, "Vec:min: invalid state: it's empty")
+    raises(function()
+        numbers:max(3, 2)
+    end, "Vec:max: invalid state: the range is empty")
+    raises(function()
+        collections.VecDeque("a"):sum()
+    end, "VecDeque:sum: expected 'self' to be a VecDeque of numbers, but got a VecDeque of strings")
+end
+
+class Pair(public x: number, public y: number)
+    public function __eq(self, other: Pair): boolean
+        return self.x == other.x and self.y == other.y
+    end
+end
+
+-- `count` and `contains` compare entries the way `find` does
+do
+    const numbers = collections.Vec(3, 1, 2, 1, 3, 0)
+    assert(numbers:count(1) == 2 and numbers:count(3, 2) == 1 and numbers:count(3, 2, 4) == 0 and numbers:count(-0) == 1)
+    assert(numbers:contains(2) and not numbers:contains(9) and not numbers:contains("2"))
+    assert(collections.Vec(0 / 0):count(0 / 0) == 0)
+
+    const words = collections.VecDeque("a", "b", "a")
+    assert(words:count("a") == 2 and words:contains("b") and not words:contains("c"))
+
+    const long = collections.Vec()
+    for i = 1, 100 do
+        long:push(i % 10)
+    end
+    assert(long:count(7) == 10 and long:find(7) == 7 and long:find(7, 8) == 17 and long:contains(9))
+    assert(wrapped():find(9) == 7 and wrapped():count(4) == 1)
+
+    const points = collections.Vec(Pair(1, 2), Pair(3, 4), Pair(1, 2))
+    assert(points:count(Pair(1, 2)) == 2 and points:contains(Pair(3, 4)))
+end
+
+-- `front` and `back` read the ends of a Vec as they do a VecDeque's
+do
+    const numbers = collections.Vec(1, 2, 3)
+    assert(numbers:front() == 1 and numbers:back() == 3)
+    assert(collections.Vec():front() == nil and collections.Vec():back() == nil)
+    assert(wrapped():front() == 0.5 and wrapped():back() == 10)
+end
+
+-- `fill` and `resize` overwrite and grow or shrink in place
+do
+    const numbers = collections.Vec(1, 2, 3, 4)
+    numbers:fill(0, 3)
+    assert(numbers:concat(",") == "1,2,0,0")
+    numbers:fill(9)
+    assert(numbers:concat(",") == "9,9,9,9")
+    raises(function()
+        numbers:fill("x")
+    end, "Vec:fill: expected 'value' to be a number, but got a string")
+
+    numbers:resize(2)
+    assert(numbers:concat(",") == "9,9")
+    numbers:resize(5, 1)
+    assert(numbers:concat(",") == "9,9,1,1,1")
+    raises(function()
+        numbers:resize(6)
+    end, "Vec:resize: expected 'fill' to be a value when growing, but got nil")
+    raises(function()
+        numbers:resize(-1)
+    end, "Vec:resize: expected 'size' to be between 0 and 67108864, but got -1")
+
+    const empty = collections.VecDeque()
+    empty:resize(3, "x")
+    assert(empty:concat() == "xxx" and empty.type == types.string)
+
+    const ring = wrapped()
+    ring:resize(10, 11)
+    assert(ring:concat(",") == "0.5,4,5,6,7,8,9,10,11,11")
+end
+
+-- `table` and `unpack` give the entries as a table or as values
+do
+    const ring = wrapped()
+    const list = ring:table()
+    assert(#list == 8 and list[1] == 0.5 and list[8] == 10)
+    assert(#collections.Vec():table() == 0)
+
+    const a, b, c = ring:unpack(2, 4)
+    assert(a == 4 and b == 5 and c == 6)
+    assert(select("#", ring:unpack()) == 8 and select("#", ring:unpack(3, 2)) == 0)
+end
+
+-- `dedupe` keeps the first of each value in order, comparing like table keys, so every NaN stays
+do
+    const words = collections.Vec("b", "a", "b", "c", "a")
+    words:dedupe()
+    assert(words:concat(",") == "b,a,c")
+
+    const numbers = collections.VecDeque(0 / 0, 1, 0 / 0, 1, 0, -0)
+    numbers:dedupe()
+    assert(#numbers == 4 and numbers:at(2) == 1 and numbers:at(4) == 0)
+
+    const ring = wrapped()
+    ring:pushback(4, 0.5)
+    ring:dedupe()
+    assert(ring:concat(",") == "0.5,4,5,6,7,8,9,10")
+end
+
+-- `swap` exchanges two entries, and `swapremove` fills the hole with the last entry
+do
+    const numbers = collections.Vec(1, 2, 3, 4)
+    numbers:swap(1, 4)
+    assert(numbers:concat(",") == "4,2,3,1")
+    assert(numbers:swapremove(2) == 2 and numbers:concat(",") == "4,1,3")
+    assert(numbers:swapremove(3) == 3 and numbers:concat(",") == "4,1")
+    raises(function()
+        numbers:swap(1, 3)
+    end, "Vec:swap: expected 'position' to be between 1 and 2, but got 3")
+
+    const ring = wrapped()
+    assert(ring:swapremove(1) == 0.5 and ring:concat(",") == "10,4,5,6,7,8,9")
+end
+
+-- `from` builds a container from a list or another container
+do
+    assert(collections.Vec.from({ 1, 2, 3 }):concat(",") == "1,2,3")
+    const deque = collections.VecDeque.from(collections.Vec("a", "b"))
+    assert(typeof(deque) == "vecdeque" and deque:concat() == "ab")
+    assert(#collections.Vec.from({}) == 0 and collections.Vec.from(wrapped()):sum() == 49.5)
+    raises(function()
+        collections.Vec.from({ 1, "x" })
+    end, "expected 'value' to be a number, but got a string")
+end
+-- insert, remove, drain and swapremove move runs of entries that may wrap around a ring's block: they agree with a
+-- table doing the same, from every head position and at every size the blocks grow through
+do
+    local seed = 12345
+    local function random(n: number): number
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        return seed % n + 1
+    end
+
+    for start = 0, 17 do
+        const ring = collections.VecDeque()
+        const model = {}
+        for i = 1, start do
+            ring:pushback(i)
+            ring:popfront()
+        end
+        for step = 1, 600 do
+            const action = random(10)
+            if action <= 5 or #model == 0 then
+                const position = random(#model + 1)
+                ring:insert(position, step)
+                table.insert(model, position, step)
+            elseif action <= 7 then
+                const position = random(#model)
+                assert(ring:remove(position) == table.remove(model, position))
+            elseif action == 8 then
+                ring:pushfront(-step)
+                table.insert(model, 1, -step)
+            elseif action == 9 then
+                const position = random(#model)
+                assert(ring:swapremove(position) == model[position])
+                model[position] = model[#model]
+                model[#model] = nil
+            else
+                const first = random(#model)
+                const last = math.min(#model, first + random(5) - 1)
+                const drained = ring:drain(first, last)
+                for _ = first, last do
+                    table.remove(model, first)
+                end
+                assert(#drained == last - first + 1)
+            end
+            assert(#ring == #model)
+        end
+        assert(ring:concat(",") == table.concat(model, ","), `head start {start}`)
+    end
+end
+-- a list or container that isn't of the element type is a needle: find, contains and count match its entries in order,
+-- and startswith, endswith and equals compare against it
+do
+    const bytes = collections.Vec(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82)
+    const png = collections.Vec(137, 80, 78, 71)
+    assert(bytes:startswith(png) and bytes:startswith({ 137, 80 }) and not bytes:startswith({ 80 }))
+    assert(bytes:find({ 73, 72, 68, 82 }) == 13 and bytes:find(collections.VecDeque(13, 10)) == 5)
+    assert(bytes:find({ 13, 10 }, 6) == nil and bytes:find({ 10 }, 7) == 8 and bytes:find({}) == 1 and bytes:find({}, 20) == nil)
+    assert(bytes:endswith({ 68, 82 }) and not bytes:endswith(png) and bytes:endswith({}))
+    assert(bytes:contains({ 26, 10, 0 }) and not bytes:contains({ 26, 0 }) and not bytes:contains({ "x" }))
+    assert(bytes:count({ 0, 0 }) == 1 and bytes:count({ 13 }) == 2 and bytes:count({}, 1, 3) == 4)
+    assert(bytes:equals(bytes:clone()) and bytes:equals(bytes) and not bytes:equals(png) and png:equals({ 137, 80, 78, 71 }))
+    assert(collections.Vec():equals({}) and not collections.Vec():startswith({ 1 }))
+
+    const ring = wrapped()
+    ring:pushback(4, 5)
+    assert(ring:find({ 10, 4, 5 }) == 8 and ring:find(collections.Vec(4, 5)) == 2 and ring:count({ 4, 5 }) == 2)
+    assert(ring:endswith(collections.VecDeque(10, 4, 5)) and ring:startswith({ 0.5, 4 }))
+
+    const words = collections.Vec("GET", "/index", "HTTP/1.1")
+    assert(words:startswith({ "GET" }) and words:find({ "/index", "HTTP/1.1" }) == 2)
+
+    -- a container of tables or containers searches for one entry
+    const rows = { 1, 2 }
+    const tables = collections.Vec(rows, { 3 })
+    assert(tables:find(rows) == 1 and tables:count(rows) == 1)
+    const nested = collections.Vec(png, bytes)
+    assert(nested:find(bytes) == 2 and nested:contains(png))
+
+    const points = collections.Vec(Pair(1, 2), Pair(3, 4), Pair(5, 6))
+    assert(points:find({ Pair(3, 4), Pair(5, 6) }) == 2 and points:startswith({ Pair(1, 2) }))
+    raises(function()
+        bytes:startswith(5)
+    end, "Vec:startswith: expected 'items' to be a list or container, but got a number")
+end
+
+-- an `__eq` that grows the stack while find, contains, count or a bundle's `==` compares entries
+do
+    const function deep(n: number): number
+        if n == 0 then
+            return 0
+        end
+        const a, b, c, d, e, f, g, h = n, n, n, n, n, n, n, n
+        return deep(n - 1) + a + b + c + d + e + f + g + h
+    end
+
+    const grows = {
+        __eq = function(a, b)
+            deep(2000)
+            return false
+        end,
+    }
+    const items = collections.Vec(setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows))
+    const needle = setmetatable({}, grows)
+    assert(items:find(needle) == nil and not items:contains(needle) and items:count(needle) == 0)
+
+    const left = bundle.pack(setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows))
+    const right = bundle.pack(setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows), setmetatable({}, grows))
+    assert(left ~= right)
+end
+
+-- a groups iterator called by hand with a position the loop never gives ends the loop
+do
+    const next_group, groups = collections.Vec(1, 2, 3):groups(2, true):__iter()
+    assert(next_group(groups, 1e300) == nil and next_group(groups, -1) == nil and next_group(groups, 1.5) == nil)
+    assert(select("#", next_group(groups, 1)) == 3)
 end
 
 return "OK"
