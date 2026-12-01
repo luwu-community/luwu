@@ -129,6 +129,14 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
         {
             LuauObject* inst = objectvalue(t);
+
+            // Luwu bundles: `b[n]` reads a position; a string still finds a method
+            if (luaR_isbundle(inst) && !ttisstring(key))
+            {
+                luaR_getbundleposition(L, inst, key, val);
+                return;
+            }
+
             const TValue* offsettval = luaH_get(inst->lclass->memberstooffset, key);
 
             // Objects throw if you try to access a member that is not
@@ -226,6 +234,88 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
     );
 }
 
+// Luwu bundles: runs `op` with a new bundle of the `n` values at `values` as its key, anchored on the stack. For the
+// lookups that need the key itself: a metamethod, a table that isn't plain, or a key to insert.
+template<typename Op>
+static void withbundlekey(lua_State* L, StkId values, int n, Op op)
+{
+    // a new object is white, so filling it needs no barrier
+    LuauObject* bundle = luaR_newbundleuninit(L, n, "bundle.pack");
+    for (int i = 0; i < n; i++)
+        setobj(L, &luaR_members(bundle)[i], values + i);
+    luaR_sealbundle(bundle);
+
+    // the stack always has EXTRA_STACK slots past the top
+    StkId key = L->top;
+    setobjectvalue(L, key, bundle);
+    L->top++;
+
+    op(key);
+
+    L->top--;
+}
+
+// Luwu bundles: whether `.(...)` can build a bundle; when it can't, building one raises
+static bool bundlesopen(lua_State* L)
+{
+    return L->global->builtinclasses[LUWU_BUILTIN_BUNDLE0] != NULL;
+}
+
+void luaV_gettablebundle(lua_State* L, StkId t, StkId values, int n, StkId val)
+{
+    // A plain table answers without the bundle. So does a hit in any table, since `__index` only runs on a miss.
+    if (bundlesopen(L) && ttistable(t))
+    {
+        LuaTable* h = hvalue(t);
+        const TValue* res = luaH_getbundle(h, values, n);
+        if (!ttisnil(res) || !fasttm(L, h->metatable, TM_INDEX))
+        {
+            setobj2s(L, val, res);
+            return;
+        }
+    }
+
+    ptrdiff_t tslot = savestack(L, t);
+    ptrdiff_t valslot = savestack(L, val);
+    withbundlekey(
+        L,
+        values,
+        n,
+        [&](StkId key)
+        {
+            luaV_gettable(L, restorestack(L, tslot), key, restorestack(L, valslot));
+        }
+    );
+}
+
+void luaV_settablebundle(lua_State* L, StkId t, StkId values, int n, StkId val)
+{
+    // an existing key is assigned in place, as luaV_settable does without consulting `__newindex`
+    if (bundlesopen(L) && ttistable(t) && !hvalue(t)->readonly)
+    {
+        LuaTable* h = hvalue(t);
+        TValue* slot = const_cast<TValue*>(luaH_getbundle(h, values, n));
+        if (!ttisnil(slot))
+        {
+            setobj2t(L, slot, val);
+            luaC_barriert(L, h, val);
+            return;
+        }
+    }
+
+    ptrdiff_t tslot = savestack(L, t);
+    ptrdiff_t valslot = savestack(L, val);
+    withbundlekey(
+        L,
+        values,
+        n,
+        [&](StkId key)
+        {
+            luaV_settable(L, restorestack(L, tslot), key, restorestack(L, valslot));
+        }
+    );
+}
+
 void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
 {
     int loop;
@@ -260,6 +350,10 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
         {
             LuauObject* inst = objectvalue(t);
+            // Luwu bundles: `b[n] = v` names `with`; a string is a missing field like on any object
+            if (luaR_isbundle(inst) && !ttisstring(key))
+                luaR_bundleassignerror(L, key);
+
             const TValue* offset = luaH_get(inst->lclass->memberstooffset, key);
             if (ttisnil(offset) || uint32_t(nvalue(offset)) >= inst->lclass->numberofobjectmembers)
                 luaG_missingmembererror(L, t, key);
@@ -315,9 +409,51 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
     luaG_runerror(L, "'__newindex' chain too long; possible loop");
 }
 
+// Luwu Classes (rfcs/classes): the reflected operator of `event`, like TM_RMUL for TM_MUL, or TM_N when it has none
+static TMS reflectedTM(TMS event)
+{
+    switch (event)
+    {
+    case TM_ADD:
+        return TM_RADD;
+    case TM_SUB:
+        return TM_RSUB;
+    case TM_MUL:
+        return TM_RMUL;
+    case TM_DIV:
+        return TM_RDIV;
+    case TM_IDIV:
+        return TM_RIDIV;
+    case TM_MOD:
+        return TM_RMOD;
+    case TM_POW:
+        return TM_RPOW;
+    case TM_CONCAT:
+        return TM_RCONCAT;
+    default:
+        return TM_N;
+    }
+}
+
 static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId res, TMS event)
 {
     const TValue* tm = luaT_gettmbyobj(L, p1, event); // try first operand
+
+    // Luwu Classes (rfcs/classes): an object on the right gets its reflected operator as a method, `p2:__rmul(p1)`.
+    // Lua and upstream Luau call the right operand's `__mul(p1, p2)` instead. A method with `self` can't take that call.
+    // It still comes next for an object without a reflected operator.
+    TMS reflectedEvent = reflectedTM(event);
+    bool rightMayReflect = ttisnil(tm) && ttisobject(p2) && reflectedEvent != TM_N;
+    if (rightMayReflect)
+    {
+        const TValue* reflected = luaT_gettmbyobj(L, p2, reflectedEvent);
+        if (!ttisnil(reflected))
+        {
+            callTMres(L, res, reflected, p2, p1);
+            return 1;
+        }
+    }
+
     if (ttisnil(tm))
         tm = luaT_gettmbyobj(L, p2, event); // try second operand
     if (ttisnil(tm))
@@ -720,6 +856,18 @@ void luaV_dolen(lua_State* L, StkId ra, const TValue* rb)
         TString* ts = tsvalue(rb);
         setnvalue(ra, cast_num(ts->len));
         return;
+    }
+    case LUA_TOBJECT:
+    {
+        // Luwu collections: builtin containers know their length without `__len`
+        double length = luaR_objectlength(objectvalue(rb));
+        if (length >= 0)
+        {
+            setnvalue(ra, length);
+            return;
+        }
+        tm = luaT_gettmbyobj(L, rb, TM_LEN);
+        break;
     }
     default:
         tm = luaT_gettmbyobj(L, rb, TM_LEN);

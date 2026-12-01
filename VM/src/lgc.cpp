@@ -490,6 +490,10 @@ static void traverseclass(global_State* g, LuauClass* classdef)
         markobject(g, classdef->compiledtraitcopies);
     if (classdef->qualified)
         markobject(g, classdef->qualified);
+    if (classdef->typeofname)
+        markobject(g, classdef->typeofname);
+    if (classdef->nativenamespace)
+        markobject(g, classdef->nativenamespace);
     if (classdef->fromtraits)
         markobject(g, classdef->fromtraits);
     if (classdef->fromtraitsby)
@@ -501,6 +505,18 @@ static void traverseobject(global_State* g, LuauObject* object)
     markobject(g, object->lclass);
     for (uint32_t i = 0; i < object->numberofmembers; i++)
         markvalue(g, &luaR_members(object)[i]);
+
+    // Luwu collections: a `Vec`'s or `VecDeque`'s entries, in one or two runs of the ring
+    if (LuauStorage* storage = luaR_storage(object))
+    {
+        if (storage->elementclass)
+            markobject(g, storage->elementclass);
+        uint32_t first = storage->count < storage->capacity - storage->head ? storage->count : storage->capacity - storage->head;
+        for (uint32_t i = 0; i < first; i++)
+            markvalue(g, &storage->items[storage->head + i]);
+        for (uint32_t i = 0; i < storage->count - first; i++)
+            markvalue(g, &storage->items[i]);
+    }
 }
 
 static void clearstack(lua_State* l)
@@ -629,8 +645,8 @@ static size_t propagatemark(global_State* g)
         g->gray = object->gclist;
         traverseobject(g, object);
         // We've traversed the instance, header plus its inline fields (one allocation, see
-        // luaR_objectsize).
-        return luaR_objectsize(object->numberofmembers);
+        // luaR_objectsize), and its storage block if it has one.
+        return luaR_objectmemory(object);
     }
     default:
         LUAU_ASSERT(0);
@@ -905,6 +921,13 @@ static void markroot(lua_State* L)
     // make global table be traversed before main stack
     markobject(g, g->mainthread->gt);
     markvalue(g, registry(L));
+    for (int i = 0; i < LUWU_BUILTIN__COUNT; i++)
+    {
+        if (g->builtinclasses[i])
+            markobject(g, g->builtinclasses[i]);
+    }
+    if (g->nativeclassids)
+        markobject(g, g->nativeclassids);
     g->gc_ref_gray = 0;
     for (int i = 0; i < g->ref_size; i++) {
         if (g->ref_array[i].tt != LUA_TNONE)
@@ -1019,6 +1042,11 @@ static size_t atomic(lua_State* L)
 
     if (FFlag::LuauDirectFieldGet)
         markudatadirectfields(g); // mark direct field dispatch tables (again)
+
+    // Luwu Native Classes (rfcs/native-classes.md): only global_State holds the registered ids, so a table lua_newclass
+    // made after markroot is only marked here
+    if (g->nativeclassids)
+        markobject(g, g->nativeclassids);
 
     work += propagateall(g);
 
