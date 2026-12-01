@@ -2952,6 +2952,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::CMP_INT64:
         break;
     case IrCmd::CMP_ANY:
+    case IrCmd::OK_TEST:
         state.invalidateUserCall();
         break;
     case IrCmd::CMP_TAG:

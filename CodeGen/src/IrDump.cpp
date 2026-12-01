@@ -511,6 +511,8 @@ const char* getCmdName(IrCmd cmd)
         return "FALLBACK_WRAPRESULT";
     case IrCmd::FALLBACK_GETQUALIFIED:
         return "FALLBACK_GETQUALIFIED";
+    case IrCmd::OK_TEST:
+        return "OK_TEST";
     case IrCmd::SUBSTITUTE:
         return "SUBSTITUTE";
     case IrCmd::MARK_USED:
