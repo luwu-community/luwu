@@ -12,8 +12,8 @@
 #include "lstate.h"
 #include "ltm.h"
 
-LUAU_FASTFLAG(LuauCodegenInteger3)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauCallFeedback)
 
 namespace Luau
@@ -107,10 +107,11 @@ static void translateInstLoadConstant(IrBuilder& build, int ra, int k)
         build.inst(IrCmd::STORE_INT, build.vmReg(ra), build.constInt(protok.value.b));
         build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TBOOLEAN));
     }
-    else if (FFlag::LuauCodegenInteger3 && protok.tt == LUA_TINTEGER)
+    else if (protok.tt == LUA_TINTEGER)
     {
         build.inst(IrCmd::STORE_INT64, build.vmReg(ra), build.constInt64(protok.value.l));
         build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TINTEGER));
+        build.inst(IrCmd::STORE_EXTRA, build.vmReg(ra), build.constInt(protok.extra[0]));
     }
     else if (protok.tt == LUA_TNUMBER)
     {
@@ -252,49 +253,6 @@ void translateInstJumpIfEqShortcut(IrBuilder& build, const Instruction* pc, int 
             IrCmd::CMP_SPLIT_TVALUE,
             build.constTag(LUA_TNUMBER),
             build.constTag(LUA_TNUMBER),
-            va,
-            vb,
-            build.cond(not_ ? IrCondition::NotEqual : IrCondition::Equal)
-        );
-
-        build.inst(IrCmd::STORE_INT, build.vmReg(rr), result);
-        build.inst(IrCmd::STORE_TAG, build.vmReg(rr), build.constTag(LUA_TBOOLEAN));
-        build.inst(IrCmd::JUMP, next);
-
-        // If we don't need a fallback, we are done
-        if (fallback.kind == IrOpKind::None)
-            return;
-
-        // Otherwise, start the fallback block
-        // Note that if the number fast-path is not taken at all code that would have been in the fallback is actually the main path
-        build.beginBlock(fallback);
-    }
-    else if (FFlag::LuauCodegenInteger3 && isExpectedOrUnknownBytecodeType(bcTypes.a, LBC_TYPE_INTEGER) &&
-             isExpectedOrUnknownBytecodeType(bcTypes.b, LBC_TYPE_INTEGER))
-    {
-        IrOp ta = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
-        build.inst(
-            IrCmd::CHECK_TAG,
-            ta,
-            build.constTag(LUA_TINTEGER),
-            bcTypes.a == LBC_TYPE_INTEGER ? build.vmExit(pcpos) : getInitializedFallback(build, fallback, pcpos)
-        );
-
-        IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
-        build.inst(
-            IrCmd::CHECK_TAG,
-            tb,
-            build.constTag(LUA_TINTEGER),
-            bcTypes.b == LBC_TYPE_INTEGER ? build.vmExit(pcpos) : getInitializedFallback(build, fallback, pcpos)
-        );
-
-        IrOp va = build.inst(IrCmd::LOAD_INT64, build.vmReg(ra));
-        IrOp vb = build.inst(IrCmd::LOAD_INT64, build.vmReg(rb));
-
-        IrOp result = build.inst(
-            IrCmd::CMP_SPLIT_TVALUE,
-            build.constTag(LUA_TINTEGER),
-            build.constTag(LUA_TINTEGER),
             va,
             vb,
             build.cond(not_ ? IrCondition::NotEqual : IrCondition::Equal)
@@ -649,12 +607,99 @@ void translateInstJumpxEqSShortcut(IrBuilder& build, const Instruction* pc, int 
         build.beginBlock(next);
 }
 
+// Luwu Integers (rfcs/integers.md): whether native code computes `tm` on two inline integers itself
+static bool lowersIntegerArith(IrOp opb, IrOp opc, TMS tm)
+{
+    bool loweredOp = tm == TM_ADD || tm == TM_SUB || tm == TM_MUL || tm == TM_UNM;
+    return FFlag::DebugLuwuIntegers && loweredOp && opb.kind == IrOpKind::VmReg && opc.kind == IrOpKind::VmReg;
+}
+
+// Luwu Integers (rfcs/integers.md): writes the int64 `value` to `ra` as an integer of `mode`
+static void storeInteger(IrBuilder& build, int ra, IrOp value, IrOp mode)
+{
+    build.inst(IrCmd::STORE_INT64, build.vmReg(ra), value);
+    build.inst(IrCmd::STORE_EXTRA, build.vmReg(ra), mode);
+    build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TINTEGER));
+}
+
+// Luwu Integers (rfcs/integers.md): `ra = rb op rc`, or `ra = -rb` for TM_UNM, on inline integers of one mode, then on to
+// `next`. A sized mode wraps to its width, so a result is always a value of its mode. An `int` that overflows, a bigint,
+// two modes, a negated unsigned mode or anything that isn't an integer takes `slow`: the VM's arithmetic, which grows an
+// `int` into a bigint (and a bigint result back into an inline integer) and raises for the rest.
+static void translateIntegerArith(IrBuilder& build, int ra, int rb, int rc, TMS tm, IrOp slow, IrOp next)
+{
+    IrOp checkRight = build.block(IrBlockKind::Internal);
+    IrOp checkModes = build.block(IrBlockKind::Internal);
+    IrOp compute = build.block(IrBlockKind::Internal);
+    IrOp dynamic = build.block(IrBlockKind::Internal);
+    IrOp sized = build.block(IrBlockKind::Internal);
+
+    IrOp leftTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+    build.inst(IrCmd::JUMP_EQ_TAG, leftTag, build.constTag(LUA_TINTEGER), checkRight, slow);
+
+    build.beginBlock(checkRight);
+    IrOp rightTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rc));
+    build.inst(IrCmd::JUMP_EQ_TAG, rightTag, build.constTag(LUA_TINTEGER), checkModes, slow);
+
+    build.beginBlock(checkModes);
+    // JUMP_CMP_INT compares with a constant, so the modes match when their bits do
+    IrOp mode = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rb));
+    IrOp rightMode = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rc));
+    IrOp modeBits = build.inst(IrCmd::BITXOR_UINT, mode, rightMode);
+    build.inst(IrCmd::JUMP_CMP_INT, modeBits, build.constInt(0), build.cond(IrCondition::Equal), compute, slow);
+
+    // unary minus is `0 - x`
+    build.beginBlock(compute);
+    IrOp left = tm == TM_UNM ? build.constInt64(0) : build.inst(IrCmd::LOAD_INT64, build.vmReg(rb));
+    IrOp right = build.inst(IrCmd::LOAD_INT64, build.vmReg(rc));
+    build.inst(IrCmd::JUMP_CMP_INT, mode, build.constInt(IntegerMode_Dynamic), build.cond(IrCondition::Equal), dynamic, sized);
+
+    IrCmd checkedCmd = IrCmd::MUL_INT64_CHECKED;
+    IrCmd wrappingCmd = IrCmd::MUL_INT64;
+    if (tm == TM_ADD)
+    {
+        checkedCmd = IrCmd::ADD_INT64_CHECKED;
+        wrappingCmd = IrCmd::ADD_INT64;
+    }
+    else if (tm == TM_SUB || tm == TM_UNM)
+    {
+        checkedCmd = IrCmd::SUB_INT64_CHECKED;
+        wrappingCmd = IrCmd::SUB_INT64;
+    }
+
+    build.beginBlock(dynamic);
+    IrOp exact = build.inst(checkedCmd, left, right, slow);
+    storeInteger(build, ra, exact, build.constInt(IntegerMode_Dynamic));
+    build.inst(IrCmd::JUMP, next);
+
+    // the sized modes are odd for signed and even for unsigned, and negating an unsigned value raises
+    build.beginBlock(sized);
+    if (tm == TM_UNM)
+    {
+        IrOp negatable = build.block(IrBlockKind::Internal);
+        IrOp isSigned = build.inst(IrCmd::BITAND_UINT, mode, build.constInt(1));
+        build.inst(IrCmd::JUMP_CMP_INT, isSigned, build.constInt(1), build.cond(IrCondition::Equal), negatable, slow);
+        build.beginBlock(negatable);
+    }
+    IrOp wrapped = build.inst(wrappingCmd, left, right, mode);
+    storeInteger(build, ra, wrapped, mode);
+    build.inst(IrCmd::JUMP, next);
+}
+
 static void translateBinaryNumericFallbackIfRequired(IrBuilder& build, IrOp fallback, int ra, IrOp opb, IrOp opc, TMS tm, int pcpos)
 {
     if (fallback.kind != IrOpKind::None)
     {
         IrOp next = build.blockAtInst(pcpos + 1);
         FallbackStreamScope scope(build, fallback, next);
+
+        // Luwu Integers (rfcs/integers.md): an integer fails the number path's tag check, so its arithmetic starts here
+        if (lowersIntegerArith(opb, opc, tm))
+        {
+            IrOp slow = build.block(IrBlockKind::Internal);
+            translateIntegerArith(build, ra, vmRegOp(opb), vmRegOp(opc), tm, slow, next);
+            build.beginBlock(slow);
+        }
 
         build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + 1));
         build.inst(IrCmd::DO_ARITH, build.vmReg(ra), opb, opc, build.constInt(tm));
@@ -1101,6 +1146,14 @@ void translateInstMinus(IrBuilder& build, const Instruction* pc, int pcpos)
         IrOp next = build.blockAtInst(pcpos + 1);
         FallbackStreamScope scope(build, fallback, next);
 
+        // Luwu Integers (rfcs/integers.md): an integer fails the number path's tag check, so its negation starts here
+        if (lowersIntegerArith(build.vmReg(rb), build.vmReg(rb), TM_UNM))
+        {
+            IrOp slow = build.block(IrBlockKind::Internal);
+            translateIntegerArith(build, ra, rb, rb, TM_UNM, slow, next);
+            build.beginBlock(slow);
+        }
+
         build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + 1));
         build.inst(IrCmd::DO_ARITH, build.vmReg(ra), build.vmReg(rb), build.vmReg(rb), build.constInt(TM_UNM));
         build.inst(IrCmd::JUMP, next);
@@ -1227,7 +1280,7 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
 
         if (protok.tt == LUA_TNUMBER)
             builtinArgs = build.constDouble(protok.value.n);
-        else if (FFlag::LuauCodegenInteger3 && protok.tt == LUA_TINTEGER)
+        else if (protok.tt == LUA_TINTEGER)
             builtinArgs = build.constInt64(protok.value.l);
     }
 
