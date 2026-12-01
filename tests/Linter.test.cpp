@@ -5594,6 +5594,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "UncaughtErrors")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},

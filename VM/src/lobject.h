@@ -767,6 +767,12 @@ typedef struct LuauClass
     struct LuauClass** traits;
     uint32_t numtraits;
 
+    // Luwu Traits (rfcs/classes/traits.md): the traits whose `__implemented` hooks are still to run, in dependency order,
+    // from luaR_implementtraits until LBC_NEWCLASSMEMBER_IMPLEMENTED runs them. NULL otherwise. Owned by this class; every
+    // entry is also in `traits`, which keeps it alive.
+    struct LuauClass** pendinghooks;
+    uint32_t numpendinghooks;
+
     // Luwu Traits (rfcs/classes/traits.md): how construction initializes the fields the class gets from its traits
     // (LOP_INITTRAITS, luaR_nexttraitinit). NULL when no trait has a field that needs computing. Owned by this class;
     // marked in traverseclass.
@@ -928,18 +934,50 @@ typedef struct LuauStorage
     uint32_t capacity;
     // A ring's front slot; always 0 for a `Vec`, so the ring's formula finds a `Vec`'s entries too
     uint32_t head;
+    // The log2 of a slot's size in bytes: LUAR_SLOT_TVALUE when each entry is a TValue, or LUAR_SLOT_PAYLOAD when each
+    // is the `value` of a TValue whose tag is `elementtag` (luaR_slotshiftfor). Native code reads it with `elementtag`
+    // and `elementenum` as one uint32.
+    uint8_t slotshift;
     // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has, or LUAR_STORAGE_ENUM when the
     // entries are the values of a builtin enum. Entries tagged LUA_TOBJECT are objects of `elementclass`.
     uint8_t elementtag;
-    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM
+    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM; 0 otherwise
     uint8_t elementenum;
-    uint16_t padding;
+    // Always 0: native code reads it with `elementenum`
+    uint8_t padding;
+    // The buffers `buffer` made that share these bytes. While there are any, the container copies the block before
+    // changing it (ownstorage in lcollectionslib.cpp).
+    uint32_t views;
+    // Whether the container let go of the block while views still shared it: the last view frees it
+    uint8_t abandoned;
+    // The memory category the block was allocated in, for the view that frees it
+    uint8_t memcat;
     struct LuauClass* elementclass;
+    // `capacity` TValues, or `capacity` payloads of 1 << slotshift bytes each
     TValue items[1];
 } LuauStorage;
 
 // Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
 #define LUAR_STORAGE_ENUM 0xff
+
+// Luwu collections: LuauStorage::slotshift when every slot is a TValue
+#define LUAR_SLOT_TVALUE 4
+
+// Luwu collections: LuauStorage::slotshift for numbers and strings. A slot holds the 8 bytes of a TValue's `value`, and
+// the block's `elementtag` is the tag of every entry.
+#define LUAR_SLOT_PAYLOAD 3
+
+// Luwu collections: the slotshift of a block whose entries have the tag `tag`
+inline uint8_t luaR_slotshiftfortag(uint8_t tag)
+{
+    return tag == LUA_TNUMBER || tag == LUA_TSTRING ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
+}
+
+// Luwu collections: the slotshift of a block whose first value is `value`
+inline uint8_t luaR_slotshiftfor(const TValue* value)
+{
+    return luaR_slotshiftfortag(uint8_t(ttype(value)));
+}
 
 // Luwu collections: the member of a builtin container that points to its LuauStorage
 #define LUAR_STORAGE_MEMBER 0

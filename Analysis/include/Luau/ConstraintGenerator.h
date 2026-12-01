@@ -104,6 +104,10 @@ struct ClassDeclRecord
     // Luwu Traits (rfcs/classes/traits.md): the types of the class or trait value's own metamethods (`function
     // __tostring(Self)`), which are in the value's metatable rather than members
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
+
+    // Luwu Declare Statements (rfcs/declare-statements.md): a declaration (`class type`, `declare class`), whose methods
+    // may annotate `self`
+    bool declared = false;
 };
 
 struct ConstraintGenerator

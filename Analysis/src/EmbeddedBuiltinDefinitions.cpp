@@ -456,10 +456,16 @@ class type OrderedMap<K, V>
     public function __iter(self): ((OrderedMap<K, V>, K?) -> (K?, V), OrderedMap<K, V>, nil)
 end
 
+class type Groups<T>
+    public function __init(self, container: Vec<T> | VecDeque<T>, size: number, fill: boolean?)
+    public function __iter(self): ((Groups<T>, number?) -> (number?, ...T), Groups<T>, nil)
+end
+
 class type Vec<T>
+    public const type: unknown
     public function __init(self, ...: T)
     public function push(self, value: T, ...: T)
-    public function extend(self, items: {T})
+    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
     public function pop(self): T?
     public function at(self, position: number): T
     public function get(self, position: number): T?
@@ -467,17 +473,27 @@ class type Vec<T>
     public function insert(self, position: number, value: T)
     public function remove(self, position: number): T
     public function clear(self)
+    public function concat(self: Vec<string> | Vec<number>, separator: string?, first: number?, last: number?): string
+    public function buffer(self: Vec<string> | Vec<number>): buffer
+    public function sub(self, first: number?, last: number?): Vec<T>
+    public function find(self, value: T, init: number?): number?
+    public function drain(self, first: number?, last: number?): Vec<T>
+    public function sort(self, comesbefore: ((T, T) -> boolean)?)
+    public function groups(self, size: number, fill: boolean?): Groups<T>
+    public static function of<U>(type: unknown, ...: U): Vec<U>
+    public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
     public function __len(self): number
     public function __iter(self): ((Vec<T>, number?) -> (number?, T), Vec<T>, nil)
     public function __tostring(self): string
 end
 
 class type VecDeque<T>
+    public const type: unknown
     public function __init(self, ...: T)
     public function pushfront(self, value: T, ...: T)
     public function pushback(self, value: T, ...: T)
-    public function extend(self, items: {T})
-    public function prepend(self, items: {T})
+    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
+    public function prepend(self, items: {T} | Vec<T> | VecDeque<T>)
     public function popfront(self): T?
     public function popback(self): T?
     public function front(self): T?
@@ -486,6 +502,17 @@ class type VecDeque<T>
     public function get(self, position: number): T?
     public function set(self, position: number, value: T)
     public function clear(self)
+    public function concat(self: VecDeque<string> | VecDeque<number>, separator: string?, first: number?, last: number?): string
+    public function buffer(self: VecDeque<string> | VecDeque<number>): buffer
+    public function sub(self, first: number?, last: number?): VecDeque<T>
+    public function find(self, value: T, init: number?): number?
+    public function insert(self, position: number, value: T)
+    public function remove(self, position: number): T
+    public function drain(self, first: number?, last: number?): VecDeque<T>
+    public function sort(self, comesbefore: ((T, T) -> boolean)?)
+    public function groups(self, size: number, fill: boolean?): Groups<T>
+    public static function of<U>(type: unknown, ...: U): VecDeque<U>
+    public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
     public function __len(self): number
     public function __iter(self): ((VecDeque<T>, number?) -> (number?, T), VecDeque<T>, nil)
     public function __tostring(self): string
@@ -495,6 +522,26 @@ declare collections: {
     OrderedMap: class<OrderedMap>,
     Vec: class<Vec>,
     VecDeque: class<VecDeque>,
+    Groups: class<Groups>,
+}
+
+declare extern type PrimitiveType with
+end
+
+declare types: {
+    read boolean: PrimitiveType,
+    read lightuserdata: PrimitiveType,
+    read number: PrimitiveType,
+    read vector: PrimitiveType,
+    read string: PrimitiveType,
+    read table: PrimitiveType,
+    read ["function"]: PrimitiveType,
+    read userdata: PrimitiveType,
+    read thread: PrimitiveType,
+    read buffer: PrimitiveType,
+    read ["class"]: PrimitiveType,
+    read option: PrimitiveType,
+    read result: PrimitiveType,
 }
 )BUILTIN_SRC";
 
@@ -1029,7 +1076,7 @@ std::string getBundleDefinitionSource()
 
 bool collectionsLibraryEnabled()
 {
-    return FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::LuwuDeclareStatements;
+    return FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::DebugLuwuBuiltinClasses && FFlag::LuwuDeclareStatements;
 }
 
 bool bundleLibraryEnabled()
@@ -1065,6 +1112,7 @@ std::string getCollectionsDefinitionSource()
         LUAU_ASSERT(at != std::string::npos);
         source.replace(at, bundleInit.size(), "public function __init(self)");
     }
+
     return source;
 }
 

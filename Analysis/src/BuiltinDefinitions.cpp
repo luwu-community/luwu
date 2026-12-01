@@ -684,6 +684,7 @@ static const std::pair<const char*, const char*> kCollectionsTypeofNames[] = {
     {"orderedmap", "OrderedMap"},
     {"vec", "Vec"},
     {"vecdeque", "VecDeque"},
+    {"groups", "Groups"},
 };
 
 // Luwu builtin classes: what `typeof` gives an object of each global result class (luaopen_result)
