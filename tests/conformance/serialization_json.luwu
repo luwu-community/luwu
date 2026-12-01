@@ -1,0 +1,468 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Serialization (rfcs/serialization.md): serialization.Json
+--!nocheck
+print("testing serialization.Json and serialization.Jsonc")
+
+local Json = serialization.Json
+local Jsonc = serialization.Jsonc
+
+local function expectfail(s, expected, f, ...)
+    local ok, err = pcall(f, ...)
+    assert(not ok, `{s}: succeeded`)
+    assert(string.find(tostring(err), expected, 1, true), `{s} expected:\n\t{expected}\nActual:\n\t{err}`)
+end
+
+-- scalars
+assert(Json.decode("1") == 1 and Json.decode("-0.5") == -0.5 and Json.decode("1e3") == 1000)
+assert(Json.decode("true") == true and Json.decode("false") == false)
+assert(Json.decode("null") == none)
+assert(Json.decode('"a\\"b\\\\c\\/d\\n\\t"') == 'a"b\\c/d\n\t')
+assert(Json.decode('"\\u00e9\\ud83d\\ude00"') == "é😀")
+assert(Json.decode("123456789012345678") == 123456789012345678)
+assert(Json.decode("1e400") == math.huge and Json.decode("-1e400") == -math.huge and Json.decode("1e-400") == 0)
+assert(Json.decode("0.1") == 0.1 and Json.decode("2.2250738585072014e-308") == 2.2250738585072014e-308)
+
+-- arrays and objects
+local value = Json.decode('{"a": [1, 2, {"b": null}], "c": {}, "d": []}')
+assert(#value.a == 3 and value.a[3].b == none)
+assert(next(value.c) == nil and next(value.d) == nil)
+
+-- Jsonc reads comments and trailing commas, and Json refuses them
+local jsonc = Jsonc.decode([[
+// a comment
+{
+    /* the name */ "name": "luwu",
+    "list": [1, 2, 3,],
+}
+]])
+assert(jsonc.name == "luwu" and #jsonc.list == 3)
+expectfail("json comment", "JSON has no comments; remove this one, or read the text as JSONC at line 1, column 3", Json.decode, "[ // a\n1]")
+expectfail("json block comment", "JSON has no comments", Json.decode, "/* a */ 1")
+expectfail("json trailing comma", "JSON has no trailing commas; remove the comma before this, or read the text as JSONC at line 1, column 6", Json.decode, "[1,2,]")
+expectfail("json trailing comma in an object", "JSON has no trailing commas", Json.decode, '{"a": 1,}')
+assert(Jsonc.encode({ 1, 2 }) == Json.encode({ 1, 2 }))
+
+-- a repeated key keeps its last value
+assert(Json.decode('{"a": 1, "a": 2}').a == 2)
+
+-- large arrays and objects are built in pieces
+local big = {}
+for i = 1, 20000 do
+    big[i] = i
+end
+local back = Json.decode(Json.encode(big))
+assert(#back == 20000 and back[20000] == 20000)
+
+local wide = {}
+for i = 1, 5000 do
+    wide[`k{i}`] = i
+end
+local wideback = Json.decode(Json.encode(wide))
+assert(wideback.k1 == 1 and wideback.k5000 == 5000)
+
+-- deep nesting
+local deep = string.rep("[", 400) .. string.rep("]", 400)
+assert(type(Json.decode(deep)) == "table")
+expectfail("too deep", "nests arrays and objects too deeply", Json.decode, string.rep("[", 600) .. string.rep("]", 600))
+
+-- errors say what's wrong and where
+expectfail("missing comma", "expected ',' or '}' after an object's entry at line 2, column 2", Json.decode, '{"a": 1\n "b": 2 "c": 3}')
+expectfail("bad value", "expected a value at line 1, column 2", Json.decode, "[x]")
+expectfail("trailing text", "expected the end of the text after the value at line 1, column 3", Json.decode, "1 2")
+expectfail("open string", "a string isn't closed", Json.decode, '"abc')
+expectfail("open array", "an array isn't closed with ']'", Json.decode, "[1, 2")
+expectfail("control character", "can't hold a control character", Json.decode, '"a\nb"')
+expectfail("bad escape", "expected an escape", Json.decode, '"\\q"')
+expectfail("open comment", "a /* comment isn't closed", Jsonc.decode, "1 /* x")
+expectfail("empty", "expected a value, but the text ended", Json.decode, "")
+expectfail("unquoted key", "expected a key in double quotes", Json.decode, "{a: 1}")
+
+-- buffers decode like strings
+assert(Json.decode(buffer.fromstring('[1, "two"]'))[2] == "two")
+
+-- encoding
+assert(Json.encode(1) == "1" and Json.encode(-0.5) == "-0.5" and Json.encode(1e21) == "1e+21")
+assert(Json.encode(0.1) == "0.1" and Json.encode(1 / 3) == "0.3333333333333333")
+assert(Json.encode(true) == "true" and Json.encode(nil) == "null" and Json.encode(none) == "null")
+assert(Json.encode(0 / 0) == "null" and Json.encode(math.huge) == "null")
+assert(Json.encode("a\"b\\c\n\1") == '"a\\"b\\\\c\\n\\u0001"')
+assert(Json.encode({ 1, 2, 3 }) == "[1,2,3]")
+assert(Json.encode({}) == "{}")
+assert(Json.encode(serialization.array()) == "[]")
+assert(Json.encode(serialization.array({})) == "[]")
+assert(Json.encode({ a = { 1 } }) == '{"a":[1]}')
+assert(Json.encode({ [1] = 1, [3] = 3 }) == '{"1":1,"3":3}')
+assert(Json.encode(vector.create(1, 2, 3)) == "[1,2,3]")
+assert(Json.encode(buffer.fromstring("hi!")) == '"aGkh"' and Json.encode(buffer.fromstring("h")) == '"aA=="')
+assert(Json.encode({ b = 1, a = 2, c = 3 }, { sorted = true }) == '{"a":2,"b":1,"c":3}')
+assert(Json.encode({ a = { 1, 2 }, b = {} }, { pretty = true, sorted = true }) == '{\n    "a": [\n        1,\n        2\n    ],\n    "b": {}\n}')
+
+-- an empty array read from JSON writes back as an array
+assert(Json.encode(Json.decode("[]")) == "[]")
+assert(Json.encode(Json.decode('{"a": []}')) == '{"a":[]}')
+
+-- values JSON can't hold raise with where they are
+local cyclic = {}
+cyclic.self = cyclic
+expectfail("cycle", "a table can't contain itself (at value.self)", Json.encode, cyclic)
+expectfail("function", "can't write a function as JSON (at value.handler[2])", Json.encode, { handler = { 1, print } })
+expectfail("boolean key", "JSON keys are strings, so a boolean key can't be written (at value[boolean])", Json.encode, { [true] = 1 })
+
+-- round trips keep every double
+for _, n in { 0.1, 1 / 3, 2 ^ 53, -2 ^ 60, 5e-324, 1.7976931348623157e308, 123.456 } do
+    assert(Json.decode(Json.encode(n)) == n, tostring(n))
+end
+
+-- Vec and VecDeque are arrays
+local vec = collections.Vec(1, 2, 3)
+assert(Json.encode(vec) == "[1,2,3]" and Json.encode(collections.Vec()) == "[]")
+local deque = collections.VecDeque("b")
+deque:pushfront("a")
+assert(Json.encode({ items = deque }) == '{"items":["a","b"]}')
+assert(Json.encode(collections.Vec({ 1 }, { 2 }), { pretty = true }) == "[\n    [\n        1\n    ],\n    [\n        2\n    ]\n]")
+expectfail("vec of functions", "can't write a function as JSON (at value[1])", Json.encode, collections.Vec(print, print))
+
+-- objects of classes that implement Json write their fields, private ones included: a primary constructor's
+-- parameters first, then the other fields in declaration order
+class Point(public const x: number, private y: number) implements serialization.Json
+    public label = "p"
+end
+assert(Json.encode(Point(1, 2)) == '{"x":1,"y":2,"label":"p"}')
+assert(Json.encode({ Point(3, 4) }, { pretty = true }) == '[\n    {\n        "x": 3,\n        "y": 4,\n        "label": "p"\n    }\n]')
+
+-- Json.config renames and skips fields
+class User(public const name: string, public const created_at: number, private session: string = "s") implements serialization.Json
+    public function Json.config()
+        return {
+            rename = { created_at = "createdAt" },
+            skip = { "session" },
+        }
+    end
+end
+assert(Json.encode(User("ada", 1)) == '{"name":"ada","createdAt":1}')
+assert(Json.encode({ User("a", 2), User("b", 3) }) == '[{"name":"a","createdAt":2},{"name":"b","createdAt":3}]')
+
+class Typo(public const name: string) implements serialization.Json
+    public function Json.config()
+        return { rename = { nmae = "Name" } }
+    end
+end
+expectfail("unknown rename", "Json.config of 'Typo' renames 'nmae', which isn't one of its fields", Json.encode, Typo("a"))
+
+class Node implements serialization.Json
+    public next: Node? = nil
+end
+local loop = Node()
+loop.next = loop
+expectfail("object cycle", "an object can't contain itself (at value.next)", Json.encode, loop)
+
+class Vault implements serialization.Json, class.Opaque
+    public label = "v"
+end
+expectfail("opaque", "can't write an object of class 'Vault' as JSON: it's opaque", Json.encode, Vault())
+
+class Plain
+    public x = 1
+end
+expectfail("plain object", "implement serialization.Json or give the class a __tostring", Json.encode, Plain())
+
+class Named
+    public function __tostring(self)
+        return "named"
+    end
+end
+assert(Json.encode(Named()) == '"named"')
+
+-- a class can write itself through its own Json.serialize
+class Color(public const r: number, public const g: number, public const b: number) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:value(string.format("#%02x%02x%02x", self.r, self.g, self.b))
+    end
+end
+assert(Json.encode({ Color(255, 136, 0) }) == '["#ff8800"]')
+
+class Order(public const id: number, public const items: { unknown }) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+        out:entry("id", self.id)
+        out:key("items")
+        out:array()
+        for _, item in self.items do
+            out:value(item)
+        end
+        out:close()
+        out:close()
+    end
+end
+assert(Json.encode(Order(1, { Color(0, 0, 0), 2 })) == '{"id":1,"items":["#000000",2]}')
+assert(Json.encode(Order(1, { 2 }), { pretty = true }) == '{\n    "id": 1,\n    "items": [\n        2\n    ]\n}')
+assert(Json.encode({ a = Order(1, {}) }, { pretty = true }) == '{\n    "a": {\n        "id": 1,\n        "items": []\n    }\n}')
+
+-- the caller's options reach it, and the trait's default writes the fields
+class Optioned implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:value(options.pretty == true)
+    end
+end
+assert(Json.encode(Optioned(), { pretty = true }) == "true" and Json.encode(Optioned()) == "false")
+
+class Wrapped(public const x: number) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+        out:key("wrapped")
+        serialization.Json:Self.serialize(self, options, out)
+        out:close()
+    end
+end
+assert(Json.encode(Wrapped(1)) == '{"wrapped":{"x":1}}')
+
+-- each serialize writes one whole value
+class Twice implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:value(1)
+        out:value(2)
+    end
+end
+expectfail("two values", "a serialize function writes one value; open a map or an array to write several", Json.encode, Twice())
+
+class LeftOpen implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+    end
+end
+expectfail("left open", "Json.serialize of 'LeftOpen' left a map or an array open", Json.encode, LeftOpen())
+
+class Silent implements serialization.Json
+    public function Json.serialize(self, options, out) end
+end
+expectfail("nothing", "Json.serialize of 'Silent' wrote nothing", Json.encode, Silent())
+
+class Keyless implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:key("a")
+    end
+end
+expectfail("key outside a map", "only a map has keys", Json.encode, Keyless())
+
+local kept = nil
+class Keeper implements serialization.Json
+    public function Json.serialize(self, options, out)
+        kept = out
+        out:value(1)
+    end
+end
+Json.encode(Keeper())
+expectfail("kept writer", "this writer is finished", function()
+    kept:value(2)
+end)
+
+-- bundles are arrays
+assert(Json.encode(bundle.pack(1, "a", true)) == '[1,"a",true]' and Json.encode(bundle.pack()) == "[]")
+
+-- a class implements the format it's written in
+class Setting(public const name: string) implements serialization.Jsonc
+end
+assert(Jsonc.encode(Setting("a")) == '{"name":"a"}')
+expectfail("other format", "implement serialization.Json", Json.encode, Setting("a"))
+
+-- decoding runs inside out: the classes the caller passes recognize their maps by a tag, a recognizer or their fields,
+-- and the innermost objects are built first
+class Cat(public const name: string, public const age: number) implements serialization.Json
+    public function Json.config()
+        return { tag = true }
+    end
+end
+
+class List(public const inner: { Cat }) implements serialization.Json
+    public function Json.config()
+        return { tag = "List" }
+    end
+end
+
+local listy = Json.decode([[
+{
+    "listy": {
+        "$tag": "List",
+        "fields": {
+            "inner": [
+                { "$tag": "Cat", "fields": { "name": "Taz", "age": 12 } }
+            ]
+        }
+    }
+}
+]], { classes = { List, Cat } }).listy
+assert(class.isinstance(listy, List) and class.isinstance(listy.inner[1], Cat))
+assert(listy.inner[1].name == "Taz" and listy.inner[1].age == 12)
+assert(Json.encode({ listy = listy }) == '{"listy":{"$tag":"List","fields":{"inner":[{"$tag":"Cat","fields":{"name":"Taz","age":12}}]}}}')
+local again = Json.decode(Json.encode(listy), { classes = { List, Cat } })
+assert(class.isinstance(again, List) and again.inner[1].age == 12)
+assert(Json.encode(listy, { pretty = true }) == '{\n    "$tag": "List",\n    "fields": {\n        "inner": [\n            {\n                "$tag": "Cat",\n                "fields": {\n                    "name": "Taz",\n                    "age": 12\n                }\n            }\n        ]\n    }\n}')
+
+-- without the classes, the same text is tables, and a tag no class has stays a table
+assert(type(Json.decode(Json.encode(listy)).fields.inner[1]) == "table")
+assert(type(Json.decode('{"$tag": "Dog", "fields": {}}', { classes = { Cat } })) == "table")
+
+-- a class without a tag or recognizer matches a map of its fields, renames included
+class Vec2(public const x: number, public const y: number) implements serialization.Json
+    public label = "v"
+    public function Json.config()
+        return { rename = { label = "name" } }
+    end
+end
+local points = Json.decode('[{"x": 1, "y": 2}, {"x": 3, "y": 4, "name": "b"}, {"x": 5}, {"z": 1}]', { classes = { Vec2 } })
+assert(class.isinstance(points[1], Vec2) and points[1].label == "v")
+assert(points[2].x == 3 and points[2].label == "b")
+assert(type(points[3]) == "table" and type(points[4]) == "table")
+
+-- a class's Json.detect reads the decoded map through a cursor
+class Range(public const low: number, public const high: number) implements serialization.Json
+    public function Json.config()
+        return { rename = { low = "from", high = "to" } }
+    end
+
+    public function Json.detect(input)
+        if input:kind() ~= "map" then
+            return false
+        end
+        for key in input:map() do
+            if key == "kind" then
+                return input:string() == "range"
+            end
+        end
+        return false
+    end
+end
+local range = Json.decode('{"kind": "range", "from": 1, "to": 9}', { classes = { Range } })
+assert(class.isinstance(range, Range) and range.low == 1 and range.high == 9)
+assert(type(Json.decode('{"kind": "other", "from": 1, "to": 9}', { classes = { Range } })) == "table")
+
+-- a class without a primary constructor gets its fields as a table
+class Settings implements serialization.Json
+    public threads = 4
+    public verbose = false
+end
+local settings = Json.decode('{"threads": 8}', { classes = { Settings } })
+assert(class.isinstance(settings, Settings) and settings.threads == 8 and settings.verbose == false)
+
+expectfail("not a class", "options.classes holds a number where a class goes", Json.decode, "1", { classes = { 1 } })
+
+-- a class's Json.deserialize reads its value through the cursor; Cls:Json:decode decodes text whose top value is one
+class Money(public const cents: number) implements serialization.Json
+    public function Json.config()
+        return { tag = "Money" }
+    end
+
+    public function Json.deserialize(Self, options, input)
+        local dollars = 0
+        for key in input:map() do
+            if key == "dollars" then
+                dollars = input:number()
+            else
+                input:fail(`a Money has no '{key}'`)
+            end
+        end
+        return Self(dollars * 100)
+    end
+end
+local wallet = Json.decode('[{"$tag": "Money", "fields": {"dollars": 2}}]', { classes = { Money } })
+assert(class.isinstance(wallet[1], Money) and wallet[1].cents == 200)
+assert(Money:Json:decode('{"dollars": 3}').cents == 300)
+expectfail("cursor fail", "a Money has no 'euros' at line 1, column 1", function()
+    return Money:Json:decode('{"euros": 3}')
+end)
+expectfail("cursor type", "expected a number, got a string at line 1, column 1", function()
+    return Money:Json:decode('{"dollars": "3"}')
+end)
+local cat = Cat:Json:decode('{"name": "Taz", "age": 3}')
+assert(class.isinstance(cat, Cat) and cat.age == 3)
+expectfail("top value", "expected a Cat at the top of the text, got a number", function()
+    return Cat:Json:decode("1")
+end)
+
+-- input:object builds a nested class the parent knows
+class Wallet(public const owner: string, public const balance: Money) implements serialization.Json
+    public function Json.deserialize(Self, options, input)
+        local owner, balance = "", nil
+        for key in input:map() do
+            if key == "owner" then
+                owner = input:string()
+            elseif key == "balance" then
+                balance = input:object(Money)
+            end
+        end
+        return Self(owner, balance)
+    end
+end
+local mine = Wallet:Json:decode('{"owner": "ada", "balance": {"dollars": 4}}')
+assert(mine.owner == "ada" and class.isinstance(mine.balance, Money) and mine.balance.cents == 400)
+
+-- a class that writes itself as a string reads back where its parent asks for it
+class Hex(public const value: number) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:value(string.format("%x", self.value))
+    end
+
+    public function Json.deserialize(Self, options, input)
+        return Self(tonumber(input:string(), 16) :: number)
+    end
+end
+class Pixel(public const color: Hex) implements serialization.Json
+    public function Json.deserialize(Self, options, input)
+        for key in input:map() do
+            if key == "color" then
+                return Self(input:object(Hex))
+            end
+        end
+        return input:fail("a Pixel needs a color")
+    end
+end
+assert(Json.encode(Pixel(Hex(255))) == '{"color":"ff"}')
+assert(Pixel:Json:decode('{"color": "ff"}').color.value == 255)
+expectfail("nested kind", "expected a string, got a number", function()
+    return Pixel:Json:decode('{"color": 1}')
+end)
+class Box(public const pixel: Pixel) implements serialization.Json
+    public function Json.deserialize(Self, options, input)
+        for key in input:map() do
+            return Self(input:object(Cat))
+        end
+        return input:fail("empty")
+    end
+end
+expectfail("default needs a map", "expected a map for Cat, got a string", function()
+    return Box:Json:decode('{"pixel": "x"}')
+end)
+
+local keptcursor = nil
+class CursorKeeper(public const n: number) implements serialization.Json
+    public function Json.deserialize(Self, options, input)
+        keptcursor = input
+        return Self(1)
+    end
+end
+CursorKeeper:Json:decode("{}")
+expectfail("kept cursor", "this cursor is finished", function()
+    return keptcursor:value()
+end)
+
+class Liar(public const n: number) implements serialization.Json
+    public function Json.config()
+        return { tag = true }
+    end
+
+    public function Json.deserialize(Self, options, input)
+        return 1
+    end
+end
+expectfail("wrong deserialize result", "Json.deserialize of 'Liar' must return a Liar, but returned a number", Json.decode, '{"$tag": "Liar", "fields": {}}', { classes = { Liar } })
+
+-- the library and the trait
+assert(typeof(Json) == "trait" and typeof(Jsonc) == "trait" and typeof(serialization.Codec) == "trait")
+class Config(public const name: string) implements serialization.Json
+end
+assert(class.implements(Config("x"), serialization.Json) and class.implements(Config("x"), serialization.Codec))
+expectfail("frozen", "readonly", function()
+    serialization.Json = nil
+end)
+
+return "OK"
