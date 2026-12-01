@@ -1901,6 +1901,28 @@ int lua_classof(lua_State* L, int idx)
     return 1;
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): the class of the class or object at `idx`, or NULL
+static const LuauClass* positionalclass(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    if (ttisobject(o))
+        return objectvalue(o)->lclass;
+    return ttisclass(o) ? classvalue(o) : NULL;
+}
+
+int lua_getpositionalcount(lua_State* L, int idx)
+{
+    const LuauClass* classdef = positionalclass(L, idx);
+    return classdef ? classdef->numberofpositional : -1;
+}
+
+int lua_getpositionalslot(lua_State* L, int idx, int position)
+{
+    const LuauClass* classdef = positionalclass(L, idx);
+    bool inrange = classdef && position >= 1 && position <= classdef->numberofpositional;
+    return inrange ? int(classdef->positionalmembers[position - 1]) + 1 : 0;
+}
+
 int lua_classis(lua_State* L, int idx, int classidx)
 {
     const TValue* cls = index2addr(L, classidx);
