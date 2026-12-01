@@ -1580,6 +1580,52 @@ static void eachstring(LuauStorage* storage, uint32_t first, uint32_t last, Visi
         visit(luaR_slotstring(storage, slot));
 }
 
+// The size of the strings from position `first` to `last` of a block of strings joined with `seplen` bytes between them
+static size_t joinedsize(LuauStorage* storage, uint32_t first, uint32_t last, size_t seplen)
+{
+    size_t size = seplen * (last - first);
+    eachstring(
+        storage,
+        first,
+        last,
+        [&](TString* entry)
+        {
+            size += entry->len;
+        }
+    );
+    return size;
+}
+
+// Writes the strings from position `first` to `last` of a block of strings to `out`, with `sep` between them. `out`
+// has joinedsize bytes, and nothing may allocate while this runs, so the strings stay where they are.
+static void joinstrings(
+    LuauStorage* storage,
+    uint32_t first,
+    uint32_t last,
+    const char* sep,
+    size_t seplen,
+    char* out
+)
+{
+    bool separate = false;
+    eachstring(
+        storage,
+        first,
+        last,
+        [&](TString* entry)
+        {
+            if (separate)
+            {
+                memcpy(out, sep, seplen);
+                out += seplen;
+            }
+            separate = seplen > 0;
+            memcpy(out, getstr(entry), entry->len);
+            out += entry->len;
+        }
+    );
+}
+
 // `v:concat(sep, i, j)`, like `table.concat`: the entries from position `i` (1) to `j` (the last) as one string, with
 // `sep` ("") between them. Strings are measured first and copied into one allocation of the exact size. Numbers are
 // formatted as `tostring` formats them.
@@ -1625,36 +1671,8 @@ static int containerconcat(lua_State* L, LuauObject* container)
         return 1;
     }
 
-    size_t size = seplen * (last - first);
-    eachstring(
-        storage,
-        first,
-        last,
-        [&](TString* entry)
-        {
-            size += entry->len;
-        }
-    );
-
-    // Nothing below allocates, so the strings stay where they are
-    char* out = luaL_buffinitsize(L, &b, size);
-    bool separate = false;
-    eachstring(
-        storage,
-        first,
-        last,
-        [&](TString* entry)
-        {
-            if (separate)
-            {
-                memcpy(out, sep, seplen);
-                out += seplen;
-            }
-            separate = seplen > 0;
-            memcpy(out, getstr(entry), entry->len);
-            out += entry->len;
-        }
-    );
+    size_t size = joinedsize(storage, first, last, seplen);
+    joinstrings(storage, first, last, sep, seplen, luaL_buffinitsize(L, &b, size));
     luaL_pushresultsize(&b, size);
     return 1;
 }
@@ -1699,13 +1717,12 @@ static int containerbuffer(lua_State* L, LuauObject* container)
     if (storage->slotshift != LUAR_SLOT_PAYLOAD)
         needselementtype(L, container, storage, "buffer", "numbers or strings");
 
+    // The buffer is allocated before the strings are copied into it, so nothing moves them
     if (storage->elementtag == LUA_TSTRING)
     {
-        lua_settop(L, 1);
-        containerconcat(L, container);
-        size_t len = 0;
-        const char* bytes = lua_tolstring(L, -1, &len);
-        memcpy(lua_newbuffer(L, len), bytes, len);
+        size_t size = joinedsize(storage, 1, storage->count, 0);
+        char* out = static_cast<char*>(lua_newbuffer(L, size));
+        joinstrings(storage, 1, storage->count, "", 0, out);
         return 1;
     }
 
