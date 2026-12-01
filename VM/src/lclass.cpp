@@ -1195,6 +1195,9 @@ void luaR_applyobjectargument(lua_State* L, LuauClass* classdef, LuauObject* obj
     if (LUAU_LIKELY(ttistable(arg) && hvalue(arg)->metatable == NULL))
     {
         luaR_applyobjectfields(L, classdef, object, hvalue(arg));
+        // NEWOBJECT's APPLY form runs after the site's trait fields and defaults, which can run the collector and
+        // leave `object` black while the argument table is still gray
+        luaC_barrierfast(L, object);
         return;
     }
 
