@@ -7862,7 +7862,13 @@ AstStat* Parser::parseExportValue(
         if (declared && *declared)
         {
             AstLocal* local = *declared;
-            AstStatFunction* filled = parseFunctionStat(attributes, cstAttrLists);
+            AstStat* parsed = parseFunctionStat(attributes, cstAttrLists);
+
+            // a function with no name is an error statement (functionNameIsMissing) and exports nothing
+            AstStatFunction* filled = parsed->as<AstStatFunction>();
+            if (!filled)
+                return parsed;
+
             if (!checkDuplicateExport(local->name, local->location))
                 report(filled->name->location, "Duplicate exported identifier '%s'", local->name.value);
 
