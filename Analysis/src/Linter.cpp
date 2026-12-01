@@ -7862,10 +7862,10 @@ private:
         }
     }
 
-    // the local `expr` tests when it's `type(<local>) == "integer"`, or null
-    AstLocal* integerTypeTest(AstExpr* expr)
+    // the value `expr` checks is an integer when it's `type(value) == "integer"`, or null
+    static AstExpr* integerTestedValue(AstExpr* expr)
     {
-        AstExprBinary* compare = unwrapGroup(expr)->as<AstExprBinary>();
+        AstExprBinary* compare = expr->as<AstExprBinary>();
         if (!compare || compare->op != AstExprBinary::CompareEq)
             return nullptr;
 
@@ -7884,7 +7884,14 @@ private:
         if (std::string_view(name->value.data, name->value.size) != "integer")
             return nullptr;
 
-        AstExprLocal* le = unwrapGroup(call->args.data[0])->as<AstExprLocal>();
+        return call->args.data[0];
+    }
+
+    // the local `expr` proves holds an integer (integerTestedValue), or null
+    AstLocal* integerTypeTest(AstExpr* expr)
+    {
+        AstExpr* value = integerTestedValue(unwrapGroup(expr));
+        AstExprLocal* le = value ? unwrapGroup(value)->as<AstExprLocal>() : nullptr;
         if (!le || le->upvalue || collected.upvalueWrites.contains(le->local))
             return nullptr;
 
@@ -8026,22 +8033,27 @@ private:
         AstExprIndexName* outerMethod = node->self ? node->func->as<AstExprIndexName>() : nullptr;
         std::string outer = outerMethod ? outerMethod->index.value : std::string("integer.") + node->func->as<AstExprIndexName>()->index.value;
 
-        if (AstExprLocal* le = receiver->as<AstExprLocal>(); le && !le->upvalue)
+        // the assert that proves `name` is an integer
+        auto proof = [](const char* name)
+        {
+            return format("assert(type(%s) == \"integer\")", name);
+        };
+
+        AstExprLocal* le = receiver->as<AstExprLocal>();
+        if (le && !le->upvalue)
         {
             const char* name = le->local->name.value;
             emitWarning(
                 *context,
                 LintWarning::Code_UnprovenInteger,
                 inner->location,
-                "'%s' can't run as a builtin here: the compiler can't prove '%s' is an integer, and '%s:%s(...)' might pass "
-                "it several values. Put 'assert(type(%s) == \"integer\")' before this code and only assign integers to '%s' "
-                "after it.",
-                outer.c_str(),
+                "Nothing here proves to the compiler that '%s' is an integer; use '%s' before this so '%s:%s(...)' gives one "
+                "value and '%s' runs as a builtin",
                 name,
+                proof(name).c_str(),
                 name,
                 method,
-                name,
-                name
+                outer.c_str()
             );
         }
         else if (le)
@@ -8051,16 +8063,15 @@ private:
                 *context,
                 LintWarning::Code_UnprovenInteger,
                 inner->location,
-                "'%s' can't run as a builtin here: the compiler doesn't prove upvalues are integers, and '%s:%s(...)' might "
-                "pass it several values. Copy '%s' into a local with 'local %s = %s' and put 'assert(type(%s) == \"integer\")' "
-                "after it.",
-                outer.c_str(),
+                "The compiler doesn't prove anything about upvalues like '%s'; use 'local %s = %s' and '%s' so '%s:%s(...)' "
+                "gives one value and '%s' runs as a builtin",
+                name,
+                name,
+                name,
+                proof(name).c_str(),
                 name,
                 method,
-                name,
-                name,
-                name,
-                name
+                outer.c_str()
             );
         }
         else
@@ -8071,13 +8082,12 @@ private:
                 *context,
                 LintWarning::Code_UnprovenInteger,
                 inner->location,
-                "'%s' can't run as a builtin here: the compiler only proves locals are integers, and '%s(...)' might pass it "
-                "several values. Copy the receiver into a local with 'local %s = ...' and put 'assert(type(%s) == "
-                "\"integer\")' after it.",
-                outer.c_str(),
-                method,
+                "The compiler only proves locals are integers; use 'local %s = ...' and '%s' so '%s(...)' gives one value and "
+                "'%s' runs as a builtin",
                 name,
-                name
+                proof(name).c_str(),
+                method,
+                outer.c_str()
             );
         }
 

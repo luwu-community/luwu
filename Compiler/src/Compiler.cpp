@@ -7123,16 +7123,10 @@ struct Compiler
         }
     }
 
-    // Luwu Integers (rfcs/integers.md): the local `expr` tests, when `expr` is `type(<local of this frame>) == "integer"`
-    // with the builtin `type`, or null
-    AstLocal* matchIntegerTypeTest(AstExpr* expr)
+    // Luwu Integers (rfcs/integers.md): the value `expr` checks is an integer when `expr` is `type(value) == "integer"` with
+    // the builtin `type`, or null
+    AstExpr* integerTestedValue(AstExpr* expr)
     {
-        if (!FFlag::DebugLuwuIntegers || options.optimizationLevel < 2 || !currentFunction)
-            return nullptr;
-
-        while (AstExprGroup* group = expr->as<AstExprGroup>())
-            expr = group->expr;
-
         AstExprBinary* compare = expr->as<AstExprBinary>();
         if (!compare || compare->op != AstExprBinary::CompareEq)
             return nullptr;
@@ -7152,7 +7146,23 @@ struct Compiler
         if (std::string_view(name->value.data, name->value.size) != "integer")
             return nullptr;
 
-        AstExpr* value = call->args.data[0];
+        return call->args.data[0];
+    }
+
+    // Luwu Integers (rfcs/integers.md): the local `expr` proves holds an integer (integerTestedValue) when it's a local of
+    // this frame, or null
+    AstLocal* matchIntegerTypeTest(AstExpr* expr)
+    {
+        if (!FFlag::DebugLuwuIntegers || options.optimizationLevel < 2 || !currentFunction)
+            return nullptr;
+
+        while (AstExprGroup* group = expr->as<AstExprGroup>())
+            expr = group->expr;
+
+        AstExpr* value = integerTestedValue(expr);
+        if (!value)
+            return nullptr;
+
         while (AstExprGroup* group = value->as<AstExprGroup>())
             value = group->expr;
 
