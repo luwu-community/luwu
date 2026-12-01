@@ -2478,4 +2478,25 @@ do
     assert(not called and string.find(callerr, "'OwnMaker.make' expects trait 'OwnMaker', got number", 1, true), callerr)
 end
 
+-- a static field's value is computed once the class is complete, so it can construct the class and read earlier static
+-- fields
+trait BoxLabel
+    public function label(self)
+        return `box {self.value}`
+    end
+end
+
+class StaticBox(public value: number) implements BoxLabel
+    public static empty = StaticBox(0)
+    public static one = StaticBox(StaticBox.empty.value + 1)
+    private check = assert(value)
+
+    public function double(self)
+        return StaticBox(self.value * 2)
+    end
+end
+
+assert(StaticBox.empty.value == 0 and StaticBox.one.value == 1)
+assert(StaticBox.one:double().value == 2 and StaticBox.empty:label() == "box 0")
+
 return 'OK'
