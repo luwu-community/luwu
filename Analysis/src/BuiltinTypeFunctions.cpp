@@ -3028,6 +3028,151 @@ static TypeFunctionReductionResult<TypeId> qualifiedTypeFunction(
     return {ctx->builtins->unknownType, Reduction::MaybeOk, {}, {}};
 }
 
+// Luwu ok operators: what a value's `__ok` says about it
+enum class Okness
+{
+    // no `__ok`, or `__ok: true`
+    Ok,
+    // `__ok: false`
+    NotOk,
+    // a `__ok` that's a function or a `boolean`, which only the value decides
+    Either,
+};
+
+static Okness oknessOf(const std::optional<TypeId>& okTy)
+{
+    if (!okTy)
+        return Okness::Ok;
+
+    const SingletonType* singleton = get<SingletonType>(follow(*okTy));
+    const BooleanSingleton* boolean = singleton ? get<BooleanSingleton>(singleton) : nullptr;
+    if (!boolean)
+        return Okness::Either;
+
+    return boolean->value ? Okness::Ok : Okness::NotOk;
+}
+
+// Luwu ok operators: the `__ok` of an object, a class value or a table's metatable decides whether the value is ok. The
+// parts of an intersection are one value, so a part that's never ok makes the whole never ok.
+static Okness oknessOf(TypeId ty)
+{
+    ty = follow(ty);
+
+    if (const ExternType* extern_ = get<ExternType>(ty))
+    {
+        const Property* ok = lookupExternTypeProp(extern_, "__ok");
+        return oknessOf(ok ? ok->readTy : std::nullopt);
+    }
+
+    if (const MetatableType* withMetatable = get<MetatableType>(ty))
+    {
+        const TableType* metatable = get<TableType>(follow(withMetatable->metatable));
+        auto ok = metatable ? metatable->props.find("__ok") : TableType::Props::const_iterator{};
+        bool found = metatable && ok != metatable->props.end();
+        return oknessOf(found ? ok->second.readTy : std::nullopt);
+    }
+
+    if (const IntersectionType* intersection = get<IntersectionType>(ty))
+    {
+        Okness result = Okness::Ok;
+        for (TypeId part : intersection->parts)
+        {
+            Okness partOkness = oknessOf(part);
+            if (partOkness == Okness::NotOk)
+                return Okness::NotOk;
+            if (partOkness == Okness::Either)
+                result = Okness::Either;
+        }
+        return result;
+    }
+
+    return Okness::Ok;
+}
+
+// Luwu ok operators: the members of `ty` (a union's options, or `ty` itself) whose okness `keep` accepts, or the member
+// to wait on while one is still pending
+static TypeFunctionReductionResult<TypeId> filterByOkness(TypeId ty, bool (*keep)(Okness), NotNull<TypeFunctionContext> ctx)
+{
+    ty = follow(ty);
+    if (isPending(ty, ctx->solver))
+        return {std::nullopt, Reduction::MaybeOk, {ty}, {}};
+
+    std::vector<TypeId> members;
+    if (const UnionType* options = get<UnionType>(ty))
+        members.assign(options->options.begin(), options->options.end());
+    else
+        members.push_back(ty);
+
+    std::vector<TypeId> kept;
+    for (TypeId member : members)
+    {
+        member = follow(member);
+        if (isPending(member, ctx->solver))
+            return {std::nullopt, Reduction::MaybeOk, {member}, {}};
+
+        if (keep(oknessOf(member)))
+            kept.push_back(member);
+    }
+
+    if (kept.size() == members.size())
+        return {ty, Reduction::MaybeOk, {}, {}};
+    if (kept.empty())
+        return {ctx->builtins->neverType, Reduction::MaybeOk, {}, {}};
+    if (kept.size() == 1)
+        return {kept[0], Reduction::MaybeOk, {}, {}};
+    return {ctx->arena->addType(UnionType{std::move(kept)}), Reduction::MaybeOk, {}, {}};
+}
+
+// Luwu ok operators: `okpart<T>` drops the members of T whose `__ok` is `false`. With `refine` taking out `nil` and
+// `none`, it types the value `?` lets through.
+static TypeFunctionReductionResult<TypeId> okpartTypeFunction(
+    TypeId instance,
+    const std::vector<TypeId>& typeParams,
+    const std::vector<TypePackId>& packParams,
+    NotNull<TypeFunctionContext> ctx
+)
+{
+    if (typeParams.size() != 1 || !packParams.empty())
+    {
+        ctx->ice->ice("okpart type function: encountered a type function instance without the required argument structure");
+        LUAU_ASSERT(false);
+    }
+
+    return filterByOkness(
+        typeParams[0],
+        [](Okness okness)
+        {
+            return okness != Okness::NotOk;
+        },
+        ctx
+    );
+}
+
+// Luwu ok operators: `notokpart<T>` is the members of T whose `__ok` can say they aren't ok. With `refine` keeping `nil`
+// and `none`, it types the value `?` doesn't let through.
+static TypeFunctionReductionResult<TypeId> notokpartTypeFunction(
+    TypeId instance,
+    const std::vector<TypeId>& typeParams,
+    const std::vector<TypePackId>& packParams,
+    NotNull<TypeFunctionContext> ctx
+)
+{
+    if (typeParams.size() != 1 || !packParams.empty())
+    {
+        ctx->ice->ice("notokpart type function: encountered a type function instance without the required argument structure");
+        LUAU_ASSERT(false);
+    }
+
+    return filterByOkness(
+        typeParams[0],
+        [](Okness okness)
+        {
+            return okness != Okness::Ok;
+        },
+        ctx
+    );
+}
+
 TypeFunctionReductionResult<TypeId> unlessneverTypeFunction(
     TypeId instance,
     const std::vector<TypeId>& typeParams,
@@ -3194,6 +3339,8 @@ BuiltinTypeFunctions::BuiltinTypeFunctions()
     , oneofFunc{"oneof", oneofTypeFunction}
     , raisesFunc{"raises", raisesTypeFunction}
     , qualifiedFunc{"qualified", qualifiedTypeFunction}
+    , okpartFunc{"okpart", okpartTypeFunction}
+    , notokpartFunc{"notokpart", notokpartTypeFunction}
 {
 }
 
