@@ -483,6 +483,29 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         else
             CODEGEN_ASSERT(!"Unsupported instruction form");
         break;
+    case IrCmd::STORE_INTEGER:
+    {
+        // Luwu Integers (rfcs/integers.md): separate stores suit the separate loads that read an integer back; const prop
+        // turns a MOVE of one into another STORE_INTEGER instead of a whole-TValue load
+        int ra = vmRegOp(OP_A(inst));
+        if (OP_B(inst).kind == IrOpKind::Constant)
+        {
+            ScopedRegX64 tmp{regs, SizeX64::qword};
+            build.mov64(tmp.reg, int64Op(OP_B(inst)));
+            build.mov(luauRegValueInt64(ra), tmp.reg);
+        }
+        else
+        {
+            build.mov(luauRegValueInt64(ra), regOp(OP_B(inst)));
+        }
+
+        if (OP_C(inst).kind == IrOpKind::Constant)
+            build.mov(luauRegExtra(ra), intOp(OP_C(inst)));
+        else
+            build.mov(luauRegExtra(ra), regOp(OP_C(inst)));
+        build.mov(luauRegTag(ra), LUA_TINTEGER);
+        break;
+    }
     case IrCmd::STORE_INT64:
         if (OP_B(inst).kind == IrOpKind::Constant)
         {
@@ -843,6 +866,94 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         if (OP_C(inst).kind != IrOpKind::None)
             handleIntegerSubtypeWrapping(inst.regX64, OP_C(inst));
         break;
+    case IrCmd::BITAND_INT64:
+    case IrCmd::BITOR_INT64:
+    case IrCmd::BITXOR_INT64:
+    {
+        // Luwu Integers (rfcs/integers.md): a constant operand that doesn't fit an imm32 goes through a register
+        inst.regX64 = regs.allocRegOrReuse(SizeX64::qword, index, {OP_A(inst), OP_B(inst)});
+        ScopedRegX64 tmp{regs, SizeX64::qword};
+        OperandX64 rhs = noreg;
+        if (OP_B(inst).kind == IrOpKind::Constant)
+        {
+            build.mov64(tmp.reg, int64Op(OP_B(inst)));
+            rhs = tmp.reg;
+        }
+        else
+        {
+            rhs = regOp(OP_B(inst));
+        }
+
+        if (inst.regX64 == rhs.base && rhs.cat == CategoryX64::reg)
+        {
+            build.mov(tmp.reg, rhs);
+            rhs = tmp.reg;
+        }
+        build.mov(inst.regX64, memRegInt64Op(OP_A(inst)));
+        if (inst.cmd == IrCmd::BITAND_INT64)
+            build.and_(inst.regX64, rhs);
+        else if (inst.cmd == IrCmd::BITOR_INT64)
+            build.or_(inst.regX64, rhs);
+        else
+            build.xor_(inst.regX64, rhs);
+        if (OP_C(inst).kind != IrOpKind::None)
+            handleIntegerSubtypeWrapping(inst.regX64, OP_C(inst));
+        break;
+    }
+    case IrCmd::BITLSHIFT_INT64:
+    case IrCmd::BITRSHIFT_INT64:
+    {
+        // Luwu Integers (rfcs/integers.md): a shift count that isn't a constant has to be in cl
+        ScopedRegX64 shiftTmp{regs};
+        if (OP_B(inst).kind != IrOpKind::Constant)
+            shiftTmp.take(rcx);
+
+        inst.regX64 = regs.allocRegOrReuse(SizeX64::qword, index, {OP_A(inst)});
+        if (OP_A(inst).kind != IrOpKind::Inst || inst.regX64 != regOp(OP_A(inst)))
+            build.mov(inst.regX64, memRegInt64Op(OP_A(inst)));
+
+        OperandX64 count = noreg;
+        if (OP_B(inst).kind == IrOpKind::Constant)
+        {
+            count = int8_t(int64Op(OP_B(inst)) & 63);
+        }
+        else
+        {
+            build.mov(shiftTmp.reg, memRegInt64Op(OP_B(inst)));
+            count = byteReg(shiftTmp.reg);
+        }
+
+        if (inst.cmd == IrCmd::BITLSHIFT_INT64)
+        {
+            build.shl(inst.regX64, count);
+            if (OP_C(inst).kind != IrOpKind::None)
+                handleIntegerSubtypeWrapping(inst.regX64, OP_C(inst));
+        }
+        else if (OP_C(inst).kind == IrOpKind::None)
+        {
+            build.shr(inst.regX64, count);
+        }
+        else if (OP_C(inst).kind == IrOpKind::Constant)
+        {
+            if (intOp(OP_C(inst)) == IntegerMode_U64)
+                build.shr(inst.regX64, count);
+            else
+                build.sar(inst.regX64, count);
+        }
+        else
+        {
+            Label arithmetic;
+            Label done;
+            build.cmp(regOp(OP_C(inst)), IntegerMode_U64);
+            build.jcc(ConditionX64::NotEqual, arithmetic);
+            build.shr(inst.regX64, count);
+            build.jmp(done);
+            build.setLabel(arithmetic);
+            build.sar(inst.regX64, count);
+            build.setLabel(done);
+        }
+        break;
+    }
     case IrCmd::DIV_NUM:
         inst.regX64 = regs.allocRegOrReuse(SizeX64::xmmword, index, {OP_A(inst), OP_B(inst)});
 

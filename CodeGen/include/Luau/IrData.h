@@ -152,6 +152,14 @@ enum class IrCmd : uint8_t
     // B: int64
     STORE_INT64,
 
+    // Luwu Integers (rfcs/integers.md): store an inline integer of an IntegerMode. Const prop forwards its value and mode
+    // to later loads, and turns a MOVE of it into another STORE_INTEGER, so nothing loads the whole TValue back while
+    // its separate stores are pending.
+    // A: Rn
+    // B: int64
+    // C: int (IntegerMode)
+    STORE_INTEGER,
+
     // Store a vector into TValue
     // When optional 'E' tag is present, it is written out to the TValue as well
     // A: Rn
@@ -215,6 +223,26 @@ enum class IrCmd : uint8_t
     ADD_INT64_CHECKED,
     SUB_INT64_CHECKED,
     MUL_INT64_CHECKED,
+
+    // Luwu Integers (rfcs/integers.md): bitwise AND, OR and XOR of two int64s
+    // A, B: int64
+    // C: int (optional: the IntegerMode to wrap the result to)
+    BITAND_INT64,
+    BITOR_INT64,
+    BITXOR_INT64,
+
+    // Luwu Integers (rfcs/integers.md): shift an int64 left. The result is wrapped to the IntegerMode in C when given.
+    // A: int64
+    // B: int64 (the count, from 0 to 63)
+    // C: int (optional)
+    BITLSHIFT_INT64,
+
+    // Luwu Integers (rfcs/integers.md): shift an int64 right, filling with zeroes. Given the IntegerMode in C, only a
+    // `u64` fills with zeroes and every other mode copies the sign bit: the other unsigned modes' values are never negative.
+    // A: int64
+    // B: int64 (the count, from 0 to 63)
+    // C: int (optional)
+    BITRSHIFT_INT64,
 
     // Sign extend an 8-bit value
     // A: int

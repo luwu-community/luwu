@@ -530,6 +530,21 @@ struct ConstPropState
     }
 
     // VM register loads can use the value that was stored in the same Vm register earlier
+    // Luwu Integers (rfcs/integers.md): later LOAD_INT64 and LOAD_EXTRA of the register STORE_INTEGER wrote get the value
+    // and mode it stored. Only STORE_INTEGER records LOAD_EXTRA, and STORE_EXTRA bumps the register's version.
+    void forwardIntegerStore(IrInst& storeInst)
+    {
+        CODEGEN_ASSERT(OP_A(storeInst).kind == IrOpKind::VmReg);
+
+        if (function.cfg.captured.regs.test(vmRegOp(OP_A(storeInst))))
+            return;
+
+        if (OP_B(storeInst).kind == IrOpKind::Inst)
+            valueMap[versionedVmRegLoad(IrCmd::LOAD_INT64, OP_A(storeInst))] = OP_B(storeInst).index;
+        if (OP_C(storeInst).kind == IrOpKind::Inst)
+            valueMap[versionedVmRegLoad(IrCmd::LOAD_EXTRA, OP_A(storeInst))] = OP_C(storeInst).index;
+    }
+
     void forwardVmRegStoreToLoad(IrInst& storeInst, IrCmd loadCmd)
     {
         CODEGEN_ASSERT(OP_A(storeInst).kind == IrOpKind::VmReg);
@@ -1962,6 +1977,12 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         }
         break;
     case IrCmd::STORE_EXTRA:
+        // the register's LOAD_EXTRA recorded by STORE_INTEGER no longer holds
+        if (OP_A(inst).kind == IrOpKind::VmReg)
+        {
+            state.maxReg = vmRegOp(OP_A(inst)) > state.maxReg ? vmRegOp(OP_A(inst)) : state.maxReg;
+            state.invalidate(state.regs[vmRegOp(OP_A(inst))], /* invalidateTag */ false, /* invalidateValue */ false);
+        }
         break;
     case IrCmd::STORE_POINTER:
         if (OP_A(inst).kind == IrOpKind::VmReg)
@@ -2083,6 +2104,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             state.valueMap[state.versionedVmRegLoad(IrCmd::LOAD_FLOAT, OP_A(inst))] = index;
         }
         break;
+    case IrCmd::STORE_INTEGER:
+        state.invalidate(OP_A(inst));
+        state.saveTag(OP_A(inst), LUA_TINTEGER);
+        state.forwardIntegerStore(inst);
+        break;
     case IrCmd::STORE_TVALUE:
         if (OP_A(inst).kind == IrOpKind::VmReg || OP_A(inst).kind == IrOpKind::Inst)
         {
@@ -2155,6 +2181,26 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             // Upstream splits integer stores: its integers have no mode.
             if (tag == LUA_TINTEGER || tag == LUA_THEAPINTEGER)
                 canSplitTvalueStore = false;
+
+            // Luwu Integers (rfcs/integers.md): copying a register holding a known value and mode (a MOVE of a STORE_INTEGER's
+            // result) stores them again. Loading the whole TValue would wait for the separate stores that wrote it.
+            IrInst* source = function.asInstOp(OP_B(inst));
+            bool copiesInteger = tag == LUA_TINTEGER && OP_A(inst).kind == IrOpKind::VmReg && !HAS_OP_C(inst) && source &&
+                                 source->cmd == IrCmd::LOAD_TVALUE && OP_A(source).kind == IrOpKind::VmReg &&
+                                 state.tryGetRegLink(OP_B(inst)) != nullptr;
+            if (copiesInteger)
+            {
+                uint32_t* storedValue = state.getPreviousVersionedLoadIndex(IrCmd::LOAD_INT64, OP_A(source));
+                uint32_t* storedMode = state.getPreviousVersionedLoadIndex(IrCmd::LOAD_EXTRA, OP_A(source));
+                if (storedValue && storedMode)
+                {
+                    IrOp copiedValue{IrOpKind::Inst, *storedValue};
+                    IrOp copiedMode{IrOpKind::Inst, *storedMode};
+                    replace(function, block, index, {IrCmd::STORE_INTEGER, {OP_A(inst), copiedValue, copiedMode}});
+                    state.forwardIntegerStore(function.instructions[index]);
+                    break;
+                }
+            }
 
             if (canSplitTvalueStore)
             {
@@ -2671,6 +2717,12 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         // These instructions don't have an effect on register/memory state we are tracking
     case IrCmd::NOP:
     case IrCmd::LOAD_EXTRA:
+        // Luwu Integers (rfcs/integers.md): the mode STORE_INTEGER stored (forwardIntegerStore)
+        if (OP_A(inst).kind == IrOpKind::VmReg)
+        {
+            if (uint32_t* prevIdx = state.getPreviousVersionedLoadIndex(IrCmd::LOAD_EXTRA, OP_A(inst)))
+                substitute(function, inst, IrOp{IrOpKind::Inst, *prevIdx});
+        }
         break;
     case IrCmd::LOAD_ENV:
         if (state.loadEnvIdx != kInvalidInstIdx)
@@ -2803,6 +2855,12 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::ADD_INT64:
     case IrCmd::SUB_INT64:
     case IrCmd::MUL_INT64:
+    case IrCmd::BITAND_INT64:
+    case IrCmd::BITOR_INT64:
+    case IrCmd::BITXOR_INT64:
+    case IrCmd::BITLSHIFT_INT64:
+    case IrCmd::BITRSHIFT_INT64:
+
     case IrCmd::DIV_INT64:
     case IrCmd::IDIV_INT64:
     case IrCmd::CHECK_DIV_INT64:

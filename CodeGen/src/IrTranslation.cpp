@@ -622,9 +622,7 @@ static bool lowersIntegerArith(IrOp opb, IrOp opc, TMS tm)
 // Luwu Integers (rfcs/integers.md): writes the int64 `value` to `ra` as an integer of `mode`
 static void storeInteger(IrBuilder& build, int ra, IrOp value, IrOp mode)
 {
-    build.inst(IrCmd::STORE_INT64, build.vmReg(ra), value);
-    build.inst(IrCmd::STORE_EXTRA, build.vmReg(ra), mode);
-    build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TINTEGER));
+    build.inst(IrCmd::STORE_INTEGER, build.vmReg(ra), value, mode);
 }
 
 // Luwu Integers (rfcs/integers.md): `ra = rb op rc`, or `ra = -rb` for TM_UNM, on inline integers of one mode, then on to

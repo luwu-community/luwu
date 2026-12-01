@@ -737,6 +737,16 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         }
         break;
     }
+    case IrCmd::STORE_INTEGER:
+    {
+        // Luwu Integers (rfcs/integers.md): see the X64 lowering
+        RegisterA64 temp = regs.allocTemp(KindA64::w);
+        build.str(tempInt64(OP_B(inst)), tempAddr(OP_A(inst), offsetof(TValue, value)));
+        build.str(tempInt(OP_C(inst)), tempAddr(OP_A(inst), offsetof(TValue, extra)));
+        build.mov(temp, LUA_TINTEGER);
+        build.str(temp, tempAddr(OP_A(inst), offsetof(TValue, tt)));
+        break;
+    }
     case IrCmd::STORE_INT64:
     {
         AddressA64 addr = tempAddr(OP_A(inst), offsetof(TValue, value));
@@ -883,6 +893,45 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         if (OP_C(inst).kind != IrOpKind::None)
             handleIntegerSubtypeWrapping(inst.regA64, OP_C(inst));
         break;
+    case IrCmd::BITAND_INT64:
+    case IrCmd::BITOR_INT64:
+    case IrCmd::BITXOR_INT64:
+    case IrCmd::BITLSHIFT_INT64:
+    case IrCmd::BITRSHIFT_INT64:
+    {
+        // Luwu Integers (rfcs/integers.md): see the X64 lowering. A variable shift takes its count modulo 64, and the
+        // translation only passes counts from 0 to 63.
+        inst.regA64 = regs.allocReuse(KindA64::x, index, {OP_A(inst), OP_B(inst)});
+        RegisterA64 lhs = tempInt64(OP_A(inst));
+        RegisterA64 rhs = tempInt64(OP_B(inst));
+        if (inst.cmd == IrCmd::BITAND_INT64)
+            build.and_(inst.regA64, lhs, rhs);
+        else if (inst.cmd == IrCmd::BITOR_INT64)
+            build.orr(inst.regA64, lhs, rhs);
+        else if (inst.cmd == IrCmd::BITXOR_INT64)
+            build.eor(inst.regA64, lhs, rhs);
+        else if (inst.cmd == IrCmd::BITLSHIFT_INT64)
+            build.lsl(inst.regA64, lhs, rhs);
+        else if (OP_C(inst).kind == IrOpKind::None)
+            build.lsr(inst.regA64, lhs, rhs);
+        else
+        {
+            Label arithmetic;
+            Label done;
+            build.cmp(tempInt(OP_C(inst)), uint16_t(IntegerMode_U64));
+            build.b(ConditionA64::NotEqual, arithmetic);
+            build.lsr(inst.regA64, lhs, rhs);
+            build.b(done);
+            build.setLabel(arithmetic);
+            build.asr(inst.regA64, lhs, rhs);
+            build.setLabel(done);
+        }
+
+        // only BITLSHIFT_INT64's C is a mode to wrap to
+        if (inst.cmd != IrCmd::BITRSHIFT_INT64 && OP_C(inst).kind != IrOpKind::None)
+            handleIntegerSubtypeWrapping(inst.regA64, OP_C(inst));
+        break;
+    }
     case IrCmd::DIV_INT64:
         inst.regA64 = regs.allocReuse(KindA64::x, index, {OP_A(inst), OP_B(inst)});
         {

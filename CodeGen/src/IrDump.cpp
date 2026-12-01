@@ -163,6 +163,19 @@ const char* getCmdName(IrCmd cmd)
         return "SUB_INT64";
     case IrCmd::MUL_INT64:
         return "MUL_INT64";
+    case IrCmd::STORE_INTEGER:
+        return "STORE_INTEGER";
+    case IrCmd::BITAND_INT64:
+        return "BITAND_INT64";
+    case IrCmd::BITOR_INT64:
+        return "BITOR_INT64";
+    case IrCmd::BITXOR_INT64:
+        return "BITXOR_INT64";
+    case IrCmd::BITLSHIFT_INT64:
+        return "BITLSHIFT_INT64";
+    case IrCmd::BITRSHIFT_INT64:
+        return "BITRSHIFT_INT64";
+
     case IrCmd::DIV_INT64:
         return "DIV_INT64";
     case IrCmd::IDIV_INT64:
