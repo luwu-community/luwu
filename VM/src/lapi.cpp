@@ -2385,6 +2385,10 @@ void lua_implementtraits(lua_State* L, int idx, int n)
         luaG_runerror(L, "class '%s' can only implement traits whose fields have constant defaults", getstr(classdef->name));
 
     L->top -= 2 * n;
+
+    // A class statement runs the traits' `__implemented` hooks once its class value's fields have their values
+    // (LBC_NEWCLASSMEMBER_IMPLEMENTED); a native class's fields have theirs by now
+    luaR_runimplementedhooks(L, classdef);
 }
 
 void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
