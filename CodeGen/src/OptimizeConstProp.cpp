@@ -2812,7 +2812,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::LOAD_STORAGE_INT:
     case IrCmd::STORE_STORAGE_INT:
     case IrCmd::GET_STORAGE_ENTRY_ADDR:
+    case IrCmd::STORE_STORAGE_PAYLOAD:
         // Luwu collections: a storage block changes under calls and its own stores, so nothing is cached
+        break;
+    case IrCmd::COPY_STORAGE_ENTRY:
+        state.invalidate(OP_A(inst));
         break;
     case IrCmd::LOAD_OWNER_CLASS:
         // Proto::ownerclass is fixed for the executing closure; there is nothing to propagate

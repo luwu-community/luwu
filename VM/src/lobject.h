@@ -902,13 +902,41 @@ typedef struct LuauStorage
     uint32_t capacity;
     // A ring's front slot; always 0 for a `Vec`, so the ring's formula finds a `Vec`'s entries too
     uint32_t head;
+    // The log2 of a slot's size in bytes: LUAR_SLOT_TVALUE when each entry is a TValue, or LUAR_SLOT_PAYLOAD when each
+    // is the `value` of a TValue whose tag is `elementtag` (luaR_slotshiftfor). Native code reads it with `elementtag`
+    // and `elementenum` as one uint32.
+    uint8_t slotshift;
     // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has. Entries tagged LUA_TOBJECT are
     // objects of `elementclass`.
     uint8_t elementtag;
-    uint8_t padding[3];
+    // What the tag doesn't say about the element type, for element types that need it; 0 otherwise
+    uint8_t elementenum;
+    // Always 0: native code reads it with `elementenum`
+    uint8_t padding;
+    // The buffers `buffer` made that share these bytes. While there are any, the container copies the block before
+    // changing it (ownstorage in lcollectionslib.cpp).
+    uint32_t views;
+    // Whether the container let go of the block while views still shared it: the last view frees it
+    uint8_t abandoned;
+    // The memory category the block was allocated in, for the view that frees it
+    uint8_t memcat;
     struct LuauClass* elementclass;
+    // `capacity` TValues, or `capacity` payloads of 1 << slotshift bytes each
     TValue items[1];
 } LuauStorage;
+
+// Luwu collections: LuauStorage::slotshift when every slot is a TValue
+#define LUAR_SLOT_TVALUE 4
+
+// Luwu collections: LuauStorage::slotshift for numbers and strings. A slot holds the 8 bytes of a TValue's `value`, and
+// the block's `elementtag` is the tag of every entry.
+#define LUAR_SLOT_PAYLOAD 3
+
+// Luwu collections: the slotshift of a block whose first value is `value`
+inline uint8_t luaR_slotshiftfor(const TValue* value)
+{
+    return ttisnumber(value) || ttisstring(value) ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
+}
 
 // Luwu collections: the member of a builtin container that points to its LuauStorage
 #define LUAR_STORAGE_MEMBER 0

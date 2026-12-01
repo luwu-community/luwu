@@ -472,8 +472,6 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     build.mov(mask.reg, dword[storage.reg + offsetof(LuauStorage, capacity)]);
     build.dec(mask.reg);
     build.and_(dwordReg(slot.reg), mask.reg);
-    build.shl(slot.reg, kTValueSizeLog2);
-    build.add(slot.reg, storage.reg);
 
     // The low 32 bits of the light userdata in `ra + 2` count the entries visited
     build.inc(dwordReg(visited.reg));
@@ -483,7 +481,7 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     build.vmovsd(luauRegValue(ra + 3), fp.reg);
     build.mov(luauRegTag(ra + 3), LUA_TNUMBER);
 
-    setLuauReg(build, fp.reg, ra + 4, xmmword[slot.reg + offsetof(LuauStorage, items)]);
+    emitCopyStorageEntry(build, ra + 4, storage.reg, slot.reg, visited.reg, fp.reg);
 
     for (int i = 2; i < aux; ++i)
         build.mov(luauRegTag(ra + 3 + i), LUA_TNIL);
@@ -491,6 +489,29 @@ void emitInstForGLoopStorage(IrRegAllocX64& regs, AssemblyBuilderX64& build, int
     build.jmp(loopRepeat);
 
     build.setLabel(notStorage);
+}
+
+// Luwu collections: copies slot `slot` (a slot index, zero-extended, which is clobbered) of `storage` to VM register `ra`.
+// A payload slot gets the block's element tag. `temp` and `fp` are scratch registers.
+void emitCopyStorageEntry(AssemblyBuilderX64& build, int ra, RegisterX64 storage, RegisterX64 slot, RegisterX64 temp, RegisterX64 fp)
+{
+    Label payload;
+    Label done;
+    const int items = int(offsetof(LuauStorage, items));
+
+    build.cmp(byte[storage + offsetof(LuauStorage, slotshift)], LUAR_SLOT_TVALUE);
+    build.jcc(ConditionX64::NotEqual, payload);
+    build.shl(qwordReg(slot), kTValueSizeLog2);
+    setLuauReg(build, fp, ra, xmmword[storage + qwordReg(slot) + items]);
+    build.jmp(done);
+
+    build.setLabel(payload);
+    build.shl(qwordReg(slot), LUAR_SLOT_PAYLOAD);
+    build.mov(qwordReg(temp), qword[storage + qwordReg(slot) + items]);
+    build.mov(luauRegValue(ra), qwordReg(temp));
+    build.movzx(dwordReg(temp), byte[storage + offsetof(LuauStorage, elementtag)]);
+    build.mov(luauRegTag(ra), dwordReg(temp));
+    build.setLabel(done);
 }
 
 } // namespace X64

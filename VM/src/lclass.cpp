@@ -1443,8 +1443,14 @@ void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
 
 void luaR_freeobject(lua_State* L, LuauObject* object, lua_Page* page)
 {
+    // A block that buffers from `buffer` share goes to them, and the last one frees it
     if (LuauStorage* storage = luaR_storage(object))
-        luaM_free_(L, storage, luaR_storagesize(storage->capacity), object->memcat);
+    {
+        if (storage->views > 0)
+            storage->abandoned = 1;
+        else
+            luaM_free_(L, storage, luaR_storagesize(storage->capacity, storage->slotshift), object->memcat);
+    }
 
     // Luwu Native Classes (rfcs/native-classes.md): like a userdata's destructor, this runs during the sweep, so it must
     // not run Luwu code or allocate GC objects

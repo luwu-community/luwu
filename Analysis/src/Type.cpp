@@ -1085,6 +1085,19 @@ void persist(TypeId ty)
         }
         else if (auto etv = get<ExternType>(t))
         {
+            // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): an instantiation's members are built on first read,
+            // and building them here could go on forever: `Vec<T>`'s `concat` takes `self: Vec<string>`, whose `concat`
+            // takes another `Vec<string>`. Its type arguments hold everything that isn't its template's.
+            if (etv->hasUnbuiltMembers())
+            {
+                queue.push_back(*etv->genericTemplate);
+                for (TypeId argument : etv->instantiatedTypeParams)
+                    queue.push_back(argument);
+                for (TypePackId argument : etv->instantiatedTypePackParams)
+                    persist(argument);
+                continue;
+            }
+
             for (const auto& [_name, prop] : etv->props())
             {
 
