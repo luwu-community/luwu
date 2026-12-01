@@ -5265,17 +5265,20 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
     reportError(GenericError{luwuNominalTypeComparisonMessage(query->function, comparedName, queriedTy, kind, comparesEqual)}, expr->location);
 }
 
-bool TypeChecker2::reportIntegerLiteralSuggestion(AstExprBinary* expr, TypeId leftType, TypeId rightType)
+bool TypeChecker2::reportIntegerNumberMix(AstExprBinary* expr, TypeId leftType, TypeId rightType)
 {
-    // `^` has no integer form to suggest
+    // `^` raises on integers whatever the other operand is
     if (!FFlag::DebugLuwuIntegers || expr->op == AstExprBinary::Pow)
         return false;
 
-    std::optional<std::string> suggestion = integerLiteralSuggestion(expr, follow(leftType), follow(rightType));
-    if (!suggestion)
+    // `u64 | int` is one integer type with two modes
+    TypeId left = collapseIntegerUnion(builtinTypes, *module->internalTypes, follow(leftType));
+    TypeId right = collapseIntegerUnion(builtinTypes, *module->internalTypes, follow(rightType));
+    std::optional<std::string> error = integerNumberMixError(expr, left, right);
+    if (!error)
         return false;
 
-    reportError(GenericError{std::move(*suggestion)}, expr->location);
+    reportError(GenericError{std::move(*error)}, expr->location);
     return true;
 }
 
@@ -5350,7 +5353,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     {
         if (!isOkToCompare(normalizer, typesHaveIntersection, normLeft, normRight))
         {
-            if (reportIntegerLiteralSuggestion(expr, leftType, rightType))
+            if (reportIntegerNumberMix(expr, leftType, rightType))
                 return builtinTypes->errorType;
 
             CannotCompareUnrelatedTypes error{leftType, rightType, expr->op, bindingName(expr->left), bindingName(expr->right)};
@@ -5523,7 +5526,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         {
             if ((leftMt && !isString(leftType)) || (rightMt && !isString(rightType)))
             {
-                if (isComparison && !reportIntegerLiteralSuggestion(expr, leftType, rightType))
+                if (isComparison && !reportIntegerNumberMix(expr, leftType, rightType))
                 {
                     reportError(CannotCompareUnrelatedTypes{leftType, rightType, expr->op}, expr->location);
                 }
@@ -5584,7 +5587,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         if (FFlag::DebugLuwuIntegers && isIntegerArithmetic(leftInteger, rightInteger))
         {
             std::optional<std::string> error = integerOperandsError(expr->op, leftInteger, rightInteger);
-            if (error && !reportIntegerLiteralSuggestion(expr, leftInteger, rightInteger))
+            if (error && !reportIntegerNumberMix(expr, leftInteger, rightInteger))
                 reportError(GenericError{std::move(*error)}, expr->location);
             return integerArithmeticResult(builtinTypes, *module->internalTypes, leftInteger, rightInteger);
         }
