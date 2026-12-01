@@ -3053,6 +3053,11 @@ AstStat* Parser::parseDestructuring(const Location& start, const Location& keywo
     return first;
 }
 
+static bool isClosingBracket(Lexeme::Type type)
+{
+    return type == '}' || type == ')' || type == ']';
+}
+
 // Parses `.{ fieldlist }` into `target`, starting at the `.` (or at the `{`, when the caller already reported
 // the missing `.`). A malformed field gets one error that names the form that works, and parsing resumes at the
 // next field so the rest of the pattern still binds.
@@ -3106,7 +3111,8 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
             continue;
         }
 
-        if (lexer.current().type == '}' || lexer.current().type == Lexeme::Eof)
+        // A `)` or `]` here closes something outside the pattern, which skipping a field never moves past
+        if (lexer.current().type == '}' || lexer.current().type == Lexeme::Eof || isClosingBracket(lexer.current().type))
             break;
 
         // Two fields with no comma between them: report it and carry on with the next field
@@ -3173,7 +3179,8 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             continue;
         }
 
-        if (lexer.current().type == close || lexer.current().type == Lexeme::Eof)
+        // A closer that isn't this pattern's closes something outside it, which skipping an element never moves past
+        if (lexer.current().type == Lexeme::Eof || isClosingBracket(lexer.current().type))
             break;
 
         if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "as")
@@ -3439,6 +3446,7 @@ void Parser::reportDestructureKeyError()
 }
 
 // Skips to the `,`, `}`, `)` or `]` that ends the current field or element, stepping over anything bracketed inside it.
+// It stops at a closer without consuming it, so the loops that call it end at any closer.
 void Parser::skipDestructureField()
 {
     int depth = 0;
