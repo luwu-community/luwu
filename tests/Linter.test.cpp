@@ -5969,3 +5969,98 @@ return foo1
 }
 
 TEST_SUITE_END();
+
+// Luwu Integers (rfcs/integers.md): a bit method call passed last to another bit function gets a hint when the compiler
+// can't prove its receiver is an integer
+TEST_CASE_FIXTURE(BuiltinsFixture, "UnprovenIntegerHintsNestedBitMethods")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    LintResult result = lint(R"(
+local function always(n)
+    local x = 2463534242u32
+    for _ = 1, n do
+        x = x:bxor(x:lshift(13u8))
+    end
+    return x
+end
+
+local function asserted(x, n)
+    assert(type(x) == "integer")
+    return x:bxor(x:lshift(13u8))
+end
+
+local function guarded(x)
+    if type(x) == "integer" then
+        return x:bxor(x:lshift(13u8))
+    end
+    return x
+end
+
+local function split(x)
+    local shifted = x:lshift(13u8)
+    return x:bxor(shifted), x:bxor((x:lshift(1u8)))
+end
+
+local up = 1u32
+local function upvalue()
+    return up:bxor(up:lshift(1u8))
+end
+
+local box = {}
+function box.lshift(_, n: number)
+    return n, n
+end
+
+local function boxed()
+    return integer.bxor(1u32, box:lshift(1))
+end
+
+local function unproven(x)
+    return x:bxor(x:lshift(13u8))
+end
+
+local function rewritten(x, id: (unknown) -> unknown)
+    assert(type(x) == "integer")
+    x = id(x)
+    return x:bxor(x:lshift(13u8))
+end
+
+local state = { seed = 7u32 }
+local function field()
+    return integer.bxor(state.seed, state.seed:lshift(13u8))
+end
+
+local changed = 1u32
+changed = nil
+local function captured()
+    return changed:bxor(changed:lshift(1u8))
+end
+
+return always, asserted, guarded, split, upvalue, boxed, unproven, rewritten, field, captured
+)");
+
+    std::vector<LintWarning> hints;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code == LintWarning::Code_UnprovenInteger)
+            hints.push_back(warning);
+    }
+
+    REQUIRE_EQ(hints.size(), 4);
+    CHECK_EQ(hints[0].location.begin.line, 41);
+    CHECK(hints[0].text.find("assert(type(x) == \"integer\")") != std::string::npos);
+    CHECK_EQ(hints[1].location.begin.line, 47);
+    CHECK_EQ(hints[2].location.begin.line, 52);
+    CHECK(hints[2].text.find("local seed = ...") != std::string::npos);
+    CHECK_EQ(hints[3].location.begin.line, 58);
+    CHECK(hints[3].text.find("local changed = changed") != std::string::npos);
+
+    // it's part of OptimizationHint
+    LintResult off = lint("--!nolint OptimizationHint\nlocal function f(x)\n    return x:bxor(x:lshift(1u8))\nend\nreturn f\n");
+    for (const LintWarning& warning : off.warnings)
+        CHECK(warning.code != LintWarning::Code_UnprovenInteger);
+}
