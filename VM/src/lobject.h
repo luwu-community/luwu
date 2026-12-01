@@ -747,6 +747,12 @@ typedef struct LuauClass
     struct LuauClass** traits;
     uint32_t numtraits;
 
+    // Luwu Traits (rfcs/classes/traits.md): the traits whose `__implemented` hooks are still to run, in dependency order,
+    // from luaR_implementtraits until LBC_NEWCLASSMEMBER_IMPLEMENTED runs them. NULL otherwise. Owned by this class; every
+    // entry is also in `traits`, which keeps it alive.
+    struct LuauClass** pendinghooks;
+    uint32_t numpendinghooks;
+
     // Luwu Traits (rfcs/classes/traits.md): how construction initializes the fields the class gets from its traits
     // (LOP_INITTRAITS, luaR_nexttraitinit). NULL when no trait has a field that needs computing. Owned by this class;
     // marked in traverseclass.
