@@ -569,7 +569,7 @@ LUAI_FUNC bool luaR_collectionprep(lua_State* L, StkId ra);
 LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra, int aux);
 
 /**
- * Luwu collections: the builtin `bfid` (LBF_VEC_PUSH to LBF_VECDEQUE_BACK) for a method call on `arg0`, with the
+ * Luwu collections: the builtin `bfid` (LBF_VEC_PUSH to LBF_COLLECTION_BACK) for a method call on `arg0`, with the
  * builtin's usual arguments. It runs the method's fast method when `arg0` is an object of the builtin class that has
  * it, and returns -1 for anything else, so the call falls back to the method lookup.
  */
@@ -802,7 +802,8 @@ LUAI_FUNC bool luaR_nexttraitinit(lua_State* L, StkId state, StkId frame, int na
  * LBC_NEWCLASSMEMBER_QUALIFIED), the class's object slot for each object's value of a scoped field (`Animal.items = {}`,
  * LBC_NEWCLASSMEMBER_QUALIFIEDFIELD), or the value of a scoped field on the class (`shared Animal.kind = "cat"`,
  * LBC_NEWCLASSMEMBER_QUALIFIEDSHARED, and LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC). Raises when the trait's member is the other
- * kind or has another placement; luaR_implementtraits checks the rest. Ignored once the class has implemented its traits.
+ * kind or has another placement; luaR_implementtraits checks the rest. Ignored once the class has implemented its traits,
+ * except LBC_NEWCLASSMEMBER_QUALIFIEDVALUE, which writes the class's value of a scoped field on the class.
  */
 LUAI_FUNC void luaR_addqualified(lua_State* L, LuauClass* classdef, const TValue* trait, TString* name, const TValue* value, int form);
 

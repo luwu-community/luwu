@@ -932,8 +932,8 @@ struct TypeMapVisitor : AstVisitor
             case LBF_VECDEQUE_PUSHFRONT:
             case LBF_VECDEQUE_POPBACK:
             case LBF_VECDEQUE_POPFRONT:
-            case LBF_VECDEQUE_FRONT:
-            case LBF_VECDEQUE_BACK:
+            case LBF_COLLECTION_FRONT:
+            case LBF_COLLECTION_BACK:
                 break;
             case LBF_MATH_ABS:
             case LBF_MATH_ACOS:

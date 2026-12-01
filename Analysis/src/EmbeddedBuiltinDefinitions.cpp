@@ -464,23 +464,44 @@ class type Vec<T>
     public const type: unknown
     public function __init(self, ...: T)
     public function push(self, value: T, ...: T)
-    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
+    public function extend(self, items: Vec<T>)
     public function pop(self): T?
+    public function front(self): T?
+    public function back(self): T?
     public function at(self, position: number): T
     public function get(self, position: number): T?
     public function set(self, position: number, value: T)
-    public function insert(self, position: number, value: T)
-    public function remove(self, position: number): T
+    public function insert(self, position: number, value: T, ...: T)
+    public function remove(self, first: number, last: number?): T
     public function clear(self)
     public function concat(self: Vec<string> | Vec<number>, separator: string?, first: number?, last: number?): string
-    public function buffer(self: Vec<string> | Vec<number>): buffer
-    public function sub(self, first: number?, last: number?): Vec<T>
-    public function find(self, value: T, init: number?): number?
+    public function buffer(self: Vec<string> | Vec<number>, first: number?, last: number?): buffer
+    public function sub(self, first: number, last: number?): Vec<T>
+    public function find(self, value: T | Vec<T>, init: number?): number?
     public function drain(self, first: number?, last: number?): Vec<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
     public function groups(self, size: number, fill: boolean?): Groups<T>
+    public function sum(self: Vec<number>, first: number?, last: number?): number
+    public function min(self: Vec<number>, first: number?, last: number?): number
+    public function max(self: Vec<number>, first: number?, last: number?): number
+    public function count(self, value: T | Vec<T>, first: number?, last: number?): number
+    public function contains(self, value: T | Vec<T>): boolean
+    public function startswith(self, items: Vec<T>): boolean
+    public function endswith(self, items: Vec<T>): boolean
+    public function equals(self, items: Vec<T>): boolean
+    public function fill(self, value: T, first: number?, last: number?)
+    public function resize(self, size: number, fill: T?)
+    public function clone(self): Vec<T>
+    public function table(self): {T}
+    public function unpack(self, first: number?, last: number?): ...T
+    public function dedupe(self)
+    public function swap(self, a: number, b: number)
+    public function swapremove(self, position: number): T
+    public function splice(self, items: Vec<T>, first: number, last: number?)
+    public function absorb(self, items: {T} | Vec<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): Vec<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): Vec<U>
     public function __len(self): number
     public function __iter(self): ((Vec<T>, number?) -> (number?, T), Vec<T>, nil)
     public function __tostring(self): string
@@ -491,8 +512,8 @@ class type VecDeque<T>
     public function __init(self, ...: T)
     public function pushfront(self, value: T, ...: T)
     public function pushback(self, value: T, ...: T)
-    public function extend(self, items: {T} | Vec<T> | VecDeque<T>)
-    public function prepend(self, items: {T} | Vec<T> | VecDeque<T>)
+    public function extend(self, items: VecDeque<T>)
+    public function prepend(self, items: VecDeque<T>)
     public function popfront(self): T?
     public function popback(self): T?
     public function front(self): T?
@@ -502,16 +523,35 @@ class type VecDeque<T>
     public function set(self, position: number, value: T)
     public function clear(self)
     public function concat(self: VecDeque<string> | VecDeque<number>, separator: string?, first: number?, last: number?): string
-    public function buffer(self: VecDeque<string> | VecDeque<number>): buffer
-    public function sub(self, first: number?, last: number?): VecDeque<T>
-    public function find(self, value: T, init: number?): number?
-    public function insert(self, position: number, value: T)
-    public function remove(self, position: number): T
+    public function buffer(self: VecDeque<string> | VecDeque<number>, first: number?, last: number?): buffer
+    public function sub(self, first: number, last: number?): VecDeque<T>
+    public function find(self, value: T | VecDeque<T>, init: number?): number?
+    public function insert(self, position: number, value: T, ...: T)
+    public function remove(self, first: number, last: number?): T
     public function drain(self, first: number?, last: number?): VecDeque<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
     public function groups(self, size: number, fill: boolean?): Groups<T>
+    public function sum(self: VecDeque<number>, first: number?, last: number?): number
+    public function min(self: VecDeque<number>, first: number?, last: number?): number
+    public function max(self: VecDeque<number>, first: number?, last: number?): number
+    public function count(self, value: T | VecDeque<T>, first: number?, last: number?): number
+    public function contains(self, value: T | VecDeque<T>): boolean
+    public function startswith(self, items: VecDeque<T>): boolean
+    public function endswith(self, items: VecDeque<T>): boolean
+    public function equals(self, items: VecDeque<T>): boolean
+    public function fill(self, value: T, first: number?, last: number?)
+    public function resize(self, size: number, fill: T?)
+    public function clone(self): VecDeque<T>
+    public function table(self): {T}
+    public function unpack(self, first: number?, last: number?): ...T
+    public function dedupe(self)
+    public function swap(self, a: number, b: number)
+    public function swapremove(self, position: number): T
+    public function splice(self, items: VecDeque<T>, first: number, last: number?)
+    public function absorb(self, items: {T} | VecDeque<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): VecDeque<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): VecDeque<U>
     public function __len(self): number
     public function __iter(self): ((VecDeque<T>, number?) -> (number?, T), VecDeque<T>, nil)
     public function __tostring(self): string
