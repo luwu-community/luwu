@@ -36,6 +36,16 @@ typedef enum
     TM_TYPE,
     TM_METATABLE,
 
+    // Luwu Classes (rfcs/classes): the reflected operators an object on the right of an operator can define
+    TM_RADD,
+    TM_RSUB,
+    TM_RMUL,
+    TM_RDIV,
+    TM_RIDIV,
+    TM_RMOD,
+    TM_RPOW,
+    TM_RCONCAT,
+
     TM_N // number of elements in the enum
 } TMS;
 // clang-format on

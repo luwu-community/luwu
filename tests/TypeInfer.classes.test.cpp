@@ -9190,4 +9190,101 @@ TEST_CASE_FIXTURE(ClassesFixture, "method_call_on_a_union_of_a_class_and_a_table
     CHECK_EQ(toString(requireType("n")), "number | string");
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "reflected_operators_type_the_object_as_self")
+{
+    CheckResult result = check(R"(
+class V(public x: number)
+    public function __mul(self, other: number): V
+        return V(self.x * other)
+    end
+    public function __rmul(self, other: number): V
+        return V(other * self.x)
+    end
+    public function __rconcat(self, other: string): string
+        return other
+    end
+end
+local v = V(2)
+local left = v * 3
+local right = 3 * v
+local label = "x" .. v
+)");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("left")), "V");
+    CHECK_EQ(toString(requireType("right")), "V");
+    CHECK_EQ(toString(requireType("label")), "string");
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "an_object_on_the_right_without_a_reflected_operator_names_it")
+{
+    CheckResult result = check(R"(
+class W(public x: number)
+    public function __sub(self, other: number): W
+        return W(self.x - other)
+    end
+end
+local wrong = 3 - W(1)
+)");
+
+    // `W.__sub` would get `3` as `self`, which the VM refuses
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<UninhabitedTypeFunction>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 6);
+    CHECK(toString(result.errors[0]).find("'__rsub'") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "an_operator_without_self_takes_an_object_on_the_right")
+{
+    CheckResult result = check(R"(
+class LuaStyle(public x: number)
+    public function __mul(lhs: number | LuaStyle, rhs: number | LuaStyle): number
+        return 1
+    end
+end
+local n = 3 * LuaStyle(1)
+)");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("n")), "number");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "tables_have_no_reflected_operators")
+{
+    CheckResult result = check(R"(
+local t = setmetatable({}, { __rmul = function(self, other: number) return 1 end })
+local n = 3 * t
+)");
+
+    // The VM only calls `__rmul` on objects
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<UninhabitedTypeFunction>(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "a_traits_reflected_operator_types_its_objects")
+{
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+trait Scalable
+    expect x: number
+    function __rmul(self, other: number): number
+        return other * self.x
+    end
+end
+class Scaled(public x: number) implements Scalable
+end
+local n = 3 * Scaled(4)
+)");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("n")), "number");
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "reflected_operators_are_typed_without_cascades")
+{
+    const char* before = "class V(public x: number)\n    public function __rmul(self, other: number): V\n        return V(other * self.x)\n    end\nend\n";
+    checkTypewriting(*this, before, "local scaled = 3 * V(2)", "\nlocal unrelated = 1\nprint(unrelated)\n");
+}
+
 TEST_SUITE_END();
