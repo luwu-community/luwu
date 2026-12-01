@@ -3288,6 +3288,57 @@ TEST_CASE("ApiAtoms")
     CHECK(a3 == -1);
 }
 
+// Luwu: strings still alive stay interned through many sweeps, growth and shrinking of the string table, under either
+// string hash
+TEST_CASE("StringTableSurvivesSweeps")
+{
+    for (bool fast : {false, true})
+    {
+        ScopedFastFlag sff{FFlag::LuwuFastStringHash, fast};
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+
+        // keeps every third string alive across rounds
+        lua_newtable(L);
+        int kept = 0;
+        for (int round = 0; round < 4; round++)
+        {
+            for (int i = 0; i < 30000; i++)
+            {
+                std::string s = (i % 2 ? "short" : "a string long enough for the multiply hash ") + std::to_string(round * 30000 + i);
+                lua_pushlstring(L, s.data(), s.size());
+                if (i % 3 == 0)
+                    lua_rawseti(L, -2, ++kept);
+                else
+                    lua_pop(L, 1);
+            }
+            lua_gc(L, LUA_GCCOLLECT, 0);
+        }
+
+        // a string made again is the one the table kept
+        int checked = 0;
+        for (int round = 0; round < 4; round++)
+        {
+            for (int i = 0; i < 30000; i += 3)
+            {
+                std::string s = (i % 2 ? "short" : "a string long enough for the multiply hash ") + std::to_string(round * 30000 + i);
+                lua_rawgeti(L, -1, ++checked);
+                lua_pushlstring(L, s.data(), s.size());
+                CHECK(lua_rawequal(L, -1, -2));
+                lua_pop(L, 2);
+            }
+        }
+        CHECK(checked == kept);
+
+        // dropping them all lets the table shrink and empty
+        lua_pop(L, 1);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        lua_pushstring(L, "short7");
+        lua_pushstring(L, "short7");
+        CHECK(lua_rawequal(L, -1, -2));
+    }
+}
+
 // Luwu: lua_createstringarray makes the same interned strings lua_pushlstring does, across several batches and with
 // strings it already has, long ones and embedded zeros among them
 TEST_CASE("ApiCreateStringArray")
