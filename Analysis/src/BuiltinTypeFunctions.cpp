@@ -2888,6 +2888,14 @@ static std::optional<std::vector<TypeId>> errorHintsOf(TypeId fnTy, NotNull<Type
         if (isPending(part, ctx->solver))
             return std::nullopt;
 
+        // a callable object raises what its `__call` does
+        if (!get<FunctionType>(part))
+        {
+            ErrorVec ignored;
+            if (std::optional<TypeId> call = findMetatableEntry(ctx->builtins, ignored, part, "__call", Location{}))
+                part = follow(*call);
+        }
+
         const FunctionType* function = get<FunctionType>(part);
         bool partClosed = function && function->errorHint && function->errorHintClosed;
         closed = closed && partClosed;

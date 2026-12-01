@@ -8488,6 +8488,33 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_types_its_error_from_the_callees_hint")
     CHECK_EQ(toString(requireType("w")), "Err<unknown> | Ok<string>");
 }
 
+// Luwu try expressions: calling an object runs its `__call`, so `try` gets that method's hint
+TEST_CASE_FIXTURE(BuiltinsFixture, "try_types_a_callable_objects_error_from_its_call_hint")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Parser
+            function __call(self, text: string): number ! "Malformed"
+                return #text
+            end
+        end
+        local parse = Parser()
+        local r = try parse("x")
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    std::string r = toString(requireType("r"));
+    CHECK_MESSAGE(r.find("\"Malformed\"") != std::string::npos, r);
+}
+
 // Luwu try expressions: a hint that ends in `never`, as written, is closed: `try` gets exactly the errors it names
 TEST_CASE_FIXTURE(BuiltinsFixture, "closed_error_hints_have_no_unknown_part")
 {
