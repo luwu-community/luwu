@@ -5151,6 +5151,23 @@ TEST_CASE("Integers")
     runConformance("integer_library.luwu");
 }
 
+TEST_CASE("IntegerPatterns")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    runConformance("integer_patterns.luwu");
+}
+
 TEST_CASE("OkOperators")
 {
     ScopedFastFlag sffs[] = {

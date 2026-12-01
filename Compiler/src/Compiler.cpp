@@ -7178,6 +7178,13 @@ struct Compiler
                 return;
             }
 
+            // Luwu Integers (rfcs/integers.md): a mode of the `integer` library matches its integers, which `typeof` names
+            if (std::optional<const char*> mode = integerModeTypeofName(alternative.operand))
+            {
+                compileTypeofJump(pattern, value, *mode, alternative.location, notFlag, rs, jumps);
+                return;
+            }
+
             uint8_t operand = compileExprAuto(alternative.operand, rs);
 
             // A name the compiler can't resolve may hold a class or any other value
@@ -7217,8 +7224,13 @@ struct Compiler
             }
 
             // `class` and `trait`: the name `type()` gives (or `typeof()`, for a builtin class)
-            const char* function = alternative.tagIsTypeof ? "typeof" : "type";
-            uint8_t name = compileLibraryCall(names.getOrAdd(function), std::nullopt, value, nullptr, pattern, rs);
+            if (alternative.tagIsTypeof)
+            {
+                compileTypeofJump(pattern, value, alternative.tag.value, alternative.location, notFlag, rs, jumps);
+                return;
+            }
+
+            uint8_t name = compileLibraryCall(names.getOrAdd("type"), std::nullopt, value, nullptr, pattern, rs);
             int32_t cid = bytecode.addConstantString(sref(alternative.tag));
             if (cid < 0)
                 CompileError::raise(alternative.location, "Exceeded constant limit; simplify the code to compile");
@@ -7255,6 +7267,76 @@ struct Compiler
             return;
         }
         }
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a jump taken when `typeof(value)` is `name` (or isn't,
+    // with `notFlag`)
+    void compileTypeofJump(
+        AstExprMatchPattern* pattern,
+        uint8_t value,
+        const char* name,
+        const Location& location,
+        uint32_t notFlag,
+        RegScope& rs,
+        std::vector<size_t>& jumps
+    )
+    {
+        uint8_t result = compileLibraryCall(names.getOrAdd("typeof"), std::nullopt, value, nullptr, pattern, rs);
+        int32_t cid = bytecode.addConstantString(sref(names.getOrAdd(name)));
+        if (cid < 0)
+            CompileError::raise(location, "Exceeded constant limit; simplify the code to compile");
+
+        jumps.push_back(bytecode.emitLabel());
+        bytecode.emitAD(LOP_JUMPXEQKS, result, 0);
+        bytecode.emitAux(uint32_t(cid) | notFlag);
+    }
+
+    // Luwu Integers (rfcs/integers.md): the name `typeof` gives the integers of the mode `operand` names, when it names one
+    // of the `integer` library's modes: `integer.u8`, or an unwritten local holding it (`const .{u8} = integer`). Anything
+    // else is left to JUMPXMATCH, which tests modes at runtime.
+    std::optional<const char*> integerModeTypeofName(AstExpr* operand)
+    {
+        if (!FFlag::DebugLuwuIntegers)
+            return std::nullopt;
+
+        AstExprIndexName* mode = initialValueOf(operand)->as<AstExprIndexName>();
+        if (!mode)
+            return std::nullopt;
+
+        AstExprGlobal* library = initialValueOf(mode->expr)->as<AstExprGlobal>();
+        if (!library || library->name != "integer" || !canImportChain(library))
+            return std::nullopt;
+
+        if (mode->index == "dynamic")
+            return "int";
+
+        static constexpr const char* kSizedModes[] = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
+        for (const char* sized : kSizedModes)
+        {
+            if (mode->index == sized)
+                return sized;
+        }
+        return std::nullopt;
+    }
+
+    // Luwu Integers (rfcs/integers.md): what `expr` holds when it's a local nothing writes, followed through such locals
+    AstExpr* initialValueOf(AstExpr* expr)
+    {
+        // a local's initializer can't name the local itself, but a bound keeps a malformed chain from looping
+        constexpr int kMaxLocals = 16;
+        for (int i = 0; i < kMaxLocals; ++i)
+        {
+            while (AstExprGroup* group = expr->as<AstExprGroup>())
+                expr = group->expr;
+
+            AstExprLocal* local = expr->as<AstExprLocal>();
+            const Variable* variable = local ? variables.find(local->local) : nullptr;
+            if (!variable || variable->written || !variable->init)
+                return expr;
+
+            expr = variable->init;
+        }
+        return expr;
     }
 
     // Luwu: the JUMPXEQK* that compares a register with the constant `operand` folds to, and its aux constant

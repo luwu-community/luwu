@@ -16,6 +16,8 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 
 namespace
 {
@@ -199,11 +201,11 @@ TEST_CASE_FIXTURE(IntegersFixture, "integer_arithmetic_with_a_number")
 {
     CheckResult result = check(R"(
         --!strict
-        local a = 5u8 * 2
+        local a = 5u8 * math.pi
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ(Location({2, 18}, {2, 25}), result.errors[0].location);
+    CHECK_EQ(Location({2, 18}, {2, 31}), result.errors[0].location);
     CHECK(mentions(result.errors[0], "u8"));
     CHECK(mentions(result.errors[0], "number"));
     CHECK(mentions(result.errors[0], "integer.u8"));
@@ -311,6 +313,69 @@ TEST_CASE_FIXTURE(IntegersFixture, "typeof_narrows_an_integer_to_its_mode")
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+TEST_CASE_FIXTURE(IntegersFixture, "integer_generic_takes_a_union_of_modes")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local function f(n: integer.u64 | int)
+            return integer.signum(n)
+        end
+        local sign = f(5u64)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("int | u64", toString(requireType("sign")));
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "integer_library_hints_the_errors_it_raises")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local cast = try integer.cast("300", integer.u8)
+        local called = try integer.u8(300)
+        local checked = try integer.cadd(200u8, 100u8)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK(toString(requireType("cast")).find("Overflow") != std::string::npos);
+    CHECK(toString(requireType("cast")).find("CannotBeParsed") != std::string::npos);
+    CHECK(toString(requireType("called")).find("Overflow") != std::string::npos);
+    CHECK(toString(requireType("checked")).find("Underflow") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "typeof_names_of_modes_are_known_types")
+{
+    LintResult result = lint(R"(
+        local function f(x: integer)
+            return typeof(x) == "u64" or typeof(x) == "int"
+        end
+        return f
+    )");
+
+    for (const LintWarning& warning : result.warnings)
+        CHECK_MESSAGE(warning.code != LintWarning::Code_UnknownType, warning.text);
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "integer_next_to_a_number_literal_suggests_the_suffix")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local function f(n: int, small: integer.u8)
+            local negative = n < 0
+            local zero = 0 == small
+            local next = small + 1
+            local fraction = n < 0.5
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK(mentions(result.errors[0], "'n < 0int'"));
+    CHECK(mentions(result.errors[1], "'0u8 == small'"));
+    CHECK(mentions(result.errors[2], "'small + 1u8'"));
+    // 0.5 has no integer form
+    CHECK(!mentions(result.errors[3], "Did you mean"));
+}
+
 TEST_CASE_FIXTURE(IntegersWithoutTryFixture, "integer_library_without_try_expressions")
 {
     CheckResult result = check(R"(
@@ -318,6 +383,7 @@ TEST_CASE_FIXTURE(IntegersWithoutTryFixture, "integer_library_without_try_expres
         local added = integer.sadd(100u8, 250u8)
         local number = integer.tonumber(5int)
         local mode: integer.Mode = integer.u8
+        local cast = integer.cast("7", integer.u8)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
@@ -438,6 +504,55 @@ local d = math.maxinteger
     // A Lua module gets the LuaIntegerUse lint instead
     CheckResult lua = check("game/c", Language::Lua);
     LUAU_REQUIRE_NO_ERRORS(lua);
+}
+
+// Luwu Integers (rfcs/integers.md): `is int` and `is integer.u8` narrow to the mode, and what didn't match isn't that mode
+TEST_CASE_FIXTURE(IntegersFixture, "integer_patterns_narrow_to_the_mode")
+{
+    // patterns check as `class.isinstance` calls
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local u64 = integer.u64
+        local function f(n: integer.u64 | int | number)
+            if n is number then
+                local _number: number = n
+            elseif n is int then
+                local _sign: int = integer.signum(n)
+            else
+                local _rest: integer.u64 = n
+            end
+        end
+        local function g(n: integer.u8 | integer.u64)
+            if n is integer.u8 then
+                local _small: integer.u8 = n
+            elseif n is u64 then
+                local _large: integer.u64 = n
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_patterns")
+{
+    // patterns check as `class.isinstance` calls
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    const std::string before = "local n: integer.u8 | int = 5u8\n";
+    const std::string after = "\nlocal after = 2\nprint(after)\n";
+
+    checkTypewriting(*this, before, "local a = n is integer.u8", after);
+    checkTypewriting(*this, before, "local b = n is int", after);
+    checkTypewriting(*this, before, "local c = n is not integer.dynamic", after);
 }
 
 TEST_SUITE_END();

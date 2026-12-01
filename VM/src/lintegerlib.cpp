@@ -45,20 +45,28 @@ void luaZ_pushmode(lua_State* L, IntegerMode mode)
     lua_remove(L, -2);
 }
 
+int luaZ_modeof(lua_State* L, const TValue* o)
+{
+    if (!ttisobject(o) || objectvalue(o)->lclass != modeclass(L))
+        return -1;
+
+    const TValue* name = &luaR_members(objectvalue(o))[ModeField_Name];
+    if (!ttisstring(name))
+        return -1;
+
+    for (int mode = 0; mode <= IntegerMode_U64; mode++)
+    {
+        if (tsvalue(name) == L->global->integermodename[mode])
+            return mode;
+    }
+    return -1;
+}
+
 // The mode of the Mode object at `idx`, or -1 when it isn't one
 int luaZ_tomode(lua_State* L, int idx)
 {
     const TValue* o = luaA_toobject(L, idx);
-    if (!o || !ttisobject(o) || objectvalue(o)->lclass != modeclass(L))
-        return -1;
-
-    const TValue* name = &luaR_members(objectvalue(o))[ModeField_Name];
-    for (int mode = 0; mode <= IntegerMode_U64; mode++)
-    {
-        if (ttisstring(name) && tsvalue(name) == L->global->integermodename[mode])
-            return mode;
-    }
-    return -1;
+    return o ? luaZ_modeof(L, o) : -1;
 }
 
 IntegerMode luaZ_checkmode(lua_State* L, int idx)

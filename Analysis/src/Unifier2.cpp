@@ -242,6 +242,17 @@ UnifyResult Unifier2::unify_(TypeId subTy, TypeId superTy)
 
     auto subUnion = get<UnionType>(subTy);
     auto superUnion = get<UnionType>(superTy);
+
+    // Luwu Integers (rfcs/integers.md): `u8 | i64` passed to `integer<T>` solves `T` as `"u8" | "i64"`. Unifying each
+    // option on its own would bind `T` both ways to `"u8"` and to `"i64"`, which no `T` fits.
+    const PrimitiveType* superInteger = get<PrimitiveType>(superTy);
+    if (subUnion && superInteger && superInteger->type == PrimitiveType::Integer && superInteger->mode)
+    {
+        TypeId collapsed = collapseIntegerUnion(builtinTypes, *arena, subTy);
+        if (collapsed != subTy)
+            return unify_(collapsed, superTy);
+    }
+
     if (subUnion)
         return unify_(subUnion, superTy);
     else if (superUnion)

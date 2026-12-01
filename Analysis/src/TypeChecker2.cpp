@@ -6508,6 +6508,20 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
     reportError(GenericError{luwuNominalTypeComparisonMessage(query->function, comparedName, queriedTy, kind, comparesEqual)}, expr->location);
 }
 
+bool TypeChecker2::reportIntegerLiteralSuggestion(AstExprBinary* expr, TypeId leftType, TypeId rightType)
+{
+    // `^` has no integer form to suggest
+    if (!FFlag::DebugLuwuIntegers || expr->op == AstExprBinary::Pow)
+        return false;
+
+    std::optional<std::string> suggestion = integerLiteralSuggestion(expr, follow(leftType), follow(rightType));
+    if (!suggestion)
+        return false;
+
+    reportError(GenericError{std::move(*suggestion)}, expr->location);
+    return true;
+}
+
 TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
 {
     std::optional<InConditionalContext> inContext;
@@ -6579,6 +6593,9 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
     {
         if (!isOkToCompare(normalizer, typesHaveIntersection, normLeft, normRight))
         {
+            if (reportIntegerLiteralSuggestion(expr, leftType, rightType))
+                return builtinTypes->errorType;
+
             CannotCompareUnrelatedTypes error{leftType, rightType, expr->op, bindingName(expr->left), bindingName(expr->right)};
             reportError(std::move(error), expr->location);
             return builtinTypes->errorType;
@@ -6749,7 +6766,7 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         {
             if ((leftMt && !isString(leftType)) || (rightMt && !isString(rightType)))
             {
-                if (isComparison)
+                if (isComparison && !reportIntegerLiteralSuggestion(expr, leftType, rightType))
                 {
                     reportError(CannotCompareUnrelatedTypes{leftType, rightType, expr->op}, expr->location);
                 }
@@ -6809,7 +6826,8 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
         TypeId rightInteger = collapseIntegerUnion(builtinTypes, *module->internalTypes, rightType);
         if (FFlag::DebugLuwuIntegers && isIntegerArithmetic(leftInteger, rightInteger))
         {
-            if (std::optional<std::string> error = integerOperandsError(expr->op, leftInteger, rightInteger))
+            std::optional<std::string> error = integerOperandsError(expr->op, leftInteger, rightInteger);
+            if (error && !reportIntegerLiteralSuggestion(expr, leftInteger, rightInteger))
                 reportError(GenericError{std::move(*error)}, expr->location);
             return integerArithmeticResult(builtinTypes, *module->internalTypes, leftInteger, rightInteger);
         }

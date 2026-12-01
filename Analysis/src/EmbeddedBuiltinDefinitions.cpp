@@ -366,7 +366,7 @@ static const char* const kBuiltinDefinitionIntegerSrc = R"BUILTIN_SRC(
 class type Mode<T = "int" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64">
     public const min: integer<T>?
     public const max: integer<T>?
-    public function __call(self, from: unknown): integer<T>
+    public function __call(self, from: unknown): integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.UnexpectedFloat | Error.InvalidArgument
     public function __tostring(self): string
 end
 
@@ -393,7 +393,7 @@ declare integer: {
     u64: Mode<"u64">,
     suffixes: unknown,
 
-    cast: <T>(from: unknown, to: Mode<T>?) -> integer<T>,
+    cast: <T>(from: unknown, to: Mode<T>?) -> integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.CannotBeParsed | Error.UnexpectedFloat | Error.InvalidArgument,
     tonumber: @checked (i: integer) -> Result<number, number>,
     mode: <T>(i: integer<T>) -> Mode<T>,
     isbig: @checked (i: int) -> boolean,
@@ -401,40 +401,40 @@ declare integer: {
     min: <T>(first: integer<T>, ...integer<T>) -> integer<T>,
     max: <T>(first: integer<T>, ...integer<T>) -> integer<T>,
     clamp: <T>(i: integer<T>, min: integer<T>, max: integer<T>) -> integer<T>,
-    abs: <T>(i: integer<T>) -> integer<T>,
+    abs: <T>(i: integer<T>) -> integer<T> ! Error.Overflow<unknown>,
     signum: <T>(i: integer<T>) -> integer<T>,
 
     sadd: <T>(a: integer<T>, b: integer<T>) -> integer<T>,
     ssub: <T>(a: integer<T>, b: integer<T>) -> integer<T>,
     smul: <T>(a: integer<T>, b: integer<T>) -> integer<T>,
-    cadd: <T>(a: integer<T>, b: integer<T>) -> integer<T>,
-    csub: <T>(a: integer<T>, b: integer<T>) -> integer<T>,
-    cmul: <T>(a: integer<T>, b: integer<T>) -> integer<T>,
-    cdiv: <T>(a: integer<T>, b: integer<T>) -> integer<T>,
+    cadd: <T>(a: integer<T>, b: integer<T>) -> integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown>,
+    csub: <T>(a: integer<T>, b: integer<T>) -> integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown>,
+    cmul: <T>(a: integer<T>, b: integer<T>) -> integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown>,
+    cdiv: <T>(a: integer<T>, b: integer<T>) -> integer<T> ! Error.Overflow<unknown> | Error.DivisionByZero,
 
-    pow: <T>(i: integer<T>, exp: integer) -> integer<T>,
-    spow: <T>(i: integer<T>, exp: integer) -> integer<T>,
-    cpow: <T>(i: integer<T>, exp: integer) -> integer<T>,
-    sqrt: <T>(i: integer<T>) -> integer<T>,
-    log2: <T>(i: integer<T>) -> integer<T>,
-    log10: <T>(i: integer<T>) -> integer<T>,
+    pow: <T>(i: integer<T>, exp: integer) -> integer<T> ! Error.InvalidArgument,
+    spow: <T>(i: integer<T>, exp: integer) -> integer<T> ! Error.InvalidArgument,
+    cpow: <T>(i: integer<T>, exp: integer) -> integer<T> ! Error.Overflow<unknown> | Error.Underflow<unknown> | Error.InvalidArgument,
+    sqrt: <T>(i: integer<T>) -> integer<T> ! Error.InvalidArgument,
+    log2: <T>(i: integer<T>) -> integer<T> ! Error.InvalidArgument,
+    log10: <T>(i: integer<T>) -> integer<T> ! Error.InvalidArgument,
 
     band: <T>(first: integer<T>, ...integer<T>) -> integer<T>,
     bor: <T>(first: integer<T>, ...integer<T>) -> integer<T>,
     bxor: <T>(first: integer<T>, ...integer<T>) -> integer<T>,
     bnot: <T>(i: integer<T>) -> integer<T>,
 
-    lshift: <T>(i: integer<T>, by: integer) -> integer<T>,
-    rshift: <T>(i: integer<T>, by: integer) -> integer<T>,
-    lrotate: <T>(i: integer<T>, by: integer) -> integer<T>,
-    rrotate: <T>(i: integer<T>, by: integer) -> integer<T>,
+    lshift: <T>(i: integer<T>, by: integer) -> integer<T> ! Error.InvalidArgument,
+    rshift: <T>(i: integer<T>, by: integer) -> integer<T> ! Error.InvalidArgument,
+    lrotate: <T>(i: integer<T>, by: integer) -> integer<T> ! Error.InvalidArgument,
+    rrotate: <T>(i: integer<T>, by: integer) -> integer<T> ! Error.InvalidArgument,
 
-    countlz: <T>(i: integer<T>) -> integer<T>,
-    countrz: <T>(i: integer<T>) -> integer<T>,
-    popcount: <T>(i: integer<T>) -> integer<T>,
+    countlz: <T>(i: integer<T>) -> integer<T> ! Error.InvalidArgument,
+    countrz: <T>(i: integer<T>) -> integer<T> ! Error.InvalidArgument,
+    popcount: <T>(i: integer<T>) -> integer<T> ! Error.InvalidArgument,
 
-    extract: <T>(i: integer<T>, field: integer, width: integer?) -> integer<T>,
-    replace: <T>(i: integer<T>, value: integer<T>, field: integer, width: integer?) -> integer<T>,
+    extract: <T>(i: integer<T>, field: integer, width: integer?) -> integer<T> ! Error.InvalidArgument,
+    replace: <T>(i: integer<T>, value: integer<T>, field: integer, width: integer?) -> integer<T> ! Error.InvalidArgument,
     btest: <T>(first: integer<T>, ...integer<T>) -> boolean,
     bswap: <T>(i: integer<T>) -> integer<T>,
 }
@@ -1186,14 +1186,26 @@ bool integerLibraryEnabled()
 
 std::string getIntegerDefinitionSource()
 {
-    // `integer.tonumber` gives a `Result`, which only the try expressions' result library declares
+    // `integer.tonumber` gives a `Result` and the error hints name `Error` variants, which only the try expressions'
+    // result library declares
     std::string source = kBuiltinDefinitionIntegerSrc;
-    if (!resultLibraryEnabled())
+    if (resultLibraryEnabled())
+        return source;
+
+    const std::string result = "Result<number, number>";
+    size_t at = source.find(result);
+    LUAU_ASSERT(at != std::string::npos);
+    source.replace(at, result.size(), "unknown");
+
+    // a hint runs to the end of its line, or to the `,` ending a table field
+    const std::string hint = " ! Error.";
+    for (size_t start = source.find(hint); start != std::string::npos; start = source.find(hint, start))
     {
-        const std::string result = "Result<number, number>";
-        size_t at = source.find(result);
-        LUAU_ASSERT(at != std::string::npos);
-        source.replace(at, result.size(), "unknown");
+        size_t end = source.find('\n', start);
+        LUAU_ASSERT(end != std::string::npos);
+        if (source[end - 1] == ',')
+            end--;
+        source.erase(start, end - start);
     }
     return source;
 }

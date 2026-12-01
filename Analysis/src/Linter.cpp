@@ -4,6 +4,7 @@
 #include "Luau/AstQuery.h"
 #include "Luau/AstUtils.h"
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/IntegerModes.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
 #include "Luau/LuaIntegers.h"
@@ -2374,6 +2375,10 @@ private:
 
         // Luwu builtin classes: `typeof` names an object of one after what it is ("bundle", "vec"), as it does userdata
         if (isBuiltinClassTypeofName(name))
+            return Kind_Userdata;
+
+        // Luwu Integers (rfcs/integers.md): `typeof` names an integer's mode ("u8"), as it does userdata
+        if (integerLibraryEnabled() && integerModeNamed(name))
             return Kind_Userdata;
 
         if (std::optional<TypeFun> maybeTy = context->scope->lookupType(name))

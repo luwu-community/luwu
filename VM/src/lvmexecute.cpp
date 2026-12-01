@@ -4572,15 +4572,31 @@ reentry:
 
                 int matches = 0;
                 if (ttisclass(rb))
+                {
                     matches = ttisobject(ra) && objectvalue(ra)->lclass == classvalue(rb);
+                }
+                else if (ttisinteger(ra) && ttisobject(rb))
+                {
+                    // Luwu Integers (rfcs/integers.md): a mode (`integer.u8`) matches its integers
+                    int mode = luaZ_modeof(L, rb);
+                    matches = mode >= 0 && integermode(ra) == mode;
+                }
                 else if (ttype(ra) != ttype(rb))
+                {
                     matches = 0;
+                }
                 else if (ttisnumber(ra))
+                {
                     matches = nvalue(ra) == nvalue(rb);
+                }
                 else if (ttisstring(ra))
+                {
                     matches = tsvalue(ra) == tsvalue(rb);
+                }
                 else
+                {
                     VM_PROTECT(matches = luaV_equalval(L, ra, rb));
+                }
 
                 pc += (matches == 1) != (LUAU_INSN_AUX_NOT(aux) != 0) ? LUAU_INSN_D(insn) : 1;
                 VM_ASSERT_PC(pc);

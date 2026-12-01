@@ -3436,6 +3436,16 @@ static bool isAnyClassOrTraitValue(NotNull<BuiltinTypes> builtinTypes, TypeId ty
     return false;
 }
 
+// Luwu Integers (rfcs/integers.md): the integers a mode object of type `ty` (`Mode<"u8">`) matches in a pattern
+static std::optional<TypeId> integersOfModeObject(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId ty)
+{
+    const ExternType* mode = get<ExternType>(follow(ty));
+    if (!mode || !isIntegerModeClass(mode))
+        return std::nullopt;
+
+    return integerTypeWithMode(builtinTypes, arena, ty);
+}
+
 bool isPatternIsinstance(const AstExprCall& call)
 {
     const AstExprIndexName* callee = call.func->as<AstExprIndexName>();
@@ -3465,6 +3475,18 @@ void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
         passed = builtinTypes->objectType;
 
     TypeId discriminant = follow(*context.discriminantTypes[0]);
+
+    // Luwu Integers (rfcs/integers.md): a mode in `x is integer.u8` matches the integers of that mode, and a value that
+    // didn't match isn't one
+    std::optional<TypeId> modeIntegers = std::nullopt;
+    if (passed == builtinTypes->errorType && isPatternIsinstance(*context.callSite))
+        modeIntegers = integersOfModeObject(builtinTypes, *context.solver->arena, argTypes[1]);
+    if (modeIntegers)
+    {
+        LUAU_ASSERT(get<BlockedType>(discriminant));
+        emplaceType<BoundType>(asMutable(discriminant), *modeIntegers);
+        return;
+    }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name in `x is LIMIT` that holds something other
     // than a class matches a value equal to it. A matched value has the name's type. A value that didn't match can

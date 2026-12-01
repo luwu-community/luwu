@@ -11951,6 +11951,16 @@ static std::optional<std::string> builtinClassTagAt(const Lexeme& lexeme)
     return std::nullopt;
 }
 
+// Luwu Integers (rfcs/integers.md): `int`, the type of dynamically-sized integers, which `is` tests with `typeof()` like
+// `is integer.dynamic`
+static std::optional<std::string> integerTagAt(const Lexeme& lexeme)
+{
+    if (FFlag::DebugLuwuIntegers && lexeme.type == Lexeme::Name && strcmp(lexeme.name, "int") == 0)
+        return "int";
+
+    return std::nullopt;
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` or `implements`, the keywords that start a pattern
 static bool isPatternKeyword(const Lexeme& lexeme)
 {
@@ -11992,7 +12002,9 @@ bool Parser::patternFollows()
                    next.type == Lexeme::ReservedTrue || next.type == Lexeme::ReservedFalse || next.type == '-';
     // Luwu bundles: `x is .(a, b)` tests for a bundle. `is.(` can't be a field of a variable named `is`.
     bool bundlePattern = next.type == '.' && lexer.lookaheadSecond().type == '(';
-    return literal || bundlePattern || next.type == Lexeme::Name || next.type == Lexeme::ReservedNot ||
+    // Luwu Integers (rfcs/integers.md): `x is in` is `is int` or `is integer` being typed
+    bool typingInteger = next.type == Lexeme::ReservedIn && next.location.begin.line == lexer.current().location.begin.line;
+    return literal || bundlePattern || typingInteger || next.type == Lexeme::Name || next.type == Lexeme::ReservedNot ||
            next.type == Lexeme::ReservedFunction || next.type == Lexeme::ReservedNil;
 }
 
@@ -12213,8 +12225,15 @@ Parser::PatternAlternative Parser::parsePatternAlternative(const std::optional<s
     }
 
     std::optional<std::string> tag = primitiveTagAt(lexer.current());
-    // Luwu builtin classes: `is bundle` and `is vec` test what `typeof` names an object of a builtin class
+    // Luwu Integers (rfcs/integers.md): `is integer.u8` names a mode of the `integer` library, not the `integer` tag
+    if (tag && *tag == "integer" && lexer.lookahead().type == '.')
+        tag = std::nullopt;
+
+    // Luwu builtin classes: `is bundle` and `is vec` test what `typeof` names an object of a builtin class, and `is int`
+    // what it names a dynamically-sized integer
     std::optional<std::string> builtinClass = tag ? std::nullopt : builtinClassTagAt(lexer.current());
+    if (!tag && !builtinClass)
+        builtinClass = integerTagAt(lexer.current());
     if (tag || builtinClass)
     {
         alternative.tag = tag ? tag : builtinClass;
@@ -12248,10 +12267,14 @@ AstExpr* Parser::parsePatternClass(bool implements, const std::optional<std::str
     if (lexer.current().type != Lexeme::Name)
     {
         Location location = lexer.current().location;
-        if (valueEnds(lexer.current()))
+        // `in` is `int` or `integer` being typed, so it's taken with the error instead of starting another statement
+        bool typingInteger = lexer.current().type == Lexeme::ReservedIn;
+        if (valueEnds(lexer.current()) || typingInteger)
         {
             const char* expected = implements ? "a trait after 'implements'" : "a type, class or literal after 'is'";
             report(location, "Expected %s, got %s", expected, lexer.current().toString().c_str());
+            if (typingInteger)
+                nextLexeme();
             return allocator.alloc<AstExprError>(location, copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
         }
 

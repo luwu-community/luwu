@@ -1,11 +1,14 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/IntegerModes.h"
 
+#include "Luau/PrettyPrinter.h"
 #include "Luau/Scope.h"
 #include "Luau/StringUtils.h"
 #include "Luau/ToString.h"
 #include "Luau/Type.h"
 #include "Luau/TypeArena.h"
+
+#include <cmath>
 
 LUAU_FASTFLAG(DebugLuwuIntegers)
 
@@ -365,6 +368,51 @@ std::optional<std::string> integerOperandsError(AstExprBinary::Op op, TypeId lhs
     if (std::optional<IntegerMode> mode = singleModeOf(lhs))
         message += format("; convert one side with ':cast(%s)'", modeValueName(*mode).c_str());
     return message;
+}
+
+// The value of a number literal, `-` included, when it's a whole number the integers of `mode` hold
+static std::optional<int64_t> wholeLiteralIn(const AstExpr* expr, IntegerMode mode)
+{
+    double sign = 1;
+    if (const AstExprUnary* unary = expr->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Op::Minus)
+    {
+        sign = -1;
+        expr = unary->expr;
+    }
+
+    const AstExprConstantNumber* literal = expr->as<AstExprConstantNumber>();
+    if (!literal)
+        return std::nullopt;
+
+    // past 2^53 a double isn't exact, so the literal as written may not be the value
+    constexpr double kExactLimit = 9007199254740992.0;
+    double value = sign * literal->value;
+    bool whole = std::floor(value) == value && std::fabs(value) < kExactLimit;
+    if (!whole)
+        return std::nullopt;
+
+    int64_t integer = int64_t(value);
+    bool fits = wrapIntegerToMode(integer, mode) == integer && !(isUnsignedIntegerMode(mode) && integer < 0);
+    if (!fits)
+        return std::nullopt;
+    return integer;
+}
+
+std::optional<std::string> integerLiteralSuggestion(const AstExprBinary* expr, TypeId lhs, TypeId rhs)
+{
+    bool lhsInteger = isInteger(lhs);
+    if (lhsInteger == isInteger(rhs))
+        return std::nullopt;
+
+    std::optional<IntegerMode> mode = singleModeOf(lhsInteger ? lhs : rhs);
+    AstExpr* literal = lhsInteger ? expr->right : expr->left;
+    if (!mode || !wholeLiteralIn(literal, *mode))
+        return std::nullopt;
+
+    std::string suffixed = toString(literal) + integerModeName(*mode);
+    std::string left = lhsInteger ? toString(expr->left) : suffixed;
+    std::string right = lhsInteger ? suffixed : toString(expr->right);
+    return format("Did you mean '%s %s %s'?", left.c_str(), toString(expr->op).c_str(), right.c_str());
 }
 
 std::optional<std::string> integerNegationError(TypeId operand, const std::optional<std::string>& name)
