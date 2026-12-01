@@ -7709,8 +7709,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_number_methods_and_element_typed
         words:resize(4, "y")
         words:dedupe()
         words:swap(1, 2)
-        local header = numbers:startswith({ 1, 2 }) and numbers:endswith(numbers) and words:equals({ "a" })
-        local at = numbers:find(collections.VecDeque.of(types.number, 2, 3))
+        local header = numbers:startswith(collections.Vec.of(types.number, 1, 2)) and numbers:endswith(numbers)
+            and words:equals(collections.VecDeque.of(types.string, "a"))
+        local at = numbers:find(collections.Vec.of(types.number, 2, 3))
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(2, result);
@@ -7728,18 +7729,21 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_number_methods_and_element_typed
     CHECK_EQ(toString(requireType("header")), "boolean");
     CHECK_EQ(toString(requireType("at")), "number?");
 
-    // values go through `insert`, and lists or containers through `splice`
+    // values go through `insert`, and needles and spliced items are containers of the receiver's class, never lists
     CheckResult exact = check(R"(
         --!strict
         local numbers = collections.Vec.of(types.number, 1, 2)
         numbers:insert(1, { 3 })
-        numbers:splice({ 3 }, 1)
+        numbers:splice(collections.Vec.of(types.number, 3), 1)
         numbers:splice(collections.VecDeque.of(types.number, 4), 1, 1)
-        numbers:splice(4, 1, 1)
+        numbers:splice({ 3 }, 1)
+        numbers:startswith({ 1 })
     )");
-    LUAU_REQUIRE_ERROR_COUNT(2, exact);
+    LUAU_REQUIRE_ERROR_COUNT(4, exact);
     CHECK_EQ(exact.errors[0].location.begin.line, 3);
-    CHECK_EQ(exact.errors[1].location.begin.line, 6);
+    CHECK_EQ(exact.errors[1].location.begin.line, 5);
+    CHECK_EQ(exact.errors[2].location.begin.line, 6);
+    CHECK_EQ(exact.errors[3].location.begin.line, 7);
 
     const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
     checkTypewriting(*this, "local numbers = collections.Vec.from({ 1, 2 })\n", "print(numbers:sum(1, 2), numbers:clone():max())", after);

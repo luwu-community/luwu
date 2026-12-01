@@ -1691,6 +1691,21 @@ static NewEntries listentries(lua_State* L, LuauObject* container, const char* m
     return {idx, ENTRIES_LIST, lua_objlen(L, idx)};
 }
 
+// The entries of the container at stack `idx`, for the methods that compare against or splice in a run of entries. It must
+// be a container of the same class as `container`: a list or a container of the other class raises.
+static NewEntries sameclassentries(lua_State* L, LuauObject* container, int idx)
+{
+    const TValue* value = idx <= lua_gettop(L) ? L->base + idx - 1 : luaO_nilobject;
+    bool sameclass = ttisobject(value) && objectvalue(value)->lclass == container->lclass;
+    if (!sameclass)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseunexpectedtype(L, functionname, "items", value, getstr(container->lclass->name));
+    }
+    return listentries(L, container, runningname(L), idx);
+}
+
 // Copies the `i`th value of `entries`, from 0, to `out`
 static void newentry(lua_State* L, const NewEntries& entries, int i, TValue* out)
 {
@@ -2367,8 +2382,8 @@ static int containerremove(lua_State* L, LuauObject* container)
     return 0;
 }
 
-// `v:splice(items, i, j)`: replaces the entries from position `i` to `j` with the entries of `items`, a list or
-// container, moving the entries after them once, with `sub`'s rules for the range. Without `j`, the entries go in before
+// `v:splice(items, i, j)`: replaces the entries from position `i` to `j` with the entries of `items`, a container of
+// the same class, moving the entries after them once, with `sub`'s rules for the range. Without `j`, the entries go in before
 // position `i` (from 1 to one past the last entry) and none are replaced.
 static int containersplice(lua_State* L, LuauObject* container)
 {
@@ -2383,7 +2398,7 @@ static int containersplice(lua_State* L, LuauObject* container)
     {
         checkrange(L, 3, int(countof(container)), &first, &last);
     }
-    NewEntries entries = listentries(L, container, "splice", 2);
+    NewEntries entries = sameclassentries(L, container, 2);
 
     uint32_t start = uint32_t(first - 1);
     uint32_t removed = uint32_t(last - first + 1);
@@ -2537,16 +2552,15 @@ static int findentry(lua_State* L, LuauObject* container, const TValue* value, i
     return 0;
 }
 
-// Whether `value` is a needle of several entries rather than one entry: a list or a container whose element type isn't
-// the container's
+// Whether `value` is a needle of several entries rather than one entry: a container of the same class as `container`
+// that isn't of its element type, which a container of containers can have
 static bool isneedle(lua_State* L, LuauObject* container, const TValue* value)
 {
     const LuauStorage* storage = luaR_storage(container);
     if (storage && hastype(L, storage, value))
         return false;
 
-    bool iscontainer = ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
-    return iscontainer || ttistable(value);
+    return ttisobject(value) && objectvalue(value)->lclass == container->lclass;
 }
 
 // Copies the `i`th entry of `needle`, from 0, to `out`. Returns false when a `__eq` call shrank a needle container below
@@ -2614,14 +2628,8 @@ static int findneedle(lua_State* L, LuauObject* container, const NewEntries& nee
     return 0;
 }
 
-// The entries of the needle at stack `idx`, a list or a container
-static NewEntries needleentries(lua_State* L, LuauObject* container, int idx)
-{
-    return listentries(L, container, runningname(L), idx);
-}
-
 // `v:find(value, init)`, like `table.find`: the first position from `init` (1) whose entry equals `value`, or nil. A
-// negative `init` counts from the end, as with `string.find`. A list or container that isn't of the element type is a
+// negative `init` counts from the end, as with `string.find`. A container of the same class that isn't of the element type is a
 // needle instead, like a substring for `string.find`: the result is the first position where its entries start, in
 // order.
 static int containerfind(lua_State* L, LuauObject* container)
@@ -2637,7 +2645,7 @@ static int containerfind(lua_State* L, LuauObject* container)
 
     int position = 0;
     if (isneedle(L, container, L->base + 1))
-        position = findneedle(L, container, needleentries(L, container, 2), init, count);
+        position = findneedle(L, container, sameclassentries(L, container, 2), init, count);
     else
         position = findentry(L, container, L->base + 1, init, count);
 
@@ -2657,7 +2665,7 @@ static int containercontains(lua_State* L, LuauObject* container)
     int count = int(countof(container));
     bool found = false;
     if (isneedle(L, container, L->base + 1))
-        found = findneedle(L, container, needleentries(L, container, 2), 1, count) != 0;
+        found = findneedle(L, container, sameclassentries(L, container, 2), 1, count) != 0;
     else
         found = findentry(L, container, L->base + 1, 1, count) != 0;
 
@@ -2681,7 +2689,7 @@ static int containercount(lua_State* L, LuauObject* container)
     const TValue* value = &copy;
     if (isneedle(L, container, value))
     {
-        NewEntries needle = needleentries(L, container, 2);
+        NewEntries needle = sameclassentries(L, container, 2);
         int found = 0;
         if (needle.count == 0)
         {
@@ -2723,29 +2731,30 @@ static int containercount(lua_State* L, LuauObject* container)
     return 1;
 }
 
-// `v:startswith(items)`: whether the container's first entries equal the entries of `items`, a list or container, in
-// order, as `find` compares them
+// `v:startswith(items)`: whether the container's first entries equal the entries of `items`, a container of the same
+// class, in order, as `find` compares them
 static int containerstartswith(lua_State* L, LuauObject* container)
 {
-    NewEntries needle = needleentries(L, container, 2);
+    NewEntries needle = sameclassentries(L, container, 2);
     lua_pushboolean(L, uint32_t(needle.count) <= countof(container) && needleat(L, container, 0, needle));
     return 1;
 }
 
-// `v:endswith(items)`: whether the container's last entries equal the entries of `items`, a list or container, in order
+// `v:endswith(items)`: whether the container's last entries equal the entries of `items`, a container of the same class,
+// in order
 static int containerendswith(lua_State* L, LuauObject* container)
 {
-    NewEntries needle = needleentries(L, container, 2);
+    NewEntries needle = sameclassentries(L, container, 2);
     uint32_t count = countof(container);
     lua_pushboolean(L, uint32_t(needle.count) <= count && needleat(L, container, count - uint32_t(needle.count), needle));
     return 1;
 }
 
-// `v:equals(items)`: whether `items`, a list or container, holds as many entries as the container and each equals the
-// container's at the same position, as `find` compares them
+// `v:equals(items)`: whether `items`, a container of the same class, holds as many entries as the container and each
+// equals the container's at the same position, as `find` compares them
 static int containerequals(lua_State* L, LuauObject* container)
 {
-    NewEntries needle = needleentries(L, container, 2);
+    NewEntries needle = sameclassentries(L, container, 2);
     lua_pushboolean(L, uint32_t(needle.count) == countof(container) && needleat(L, container, 0, needle));
     return 1;
 }
