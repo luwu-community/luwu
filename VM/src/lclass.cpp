@@ -1445,7 +1445,7 @@ void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
 
 void luaR_freeobject(lua_State* L, LuauObject* object, lua_Page* page)
 {
-    // Luwu Integers (rfcs/integers.md): a block that buffers from `buffer` share goes to them, and the last one frees it
+    // A block that buffers from `buffer` share goes to them, and the last one frees it
     if (LuauStorage* storage = luaR_storage(object))
     {
         if (storage->views > 0)

@@ -2958,6 +2958,18 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.setLabel(done);
         break;
     }
+    case IrCmd::STORE_STORAGE_PAYLOAD:
+    {
+        // Luwu collections: the low 8 bytes of a TValue are its value
+        RegisterX64 storage = regOp(OP_A(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 mask{regs, SizeX64::dword};
+
+        emitStorageSlot(slot.reg, storage, OP_B(inst), mask.reg);
+        build.shl(slot.reg, LUAR_SLOT_PAYLOAD);
+        build.vmovsd(qword[storage + slot.reg + int32_t(offsetof(LuauStorage, items))], regOp(OP_C(inst)));
+        break;
+    }
     case IrCmd::CHECK_STORAGE_ELEMENT:
     {
         // Luwu collections: the tag matches the element tag, and an object's class the element class
@@ -4493,6 +4505,8 @@ RegisterX64 IrLoweringX64::regOp(IrOp op)
     return inst.regX64;
 }
 
+// Luwu collections: `slot` = (head + offset) & (capacity - 1) of the storage block in `storage`, zero-extended.
+// `mask` is a scratch register.
 void IrLoweringX64::emitStorageSlot(RegisterX64 slot, RegisterX64 storage, IrOp offset, RegisterX64 mask)
 {
     build.mov(dwordReg(slot), dword[storage + offsetof(LuauStorage, head)]);

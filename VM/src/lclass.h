@@ -623,8 +623,8 @@ LUAU_FORCEINLINE uint32_t luaR_storageslot(const LuauStorage* storage, uint32_t 
     return (storage->head + offset) & (storage->capacity - 1);
 }
 
-// Luwu collections: copies the entry `offset` places from the front to `out`. Luwu Integers (rfcs/integers.md): an
-// unboxed integer becomes an inline integer of the element mode.
+// Luwu collections: copies the entry `offset` places from the front to `out`. A payload gets the block's element tag.
+// Luwu Integers (rfcs/integers.md): an unboxed integer becomes an inline integer of the element mode.
 LUAU_FORCEINLINE void luaR_storageread(LuauStorage* storage, uint32_t offset, TValue* out)
 {
     LUAU_ASSERT(offset < storage->count);
@@ -641,8 +641,12 @@ LUAU_FORCEINLINE void luaR_storageread(LuauStorage* storage, uint32_t offset, TV
     case 2:
         setintegersmi(out, wrapIntegerToMode(*reinterpret_cast<const uint32_t*>(slot), mode), mode);
         break;
-    case 3:
-        setintegersmi(out, *reinterpret_cast<const int64_t*>(slot), mode);
+    case LUAR_SLOT_PAYLOAD:
+        // Luwu Integers (rfcs/integers.md): an i64 or u64 is 8 bytes too, and it needs its mode
+        memcpy(&out->value, slot, sizeof(out->value.gc));
+        out->tt = storage->elementtag == LUAR_STORAGE_INTEGER ? LUA_TINTEGER : storage->elementtag;
+        if (storage->elementtag == LUAR_STORAGE_INTEGER)
+            out->extra[0] = mode;
         break;
     default:
         LUAU_ASSERT(storage->slotshift == LUAR_SLOT_TVALUE);
@@ -667,14 +671,24 @@ LUAU_FORCEINLINE void luaR_storagewrite(LuauStorage* storage, uint32_t slot, con
     case 2:
         *reinterpret_cast<uint32_t*>(address) = uint32_t(value->value.l);
         break;
-    case 3:
-        *reinterpret_cast<int64_t*>(address) = value->value.l;
+    case LUAR_SLOT_PAYLOAD:
+        // a payload, or an i64 or u64
+        memcpy(address, &value->value, sizeof(value->value.gc));
         break;
     default:
         LUAU_ASSERT(storage->slotshift == LUAR_SLOT_TVALUE);
         *reinterpret_cast<TValue*>(address) = *value;
         break;
     }
+}
+
+// Luwu collections: the string in the payload slot `slot` of a block of strings
+LUAU_FORCEINLINE TString* luaR_slotstring(LuauStorage* storage, uint32_t slot)
+{
+    LUAU_ASSERT(storage->slotshift == LUAR_SLOT_PAYLOAD && storage->elementtag == LUA_TSTRING);
+    TString* string;
+    memcpy(&string, luaR_slotaddress(storage, slot), sizeof(string));
+    return string;
 }
 
 // Luwu collections: one step of a loop over a `Vec` or `VecDeque`, the case of luaR_collectionnext that FORGLOOP runs

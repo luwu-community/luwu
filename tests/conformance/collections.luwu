@@ -939,4 +939,139 @@ do
     assert(typeof(collections.OrderedMap()) == "orderedmap" and type(collections.Vec()) == "object")
 end
 
+-- numbers and strings are stored as 8-byte payloads with their type stored once, and read back as the same values
+do
+    const words = collections.Vec()
+    assert(words.type == nil)
+    words:push("a", "bb", "ccc")
+    assert(words.type == types.string)
+    words:set(2, "x" .. "y")
+    words:insert(1, "z")
+    assert(words:remove(1) == "z" and words:pop() == "ccc")
+    assert(words:at(1) == "a" and words:get(2) == "xy" and words:get(3) == nil)
+    assert(tostring(words) == `Vec("a", "xy")`)
+
+    const seen = {}
+    for i, word in words do
+        seen[i] = word
+    end
+    assert(seen[1] == "a" and seen[2] == "xy" and #seen == 2)
+    raises(function()
+        words:push(1)
+    end, "this Vec can only accept strings, but you passed a number")
+
+    const numbers = collections.VecDeque(1.5, 2)
+    numbers:pushfront(-0.25)
+    assert(numbers.type == types.number)
+    assert(numbers:front() == -0.25 and numbers:back() == 2 and numbers:at(2) == 1.5)
+    numbers:clear()
+    assert(numbers.type == types.number and #numbers == 0)
+end
+
+-- strings that only a container holds stay alive through collections
+do
+    const names = collections.Vec()
+    const queue = collections.VecDeque()
+    for i = 1, 5000 do
+        names:push(`name{i}`)
+        queue:pushfront(`queued{i}`)
+    end
+    collectgarbage()
+    collectgarbage()
+    for i = 1, 5000 do
+        assert(names:at(i) == `name{i}`)
+        assert(queue:at(i) == `queued{5001 - i}`)
+    end
+end
+
+-- `v.type` is nil until the first value, then the element type: a value of `types`, or a class
+class Point
+    public x: number
+end
+
+do
+    assert(collections.Vec(Point { x = 1 }).type == Point)
+    assert(collections.Vec({}).type == types.table)
+    assert(collections.VecDeque(true).type == types.boolean)
+    assert(collections.Vec(buffer.create(1)).type == types.buffer)
+    assert(types.string ~= types.number and type(types.string) == "userdata")
+    raises(function()
+        const v = collections.Vec(1)
+        v.type = types.string
+    end, "'type' is a const member of 'Vec'")
+    raises(function()
+        types.string = types.number
+    end, "readonly")
+end
+
+-- `concat` joins strings or numbers like `table.concat`, over every entry or the positions `i` to `j`
+do
+    const words = collections.Vec("a", "bb", "ccc")
+    assert(words:concat() == "abbccc")
+    assert(words:concat(", ") == "a, bb, ccc")
+    assert(words:concat("-", 2) == "bb-ccc")
+    assert(words:concat("-", 2, 2) == "bb")
+    assert(words:concat("-", 3, 2) == "")
+    assert(collections.Vec():concat(",") == "")
+    raises(function()
+        words:concat(",", 0)
+    end, "position 0 is out of range 1 to 3")
+    raises(function()
+        words:concat(",", 1, 4)
+    end, "position 4 is out of range 1 to 3")
+
+    -- a ring that wraps around its block's end
+    const queue = collections.VecDeque()
+    for i = 1, 10 do
+        queue:pushfront(i)
+    end
+    for _ = 1, 5 do
+        queue:popback()
+    end
+    for i = 11, 14 do
+        queue:pushback(i)
+    end
+    assert(queue:concat(",") == "10,9,8,7,6,11,12,13,14")
+    assert(collections.Vec(0.1, 1e100, -0, 1 / 0):concat(" ") == `{0.1} {1e100} {-0} {1 / 0}`)
+    assert(table.concat({ 0.1, 2 ^ 53 }, ",") == collections.Vec(0.1, 2 ^ 53):concat(","))
+
+    raises(function()
+        collections.Vec({}):concat()
+    end, "concat needs a Vec of strings, numbers or integers, not one of tables")
+    raises(function()
+        collections.VecDeque(true):concat()
+    end, "concat needs a VecDeque of strings, numbers or integers, not one of booleans")
+end
+
+-- `buffer` gives a frozen view of a container's numbers, which the container copies away from before it changes, or a
+-- new buffer of its strings' bytes
+do
+    const numbers = collections.Vec(1.5, 2, -3)
+    const view = numbers:buffer()
+    assert(buffer.len(view) == 24 and not pcall(buffer.writeu8, view, 0, 1))
+    assert(buffer.readf64(view, 0) == 1.5 and buffer.readf64(view, 16) == -3)
+    numbers:set(1, 9)
+    numbers:push(4)
+    assert(buffer.readf64(view, 0) == 1.5 and buffer.len(view) == 24)
+    assert(numbers:at(1) == 9 and numbers:at(4) == 4)
+
+    const queue = collections.VecDeque()
+    for i = 1, 6 do
+        queue:pushfront(i)
+    end
+    const ring = queue:buffer()
+    assert(buffer.readf64(ring, 0) == 6 and buffer.readf64(ring, 40) == 1)
+    assert(queue:popback() == 1 and queue:front() == 6)
+
+    const words = collections.VecDeque("b", "c")
+    words:pushfront("a")
+    const bytes = words:buffer()
+    buffer.writeu8(bytes, 0, string.byte("A"))
+    assert(buffer.tostring(bytes) == "Abc")
+    assert(buffer.len(collections.Vec():buffer()) == 0)
+    raises(function()
+        collections.Vec({}):buffer()
+    end, "buffer needs a Vec of numbers, strings or sized integers, not one of tables")
+end
+
 return "OK"

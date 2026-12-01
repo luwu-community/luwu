@@ -943,31 +943,37 @@ typedef struct LuauStorage
     uint32_t capacity;
     // A ring's front slot; always 0 for a `Vec`, so the ring's formula finds a `Vec`'s entries too
     uint32_t head;
-    // The log2 of a slot's size in bytes: LUAR_SLOT_TVALUE when each entry is a TValue, or the width of an unboxed
-    // integer (luaR_slotshiftof). Native code reads it with `elementtag` and `elementenum` as one uint32.
+    // The log2 of a slot's size in bytes: LUAR_SLOT_TVALUE when each entry is a TValue, LUAR_SLOT_PAYLOAD when each is
+    // the `value` of a TValue whose tag is `elementtag` (luaR_slotshiftfor), or the width of an unboxed integer
+    // (luaR_slotshiftof). Native code reads it with `elementtag` and `elementenum` as one uint32.
     uint8_t slotshift;
     // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has, LUAR_STORAGE_ENUM when the
     // entries are the values of a builtin enum, or LUAR_STORAGE_INTEGER for integers. Entries tagged LUA_TOBJECT are
     // objects of `elementclass`.
     uint8_t elementtag;
-    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM, and the IntegerMode when it's LUAR_STORAGE_INTEGER
+    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM, the IntegerMode when it is LUAR_STORAGE_INTEGER, and 0
+    // otherwise
     uint8_t elementenum;
-    // Always 0: native code reads it with `elementenum` (StorageOps::mode in IrTranslation.cpp)
+    // Always 0: native code reads it with `elementenum`
     uint8_t padding;
-    // Luwu Integers (rfcs/integers.md): the buffers `buffer` made that share these bytes. While there are any, the
-    // container copies the block before changing its bytes (luaR_unshare).
+    // The buffers `buffer` made that share these bytes. While there are any, the container copies the block before
+    // changing it (ownstorage in lcollectionslib.cpp).
     uint32_t views;
     // Whether the container let go of the block while views still shared it: the last view frees it
     uint8_t abandoned;
     // The memory category the block was allocated in, for the view that frees it
     uint8_t memcat;
     struct LuauClass* elementclass;
-    // `capacity` TValues, or `capacity` integers of 1 << slotshift bytes each
+    // `capacity` TValues, or `capacity` payloads or integers of 1 << slotshift bytes each
     TValue items[1];
 } LuauStorage;
 
 // Luwu collections: LuauStorage::slotshift when every slot is a TValue
 #define LUAR_SLOT_TVALUE 4
+
+// Luwu collections: LuauStorage::slotshift for numbers and strings. A slot holds the 8 bytes of a TValue's `value`, and
+// the block's `elementtag` is the tag of every entry.
+#define LUAR_SLOT_PAYLOAD 3
 
 // Luwu Integers (rfcs/integers.md): LuauStorage::slotshift for integers of `mode`. Every sized mode is stored unboxed
 // at its width. An `int` can grow into a bigint, so its slots are TValues.
@@ -994,6 +1000,15 @@ inline uint8_t luaR_slotshiftof(IntegerMode mode)
 
 // Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
 #define LUAR_STORAGE_ENUM 0xff
+
+// Luwu collections: the slotshift of a block whose first value is `value`. Luwu Integers (rfcs/integers.md): an
+// integer's mode, kept in `extra`, gives the width (luaR_slotshiftof).
+inline uint8_t luaR_slotshiftfor(const TValue* value)
+{
+    if (ttisinteger(value))
+        return luaR_slotshiftof(IntegerMode(value->extra[0]));
+    return ttisnumber(value) || ttisstring(value) ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
+}
 
 // Luwu Integers (rfcs/integers.md): LuauStorage::elementtag for integers of one mode, which no value's tag matches, so
 // native code's tag check sends every integer to the C method, which checks the mode too

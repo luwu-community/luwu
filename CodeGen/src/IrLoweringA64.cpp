@@ -3148,7 +3148,8 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 value = regs.allocTemp(KindA64::x);
         RegisterA64 valuew = castReg(KindA64::w, value);
         RegisterA64 boxed = regs.allocTemp(KindA64::q);
-        Label integers;
+        Label unboxed;
+        Label payload;
         Label store;
         Label done;
 
@@ -3156,14 +3157,18 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.add(address, storage, uint16_t(offsetof(LuauStorage, items)));
         build.ldrb(mode, mem(storage, offsetof(LuauStorage, slotshift)));
         build.cmp(mode, uint16_t(LUAR_SLOT_TVALUE));
-        build.b(ConditionA64::NotEqual, integers);
+        build.b(ConditionA64::NotEqual, unboxed);
         build.add(address, address, slot, kTValueSizeLog2); // implicit uxtw
         build.ldr(boxed, mem(address));
         build.str(boxed, tempAddr(OP_A(inst), 0));
         build.b(done);
 
+        build.setLabel(unboxed);
+        build.ldrb(mode, mem(storage, offsetof(LuauStorage, elementtag)));
+        build.cmp(mode, uint16_t(LUAR_STORAGE_INTEGER));
+        build.b(ConditionA64::NotEqual, payload);
+
         // One compare per mode, the byte modes first
-        build.setLabel(integers);
         build.ldrb(mode, mem(storage, offsetof(LuauStorage, elementenum)));
         const IntegerMode kModes[] = {IntegerMode_U8, IntegerMode_I8, IntegerMode_U16, IntegerMode_I16, IntegerMode_U32, IntegerMode_I32};
         for (IntegerMode load : kModes)
@@ -3203,6 +3208,15 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.str(value, tempAddr(OP_A(inst), offsetof(TValue, value)));
         build.str(mode, tempAddr(OP_A(inst), offsetof(TValue, extra)));
         build.mov(mode, LUA_TINTEGER);
+        build.str(mode, tempAddr(OP_A(inst), offsetof(TValue, tt)));
+        build.b(done);
+
+        // a payload slot holds the value part of a TValue of the block's element tag
+        build.setLabel(payload);
+        build.add(address, address, slot, LUAR_SLOT_PAYLOAD); // implicit uxtw
+        build.ldr(value, mem(address));
+        build.str(value, tempAddr(OP_A(inst), offsetof(TValue, value)));
+        build.ldrb(mode, mem(storage, offsetof(LuauStorage, elementtag)));
         build.str(mode, tempAddr(OP_A(inst), offsetof(TValue, tt)));
         build.setLabel(done);
         break;
@@ -3246,6 +3260,20 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.add(address, address, slot, 3); // implicit uxtw
         build.str(value, mem(address));
         build.setLabel(done);
+        break;
+    }
+    case IrCmd::STORE_STORAGE_PAYLOAD:
+    {
+        // Luwu collections: the low 8 bytes of a TValue are its value
+        RegisterA64 storage = regOp(OP_A(inst));
+        RegisterA64 slot = regs.allocTemp(KindA64::w);
+        RegisterA64 mask = regs.allocTemp(KindA64::w);
+        RegisterA64 address = regs.allocTemp(KindA64::x);
+
+        emitStorageSlot(slot, storage, OP_B(inst), mask);
+        build.add(address, storage, uint16_t(offsetof(LuauStorage, items)));
+        build.add(address, address, slot, LUAR_SLOT_PAYLOAD); // implicit uxtw
+        build.str(castReg(KindA64::d, regOp(OP_C(inst))), mem(address));
         break;
     }
     case IrCmd::CHECK_STORAGE_ELEMENT:
@@ -4862,6 +4890,8 @@ AddressA64 IrLoweringA64::tempAddr(IrOp op, int offset, RegisterA64 tempStorage)
     }
 }
 
+// Luwu collections: `slot` = (head + offset) & (capacity - 1) of the storage block in `storage`. `mask` is a scratch
+// register.
 void IrLoweringA64::emitStorageSlot(RegisterA64 slot, RegisterA64 storage, IrOp offset, RegisterA64 mask)
 {
     build.ldr(slot, mem(storage, offsetof(LuauStorage, head)));

@@ -4488,7 +4488,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (isDisallowedClassMemberName(name.name))
                 report(name.location, "Functions are not allowed to be named '%s'", name.name.value);
 
-            if (body->args.size > 0 && body->args.data[0]->name == "self" && body->args.data[0]->annotation != nullptr)
+            // A declaration may annotate `self` to limit a method to some instantiations of a generic class: `Vec<T>`'s
+            // `concat` takes `self: Vec<string> | Vec<number>`
+            bool annotatedSelf = body->args.size > 0 && body->args.data[0]->name == "self" && body->args.data[0]->annotation != nullptr;
+            if (annotatedSelf && !declared)
                 report(body->args.data[0]->annotation->location, "The 'self' parameter cannot have a type annotation");
 
             // Luwu Traits (rfcs/classes/traits.md): a first parameter named `Self` makes a class method, called on the class

@@ -170,6 +170,19 @@ do
     end, "this VecDeque can only accept bundles of 2 values, but you passed a 'Some' object")
 end
 
+-- `v.type` is an option: `none` until the first value fixes the element type, then `Some` of it
+do
+    const words = collections.Vec()
+    assert(words.type == none)
+    words:push("a")
+    assert(words.type:get() == types.string)
+    words:clear()
+    assert(words.type:get() == types.string)
+    assert(collections.Vec(None).type:get() == types.option)
+    assert(collections.VecDeque(Ok(1)).type:get() == types.result)
+    assert(types.option ~= types.result)
+end
+
 -- `Some`, `Ok` and `Err` keep `expect` at the same offset, so one call site serves all three
 const holders = {}
 function holders.get(holder)

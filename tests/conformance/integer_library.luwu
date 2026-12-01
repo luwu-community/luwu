@@ -585,9 +585,9 @@ do
     collectgarbage()
     assert(buffer.len(Vec():buffer()) == 0 and not pcall(buffer.writeu8, Vec():buffer(), 0, 1))
 
-    -- only containers of sized integers have bytes to show
+    -- a container of `int`, which can hold bigints, has no bytes to show
     assert(not pcall(function()
-        return Vec("a"):buffer()
+        return Vec({}):buffer()
     end))
     assert(not pcall(function()
         return Vec(1int):buffer()

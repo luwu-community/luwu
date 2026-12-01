@@ -8,6 +8,7 @@
 #include "ldo.h"
 #include "lfunc.h"
 #include "lgc.h"
+#include "lnumutils.h"
 #include "linteger.h"
 #include "lobject.h"
 #include "lstate.h"
@@ -102,12 +103,17 @@ static bool isposition(double position, uint32_t last)
     return position == double(int64_t(position)) && position >= 1 && position <= double(last);
 }
 
+static l_noret positionoutofrange(lua_State* L, const char* position, uint32_t last)
+{
+    luaL_error(L, "position %s is out of range 1 to %d", position, int(last));
+}
+
 // The position at stack `idx`; raises unless it's a whole number from 1 to `last`
 static uint32_t checkposition(lua_State* L, int idx, uint32_t last)
 {
     double position = luaL_checknumber(L, idx);
     if (!isposition(position, last))
-        luaL_error(L, "position %s is out of range 1 to %d", pushshown(L, idx), int(last));
+        positionoutofrange(L, pushshown(L, idx), last);
     return uint32_t(position);
 }
 
@@ -165,6 +171,73 @@ static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* val
     storage->elementtag = builtinenum != NOT_AN_ENUM ? LUAR_STORAGE_ENUM : uint8_t(ttype(value));
     storage->elementenum = uint8_t(builtinenum);
     storage->elementclass = builtinenum == NOT_AN_ENUM && ttisobject(value) ? objectvalue(value)->lclass : NULL;
+}
+
+// The values the `types` library gives each primitive type, as light userdata pointing at the type's entry. `v.type`
+// gives the same value for a container of that type, so `v.type == types.string` compares two pointers.
+static const char kPrimitiveTypes[LUA_T_COUNT] = {};
+
+// Luwu try expressions: the values `types.option` and `types.result` give, by BuiltinEnum
+static const char kEnumTypes[3] = {};
+
+// The names `types` gives the primitive types a container can hold. A light userdata is `lightuserdata`, apart from a
+// full userdata, since a container takes only one of the two.
+static const struct
+{
+    const char* name;
+    lua_Type tag;
+} kPrimitiveTypeNames[] = {
+    {"boolean", LUA_TBOOLEAN},
+    {"lightuserdata", LUA_TLIGHTUSERDATA},
+    {"number", LUA_TNUMBER},
+    {"vector", LUA_TVECTOR},
+    {"string", LUA_TSTRING},
+    {"table", LUA_TTABLE},
+    {"function", LUA_TFUNCTION},
+    {"userdata", LUA_TUSERDATA},
+    {"thread", LUA_TTHREAD},
+    {"buffer", LUA_TBUFFER},
+    {"class", LUA_TCLASS},
+};
+
+static void setprimitivetype(TValue* out, lua_Type tag)
+{
+    setpvalue(out, const_cast<char*>(&kPrimitiveTypes[tag]), 0);
+}
+
+static void setenumtype(TValue* out, BuiltinEnum builtinenum)
+{
+    setpvalue(out, const_cast<char*>(&kEnumTypes[builtinenum]), 0);
+}
+
+// The element type of `storage` as `v.type` gives it: the class of its objects, or the value in `types` of its
+// primitive type or builtin enum
+static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
+{
+    switch (storage->elementtag)
+    {
+    case LUA_TOBJECT:
+        setclassvalue(L, out, storage->elementclass);
+        break;
+    case LUAR_STORAGE_ENUM:
+        setenumtype(out, BuiltinEnum(storage->elementenum));
+        break;
+    case LUAR_STORAGE_INTEGER:
+        // Luwu Integers (rfcs/integers.md): the element mode's `integer.Mode` object, which needs the library open
+        if (LuauObject* mode = L->global->integermodes[storage->elementenum])
+        {
+            setobjectvalue(L, out, mode);
+        }
+        else
+        {
+            setnilvalue(out);
+        }
+        break;
+    default:
+        LUAU_ASSERT(storage->elementtag < LUA_T_COUNT);
+        setprimitivetype(out, lua_Type(storage->elementtag));
+        break;
+    }
 }
 
 // Whether `value` is of the element type of `storage`. It takes one compare unless the type is an object's class or a
@@ -1270,15 +1343,21 @@ static uint32_t countof(const LuauObject* container)
     return storage ? storage->count : 0;
 }
 
+// The member of a `Vec` or `VecDeque` that `v.type` reads: nil until the first value fixes the element type. Luwu try
+// expressions: with the result library open, it's an option instead, `none` and then `Some(type)`.
+static const int kTypeMember = LUAR_STORAGE_MEMBER + 1;
+
 static void setstorage(LuauObject* container, LuauStorage* storage)
 {
     setpvalue(&luaR_members(container)[LUAR_STORAGE_MEMBER], storage, 0);
 }
 
 // `__init`'s first step: a container of `kind` without a block
-static void initstorage(LuauObject* container, LuwuStorageKind kind)
+static void initstorage(lua_State* L, LuauObject* container, LuwuStorageKind kind)
 {
     setnilvalue(&luaR_members(container)[LUAR_STORAGE_MEMBER]);
+    if (builtinclass(L, LUWU_BUILTIN_SOME))
+        setsymnonevalue(&luaR_members(container)[kTypeMember]);
     container->storagekind = uint8_t(kind);
 }
 
@@ -1287,13 +1366,13 @@ static LuauStorage* newstorage(lua_State* L, LuauObject* container, const TValue
 {
     checkfirstelement(L, container, first);
 
-    // Luwu Integers (rfcs/integers.md): small integers are stored unboxed
-    uint8_t slotshift = ttisinteger(first) ? luaR_slotshiftof(integermode(first)) : LUAR_SLOT_TVALUE;
+    uint8_t slotshift = luaR_slotshiftfor(first);
     LuauStorage* storage = static_cast<LuauStorage*>(luaM_new_(L, luaR_storagesize(kInitialSlots, slotshift), container->memcat));
     storage->count = 0;
     storage->capacity = kInitialSlots;
     storage->head = 0;
     storage->slotshift = slotshift;
+    storage->elementenum = 0;
     storage->padding = 0;
     storage->views = 0;
     storage->abandoned = 0;
@@ -1302,6 +1381,15 @@ static LuauStorage* newstorage(lua_State* L, LuauObject* container, const TValue
     setstorage(container, storage);
     if (storage->elementclass)
         luaC_objbarrier(L, container, storage->elementclass);
+
+    TValue type;
+    elementtypeof(L, storage, &type);
+    if (builtinclass(L, LUWU_BUILTIN_SOME))
+    {
+        LuauObject* some = luaR_newpayload(L, LUWU_BUILTIN_SOME, &type);
+        setobjectvalue(L, &type, some);
+    }
+    setfield(L, container, kTypeMember, &type);
     return storage;
 }
 
@@ -1328,8 +1416,8 @@ static LuauStorage* resizestorage(lua_State* L, LuauObject* container, uint32_t 
     return storage;
 }
 
-// Luwu Integers (rfcs/integers.md): the block of `container`, copied first when buffers from `buffer` share it, so
-// the views keep the bytes they had (copy-on-write). The shared block goes to the views, and the last one frees it.
+// The block of `container`, copied first when buffers from `buffer` share it, so the views keep the bytes they had
+// (copy-on-write). The shared block goes to the views, and the last one frees it.
 static LuauStorage* ownstorage(lua_State* L, LuauObject* container)
 {
     LuauStorage* storage = luaR_storage(container);
@@ -1630,7 +1718,161 @@ static int bytestostring(lua_State* L, LuauObject* container)
     return 1;
 }
 
-// Luwu Integers (rfcs/integers.md): lets go of a buffer's share of the block `buffer` made it a view of
+// Raises that `method` needs a container of `wanted` ("strings or numbers") and not of the element type of `storage`
+static l_noret needselementtype(
+    lua_State* L,
+    LuauObject* container,
+    const LuauStorage* storage,
+    const char* method,
+    const char* wanted
+)
+{
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    luaL_addstring(&b, method);
+    luaL_addstring(&b, " needs a ");
+    luaL_addstring(&b, getstr(container->lclass->name));
+    luaL_addstring(&b, " of ");
+    luaL_addstring(&b, wanted);
+    luaL_addstring(&b, ", not one of ");
+    addtypeplural(&b, storage);
+    luaL_pushresult(&b);
+    luaL_error(L, "%s", lua_tostring(L, -1));
+}
+
+// Raises unless `position` is a whole number from 1 to `count`
+static void checkconcatposition(lua_State* L, double position, uint32_t count)
+{
+    if (isposition(position, count))
+        return;
+
+    char text[LUAI_MAXNUM2STR];
+    *luai_num2str(text, position) = '\0';
+    positionoutofrange(L, text, count);
+}
+
+// Calls `visit` with each string from position `first` to `last` (from 1) of a block of strings, reading the ring as
+// one or two runs of slots
+template<typename Visit>
+static void eachstring(LuauStorage* storage, uint32_t first, uint32_t last, Visit visit)
+{
+    uint32_t count = last - first + 1;
+    uint32_t start = luaR_storageslot(storage, first - 1);
+    uint32_t run = count < storage->capacity - start ? count : storage->capacity - start;
+    for (uint32_t slot = start; slot < start + run; slot++)
+        visit(luaR_slotstring(storage, slot));
+    for (uint32_t slot = 0; slot < count - run; slot++)
+        visit(luaR_slotstring(storage, slot));
+}
+
+// `v:concat(sep, i, j)`, like `table.concat`: the entries from position `i` (1) to `j` (the last) as one string, with
+// `sep` ("") between them. Strings are measured first and copied into one allocation of the exact size. Numbers are
+// formatted as `tostring` formats them.
+static int containerconcat(lua_State* L, LuauObject* container)
+{
+    size_t seplen = 0;
+    const char* sep = luaL_optlstring(L, 2, "", &seplen);
+    LuauStorage* storage = luaR_storage(container);
+    uint32_t count = storage ? storage->count : 0;
+    double i = luaL_optnumber(L, 3, 1);
+    double j = luaL_optnumber(L, 4, count);
+    if (i > j)
+    {
+        lua_pushliteral(L, "");
+        return 1;
+    }
+
+    checkconcatposition(L, i, count);
+    checkconcatposition(L, j, count);
+    uint32_t first = uint32_t(i);
+    uint32_t last = uint32_t(j);
+
+    const bool integers = storage->elementtag == LUAR_STORAGE_INTEGER;
+    const bool payloads = storage->slotshift == LUAR_SLOT_PAYLOAD;
+    if (!payloads && !integers)
+        needselementtype(L, container, storage, "concat", "strings, numbers or integers");
+
+    luaL_Strbuf b;
+    // Luwu Integers (rfcs/integers.md): an integer is written in decimal like `tostring`, a bigint through a string
+    if (integers)
+    {
+        luaL_buffinit(L, &b);
+        for (uint32_t position = first; position <= last; position++)
+        {
+            if (position > first)
+                luaL_addlstring(&b, sep, seplen);
+
+            TValue entry;
+            luaR_storageread(storage, position - 1, &entry);
+            if (ttype(&entry) == LUA_TINTEGER)
+            {
+                char text[LUAI_MAXINT2STR];
+                char* end = luaZ_formatinline(&entry, text);
+                luaL_addlstring(&b, text, end - text);
+            }
+            else
+            {
+                luaZ_pushstring(L, &entry);
+                luaL_addvalue(&b);
+            }
+        }
+        luaL_pushresult(&b);
+        return 1;
+    }
+
+    if (storage->elementtag == LUA_TNUMBER)
+    {
+        luaL_buffinit(L, &b);
+        for (uint32_t position = first; position <= last; position++)
+        {
+            if (position > first)
+                luaL_addlstring(&b, sep, seplen);
+
+            TValue entry;
+            luaR_storageread(storage, position - 1, &entry);
+            char text[LUAI_MAXNUM2STR];
+            char* end = luai_num2str(text, nvalue(&entry));
+            luaL_addlstring(&b, text, end - text);
+        }
+        luaL_pushresult(&b);
+        return 1;
+    }
+
+    size_t size = seplen * (last - first);
+    eachstring(
+        storage,
+        first,
+        last,
+        [&](TString* entry)
+        {
+            size += entry->len;
+        }
+    );
+
+    // Nothing below allocates, so the strings stay where they are
+    char* out = luaL_buffinitsize(L, &b, size);
+    bool separate = false;
+    eachstring(
+        storage,
+        first,
+        last,
+        [&](TString* entry)
+        {
+            if (separate)
+            {
+                memcpy(out, sep, seplen);
+                out += seplen;
+            }
+            separate = seplen > 0;
+            memcpy(out, getstr(entry), entry->len);
+            out += entry->len;
+        }
+    );
+    luaL_pushresultsize(&b, size);
+    return 1;
+}
+
+// Lets go of a buffer's share of the block `buffer` made it a view of
 static void releaseview(lua_State* L, void* data, size_t size, void* userdata)
 {
     LuauStorage* storage = static_cast<LuauStorage*>(userdata);
@@ -1650,9 +1892,11 @@ static void pushview(lua_State* L, size_t size, void* data, void* userdata, lua_
     incr_top(L);
 }
 
-// Luwu Integers (rfcs/integers.md): `v:buffer()`, a frozen buffer over the bytes of a container of sized integers,
-// without copying them. The container copies its block on its next change instead (ownstorage).
-static int bufferview(lua_State* L, LuauObject* container)
+// `v:buffer()`: the bytes of a container's entries. A container of numbers gives a frozen view of its 8-byte doubles
+// without copying them, and copies its block on its next change instead (ownstorage). A container of strings gives a
+// new buffer holding their bytes one after another. Luwu Integers (rfcs/integers.md): a container of sized integers
+// gives a frozen view like numbers do, of its integers' little-endian bytes.
+static int containerbuffer(lua_State* L, LuauObject* container)
 {
     // before the view count goes up, so nothing can raise between that and the view taking its share
     luaC_checkGC(L);
@@ -1666,16 +1910,19 @@ static int bufferview(lua_State* L, LuauObject* container)
         return 1;
     }
 
-    if (storage->slotshift == LUAR_SLOT_TVALUE)
+    // `int` slots are TValues, since an `int` can be a bigint
+    bool viewable = storage->slotshift != LUAR_SLOT_TVALUE;
+    if (!viewable)
+        needselementtype(L, container, storage, "buffer", "numbers, strings or sized integers");
+
+    if (storage->elementtag == LUA_TSTRING)
     {
-        luaL_Strbuf b;
-        luaL_buffinit(L, &b);
-        luaL_addstring(&b, "buffer() needs a ");
-        luaL_addstring(&b, getstr(container->lclass->name));
-        luaL_addstring(&b, " of sized integers, not one of ");
-        addtypeplural(&b, storage);
-        luaL_pushresult(&b);
-        luaL_error(L, "%s", lua_tostring(L, -1));
+        lua_settop(L, 1);
+        containerconcat(L, container);
+        size_t len = 0;
+        const char* bytes = lua_tolstring(L, -1, &len);
+        memcpy(lua_newbuffer(L, len), bytes, len);
+        return 1;
     }
 
     // A ring that wraps around the block's end is turned so its entries are one run
@@ -1814,7 +2061,7 @@ static int vecdequeiter(lua_State* L)
 static int vecdequeinit(lua_State* L)
 {
     LuauObject* dq = objectvalue(L->base);
-    initstorage(dq, LUAR_STORAGE_RING);
+    initstorage(L, dq, LUAR_STORAGE_RING);
     addback(L, dq, argumententries(L, 2));
     return 0;
 }
@@ -1825,14 +2072,19 @@ static int vecdequetostring(lua_State* L)
     return containertostring(L, dq, countof(dq), vecdequeget);
 }
 
+static int vecdequeconcat(lua_State* L)
+{
+    return containerconcat(L, checkdeque(L, "concat"));
+}
+
+static int vecdequebuffer(lua_State* L)
+{
+    return containerbuffer(L, checkdeque(L, "buffer"));
+}
+
 static int vecdequebytes(lua_State* L)
 {
     return bytestostring(L, checkdeque(L, "tostring"));
-}
-
-static int vecdequeview(lua_State* L)
-{
-    return bufferview(L, checkdeque(L, "buffer"));
 }
 
 // VecDeque's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or
@@ -1929,6 +2181,7 @@ static int containersetfast(lua_State* L, LuauObject* container, StkId res, StkI
 
 static const luaR_NativeMember kVecDequeMembers[] = {
     {"storage", NULL, kPrivateField},
+    {"type", NULL, LBC_CLASSMEMBER_CONST},
     {"pushfront", vecdequepushfront, 0, vecdequepushfrontfast},
     {"pushback", vecdequepushback, 0, vecdequepushbackfast},
     {"extend", vecdequeextend, 0},
@@ -1944,9 +2197,10 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"__len", vecdequelen, 0},
     {"__iter", vecdequeiter, 0},
     {"__tostring", vecdequetostring, 0},
+    {"concat", vecdequeconcat, 0},
+    {"buffer", vecdequebuffer, 0},
     // Luwu Integers (rfcs/integers.md)
     {"tostring", vecdequebytes, 0},
-    {"buffer", vecdequeview, 0},
     {"from", containerfrom<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
@@ -2056,7 +2310,7 @@ static int veciter(lua_State* L)
 static int vecinit(lua_State* L)
 {
     LuauObject* vec = objectvalue(L->base);
-    initstorage(vec, LUAR_STORAGE_VEC);
+    initstorage(L, vec, LUAR_STORAGE_VEC);
     addback(L, vec, argumententries(L, 2));
     return 0;
 }
@@ -2067,14 +2321,19 @@ static int vectostring(lua_State* L)
     return containertostring(L, vec, countof(vec), vecget);
 }
 
+static int vecconcat(lua_State* L)
+{
+    return containerconcat(L, checkvec(L, "concat"));
+}
+
+static int vecbuffer(lua_State* L)
+{
+    return containerbuffer(L, checkvec(L, "buffer"));
+}
+
 static int vecbytes(lua_State* L)
 {
     return bytestostring(L, checkvec(L, "tostring"));
-}
-
-static int vecview(lua_State* L)
-{
-    return bufferview(L, checkvec(L, "buffer"));
 }
 
 // Vec's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or mistyped
@@ -2093,6 +2352,7 @@ static int vecpushfast(lua_State* L, LuauObject* vec, StkId res, StkId args, int
 
 static const luaR_NativeMember kVecMembers[] = {
     {"storage", NULL, kPrivateField},
+    {"type", NULL, LBC_CLASSMEMBER_CONST},
     {"push", vecpush, 0, vecpushfast},
     {"extend", vecextend, 0},
     {"pop", vecpop, 0, popbackfast},
@@ -2105,9 +2365,10 @@ static const luaR_NativeMember kVecMembers[] = {
     {"__len", veclen, 0},
     {"__iter", veciter, 0},
     {"__tostring", vectostring, 0},
+    {"concat", vecconcat, 0},
+    {"buffer", vecbuffer, 0},
     // Luwu Integers (rfcs/integers.md)
     {"tostring", vecbytes, 0},
-    {"buffer", vecview, 0},
     {"from", containerfrom<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
@@ -2280,6 +2541,24 @@ int luaopen_collections(lua_State* L)
     addclass(L, LUWU_BUILTIN_ORDEREDMAP, "OrderedMap", "orderedmap", kOrderedMapMembers, orderedmapinit, OM_COUNT);
     addclass(L, LUWU_BUILTIN_VEC, "Vec", "vec", kVecMembers, vecinit);
     addclass(L, LUWU_BUILTIN_VECDEQUE, "VecDeque", "vecdeque", kVecDequeMembers, vecdequeinit);
+
+    // `types`, the values `v.type` compares with
+    lua_createtable(L, 0, int(sizeof(kPrimitiveTypeNames) / sizeof(kPrimitiveTypeNames[0])));
+    for (const auto& type : kPrimitiveTypeNames)
+    {
+        setprimitivetype(L->top, type.tag);
+        incr_top(L);
+        lua_setfield(L, -2, type.name);
+    }
+    // Luwu try expressions: containers of options and of results
+    setenumtype(L->top, ENUM_OPTION);
+    incr_top(L);
+    lua_setfield(L, -2, "option");
+    setenumtype(L->top, ENUM_RESULT);
+    incr_top(L);
+    lua_setfield(L, -2, "result");
+    lua_setreadonly(L, -1, true);
+    lua_setglobal(L, LUA_TYPESLIBNAME);
 
     lua_pushvalue(L, -1);
     lua_setglobal(L, LUA_COLLECTIONSLIBNAME);
