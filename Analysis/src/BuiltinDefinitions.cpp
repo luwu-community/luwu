@@ -517,6 +517,10 @@ void makeIntegerMetatable(NotNull<BuiltinTypes> builtinTypes)
     attachMagicFunction(cast, std::make_shared<MagicIntegerCast>());
     methods.props["cast"] = {cast};
 
+    // a method's docs are the library function's, so hovering `x:sadd(y)` shows `integer.sadd`
+    for (auto& [name, method] : methods.props)
+        method.documentationSymbol = "@luau/global/integer." + name;
+
     TableType metatable{{}, std::nullopt, TypeLevel{}, TableState::Sealed};
     metatable.props["__index"] = {arena->addType(std::move(methods))};
     integer->metatable = arena->addType(std::move(metatable));

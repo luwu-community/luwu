@@ -17,6 +17,7 @@ LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuTraits)
 
@@ -1675,17 +1676,19 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_is_patterns_in_result_positions")
         {FFlag::LuwuGenericNominals, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        // `Error.Context { value = path }` leaves its optional fields out
+        {FFlag::LuauSubtypingMissingPropertiesAsNil, true},
     };
 
     const char* before = R"(local function read(path: string): Result<string, Error.NotFound<string>>
-    return Err(Error.NotFound(path))
+    return Err(Error.NotFound(Error.Context { value = path }))
 end
 )";
-    checkTypewriting(*this, before, "local r = read(\"x\")\nif r is Err(is Error.NotFound(path)) then\n    print(path)\nend", kTypewriterAfter);
+    checkTypewriting(*this, before, "local r = read(\"x\")\nif r is Err(is Error.NotFound(context)) then\n    print(context)\nend", kTypewriterAfter);
     checkTypewriting(
         *this,
         before,
-        "local label = match read(\"x\")\n    case is Err(is Error.NotFound(what)) then what\n    else \"other\"",
+        "local label = match read(\"x\")\n    case is Err(is Error.NotFound(context)) then context\n    else \"other\"",
         kTypewriterAfter
     );
 }

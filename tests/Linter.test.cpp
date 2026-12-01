@@ -3772,7 +3772,7 @@ return describe
 
     std::vector<LintWarning> warnings = warningsWithCode(result, LintWarning::Code_ArmPositionRead);
     REQUIRE_EQ(warnings.size(), 1);
-    CHECK_EQ(warnings[0].text, "Bind this position in the pattern as 'what': 'case is Error.PermissionDenied(what)'");
+    CHECK_EQ(warnings[0].text, "Bind this position in the pattern as 'context': 'case is Error.PermissionDenied(context)'");
 }
 
 TEST_CASE_FIXTURE(Fixture, "UnflippedGuardInAnIf")
