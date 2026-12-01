@@ -519,6 +519,40 @@ Every metamethod but `__tostring` is an operator, and operators must be `public`
 `__tostring` may be `private`. Code inside the class then gets its text as usual, but everywhere else `tostring`, `print` and string
 interpolation give the default text (`object: 0x...`), and calling `obj:__tostring()` raises like reading any other private member.
 
+#### Reflected operators
+
+A class can also define the reflected operators `__radd`, `__rsub`, `__rmul`, `__rdiv`, `__ridiv`, `__rmod`, `__rpow` and `__rconcat` to
+support expressions like `3 * v` and `"total: " .. price`, where its object is on the right of the operator. The VM calls a reflected operator
+as a method on the object on the right and passes the left operand as `other`:
+
+```luwu
+class Vec2(public x: number, public y: number)
+    public function __mul(self, other: number): Vec2
+        return Vec2(self.x * other, self.y * other)
+    end
+
+    public function __rmul(self, other: number): Vec2
+        return self * other
+    end
+
+    public function __rsub(self, other: number): Vec2
+        return Vec2(other - self.x, other - self.y)
+    end
+end
+
+local v = Vec2(1, 2)
+print((v * 3).x)  -- v:__mul(3)
+print((3 * v).x)  -- v:__rmul(3)
+print((10 - v).x) -- v:__rsub(10)
+```
+
+The left operand's operator always comes first. Because `a * b` calls `a`'s `__mul` whenever `a` has one, an operation between two objects
+of the same class never reaches `__rmul`. `b:__rmul(a)` runs only when `a` has no `__mul`. When `b`'s class has no `__rmul` either, `b`'s
+`__mul` gets the operands in their written order just as a metatable's `__mul` would. Only an operator written without `self`
+(`function __mul(lhs, rhs)`) can take that call.
+
+Traits can define reflected operators too. Tables and userdata can't: a metatable's `__rmul` is an ordinary field that no operator calls.
+
 For now, `__index` and `__newindex` are forbidden in classes. We will most likely re-visit this later.
 For forward-compatibility, it is a syntax error to define any other method whose name starts with two underscores.
 

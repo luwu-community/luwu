@@ -381,9 +381,51 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
     luaG_runerror(L, "'__newindex' chain too long; possible loop");
 }
 
+// Luwu Classes (rfcs/classes): the reflected operator of `event`, like TM_RMUL for TM_MUL, or TM_N when it has none
+static TMS reflectedTM(TMS event)
+{
+    switch (event)
+    {
+    case TM_ADD:
+        return TM_RADD;
+    case TM_SUB:
+        return TM_RSUB;
+    case TM_MUL:
+        return TM_RMUL;
+    case TM_DIV:
+        return TM_RDIV;
+    case TM_IDIV:
+        return TM_RIDIV;
+    case TM_MOD:
+        return TM_RMOD;
+    case TM_POW:
+        return TM_RPOW;
+    case TM_CONCAT:
+        return TM_RCONCAT;
+    default:
+        return TM_N;
+    }
+}
+
 static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId res, TMS event)
 {
     const TValue* tm = luaT_gettmbyobj(L, p1, event); // try first operand
+
+    // Luwu Classes (rfcs/classes): an object on the right gets its reflected operator as a method, `p2:__rmul(p1)`.
+    // Lua and upstream Luau call the right operand's `__mul(p1, p2)` instead. A method with `self` can't take that call.
+    // It still comes next for an object without a reflected operator.
+    TMS reflectedEvent = reflectedTM(event);
+    bool rightMayReflect = ttisnil(tm) && ttisobject(p2) && reflectedEvent != TM_N;
+    if (rightMayReflect)
+    {
+        const TValue* reflected = luaT_gettmbyobj(L, p2, reflectedEvent);
+        if (!ttisnil(reflected))
+        {
+            callTMres(L, res, reflected, p2, p1);
+            return 1;
+        }
+    }
+
     if (ttisnil(tm))
         tm = luaT_gettmbyobj(L, p2, event); // try second operand
     if (ttisnil(tm))
