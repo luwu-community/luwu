@@ -5757,6 +5757,17 @@ struct Compiler
 
         std::vector<ExpectTargetAt> expectTargets;
 
+        // The fields on the class value whose values are computed once the class is complete, in declaration order.
+        // A value like `static empty = Box(0)` constructs the class, so it needs `__init`, the constructor and the
+        // implemented traits.
+        struct StaticFieldValue
+        {
+            const AstClassProperty* prop;
+            int32_t nameCid;
+        };
+
+        std::vector<StaticFieldValue> staticFieldValues;
+
         auto addStaticSlot = [&](int32_t nameCid, uint16_t flags, uint8_t expectTarget)
         {
             bool classOnly = LBC_CLASSMEMBER_ISCLASSONLY(flags);
@@ -5794,9 +5805,14 @@ struct Compiler
 
                             if (prop.defaultValue && !prop.expectLocation && !isComputedScopedObjectField(prop))
                             {
+                                if (!prop.scopedLocation)
+                                {
+                                    staticFieldValues.push_back({&prop, propNameCid});
+                                    return;
+                                }
+
                                 compileExprTemp(prop.defaultValue, temp);
-                                uint8_t form = prop.scopedLocation ? LBC_NEWCLASSMEMBER_SCOPEDFIELD : LBC_NEWCLASSMEMBER_FIELD;
-                                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
+                                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_SCOPEDFIELD, temp);
                                 bytecode.emitAux(propNameCid);
                             }
                             return;
@@ -6154,6 +6170,13 @@ struct Compiler
 
             bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTS, traitRegs);
             bytecode.emitAux(uint32_t(count));
+        }
+
+        for (const StaticFieldValue& field : staticFieldValues)
+        {
+            compileExprTemp(field.prop->defaultValue, temp);
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_FIELD, temp);
+            bytecode.emitAux(field.nameCid);
         }
 
         for (const ExpectTargetAt& at : expectTargets)

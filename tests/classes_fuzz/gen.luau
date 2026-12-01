@@ -91,6 +91,15 @@ type Method = {
 
 type Metamethod = { name: string, params: { string }, body: { string } }
 
+-- A field on the class value whose value the class statement computes: `sf<i>` is `static` (read through the class) or
+-- `shared` (objects read it too). `made` says the value is an object of the class, built while the class is created.
+type ClassStatic = {
+    name: string,
+    shared: boolean,
+    value: string,
+    made: boolean,
+}
+
 type FieldKind = "number" | "string" | "table"
 type CtorKind = "pod" | "primary" | "init"
 
@@ -117,6 +126,7 @@ type Cls = {
     -- the scoped fields of placed traits the class gives its own value, by trait index: `T.t<i>_sc = <i * 100 + 1>`,
     -- `T.t<i>_sb = { <i>, 2, nextId() }` and `shared T.t<i>_ss = <i * 1000 + 5>`
     scopedValues: { [number]: ScopedValues },
+    statics: { ClassStatic },
 }
 
 type ScopedValues = {
@@ -181,7 +191,7 @@ const METHOD_SHAPES = {
 const OP_KINDS = {
     "construct", "ctor_outside", "read", "write", "call_typed", "call_untyped", "call_dot", "wrong_self", "lying",
     "mixed_site", "isinstance", "classlib", "meta", "init_explicit", "coroutine", "gc", "dynamic_key", "raw",
-    "iterate", "private_static", "loop_calls", "fields", "alias_ctor", "table_key", "yield_construct",
+    "iterate", "private_static", "loop_calls", "fields", "alias_ctor", "table_key", "yield_construct", "computed_static",
 }
 
 local function lit(rng: Rng, kind: string): string
@@ -296,6 +306,7 @@ local function generate(seed: number): (string, string)
             fieldOverrides = {},
             definesMaybe = false,
             scopedValues = {},
+            statics = {},
         }
         c.ctorPrivate = c.ctor ~= "pod" and rng.chance(0.4)
         c.generic = c.ctor == "primary" and rng.chance(0.2)
@@ -477,6 +488,50 @@ local function generate(seed: number): (string, string)
         end
     end
 
+    -- Values the class statement computes for fields on the class value. Each runs while the class is being created, so
+    -- it sees the class only once its constructor, methods and traits are in place: building the class itself, building
+    -- an earlier class, or reading an earlier field on the class. A construction runs under
+    -- `pcall`, since the arguments `ctorCall` picks may make it raise, which would end the program at every level.
+    local function addStatics(c: Cls, index: number)
+        if not rng.chance(0.6) then
+            return
+        end
+        local earlier = {}
+        for i = 1, index - 1 do
+            local o = classes[i]
+            if not c.module or o.module then
+                table.insert(earlier, o)
+            end
+        end
+        for i = 1, rng.int(1, 4) do
+            local kinds = { "self", "self", "id" }
+            if #earlier > 0 then
+                table.insert(kinds, "other")
+            end
+            if #c.statics > 0 then
+                table.insert(kinds, "previous")
+            end
+            local kind = rng.pick(kinds)
+            local value = ""
+            if kind == "self" then
+                value = `select(2, pcall({c.name}.make))`
+            elseif kind == "id" then
+                value = "nextId()"
+            elseif kind == "other" then
+                value = `select(2, pcall({ref(rng.pick(earlier), c)}.make))`
+            else
+                local previous = rng.pick(c.statics)
+                value = `\{ {c.name}.{previous.name} }`
+            end
+            table.insert(c.statics, {
+                name = `sf{i}`,
+                shared = rng.chance(0.3),
+                value = value,
+                made = kind == "self",
+            })
+        end
+    end
+
     local function emitClass(c: Cls): { string }
         local out = {}
         local head = `class {c.name}` .. (if c.generic then "<T>" else "")
@@ -514,6 +569,9 @@ local function generate(seed: number): (string, string)
         end
         for _, f in c.fieldOverrides do
             table.insert(out, `    {if f.private then "private" else "public"} {if f.const then "const " else ""}{f.name} = {f.default}`)
+        end
+        for _, s in c.statics do
+            table.insert(out, `    public {if s.shared then "shared" else "static"} {s.name} = {s.value}`)
         end
         -- its values of placed traits' scoped fields, spelled with the placement of each
         for _, use in c.implements do
@@ -912,6 +970,24 @@ local function generate(seed: number): (string, string)
             elseif kind == "iterate" then
                 local iterable = rng.pick({ "pairs(o)", "ipairs(o)", "o" })
                 op(kind, { `local o = {make}`, "local n = 0", `for _ in {iterable} do`, "    n += 1", "    if n > 5 then break end", "end", "return n" })
+            elseif kind == "computed_static" and #c.statics > 0 then
+                -- an object built while its class was created is a full object: its methods and traits work
+                local s = rng.pick(c.statics)
+                local read = if s.shared and rng.chance(0.5) then `{make}.{s.name}` else `{r}.{s.name}`
+                if s.made then
+                    -- `make` builds the same way every time, so the value is an object whenever a later `make` succeeds
+                    op(kind, {
+                        `local v = {read}`,
+                        `local built = pcall({r}.make)`,
+                        `check(not built or class.isinstance(v, {r}), "{c.name}.{s.name} is an object of {c.name}")`,
+                        `if class.isinstance(v, {r}) then`,
+                        "    return v:describe(), class.name(v)",
+                        "end",
+                        "return v",
+                    })
+                else
+                    op(kind, { `local v = {read}`, "return type(v) == 'table' and #v or v" })
+                end
             elseif kind == "private_static" then
                 op(kind, { `return {r}.helper(1)` })
             elseif kind == "fields" then
@@ -1697,6 +1773,9 @@ local function generate(seed: number): (string, string)
     for _, c in classes do
         addMethods(c)
     end
+    for i, c in classes do
+        addStatics(c, i)
+    end
     for _, c in classes do
         addTraitMembers(c)
     end
@@ -1775,8 +1854,14 @@ local function generate(seed: number): (string, string)
         "        print('__wrong', what)",
         "    end",
         "end",
+        -- An op that may raise at some levels only (`~`) can stop at a different point at each level, so the ids it
+        -- took are given back: `pick` in a later op reads the counter.
         "local function run(label, fn)",
+        "    local ids = idCounter",
         "    local r = table.pack(pcall(fn))",
+        "    if string.sub(label, 1, 1) == '~' then",
+        "        idCounter = ids",
+        "    end",
         "    if r[1] then",
         "        print(label, 'ok', norm(r[2]), norm(r[3]))",
         "    else",
