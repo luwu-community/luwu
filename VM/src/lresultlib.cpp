@@ -256,6 +256,7 @@ static const luaR_NativeMember kErrMembers[] = {
     {"ok", errok, 0, nonefast},
     {"expect", errexpect, 0},
     {"err", errerr, 0, payloadgetfast},
+    {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE},
     {"__eq", payloadeq<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", payloadtostring<LUWU_BUILTIN_ERR>, 0},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
@@ -1274,13 +1275,15 @@ LuauObject* luaR_newerrorvariant(lua_State* L)
     return variant;
 }
 
-// a variant's objects print through `varianttostring`, and the variant itself like every builtin class
-#define LUWU_VARIANT_TOSTRING(kind) {"__tostring", varianttostring<kind>, 0}, {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE}
+// a variant's objects print through `varianttostring` and aren't ok, and the variant itself prints like every builtin
+// class
+#define LUWU_VARIANT_MEMBERS(kind) \
+    {"__tostring", varianttostring<kind>, 0}, {"__ok", luaR_falsemember, LBC_CLASSMEMBER_PRIVATE}, {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE}
 
 static const luaR_NativeMember kRuntimeMembers[] = {
     {"kind", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_RUNTIME),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_RUNTIME),
 };
 
 static const luaR_NativeMember kNotIndexableMembers[] = {
@@ -1288,176 +1291,176 @@ static const luaR_NativeMember kNotIndexableMembers[] = {
     {"kind", NULL, kPayloadField},
     {"indexed", NULL, kPayloadField},
     {"index", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NOTINDEXABLE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NOTINDEXABLE),
 };
 
 static const luaR_NativeMember kInvalidKeyMembers[] = {
     {"indexed", NULL, kPayloadField},
     {"key", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INVALIDKEY),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INVALIDKEY),
 };
 
 static const luaR_NativeMember kNotCallableMembers[] = {
     {"name", NULL, kPayloadField},
     {"kind", NULL, kPayloadField},
     {"called", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NOTCALLABLE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NOTCALLABLE),
 };
 
 static const luaR_NativeMember kInvalidOperationMembers[] = {
     {"operator", NULL, kPayloadField},
     {"left", NULL, kPayloadField},
     {"right", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INVALIDOPERATION),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INVALIDOPERATION),
 };
 
 static const luaR_NativeMember kMissingMemberMembers[] = {
     {"object", NULL, kPayloadField},
     {"name", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_MISSINGMEMBER),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_MISSINGMEMBER),
 };
 
 static const luaR_NativeMember kReadOnlyMembers[] = {
     {"target", NULL, kPayloadField},
     {"name", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_READONLY),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_READONLY),
 };
 
 static const luaR_NativeMember kDivisionByZeroMembers[] = {
     {"context", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_DIVISIONBYZERO),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_DIVISIONBYZERO),
 };
 
 static const luaR_NativeMember kNotYieldableMembers[] = {
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NOTYIELDABLE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NOTYIELDABLE),
 };
 
 static const luaR_NativeMember kStackOverflowMembers[] = {
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_STACKOVERFLOW),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_STACKOVERFLOW),
 };
 
 static const luaR_NativeMember kInvalidArgumentMembers[] = {
     {"context", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
     {"reason", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INVALIDARGUMENT),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INVALIDARGUMENT),
 };
 
 static const luaR_NativeMember kUnexpectedTypeMembers[] = {
     {"context", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNEXPECTEDTYPE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNEXPECTEDTYPE),
 };
 
 static const luaR_NativeMember kAssertionFailedMembers[] = {
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_ASSERTIONFAILED),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_ASSERTIONFAILED),
 };
 
 static const luaR_NativeMember kOverflowMembers[] = {
     {"context", NULL, kPayloadField},
     {"info", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_OVERFLOW),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_OVERFLOW),
 };
 
 static const luaR_NativeMember kUnderflowMembers[] = {
     {"context", NULL, kPayloadField},
     {"info", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNDERFLOW),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNDERFLOW),
 };
 
 static const luaR_NativeMember kCannotBeParsedMembers[] = {
     {"context", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_CANNOTBEPARSED),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_CANNOTBEPARSED),
 };
 
 static const luaR_NativeMember kUnexpectedFloatMembers[] = {
     {"context", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNEXPECTEDFLOAT),
 };
 
 static const luaR_NativeMember kNaNMembers[] = {
     {"context", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NAN),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NAN),
 };
 
 static const luaR_NativeMember kInfiniteMembers[] = {
     {"context", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INFINITE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INFINITE),
 };
 
 static const luaR_NativeMember kNegativeMembers[] = {
     {"context", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NEGATIVE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NEGATIVE),
 };
 
 static const luaR_NativeMember kPositiveMembers[] = {
     {"context", NULL, kPayloadField},
     {"expected", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_POSITIVE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_POSITIVE),
 };
 
 static const luaR_NativeMember kUnreachableMembers[] = {
     {"message", NULL, kPayloadField},
     {"invariants", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNREACHABLE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNREACHABLE),
 };
 
 static const luaR_NativeMember kUnimplementedMembers[] = {
     {"context", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNIMPLEMENTED),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNIMPLEMENTED),
 };
 
 static const luaR_NativeMember kUnsupportedMembers[] = {
     {"context", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_UNSUPPORTED),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_UNSUPPORTED),
 };
 
 static const luaR_NativeMember kNotFoundMembers[] = {
     {"context", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_NOTFOUND),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_NOTFOUND),
 };
 
 static const luaR_NativeMember kAlreadyExistsMembers[] = {
     {"context", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_ALREADYEXISTS),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_ALREADYEXISTS),
 };
 
 static const luaR_NativeMember kPermissionDeniedMembers[] = {
     {"context", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_PERMISSIONDENIED),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_PERMISSIONDENIED),
 };
 
 static const luaR_NativeMember kOutOfRangeMembers[] = {
     {"context", NULL, kPayloadField},
     {"min", NULL, kPayloadField},
     {"max", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_OUTOFRANGE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_OUTOFRANGE),
 };
 
 static const luaR_NativeMember kInvalidStateMembers[] = {
     {"context", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_INVALIDSTATE),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_INVALIDSTATE),
 };
 
 static const luaR_NativeMember kTimedOutMembers[] = {
     {"context", NULL, kPayloadField},
     {"message", NULL, kPayloadField},
-    LUWU_VARIANT_TOSTRING(LUWU_BUILTIN_ERR_TIMEDOUT),
+    LUWU_VARIANT_MEMBERS(LUWU_BUILTIN_ERR_TIMEDOUT),
 };
 
-#undef LUWU_VARIANT_TOSTRING
+#undef LUWU_VARIANT_MEMBERS
 
 // `Error.Context`, in LuwuContextField order. It has no `__init`, so code builds it with the POD constructor:
 // `Error.Context { functionname = "fs.size", argument = "count", value = count, label = "bytes" }`.

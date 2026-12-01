@@ -722,6 +722,56 @@ struct AstJsonEncoder : public AstVisitor
         );
     }
 
+    void write(class AstExprOkStep* node)
+    {
+        writeNode(
+            node,
+            "AstExprOkStep",
+            [&]()
+            {
+                PROP(expr);
+            }
+        );
+    }
+
+    void write(class AstExprOkTest* node)
+    {
+        writeNode(
+            node,
+            "AstExprOkTest",
+            [&]()
+            {
+                PROP(expr);
+            }
+        );
+    }
+
+    void write(class AstExprOkChain* node)
+    {
+        writeNode(
+            node,
+            "AstExprOkChain",
+            [&]()
+            {
+                PROP(expr);
+            }
+        );
+    }
+
+    void write(class AstExprOkCoalesce* node)
+    {
+        writeNode(
+            node,
+            "AstExprOkCoalesce",
+            [&]()
+            {
+                PROP(left);
+                PROP(right);
+                PROP(opPosition);
+            }
+        );
+    }
+
     void write(class AstExprInterpString* node)
     {
         writeNode(
@@ -1116,6 +1166,20 @@ struct AstJsonEncoder : public AstVisitor
             {
                 PROP(target);
                 PROP(values);
+            }
+        );
+    }
+
+    void write(class AstStatOkAssign* node)
+    {
+        writeNode(
+            node,
+            "AstStatOkAssign",
+            [&]()
+            {
+                PROP(var);
+                PROP(value);
+                PROP(opPosition);
             }
         );
     }
@@ -1696,6 +1760,30 @@ struct AstJsonEncoder : public AstVisitor
         return false;
     }
 
+    bool visit(class AstExprOkStep* node) override
+    {
+        write(node);
+        return false;
+    }
+
+    bool visit(class AstExprOkTest* node) override
+    {
+        write(node);
+        return false;
+    }
+
+    bool visit(class AstExprOkChain* node) override
+    {
+        write(node);
+        return false;
+    }
+
+    bool visit(class AstExprOkCoalesce* node) override
+    {
+        write(node);
+        return false;
+    }
+
     bool visit(class AstExprInterpString* node) override
     {
         write(node);
@@ -1871,6 +1959,12 @@ struct AstJsonEncoder : public AstVisitor
     }
 
     bool visit(class AstStatPush* node) override
+    {
+        write(node);
+        return false;
+    }
+
+    bool visit(class AstStatOkAssign* node) override
     {
         write(node);
         return false;
