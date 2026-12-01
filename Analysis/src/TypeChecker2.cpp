@@ -7,6 +7,7 @@
 #include "Luau/Ast.h"
 #include "Luau/AstUtils.h"
 #include "Luau/AstQuery.h"
+#include "Luau/Parser.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/Common.h"
@@ -1001,23 +1002,27 @@ static FallthroughSite classifyFallthrough(const AstStat* fallthrough)
     return {FallthroughKind::CodePath, fallthrough->location};
 }
 
-static std::string describeFallthrough(FallthroughKind kind, TypePackId expectedReturnType)
+static std::string describeFallthrough(FallthroughKind kind, TypePackId expectedReturnType, const Helpifier& helpifier)
 {
-    const std::string returns = "return '" + toString(expectedReturnType) + "'.";
+    const std::string expected = "'" + toString(expectedReturnType) + "'";
 
     switch (kind)
     {
     case FallthroughKind::IfWithoutElse:
-        return "This 'if' has no 'else', so the code path that skips it doesn't " + returns;
+        return "'if' may be missing an 'else' that returns " + expected + ".";
     case FallthroughKind::MatchWithoutElse:
-        return "This 'match' has no 'else', so the code path where no arm matches doesn't " + returns;
+    {
+        std::string message = "Not all cases return " + expected + ".";
+        appendMatchCatchAllHelp(message, helpifier);
+        return message;
+    }
     case FallthroughKind::Loop:
-        return "This loop may not run, so the code path that skips it doesn't " + returns;
+        return "Nothing returns " + expected + " if this loop doesn't run.";
     case FallthroughKind::CodePath:
         break;
     }
 
-    return "This code path doesn't " + returns;
+    return "This code path doesn't return " + expected + ".";
 }
 
 // Luwu (helpful subtyping errors): does this function body contain a `return` at all? "Not all codepaths" is
@@ -4957,7 +4962,7 @@ void TypeChecker2::visit(AstExprFunction* fn)
 
                 const FallthroughSite site = classifyFallthrough(fallthrough);
                 FunctionExitsWithoutReturning pathError{inferredFtv->retTypes};
-                pathError.overrideMessage = describeFallthrough(site.kind, inferredFtv->retTypes);
+                pathError.overrideMessage = describeFallthrough(site.kind, inferredFtv->retTypes, helpifier);
                 reportError(std::move(pathError), site.location);
             }
         }

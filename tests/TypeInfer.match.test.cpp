@@ -202,7 +202,7 @@ TEST_CASE_FIXTURE(Fixture, "match_mistakes_get_one_error")
     for (const Case& c : {
              Case{
                  "local x = 1\nlocal y = match x\n    case is 1 then 'one'\n",
-                 "A 'match' expression must be exhaustive; add an 'else' branch to handle all unhandled cases",
+                 "Not all cases evaluate to a value.\n\nHelp (unmatched cases):\n  • Add 'else' to handle every case no arm matches\n  • Or end with 'case other then' to also bind the unmatched value to 'other'",
              },
              Case{
                  "local x = 1\nlocal y = match x\n    case 1 | 2 then 'small'\n    else 'other'\n",
@@ -718,7 +718,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_match_statement_without_else_can_fall_thro
     for (const TypeError& error : result.errors)
         CHECK(get<FunctionExitsWithoutReturning>(error));
     CHECK_EQ(result.errors[1].location.begin.line, 3);
-    CHECK(toString(result.errors[1]).find("This 'match' has no 'else'") != std::string::npos);
+    CHECK(toString(result.errors[1]).find("Not all cases return 'string'.") == 0);
+    CHECK(toString(result.errors[1]).find("'case other then'") != std::string::npos);
 }
 
 // Arms indented under `match` can close with an `end` at their indent before the match's `end`. A single `end` there

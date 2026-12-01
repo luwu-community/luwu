@@ -4729,7 +4729,7 @@ TEST_CASE_FIXTURE(Fixture, "a_genuine_partial_return_still_reports_codepaths")
     // The summary stays on the function's `end`, and the escaping code path is pointed at directly.
     LUAU_REQUIRE_ERROR_COUNT(2, result);
     CHECK_EQ("Not all code paths return 'nil'.", toString(result.errors[0]));
-    CHECK_EQ("This 'if' has no 'else', so the code path that skips it doesn't return 'nil'.", toString(result.errors[1]));
+    CHECK_EQ("'if' may be missing an 'else' that returns 'nil'.", toString(result.errors[1]));
 
     // The squiggle covers the `if` keyword alone: highlighting the whole statement paints the
     // branch that does return, which is the opposite of what the message says.

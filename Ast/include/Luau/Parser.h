@@ -7,6 +7,7 @@
 #include "Luau/ParseResult.h"
 #include "Luau/DenseHash.h"
 #include "Luau/Common.h"
+#include "Luau/Helpifier.h"
 #include "Luau/Cst.h"
 
 #include <initializer_list>
@@ -15,6 +16,10 @@
 
 namespace Luau
 {
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the help after "Not all cases ...", which names the
+// two ways to catch the cases no arm matches
+void appendMatchCatchAllHelp(std::string& message, const Helpifier& helpifier);
 
 template<typename T>
 class TempVector
