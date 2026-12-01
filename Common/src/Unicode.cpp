@@ -431,6 +431,22 @@ static bool asciiNeedsLocale(char ch, CaseLocale locale)
     return false;
 }
 
+// Appends a run of ASCII text with A to Z or a to z changed.
+static void appendAsciiCase(std::string& out, const char* data, size_t size, bool upper)
+{
+    size_t start = out.size();
+    out.resize(start + size);
+    char* written = &out[start];
+
+    char first = upper ? 'a' : 'A';
+    for (size_t i = 0; i < size; i++)
+    {
+        char ch = data[i];
+        bool changes = unsigned(ch - first) < 26;
+        written[i] = changes ? char(ch ^ 0x20) : ch;
+    }
+}
+
 static void mapCase(std::string& out, const char* data, size_t size, CaseLocale locale, CaseMapping mapping)
 {
     out.reserve(out.size() + size);
@@ -438,14 +454,14 @@ static void mapCase(std::string& out, const char* data, size_t size, CaseLocale 
     size_t pos = 0;
     while (pos < size)
     {
-        char ch = data[pos];
-        if (static_cast<unsigned char>(ch) < 0x80 && !asciiNeedsLocale(ch, locale))
+        size_t asciiEnd = pos;
+        while (asciiEnd < size && static_cast<unsigned char>(data[asciiEnd]) < 0x80 && !asciiNeedsLocale(data[asciiEnd], locale))
+            asciiEnd++;
+
+        if (asciiEnd != pos)
         {
-            if (mapping == CaseMapping::Upper)
-                out.push_back(ch >= 'a' && ch <= 'z' ? char(ch - 'a' + 'A') : ch);
-            else
-                out.push_back(ch >= 'A' && ch <= 'Z' ? char(ch - 'A' + 'a') : ch);
-            pos++;
+            appendAsciiCase(out, data + pos, asciiEnd - pos, mapping == CaseMapping::Upper);
+            pos = asciiEnd;
             continue;
         }
 
@@ -686,14 +702,19 @@ static void orderCanonically(std::vector<int32_t>& codepoints)
         while (end < codepoints.size() && combiningClass(codepoints[end]) != 0)
             end++;
 
-        std::stable_sort(
-            codepoints.begin() + start,
-            codepoints.begin() + end,
-            [](int32_t a, int32_t b)
+        // runs are short, so an insertion sort beats std::stable_sort, and it keeps equal classes in order too
+        for (size_t i = start + 1; i < end; i++)
+        {
+            int32_t codepoint = codepoints[i];
+            uint8_t combining = combiningClass(codepoint);
+            size_t j = i;
+            while (j > start && combiningClass(codepoints[j - 1]) > combining)
             {
-                return combiningClass(a) < combiningClass(b);
+                codepoints[j] = codepoints[j - 1];
+                j--;
             }
-        );
+            codepoints[j] = codepoint;
+        }
         start = end;
     }
 }
@@ -825,10 +846,10 @@ bool isNormalized(const char* data, size_t size, NormalizationForm form)
     return normalized.size() == size && normalized.compare(0, size, data, size) == 0;
 }
 
-void normalize(std::string& out, const char* data, size_t size, NormalizationForm form)
+// Appends a segment of text in the normalization form by decomposing, reordering and, for NFC and NFKC, composing it.
+static void normalizeSegment(std::string& out, std::vector<int32_t>& codepoints, const char* data, size_t size, NormalizationForm form)
 {
-    std::vector<int32_t> codepoints;
-    codepoints.reserve(size);
+    codepoints.clear();
 
     bool compatibility = isCompatibilityForm(form);
     size_t pos = 0;
@@ -843,9 +864,71 @@ void normalize(std::string& out, const char* data, size_t size, NormalizationFor
     if (isComposedForm(form))
         composeCanonically(codepoints);
 
-    out.reserve(out.size() + size);
     for (int32_t codepoint : codepoints)
         appendUtf8(out, codepoint);
+}
+
+// Whether text can be cut before the codepoint without changing how either side normalizes: it's a starter that the
+// quick check says is in the form, so nothing before it reorders or composes with it.
+static bool isNormalizationBoundary(int32_t codepoint, uint8_t notYes)
+{
+    return combiningClass(codepoint) == 0 && (quickCheck(codepoint) & notYes) == 0;
+}
+
+void normalize(std::string& out, const char* data, size_t size, NormalizationForm form)
+{
+    uint8_t notYes = quickCheckNo(form) | quickCheckMaybe(form);
+    std::vector<int32_t> codepoints;
+    out.reserve(out.size() + size);
+
+    // Text up to `copied` is in the output. Text from `copied` to `boundary` passed the quick check, and `boundary` is
+    // the last place before `pos` where a segment can start.
+    size_t copied = 0;
+    size_t boundary = 0;
+    uint8_t lastClass = 0;
+    size_t pos = 0;
+    while (pos < size)
+    {
+        if (static_cast<unsigned char>(data[pos]) < 0x80)
+        {
+            boundary = pos++;
+            lastClass = 0;
+            continue;
+        }
+
+        size_t start = pos;
+        int32_t codepoint = decodeUtf8(data, size, pos);
+        LUAU_ASSERT(codepoint >= 0);
+        uint8_t combining = combiningClass(codepoint);
+        bool passes = (quickCheck(codepoint) & notYes) == 0 && (combining == 0 || lastClass <= combining);
+        if (passes)
+        {
+            if (combining == 0)
+                boundary = start;
+            lastClass = combining;
+            continue;
+        }
+
+        // the segment runs from the last boundary to the next one
+        size_t end = pos;
+        while (end < size)
+        {
+            size_t next = end;
+            int32_t following = decodeUtf8(data, size, next);
+            if (isNormalizationBoundary(following, notYes))
+                break;
+            end = next;
+        }
+
+        out.append(data + copied, boundary - copied);
+        normalizeSegment(out, codepoints, data + boundary, end - boundary, form);
+        copied = end;
+        boundary = end;
+        lastClass = 0;
+        pos = end;
+    }
+
+    out.append(data + copied, size - copied);
 }
 
 // The length of the encoding's byte order mark when the text starts with it, and 0 otherwise.
@@ -1024,15 +1107,44 @@ static int32_t decodeWide(const char* data, size_t size, size_t& pos, Encoding f
     return int32_t(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
 }
 
+// Appends a run of ASCII text in the encoding, where each character is one unit with zero high bytes.
+static void appendAsciiEncoded(std::string& out, const char* data, size_t size, Encoding to)
+{
+    size_t width = 1;
+    bool bigEndian = to == Encoding::Utf16Be || to == Encoding::Utf32Be;
+    if (to == Encoding::Utf16Le || to == Encoding::Utf16Be)
+        width = 2;
+    else if (to == Encoding::Utf32Le || to == Encoding::Utf32Be)
+        width = 4;
+
+    size_t start = out.size();
+    out.resize(start + size * width, '\0');
+    char* written = &out[start];
+    size_t byteInUnit = bigEndian ? width - 1 : 0;
+    for (size_t i = 0; i < size; i++)
+        written[i * width + byteInUnit] = data[i];
+}
+
 void transcode(std::string& out, const char* data, size_t size, Encoding from, Encoding to)
 {
     out.reserve(out.size() + size);
 
     size_t pos = bomSize(data, size, from);
+    bool fromUtf8 = from == Encoding::Utf8 || from == Encoding::Unknown;
     while (pos < size)
     {
+        if (fromUtf8 && static_cast<unsigned char>(data[pos]) < 0x80)
+        {
+            size_t asciiEnd = pos;
+            while (asciiEnd < size && static_cast<unsigned char>(data[asciiEnd]) < 0x80)
+                asciiEnd++;
+            appendAsciiEncoded(out, data + pos, asciiEnd - pos, to);
+            pos = asciiEnd;
+            continue;
+        }
+
         int32_t codepoint = 0;
-        if (from == Encoding::Utf8 || from == Encoding::Unknown)
+        if (fromUtf8)
         {
             codepoint = decodeUtf8(data, size, pos);
             if (codepoint < 0)
