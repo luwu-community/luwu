@@ -2567,7 +2567,7 @@ bool Parser::isExprLValue(AstExpr* expr)
 }
 
 // function funcname funcbody
-AstStatFunction* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists)
+AstStat* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists)
 {
     if (cstAttrLists != nullptr)
         LUAU_ASSERT(FFlag::LuauCstAttr);
@@ -2580,6 +2580,9 @@ AstStatFunction* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes,
 
     Lexeme matchFunction = lexer.current();
     nextLexeme();
+
+    if (functionNameIsMissing(start, matchFunction.location))
+        return reportMissingFunctionName(start, matchFunction.location);
 
     bool hasself = false;
     AstName debugname;
@@ -2602,6 +2605,35 @@ AstStatFunction* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes,
                                                               : allocator.alloc<CstStatFunction>(matchFunction.location.begin);
 
     return node;
+}
+
+// Luwu: a name on a later line, no further in than the statement, starts the next statement when it can't begin a
+// function's name. Typing `const function` above `export class Cat(...)` would otherwise name the function `export`
+// and fail on every line of the class. A name that goes on with `(`, `<`, `.` or `:` still names the function, so valid
+// code keeps its parse however it's indented.
+bool Parser::functionNameIsMissing(const Location& statementStart, const Location& functionKeyword)
+{
+    const Lexeme& next = lexer.current();
+    const bool onLaterLine = next.location.begin.line > functionKeyword.end.line;
+    const bool indentedPastStatement = next.location.begin.column > statementStart.begin.column;
+    if (!onLaterLine || indentedPastStatement)
+        return false;
+
+    // the end of the file has no statement to keep, and autocomplete reads a name typed there from the function node
+    if (next.type == Lexeme::Eof)
+        return false;
+
+    if (next.type != Lexeme::Name)
+        return true;
+
+    const Lexeme::Type after = lexer.lookahead().type;
+    const bool nameContinues = after == '(' || after == '<' || after == '.' || after == ':';
+    return !nameContinues;
+}
+
+AstStatError* Parser::reportMissingFunctionName(const Location& statementStart, const Location& functionKeyword)
+{
+    return reportStatError(Location(statementStart, functionKeyword), {}, {}, "Expected a name after 'function'");
 }
 
 std::optional<AstAttr::Type> Parser::validateAttribute(
@@ -3349,6 +3381,9 @@ AstStat* Parser::parseLocal(
         Lexeme endMatchLexeme = matchFunction;
         if (endMatchLexeme.location.begin.line == start.begin.line)
             endMatchLexeme.location.begin.column = start.begin.column;
+
+        if (functionNameIsMissing(start, functionKeywordLocation))
+            return reportMissingFunctionName(start, functionKeywordLocation);
 
         Name name = parseName("variable name");
 

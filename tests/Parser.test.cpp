@@ -8006,6 +8006,74 @@ TEST_CASE_FIXTURE(Fixture, "typing_an_extra_end")
     }
 }
 
+// Luwu: a function statement whose name isn't typed yet is one error, and the next line parses as its own statement
+TEST_CASE_FIXTURE(Fixture, "a_function_statement_without_a_name_is_one_error")
+{
+    ParseResult result = tryParse(R"(
+local function a()
+    local function
+    local x = 1
+    function
+    return x
+end
+)");
+    REQUIRE(result.root);
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(2, 4), Position(2, 18)));
+    CHECK_EQ(result.errors[1].getLocation(), Location(Position(4, 4), Position(4, 12)));
+    CHECK(result.errors[0].getMessage().find("Expected a name after 'function'") != std::string::npos);
+
+    REQUIRE_EQ(result.root->body.size, 1);
+    AstStatLocalFunction* a = result.root->body.data[0]->as<AstStatLocalFunction>();
+    REQUIRE(a);
+    REQUIRE_EQ(a->func->body->body.size, 4);
+    CHECK(a->func->body->body.data[0]->is<AstStatError>());
+    CHECK(a->func->body->body.data[1]->is<AstStatLocal>());
+    CHECK(a->func->body->body.data[2]->is<AstStatError>());
+    CHECK(a->func->body->body.data[3]->is<AstStatReturn>());
+}
+
+// Luwu: `const function` typed above a class leaves the class to parse on its own
+TEST_CASE_FIXTURE(Fixture, "a_const_function_without_a_name_above_a_class")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    ParseResult result = tryParse(R"(
+const function
+
+class Size
+    public function bytes(n: number)
+        return n
+    end
+end
+)");
+    REQUIRE(result.root);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(1, 0));
+    REQUIRE_EQ(result.root->body.size, 2);
+    CHECK(result.root->body.data[0]->is<AstStatError>());
+    CHECK(result.root->body.data[1]->is<AstStatClass>());
+}
+
+// Luwu: a name on the next line that goes on like a function's name still names the function, so valid code keeps its
+// parse however it's indented
+TEST_CASE_FIXTURE(Fixture, "a_function_name_on_the_next_line_in_valid_code_keeps_its_parse")
+{
+    ParseResult result = tryParse(R"(
+local function
+helper()
+end
+function
+t.method()
+end
+)");
+    REQUIRE(result.root);
+    CHECK(result.errors.empty());
+    REQUIRE_EQ(result.root->body.size, 2);
+    CHECK(result.root->body.data[0]->is<AstStatLocalFunction>());
+    CHECK(result.root->body.data[1]->is<AstStatFunction>());
+}
+
 TEST_CASE_FIXTURE(Fixture, "extra_table_indexer_recovery")
 {
     try
