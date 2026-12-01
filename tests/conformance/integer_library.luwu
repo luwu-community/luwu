@@ -695,4 +695,85 @@ do
     assert(filled:concat(",") == "7,7,7" and buffer.len(filled:buffer()) == 6)
 end
 
+-- A bit method on a local that is proven to hold an integer returns one value, so a call nested in its arguments
+-- passes exactly one. The proof comes from the local's declaration and writes, a `type` test or an `assert`.
+do
+    local function always(n)
+        local x = 2463534242u32
+        for _ = 1, n do
+            x = x:bxor(x:lshift(13u8))
+            x = x:bxor(x:rshift(17u8))
+            x = x:bxor(x:lshift(5u8))
+        end
+        return x
+    end
+
+    local function guarded(x, n)
+        if type(x) == "integer" then
+            for _ = 1, n do
+                x = x:bxor(x:lshift(13u8)):bnot():bnot()
+            end
+        end
+        return x
+    end
+
+    local function asserted(x, n)
+        assert(type(x) == "integer")
+        for _ = 1, n do
+            x = x:bxor(x:lshift(13u8))
+        end
+        return x
+    end
+
+    local function reference(n)
+        local x = 2463534242
+        for _ = 1, n do
+            x = bit32.bxor(x, bit32.lshift(x, 13))
+            x = bit32.bxor(x, bit32.rshift(x, 17))
+            x = bit32.bxor(x, bit32.lshift(x, 5))
+        end
+        return x
+    end
+
+    assert(always(1000) == integer.u32(reference(1000)))
+    assert(guarded(7u64, 50) == asserted(7u64, 50))
+    assert(guarded("text", 50) == "text")
+
+    -- a table with the same method names returns as many values as it likes, and none of these locals is proven
+    const many = {
+        lshift = function(_, n)
+            return n, n
+        end,
+        bxor = function(_, ...)
+            return select("#", ...)
+        end,
+    }
+
+    local function rewritten(x)
+        if type(x) == "integer" then
+            x = many
+            return x:bxor(x:lshift(1))
+        end
+        return 0
+    end
+
+    local function reassigned()
+        local y = 1u8
+        y = many
+        return y:bxor(y:lshift(1))
+    end
+
+    local function concatenated()
+        local z = 1u8
+        if z == 2u8 then
+            z ..= "never"
+        end
+        return many:bxor(many:lshift(1)), z
+    end
+
+    assert(rewritten(3u8) == 2)
+    assert(reassigned() == 2)
+    assert(concatenated() == 2)
+end
+
 return "OK"

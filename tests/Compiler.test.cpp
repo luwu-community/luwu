@@ -13456,6 +13456,51 @@ RETURN R0 1
 )");
 }
 
+// A bit method on a proven integer returns one value, so the call around it is a fastcall too. `y` isn't proven.
+TEST_CASE("IntegerProofNestsBitMethods")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, true};
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function mix(x, y)
+    assert(type(x) == "integer")
+    return x:bxor(x:lshift(13u8)), y:bxor(y:lshift(13u8))
+end
+)",
+                   0,
+                   2
+               ),
+        R"(
+FASTCALL1 40 R0 L0
+MOVE R5 R0
+GETIMPORT R4 1 [type]
+CALL R4 1 1
+L0: JUMPXEQKS R4 K2 L1 ['integer']
+LOADB R3 0 +1
+L1: LOADB R3 1
+L2: FASTCALL1 1 R3 L3
+GETIMPORT R2 4 [assert]
+CALL R2 1 0
+L3: FASTCALL2K 158 R0 K5 L4 [13]
+LOADK R6 K5 [13]
+NAMECALL R4 R0 K6 ['lshift']
+CALL R4 2 1
+L4: FASTCALL2 156 R0 R4 L5
+NAMECALL R2 R0 K7 ['bxor']
+CALL R2 2 1
+L5: FASTCALL2K 158 R1 K5 L6 [13]
+LOADK R7 K5 [13]
+NAMECALL R5 R1 K6 ['lshift']
+CALL R5 2 -1
+L6: NAMECALL R3 R1 K7 ['bxor']
+CALL R3 -1 -1
+RETURN R2 -1
+)"
+    );
+}
+
 TEST_CASE("NoinlineAttribute")
 {
     ScopedFastFlag noInline{FFlag::LuwuNoinlineAttribute, true};
