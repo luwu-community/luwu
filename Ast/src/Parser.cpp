@@ -5,6 +5,7 @@
 #include "Luau/Common.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
+#include "Luau/Unicode.h"
 
 #include <algorithm>
 #include <unordered_set>
@@ -18,6 +19,7 @@ LUAU_FASTINTVARIABLE(LuauRecursionLimit, 1000)
 LUAU_FASTINTVARIABLE(LuauTypeLengthLimit, 1000)
 LUAU_FASTINTVARIABLE(LuauParseErrorLimit, 100)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
+LUAU_FASTFLAG(LuwuUnicodeIdentifiers)
 
 // Warning: If you are introducing new syntax, ensure that it is behind a separate
 // flag so that we don't break production games by reverting syntax changes.
@@ -96,6 +98,7 @@ namespace
 // Users have read that as "my Luwu build is broken", so say what is actually wrong.
 const LuwuFeature kClassesFeature{"classes", /* plural= */ true, "LuwuClasses"};
 const LuwuFeature kDefaultArgumentsFeature{"default arguments", /* plural= */ true, "LuwuDefaultArguments"};
+const LuwuFeature kUnicodeNamesFeature{"Unicode names", /* plural= */ true, "LuwuUnicodeIdentifiers"};
 
 // Luwu Classes (rfcs/classes): class members may not be named after the keywords that appear in the
 // class header or in front of a member. This keeps those positions unambiguous, and leaves room to give
@@ -461,6 +464,7 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
 
     // required for lookahead() to work across a comment boundary and for nextLexeme() to work when captureComments is false
     lexer.setSkipComments(true);
+    lexer.setUnicodeNames(FFlag::LuwuUnicodeIdentifiers);
 
     // read first lexeme (any hot comments get .header = true)
     LUAU_ASSERT(hotcommentHeader);
@@ -6635,6 +6639,16 @@ void Parser::report(const Location& location, const char* format, ...)
 
 LUAU_NOINLINE void Parser::reportNameError(const char* context)
 {
+    // Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): a letter the lexer didn't read as a name needs the flag
+    // or a .luwu file
+    const Lexeme& current = lexer.current();
+    bool unicodeName = current.type == Lexeme::BrokenUnicode && Unicode::isIdentifierStart(int32_t(current.codepoint));
+    if (unicodeName)
+    {
+        checkLuwuFeature(current.location, kUnicodeNamesFeature, FFlag::LuwuUnicodeIdentifiers);
+        return;
+    }
+
     if (context)
         report(lexer.current().location, "Expected identifier when parsing %s, got %s", context, lexer.current().toString().c_str());
     else
@@ -6757,6 +6771,16 @@ AstTypeError* Parser::reportMissingTypeError(const Location& parseErrorLocation,
     return allocator.alloc<AstTypeError>(astErrorLocation, AstArray<AstType*>{}, true, unsigned(parseErrors.size() - 1));
 }
 
+static bool hasNonAsciiByte(const char* text)
+{
+    for (; *text; text++)
+    {
+        if (static_cast<unsigned char>(*text) >= 0x80)
+            return true;
+    }
+    return false;
+}
+
 void Parser::nextLexeme()
 {
     Lexeme::Type type = lexer.next(/* skipComments= */ false, true).type;
@@ -6787,6 +6811,12 @@ void Parser::nextLexeme()
 
         type = lexer.next(/* skipComments= */ false, /* updatePrevLocation= */ false).type;
     }
+
+    // Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): the lexer reads Unicode names in every module, so a Luau
+    // module gets the Luwu-only error instead of an unexpected character
+    bool unicodeNameInLuau = type == Lexeme::Name && options.language != Language::Luwu && FFlag::LuwuUnicodeIdentifiers;
+    if (unicodeNameInLuau && hasNonAsciiByte(lexer.current().name))
+        checkLuwuFeature(lexer.current().location, kUnicodeNamesFeature, true);
 }
 
 } // namespace Luau
