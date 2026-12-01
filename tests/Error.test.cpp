@@ -75,7 +75,7 @@ TEST_CASE_FIXTURE(Fixture, "errors_that_render_differently_are_not_equal")
 
     FunctionExitsWithoutReturning plainExit{empty};
     FunctionExitsWithoutReturning overriddenExit{empty};
-    overriddenExit.overrideMessage = "This loop may not run, so the code path that skips it doesn't return 'nil'.";
+    overriddenExit.overrideMessage = "Nothing returns 'nil' if this loop doesn't run.";
     CHECK_FALSE((plainExit == overriddenExit));
 
     MissingProperties plainMissing{number, string, {"a"}};
