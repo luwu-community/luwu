@@ -438,8 +438,8 @@ class type Vec<T>
     public function at(self, position: number): T
     public function get(self, position: number): T?
     public function set(self, position: number, value: T)
-    public function insert(self, position: number, value: T)
-    public function remove(self, position: number): T
+    public function insert(self, position: number, value: T, ...: T)
+    public function remove(self, first: number, last: number?): T
     public function clear(self)
     public function concat(self: Vec<string> | Vec<number>, separator: string?, first: number?, last: number?): string
     public function buffer(self: Vec<string> | Vec<number>, first: number?, last: number?): buffer
@@ -464,6 +464,7 @@ class type Vec<T>
     public function dedupe(self)
     public function swap(self, a: number, b: number)
     public function swapremove(self, position: number): T
+    public function splice(self, items: {T} | Vec<T> | VecDeque<T>, first: number, last: number?)
     public static function of<U>(type: unknown, ...: U): Vec<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
     public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): Vec<U>
@@ -491,8 +492,8 @@ class type VecDeque<T>
     public function buffer(self: VecDeque<string> | VecDeque<number>, first: number?, last: number?): buffer
     public function sub(self, first: number, last: number?): VecDeque<T>
     public function find(self, value: T | {T} | Vec<T> | VecDeque<T>, init: number?): number?
-    public function insert(self, position: number, value: T)
-    public function remove(self, position: number): T
+    public function insert(self, position: number, value: T, ...: T)
+    public function remove(self, first: number, last: number?): T
     public function drain(self, first: number?, last: number?): VecDeque<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
     public function groups(self, size: number, fill: boolean?): Groups<T>
@@ -512,6 +513,7 @@ class type VecDeque<T>
     public function dedupe(self)
     public function swap(self, a: number, b: number)
     public function swapremove(self, position: number): T
+    public function splice(self, items: {T} | Vec<T> | VecDeque<T>, first: number, last: number?)
     public static function of<U>(type: unknown, ...: U): VecDeque<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
     public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): VecDeque<U>

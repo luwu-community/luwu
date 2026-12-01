@@ -2305,27 +2305,100 @@ static void openentries(LuauObject* container, LuauStorage* storage, uint32_t st
     storage->count += n;
 }
 
-// `v:insert(position, value)`: `value` goes in at `position`, from 1 to one past the last entry. Both are required: there
-// is no `table.insert(t, value)` form.
+// Stores `entries` from `offset` places from the front on, over slots the caller opened or is replacing. `storage` has
+// the element type and room for them (storageforall).
+static void storeentries(lua_State* L, LuauObject* container, LuauStorage* storage, uint32_t offset, const NewEntries& entries)
+{
+    for (int i = 0; i < entries.count; i++)
+    {
+        TValue entry;
+        newentry(L, entries, i, &entry);
+        storeentry(L, container, storage, luaR_storageslot(storage, offset + uint32_t(i)), &entry);
+    }
+}
+
+// Adds `entries` at `position`, from 1 to one past the last entry, in order
+static void insertentries(lua_State* L, LuauObject* container, uint32_t position, const NewEntries& entries)
+{
+    if (entries.count == 0)
+        return;
+
+    LuauStorage* storage = storageforall(L, container, entries);
+    openentries(container, storage, position - 1, uint32_t(entries.count));
+    storeentries(L, container, storage, position - 1, entries);
+}
+
+// `v:insert(position, ...)`: the values go in at `position`, from 1 to one past the last entry, in order. The position is
+// required: there is no `table.insert(t, value)` form.
 static int containerinsert(lua_State* L, LuauObject* container)
 {
     luaL_checkany(L, 3);
     uint32_t position = checkposition(L, 2, countof(container) + 1);
-    LuauStorage* storage = storageforone(L, container, 3);
-    openentries(container, storage, position - 1, 1);
-    storeentry(L, container, storage, luaR_storageslot(storage, position - 1), L->base + 2);
+    insertentries(L, container, position, argumententries(L, 3));
     return 0;
 }
 
-// `v:remove(position)`: removes and returns the entry at `position`, which is required and must be one of the entries.
-// There is no `table.remove(t)` form that takes the last entry; that's `pop`.
+// `v:extend(items)`: the entries of `items`, a list or container, go after the last entry
+static int containerextend(lua_State* L, LuauObject* container)
+{
+    addback(L, container, listentries(L, container, "extend", 2));
+    return 0;
+}
+
+// `v:remove(i, j)`: removes the entries from position `i` to `j` in one move, with `sub`'s rules for the range. Without
+// `j`, removes and returns the entry at `i`, which must be one of the entries. A range gives nothing back: `drain` gives
+// the removed entries. There is no `table.remove(t)` form that takes the last entry; that's `pop`.
 static int containerremove(lua_State* L, LuauObject* container)
 {
-    uint32_t position = checkposition(L, 2, countof(container));
-    LuauStorage* storage = ownstorage(L, container);
-    pushentry(L, storage, position - 1);
-    removeentries(container, storage, position - 1, 1);
-    return 1;
+    if (lua_isnoneornil(L, 3))
+    {
+        uint32_t position = checkposition(L, 2, countof(container));
+        LuauStorage* storage = ownstorage(L, container);
+        pushentry(L, storage, position - 1);
+        removeentries(container, storage, position - 1, 1);
+        return 1;
+    }
+
+    luaL_checknumber(L, 2);
+    int first, last;
+    checkrange(L, 2, int(countof(container)), &first, &last);
+    if (last >= first)
+        removeentries(container, ownstorage(L, container), uint32_t(first - 1), uint32_t(last - first + 1));
+    return 0;
+}
+
+// `v:splice(items, i, j)`: replaces the entries from position `i` to `j` with the entries of `items`, a list or
+// container, moving the entries after them once, with `sub`'s rules for the range. Without `j`, the entries go in before
+// position `i` (from 1 to one past the last entry) and none are replaced.
+static int containersplice(lua_State* L, LuauObject* container)
+{
+    luaL_checknumber(L, 3);
+    int first, last;
+    if (lua_isnoneornil(L, 4))
+    {
+        first = int(checkposition(L, 3, countof(container) + 1));
+        last = first - 1;
+    }
+    else
+    {
+        checkrange(L, 3, int(countof(container)), &first, &last);
+    }
+    NewEntries entries = listentries(L, container, "splice", 2);
+
+    uint32_t start = uint32_t(first - 1);
+    uint32_t removed = uint32_t(last - first + 1);
+    uint32_t added = uint32_t(entries.count);
+    LuauStorage* storage = added > 0 ? storageforall(L, container, entries) : ownstorage(L, container);
+    if (!storage)
+        return 0;
+
+    // only the difference moves: the replaced entries' slots are reused
+    if (added > removed)
+        openentries(container, storage, start + removed, added - removed);
+    else if (removed > added)
+        removeentries(container, storage, start + added, removed - added);
+    storeentries(L, container, storage, start, entries);
+    return 0;
 }
 
 // `v:drain(i, j)`: removes the entries from position `i` (1) to `j` (the last) and returns them in a new container of the
@@ -3246,13 +3319,6 @@ static int vecdequepushfront(lua_State* L)
     return 0;
 }
 
-static int vecdequeextend(lua_State* L)
-{
-    LuauObject* dq = checkdeque(L, "extend");
-    addback(L, dq, listentries(L, dq, "extend", 2));
-    return 0;
-}
-
 static int vecdequeprepend(lua_State* L)
 {
     LuauObject* dq = checkdeque(L, "prepend");
@@ -3485,7 +3551,7 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"type", NULL, LBC_CLASSMEMBER_CONST},
     {"pushfront", vecdequepushfront, 0, vecdequepushfrontfast},
     {"pushback", vecdequepushback, 0, vecdequepushbackfast},
-    {"extend", vecdequeextend, 0},
+    {"extend", containermethod<LUWU_BUILTIN_VECDEQUE, containerextend>, 0},
     {"prepend", vecdequeprepend, 0},
     {"popfront", vecdequepopfront, 0, vecdequepopfrontfast},
     {"popback", vecdequepopback, 0, popbackfast},
@@ -3520,6 +3586,7 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"dedupe", containermethod<LUWU_BUILTIN_VECDEQUE, containerdedupe>, 0},
     {"swap", containermethod<LUWU_BUILTIN_VECDEQUE, containerswap>, 0},
     {"swapremove", containermethod<LUWU_BUILTIN_VECDEQUE, containerswapremove>, 0},
+    {"splice", containermethod<LUWU_BUILTIN_VECDEQUE, containersplice>, 0},
     {"startswith", containermethod<LUWU_BUILTIN_VECDEQUE, containerstartswith>, 0},
     {"endswith", containermethod<LUWU_BUILTIN_VECDEQUE, containerendswith>, 0},
     {"equals", containermethod<LUWU_BUILTIN_VECDEQUE, containerequals>, 0},
@@ -3541,13 +3608,6 @@ static int vecpush(lua_State* L)
     LuauObject* vec = checkvec(L, "push");
     luaL_checkany(L, 2);
     addback(L, vec, argumententries(L, 2));
-    return 0;
-}
-
-static int vecextend(lua_State* L)
-{
-    LuauObject* vec = checkvec(L, "extend");
-    addback(L, vec, listentries(L, vec, "extend", 2));
     return 0;
 }
 
@@ -3681,7 +3741,7 @@ static const luaR_NativeMember kVecMembers[] = {
     {"storage", NULL, kPrivateField},
     {"type", NULL, LBC_CLASSMEMBER_CONST},
     {"push", vecpush, 0, vecpushfast},
-    {"extend", vecextend, 0},
+    {"extend", containermethod<LUWU_BUILTIN_VEC, containerextend>, 0},
     {"pop", vecpop, 0, popbackfast},
     {"at", vecat, 0, containeratfast},
     {"get", vecget, 0, containergetfast},
@@ -3714,6 +3774,7 @@ static const luaR_NativeMember kVecMembers[] = {
     {"dedupe", containermethod<LUWU_BUILTIN_VEC, containerdedupe>, 0},
     {"swap", containermethod<LUWU_BUILTIN_VEC, containerswap>, 0},
     {"swapremove", containermethod<LUWU_BUILTIN_VEC, containerswapremove>, 0},
+    {"splice", containermethod<LUWU_BUILTIN_VEC, containersplice>, 0},
     {"startswith", containermethod<LUWU_BUILTIN_VEC, containerstartswith>, 0},
     {"endswith", containermethod<LUWU_BUILTIN_VEC, containerendswith>, 0},
     {"equals", containermethod<LUWU_BUILTIN_VEC, containerequals>, 0},
