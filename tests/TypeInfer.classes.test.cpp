@@ -7595,6 +7595,73 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_at_gives_the_element_and_get_an_
     CHECK_EQ(toString(requireType("queueget")), "string?");
 }
 
+// Luwu collections: `concat` and `buffer` take a container of strings or numbers, and calling them on any other
+// element type is a type error. `v.type` and `types` are typed too.
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_concat_and_buffer_need_strings_or_numbers")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local words = collections.Vec<<string>>()
+        local joined = words:concat(", ", 1, 2)
+        local numbers = collections.VecDeque<<number>>()
+        local bytes = numbers:buffer()
+        local flags = collections.Vec<<boolean>>()
+        flags:concat()
+        flags:buffer()
+        local isString = words.type == types.string
+        local isFunction = words.type == types["function"]
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 7);
+    CHECK_EQ(result.errors[1].location.begin.line, 8);
+    CHECK_EQ(toString(requireType("joined")), "string");
+    CHECK_EQ(toString(requireType("bytes")), "buffer");
+
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
+    checkTypewriting(*this, "local words = collections.Vec<<string>>()\n", "local joined = words:concat(\", \")\nprint(joined)", after);
+}
+
+// A declaration can annotate `self` to limit a method to some instantiations of a generic class
+TEST_CASE_FIXTURE(BuiltinsFixture, "declared_methods_can_limit_self_to_some_instantiations")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class type Box<T>
+            function __init(self, value: T)
+            function describe(self: Box<string> | Box<number>): string
+            function get(self): T
+        end
+        declare text: Box<string>
+        declare flag: Box<boolean>
+        local described = text:describe()
+        flag:describe()
+        local value: boolean = flag:get()
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 10);
+    CHECK_EQ(toString(requireType("described")), "string");
+
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
+    checkTypewriting(*this, "", "class type Box<T>\n    function describe(self: Box<string>): string\nend", after);
+}
+
 // Luwu collections: Vec and VecDeque take their values as arguments, OrderedMap takes `.(key, value)` bundles, and the
 // element types come from them
 TEST_CASE_FIXTURE(BuiltinsFixture, "collections_constructors_type_their_elements_from_their_arguments")

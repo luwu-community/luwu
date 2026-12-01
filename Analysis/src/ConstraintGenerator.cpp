@@ -1946,7 +1946,8 @@ void ConstraintGenerator::prototypeClass(
             std::move(classValueMethodTypes),
             std::move(staticMemberTypes),
             std::move(scopedMemberTypes),
-            std::move(valueMetamethodTypes)
+            std::move(valueMetamethodTypes),
+            declared
         }
     );
 }
@@ -7609,7 +7610,12 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
                 traitSelfType = selfType;
             }
             else if (enclosingClass != nullptr)
-                selfType = enclosingClass->ty;
+            {
+                // A declaration can annotate `self` to limit a method to some instantiations of a generic class. In a
+                // class body it's a parse error.
+                AstType* annotation = hasExplicitSelf && enclosingClass->declared ? fn->args.data[0]->annotation : nullptr;
+                selfType = annotation ? resolveType(signatureScope, annotation, /* inTypeArguments */ false) : enclosingClass->ty;
+            }
             else
                 selfType = freshType(signatureScope, Polarity::Negative);
 

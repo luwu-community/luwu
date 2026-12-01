@@ -3539,6 +3539,38 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_string_singletons")
     CHECK_EQ(ac.context, AutocompleteContext::String);
 }
 
+// Luwu collections: `concat` and `buffer` are marked as the wrong kind of member on a container whose elements aren't
+// strings or numbers, since a declaration limits their `self`
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_marks_methods_whose_self_rejects_the_receiver")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    check(R"(
+        local words = collections.Vec<<string>>()
+        local flags = collections.Vec<<boolean>>()
+        local a = words:@1
+        local b = flags:@2
+    )");
+
+    auto words = autocomplete('1');
+    REQUIRE(words.entryMap.count("concat"));
+    CHECK_FALSE(words.entryMap["concat"].wrongIndexType);
+    CHECK_FALSE(words.entryMap["buffer"].wrongIndexType);
+
+    auto flags = autocomplete('2');
+    REQUIRE(flags.entryMap.count("concat"));
+    CHECK(flags.entryMap["concat"].wrongIndexType);
+    CHECK(flags.entryMap["buffer"].wrongIndexType);
+    CHECK_FALSE(flags.entryMap["push"].wrongIndexType);
+}
+
 // Luwu bundles: a string in a bundle literal completes the singletons its position's expected type allows
 TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_string_singletons_in_bundle_literals")
 {

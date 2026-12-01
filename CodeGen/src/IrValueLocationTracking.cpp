@@ -119,6 +119,7 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
     case IrCmd::DO_LEN:
     case IrCmd::GET_TABLE:
     case IrCmd::GET_CACHED_IMPORT:
+    case IrCmd::COPY_STORAGE_ENTRY:
         invalidateRestoreOp(OP_A(inst), /*skipValueInvalidation*/ false);
         break;
     case IrCmd::CONCAT:

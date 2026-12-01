@@ -407,6 +407,10 @@ const char* getCmdName(IrCmd cmd)
         return "STORE_STORAGE_INT";
     case IrCmd::GET_STORAGE_ENTRY_ADDR:
         return "GET_STORAGE_ENTRY_ADDR";
+    case IrCmd::COPY_STORAGE_ENTRY:
+        return "COPY_STORAGE_ENTRY";
+    case IrCmd::STORE_STORAGE_PAYLOAD:
+        return "STORE_STORAGE_PAYLOAD";
     case IrCmd::CHECK_STORAGE_ELEMENT:
         return "CHECK_STORAGE_ELEMENT";
     case IrCmd::INVOKE_FAST_METHOD:

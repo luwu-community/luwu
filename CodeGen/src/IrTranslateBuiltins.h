@@ -45,7 +45,8 @@ BuiltinImplResult translateCollectionBuiltin(
     IrOp args,
     IrOp arg3,
     int nresults,
-    IrOp fallback
+    IrOp fallback,
+    int pcpos
 );
 
 } // namespace CodeGen

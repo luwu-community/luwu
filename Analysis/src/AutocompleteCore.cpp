@@ -690,8 +690,15 @@ static void autocompleteProps(
         auto isCompatibleCall = [typeArena, builtinTypes, &module, rootTy, calledWithSelf](const FunctionType* ftv)
         {
             // Strong match with definition is a success
+            // Luwu Declare Statements (rfcs/declare-statements.md): unless a declaration limits the method to some
+            // instantiations of a generic class with a union `self` (`concat(self: Vec<string> | Vec<number>)`) that
+            // the receiver isn't one of. Upstream has no way to annotate `self`.
             if (calledWithSelf == ftv->hasSelf)
-                return true;
+            {
+                std::optional<TypeId> selfTy = calledWithSelf ? first(ftv->argTypes) : std::nullopt;
+                bool limited = selfTy && get<UnionType>(follow(*selfTy));
+                return !limited || checkTypeMatch(module, rootTy, *selfTy, NotNull{module.getModuleScope().get()}, typeArena, builtinTypes);
+            }
 
             // Calls on extern types require strict match between how function is declared and how it's called
             if (get<ExternType>(rootTy))

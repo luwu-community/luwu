@@ -2795,16 +2795,32 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         ScopedRegX64 mask{regs, SizeX64::dword};
         inst.regX64 = regs.allocReg(SizeX64::qword, index);
 
-        build.mov(dwordReg(inst.regX64), dword[storage + offsetof(LuauStorage, head)]);
-        if (OP_B(inst).kind == IrOpKind::Constant)
-            build.add(dwordReg(inst.regX64), intOp(OP_B(inst)));
-        else
-            build.add(dwordReg(inst.regX64), regOp(OP_B(inst)));
-        build.mov(mask.reg, dword[storage + offsetof(LuauStorage, capacity)]);
-        build.dec(mask.reg);
-        build.and_(dwordReg(inst.regX64), mask.reg);
+        emitStorageSlot(inst.regX64, storage, OP_B(inst), mask.reg);
         build.shl(inst.regX64, kTValueSizeLog2);
         build.lea(inst.regX64, addr[inst.regX64 + storage + int32_t(offsetof(LuauStorage, items))]);
+        break;
+    }
+    case IrCmd::COPY_STORAGE_ENTRY:
+    {
+        RegisterX64 storage = regOp(OP_B(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 temp{regs, SizeX64::qword};
+        ScopedRegX64 fp{regs, SizeX64::xmmword};
+
+        emitStorageSlot(slot.reg, storage, OP_C(inst), temp.reg);
+        emitCopyStorageEntry(build, vmRegOp(OP_A(inst)), storage, slot.reg, temp.reg, fp.reg);
+        break;
+    }
+    case IrCmd::STORE_STORAGE_PAYLOAD:
+    {
+        // Luwu collections: the low 8 bytes of a TValue are its value
+        RegisterX64 storage = regOp(OP_A(inst));
+        ScopedRegX64 slot{regs, SizeX64::qword};
+        ScopedRegX64 mask{regs, SizeX64::dword};
+
+        emitStorageSlot(slot.reg, storage, OP_B(inst), mask.reg);
+        build.shl(slot.reg, LUAR_SLOT_PAYLOAD);
+        build.vmovsd(qword[storage + slot.reg + int32_t(offsetof(LuauStorage, items))], regOp(OP_C(inst)));
         break;
     }
     case IrCmd::CHECK_STORAGE_ELEMENT:
@@ -4675,6 +4691,20 @@ RegisterX64 IrLoweringX64::regOp(IrOp op)
 
     CODEGEN_ASSERT(inst.regX64 != noreg);
     return inst.regX64;
+}
+
+// Luwu collections: `slot` = (head + offset) & (capacity - 1) of the storage block in `storage`, zero-extended.
+// `mask` is a scratch register.
+void IrLoweringX64::emitStorageSlot(RegisterX64 slot, RegisterX64 storage, IrOp offset, RegisterX64 mask)
+{
+    build.mov(dwordReg(slot), dword[storage + offsetof(LuauStorage, head)]);
+    if (offset.kind == IrOpKind::Constant)
+        build.add(dwordReg(slot), intOp(offset));
+    else
+        build.add(dwordReg(slot), regOp(offset));
+    build.mov(dwordReg(mask), dword[storage + offsetof(LuauStorage, capacity)]);
+    build.dec(dwordReg(mask));
+    build.and_(dwordReg(slot), dwordReg(mask));
 }
 
 OperandX64 IrLoweringX64::bufferAddrOp(IrOp bufferOp, IrOp indexOp, uint8_t tag)

@@ -510,16 +510,28 @@ static void traverseobject(global_State* g, LuauObject* object)
     for (uint32_t i = 0; i < object->numberofmembers; i++)
         markvalue(g, &luaR_members(object)[i]);
 
-    // Luwu collections: a `Vec`'s or `VecDeque`'s entries, in one or two runs of the ring
-    if (LuauStorage* storage = luaR_storage(object))
+    // Luwu collections: a `Vec`'s or `VecDeque`'s entries, in one or two runs of the ring. Numbers hold nothing to mark.
+    LuauStorage* storage = luaR_storage(object);
+    if (!storage)
+        return;
+
+    if (storage->elementclass)
+        markobject(g, storage->elementclass);
+
+    uint32_t first = storage->count < storage->capacity - storage->head ? storage->count : storage->capacity - storage->head;
+    if (storage->slotshift == LUAR_SLOT_TVALUE)
     {
-        if (storage->elementclass)
-            markobject(g, storage->elementclass);
-        uint32_t first = storage->count < storage->capacity - storage->head ? storage->count : storage->capacity - storage->head;
         for (uint32_t i = 0; i < first; i++)
             markvalue(g, &storage->items[storage->head + i]);
         for (uint32_t i = 0; i < storage->count - first; i++)
             markvalue(g, &storage->items[i]);
+    }
+    else if (storage->elementtag == LUA_TSTRING)
+    {
+        for (uint32_t i = 0; i < first; i++)
+            markobject(g, luaR_slotstring(storage, storage->head + i));
+        for (uint32_t i = 0; i < storage->count - first; i++)
+            markobject(g, luaR_slotstring(storage, i));
     }
 }
 

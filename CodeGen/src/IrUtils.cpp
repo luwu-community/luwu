@@ -364,6 +364,8 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::STORE_STORAGE_INT:
+    case IrCmd::STORE_STORAGE_PAYLOAD:
+    case IrCmd::COPY_STORAGE_ENTRY:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
     case IrCmd::CHECK_BUFFER_LEN:

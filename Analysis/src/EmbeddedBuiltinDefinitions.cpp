@@ -426,6 +426,7 @@ class type OrderedMap<K, V>
 end
 
 class type Vec<T>
+    public const type: unknown
     public function __init(self, ...: T)
     public function push(self, value: T, ...: T)
     public function extend(self, items: {T})
@@ -436,12 +437,15 @@ class type Vec<T>
     public function insert(self, position: number, value: T)
     public function remove(self, position: number): T
     public function clear(self)
+    public function concat(self: Vec<string> | Vec<number>, separator: string?, first: number?, last: number?): string
+    public function buffer(self: Vec<string> | Vec<number>): buffer
     public function __len(self): number
     public function __iter(self): ((Vec<T>, number?) -> (number?, T), Vec<T>, nil)
     public function __tostring(self): string
 end
 
 class type VecDeque<T>
+    public const type: unknown
     public function __init(self, ...: T)
     public function pushfront(self, value: T, ...: T)
     public function pushback(self, value: T, ...: T)
@@ -455,6 +459,8 @@ class type VecDeque<T>
     public function get(self, position: number): T?
     public function set(self, position: number, value: T)
     public function clear(self)
+    public function concat(self: VecDeque<string> | VecDeque<number>, separator: string?, first: number?, last: number?): string
+    public function buffer(self: VecDeque<string> | VecDeque<number>): buffer
     public function __len(self): number
     public function __iter(self): ((VecDeque<T>, number?) -> (number?, T), VecDeque<T>, nil)
     public function __tostring(self): string
@@ -464,6 +470,25 @@ declare collections: {
     OrderedMap: class<OrderedMap>,
     Vec: class<Vec>,
     VecDeque: class<VecDeque>,
+}
+
+declare extern type PrimitiveType with
+end
+
+declare types: {
+    read boolean: PrimitiveType,
+    read lightuserdata: PrimitiveType,
+    read number: PrimitiveType,
+    read vector: PrimitiveType,
+    read string: PrimitiveType,
+    read table: PrimitiveType,
+    read ["function"]: PrimitiveType,
+    read userdata: PrimitiveType,
+    read thread: PrimitiveType,
+    read buffer: PrimitiveType,
+    read ["class"]: PrimitiveType,
+    read option: PrimitiveType,
+    read result: PrimitiveType,
 }
 )BUILTIN_SRC";
 

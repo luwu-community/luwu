@@ -578,17 +578,17 @@ LUAU_FORCEINLINE const LuauStorage* luaR_storage(const LuauObject* object)
     return luaR_storage(const_cast<LuauObject*>(object));
 }
 
-// Luwu collections: the size of a storage block with `capacity` slots
-LUAU_FORCEINLINE size_t luaR_storagesize(uint32_t capacity)
+// Luwu collections: the size of a storage block with `capacity` slots of 1 << `slotshift` bytes
+LUAU_FORCEINLINE size_t luaR_storagesize(uint32_t capacity, uint8_t slotshift)
 {
-    return offsetof(LuauStorage, items) + size_t(capacity) * sizeof(TValue);
+    return offsetof(LuauStorage, items) + (size_t(capacity) << slotshift);
 }
 
 // The memory `object` holds: its allocation and its storage block (luaR_storage), if it has one
 LUAU_FORCEINLINE size_t luaR_objectmemory(const LuauObject* object)
 {
     const LuauStorage* storage = luaR_storage(object);
-    return luaR_objectallocsize(object) + (storage ? luaR_storagesize(storage->capacity) : 0);
+    return luaR_objectallocsize(object) + (storage ? luaR_storagesize(storage->capacity, storage->slotshift) : 0);
 }
 
 // Luwu bundles: whether `object` is a bundle
@@ -609,11 +609,62 @@ LUAU_FORCEINLINE const LuauBundleKey* luaR_bundlekey(const LuauObject* object)
     return luaR_bundlekey(const_cast<LuauObject*>(object));
 }
 
-// Luwu collections: the slot of the entry `offset` places from the front of a `Vec` or `VecDeque`
-LUAU_FORCEINLINE TValue* luaR_storageentry(LuauStorage* storage, uint32_t offset)
+// Luwu collections: the address of slot `slot` (not an entry's position: see luaR_storageslot)
+LUAU_FORCEINLINE char* luaR_slotaddress(LuauStorage* storage, uint32_t slot)
+{
+    return reinterpret_cast<char*>(storage->items) + (size_t(slot) << storage->slotshift);
+}
+
+// Luwu collections: the slot of the entry `offset` places from the front of a `Vec` or `VecDeque`, which may be past the
+// last entry
+LUAU_FORCEINLINE uint32_t luaR_storageslot(const LuauStorage* storage, uint32_t offset)
+{
+    LUAU_ASSERT(offset < storage->capacity);
+    return (storage->head + offset) & (storage->capacity - 1);
+}
+
+// Luwu collections: copies the entry `offset` places from the front to `out`. A payload gets the block's element tag.
+LUAU_FORCEINLINE void luaR_storageread(LuauStorage* storage, uint32_t offset, TValue* out)
 {
     LUAU_ASSERT(offset < storage->count);
-    return &storage->items[(storage->head + offset) & (storage->capacity - 1)];
+    const char* slot = luaR_slotaddress(storage, luaR_storageslot(storage, offset));
+    switch (storage->slotshift)
+    {
+    case LUAR_SLOT_PAYLOAD:
+        memcpy(&out->value, slot, sizeof(out->value.gc));
+        out->tt = storage->elementtag;
+        break;
+    default:
+        LUAU_ASSERT(storage->slotshift == LUAR_SLOT_TVALUE);
+        // note: a plain copy, since setobj needs lgc.h
+        *out = *reinterpret_cast<const TValue*>(slot);
+        break;
+    }
+}
+
+// Luwu collections: stores `value`, which has the element type, in slot `slot`. The caller runs the GC barrier.
+LUAU_FORCEINLINE void luaR_storagewrite(LuauStorage* storage, uint32_t slot, const TValue* value)
+{
+    char* address = luaR_slotaddress(storage, slot);
+    switch (storage->slotshift)
+    {
+    case LUAR_SLOT_PAYLOAD:
+        memcpy(address, &value->value, sizeof(value->value.gc));
+        break;
+    default:
+        LUAU_ASSERT(storage->slotshift == LUAR_SLOT_TVALUE);
+        *reinterpret_cast<TValue*>(address) = *value;
+        break;
+    }
+}
+
+// Luwu collections: the string in the payload slot `slot` of a block of strings
+LUAU_FORCEINLINE TString* luaR_slotstring(LuauStorage* storage, uint32_t slot)
+{
+    LUAU_ASSERT(storage->slotshift == LUAR_SLOT_PAYLOAD && storage->elementtag == LUA_TSTRING);
+    TString* string;
+    memcpy(&string, luaR_slotaddress(storage, slot), sizeof(string));
+    return string;
 }
 
 // Luwu collections: one step of a loop over a `Vec` or `VecDeque`, the case of luaR_collectionnext that FORGLOOP runs
@@ -628,8 +679,7 @@ LUAU_FORCEINLINE bool luaR_storagenext(lua_State* L, LuauObject* container, StkI
     // Like a table loop's index, so native code can update only the low 32 bits
     setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(visited + 1)), LU_TAG_ITERATOR);
     setnvalue(ra + 3, double(visited + 1));
-    // note: a plain copy, since setobj2s needs lgc.h
-    *(ra + 4) = *luaR_storageentry(storage, visited);
+    luaR_storageread(storage, visited, ra + 4);
     return true;
 }
 
