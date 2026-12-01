@@ -435,6 +435,34 @@ do
     end, "OrderedMap changed while it was being sorted")
 end
 
+-- a comparator that adds a key and removes another keeps the count but still changes the map
+do
+    const map = collections.OrderedMap()
+    for i = 1, 4 do
+        map:set(i, i)
+    end
+
+    local changed = false
+    raises(function()
+        map:sort(function(a, b)
+            if not changed then
+                changed = true
+                map:set("added", 0)
+                map:remove(1)
+            end
+            return (a or 0) < (b or 0)
+        end)
+    end, "OrderedMap changed while it was being sorted")
+
+    map:remove(2)
+    map:remove("added")
+    assert(#map == 2)
+    for position = 1, #map do
+        const key = map:at(position)
+        assert(map:index(key) == position)
+    end
+end
+
 -- removed entries free their ids for new keys
 do
     const map = collections.OrderedMap()

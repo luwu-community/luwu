@@ -1062,17 +1062,23 @@ static int orderedmapsort(lua_State* L)
     luaL_checktype(L, 2, LUA_TFUNCTION);
     uint32_t count = omnumber(map, OM_COUNT);
 
-    // The comparator can change the map, so the ids are sorted in a copy the stack keeps alive
-    Buffer* work = luaB_newbuffer(L, size_t(count) * 2 * sizeof(uint32_t));
+    // The comparator can change the map, so the ids are sorted in a copy the stack keeps alive, next to the order they
+    // started in
+    Buffer* work = luaB_newbuffer(L, size_t(count) * 3 * sizeof(uint32_t));
     luaC_threadbarrier(L);
     setbufvalue(L, L->top, work);
     incr_top(L);
 
     uint32_t* ids = reinterpret_cast<uint32_t*>(work->data);
+    uint32_t* original = ids + 2 * size_t(count);
     memcpy(ids, omids(map, OM_ORDER), count * sizeof(uint32_t));
+    memcpy(original, ids, count * sizeof(uint32_t));
     omsortids(L, map, ids, ids + count, count);
 
-    if (omnumber(map, OM_COUNT) != count)
+    // Writing back a permutation of ids the map no longer holds would leave stale positions behind. A comparator that
+    // adds one key and removes another keeps the count the same, so the order itself is compared.
+    bool unchanged = omnumber(map, OM_COUNT) == count && memcmp(omids(map, OM_ORDER), original, count * sizeof(uint32_t)) == 0;
+    if (!unchanged)
         luaL_error(L, "OrderedMap changed while it was being sorted");
 
     memcpy(omids(map, OM_ORDER), ids, count * sizeof(uint32_t));
