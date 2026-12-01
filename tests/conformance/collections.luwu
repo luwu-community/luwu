@@ -1102,4 +1102,28 @@ do
     end, "buffer needs a Vec of numbers or strings, not one of tables")
 end
 
+-- positions out of an integer's range, and NaN, are refused before they're converted
+do
+    const pair = bundle.pack(1, 2)
+    raises(function()
+        bundle.unpack(pair, 1e300)
+    end, "range 1e+300 to nil is out of range 1 to 2")
+    raises(function()
+        bundle.unpack(pair, 0 / 0)
+    end, "is out of range 1 to 2")
+    const vec = collections.Vec(1, 2)
+    assert(vec:get(1e300) == nil and vec:get(-1e300) == nil and vec:get(0 / 0) == nil)
+
+    const iterate = class.of(pair).__iter
+    assert(select("#", iterate(pair, 1e300)) == 0)
+    assert(select("#", iterate(pair, 0 / 0)) == 0)
+
+    raises(function()
+        class.of(pair).__lt(pair)
+    end, "missing argument #2")
+    raises(function()
+        class.of(pair).__eq(pair)
+    end, "missing argument #2")
+end
+
 return "OK"

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -96,10 +97,11 @@ static void addshowntop(luaL_Strbuf* b)
     luaL_addvalue(b);
 }
 
-// Whether `position` is a whole number from 1 to `last`
+// Whether `position` is a whole number from 1 to `last`. The range is checked first: converting a number out of an
+// integer's range is undefined.
 static bool isposition(double position, uint32_t last)
 {
-    return position == double(int64_t(position)) && position >= 1 && position <= double(last);
+    return position >= 1 && position <= double(last) && position == floor(position);
 }
 
 static l_noret positionoutofrange(lua_State* L, const char* position, uint32_t last)
@@ -361,9 +363,14 @@ static void checkrange(lua_State* L, int idx, int size, int* first, int* last)
 {
     double from = luaL_optnumber(L, idx, 1);
     double to = luaL_optnumber(L, idx + 1, size);
-    bool whole = from == double(int64_t(from)) && to == double(int64_t(to));
-    if (!whole || from < 1 || to > size || to < from - 1)
+    // checked before converting, which is undefined for a number out of an int's range
+    bool inrange = from >= 1 && to <= size && to >= from - 1;
+    if (!inrange || from != floor(from) || to != floor(to))
+    {
+        // an absent `j` would otherwise show the `i` pushed above it
+        lua_settop(L, idx + 1);
         luaL_error(L, "range %s to %s is out of range 1 to %d", pushshown(L, idx), pushshown(L, idx + 1), size);
+    }
     *first = int(from);
     *last = int(to);
 }
@@ -388,6 +395,8 @@ template<int Class>
 static int bundleeq(lua_State* L)
 {
     LuauObject* bundle = checkbundle<Class>(L, "__eq");
+    // a script can call the metamethod it read from the class with one argument
+    luaL_checkany(L, 2);
     const TValue* other = L->base + 1;
 
     // the VM calls `__eq` even for the same object, and a bundle can hold the same nested bundle many times over
@@ -423,6 +432,7 @@ template<int Class, bool OrEqual>
 static int bundlecompare(lua_State* L)
 {
     LuauObject* bundle = checkbundle<Class>(L, OrEqual ? "__le" : "__lt");
+    luaL_checkany(L, 2);
     const TValue* other = L->base + 1;
     bool comparable = ttisobject(other) && luaR_isbundle(objectvalue(other)) && objectvalue(other)->numberofmembers == bundle->numberofmembers;
     if (!comparable || luaR_bundletooheavy(bundle) || luaR_bundletooheavy(objectvalue(other)))
@@ -488,9 +498,10 @@ static int bundleiter(lua_State* L)
     }
 
     double position = lua_isnil(L, 2) ? 1 : luaL_checknumber(L, 2) + 1;
-    int index = int(position);
-    if (index != position || index < 1 || uint32_t(index) > bundle->numberofmembers)
+    if (!isposition(position, bundle->numberofmembers))
         return 0;
+
+    int index = int(position);
 
     lua_pushnumber(L, position);
     luaA_pushvalue(L, &luaR_members(bundle)[index - 1]);
