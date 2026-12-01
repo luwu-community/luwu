@@ -116,7 +116,11 @@ bool hasBreak(AstStat* node)
 }
 
 // returns the last statement before the block exits, or nullptr if the block never exits
-const AstStat* getFallthrough(const AstStat* node, const NeverReturningCalls* neverReturningCalls)
+const AstStat* getFallthrough(
+    const AstStat* node,
+    const NeverReturningCalls* neverReturningCalls,
+    const DenseHashSet<const AstStat*>* exhaustiveStatements
+)
 {
     if (const AstStatBlock* stat = node->as<AstStatBlock>())
     {
@@ -125,26 +129,30 @@ const AstStat* getFallthrough(const AstStat* node, const NeverReturningCalls* ne
 
         for (size_t i = 0; i < stat->body.size - 1; ++i)
         {
-            if (getFallthrough(stat->body.data[i], neverReturningCalls) == nullptr)
+            if (getFallthrough(stat->body.data[i], neverReturningCalls, exhaustiveStatements) == nullptr)
                 return nullptr;
         }
 
-        return getFallthrough(stat->body.data[stat->body.size - 1], neverReturningCalls);
+        return getFallthrough(stat->body.data[stat->body.size - 1], neverReturningCalls, exhaustiveStatements);
     }
     else if (const AstStatIf* stat = node->as<AstStatIf>())
     {
-        if (const AstStat* thenf = getFallthrough(stat->thenbody, neverReturningCalls))
+        if (const AstStat* thenf = getFallthrough(stat->thenbody, neverReturningCalls, exhaustiveStatements))
             return thenf;
 
         if (stat->elsebody)
         {
-            if (const AstStat* elsef = getFallthrough(stat->elsebody, neverReturningCalls))
+            if (const AstStat* elsef = getFallthrough(stat->elsebody, neverReturningCalls, exhaustiveStatements))
                 return elsef;
 
             return nullptr;
         }
         else
         {
+            // Luwu exhaustive fallthrough: the conditions cover every value, so no path skips every branch
+            if (exhaustiveStatements && exhaustiveStatements->contains(stat))
+                return nullptr;
+
             return stat;
         }
     }
@@ -180,7 +188,7 @@ const AstStat* getFallthrough(const AstStat* node, const NeverReturningCalls* ne
                 return nullptr;
         }
 
-        if (getFallthrough(stat->body, neverReturningCalls) == nullptr)
+        if (getFallthrough(stat->body, neverReturningCalls, exhaustiveStatements) == nullptr)
             return nullptr;
 
         return node;

@@ -127,6 +127,79 @@ struct LocalAssignmentFinder : AstVisitor
     }
 };
 
+// Luwu exhaustive fallthrough: adds to `branches` each statement that `getFallthrough` can hand back for `stat` because
+// it may run none of its branches. An `if` without an `else` maps to the `if` that starts its `elseif` chain, which is
+// `chainHead` when `stat` is an `elseif`.
+static void findTailBranches(const AstStat* stat, const AstStatIf* chainHead, DenseHashMap<const AstStat*, const AstStatIf*>& branches)
+{
+    if (const AstStatBlock* block = stat->as<AstStatBlock>())
+    {
+        if (block->body.size != 0)
+            findTailBranches(block->body.data[block->body.size - 1], nullptr, branches);
+    }
+    else if (const AstStatIf* ifStatement = stat->as<AstStatIf>())
+    {
+        const AstStatIf* head = chainHead ? chainHead : ifStatement;
+        findTailBranches(ifStatement->thenbody, nullptr, branches);
+
+        if (!ifStatement->elsebody)
+            branches[ifStatement] = head;
+        else if (ifStatement->elsebody->is<AstStatIf>())
+            findTailBranches(ifStatement->elsebody, head, branches);
+        else
+            findTailBranches(ifStatement->elsebody, nullptr, branches);
+    }
+    else if (const AstStatRepeat* repeat = stat->as<AstStatRepeat>())
+    {
+        findTailBranches(repeat->body, nullptr, branches);
+    }
+}
+
+// Luwu exhaustive fallthrough: the locals a condition tests directly. A local only read through a field (`t.kind`) or
+// inside a function doesn't count.
+struct TestedLocalFinder : AstVisitor
+{
+    std::vector<const AstExprLocal*> locals;
+
+    bool visit(AstExprLocal* node) override
+    {
+        locals.push_back(node);
+        return false;
+    }
+
+    bool visit(AstExprIndexName* node) override
+    {
+        return false;
+    }
+
+    bool visit(AstExprIndexExpr* node) override
+    {
+        return false;
+    }
+
+    bool visit(AstExprFunction* node) override
+    {
+        return false;
+    }
+};
+
+// Luwu exhaustive fallthrough: the locals the conditions of an `elseif` chain test, from `head` to the `if` without an `else`
+static std::vector<DefId> chainTestedLocals(const DataFlowGraph& dfg, const AstStatIf* head)
+{
+    TestedLocalFinder finder;
+    for (const AstStatIf* link = head; link; link = link->elsebody ? link->elsebody->as<AstStatIf>() : nullptr)
+        link->condition->visit(&finder);
+
+    std::vector<DefId> tested;
+    for (const AstExprLocal* local : finder.locals)
+    {
+        if (std::optional<DefId> def = dfg.getDefOptional(local))
+            tested.push_back(*def);
+    }
+
+    return tested;
+}
+
 // The `require(...)` call that `local` is declared with by a statement of `block`, if it is
 static const AstExprCall* requireInitializer(AstStatBlock* block, const AstLocal* local)
 {
@@ -2385,6 +2458,12 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatIf* ifState
 
         ScopePtr elseScope = childScope(ifStatement->elsebody ? ifStatement->elsebody : ifStatement, scope);
         applyRefinements(elseScope, ifStatement->elseLocation.value_or(ifStatement->condition->location), refinementArena.negation(refinement));
+
+        if (!ifStatement->elsebody)
+        {
+            if (const AstStatIf* const* head = tailBranches.find(ifStatement))
+                recordSkipPathTypes(elseScope, ifStatement, chainTestedLocals(*dfg, *head));
+        }
 
         ControlFlow thencf = visit(thenScope, ifStatement->thenbody);
         ControlFlow elsecf = ControlFlow::None;
@@ -5055,10 +5134,22 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
 void ConstraintGenerator::checkFunctionBody(const ScopePtr& scope, AstExprFunction* fn)
 {
+    findTailBranches(fn->body, nullptr, tailBranches);
+
     // If it is possible for execution to reach the end of the function, the return type must be compatible with ()
     ControlFlow cf = visitBlockWithoutChildScope(scope, fn->body);
     if (cf == ControlFlow::None)
         addConstraint(scope, fn->location, PackSubtypeConstraint{builtinTypes->emptyTypePack, scope->returnType});
+}
+
+void ConstraintGenerator::recordSkipPathTypes(const ScopePtr& skipScope, const AstStat* statement, const std::vector<DefId>& tested)
+{
+    std::vector<TypeId>& types = module->skipPathTypes[statement];
+    for (DefId def : tested)
+    {
+        if (std::optional<TypeId> ty = skipScope->lookup(def))
+            types.push_back(*ty);
+    }
 }
 
 TypeId ConstraintGenerator::resolveReferenceType(

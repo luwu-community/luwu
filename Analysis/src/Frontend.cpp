@@ -1260,6 +1260,7 @@ void Frontend::checkBuildQueueItem(BuildQueueItem& item)
         module->astResolvedTypes.clear();
         module->astResolvedTypePacks.clear();
         module->astCompoundAssignResultTypes.clear();
+        module->skipPathTypes.clear();
         module->astScopes.clear();
         module->upperBoundContributors.clear();
         module->scopes.clear();
@@ -1596,6 +1597,22 @@ struct InternalTypeFinder : TypeOnceVisitor
     }
 };
 
+// Luwu exhaustive fallthrough: an `if` whose skip path gives a local an uninhabited type can't skip every branch
+static void findExhaustiveStatements(Module& module, Normalizer& normalizer)
+{
+    for (const auto& [stat, types] : module.skipPathTypes)
+    {
+        for (TypeId ty : types)
+        {
+            if (normalizer.isInhabited(follow(ty)) == NormalizationResult::False)
+            {
+                module.exhaustiveStatements.insert(stat);
+                break;
+            }
+        }
+    }
+}
+
 ModulePtr check(
     const SourceModule& sourceModule,
     Mode mode,
@@ -1761,6 +1778,8 @@ ModulePtr check(
     }
     else
     {
+        findExhaustiveStatements(*module, normalizer);
+
         try
         {
             switch (mode)

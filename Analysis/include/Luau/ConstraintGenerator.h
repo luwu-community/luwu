@@ -148,6 +148,11 @@ struct ConstraintGenerator
     // global: see the comment there.
     DenseHashSet<AstName> classGlobalNames{AstName{}};
 
+    // Luwu exhaustive fallthrough: each statement that can end a function's body by running none of its branches. An
+    // `if` without an `else` maps to the `if` that starts its `elseif` chain. Only these record their skip path's types
+    // (Module::skipPathTypes).
+    DenseHashMap<const AstStat*, const AstStatIf*> tailBranches{nullptr};
+
     NotNull<const DataFlowGraph> dfg;
     RefinementArena refinementArena;
 
@@ -455,6 +460,10 @@ private:
      * @param fn the function expression to check.
      */
     void checkFunctionBody(const ScopePtr& scope, AstExprFunction* fn);
+
+    // Luwu exhaustive fallthrough: records in Module::skipPathTypes the types that `tested` have in `skipScope`, the
+    // scope where `statement` runs none of its branches
+    void recordSkipPathTypes(const ScopePtr& skipScope, const AstStat* statement, const std::vector<DefId>& tested);
 
     // Specializations of 'resolveType' below
     TypeId resolveReferenceType(const ScopePtr& scope, AstType* ty, AstTypeReference* ref, bool inTypeArguments, bool replaceErrorWithFresh);
