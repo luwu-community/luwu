@@ -128,6 +128,8 @@ struct ConstraintGenerator
     // whole value (or a declaration's or assignment's value) is such an expression applies it to the code after it
     // (applyOrLeaveRefinements).
     DenseHashMap<const AstExpr*, RefinementId> orLeaveRefinements{nullptr};
+    // Luwu ok operators: the ok part of the left side of each `x ? <leave>`, which `x` has once the guard passes
+    DenseHashMap<const AstExprOkCoalesce*, TypeId> okLeaveTypes{nullptr};
     void applyOrLeaveRefinements(const ScopePtr& scope, const AstArray<AstExpr*>& values);
 
     // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): the comprehensions being checked, innermost last. The
@@ -274,9 +276,6 @@ struct ConstraintGenerator
     DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
     // Luwu Destructuring (rfcs/destructuring.md): locals bindImportedTypes gave an imported type
     DenseHashSet<const AstLocal*> importedTypeLocals{nullptr};
-    // Luwu Traits (rfcs/classes/traits.md): a trait's class methods only the traits needing it get (`inherit(traits)` without
-    // `classes`), whose `Self` is `trait<Trait>` (TraitInfo::implementorTrait)
-    DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
 
     DcrLogger* logger;
 
@@ -645,6 +644,7 @@ private:
     Inference check(const ScopePtr& scope, AstExprUnary* unary);
     Inference check(const ScopePtr& scope, AstExprPop* pop);
     Inference check(const ScopePtr& scope, AstExprBinary* binary, std::optional<TypeId> expectedType);
+    RefinementId bundleSizeRefinement(const ScopePtr& scope, AstExprBinary* binary);
     Inference checkAstExprBinary(
         const ScopePtr& scope,
         const Location& location,
@@ -668,6 +668,7 @@ private:
     // Luwu ok operators: the part of `ty` that's ok (`ok`), or the part that isn't. `nil`, `none` and values whose
     // `__ok` is `false` aren't ok. A value whose `__ok` is a function or a `boolean` can be either.
     TypeId refineOk(const ScopePtr& scope, const Location& location, TypeId ty, bool ok);
+    TypeId narrowOkMatchSubject(const ScopePtr& scope, AstExprMatch* match);
     Inference check(const ScopePtr& scope, AstExprTable* expr, std::optional<TypeId> expectedType);
     std::tuple<TypeId, TypeId, RefinementId> checkBinary(
         const ScopePtr& scope,
@@ -740,6 +741,14 @@ private:
         std::optional<LiteralCheck> check;
     };
     ResolvedAnnotation resolveLiteralCheckAnnotation(const ScopePtr& scope, AstType* annotation, bool inTypeArguments, bool replaceErrorWithFresh);
+    // A local's annotation, resolved once: an element of a positional pattern on a `.(...)` value has it resolved
+    // early, for the bundle's expected type (expectedBundleType)
+    ResolvedAnnotation resolveLocalAnnotation(const ScopePtr& scope, AstLocal* local);
+    DenseHashMap<AstLocal*, ResolvedAnnotation> bundleElementAnnotations{nullptr};
+    std::optional<TypeId> expectedBundleType(const ScopePtr& scope, AstStatLocal* statLocal);
+    // The element annotations of the positional pattern a `.(...)` value is destructured by: each value's expected type
+    DenseHashMap<const AstExprCall*, std::vector<std::optional<TypeId>>> dotPositionalElementTypes{nullptr};
+    void expectDotPositionalElements(AstExpr* expr, const std::vector<std::optional<TypeId>>& elements);
     // Luwu literal types: an alias of a union with a literal member (`type Length = CssLength | Token | number`), as
     // resolveLiteralCheckAnnotation resolves the union written out
     std::optional<ResolvedAnnotation> literalUnionOfType(TypeId ty);

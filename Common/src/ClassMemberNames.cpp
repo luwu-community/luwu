@@ -43,6 +43,10 @@ const ClassMemberName kNames[] = {
     {"__concat", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, other)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
     {"__call", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self, ...)", ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Public},
     {"__iter", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self)", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
+    // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `<+` and `<-` call these. Completion leaves them out while
+    // the operators are behind a Debug flag.
+    {"__push", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Anything, false, ClassMemberNameAccess::Public},
+    {"__pop", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, nullptr, ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
     // Luwu Integers (rfcs/integers.md): `integer.cast` and calling a mode convert a value through it, so it isn't a tag method
     {"__tointeger", ClassMemberNameKind::Metamethod, kBoth, ClassMemberNamePlacement::Shared, kNoPlacement, false, "(self): integer", ClassMemberNameReturn::Value, false, ClassMemberNameAccess::Public},
 
