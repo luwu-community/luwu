@@ -6,6 +6,8 @@
 #include "lgc.h"
 #include "lmem.h"
 
+#include "Luau/StringHash.h"
+
 #include <string.h>
 
 LUAU_FASTFLAG(LuwuExternalString)
@@ -43,6 +45,13 @@ unsigned int luaS_hash(const char* str, size_t len)
         h ^= (h << 5) + (h >> 2) + (uint8_t)str[i - 1];
 
     return h;
+}
+
+// Luwu: the hash `g` gives a string: Luau::fastStringHash under LuwuFastStringHash, which the VM reads when it's created,
+// or luaS_hash. Upstream calls luaS_hash everywhere.
+static unsigned int hashstring(global_State* g, const char* str, size_t len)
+{
+    return g->faststringhash ? Luau::fastStringHash(str, len) : luaS_hash(str, len);
 }
 
 void luaS_resize(lua_State* L, int newsize)
@@ -117,7 +126,7 @@ TString* luaS_bufstart(lua_State* L, size_t size)
 
 TString* luaS_buffinish(lua_State* L, TString* ts)
 {
-    unsigned int h = luaS_hash(ts->data, ts->len);
+    unsigned int h = hashstring(L->global, ts->data, ts->len);
     stringtable* tb = &L->global->strt;
     int bucket = lmod(h, tb->size);
 
@@ -169,7 +178,7 @@ static TString* findstr(global_State* g, const char* str, size_t l, unsigned int
 
 TString* luaS_newlstr(lua_State* L, const char* str, size_t l)
 {
-    unsigned int h = luaS_hash(str, l);
+    unsigned int h = hashstring(L->global, str, l);
     TString* el = findstr(L->global, str, l, h);
     return el ? el : newlstr(L, str, l, h);
 }
@@ -195,7 +204,7 @@ void luaS_newlstrbatch(lua_State* L, const char* const* data, const size_t* lens
     unsigned int hashes[LUAS_BATCH];
     for (int i = 0; i < n; i++)
     {
-        hashes[i] = luaS_hash(data[i], lens[i]);
+        hashes[i] = hashstring(L->global, data[i], lens[i]);
         prefetchline(&tb->hash[lmod(hashes[i], tb->size)]);
     }
 
@@ -223,7 +232,7 @@ TString* luaS_newexternallstr(lua_State* L, const char* str, size_t l, void* use
         luaM_toobig(L, "external string too big", MAXSSIZE);
     }
 
-    unsigned int h = luaS_hash(str, l);
+    unsigned int h = hashstring(L->global, str, l);
     for (TString* el = L->global->strt.hash[lmod(h, L->global->strt.size)]; el != NULL; el = el->next)
     {
         if (el->len == l && (memcmp(str, getstr(el), l) == 0))

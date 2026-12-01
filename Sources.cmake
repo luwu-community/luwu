@@ -4,6 +4,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/Bytecode.h
     Common/include/Luau/BytecodeUtils.h
     Common/include/Luau/BytecodeWire.h
+    Common/include/Luau/StringHash.h
     Common/include/Luau/DenseHash.h
     Common/include/Luau/ExperimentalFlags.h
     Common/include/Luau/HashUtil.h

@@ -2,6 +2,7 @@
 #include "Luau/BytecodeBuilder.h"
 
 #include "Luau/BytecodeUtils.h"
+#include "Luau/StringHash.h"
 #include "Luau/StringUtils.h"
 
 #include <algorithm>
@@ -12,6 +13,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAGVARIABLE(LuauVirtualBcBuilder)
+LUAU_FASTFLAG(LuwuFastStringHash)
 
 namespace Luau
 {
@@ -1332,6 +1334,11 @@ uint32_t BytecodeBuilder::getStringHash(StringRef key)
     // it doesn't really matter on long identifiers.
     const char* str = key.data;
     size_t len = key.length;
+
+    // Luwu: under LuwuFastStringHash the VM hashes strings with Luau::fastStringHash, whose code both include. The hashes
+    // the compiler writes are slot hints the VM checks, so bytecode compiled under either setting runs under both.
+    if (FFlag::LuwuFastStringHash)
+        return fastStringHash(str, len);
 
     unsigned int h = unsigned(len);
 
