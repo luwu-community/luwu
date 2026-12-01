@@ -549,7 +549,8 @@ print((10 - v).x) -- v:__rsub(10)
 The left operand's operator always comes first. Because `a * b` calls `a`'s `__mul` whenever `a` has one, an operation between two objects
 of the same class never reaches `__rmul`. `b:__rmul(a)` runs only when `a` has no `__mul`. When `b`'s class has no `__rmul` either, `b`'s
 `__mul` gets the operands in their written order just as a metatable's `__mul` would. Only an operator written without `self`
-(`function __mul(lhs, rhs)`) can take that call.
+(`function __mul(lhs, rhs)`) can take that call. For a `__mul` with `self`, the VM raises an error naming the missing reflected operator
+instead: `Vec2 doesn't support number * Vec2 (no __rmul)`.
 
 Traits can define reflected operators too. Tables and userdata can't: a metatable's `__rmul` is an ordinary field that no operator calls.
 

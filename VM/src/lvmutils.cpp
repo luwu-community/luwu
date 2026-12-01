@@ -427,7 +427,14 @@ static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId re
     }
 
     if (ttisnil(tm))
+    {
         tm = luaT_gettmbyobj(L, p2, event); // try second operand
+
+        // Luwu Classes (rfcs/classes): a method with `self` would raise about `p1` as `self`. What's missing is the
+        // reflected operator.
+        if (rightMayReflect && luaR_methodchecksself(tm))
+            luaG_noreflectederror(L, p1, p2, event);
+    }
     if (ttisnil(tm))
         return 0;
     callTMres(L, res, tm, p1, p2);
