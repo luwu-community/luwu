@@ -16,6 +16,7 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 
 namespace
 {
@@ -540,6 +541,30 @@ local d = math.maxinteger
     // A Lua module gets the LuaIntegerUse lint instead
     CheckResult lua = check("game/c", Language::Lua);
     LUAU_REQUIRE_NO_ERRORS(lua);
+}
+
+// `concat` takes a Vec or VecDeque of integers of any mode, and `buffer` one of sized integers: an `int` can be a bigint
+TEST_CASE_FIXTURE(IntegersFixture, "collections_of_integers_concat_and_give_buffers")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+
+    CheckResult result = check(R"(
+local bytes = collections.Vec(1u8, 2u8)
+local text: string = bytes:concat(",")
+local view: buffer = bytes:buffer()
+local words = collections.VecDeque(3i32)
+local joined: string = words:concat()
+local ints = collections.Vec(1int)
+local digits: string = ints:concat()
+local nobytes = ints:buffer()
+local tables = collections.Vec({})
+local nothing = tables:concat()
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+    CHECK(mentions(result.errors[0], "Vec<u8>"));
+    CHECK_EQ(result.errors[1].location.begin.line, 10);
 }
 
 TEST_SUITE_END();

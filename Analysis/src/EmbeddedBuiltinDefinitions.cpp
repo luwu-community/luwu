@@ -988,6 +988,27 @@ std::string getCollectionsDefinitionSource()
         LUAU_ASSERT(at != std::string::npos);
         source.replace(at, bundleInit.size(), "public function __init(self)");
     }
+
+    // Luwu Integers (rfcs/integers.md): `concat` takes containers of integers too, and `buffer` containers of sized ones
+    // (an `int` can be a bigint). The `integer` type is there only with the library. A container's type parameter is
+    // invariant, so each mode is listed.
+    if (integerLibraryEnabled())
+    {
+        for (const char* container : {"Vec", "VecDeque"})
+        {
+            for (const char* method : {"concat", "buffer"})
+            {
+                const std::string self = std::string(method) + "(self: " + container + "<string> | " + container + "<number>";
+                std::string withIntegers = self;
+                for (int mode = strcmp(method, "buffer") == 0 ? 1 : 0; mode < kIntegerModeCount; mode++)
+                    withIntegers += std::string(" | ") + container + "<integer<\"" + integerModeSuffix(IntegerMode(mode)) + "\">>";
+
+                size_t at = source.find(self);
+                LUAU_ASSERT(at != std::string::npos);
+                source.replace(at, self.size(), withIntegers);
+            }
+        }
+    }
     return source;
 }
 
