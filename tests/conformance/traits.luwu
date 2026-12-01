@@ -2527,4 +2527,36 @@ end
 
 assert(3 * Scaled(4) == 12)
 
+-- a class's value of a trait's scoped field on the class is computed with its other fields on the class value, in
+-- declaration order, so it can read them; one read before its value is computed is nil
+trait Shelved
+    public scoped static registry = "trait registry"
+    public scoped shared ledger = "trait ledger"
+    public scoped static const code = "trait code"
+end
+
+class Pantry implements Shelved
+    static prefix = "shelf"
+    static early = Pantry:Shelved.ledger
+    shared Shelved.ledger = `{Pantry.prefix} ledger`
+    static Shelved.registry = `{Pantry.prefix} registry`
+    static Shelved.code = Pantry:Shelved.registry
+    static late = Pantry:Shelved.ledger
+end
+
+assert(Pantry.early == nil and Pantry.late == "shelf ledger")
+assert(Pantry:Shelved.ledger == "shelf ledger" and Pantry:Shelved.registry == "shelf registry" and Pantry:Shelved.code == "shelf registry")
+assert(not pcall(function() Pantry:Shelved.code = "other" end))
+
+-- running the class statement again computes the values again
+local makerack = loadstring([[
+    local Shelved, prefix = ...
+    class Rack implements Shelved
+        static Shelved.registry = prefix
+    end
+    return Rack
+]])
+
+assert(makerack(Shelved, "a"):Shelved.registry == "a" and makerack(Shelved, "b"):Shelved.registry == "b")
+
 return 'OK'

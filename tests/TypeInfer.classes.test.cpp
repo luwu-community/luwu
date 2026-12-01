@@ -7971,6 +7971,78 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_of_presized_sub_and_find_are_typ
     checkTypewriting(*this, "", "local letters = collections.Vec.of(types.string, \"a\")\nprint(letters:sub(1, 1):find(\"a\"))", after);
 }
 
+// Luwu collections: `sum`, `min` and `max` take a container of numbers, `sub` needs its first position, and the other
+// methods keep the element type
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_number_methods_and_element_typed_methods")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local numbers = collections.Vec.from({ 1, 2, 3 })
+        local total = numbers:sum(1, 2) + numbers:min() + numbers:max()
+        local words = collections.VecDeque.of(types.string, "a", "b")
+        words:sum()
+        words:sub()
+        local copy = words:clone()
+        local list = words:table()
+        local first, second = words:unpack()
+        local removed = words:swapremove(1)
+        local back = numbers:back()
+        local has = words:contains("a")
+        local n = words:count("a", 1)
+        words:fill("x")
+        words:resize(4, "y")
+        words:dedupe()
+        words:swap(1, 2)
+        local header = numbers:startswith(collections.Vec.of(types.number, 1, 2)) and numbers:endswith(numbers)
+            and words:equals(collections.VecDeque.of(types.string, "a"))
+        local at = numbers:find(collections.Vec.of(types.number, 2, 3))
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 5);
+    CHECK_EQ(result.errors[1].location.begin.line, 6);
+    CHECK_EQ(toString(requireType("numbers")), "Vec<number>");
+    CHECK_EQ(toString(requireType("total")), "number");
+    CHECK_EQ(toString(requireType("copy")), "VecDeque<string>");
+    CHECK_EQ(toString(requireType("list")), "{string}");
+    CHECK_EQ(toString(requireType("second")), "string");
+    CHECK_EQ(toString(requireType("removed")), "string");
+    CHECK_EQ(toString(requireType("back")), "number?");
+    CHECK_EQ(toString(requireType("has")), "boolean");
+    CHECK_EQ(toString(requireType("n")), "number");
+    CHECK_EQ(toString(requireType("header")), "boolean");
+    CHECK_EQ(toString(requireType("at")), "number?");
+
+    // values go through `insert`, and needles and spliced items are containers of the receiver's class, never lists
+    CheckResult exact = check(R"(
+        --!strict
+        local numbers = collections.Vec.of(types.number, 1, 2)
+        numbers:insert(1, { 3 })
+        numbers:splice(collections.Vec.of(types.number, 3), 1)
+        numbers:splice(collections.VecDeque.of(types.number, 4), 1, 1)
+        numbers:splice({ 3 }, 1)
+        numbers:startswith({ 1 })
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(4, exact);
+    CHECK_EQ(exact.errors[0].location.begin.line, 3);
+    CHECK_EQ(exact.errors[1].location.begin.line, 5);
+    CHECK_EQ(exact.errors[2].location.begin.line, 6);
+    CHECK_EQ(exact.errors[3].location.begin.line, 7);
+
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
+    checkTypewriting(*this, "local numbers = collections.Vec.from({ 1, 2 })\n", "print(numbers:sum(1, 2), numbers:clone():max())", after);
+}
+
 // The instantiations in the builtin definitions (`concat`'s `self: Vec<string> | Vec<number>`) build their members on
 // first read, after the builtin arena is frozen
 TEST_CASE_FIXTURE(BuiltinsFixture, "builtin_instantiations_build_their_members_after_the_arena_is_frozen")
@@ -8055,10 +8127,10 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_constructors_type_their_elements
         --!strict
         local list = collections.Vec(1, 2, 3)
         list:push(4, 5)
-        list:extend({ 6, 7 })
+        list:absorb({ 6, 7 })
         local queue = collections.VecDeque("a", "b")
         queue:pushfront("y", "z")
-        queue:extend({ "c" })
+        queue:absorb({ "c" })
         local map = collections.OrderedMap(bundle.pack("a", 1), bundle.pack("b", 2))
         local listed = collections.OrderedMap({ bundle.pack(true, "x") })
         local value = map:get("a")

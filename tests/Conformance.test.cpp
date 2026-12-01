@@ -8542,3 +8542,104 @@ TEST_CASE("BundleCApi")
     );
     CHECK(tooMany == "lua_packbundle: a bundle holds at most 1024 values, but got 1025");
 }
+
+// Luwu collections: a host writes entries straight into a `Vec`'s storage and reads them through a view that a later
+// change doesn't touch
+TEST_CASE("CollectionsHostCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    SUBCASE("lua_newvec gives storage the host fills, and Luwu code reads it")
+    {
+        double* numbers = static_cast<double*>(lua_newvec(L, LUA_VECNUMBER, 1000));
+        REQUIRE(numbers);
+        for (int i = 0; i < 1000; i++)
+            numbers[i] = i + 1;
+        lua_setveccount(L, -1, 1000);
+        lua_setglobal(L, "numbers");
+
+        REQUIRE(runNativeClassSource(L, "numbers:push(1001) return numbers:sum(), #numbers, typeof(numbers), numbers.type == types.number", 4) == LUA_OK);
+        CHECK(lua_tonumber(L, -4) == 1001 * 1002 / 2);
+        CHECK(lua_tonumber(L, -3) == 1001);
+        CHECK(strcmp(lua_tostring(L, -2), "vec") == 0);
+        CHECK(lua_toboolean(L, -1));
+
+        CHECK(lua_newvec(L, 99, 4) == nullptr);
+        CHECK(lua_newvec(L, LUA_VECNUMBER, -1) == nullptr);
+    }
+
+    SUBCASE("lua_vecdata appends to a container, a wrapped VecDeque included")
+    {
+        const char* source = R"(
+            local ring = collections.VecDeque()
+            for i = 1, 6 do ring:pushback(i) end
+            for _ = 1, 3 do ring:popfront() end
+            for i = 7, 9 do ring:pushback(i) end
+            ring:pushfront(3)
+            return ring, collections.Vec("a"), collections.Vec()
+        )";
+        REQUIRE(runNativeClassSource(L, source, 3) == LUA_OK);
+
+        int count = 0;
+        double* numbers = static_cast<double*>(lua_vecdata(L, -3, LUA_VECNUMBER, 100, &count));
+        REQUIRE(numbers);
+        REQUIRE(count == 7);
+        for (int i = 0; i < count; i++)
+            CHECK(numbers[i] == i + 3);
+        for (int i = count; i < 100; i++)
+            numbers[i] = i + 3;
+        lua_setveccount(L, -3, 100);
+
+        CHECK(lua_vecdata(L, -2, LUA_VECNUMBER, 4, &count) == nullptr);
+        double* fresh = static_cast<double*>(lua_vecdata(L, -1, LUA_VECNUMBER, 2, &count));
+        REQUIRE(fresh);
+        CHECK(count == 0);
+        fresh[0] = 0.5;
+        lua_setveccount(L, -1, 1);
+
+        lua_setglobal(L, "fresh");
+        lua_pop(L, 1);
+        lua_setglobal(L, "ring");
+        REQUIRE(runNativeClassSource(L, "return ring:sum(), ring:back(), fresh:at(1), fresh.type == types.number", 4) == LUA_OK);
+        CHECK(lua_tonumber(L, -4) == (3 + 102) * 100 / 2);
+        CHECK(lua_tonumber(L, -3) == 102);
+        CHECK(lua_tonumber(L, -2) == 0.5);
+        CHECK(lua_toboolean(L, -1));
+    }
+
+    SUBCASE("a view keeps its entries while Luwu code changes the container, and outlives it")
+    {
+        REQUIRE(runNativeClassSource(L, "return collections.Vec(1, 2, 3)", 1) == LUA_OK);
+        lua_VecView view;
+        REQUIRE(lua_vecview(L, -1, LUA_VECNUMBER, &view));
+        REQUIRE(view.count == 3);
+        lua_setglobal(L, "numbers");
+
+        REQUIRE(runNativeClassSource(L, "numbers:set(1, 10) numbers:fill(7) numbers:push(4) return numbers:sum()", 1) == LUA_OK);
+        CHECK(lua_tonumber(L, -1) == 25);
+        const double* data = static_cast<const double*>(view.data);
+        CHECK((data[0] == 1 && data[1] == 2 && data[2] == 3));
+
+        lua_pushnil(L);
+        lua_setglobal(L, "numbers");
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        CHECK(data[2] == 3);
+        lua_releasevecview(L, &view);
+        CHECK(view.data == nullptr);
+
+        lua_VecView empty;
+        REQUIRE(runNativeClassSource(L, "return collections.Vec(), collections.Vec('a')", 2) == LUA_OK);
+        CHECK(lua_vecview(L, -2, LUA_VECNUMBER, &empty));
+        CHECK(empty.count == 0);
+        lua_releasevecview(L, &empty);
+        CHECK(!lua_vecview(L, -1, LUA_VECNUMBER, &empty));
+    }
+}
