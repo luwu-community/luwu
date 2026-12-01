@@ -824,7 +824,8 @@ enum LuauClassExpectTarget
 #define LBC_NEWCLASSMEMBER_QUALIFIEDFIELD 5
 // Luwu Traits (rfcs/classes/traits.md): operands B of LOP_NEWCLASSMEMBER for a class's value of a trait's scoped field on
 // the class, `shared Animal.species = value` (`scoped shared`) and `static Animal.species = value` (`scoped static`). C
-// holds the value, C+1 the trait, and AUX names the field as a constant string.
+// holds the value, C+1 the trait, and AUX names the field as a constant string. A class's C holds `true` instead: its value
+// comes later in an LBC_NEWCLASSMEMBER_QUALIFIEDVALUE form.
 #define LBC_NEWCLASSMEMBER_QUALIFIEDSHARED 6
 #define LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC 7
 // Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for a metamethod of the class or trait value itself
@@ -847,13 +848,17 @@ enum LuauClassExpectTarget
 // the class in A implements (luaR_runimplementedhooks). The compiler emits it after the IMPLEMENTS form and the values
 // of the fields on the class value, so a hook sees the finished class. C and AUX are unused.
 #define LBC_NEWCLASSMEMBER_IMPLEMENTED 15
+// Luwu Traits (rfcs/classes/traits.md): operand B of LOP_NEWCLASSMEMBER for the value of a class's `shared Animal.kind =
+// value` or `static Animal.kind = value`, computed with the class value's other fields after the IMPLEMENTS form. C holds the
+// value, C+1 the trait, and AUX names the field as a constant string.
+#define LBC_NEWCLASSMEMBER_QUALIFIEDVALUE 16
 #define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
 // with the trait in C+1
 #define LBC_NEWCLASSMEMBER_ISQUALIFIED(b) \
     ((b) == LBC_NEWCLASSMEMBER_QUALIFIED || (b) == LBC_NEWCLASSMEMBER_QUALIFIEDFIELD || (b) == LBC_NEWCLASSMEMBER_QUALIFIEDSHARED || \
-     (b) == LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC)
+     (b) == LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC || (b) == LBC_NEWCLASSMEMBER_QUALIFIEDVALUE)
 
 // Luwu Traits (rfcs/classes/traits.md): bits of the shape flags varint of LBC_CONSTANT_CLASS_SHAPE, written after the member
 // counts.
