@@ -3046,4 +3046,35 @@ return foo1
     REQUIRE(0 == result.warnings.size());
 }
 
+// Luwu exhaustive fallthrough: an `if` chain whose conditions cover every value of a local doesn't return implicitly
+TEST_CASE_FIXTURE(BuiltinsFixture, "ImplicitReturnExhaustiveIfChain")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    LintResult result = lint(R"(
+--!nonstrict
+local function covered(x: string | number)
+    if type(x) == "string" then
+        return 1
+    elseif type(x) == "number" then
+        return 2
+    end
+end
+
+local function missed(x: string | number | boolean)
+    if type(x) == "string" then
+        return 1
+    elseif type(x) == "number" then
+        return 2
+    end
+end
+
+return covered, missed
+)");
+
+    REQUIRE(1 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].location.begin.line, 15);
+    CHECK(result.warnings[0].text.find("'missed'") != std::string::npos);
+}
+
 TEST_SUITE_END();

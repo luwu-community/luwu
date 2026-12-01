@@ -127,6 +127,61 @@ struct LocalAssignmentFinder : AstVisitor
     }
 };
 
+// Luwu exhaustive fallthrough: adds to `chains` each `if` without an `else` that `getFallthrough` can hand back for
+// `stat`, mapped to the `if` that starts its `elseif` chain. `chainHead` is that `if` when `stat` is an `elseif`.
+static void findTailIfChains(const AstStat* stat, const AstStatIf* chainHead, DenseHashMap<const AstStatIf*, const AstStatIf*>& chains)
+{
+    if (const AstStatBlock* block = stat->as<AstStatBlock>())
+    {
+        if (block->body.size != 0)
+            findTailIfChains(block->body.data[block->body.size - 1], nullptr, chains);
+    }
+    else if (const AstStatIf* ifStatement = stat->as<AstStatIf>())
+    {
+        const AstStatIf* head = chainHead ? chainHead : ifStatement;
+        findTailIfChains(ifStatement->thenbody, nullptr, chains);
+
+        if (!ifStatement->elsebody)
+            chains[ifStatement] = head;
+        else if (ifStatement->elsebody->is<AstStatIf>())
+            findTailIfChains(ifStatement->elsebody, head, chains);
+        else
+            findTailIfChains(ifStatement->elsebody, nullptr, chains);
+    }
+    else if (const AstStatRepeat* repeat = stat->as<AstStatRepeat>())
+    {
+        findTailIfChains(repeat->body, nullptr, chains);
+    }
+}
+
+// Luwu exhaustive fallthrough: the locals a condition tests directly. A local only read through a field (`t.kind`) or
+// inside a function doesn't count.
+struct TestedLocalFinder : AstVisitor
+{
+    std::vector<const AstExprLocal*> locals;
+
+    bool visit(AstExprLocal* node) override
+    {
+        locals.push_back(node);
+        return false;
+    }
+
+    bool visit(AstExprIndexName* node) override
+    {
+        return false;
+    }
+
+    bool visit(AstExprIndexExpr* node) override
+    {
+        return false;
+    }
+
+    bool visit(AstExprFunction* node) override
+    {
+        return false;
+    }
+};
+
 // The `require(...)` call that `local` is declared with by a statement of `block`, if it is
 static const AstExprCall* requireInitializer(AstStatBlock* block, const AstLocal* local)
 {
@@ -2385,6 +2440,12 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatIf* ifState
 
         ScopePtr elseScope = childScope(ifStatement->elsebody ? ifStatement->elsebody : ifStatement, scope);
         applyRefinements(elseScope, ifStatement->elseLocation.value_or(ifStatement->condition->location), refinementArena.negation(refinement));
+
+        if (!ifStatement->elsebody)
+        {
+            if (const AstStatIf* const* head = tailIfChains.find(ifStatement))
+                recordSkipPathTypes(elseScope, *head, ifStatement);
+        }
 
         ControlFlow thencf = visit(thenScope, ifStatement->thenbody);
         ControlFlow elsecf = ControlFlow::None;
@@ -5055,10 +5116,29 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
 void ConstraintGenerator::checkFunctionBody(const ScopePtr& scope, AstExprFunction* fn)
 {
+    findTailIfChains(fn->body, nullptr, tailIfChains);
+
     // If it is possible for execution to reach the end of the function, the return type must be compatible with ()
     ControlFlow cf = visitBlockWithoutChildScope(scope, fn->body);
     if (cf == ControlFlow::None)
         addConstraint(scope, fn->location, PackSubtypeConstraint{builtinTypes->emptyTypePack, scope->returnType});
+}
+
+void ConstraintGenerator::recordSkipPathTypes(const ScopePtr& skipScope, const AstStatIf* head, const AstStatIf* last)
+{
+    TestedLocalFinder finder;
+    for (const AstStatIf* link = head; link; link = link->elsebody ? link->elsebody->as<AstStatIf>() : nullptr)
+        link->condition->visit(&finder);
+
+    std::vector<TypeId>& types = module->skipPathTypes[last];
+    for (const AstExprLocal* local : finder.locals)
+    {
+        if (std::optional<DefId> def = dfg->getDefOptional(local))
+        {
+            if (std::optional<TypeId> ty = skipScope->lookup(*def))
+                types.push_back(*ty);
+        }
+    }
 }
 
 TypeId ConstraintGenerator::resolveReferenceType(

@@ -608,8 +608,12 @@ const AstStat* TypeChecker2::getFallthrough(const AstStat* node)
 
             return nullptr;
         }
-        else
-            return stat;
+
+        // Luwu exhaustive fallthrough: the conditions cover every value, so no path skips every branch
+        if (module->exhaustiveStatements.contains(stat))
+            return nullptr;
+
+        return stat;
     }
 
     if (node->is<AstStatReturn>())

@@ -42,7 +42,12 @@ struct OverloadErrorEntry
 bool doesCallError(const AstExprCall* call);
 bool hasBreak(AstStat* node);
 // Luwu never-returning calls: a call in `neverReturningCalls` ends a code path like `error(...)` does.
-const AstStat* getFallthrough(const AstStat* node, const NeverReturningCalls* neverReturningCalls = nullptr);
+// Luwu exhaustive fallthrough: an `if` in `exhaustiveStatements` (Module::exhaustiveStatements) doesn't fall through.
+const AstStat* getFallthrough(
+    const AstStat* node,
+    const NeverReturningCalls* neverReturningCalls = nullptr,
+    const DenseHashSet<const AstStat*>* exhaustiveStatements = nullptr
+);
 
 struct UnifierOptions;
 struct Unifier;
