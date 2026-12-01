@@ -3,6 +3,8 @@
 #include "Fixture.h"
 #include "Typewriter.h"
 
+#include "Luau/AstQuery.h"
+
 #include "doctest.h"
 
 #include "ScopedFlags.h"
@@ -919,6 +921,33 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "case_bindings_narrow_and_a_last_catch_all_is
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// The value of a `case name` binding reads the hidden subject at the name's location, so a lookup there has to find the
+// binding (hover, go to definition)
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_case_binding_is_found_at_its_name")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    check(R"(
+        local function describe(v: string | number): string
+            match v
+            case is string then
+                return "string"
+            case reason then
+                return tostring(reason)
+            end
+        end
+    )");
+
+    SourceModule* sourceModule = getMainSourceModule();
+    REQUIRE(sourceModule);
+    ExprOrLocal found = findExprOrLocalAtPosition(*sourceModule, Position{5, 18});
+    REQUIRE(found.getLocal());
+    CHECK_EQ(found.getLocal()->name, "reason");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_case_bindings")
