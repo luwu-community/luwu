@@ -120,8 +120,11 @@ struct LintWarning
         Code_StringOperations = 83,        // Luwu: a string library call that `""` makes pointless or wrong (`s:startswith("")`)
         Code_ConfusingGuard = 84,          // Luwu: `x and return`, a long or chained guard statement, or one returning several values
         Code_IsComparison = 85,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
-        Code_UnneededPlaceholder = 86,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
-        Code_PlacementKeyword = 87,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
+        Code_UncaughtErrors = 86,          // Luwu: a call to a function with error hints outside a `try`. Off by default.
+        Code_ErrorStrings = 87,            // Luwu: `error("unreachable")` or `error("TODO")`, which `unreachable()` and `todo()` raise as variants
+        Code_Todo = 88,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
+        Code_UnneededPlaceholder = 89,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
+        Code_PlacementKeyword = 90,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
 
         Code__Count
     };
@@ -260,6 +263,9 @@ inline constexpr const char* kWarningNames[] = {
     "StringOperations",
     "ConfusingGuard",
     "IsComparison",
+    "UncaughtErrors",
+    "ErrorStrings",
+    "Todo",
     "UnneededPlaceholder",
     "PlacementKeyword",
 };
