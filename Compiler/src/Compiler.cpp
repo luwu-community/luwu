@@ -6102,6 +6102,14 @@ struct Compiler
             bytecode.emitAux(field.nameCid);
         }
 
+        // Luwu Traits (rfcs/classes/traits.md): the traits' `__implemented` hooks run last, once the fields on the class
+        // value have their values
+        if (decl->implements.size > 0)
+        {
+            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_IMPLEMENTED, dest);
+            bytecode.emitAux(0);
+        }
+
         for (const ExpectTargetAt& at : expectTargets)
         {
             size_t index = at.index;
