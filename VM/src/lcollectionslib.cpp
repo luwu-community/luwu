@@ -3160,8 +3160,15 @@ static int groupsnext(lua_State* L)
     LuauObject* container = objectvalue(&fields[kGroupsContainer]);
     uint32_t size = uint32_t(nvalue(&fields[kGroupsSize]));
     bool fill = !l_isfalse(&fields[kGroupsFill]);
-    uint32_t visited = lua_isnoneornil(L, 2) ? 0 : uint32_t(luaL_checknumber(L, 2)) - 1 + size;
     uint32_t count = countof(container);
+    double position = lua_isnoneornil(L, 2) ? 0 : luaL_checknumber(L, 2);
+
+    // the loop passes back a whole position from 1 to the count, and any other number ends it
+    bool known = position == 0 || (position == floor(position) && position >= 1 && position <= double(count));
+    if (!known)
+        return 0;
+
+    uint32_t visited = position == 0 ? 0 : uint32_t(position) - 1 + size;
     if (visited >= count)
         return 0;
 
