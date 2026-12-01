@@ -7709,6 +7709,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_number_methods_and_element_typed
         words:resize(4, "y")
         words:dedupe()
         words:swap(1, 2)
+        local header = numbers:startswith({ 1, 2 }) and numbers:endswith(numbers) and words:equals({ "a" })
+        local at = numbers:find(collections.VecDeque.of(types.number, 2, 3))
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(2, result);
@@ -7723,6 +7725,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_number_methods_and_element_typed
     CHECK_EQ(toString(requireType("back")), "number?");
     CHECK_EQ(toString(requireType("has")), "boolean");
     CHECK_EQ(toString(requireType("n")), "number");
+    CHECK_EQ(toString(requireType("header")), "boolean");
+    CHECK_EQ(toString(requireType("at")), "number?");
 
     const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
     checkTypewriting(*this, "local numbers = collections.Vec.from({ 1, 2 })\n", "print(numbers:sum(1, 2), numbers:clone():max())", after);

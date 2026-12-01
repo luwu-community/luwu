@@ -2453,11 +2453,97 @@ static int findentry(lua_State* L, LuauObject* container, const TValue* value, i
     return 0;
 }
 
+// Whether `value` is a needle of several entries rather than one entry: a list or a container whose element type isn't
+// the container's
+static bool isneedle(lua_State* L, LuauObject* container, const TValue* value)
+{
+    const LuauStorage* storage = luaR_storage(container);
+    if (storage && hastype(L, storage, value))
+        return false;
+
+    bool iscontainer = ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    return iscontainer || ttistable(value);
+}
+
+// Copies the `i`th entry of `needle`, from 0, to `out`. Returns false when a `__eq` call shrank a needle container below
+// it.
+static bool needleentry(lua_State* L, const NewEntries& needle, int i, TValue* out)
+{
+    bool gone = needle.source == ENTRIES_CONTAINER && uint32_t(i) >= countof(objectvalue(L->base + needle.first - 1));
+    if (gone)
+        return false;
+
+    newentry(L, needle, i, out);
+    return true;
+}
+
+// Whether the entries of `needle` equal the entries from `offset` places from the front on, as `find` compares them.
+// `__eq` may change either side, so counts are checked again after each compare.
+static bool needleat(lua_State* L, LuauObject* container, uint32_t offset, const NewEntries& needle)
+{
+    for (int i = 0; i < needle.count; i++)
+    {
+        TValue wanted;
+        bool inside = offset + uint32_t(i) < countof(container) && needleentry(L, needle, i, &wanted);
+        if (!inside || !hastype(L, luaR_storage(container), &wanted))
+            return false;
+        if (!entryequals(L, container, int(offset) + i + 1, &wanted))
+            return false;
+    }
+    return true;
+}
+
+// The first position from `first` whose entries, ending by `last`, equal the entries of `needle` in order, or 0. An empty
+// needle is found at `first`, as `string.find` finds "".
+static int findneedle(lua_State* L, LuauObject* container, const NewEntries& needle, int first, int last)
+{
+    if (needle.count == 0)
+        return first <= last + 1 ? first : 0;
+
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+        return 0;
+
+    // A payload block jumps to each entry equal to the needle's first with findpayload before comparing the rest
+    TValue head;
+    newentry(L, needle, 0, &head);
+    if (!hastype(L, storage, &head))
+        return 0;
+
+    for (int position = first; position + needle.count - 1 <= last && position <= int(countof(container)); position++)
+    {
+        storage = luaR_storage(container);
+        if (storage->slotshift == LUAR_SLOT_PAYLOAD)
+        {
+            int lastfirst = last - needle.count + 1;
+            if (storage->elementtag == LUA_TNUMBER)
+                position = findpayload<double>(storage, nvalue(&head), position, lastfirst);
+            else
+                position = findpayload<TString*>(storage, tsvalue(&head), position, lastfirst);
+            if (position == 0)
+                return 0;
+        }
+
+        if (needleat(L, container, uint32_t(position - 1), needle))
+            return position;
+    }
+    return 0;
+}
+
+// The entries of the needle at stack `idx`, a list or a container
+static NewEntries needleentries(lua_State* L, LuauObject* container, int idx)
+{
+    return listentries(L, container, runningname(L), idx);
+}
+
 // `v:find(value, init)`, like `table.find`: the first position from `init` (1) whose entry equals `value`, or nil. A
-// negative `init` counts from the end, as with `string.find`.
+// negative `init` counts from the end, as with `string.find`. A list or container that isn't of the element type is a
+// needle instead, like a substring for `string.find`: the result is the first position where its entries start, in
+// order.
 static int containerfind(lua_State* L, LuauObject* container)
 {
     luaL_checkany(L, 2);
+    lua_settop(L, 3);
     int count = int(countof(container));
     int init = luaL_optinteger(L, 3, 1);
     if (init < 0)
@@ -2465,7 +2551,12 @@ static int containerfind(lua_State* L, LuauObject* container)
     else if (init == 0)
         init = 1;
 
-    int position = findentry(L, container, L->base + 1, init, count);
+    int position = 0;
+    if (isneedle(L, container, L->base + 1))
+        position = findneedle(L, container, needleentries(L, container, 2), init, count);
+    else
+        position = findentry(L, container, L->base + 1, init, count);
+
     if (position == 0)
         lua_pushnil(L);
     else
@@ -2473,22 +2564,55 @@ static int containerfind(lua_State* L, LuauObject* container)
     return 1;
 }
 
-// `v:contains(value)`: whether an entry equals `value`, as `find` compares them
+// `v:contains(value)`: whether an entry equals `value`, or the entries of a needle appear in order, as `find` compares
+// them
 static int containercontains(lua_State* L, LuauObject* container)
 {
     luaL_checkany(L, 2);
-    lua_pushboolean(L, findentry(L, container, L->base + 1, 1, int(countof(container))) != 0);
+    lua_settop(L, 2);
+    int count = int(countof(container));
+    bool found = false;
+    if (isneedle(L, container, L->base + 1))
+        found = findneedle(L, container, needleentries(L, container, 2), 1, count) != 0;
+    else
+        found = findentry(L, container, L->base + 1, 1, count) != 0;
+
+    lua_pushboolean(L, found);
     return 1;
 }
 
-// `v:count(value, i, j)`: how many entries from position `i` (1) to `j` (the last) equal `value`, as `find` compares them
+// `v:count(value, i, j)`: how many entries from position `i` (1) to `j` (the last) equal `value`, as `find` compares them.
+// For a needle, how many times its entries appear in order without overlapping; an empty needle appears once before
+// each entry and once after the last, as Python's `str.count` counts "".
 static int containercount(lua_State* L, LuauObject* container)
 {
     luaL_checkany(L, 2);
     int first, last;
     checkrange(L, 3, int(countof(container)), &first, &last);
+    lua_settop(L, 2);
 
     const TValue* value = L->base + 1;
+    if (isneedle(L, container, value))
+    {
+        NewEntries needle = needleentries(L, container, 2);
+        int found = 0;
+        if (needle.count == 0)
+        {
+            found = last - first + 2;
+        }
+        else
+        {
+            int position = findneedle(L, container, needle, first, last);
+            while (position != 0)
+            {
+                found++;
+                position = findneedle(L, container, needle, position + needle.count, last);
+            }
+        }
+        lua_pushnumber(L, found);
+        return 1;
+    }
+
     LuauStorage* storage = luaR_storage(container);
     bool payloads = storage && storage->slotshift == LUAR_SLOT_PAYLOAD && hastype(L, storage, value);
     if (payloads)
@@ -2509,6 +2633,33 @@ static int containercount(lua_State* L, LuauObject* container)
     }
 
     lua_pushnumber(L, found);
+    return 1;
+}
+
+// `v:startswith(items)`: whether the container's first entries equal the entries of `items`, a list or container, in
+// order, as `find` compares them
+static int containerstartswith(lua_State* L, LuauObject* container)
+{
+    NewEntries needle = needleentries(L, container, 2);
+    lua_pushboolean(L, uint32_t(needle.count) <= countof(container) && needleat(L, container, 0, needle));
+    return 1;
+}
+
+// `v:endswith(items)`: whether the container's last entries equal the entries of `items`, a list or container, in order
+static int containerendswith(lua_State* L, LuauObject* container)
+{
+    NewEntries needle = needleentries(L, container, 2);
+    uint32_t count = countof(container);
+    lua_pushboolean(L, uint32_t(needle.count) <= count && needleat(L, container, count - uint32_t(needle.count), needle));
+    return 1;
+}
+
+// `v:equals(items)`: whether `items`, a list or container, holds as many entries as the container and each equals the
+// container's at the same position, as `find` compares them
+static int containerequals(lua_State* L, LuauObject* container)
+{
+    NewEntries needle = needleentries(L, container, 2);
+    lua_pushboolean(L, uint32_t(needle.count) == countof(container) && needleat(L, container, 0, needle));
     return 1;
 }
 
@@ -3348,6 +3499,9 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"dedupe", containermethod<LUWU_BUILTIN_VECDEQUE, containerdedupe>, 0},
     {"swap", containermethod<LUWU_BUILTIN_VECDEQUE, containerswap>, 0},
     {"swapremove", containermethod<LUWU_BUILTIN_VECDEQUE, containerswapremove>, 0},
+    {"startswith", containermethod<LUWU_BUILTIN_VECDEQUE, containerstartswith>, 0},
+    {"endswith", containermethod<LUWU_BUILTIN_VECDEQUE, containerendswith>, 0},
+    {"equals", containermethod<LUWU_BUILTIN_VECDEQUE, containerequals>, 0},
     {"of", containerof<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
     {"presized", containerpresized<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
     {"from", containerfrom<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
@@ -3539,6 +3693,9 @@ static const luaR_NativeMember kVecMembers[] = {
     {"dedupe", containermethod<LUWU_BUILTIN_VEC, containerdedupe>, 0},
     {"swap", containermethod<LUWU_BUILTIN_VEC, containerswap>, 0},
     {"swapremove", containermethod<LUWU_BUILTIN_VEC, containerswapremove>, 0},
+    {"startswith", containermethod<LUWU_BUILTIN_VEC, containerstartswith>, 0},
+    {"endswith", containermethod<LUWU_BUILTIN_VEC, containerendswith>, 0},
+    {"equals", containermethod<LUWU_BUILTIN_VEC, containerequals>, 0},
     {"of", containerof<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"presized", containerpresized<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"from", containerfrom<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
