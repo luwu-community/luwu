@@ -20,7 +20,8 @@ const char* version()
     return LUWU_UNICODE_VERSION;
 }
 
-int32_t decodeUtf8(const char* data, size_t size, size_t& pos)
+// decodeUtf8's body, inline so findInvalidUtf8's loop doesn't make a call per codepoint.
+static inline int32_t decodeUtf8Inline(const char* data, size_t size, size_t& pos)
 {
     const unsigned char* s = reinterpret_cast<const unsigned char*>(data);
     unsigned char lead = s[pos];
@@ -83,6 +84,11 @@ int32_t decodeUtf8(const char* data, size_t size, size_t& pos)
     return codepoint;
 }
 
+int32_t decodeUtf8(const char* data, size_t size, size_t& pos)
+{
+    return decodeUtf8Inline(data, size, pos);
+}
+
 void appendUtf8(std::string& out, int32_t codepoint)
 {
     char buffer[4];
@@ -117,6 +123,18 @@ size_t findInvalidUtf8(const char* data, size_t size)
     size_t pos = 0;
     while (pos < size)
     {
+        if (pos + 8 <= size)
+        {
+            // eight ASCII bytes at a time
+            uint64_t word;
+            memcpy(&word, data + pos, 8);
+            if ((word & 0x8080808080808080ull) == 0)
+            {
+                pos += 8;
+                continue;
+            }
+        }
+
         if (static_cast<unsigned char>(data[pos]) < 0x80)
         {
             pos++;
@@ -124,7 +142,7 @@ size_t findInvalidUtf8(const char* data, size_t size)
         }
 
         size_t start = pos;
-        if (decodeUtf8(data, size, pos) < 0)
+        if (decodeUtf8Inline(data, size, pos) < 0)
             return start;
     }
     return size;
@@ -808,32 +826,116 @@ static uint8_t quickCheckMaybe(NormalizationForm form)
     }
 }
 
+// Decodes the codepoint at s[pos] and moves pos past it, without the checks decodeUtf8 makes. The text must be valid
+// UTF-8.
+static inline int32_t decodeValidUtf8(const unsigned char* s, size_t& pos)
+{
+    unsigned char lead = s[pos];
+    if (lead < 0x80)
+    {
+        pos++;
+        return lead;
+    }
+    if (lead < 0xE0)
+    {
+        int32_t codepoint = ((lead & 0x1F) << 6) | (s[pos + 1] & 0x3F);
+        pos += 2;
+        return codepoint;
+    }
+    if (lead < 0xF0)
+    {
+        int32_t codepoint = ((lead & 0x0F) << 12) | ((s[pos + 1] & 0x3F) << 6) | (s[pos + 2] & 0x3F);
+        pos += 3;
+        return codepoint;
+    }
+    int32_t codepoint = ((lead & 0x07) << 18) | ((s[pos + 1] & 0x3F) << 12) | ((s[pos + 2] & 0x3F) << 6) | (s[pos + 3] & 0x3F);
+    pos += 4;
+    return codepoint;
+}
+
+// Bytes below this can be skipped by the quick check: they're ASCII, continuation bytes, or the lead bytes of
+// codepoints that are in the form and have combining class 0. It's at least 0xC2, above every continuation byte, so a
+// skipped run never ends inside a codepoint.
+static unsigned char firstNotYesLead(NormalizationForm form)
+{
+    int32_t first = kFirstNotYes[int(form)];
+    LUAU_ASSERT(first >= 0x80);
+    return first < 0x800 ? (unsigned char)(0xC0 | (first >> 6)) : 0xE0;
+}
+
+// Skips the bytes below `notYesLead`, eight at a time while it can. When it skips any, `last` becomes the start of the
+// last codepoint skipped.
+static inline size_t skipQuickCheckYes(
+    const unsigned char* s,
+    size_t pos,
+    size_t size,
+    unsigned char notYesLead,
+    size_t& last
+)
+{
+    // A byte stops the skip when its high bit is set and its low seven bits plus `bias` reach 0x80. The low bits are at
+    // most 0x7F and `bias` at most 0x3E, so the sums never carry into the next byte.
+    const uint64_t ones = 0x0101010101010101ull;
+    const uint64_t high = ones * 0x80;
+    const uint64_t bias = ones * (0x100 - notYesLead);
+
+    size_t start = pos;
+    while (pos + 8 <= size)
+    {
+        uint64_t word;
+        memcpy(&word, s + pos, 8);
+        uint64_t stops = word & high & ((word & ~high) + bias);
+        if (stops != 0)
+            break;
+        pos += 8;
+    }
+    while (pos < size && s[pos] < notYesLead)
+        pos++;
+
+    if (pos != start)
+    {
+        size_t lastSkipped = pos - 1;
+        // a two-byte codepoint ends with a continuation byte
+        if ((s[lastSkipped] & 0xC0) == 0x80)
+            lastSkipped--;
+        last = lastSkipped;
+    }
+    return pos;
+}
+
+// The quick check bits of normalizationProperties, which keeps them above the combining class.
+static uint16_t quickCheckProperties(uint8_t bits)
+{
+    return uint16_t(bits << 8);
+}
+
 bool isNormalized(const char* data, size_t size, NormalizationForm form)
 {
-    uint8_t no = quickCheckNo(form);
-    uint8_t maybe = quickCheckMaybe(form);
+    const unsigned char* s = reinterpret_cast<const unsigned char*>(data);
+    unsigned char notYesLead = firstNotYesLead(form);
+    uint16_t no = quickCheckProperties(quickCheckNo(form));
+    uint16_t maybe = quickCheckProperties(quickCheckMaybe(form));
     bool uncertain = false;
     uint8_t lastClass = 0;
 
     size_t pos = 0;
     while (pos < size)
     {
-        if (static_cast<unsigned char>(data[pos]) < 0x80)
+        if (s[pos] < notYesLead)
         {
+            size_t unused = pos;
+            pos = skipQuickCheckYes(s, pos, size, notYesLead, unused);
             lastClass = 0;
-            pos++;
             continue;
         }
 
-        int32_t codepoint = decodeUtf8(data, size, pos);
-        uint8_t combining = combiningClass(codepoint);
+        uint16_t properties = normalizationProperties(decodeValidUtf8(s, pos));
+        uint8_t combining = uint8_t(properties);
         if (combining != 0 && lastClass > combining)
             return false;
-
-        uint8_t check = quickCheck(codepoint);
-        if (check & no)
+        if (properties & no)
             return false;
-        if (check & maybe)
+        if (properties & maybe)
             uncertain = true;
         lastClass = combining;
     }
@@ -870,14 +972,17 @@ static void normalizeSegment(std::string& out, std::vector<int32_t>& codepoints,
 
 // Whether text can be cut before the codepoint without changing how either side normalizes: it's a starter that the
 // quick check says is in the form, so nothing before it reorders or composes with it.
-static bool isNormalizationBoundary(int32_t codepoint, uint8_t notYes)
+static bool isNormalizationBoundary(int32_t codepoint, uint16_t notYes)
 {
-    return combiningClass(codepoint) == 0 && (quickCheck(codepoint) & notYes) == 0;
+    uint16_t properties = normalizationProperties(codepoint);
+    return uint8_t(properties) == 0 && (properties & notYes) == 0;
 }
 
 void normalize(std::string& out, const char* data, size_t size, NormalizationForm form)
 {
-    uint8_t notYes = quickCheckNo(form) | quickCheckMaybe(form);
+    const unsigned char* s = reinterpret_cast<const unsigned char*>(data);
+    unsigned char notYesLead = firstNotYesLead(form);
+    uint16_t notYes = quickCheckProperties(quickCheckNo(form) | quickCheckMaybe(form));
     std::vector<int32_t> codepoints;
     out.reserve(out.size() + size);
 
@@ -889,18 +994,17 @@ void normalize(std::string& out, const char* data, size_t size, NormalizationFor
     size_t pos = 0;
     while (pos < size)
     {
-        if (static_cast<unsigned char>(data[pos]) < 0x80)
+        if (s[pos] < notYesLead)
         {
-            boundary = pos++;
+            pos = skipQuickCheckYes(s, pos, size, notYesLead, boundary);
             lastClass = 0;
             continue;
         }
 
         size_t start = pos;
-        int32_t codepoint = decodeUtf8(data, size, pos);
-        LUAU_ASSERT(codepoint >= 0);
-        uint8_t combining = combiningClass(codepoint);
-        bool passes = (quickCheck(codepoint) & notYes) == 0 && (combining == 0 || lastClass <= combining);
+        uint16_t properties = normalizationProperties(decodeValidUtf8(s, pos));
+        uint8_t combining = uint8_t(properties);
+        bool passes = (properties & notYes) == 0 && (combining == 0 || lastClass <= combining);
         if (passes)
         {
             if (combining == 0)
@@ -914,7 +1018,7 @@ void normalize(std::string& out, const char* data, size_t size, NormalizationFor
         while (end < size)
         {
             size_t next = end;
-            int32_t following = decodeUtf8(data, size, next);
+            int32_t following = decodeValidUtf8(s, next);
             if (isNormalizationBoundary(following, notYes))
                 break;
             end = next;
