@@ -136,10 +136,24 @@ do
     assert(id(0u8) - 5u8 == 251u8)
 end
 
--- `^` raises: integers use `pow`, `spow` or `cpow`
-assert(raisesmessage(function()
-    local _ = id(2int) ^ 3int
-end, "integers have no '^' operator"))
+-- `^` works like integer.pow: a sized result wraps, an `int` grows, and the exponent can have any mode
+do
+    assert(id(2u64) ^ 10u64 == 1024u64)
+    assert(id(2u8) ^ 8int == 0u8 and id(3i8) ^ 5u8 == -13i8)
+    assert(id(2int) ^ 100int == 1267650600228229401496703205376int)
+    assert(id(-2int) ^ 3int == -8int and id(7int) ^ 0int == 1int and id(0int) ^ 5int == 0int)
+    assert(id(1int) ^ 100000000000000000000int == 1int and id(-1int) ^ 100000000000000000001int == -1int)
+    assert(raisesmessage(function()
+        local _ = id(2int) ^ 100000000000000000000int
+    end, "the power is too large"))
+    assert(typeof(id(2u16) ^ 3int) == "u16")
+    assert(raisesmessage(function()
+        local _ = id(2int) ^ -1int
+    end, "negative power"))
+    assert(raisesmessage(function()
+        local _ = id(2) ^ 3int
+    end, "attempt to perform arithmetic"))
+end
 
 -- mixed modes and numbers raise
 do

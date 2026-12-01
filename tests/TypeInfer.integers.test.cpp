@@ -242,16 +242,35 @@ TEST_CASE_FIXTURE(IntegersFixture, "unsigned_integers_cant_be_negated")
     CHECK(mentions(result.errors[0], "0u32 - size"));
 }
 
-TEST_CASE_FIXTURE(IntegersFixture, "integers_have_no_power_operator")
+TEST_CASE_FIXTURE(IntegersFixture, "integer_power_has_the_base_mode")
 {
     CheckResult result = check(R"(
         --!strict
-        local a = 2int ^ 3int
+        local KIBI = 2u64 ^ 10u64
+        local mixed = 2u16 ^ 3int
+        local grown = 2int ^ 100int
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ(Location({2, 18}, {2, 29}), result.errors[0].location);
-    CHECK(mentions(result.errors[0], ":pow()"));
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("u64", toString(requireType("KIBI")));
+    CHECK_EQ("u16", toString(requireType("mixed")));
+    CHECK_EQ("int", toString(requireType("grown")));
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "integer_power_of_literals_that_overflows_is_an_error")
+{
+    CheckResult result = check(R"(
+        --!strict
+        local wraps = 4u8 ^ 4u8
+        local fits = 3u8 ^ 5u8
+        local number = 2 ^ 10u64
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(Location({2, 22}, {2, 31}), result.errors[0].location);
+    CHECK(mentions(result.errors[0], "'4u8 ^ 4u8' doesn't fit in u8"));
+    // a number base gets the literal it should have been
+    CHECK(mentions(result.errors[1], "'2u64 ^ 10u64'"));
 }
 
 TEST_CASE_FIXTURE(IntegersFixture, "integer_library_keeps_the_mode")
@@ -416,10 +435,9 @@ TEST_CASE_FIXTURE(IntegersFixture, "integers_and_numbers_dont_mix")
         local b = 2int ^ 3int
     )");
 
-    // `+` with a number, and `^`, which integers don't have
-    LUAU_REQUIRE_ERROR_COUNT(2, result);
-    CHECK(Location({2, 18}, {2, 29}).encloses(result.errors[0].location));
-    CHECK(Location({3, 18}, {3, 30}).encloses(result.errors[1].location));
+    // `+` with a number; `^` on two integers is fine
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(Location({2, 18}, {2, 26}).encloses(result.errors[0].location));
 }
 
 TEST_CASE_FIXTURE(IntegersFixture, "integer_library_and_methods")

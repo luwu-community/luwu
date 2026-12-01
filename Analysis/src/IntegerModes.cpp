@@ -298,8 +298,11 @@ bool isIntegerArithmetic(TypeId lhs, TypeId rhs)
     return (lhsInteger && (rhsInteger || isNumber(rhs))) || (rhsInteger && isNumber(lhs));
 }
 
-TypeId integerArithmeticResult(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId lhs, TypeId rhs)
+TypeId integerArithmeticResult(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId lhs, TypeId rhs, bool power)
 {
+    if (power && isInteger(lhs) && isInteger(rhs))
+        return lhs;
+
     std::optional<IntegerModeSet> lhsModes = integerModesOf(lhs);
     std::optional<IntegerModeSet> rhsModes = integerModesOf(rhs);
 
@@ -340,8 +343,9 @@ std::optional<std::string> integerOperandsError(AstExprBinary::Op op, TypeId lhs
     if (!lhsInteger && !rhsInteger)
         return std::nullopt;
 
-    if (op == AstExprBinary::Op::Pow)
-        return "Use ':pow()' to raise an integer to a power: '^' raises an error on integers";
+    // `^` takes an exponent of any mode
+    if (op == AstExprBinary::Op::Pow && lhsInteger && rhsInteger)
+        return std::nullopt;
 
     // an integer and a number get integerNumberMixError, which can quote the operands
     std::string opName = toString(op);
@@ -442,6 +446,67 @@ std::optional<std::string> integerNumberMixError(const AstExprBinary* expr, Type
         integerText.c_str(),
         integerText.c_str()
     );
+}
+
+// The largest value of a sized `mode`
+static uint64_t largestOf(IntegerMode mode)
+{
+    LUAU_ASSERT(mode != IntegerMode_Dynamic);
+    uint64_t largest = 0;
+    switch (mode)
+    {
+    case IntegerMode_I8:
+        largest = INT8_MAX;
+        break;
+    case IntegerMode_U8:
+        largest = UINT8_MAX;
+        break;
+    case IntegerMode_I16:
+        largest = INT16_MAX;
+        break;
+    case IntegerMode_U16:
+        largest = UINT16_MAX;
+        break;
+    case IntegerMode_I32:
+        largest = INT32_MAX;
+        break;
+    case IntegerMode_U32:
+        largest = UINT32_MAX;
+        break;
+    case IntegerMode_I64:
+        largest = INT64_MAX;
+        break;
+    default:
+        largest = UINT64_MAX;
+        break;
+    }
+    return largest;
+}
+
+std::optional<std::string> integerPowerOverflowError(const AstExprBinary* expr)
+{
+    const AstExprConstantInteger* base = expr->left->as<AstExprConstantInteger>();
+    const AstExprConstantInteger* exponent = expr->right->as<AstExprConstantInteger>();
+    bool literals = base && exponent && base->parseResult != ConstantNumberParseResult::HeapInteger &&
+                    exponent->parseResult != ConstantNumberParseResult::HeapInteger;
+    if (expr->op != AstExprBinary::Pow || !literals || base->mode == IntegerMode_Dynamic)
+        return std::nullopt;
+
+    // a literal is never negative (`-2i8 ^ 3i8` is `-(2i8 ^ 3i8)`), and a u64 past INT64_MAX holds its bits
+    IntegerMode mode = IntegerMode(base->mode);
+    uint64_t largest = largestOf(mode);
+    uint64_t value = uint64_t(base->value);
+    uint64_t result = 1;
+    for (uint64_t step = 0; step < uint64_t(exponent->value) && value > 1; ++step)
+    {
+        if (result > largest / value)
+        {
+            std::string written = toString(expr->left) + " ^ " + toString(expr->right);
+            return format("'%s' doesn't fit in %s and would wrap; use a wider mode", written.c_str(), integerModeName(mode));
+        }
+        result *= value;
+    }
+    return std::nullopt;
 }
 
 std::optional<std::string> integerNegationError(TypeId operand, const std::optional<std::string>& name)

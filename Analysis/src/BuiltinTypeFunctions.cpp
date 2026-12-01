@@ -466,13 +466,17 @@ TypeFunctionReductionResult<TypeId> numericBinopTypeFunction(
     if (normLhsTy->isExactlyNumber() && normRhsTy->isExactlyNumber())
         return {ctx->builtins->numberType, Reduction::MaybeOk, {}, {}};
 
-    // Luwu Integers (rfcs/integers.md): arithmetic on integers of one mode gives that mode. Upstream's integers have no
-    // operators. Two modes, an integer and a number, and `^` raise at runtime: TypeChecker2 reports those, so they give the
-    // integer operand's type here.
+    // Luwu Integers (rfcs/integers.md): arithmetic on integers of one mode gives that mode, and `^` gives the base's.
+    // Upstream's integers have no operators. Two modes and an integer with a number raise at runtime: TypeChecker2
+    // reports those, so they give the integer operand's type here.
     TypeId lhsInteger = collapseIntegerUnion(ctx->builtins, *ctx->arena, lhsTy);
     TypeId rhsInteger = collapseIntegerUnion(ctx->builtins, *ctx->arena, rhsTy);
     if (FFlag::DebugLuwuIntegers && isIntegerArithmetic(lhsInteger, rhsInteger))
-        return {integerArithmeticResult(ctx->builtins, *ctx->arena, lhsInteger, rhsInteger), Reduction::MaybeOk, {}, {}};
+    {
+        bool power = metamethod == "__pow";
+        TypeId result = integerArithmeticResult(ctx->builtins, *ctx->arena, lhsInteger, rhsInteger, power);
+        return {result, Reduction::MaybeOk, {}, {}};
+    }
 
     if (auto result = tryDistributeTypeFunctionApp(numericBinopTypeFunction, instance, typeParams, packParams, ctx, metamethod))
         return *result;

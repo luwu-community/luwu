@@ -136,9 +136,11 @@ The arithmetic operators work on integers and give integers:
 
 `==`, `~=`, `<`, `<=`, `>` and `>=` compare integers.
 
-`^` raises an error on integers. A power overflows a sized integer far sooner than `+` or `*` do (`4u8 ^ 4u8` is
-already past 255), and an operator would wrap it silently. Writing `x:pow(4u8)` instead puts the saturating `x:spow()`
-and checked `x:cpow()` next to it in autocomplete. *See [Powers, roots and logarithms](#powers-roots-and-logarithms).*
+`x ^ e` raises `x` to the power `e` like `integer.pow`. The exponent can have any integer mode and the result has the
+mode of `x`, so `2u64 ^ 10u64` and `2u64 ^ 10int` are both `1024u64`. A sized result wraps like `+` and `*` do, and an
+`int` grows. A power overflows a sized integer far sooner than `+` or `*` (`4u8 ^ 4u8` is already past 255), so a
+power of two literals that doesn't fit its mode is a type error. Use `x:spow(e)` to saturate or `x:cpow(e)` to raise
+instead of wrapping. *See [Powers, roots and logarithms](#powers-roots-and-logarithms).*
 
 Sized integers wrap on overflow. An operation on two integers of different modes raises an error, so a `u8` and an
 `i64` can't be added without converting one of them first. Mixing an integer and a number (`7int + 1.5`) raises an
@@ -403,10 +405,10 @@ function integer.log2<T>(i: integer<T>): integer<T>
 function integer.log10<T>(i: integer<T>): integer<T>
 ```
 
-`^` raises on integers, so `integer.pow` is how an integer is raised to a power. A sized result wraps like the other
-operators, `integer.spow` saturates and `integer.cpow` raises. A dynamically-sized result grows, so
-`integer.pow(2int, 100int)` is `2^100` exactly. `exp` can have any mode. A negative `exp` raises an error, since the
-result wouldn't be an integer. `integer.pow(0u8, 0u8)` is `1u8`, as in Rust.
+`integer.pow(i, exp)` is the same as `i ^ exp`. A sized result wraps like the other operators, `integer.spow`
+saturates and `integer.cpow` raises. A dynamically-sized result grows, so `integer.pow(2int, 100int)` is `2^100`
+exactly. `exp` can have any mode. A negative `exp` raises an error, since the result wouldn't be an integer.
+`integer.pow(0u8, 0u8)` is `1u8`, as in Rust.
 
 `integer.sqrt` is the largest integer whose square is at most `i`. It's exact at any size, where `math.sqrt` on a
 number is wrong past `math.exactlimit`. `integer.log2` and `integer.log10` round the logarithm down: `integer.log2`

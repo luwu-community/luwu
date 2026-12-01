@@ -5267,8 +5267,7 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
 
 bool TypeChecker2::reportIntegerNumberMix(AstExprBinary* expr, TypeId leftType, TypeId rightType)
 {
-    // `^` raises on integers whatever the other operand is
-    if (!FFlag::DebugLuwuIntegers || expr->op == AstExprBinary::Pow)
+    if (!FFlag::DebugLuwuIntegers)
         return false;
 
     // `u64 | int` is one integer type with two modes
@@ -5589,7 +5588,12 @@ TypeId TypeChecker2::visit(AstExprBinary* expr, AstNode* overrideKey)
             std::optional<std::string> error = integerOperandsError(expr->op, leftInteger, rightInteger);
             if (error && !reportIntegerNumberMix(expr, leftInteger, rightInteger))
                 reportError(GenericError{std::move(*error)}, expr->location);
-            return integerArithmeticResult(builtinTypes, *module->internalTypes, leftInteger, rightInteger);
+
+            if (std::optional<std::string> overflow = integerPowerOverflowError(expr))
+                reportError(GenericError{std::move(*overflow)}, expr->location);
+
+            bool power = expr->op == AstExprBinary::Pow;
+            return integerArithmeticResult(builtinTypes, *module->internalTypes, leftInteger, rightInteger, power);
         }
 
         testIsSubtype(leftType, builtinTypes->numberType, expr->left->location);
