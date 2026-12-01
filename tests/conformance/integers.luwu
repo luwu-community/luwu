@@ -136,6 +136,51 @@ do
     assert(id(0u8) - 5u8 == 251u8)
 end
 
+-- `+`, `-`, `*` and unary minus run inline in native code: a sized mode wraps at its width, and an `int` grows into a
+-- bigint and back
+do
+    local function add(a: any, b: any): any
+        return a + b
+    end
+    local function sub(a: any, b: any): any
+        return a - b
+    end
+    local function mul(a: any, b: any): any
+        return a * b
+    end
+    local function neg(a: any): any
+        return -a
+    end
+
+    for _ = 1, 3 do
+        assert(add(255u8, 1u8) == 0u8 and sub(0u8, 1u8) == 255u8 and mul(200u8, 2u8) == 144u8)
+        assert(add(127i8, 1i8) == -128i8 and sub(-128i8, 1i8) == 127i8 and mul(-128i8, -1i8) == -128i8 and neg(-128i8) == -128i8)
+        assert(add(65535u16, 1u16) == 0u16 and mul(256i16, 128i16) == -32768i16 and neg(5i16) == -5i16)
+        assert(add(4294967295u32, 1u32) == 0u32 and mul(65536u32, 65536u32) == 0u32 and add(2147483647i32, 1i32) == -2147483648i32)
+        assert(add(18446744073709551615u64, 1u64) == 0u64 and sub(0u64, 1u64) == 18446744073709551615u64)
+        assert(add(9223372036854775807i64, 1i64) == -9223372036854775808i64 and neg(-9223372036854775808i64) == -9223372036854775808i64)
+        assert(typeof(add(1u8, 2u8)) == "u8" and typeof(mul(3i32, 4i32)) == "i32" and typeof(neg(1i64)) == "i64")
+
+        -- an `int` past 64 bits is a bigint, and a result back inside them is inline again
+        const grown = add(9223372036854775807int, 1int)
+        assert(grown == 9223372036854775808int and integer.isbig(grown))
+        assert(not integer.isbig(sub(grown, 1int)) and sub(grown, 1int) == 9223372036854775807int)
+        assert(mul(3037000500int, 3037000500int) == 9223372037000250000int and integer.isbig(mul(3037000500int, 3037000500int)))
+        assert(sub(-9223372036854775808int, 1int) == -9223372036854775809int and neg(-9223372036854775808int) == 9223372036854775808int)
+        assert(add(7int, -9int) == -2int and mul(-4int, 5int) == -20int and neg(0int) == 0int)
+
+        assert(raisesmessage(function()
+            neg(5u8)
+        end, "attempt to negate a u8"))
+        assert(raised(function()
+            add(1u8, 1i8)
+        end) ~= nil)
+        assert(raised(function()
+            add(1u8, 1)
+        end) ~= nil)
+    end
+end
+
 -- `^` works like integer.pow: a sized result wraps, an `int` grows, and the exponent can have any mode
 do
     assert(id(2u64) ^ 10u64 == 1024u64)

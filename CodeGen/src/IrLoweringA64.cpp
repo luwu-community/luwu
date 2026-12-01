@@ -305,8 +305,8 @@ static uint32_t getFloatBits(float value)
 
 // See IrLoweringX64 for an explanation on what this is for
 static const uint64_t kSubtypeMasks[18] = {
-    // Width Masks (Offsets 0 to 64)
-    0, 
+    // Width Masks (Offsets 0 to 64). Luwu Integers (rfcs/integers.md): an `int` never wraps, so its mask keeps every bit.
+    0xFFFFFFFFFFFFFFFFull,
     0xFFull, 0xFFull,
     0xFFFFull, 0xFFFFull,
     0xFFFFFFFFull, 0xFFFFFFFFull,
@@ -345,7 +345,8 @@ void IrLoweringA64::handleIntegerSubtypeWrapping(RegisterA64 reg, const IrOp& mo
 
         build.mov64(tableReg, (uint64_t)kSubtypeMasks);
 
-        build.add(tempM, tableReg, modeReg, 3); // tempM = tableReg + modeReg << 3
+        // the mode is a 32-bit value whose upper half the load cleared
+        build.add(tempM, tableReg, castReg(KindA64::x, modeReg), 3); // tempM = tableReg + modeReg << 3
         
         // Wrap
         RegisterA64 tempW = regs.allocTemp(KindA64::x);
@@ -893,13 +894,15 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             handleIntegerSubtypeWrapping(inst.regA64, OP_C(inst));
         break;
     case IrCmd::IDIV_INT64:
-        // floored division: q = a / b, then if (q < 0 && a % b != 0) q -= 1
+        // floored division: q = a / b, then q -= 1 when there's a remainder whose sign differs from b's. A truncated
+        // quotient of 0 can need it too (-1 // 2 is -1), so the quotient's own sign doesn't decide.
         inst.regA64 = regs.allocReg(KindA64::x, index); // can't reuse: both operands needed for remainder
         {
             RegisterA64 temp1 = tempInt64(OP_A(inst));
             RegisterA64 temp2 = tempInt64(OP_B(inst));
             RegisterA64 tempRem = regs.allocTemp(KindA64::x);
             RegisterA64 tempAdj = regs.allocTemp(KindA64::x);
+            RegisterA64 tempSign = regs.allocTemp(KindA64::x);
 
             build.sdiv(inst.regA64, temp1, temp2); // result = a / b
             build.mov(tempRem, inst.regA64);       // copy quotient; rem requires dst to initially hold quotient
@@ -907,11 +910,12 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
             build.sub(tempAdj, inst.regA64, uint16_t(1)); // adjusted = result - 1
 
-            build.cmp(tempRem, uint16_t(0));
-            build.csel(tempAdj, tempAdj, inst.regA64, ConditionA64::NotEqual); // (remainder != 0) ? result-1 : result
+            build.eor(tempSign, tempRem, temp2);
+            build.cmp(tempSign, uint16_t(0));
+            build.csel(tempAdj, tempAdj, inst.regA64, ConditionA64::Less); // signs differ ? result-1 : result
 
-            build.cmp(inst.regA64, uint16_t(0));
-            build.csel(inst.regA64, tempAdj, inst.regA64, ConditionA64::Less); // (result < 0) ? tempAdj : result
+            build.cmp(tempRem, uint16_t(0));
+            build.csel(inst.regA64, tempAdj, inst.regA64, ConditionA64::NotEqual); // (remainder != 0) ? adjusted : result
         }
         if (OP_C(inst).kind != IrOpKind::None)
             handleIntegerSubtypeWrapping(inst.regA64, OP_C(inst));
@@ -943,6 +947,63 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         break;
     }
 
+    case IrCmd::ADD_INT64_CHECKED:
+    case IrCmd::SUB_INT64_CHECKED:
+    {
+        // Luwu Integers (rfcs/integers.md): an add overflows when both operands' signs differ from the result's, and a
+        // subtraction when the operands' signs differ and the result's differs from the first's
+        Label fresh;
+        Label& fail = getTargetLabel(OP_C(inst), index, fresh);
+
+        RegisterA64 lhs = tempInt64(OP_A(inst));
+        RegisterA64 rhs = tempInt64(OP_B(inst));
+        inst.regA64 = regs.allocReg(KindA64::x, index);
+        RegisterA64 first = regs.allocTemp(KindA64::x);
+        RegisterA64 second = regs.allocTemp(KindA64::x);
+
+        if (inst.cmd == IrCmd::ADD_INT64_CHECKED)
+        {
+            build.add(inst.regA64, lhs, rhs);
+            build.eor(first, lhs, inst.regA64);
+            build.eor(second, rhs, inst.regA64);
+        }
+        else
+        {
+            build.sub(inst.regA64, lhs, rhs);
+            build.eor(first, lhs, rhs);
+            build.eor(second, lhs, inst.regA64);
+        }
+        build.and_(first, first, second);
+        build.cmp(first, uint16_t(0));
+        build.b(ConditionA64::Less, fail);
+
+        finalizeTargetLabel(OP_C(inst), index, fresh);
+        break;
+    }
+    case IrCmd::MUL_INT64_CHECKED:
+    {
+        // Luwu Integers (rfcs/integers.md): a product of two values that fit in 32 bits can't overflow 64. Anything wider
+        // takes the slow path, which is exact.
+        Label fresh;
+        Label& fail = getTargetLabel(OP_C(inst), index, fresh);
+
+        RegisterA64 lhs = tempInt64(OP_A(inst));
+        RegisterA64 rhs = tempInt64(OP_B(inst));
+        RegisterA64 narrowed = regs.allocTemp(KindA64::x);
+
+        build.sbfx(narrowed, lhs, 0, 32);
+        build.cmp(narrowed, lhs);
+        build.b(ConditionA64::NotEqual, fail);
+        build.sbfx(narrowed, rhs, 0, 32);
+        build.cmp(narrowed, rhs);
+        build.b(ConditionA64::NotEqual, fail);
+
+        inst.regA64 = regs.allocReg(KindA64::x, index);
+        build.mul(inst.regA64, lhs, rhs);
+
+        finalizeTargetLabel(OP_C(inst), index, fresh);
+        break;
+    }
     case IrCmd::MOD_INT64:
         // floored modulo: rem = a % b (C truncated); if (rem != 0 && sign(rem) != sign(b)) rem += b
         inst.regA64 = regs.allocReg(KindA64::x, index); // can't reuse: dividend (temp1) needed after sdiv
