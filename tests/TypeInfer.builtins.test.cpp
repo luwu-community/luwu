@@ -6,6 +6,7 @@
 #include "Fixture.h"
 
 #include "ScopedFlags.h"
+#include "Typewriter.h"
 #include "doctest.h"
 
 using namespace Luau;
@@ -13,6 +14,7 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(LuwuBufferBatched)
+LUAU_FASTFLAG(LuwuUnicodeText)
 
 TEST_SUITE_BEGIN("BuiltinTests");
 
@@ -1168,6 +1170,69 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions")
     CHECK_EQ("boolean", toString(requireType("has")));
     CHECK_EQ("string", toString(requireType("replaced")));
     CHECK_EQ("{string}", toString(requireType("pieces")));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_unicode_text_functions")
+{
+    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+
+    CheckResult result = check(R"(
+        local s = "ÉCOLE"
+        local lower = s:lowercase()
+        local upper = string.uppercase(s, "tr")
+        local key = s:casefold("lt")
+        local encoding, bom = s:encoding()
+        local wide = s:transcode("utf16le")
+        local back = string.transcode(wide, "utf8", "utf16le")
+        local count = s:textlen()
+        local first = s:textsub(1, 1)
+        local normal = utf8.normalize(s, "nfd")
+        local reversed = utf8.reverse(s)
+        local slice = utf8.sub(s, 2)
+        local version = utf8.unicodeversion
+        for offset, cluster in utf8.graphemes(s) do
+            local o: number = offset
+            local c: string = cluster
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("string", toString(requireType("lower")));
+    CHECK_EQ("string", toString(requireType("upper")));
+    CHECK_EQ("string", toString(requireType("key")));
+    CHECK_EQ("boolean", toString(requireType("bom")));
+    CHECK_EQ("string", toString(requireType("back")));
+    CHECK_EQ("number", toString(requireType("count")));
+    CHECK_EQ("string", toString(requireType("first")));
+    CHECK_EQ("string", toString(requireType("normal")));
+    CHECK_EQ("string", toString(requireType("reversed")));
+    CHECK_EQ("string", toString(requireType("slice")));
+    CHECK_EQ("string", toString(requireType("version")));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_unicode_text_typewriting")
+{
+    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+
+    const std::string before = "local s = \"ÉCOLE\"\n";
+    const std::string after = "\nlocal after = s\nprint(after)\n";
+    checkTypewriting(*this, before, "local key = s:casefold(\"tr\")", after);
+    checkTypewriting(*this, before, "local wide = string.transcode(s, \"utf16le\", \"utf8\")", after);
+    checkTypewriting(*this, before, "local normal = utf8.normalize(s, \"nfkc\")", after);
+    checkTypewriting(*this, before, "for offset, cluster in utf8.graphemes(s) do print(offset, cluster) end", after);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_unicode_text_rejects_unknown_names")
+{
+    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+
+    CheckResult result = check(R"(
+        local a = ("x"):lowercase("fr")
+        local b = ("x"):transcode("utf7")
+        local c = utf8.normalize("x", "NFC")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions_need_a_needle")

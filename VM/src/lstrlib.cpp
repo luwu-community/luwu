@@ -6,6 +6,7 @@
 #include "linteger.h"
 #include "lstring.h"
 #include "lnumutils.h"
+#include "lunicode.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -14,6 +15,7 @@
 #include <stdio.h>
 
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(LuwuUnicodeText)
 
 // macro to `unsign' a character
 #define uchar(c) ((unsigned char)(c))
@@ -1537,6 +1539,147 @@ static int str_replace(lua_State* L)
     return 1;
 }
 
+// Luwu Unicode text handling: full Unicode case mapping. Bytes that aren't valid UTF-8 are copied unchanged.
+typedef void (*CaseFunction)(std::string& out, const char* data, size_t size, Luau::Unicode::CaseLocale locale);
+
+static int mapcase(lua_State* L, CaseFunction map)
+{
+    size_t length;
+    const char* text = luaL_checklstring(L, 1, &length);
+    Luau::Unicode::CaseLocale locale = luaU_optcaselocale(L, 2);
+
+    std::string result;
+    map(result, text, length, locale);
+    luaU_pushstdstring(L, result);
+    return 1;
+}
+
+static int str_lowercase(lua_State* L)
+{
+    return mapcase(L, Luau::Unicode::lowercase);
+}
+
+static int str_uppercase(lua_State* L)
+{
+    return mapcase(L, Luau::Unicode::uppercase);
+}
+
+static int str_casefold(lua_State* L)
+{
+    return mapcase(L, Luau::Unicode::casefold);
+}
+
+// The names string.encoding returns and string.transcode takes, in the order of Luau::Unicode::Encoding.
+static const char* const encodingnames[] = {"utf8", "utf16le", "utf16be", "utf32le", "utf32be", "unknown", NULL};
+
+// The Unicode encodings string.transcode converts between, which leave out "unknown".
+static const char* const transcodenames[] = {"utf8", "utf16le", "utf16be", "utf32le", "utf32be", NULL};
+
+static int str_encoding(lua_State* L)
+{
+    size_t length;
+    const char* text = luaL_checklstring(L, 1, &length);
+    Luau::Unicode::DetectedEncoding detected = Luau::Unicode::detectEncoding(text, length);
+    lua_pushstring(L, encodingnames[int(detected.encoding)]);
+    lua_pushboolean(L, detected.bomSize != 0);
+    return 2;
+}
+
+static int str_transcode(lua_State* L)
+{
+    size_t length;
+    const char* text = luaL_checklstring(L, 1, &length);
+    Luau::Unicode::Encoding to = Luau::Unicode::Encoding(luaL_checkoption(L, 2, NULL, transcodenames));
+
+    // Without a source encoding, text that's in no Unicode encoding is read as UTF-8, so transcode(s, "utf8") replaces
+    // its invalid sequences with U+FFFD.
+    Luau::Unicode::Encoding from = Luau::Unicode::Encoding::Utf8;
+    if (!lua_isnoneornil(L, 3))
+    {
+        from = Luau::Unicode::Encoding(luaL_checkoption(L, 3, NULL, transcodenames));
+    }
+    else
+    {
+        Luau::Unicode::Encoding detected = Luau::Unicode::detectEncoding(text, length).encoding;
+        if (detected != Luau::Unicode::Encoding::Unknown)
+            from = detected;
+    }
+
+    std::string result;
+    Luau::Unicode::transcode(result, text, length, from, to);
+    luaU_pushstdstring(L, result);
+    return 1;
+}
+
+static int countgraphemes(const char* text, size_t length)
+{
+    int count = 0;
+    for (size_t pos = 0; pos < length; count++)
+        pos = Luau::Unicode::nextGraphemeBoundary(text, length, pos);
+    return count;
+}
+
+static int str_textlen(lua_State* L)
+{
+    size_t length;
+    const char* text = luaU_checkutf8(L, 1, &length);
+    lua_pushinteger(L, countgraphemes(text, length));
+    return 1;
+}
+
+// Like string.sub, counting extended grapheme clusters instead of bytes.
+static int str_textsub(lua_State* L)
+{
+    size_t length;
+    const char* text = luaU_checkutf8(L, 1, &length);
+    int first = luaL_checkinteger(L, 2);
+    int last = luaL_optinteger(L, 3, -1);
+
+    // negative positions count from the end, which needs the length first
+    if (first < 0 || last < 0)
+    {
+        int count = countgraphemes(text, length);
+        first = posrelat(first, count);
+        last = posrelat(last, count);
+    }
+    if (first < 1)
+        first = 1;
+    if (first > last)
+    {
+        lua_pushliteral(L, "");
+        return 1;
+    }
+
+    size_t start = length;
+    size_t end = length;
+    size_t pos = 0;
+    for (int index = 1; pos < length; index++)
+    {
+        if (index == first)
+            start = pos;
+        pos = Luau::Unicode::nextGraphemeBoundary(text, length, pos);
+        if (index == last)
+        {
+            end = pos;
+            break;
+        }
+    }
+
+    lua_pushlstring(L, text + start, end - start);
+    return 1;
+}
+
+static const luaL_Reg strlibunicode[] = {
+    {"lowercase", str_lowercase},
+    {"uppercase", str_uppercase},
+    {"casefold", str_casefold},
+    {"encoding", str_encoding},
+    {"transcode", str_transcode},
+    {"textlen", str_textlen},
+    {"textsub", str_textsub},
+    {NULL, NULL},
+};
+
 static const luaL_Reg strlibextensions[] = {
     {"trim", str_trim},
     {"trimstart", str_trimstart},
@@ -2109,6 +2252,8 @@ int luaopen_string(lua_State* L)
     luaL_register(L, LUA_STRLIBNAME, strlib);
     if (FFlag::LuwuStringExtensions)
         luaL_register(L, NULL, strlibextensions);
+    if (FFlag::LuwuUnicodeText)
+        luaL_register(L, NULL, strlibunicode);
     createmetatable(L);
 
     return 1;

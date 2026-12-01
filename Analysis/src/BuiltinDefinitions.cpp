@@ -37,6 +37,7 @@
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(LuwuUnicodeText)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuBufferBatched)
 
@@ -2243,6 +2244,42 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
             {stringType},
             /* checked */ true
         )};
+    }
+
+    if (FFlag::LuwuUnicodeText)
+    {
+        // Luwu Unicode text handling: case mapping takes an optional locale, and encoding names are string singletons.
+        auto singletons = [&](std::initializer_list<const char*> names)
+        {
+            std::vector<TypeId> options;
+            for (const char* name : names)
+                options.push_back(arena->addType(SingletonType{StringSingleton{name}}));
+            return arena->addType(UnionType{std::move(options)});
+        };
+
+        const TypeId optionalLocale = arena->addType(UnionType{{nilType, singletons({"tr", "az", "lt"})}});
+        const TypeId caseFunc = makeFunction(*arena, stringType, {}, {}, {optionalLocale}, {"locale"}, {stringType}, /* checked */ true);
+
+        const TypeId unicodeEncoding = singletons({"utf8", "utf16le", "utf16be", "utf32le", "utf32be"});
+        const TypeId detectedEncoding = singletons({"utf8", "utf16le", "utf16be", "utf32le", "utf32be", "unknown"});
+        const TypeId optionalEncoding = arena->addType(UnionType{{nilType, unicodeEncoding}});
+
+        stringLib["lowercase"] = {caseFunc};
+        stringLib["uppercase"] = {caseFunc};
+        stringLib["casefold"] = {caseFunc};
+        stringLib["encoding"] = {makeFunction(*arena, stringType, {}, {}, {}, {}, {detectedEncoding, booleanType}, /* checked */ true)};
+        stringLib["transcode"] = {makeFunction(
+            *arena,
+            stringType,
+            {},
+            {},
+            {unicodeEncoding, optionalEncoding},
+            {"to", "from"},
+            {stringType},
+            /* checked */ true
+        )};
+        stringLib["textlen"] = {makeFunction(*arena, stringType, {}, {}, {}, {}, {numberType}, /* checked */ true)};
+        stringLib["textsub"] = {makeFunction(*arena, stringType, {}, {}, {numberType, optionalNumber}, {"i", "j"}, {stringType}, /* checked */ true)};
     }
 
     assignPropDocumentationSymbols(stringLib, "@luau/global/string");
