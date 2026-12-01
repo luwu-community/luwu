@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/TypeUtils.h"
 
+#include "Luau/ClassMemberNames.h"
 #include "Luau/Common.h"
 #include "Luau/IterativeTypeVisitor.h"
 #include "Luau/Normalize.h"
@@ -85,6 +86,53 @@ std::optional<TypeId> findMetatableEntry(
     }
     else
         return std::nullopt;
+}
+
+bool isObjectType(TypeId ty)
+{
+    const ExternType* etv = get<ExternType>(follow(ty));
+    return etv && etv->relation && etv->relation->get_if<Klass>();
+}
+
+std::optional<std::string> reflectedOperatorName(const std::string& metamethod)
+{
+    // Every metamethod name starts with `__`. The entries in ClassMemberNames.cpp say which operators have a reflected one.
+    std::string reflected = "__r" + metamethod.substr(2);
+    if (!findClassMemberName(reflected.c_str()))
+        return std::nullopt;
+
+    return reflected;
+}
+
+std::optional<BinaryOperatorFunction> findBinaryOperatorFunction(
+    NotNull<BuiltinTypes> builtinTypes,
+    ErrorVec& errors,
+    TypeId lhsTy,
+    TypeId rhsTy,
+    const std::string& metamethod,
+    Location lhsLocation,
+    Location rhsLocation
+)
+{
+    if (std::optional<TypeId> fn = findMetatableEntry(builtinTypes, errors, lhsTy, metamethod, lhsLocation))
+        return BinaryOperatorFunction{*fn, false};
+
+    // Luwu Classes (rfcs/classes): the VM calls `rhs:__rmul(lhs)` for an object on the right
+    bool rhsIsObject = isObjectType(rhsTy);
+    std::optional<std::string> reflected = rhsIsObject ? reflectedOperatorName(metamethod) : std::nullopt;
+    if (reflected)
+    {
+        if (std::optional<TypeId> fn = findMetatableEntry(builtinTypes, errors, rhsTy, *reflected, rhsLocation))
+            return BinaryOperatorFunction{*fn, true};
+    }
+
+    // Upstream types the right operand's metamethod as taking `(rhs, lhs)` while the VM passes `(lhs, rhs)`. Luwu keeps
+    // upstream's order for tables and userdata. For an object it uses the VM's order: with upstream's, `3 - v` would check
+    // against `v`'s `__sub(self, other)` and then raise at runtime with `3` as `self`.
+    if (std::optional<TypeId> fn = findMetatableEntry(builtinTypes, errors, rhsTy, metamethod, rhsLocation))
+        return BinaryOperatorFunction{*fn, !rhsIsObject};
+
+    return std::nullopt;
 }
 
 std::optional<TypeId> findTablePropertyRespectingMeta(

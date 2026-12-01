@@ -2499,4 +2499,17 @@ end
 assert(StaticBox.empty.value == 0 and StaticBox.one.value == 1)
 assert(StaticBox.one:double().value == 2 and StaticBox.empty:label() == "box 0")
 
+-- a trait's reflected operator works on the objects of every class implementing it
+trait Scalable
+    expect x: number
+    function __rmul(self, other)
+        return other * self.x
+    end
+end
+
+class Scaled(public x: number) implements Scalable
+end
+
+assert(3 * Scaled(4) == 12)
+
 return 'OK'
