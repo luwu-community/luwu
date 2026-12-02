@@ -1,0 +1,98 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu ok operators: the leave forms after `?` (`? return`, `? break`, `? continue`) and the `case` and `when` arms
+-- that match on a value that isn't ok
+
+class NotOk
+    private const __ok = false
+end
+
+-- `? return` returns its value when the left side isn't ok, as a value and as a statement
+do
+    local function lookup(t: { [string]: number }, key: string): number | string
+        local v = t[key] ? return "missing"
+        return v
+    end
+    assert(lookup({ a = 1 }, "a") == 1)
+    assert(lookup({}, "a") == "missing")
+
+    local function statement(x: number?): string
+        x ? return "nothing"
+        return `got {x}`
+    end
+    assert(statement(nil) == "nothing")
+    assert(statement(2) == "got 2")
+
+    local function several(x: unknown): (number, number)
+        x ? (return 1, 2)
+        return 3, 4
+    end
+    local a, b = several(NotOk())
+    assert(a == 1 and b == 2)
+    a, b = several(0)
+    assert(a == 3 and b == 4)
+
+    local function bare(x: number?)
+        x ? (return)
+        return x
+    end
+    assert(select("#", bare(nil)) == 0)
+    assert(bare(5) == 5)
+end
+
+-- `? break` and `? continue` leave the loop the way `or break` and `or continue` do
+do
+    local total = 0
+    for _, n in { 1, none, 2, nil, 3 } do
+        local x = n ? continue
+        total += x
+    end
+    assert(total == 6)
+
+    local seen = 0
+    for _, n in { 1, 2, NotOk(), 4 } do
+        n ? break
+        seen += 1
+    end
+    assert(seen == 2)
+end
+
+-- `case` and `when` arms after `?` see only what isn't ok, and an ok value skips them
+do
+    local function describe(r: unknown): string
+        return r ?
+            case empty is nil | none then "empty"
+            case e is Err then `err {e.error}`
+            case other then "other"
+    end
+    assert(describe(nil) == "empty")
+    assert(describe(none) == "empty")
+    assert(describe(Err("boom")) == "err boom")
+    assert(describe(NotOk()) == "other")
+    assert(tostring(describe(Ok(1))) == "Ok(1)")
+    assert(describe("text") == "text")
+
+    local function pick(x: number?, flag: boolean): number
+        return x ? when flag then 1 else 2
+    end
+    assert(pick(nil, true) == 1)
+    assert(pick(nil, false) == 2)
+    assert(pick(7, true) == 7)
+
+    -- an arm can leave
+    local function first(x: number?): string
+        local v = x ? case e then return "none"
+        return `value {v}`
+    end
+    assert(first(nil) == "none")
+    assert(first(3) == "value 3")
+
+    -- the left side runs once
+    local calls = 0
+    local function count(): number?
+        calls += 1
+        return nil
+    end
+    assert((count() ? case e then 5) == 5 and calls == 1)
+end
+
+return "OK"
