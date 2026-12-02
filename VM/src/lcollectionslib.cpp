@@ -2850,6 +2850,14 @@ static const T* slotpayloads(LuauStorage* storage, uint32_t slot)
     return reinterpret_cast<const T*>(luaR_slotaddress(storage, slot));
 }
 
+// Whether a scan can compare `storage`'s payloads directly, as doubles for numbers and as pointers for strings. Any other
+// element type compares through entryequals, even when its slots are payloads too.
+static bool scansraw(const LuauStorage* storage)
+{
+    bool rawtype = storage->elementtag == LUA_TNUMBER || storage->elementtag == LUA_TSTRING;
+    return rawtype && storage->slotshift == LUAR_SLOT_PAYLOAD;
+}
+
 // The index of the first of the `n` payloads from `payloads` that is `wanted`, or `n`. `==` compares them as
 // payloadequals does. It tests kLanes at a time, which the compiler can do in vector registers.
 template<typename T>
@@ -2922,7 +2930,7 @@ static int findentry(lua_State* L, LuauObject* container, const TValue* value, i
     if (!comparable)
         return 0;
 
-    if (storage->slotshift == LUAR_SLOT_PAYLOAD)
+    if (scansraw(storage))
     {
         if (storage->elementtag == LUA_TNUMBER)
             return findpayload<double>(storage, nvalue(value), first, last);
@@ -2999,7 +3007,7 @@ static int findneedle(lua_State* L, LuauObject* container, const NewEntries& nee
     for (int position = first; position + needle.count - 1 <= last && position <= int(countof(container)); position++)
     {
         storage = luaR_storage(container);
-        if (storage->slotshift == LUAR_SLOT_PAYLOAD)
+        if (scansraw(storage))
         {
             int lastfirst = last - needle.count + 1;
             if (storage->elementtag == LUA_TNUMBER)
@@ -3097,7 +3105,7 @@ static int containercount(lua_State* L, LuauObject* container)
     }
 
     LuauStorage* storage = luaR_storage(container);
-    bool payloads = storage && storage->slotshift == LUAR_SLOT_PAYLOAD && hastype(L, storage, value);
+    bool payloads = storage && scansraw(storage) && hastype(L, storage, value);
     if (payloads)
     {
         if (storage->elementtag == LUA_TNUMBER)
