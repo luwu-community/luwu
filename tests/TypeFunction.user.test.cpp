@@ -4511,8 +4511,8 @@ local function many(): { literal<string> } return {} end
     for (const TypeError& error : result.errors)
         CHECK_EQ(
             toString(error),
-            "literal<T> only works in the annotation of a function parameter, a local, a table field or a type alias, or as the "
-            "argument of a type function there (`name: Validate<literal<string>>`)"
+            "literal<T> only works in parameter, local, table field and type alias annotations, like "
+            "'name: Validate<literal<string>>'"
         );
 }
 
@@ -4979,7 +4979,7 @@ type Two = { x: CssLength | Length<literal<string>> }
 
     REQUIRE_EQ(result.errors.size(), 4);
     CHECK_EQ(result.errors[0].location.begin.line, 30);
-    CHECK_EQ(toString(result.errors[0]), "a union can have only one literal<T> member");
+    CHECK_EQ(toString(result.errors[0]), "A union can have only one literal<T> member: two would check a literal two ways");
     CHECK_EQ(result.errors[1].location.begin.line, 26);
     CHECK_EQ(toString(result.errors[1]), "'1q!' isn't a CSS length");
     CHECK_EQ(result.errors[2].location.begin.line, 28);
@@ -5025,7 +5025,7 @@ type Bad = A.CssLength | Length<literal<string>>
 
     REQUIRE_EQ(result.errors.size(), 4);
     CHECK_EQ(result.errors[0].location.begin.line, 31);
-    CHECK_EQ(toString(result.errors[0]), "a union can have only one literal<T> member");
+    CHECK_EQ(toString(result.errors[0]), "A union can have only one literal<T> member: two would check a literal two ways");
     for (size_t i = 1; i < result.errors.size(); ++i)
     {
         CHECK_EQ(result.errors[i].location.begin.line, 27 + i);

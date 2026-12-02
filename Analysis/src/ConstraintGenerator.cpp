@@ -374,12 +374,12 @@ std::optional<ConstraintGenerator::ResolvedLiteral> ConstraintGenerator::literal
 // or a table field, and the type arguments of a validator there
 static const char* literalNotSupportedHereMessage()
 {
-    return "literal<T> only works in the annotation of a function parameter, a local, a table field or a type alias, or as the "
-           "argument of a type function there (`name: Validate<literal<string>>`)";
+    return "literal<T> only works in parameter, local, table field and type alias annotations, like "
+           "'name: Validate<literal<string>>'";
 }
 
 // Luwu literal types: a union with two literal members could check a literal two ways
-static const char* const kOneLiteralMemberMessage = "a union can have only one literal<T> member";
+static const char* const kOneLiteralMemberMessage = "A union can have only one literal<T> member: two would check a literal two ways";
 
 // Luwu literal types: the variadic type of `...: T`, which is where a variadic parameter's annotation is
 static AstType* variadicParameterAnnotation(AstTypePack* tail)
