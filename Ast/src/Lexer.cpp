@@ -5,6 +5,7 @@
 #include "Luau/Common.h"
 #include "Luau/Confusables.h"
 #include "Luau/StringUtils.h"
+#include "Luau/Unicode.h"
 
 #include <limits.h>
 
@@ -356,7 +357,13 @@ Lexer::Lexer(const char* buffer, size_t bufferSize, AstNameTable& names, Positio
     , names(names)
     , skipComments(false)
     , readNames(true)
+    , unicodeNames(false)
 {
+}
+
+void Lexer::setUnicodeNames(bool allow)
+{
+    unicodeNames = allow;
 }
 
 void Lexer::setSkipComments(bool skip)
@@ -750,18 +757,56 @@ Lexeme Lexer::readNumber(const Position& start, unsigned int startOffset)
     return Lexeme(Location(start, position()), Lexeme::Number, &buffer[startOffset], offset - startOffset);
 }
 
+// Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): the size of the non-ASCII character at the current offset
+// when it can start a name (XID_Start) or continue one (XID_Continue), and 0 otherwise.
+size_t Lexer::unicodeNameCharSize(bool start) const
+{
+    if (!unicodeNames || !(peekch() & 0x80))
+        return 0;
+
+    size_t end = offset;
+    int32_t codepoint = Unicode::decodeUtf8(buffer, bufferSize, end);
+    bool allowed = codepoint >= 0 && (start ? Unicode::isIdentifierStart(codepoint) : Unicode::isIdentifierContinue(codepoint));
+    return allowed ? end - offset : 0;
+}
+
 std::pair<AstName, Lexeme::Type> Lexer::readName()
 {
-    LUAU_ASSERT(isAlpha(peekch()) || peekch() == '_' || peekch() == '@');
+    LUAU_ASSERT(isAlpha(peekch()) || peekch() == '_' || peekch() == '@' || unicodeNameCharSize(/* start */ true) != 0);
 
     unsigned int startOffset = offset;
+    bool ascii = true;
 
-    do
-        consume();
-    while (isAlpha(peekch()) || isDigit(peekch()) || peekch() == '_');
+    for (bool first = true;; first = false)
+    {
+        bool asciiChar = isAlpha(peekch()) || peekch() == '_' || (!first && isDigit(peekch())) || (first && peekch() == '@');
+        if (asciiChar)
+        {
+            consume();
+            continue;
+        }
 
-    return readNames ? names.getOrAddWithType(&buffer[startOffset], offset - startOffset)
-                     : names.getWithType(&buffer[startOffset], offset - startOffset);
+        size_t unicodeSize = unicodeNameCharSize(first);
+        if (unicodeSize == 0)
+            break;
+
+        ascii = false;
+        offset += unsigned(unicodeSize);
+    }
+
+    const char* name = &buffer[startOffset];
+    size_t length = offset - startOffset;
+
+    // Names are NFC, so the same name typed with a precomposed letter or with a combining mark is one name
+    std::string normalized;
+    if (!ascii && !Unicode::isNormalized(name, length, Unicode::NormalizationForm::Nfc))
+    {
+        Unicode::normalize(normalized, name, length, Unicode::NormalizationForm::Nfc);
+        name = normalized.data();
+        length = normalized.size();
+    }
+
+    return readNames ? names.getOrAddWithType(name, length) : names.getWithType(name, length);
 }
 
 Lexeme Lexer::readNext()
@@ -1071,7 +1116,7 @@ Lexeme Lexer::readNext()
         {
             return readNumber(start, offset);
         }
-        else if (isAlpha(peekch()) || peekch() == '_')
+        else if (isAlpha(peekch()) || peekch() == '_' || unicodeNameCharSize(/* start */ true) != 0)
         {
             std::pair<AstName, Lexeme::Type> name = readName();
 
