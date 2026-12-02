@@ -311,7 +311,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "an_unused_ok_arm_binding_suggests_the_fallba
     REQUIRE_EQ(found.size(), 2);
     CHECK_EQ(found[0].text, "Write 'x ? 0': the arm never uses 'bad'");
     CHECK_EQ(found[1].location.begin.line, 3);
-    CHECK(found[1].text.find("'r:ok() ? 0' gives its value") != std::string::npos);
+    CHECK(found[1].text.find("use 'r:ok() ? 0' to get its value") != std::string::npos);
 }
 
 TEST_CASE("prettyPrint_ok_operators")

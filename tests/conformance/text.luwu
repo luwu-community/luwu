@@ -295,23 +295,33 @@ do
     assert(first == "e\u{301}" and second == "🇫🇷")
     assert(select("#", Text("abc"):unpack(2, 1)) == 0)
 
-    -- names gives each name the lexer would read, with its position, as a new Text
-    const found = {}
-    for position, name in Text("local größe = x1 + _y.e\u{301}t 2z 🐱cat"):names() do
-        table.insert(found, `{position}:{tostring(name)}`)
-        assert(typeof(name) == "text")
+    -- words gives each word with its position as a new Text: UAX #29's words by default, names or ASCII runs by mode
+    const function listed(text: Text, first: number?, last: number?, mode: ("uax29" | "name" | "ascii")?): string
+        const found = {}
+        for position, word in text:words(first, last, mode) do
+            assert(typeof(word) == "text")
+            table.insert(found, `{position}:{tostring(word)}`)
+        end
+        return table.concat(found, " ")
     end
-    assert(table.concat(found, " ") == "1:local 7:größe 15:x1 20:_y 23:e\u{301}t 27:z 30:cat", table.concat(found, " "))
 
-    -- only names that fit in the range, and none that end inside a cluster
-    const ranged = {}
-    for position, name in Text("ab cd ef"):names(2, 7) do
-        table.insert(ranged, `{position}:{tostring(name)}`)
-    end
-    assert(table.concat(ranged, " ") == "4:cd", table.concat(ranged, " "))
-    assert(Text("a\u{20DD} b"):names()() == 3)
-    assert(Text("3abc"):names(2)() == 2 and Text("xabc"):names(2)() == nil and Text("x_1 b"):names(2)() == 5)
-    assert(Text(""):names()() == nil and Text("abc"):names(3, 2)() == nil)
+    const sentence = Text("Hello, world! can't stop 3.14 e.g. 日本語 🐱cat")
+    assert(listed(sentence) == "1:Hello 8:world 15:can't 21:stop 26:3.14 31:e.g 36:日 37:本 38:語 41:cat", listed(sentence))
+    assert(listed(Text("hello world"), 3) == "7:world" and listed(Text("hello world"), 1, 8) == "1:hello")
+    assert(listed(Text("größe x1_y can't"), nil, nil, "ascii") == "1:gr 5:e 7:x1 10:y 12:can 16:t")
+
+    const code = Text("local größe = x1 + _y.e\u{301}t 2z 🐱cat")
+    assert(listed(code, nil, nil, "name") == "1:local 7:größe 15:x1 20:_y 23:e\u{301}t 27:z 30:cat", listed(code, nil, nil, "name"))
+
+    -- only words that fit in the range, and none that start or end inside a cluster
+    assert(listed(Text("ab cd ef"), 2, 7, "name") == "4:cd")
+    assert(listed(Text("a\u{20DD} b"), nil, nil, "name") == "3:b")
+    assert(listed(Text("3abc"), 2, nil, "name") == "2:abc" and listed(Text("xabc"), 2, nil, "name") == "")
+    assert(listed(Text("x_1 b"), 2, nil, "name") == "5:b")
+    assert(listed(Text("")) == "" and listed(Text("abc"), 3, 2) == "")
+    raises(function()
+        Text("a"):words(1, 1, "letters")
+    end, "invalid option")
 
     assert(tostring(Text("a"):extend("b", Text("c"), 0x64)) == "abcd")
     const reserved = Text.presized(64)

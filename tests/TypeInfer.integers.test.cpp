@@ -598,7 +598,7 @@ local edited: collections.Text = text:splice("x", 1):set(1, "y"):extend("z", 0x4
 local drained: collections.Text = text:drain(1, 2)
 local matches: number = text:count("l", 1)
 local view: buffer = text:buffer()
-for position: number, name: collections.Text in text:names(1, 2) do end
+for position: number, word: collections.Text in text:words(1, 2, "name") do end
 local reserved: collections.Text = collections.Text.presized(64)
 local wrong: number = text:sub(1)
 text:push({})

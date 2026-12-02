@@ -1385,7 +1385,7 @@ class type Text
     public function normalize(self, form: ("nfc" | "nfd" | "nfkc" | "nfkd")?): Text
     public function reverse(self): Text
     public function graphemes(self): () -> (number?, string)
-    public function names(self, first: number?, last: number?): () -> (number?, Text)
+    public function words(self, first: number?, last: number?, mode: ("uax29" | "name" | "ascii")?): () -> (number?, Text)
     public function bytes(self): Vec<integer<"u8">>
     public function clone(self): Text
     public function pop(self): string?

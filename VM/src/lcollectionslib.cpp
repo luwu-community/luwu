@@ -6471,6 +6471,8 @@ template<TextCaseFunction Map>
 static int textcase(lua_State* L, LuauObject* text)
 {
     Luau::Unicode::CaseLocale locale = luaU_optcaselocale(L, 2);
+    if (!Luau::Unicode::kFullUnicode && (!issimple(text) || locale != Luau::Unicode::CaseLocale::Default))
+        luaU_nofullunicode(L, Map == Luau::Unicode::uppercase ? "Text:uppercase" : "Text:lowercase");
     uint32_t size;
     const char* data = textdata(text, &size);
     std::string mapped;
@@ -6484,6 +6486,8 @@ static int textcase(lua_State* L, LuauObject* text)
 static int textcasefold(lua_State* L, LuauObject* text)
 {
     Luau::Unicode::CaseLocale locale = luaU_optcaselocale(L, 2);
+    if (!Luau::Unicode::kFullUnicode && (!issimple(text) || locale != Luau::Unicode::CaseLocale::Default))
+        luaU_nofullunicode(L, "Text:casefold");
     uint32_t size;
     const char* data = textdata(text, &size);
     std::string folded;
@@ -6500,7 +6504,11 @@ static int textnormalize(lua_State* L, LuauObject* text)
     Luau::Unicode::NormalizationForm form = Luau::Unicode::NormalizationForm(luaL_checkoption(L, 2, "nfc", forms));
     uint32_t size;
     const char* data = textdata(text, &size);
-    if (issimple(text) || Luau::Unicode::isNormalized(data, size, form))
+    if (issimple(text))
+        return returnself(L);
+    if (!Luau::Unicode::kFullUnicode)
+        luaU_nofullunicode(L, "Text:normalize");
+    if (Luau::Unicode::isNormalized(data, size, form))
         return returnself(L);
 
     std::string normalized;
@@ -6560,6 +6568,14 @@ static int textgraphemes(lua_State* L, LuauObject* text)
     return 1;
 }
 
+// What `text:words` counts as a word
+enum WordMode
+{
+    WordsUax29,
+    WordsName,
+    WordsAscii,
+};
+
 // Whether `codepoint` can start a name (`start`) or continue one, by the rule the lexer reads names with
 static bool namecodepoint(int32_t codepoint, bool start)
 {
@@ -6568,14 +6584,63 @@ static bool namecodepoint(int32_t codepoint, bool start)
     return start ? Luau::Unicode::isIdentifierStart(codepoint) : Luau::Unicode::isIdentifierContinue(codepoint);
 }
 
-// Whether the codepoint at byte `at` continues a name that starts before it
+static bool isasciiword(char ch)
+{
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+}
+
+// The first word that starts at byte `at` or after it, as the bytes from `*start` to `*end`. False when there's none.
+// In WordsUax29 mode `at` must be a word boundary.
+static bool findword(
+    const char* data,
+    size_t size,
+    size_t at,
+    WordMode mode,
+    size_t* start,
+    size_t* end
+)
+{
+    while (at < size)
+    {
+        size_t next = at;
+        bool found = false;
+        if (mode == WordsUax29)
+        {
+            next = Luau::Unicode::nextWordBoundary(data, size, at);
+            found = Luau::Unicode::isWordLike(data + at, next - at);
+        }
+        else if (mode == WordsName)
+        {
+            found = namecodepoint(Luau::Unicode::decodeUtf8(data, size, next), true);
+            for (size_t after = next; found && next < size && namecodepoint(Luau::Unicode::decodeUtf8(data, size, after), false);)
+                next = after;
+        }
+        else
+        {
+            found = isasciiword(data[at]);
+            next = at + 1;
+            while (found && next < size && isasciiword(data[next]))
+                next++;
+        }
+
+        if (found)
+        {
+            *start = at;
+            *end = next;
+            return true;
+        }
+        at = next;
+    }
+    return false;
+}
+
+// Whether the name at byte `at` started before it: a name character comes first in the run of them that holds `at`
 static bool insidename(const char* data, size_t size, size_t at)
 {
     size_t next = at;
     if (at == 0 || !namecodepoint(Luau::Unicode::decodeUtf8(data, size, next), false))
         return false;
 
-    // walk back over the name characters before `at`: the name started at one of them if any can start one
     while (at > 0)
     {
         size_t start = at - 1;
@@ -6592,58 +6657,94 @@ static bool insidename(const char* data, size_t size, size_t at)
     return false;
 }
 
-// The iterator `text:names()` gives. Its upvalues are the Text, the byte offset and position of the next cluster to read
-// and the byte offset the names must end by. A name that starts or ends inside a cluster is skipped.
-static int textnamestep(lua_State* L)
+// The end of the word that holds byte `at` and started before it, or `at` itself when no word does. In WordsUax29 mode
+// it segments from the last ASCII space or line break before `at`, which always ends a word.
+static size_t wordendbefore(const char* data, size_t size, size_t at, WordMode mode)
+{
+    if (at == 0 || at >= size)
+        return at;
+
+    if (mode == WordsAscii)
+    {
+        size_t end = at;
+        while (end < size && isasciiword(data[at - 1]) && isasciiword(data[end]))
+            end++;
+        return end;
+    }
+    if (mode == WordsName)
+    {
+        if (!insidename(data, size, at))
+            return at;
+        size_t end = at;
+        for (size_t after = end; end < size && namecodepoint(Luau::Unicode::decodeUtf8(data, size, after), false);)
+            end = after;
+        return end;
+    }
+
+    size_t start = at;
+    while (start > 0 && data[start - 1] != ' ' && data[start - 1] != '\t' && data[start - 1] != '\n' && data[start - 1] != '\r')
+        start--;
+    while (start < at)
+    {
+        size_t end = Luau::Unicode::nextWordBoundary(data, size, start);
+        if (end > at)
+            return Luau::Unicode::isWordLike(data + start, end - start) ? end : at;
+        start = end;
+    }
+    return at;
+}
+
+// The iterator `text:words()` gives. Its upvalues are the Text, the byte offset and position of the next cluster to read,
+// the byte offset the words must end by, and the WordMode. A word that starts or ends inside a cluster is skipped.
+static int textwordstep(lua_State* L)
 {
     Closure* cl = curr_func(L);
     LuauObject* text = objectvalue(&cl->c.upvals[0]);
     size_t at = size_t(nvalue(&cl->c.upvals[1]));
     uint32_t position = uint32_t(nvalue(&cl->c.upvals[2]));
+    WordMode mode = WordMode(int(nvalue(&cl->c.upvals[4])));
     uint32_t size;
     const char* data = textdata(text, &size);
     size_t to = std::min(size_t(nvalue(&cl->c.upvals[3])), size_t(size));
-    while (at < to)
+
+    size_t wordstart;
+    size_t wordend;
+    while (at < to && findword(data, size, at, mode, &wordstart, &wordend))
     {
-        size_t clusterafter = clusterend(data, size, at);
-        size_t namestart = at;
-        size_t nameend = at;
-        if (!namecodepoint(Luau::Unicode::decodeUtf8(data, size, nameend), true))
-        {
-            at = clusterafter;
-            position++;
-            continue;
-        }
-
-        for (size_t next = nameend; nameend < size && namecodepoint(Luau::Unicode::decodeUtf8(data, size, next), false);)
-            nameend = next;
-
-        uint32_t nameposition = position;
-        at = clusterafter;
-        position++;
-        for (; at < nameend; position++)
+        for (; at < wordstart; position++)
             at = clusterend(data, size, at);
 
-        bool endsatcluster = at == nameend;
-        if (!endsatcluster)
+        uint32_t wordposition = position;
+        bool startsatcluster = at == wordstart;
+        for (; at < wordend; position++)
+            at = clusterend(data, size, at);
+
+        bool endsatcluster = at == wordend;
+        if (!startsatcluster || !endsatcluster)
             continue;
-        if (nameend > to)
+        if (wordend > to)
             break;
 
         setnvalue(&cl->c.upvals[1], double(at));
         setnvalue(&cl->c.upvals[2], double(position));
-        lua_pushinteger(L, int(nameposition));
-        pushnewtext(L, data + namestart, nameend - namestart);
+        lua_pushinteger(L, int(wordposition));
+        pushnewtext(L, data + wordstart, wordend - wordstart);
         return 2;
     }
     setnvalue(&cl->c.upvals[1], double(to));
     return 0;
 }
 
-// `text:names(first?, last?)`: each name the lexer would read in the clusters from `first` (1) to `last` (the end), as
-// its position and a new Text
-static int textnames(lua_State* L, LuauObject* text)
+// `text:words(first?, last?, mode?)`: each word in the clusters from `first` (1) to `last` (the end), as its position and
+// a new Text. Words cut by the range are left out. `mode` picks what a word is: "uax29" (the default) for UAX #29's
+// words, "name" for the names the lexer reads, or "ascii" for runs of ASCII letters and digits.
+static int textwords(lua_State* L, LuauObject* text)
 {
+    static const char* const modes[] = {"uax29", "name", "ascii", NULL};
+    WordMode mode = WordMode(luaL_checkoption(L, 4, "uax29", modes));
+    if (mode == WordsUax29 && !Luau::Unicode::kFullUnicode)
+        luaU_nofullunicode(L, "Text:words");
+
     uint32_t length = clustercount(L, text);
     int64_t first = relposition(L, 2, 1, length);
     int64_t last = relposition(L, 3, -1, length);
@@ -6652,10 +6753,11 @@ static int textnames(lua_State* L, LuauObject* text)
     uint32_t from = first > last ? 0 : clusteroffset(L, text, uint32_t(first - 1));
     uint32_t to = first > last ? 0 : clusteroffset(L, text, uint32_t(last));
 
-    // a name that starts before `first` isn't one of the range's names: skip the rest of it
+    // a word that starts before `first` isn't one of the range's words: skip the rest of it
     uint32_t size;
     const char* data = textdata(text, &size);
-    while (from < to && insidename(data, size, from))
+    size_t skipto = wordendbefore(data, size, from, mode);
+    while (from < to && from < skipto)
     {
         from = uint32_t(clusterend(data, size, from));
         first++;
@@ -6665,7 +6767,8 @@ static int textnames(lua_State* L, LuauObject* text)
     lua_pushnumber(L, double(from));
     lua_pushinteger(L, int(first));
     lua_pushnumber(L, double(to));
-    lua_pushcclosure(L, textnamestep, "names", 4);
+    lua_pushinteger(L, int(mode));
+    lua_pushcclosure(L, textwordstep, "words", 5);
     return 1;
 }
 
@@ -6794,7 +6897,7 @@ static const luaR_NativeMember kTextMembers[] = {
     {"normalize", textmethod<textnormalize>, 0},
     {"reverse", textmethod<textreverse>, 0},
     {"graphemes", textmethod<textgraphemes>, 0},
-    {"names", textmethod<textnames>, 0},
+    {"words", textmethod<textwords>, 0},
     {"bytes", textmethod<textbytes>, 0},
     {"clone", textmethod<textclone>, 0},
     {"pop", textmethod<textpop>, 0},

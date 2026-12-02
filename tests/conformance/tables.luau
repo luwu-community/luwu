@@ -1031,4 +1031,22 @@ do
   assert(t.a == 99)
 end
 
+-- a NaN key reads as nil, like any other missing key; converting the NaN to int to check it is undefined behavior
+do
+  local nan = 0/0
+
+  local t = {1, 2, 3}
+  assert(t[nan] == nil)
+
+  local u = setmetatable({1, 2, 3}, {})
+  assert(u[nan] == nil)
+
+  -- assigning one still raises, as it always has
+  local ok, err = pcall(function() local v = {}; v[nan] = 1 end)
+  assert(not ok and string.find(err, "table index is NaN"))
+
+  local ok2, err2 = pcall(function() local v = {1, 2, 3}; v[nan] = 1 end)
+  assert(not ok2 and string.find(err2, "table index is NaN"))
+end
+
 return "OK"
