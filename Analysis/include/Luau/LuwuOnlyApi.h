@@ -13,7 +13,7 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
 {
     // Upstream's `class` library has `isinstance` too, and `classof` where Luwu has `of`
     if (library == "class")
-        return member == "of" || member == "name" || member == "implements" || member == "fields";
+        return member == "of" || member == "name" || member == "implements" || member == "fields" || member == "Opaque";
     if (library == "table")
         return member == "discard";
     if (library == "buffer")
@@ -23,6 +23,13 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
         return member == "trim" || member == "trimstart" || member == "trimend" || member == "startswith" || member == "endswith" ||
                member == "contains" || member == "replace";
     return false;
+}
+
+// Luwu: whether `name` is a global library or function only Luwu has, such as `collections`. The LuwuOnlyApi lint
+// reports it in Luau and Lua modules, and autocomplete doesn't offer it there.
+inline bool isLuwuOnlyGlobal(std::string_view name)
+{
+    return name == "collections" || name == "bundle";
 }
 
 } // namespace Luau
