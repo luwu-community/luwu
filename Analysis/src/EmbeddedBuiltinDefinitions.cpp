@@ -480,6 +480,7 @@ class type Vec<T>
     public function insert(self, position: number, value: T, ...: T)
     public function remove(self, first: number, last: number?): T
     public function clear(self)
+    public function shrink(self)
     public function concat(self: Vec<string> | Vec<number>, separator: string?, first: number?, last: number?): string
     public function buffer(self: Vec<string> | Vec<number>, first: number?, last: number?): buffer
     public function sub(self, first: number, last: number?): Vec<T>
@@ -530,6 +531,7 @@ class type VecDeque<T>
     public function get(self, position: number): T?
     public function set(self, position: number, value: T)
     public function clear(self)
+    public function shrink(self)
     public function concat(self: VecDeque<string> | VecDeque<number>, separator: string?, first: number?, last: number?): string
     public function buffer(self: VecDeque<string> | VecDeque<number>, first: number?, last: number?): buffer
     public function sub(self, first: number, last: number?): VecDeque<T>
