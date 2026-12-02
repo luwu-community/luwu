@@ -3414,7 +3414,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             nextLexeme();
         }
 
-        report(Location(implementsLocation, lastLocation), "The 'implements' keyword has not yet been implemented");
+        report(Location(implementsLocation, lastLocation), "'implements' lists traits, which are disabled; enable the 'LuwuTraits' FFlag to use them");
     };
 
     rejectExtends();
@@ -4169,7 +4169,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 // `scoped shared` field and `static Animal.kind = v` for a `scoped static` one, which the runtime and Analysis
                 // check against the trait. A value in each object is written without one. In a class, `own`
                 // means `static`.
-                const char* modifierMessage = "Remove '%s': '%s' only gives a trait's scoped field its value for this class";
+                const char* modifierMessage = "Remove '%s': the trait declares '%s', and a class only gives it a value";
                 if (scopedLocation)
                     report(*scopedLocation, modifierMessage, "scoped", qualifiedName.c_str());
                 if (constLocation)
@@ -4521,7 +4521,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool placedSpecialName =
                 placementLocation && specialName && !scopedLocation && !allowsPlacement(*special, toClassMemberNamePlacement(placement));
             if (placedSpecialName)
-                report(*placementLocation, "'%s' can't be '%s'", name.name.value, placementText().c_str());
+                report(*placementLocation, "'%s' can't be '%s': Luwu always looks it up in the same place", name.name.value, placementText().c_str());
 
             // Luwu Traits (rfcs/classes/traits.md): a function's first parameter places it by default: `self` makes a shared
             // method, `Self` a class method, and anything else a static. A modifier may restate that, or make a function
@@ -4533,13 +4533,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (checkPlacement && takesSelf && placement == AstClassMemberPlacement::Static)
                 report(
                     body->args.data[0]->location,
-                    "A static function can't take 'self': write 'function %s(Self)' for a class method, or drop 'self' for a static",
+                    "A static function can't take 'self': write 'function %s(Self)' for a class method, or remove 'self' for a static function",
                     name.name.value
                 );
             else if (checkPlacement && takesClass && placement == AstClassMemberPlacement::Shared)
                 report(
                     *placementLocation,
-                    "Remove '%s': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead",
+                    "Remove '%s': an object calling a class method would be passed as 'Self' in place of the class",
                     placementText().c_str()
                 );
 
@@ -4562,7 +4562,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 else if (!specialName && takesClass && objects)
                     report(
                         inheritPattern->location,
-                        "Remove 'objects': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+                        "Remove 'objects': an object calling a class method would be passed as 'Self' in place of the class"
                     );
 
             }
@@ -4581,7 +4581,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 report(
                     name.location,
-                    "Write 'own function %s(trait)' to give the trait value its own '%s'; each class writes its own 'function %s(Self)'",
+                    "Write 'own function %s(trait)' to give the trait value a '%s'; each class writes 'function %s(Self)' for its class value",
                     name.name.value,
                     name.name.value,
                     name.name.value
@@ -4591,7 +4591,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 report(
                     body->args.data[0]->location,
-                    "Rename '%s': a trait value's own '%s' is given the trait, as in 'own function %s(trait)'",
+                    "Rename '%s': a trait value's '%s' is passed the trait, as in 'own function %s(trait)'",
                     firstParam,
                     name.name.value,
                     name.name.value
@@ -4599,7 +4599,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
             else if (valueMetamethod && !isTrait && !takesClass)
             {
-                report(name.location, "A class value's own '%s' takes the class as 'Self': write 'function %s(Self)'", name.name.value, name.name.value);
+                report(name.location, "A class value's '%s' takes the class as 'Self': write 'function %s(Self)'", name.name.value, name.name.value);
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a scoped or qualified function is only reached through its trait, so
@@ -4607,7 +4607,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (scopedOrQualified)
             {
                 if (specialName)
-                    report(name.location, "'%s' can't be scoped to a trait: the VM looks it up as a member of the class", name.name.value);
+                    report(name.location, "'%s' can't be scoped to a trait: Luwu always reads it from the class", name.name.value);
             }
             else if (strncmp(name.name.value, "__", 2) == 0)
             {

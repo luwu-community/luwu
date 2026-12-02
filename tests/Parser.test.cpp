@@ -6094,7 +6094,7 @@ TEST_CASE_FIXTURE(Fixture, "trait_scoped_functions_and_qualified_reads_parse_err
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
-    matchParseError("trait T scoped function __tostring(self) end end", "'__tostring' can't be scoped to a trait: the VM looks it up as a member of the class");
+    matchParseError("trait T scoped function __tostring(self) end end", "'__tostring' can't be scoped to a trait: Luwu always reads it from the class");
     matchParseError("class C() function T.f(self) end end", "Class 'C' implements no traits, so it can't implement 'T.f'");
     matchParseError("class C() implements T function T.f(self) end function T.f(self) end end", "Duplicate class member 'T.f'");
     matchParseError("trait T scoped function f(self) end scoped x = 1 scoped function x(self) end end", "Duplicate trait member 'x'");
@@ -6311,12 +6311,12 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     );
     matchParseError(
         "trait T function __tostring(Self) end end",
-        "Write 'own function __tostring(trait)' to give the trait value its own '__tostring'; each class writes its own "
-        "'function __tostring(Self)'"
+        "Write 'own function __tostring(trait)' to give the trait value a '__tostring'; each class writes "
+        "'function __tostring(Self)' for its class value"
     );
     matchParseError(
         "trait T own function __tostring(self) end end",
-        "Rename 'self': a trait value's own '__tostring' is given the trait, as in 'own function __tostring(trait)'"
+        "Rename 'self': a trait value's '__tostring' is passed the trait, as in 'own function __tostring(trait)'"
     );
     matchParseError(
         "class C function __tostring(Self) end static function __tostring(Self) end end", "Duplicate class member 'Self.__tostring'"
@@ -6356,15 +6356,15 @@ TEST_CASE_FIXTURE(Fixture, "function_placements_follow_the_first_parameter")
 
     matchParseError(
         "class C static function make(self) end end",
-        "A static function can't take 'self': write 'function make(Self)' for a class method, or drop 'self' for a static"
+        "A static function can't take 'self': write 'function make(Self)' for a class method, or remove 'self' for a static function"
     );
     matchParseError(
         "trait T scoped static function make(self) end end",
-        "A static function can't take 'self': write 'function make(Self)' for a class method, or drop 'self' for a static"
+        "A static function can't take 'self': write 'function make(Self)' for a class method, or remove 'self' for a static function"
     );
     matchParseError(
         "class C shared function make(Self) end end",
-        "Remove 'shared': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+        "Remove 'shared': an object calling a class method would be passed as 'Self' in place of the class"
     );
 }
 
@@ -6648,8 +6648,8 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     matchParseError("class C(n: number) shared n = 1 end", "'n' is a parameter, so it's a field of each object and can't be 'shared'");
 
     // the VM finds metamethods and constructors where they always are
-    matchParseError("class C static function __tostring(self) end end", "A class value's own '__tostring' takes the class as 'Self': write 'function __tostring(Self)'");
-    matchParseError("class C shared function __init(self) end end", "'__init' can't be 'shared'");
+    matchParseError("class C static function __tostring(self) end end", "A class value's '__tostring' takes the class as 'Self': write 'function __tostring(Self)'");
+    matchParseError("class C shared function __init(self) end end", "'__init' can't be 'shared': Luwu always looks it up in the same place");
     CHECK_EQ(parse("trait T own function __create() end end")->body.size, 1);
 }
 
@@ -6753,7 +6753,7 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     );
     matchParseError(
         "trait T inherit(objects) function f(Self) end end",
-        "Remove 'objects': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+        "Remove 'objects': an object calling a class method would be passed as 'Self' in place of the class"
     );
     CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
 
@@ -6902,7 +6902,7 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
 
     matchParseError("trait T end class C implements T T.x end", "'T.x' needs a value: write 'T.x = value'");
     matchParseError("trait T end class C implements T T.x = 1 T.x = 2 end", "Duplicate class member 'T.x'");
-    matchParseError("trait T end class C implements T const T.x = 1 end", "Remove 'const': 'T.x' only gives a trait's scoped field its value for this class");
+    matchParseError("trait T end class C implements T const T.x = 1 end", "Remove 'const': the trait declares 'T.x', and a class only gives it a value");
     matchParseError("class C T.x = 1 end", "Expected 'end' (to close 'class' at line 1), got 'T'");
 }
 

@@ -2312,7 +2312,7 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
                 reportError(
                     location,
                     GenericError{format(
-                        "Define 'own %s' in trait '%s': trait '%s', which it needs, expects it",
+                        "Define 'own %s' in trait '%s': every trait that needs '%s' has to",
                         name.c_str(),
                         trait->name->name.value,
                         neededType->name.c_str()
@@ -2351,7 +2351,7 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
                     reportError(
                         *declared,
                         GenericError{format(
-                            "Trait '%s' can't provide '%s': trait '%s' expects an implementing class to provide it",
+                            "Trait '%s' can't provide '%s': only classes implementing '%s' can",
                             trait->name->name.value,
                             name.c_str(),
                             neededType->name.c_str()
@@ -2574,7 +2574,7 @@ TypeId ConstraintGenerator::qualifiedMemberTrait(
     if (!traitType)
     {
         const char* verb = cls->isTrait ? "needs" : "implements";
-        reportError(qualifiedTrait->location, GenericError{format("Qualify '%s' with a trait '%s' %s", name, cls->name->name.value, verb)});
+        reportError(qualifiedTrait->location, GenericError{format("'%s' is qualified with something that isn't a trait; qualify it with a trait '%s' %s", name, cls->name->name.value, verb)});
         return nullptr;
     }
 
@@ -3395,7 +3395,7 @@ std::map<Name, TypeId> ConstraintGenerator::implementTraits(const ScopePtr& scop
                     name,
                     location,
                     format(
-                        "Class '%s' can't provide '%s': trait '%s' expects a trait that needs it to provide it",
+                        "Class '%s' can't provide '%s': only traits that need '%s' can",
                         className.c_str(),
                         name.c_str(),
                         traitType->name.c_str()
