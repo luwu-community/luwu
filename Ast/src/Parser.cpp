@@ -4090,6 +4090,9 @@ AstStat* Parser::parseReturn()
     TempVector<AstExpr*> list(scratchExpr);
     TempVector<Position> commaPositions(scratchPosition);
 
+    if (lexer.current().type == '(')
+        returnValueParen = lexer.current().location.begin;
+
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): `(do return)` has no values; the `)` belongs to the expression
     bool endsDoExpr = functionStack.back().doExprDepth > 0 && doExprBodyFollow(lexer.current());
 
@@ -9806,6 +9809,9 @@ AstExpr* Parser::parsePrefixExpr()
 
         parenthesizedExprStart = outerParenthesizedExprStart;
 
+        if (lexer.current().type == ',')
+            return parseParenthesizedValueList(start, expr);
+
         Position end = lexer.current().location.end;
 
         bool closeParenFound = false;
@@ -9836,6 +9842,34 @@ AstExpr* Parser::parsePrefixExpr()
     {
         return parseNameExpr("expression");
     }
+}
+
+// Luwu: `(a, b)`, a value list in parentheses, which only hold one value. Upstream stops at the comma with "Expected ')'"
+// and reports the rest of the list as more errors. Here the whole list up to the ')' becomes one error expression, so
+// neither the parser nor the type checker reports anything else about it.
+AstExpr* Parser::parseParenthesizedValueList(Position start, AstExpr* first)
+{
+    TempVector<AstExpr*> values(scratchExpr);
+    values.push_back(first);
+    while (lexer.current().type == ',')
+    {
+        nextLexeme();
+
+        // `(a, )` while the next value is still being typed
+        if (lexer.current().type == ')')
+            break;
+
+        values.push_back(parseExpr());
+    }
+
+    if (lexer.current().type == ')')
+        nextLexeme();
+
+    Location location(start, lexer.previousLocation().end);
+    if (start == returnValueParen)
+        return reportExprError(location, copy(values), "Remove the parentheses to return several values");
+
+    return reportExprError(location, copy(values), "Remove the parentheses to use several values, or write '{ ... }' to make a table");
 }
 
 // primaryexp -> prefixexp { `.' NAME | `[' exp `]' | `:' NAME funcargs | funcargs }
