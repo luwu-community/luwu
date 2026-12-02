@@ -1507,7 +1507,7 @@ do
     end, "Vec:max: invalid state: the range is empty")
     raises(function()
         collections.VecDeque("a"):sum()
-    end, "VecDeque:sum: expected 'self' to be a VecDeque of numbers, but got a VecDeque of strings")
+    end, "VecDeque:sum: expected 'self' to be a VecDeque of numbers or vectors, but got a VecDeque of strings")
 end
 
 class Pair(public x: number, public y: number)
@@ -1842,6 +1842,39 @@ do
     raises(function()
         numbers:buffer(2, 9)
     end, "Vec:buffer: expected 'last' to be between 1 and 4, but got 9")
+end
+
+-- containers of vectors: sum, min and max work componentwise, and find, count and contains compare components like `==`
+do
+    const Vec, VecDeque = collections.Vec, collections.VecDeque
+    const path = Vec(vector.create(0, 0, 0), vector.create(3, 4, 0), vector.create(3, 4, 12), vector.create(-1, 2, 5))
+    assert(path:sum() == vector.create(5, 10, 17) and path:sum(2, 3) == vector.create(6, 8, 12))
+    assert(path:min() == vector.create(-1, 0, 0) and path:max() == vector.create(3, 4, 12))
+    assert(path:find(vector.create(3, 4, 12)) == 3 and path:count(vector.create(3, 4, 0)) == 1)
+    assert(path:contains(vector.create(-1, 2, 5)) and not path:contains(vector.create(1, 1, 1)))
+    assert(path:find(Vec(vector.create(3, 4, 0), vector.create(3, 4, 12))) == 2)
+    assert(Vec(vector.create(0, 0, 0)):contains(vector.create(-0, 0, 0)))
+
+    const nan = 0 / 0
+    const withnan = Vec(vector.create(1, nan, 2), vector.create(0, 5, 9))
+    const lowest = withnan:min()
+    assert(lowest.x == 0 and lowest.y ~= lowest.y and lowest.z == 2)
+    assert(not withnan:contains(vector.create(1, nan, 2)))
+
+    -- a ring whose entries wrap around its block's end
+    const ring = VecDeque()
+    for i = 1, 6 do
+        ring:pushback(vector.create(i, 0, 0))
+    end
+    for _ = 1, 3 do
+        ring:popfront()
+    end
+    for i = 7, 9 do
+        ring:pushback(vector.create(i, 0, 0))
+    end
+    assert(ring:sum() == vector.create(4 + 5 + 6 + 7 + 8 + 9, 0, 0) and ring:max() == vector.create(9, 0, 0))
+    assert(ring:find(vector.create(8, 0, 0)) == 5)
+    assert(Vec.of(types.vector):sum() == vector.create(0, 0, 0))
 end
 
 return "OK"
