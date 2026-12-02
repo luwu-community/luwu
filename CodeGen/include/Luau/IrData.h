@@ -74,6 +74,10 @@ enum class IrCmd : uint8_t
     // A: Rn
     LOAD_INT,
 
+    // Luwu collections: load the extra field of a TValue
+    // A: Rn
+    LOAD_EXTRA,
+
     // Load an int64 from TValue
     // A: Rn
     LOAD_INT64,

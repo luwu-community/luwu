@@ -2448,8 +2448,8 @@ const luau_FastFunction luauF_table[256] = {
     luauF_collectionmethod<LBF_VECDEQUE_PUSHFRONT>,
     luauF_collectionmethod<LBF_VECDEQUE_POPBACK>,
     luauF_collectionmethod<LBF_VECDEQUE_POPFRONT>,
-    luauF_collectionmethod<LBF_VECDEQUE_FRONT>,
-    luauF_collectionmethod<LBF_VECDEQUE_BACK>,
+    luauF_collectionmethod<LBF_COLLECTION_FRONT>,
+    luauF_collectionmethod<LBF_COLLECTION_BACK>,
 
     luauF_integermode,
     luauF_integercast,

@@ -3005,6 +3005,8 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
                 form = "QUALIFIEDSHARED";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC)
                 form = "QUALIFIEDSTATIC";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_QUALIFIEDVALUE)
+                form = "QUALIFIEDVALUE";
             formatAppend(result, "NEWCLASSMEMBER R%d %s R%d R%d [", LUAU_INSN_A(insn), form, LUAU_INSN_C(insn), LUAU_INSN_C(insn) + 1);
             dumpConstant(result, *code, false);
             result.append("]\n");

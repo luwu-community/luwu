@@ -599,6 +599,47 @@ LUA_API int lua_isresulterr(lua_State* L, int idx);
 // any other value.
 LUA_API int lua_getpayload(lua_State* L, int idx);
 
+// Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value
+// of the type in the comment, with no tag.
+#define LUA_VECNUMBER 0 // double
+
+// Luwu collections: a host's read of a container's entries that stays valid while Luwu code runs (lua_vecview)
+typedef struct lua_VecView
+{
+    const void* data;
+    int count;
+    void* block; // private: released by lua_releasevecview
+} lua_VecView;
+
+/**
+ * Luwu collections: pushes an empty `Vec` of `kind` (LUA_VEC*) with room for `capacity` entries, and returns its entries.
+ * The host writes up to `capacity` entries there and then sets how many it wrote with lua_setveccount. Returns NULL
+ * and pushes nothing when the collections library isn't open, `kind` isn't one of LUA_VEC*, or `capacity` is more
+ * than a container holds.
+ */
+LUA_API void* lua_newvec(lua_State* L, int kind, int capacity);
+/**
+ * Luwu collections: the entries of the `Vec` or `VecDeque` at `idx` as one writable run, with room for `capacity`
+ * entries, growing the container when needed. `*count` gets its count. An empty container without an element type gets
+ * `kind`. Returns NULL when the value isn't a container of `kind` or `capacity` is more than a container holds. The
+ * entries stay where they are until Luwu code or another call changes the container: the host writes past the count
+ * and then calls lua_setveccount.
+ */
+LUA_API void* lua_vecdata(lua_State* L, int idx, int kind, int capacity, int* count);
+/**
+ * Luwu collections: sets the count of the container at `idx` after the host wrote its entries through lua_newvec or
+ * lua_vecdata, with no Luwu code run since. `count` is at most the capacity the host asked for.
+ */
+LUA_API void lua_setveccount(lua_State* L, int idx, int count);
+/**
+ * Luwu collections: reads the entries of the `Vec` or `VecDeque` at `idx` without copying them. The view's data stays
+ * as it is while Luwu code runs: a change to the container copies its entries first, like the buffers `v:buffer()`
+ * gives. An empty container without an element type gives a view of no entries. Returns 0 when the value isn't a
+ * container of `kind`. Each view is released with lua_releasevecview on a thread of the same VM.
+ */
+LUA_API int lua_vecview(lua_State* L, int idx, int kind, lua_VecView* view);
+LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view);
+
 // Luwu Native Classes (rfcs/native-classes.md): a member of a class or trait an embedder builds. A member with
 // LUA_CLASSMEMBER_METHOD, LUA_CLASSMEMBER_FUNCTION or LUA_CLASSMEMBER_CLASSMETHOD is a function, and any other member is
 // a field.
