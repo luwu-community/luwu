@@ -2255,8 +2255,9 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
         allowed = !istrait && (flags & LUA_CLASSMEMBER_METHOD);
     else if (special->kind == ClassMemberNameKind::Metamethod)
         allowed = isfunction && (!isclassonlymember(member) || special->onValues);
+    // Luwu ok operators: `__ok` can be a method of objects
     else if (special->kind == ClassMemberNameKind::Field)
-        allowed = !isfunction;
+        allowed = !isfunction || (flags & LUA_CLASSMEMBER_METHOD);
     else if (special->kind == ClassMemberNameKind::TraitHook)
         allowed = traitsown;
     // a native trait says what it needs with the function a trait's `needs` list compiles to
