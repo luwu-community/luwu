@@ -5,6 +5,7 @@
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
+LUAU_FASTFLAG(LuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
@@ -241,7 +242,7 @@ declare debug: {
 
 )BUILTIN_SRC";
 
-static constexpr const char* kBuiltinDefinitionUtf8Src = R"BUILTIN_SRC(
+static constexpr const char* kBuiltinDefinitionUtf8SrcCore = R"BUILTIN_SRC(
 
 declare utf8: {
     char: @checked (...number) -> string,
@@ -250,6 +251,18 @@ declare utf8: {
     codepoint: @checked (str: string, i: number?, j: number?) -> ...number,
     len: @checked (s: string, i: number?, j: number?) -> (number?, number?),
     offset: @checked (s: string, n: number?, i: number?) -> number,
+)BUILTIN_SRC";
+
+// Luwu Unicode text handling: grapheme clusters, normalization and codepoint slicing.
+static constexpr const char* kBuiltinDefinitionUtf8SrcUnicode = R"BUILTIN_SRC(
+    graphemes: @checked (s: string) -> () -> (number, string),
+    normalize: @checked (s: string, form: ("nfc" | "nfd" | "nfkc" | "nfkd")?) -> string,
+    sub: @checked (s: string, i: number, j: number?) -> string,
+    reverse: @checked (s: string) -> string,
+    unicodeversion: string,
+)BUILTIN_SRC";
+
+static constexpr const char* kBuiltinDefinitionUtf8SrcClose = R"BUILTIN_SRC(
 }
 
 )BUILTIN_SRC";
@@ -961,7 +974,10 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     result += tableSrc;
 
     result += kBuiltinDefinitionDebugSrc;
-    result += kBuiltinDefinitionUtf8Src;
+    result += kBuiltinDefinitionUtf8SrcCore;
+    if (FFlag::LuwuUnicodeText)
+        result += kBuiltinDefinitionUtf8SrcUnicode;
+    result += kBuiltinDefinitionUtf8SrcClose;
     result += kBuiltinDefinitionBufferSrcCore;
     if (FFlag::LuwuBufferIsFrozen)
         result += kBuiltinDefinitionBufferSrcIsFrozen;
