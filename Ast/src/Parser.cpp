@@ -5893,9 +5893,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // is ok
             const ClassMemberName* special = findClassMemberName(propName->name.value);
             bool fieldName = special && special->kind == ClassMemberNameKind::Field;
-            if (strncmp(propName->name.value, "__", 2) == 0 && !fieldName && !qualifiedTrait)
+            // Luwu opaque values: a declaration describes the builtin trait itself, and other code implements it
+            bool builtinTraitField = special && special->kind == ClassMemberNameKind::BuiltinTraitField;
+            if (builtinTraitField && !declared && !qualifiedTrait)
+                report(propName->location, "Implement the builtin trait 'class.Opaque' to mark this class as non-reflectable");
+            else if (strncmp(propName->name.value, "__", 2) == 0 && !fieldName && !builtinTraitField && !qualifiedTrait)
                 report(propName->location, "%s fields cannot start with '__'", isTrait ? "Trait" : "Class");
-            else if (fieldName && !qualifiedTrait)
+            else if ((fieldName || builtinTraitField) && !qualifiedTrait)
                 checkSpecialNameAccess(*special, propName->name, propName->location, visibility, qualifierLocation, placement, nullptr);
 
             if (expectLocation && equalsLocation)
@@ -6047,7 +6051,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (isDisallowedClassMemberName(name.name))
                 report(name.location, "Functions are not allowed to be named '%s'", name.name.value);
 
-            if (body->args.size > 0 && body->args.data[0]->name == "self" && body->args.data[0]->annotation != nullptr)
+            // A declaration may annotate `self` to limit a method to some instantiations of a generic class: `Vec<T>`'s
+            // `concat` takes `self: Vec<string> | Vec<number>`
+            bool annotatedSelf = body->args.size > 0 && body->args.data[0]->name == "self" && body->args.data[0]->annotation != nullptr;
+            if (annotatedSelf && !declared)
                 report(body->args.data[0]->annotation->location, "The 'self' parameter cannot have a type annotation");
 
             // Luwu Traits (rfcs/classes/traits.md): a first parameter named `Self` makes a class method, called on the class
@@ -6067,7 +6074,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool scopedOrQualified = scopedLocation || qualifiedTrait;
             // Luwu Classes (rfcs/classes): a function name the language gives a meaning, which the VM looks up itself
             const ClassMemberName* special = findClassMemberName(name.name.value);
-            bool specialName = special && special->kind != ClassMemberNameKind::Field && special->kind != ClassMemberNameKind::Internal;
+            bool specialName = special && special->kind != ClassMemberNameKind::Field && special->kind != ClassMemberNameKind::BuiltinTraitField &&
+                               special->kind != ClassMemberNameKind::Internal;
             if (specialName && !scopedOrQualified)
                 checkSpecialNameAccess(*special, name.name, name.location, visibility, qualifierLocation, placement, body);
 
