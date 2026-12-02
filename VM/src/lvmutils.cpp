@@ -644,6 +644,12 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
 
 void luaV_concat(lua_State* L, int total, int last)
 {
+    // Luwu Text: `text .. a .. b` adds the operands to the Text in place without joining them into a string first. The
+    // Text is already where the result goes.
+    StkId first = L->base + last - total + 1;
+    if (ttisobject(first) && objectvalue(first)->storagekind == LUAR_STORAGE_TEXT && luaR_textappend(L, objectvalue(first), first + 1, total - 1))
+        return;
+
     do
     {
         StkId top = L->base + last + 1;

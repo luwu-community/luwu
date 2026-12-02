@@ -1076,6 +1076,11 @@ inline uint8_t luaR_slotshiftfor(const TValue* value)
 // Luwu collections: the member of a builtin container that points to its LuauStorage
 #define LUAR_STORAGE_MEMBER 0
 
+// Luwu Text: the members after a Text's storage. `simple` is true while every byte is ASCII without a carriage return,
+// and `clusters` is the number of grapheme clusters, or -1 when it isn't known.
+#define LUAR_TEXT_SIMPLE_MEMBER 1
+#define LUAR_TEXT_CLUSTERS_MEMBER 4
+
 // Luwu Classes (rfcs/classes): an object's members are allocated inline, immediately after its
 // header (luaR_objectsize, luaR_newobject, luaR_newobjectuninit). Native code addresses them from the
 // object pointer with this offset; anything that ever allocates members out of line must change it

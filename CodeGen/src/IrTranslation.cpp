@@ -2581,6 +2581,18 @@ void translateInstConcat(IrBuilder& build, const Instruction* pc, int pcpos)
     int rb = LUAU_INSN_B(*pc);
     int rc = LUAU_INSN_C(*pc);
 
+    // Luwu Text: `text .. a .. b` appends inline when the first operand is a Text and the rest are strings that fit
+    // (TEXT_PUSH). It gives back the Text and allocates nothing. Anything else concatenates as usual.
+    IrOp generic = build.block(IrBlockKind::Internal);
+    IrOp done = build.block(IrBlockKind::Internal);
+    build.loadAndCheckTag(build.vmReg(rb), LUA_TOBJECT, generic);
+    IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
+    build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(LUAR_STORAGE_TEXT), generic);
+    build.inst(IrCmd::TEXT_PUSH, object, build.vmReg(rb + 1), build.constInt(rc - rb), generic);
+    build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), build.inst(IrCmd::LOAD_TVALUE, build.vmReg(rb)));
+    build.inst(IrCmd::JUMP, done);
+
+    build.beginBlock(generic);
     build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + 1));
     build.inst(IrCmd::CONCAT, build.vmReg(rb), build.constUint(rc - rb + 1));
 
@@ -2588,6 +2600,9 @@ void translateInstConcat(IrBuilder& build, const Instruction* pc, int pcpos)
     build.inst(IrCmd::STORE_TVALUE, build.vmReg(ra), tvb);
 
     build.inst(IrCmd::CHECK_GC);
+    build.inst(IrCmd::JUMP, done);
+
+    build.beginBlock(done);
 }
 
 void translateInstCapture(IrBuilder& build, const Instruction* pc, int pcpos)
@@ -3069,7 +3084,15 @@ BuiltinImplResult translateCollectionBuiltin(
     IrOp joined = build.block(IrBlockKind::Internal);
     build.inst(IrCmd::JUMP, joined);
 
+    // A Text appends the string inline (TEXT_PUSH) when it fits, and anything else runs the C builtin
     build.beginBlock(notStorage);
+    IrOp viaBuiltin = build.block(IrBlockKind::Internal);
+    IrOp other = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
+    build.inst(IrCmd::CHECK_STORAGE, other, build.constInt(LUAR_STORAGE_TEXT), viaBuiltin);
+    build.inst(IrCmd::TEXT_PUSH, other, args, build.constInt(1), viaBuiltin);
+    build.inst(IrCmd::JUMP, joined);
+
+    build.beginBlock(viaBuiltin);
     build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos));
     IrOp res = build.inst(
         IrCmd::INVOKE_FASTCALL,
@@ -3194,6 +3217,7 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     // translates
     bool callIsSkippable = LUAU_INSN_OP(call) == LOP_CALL || FFlag::LuauCallFeedback;
     bool invokesFastMethod = false;
+    bool appendsText = false;
     if (objectSpeculation && callIsSkippable && !build.activeFastcallFallback)
     {
         CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
@@ -3205,6 +3229,10 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
 
         // A fast method needs a known argument count, and the NAMECALL's own member cache (not NAMECALLUDATA's)
         invokesFastMethod = isFastMethodName(name) && LUAU_INSN_B(call) >= 2 && LUAU_INSN_OP(*pc) == LOP_NAMECALL;
+
+        // Luwu Text: `text:push(a, b)` with at least one piece, giving back nothing or the Text
+        int results = LUAU_INSN_C(call) - 1;
+        appendsText = invokesFastMethod && strcmp(getstr(name), "push") == 0 && LUAU_INSN_B(call) >= 3 && (results == 0 || results == 1);
     }
     bool lowersStorageMethod = storageMethod.method != StorageMethod::None;
     bool skipsCall = lowersStorageMethod || invokesFastMethod;
@@ -3284,6 +3312,20 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
 
                 if (invokesFastMethod)
                     build.beginBlock(notStorage);
+            }
+
+            // Luwu Text: a Text appends the pieces inline when every one is a string that fits (TEXT_PUSH). Anything
+            // else takes the fast method, then the call.
+            if (appendsText)
+            {
+                IrOp notText = build.fallbackBlock(pcpos);
+                IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
+                build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(LUAR_STORAGE_TEXT), notText);
+                build.inst(IrCmd::TEXT_PUSH, object, build.vmReg(callra + 2), build.constInt(LUAU_INSN_B(call) - 2), notText);
+                if (nresults == 1)
+                    build.inst(IrCmd::STORE_TVALUE, build.vmReg(callra), build.inst(IrCmd::LOAD_TVALUE, build.vmReg(rb)));
+                build.inst(IrCmd::JUMP, afterCall);
+                build.beginBlock(notText);
             }
 
             if (invokesFastMethod)

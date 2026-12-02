@@ -843,6 +843,15 @@ enum class IrCmd : uint8_t
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_STORAGE_ELEMENT,
 
+    // Luwu Text: append the strings in `C` registers from `B` to the Text `A` in place, or jump to `D` having written
+    // nothing. Every string must be valid UTF-8 by its cached text state (and ASCII without a carriage return while the
+    // Text is simple), not external, and all of them must fit in the block, which must exist and have no views.
+    // A: pointer (LuauObject, a Text with a block: CHECK_STORAGE)
+    // B: Rn
+    // C: int
+    // D: block/vmexit/undef
+    TEXT_PUSH,
+
     // Luwu Classes (rfcs/classes): guard that NEWOBJECT's FIELDS form can construct this class
     // natively, as a plain member-by-member copy. The compiler guarantees the class's shape (see
     // VM_CASE(LOP_NEWOBJECT)). Two things are left to check at runtime:

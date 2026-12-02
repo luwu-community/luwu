@@ -365,6 +365,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_OBJECT_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
+    case IrCmd::TEXT_PUSH:
     case IrCmd::STORE_STORAGE_INT:
     case IrCmd::STORE_STORAGE_PAYLOAD:
     case IrCmd::STORE_STORAGE_INTEGER:

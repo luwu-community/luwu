@@ -1391,6 +1391,8 @@ class type Text
     public function __len(self): number
     public function __iter(self): ((Text, number?) -> (number?, string), Text, nil)
     public function __tostring(self): string
+    public function __concat(self, other: string | Text | number): Text
+    public function __rconcat(self, other: string | Text | number): Text
     public static function from(bytes: string | buffer | Vec<integer<"u8">>): Text
 end
 

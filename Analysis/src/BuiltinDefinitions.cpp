@@ -1437,18 +1437,6 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     if (collectionsLibraryEnabled())
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
 
-    // Luwu Text: `s:text()` gives a `collections.Text`, which only exists once the collections library is declared
-    if (collectionsLibraryEnabled() && integerLibraryEnabled() && FFlag::LuwuUnicodeText)
-    {
-        const auto& collections = globals.globalScope->importedTypeBindings["collections"];
-        auto text = collections.find("Text");
-        TableType* stringLib = getMutable<TableType>(follow(getGlobalBinding(globals, "string")));
-        if (text != collections.end() && stringLib)
-        {
-            TypeArena& arena = globals.globalTypes;
-            stringLib->props["text"] = {makeFunction(arena, globals.builtinTypes->stringType, {}, {}, {}, {}, {text->second.type}, /* checked */ true)};
-        }
-    }
     if (serializationLibraryEnabled(frontend.getLuauSolverMode()))
         registerBuiltinModule(frontend, globals, "serialization", getSerializationDefinitionSource(), typeCheckForAutocomplete);
     // Luwu structured runtime errors: `Error.NotIndexable` and the other variants are types too
@@ -2293,6 +2281,15 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
         )};
         stringLib["textlen"] = {makeFunction(*arena, stringType, {}, {}, {}, {}, {numberType}, /* checked */ true)};
         stringLib["textsub"] = {makeFunction(*arena, stringType, {}, {}, {numberType, optionalNumber}, {"i", "j"}, {stringType}, /* checked */ true)};
+    }
+
+    // Luwu Text: `s:text()` gives a `collections.Text`. The collections library declares that class after this table is
+    // made, so the call reads it from the calling module's scope (MagicStringText).
+    if (collectionsLibraryEnabled() && integerLibraryEnabled() && FFlag::LuwuUnicodeText)
+    {
+        TypeId textFunc = makeFunction(*arena, stringType, {}, {}, {}, {}, {builtinTypes->unknownType}, /* checked */ true);
+        attachMagicFunction(textFunc, std::make_shared<MagicStringText>());
+        stringLib["text"] = {textFunc};
     }
 
     assignPropDocumentationSymbols(stringLib, "@luau/global/string");
@@ -3229,6 +3226,26 @@ std::optional<WithPredicate<TypePackId>> MagicClassMember::handleOldSolver(
 )
 {
     return std::nullopt;
+}
+
+std::optional<WithPredicate<TypePackId>> MagicStringText::handleOldSolver(
+    struct TypeChecker&,
+    const std::shared_ptr<struct Scope>&,
+    const class AstExprCall&,
+    WithPredicate<TypePackId>
+)
+{
+    return std::nullopt;
+}
+
+bool MagicStringText::infer(const MagicFunctionCallContext& context)
+{
+    std::optional<TypeFun> text = context.solver->rootScope->lookupImportedType("collections", "Text");
+    if (!text)
+        return false;
+
+    asMutable(context.result)->ty.emplace<BoundTypePack>(context.solver->arena->addTypePack({text->type}));
+    return true;
 }
 
 bool MagicClassMember::infer(const MagicFunctionCallContext& context)

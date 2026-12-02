@@ -161,6 +161,10 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         // While ADJUST_STACK_TO_REG would semantically define the result range, we need to define it immediately
         visitor.defRange(vmRegOp(OP_B(inst)), function.intOp(OP_G(inst)));
         break;
+    case IrCmd::TEXT_PUSH:
+        // Luwu Text: the pieces are read
+        visitor.useRange(vmRegOp(OP_B(inst)), function.intOp(OP_C(inst)));
+        break;
     case IrCmd::INVOKE_FAST_METHOD:
         // Luwu collections: the arguments are read. So are the two registers before them, which may hold the receiver:
         // when the method bails, nothing is written and the generic path after it reads them.

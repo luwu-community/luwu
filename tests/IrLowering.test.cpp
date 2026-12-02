@@ -8565,16 +8565,21 @@ bb_fallback_13:
   JUMP bb_4
 bb_fallback_8:
   %90 = LOAD_POINTER R0
-  %91 = INVOKE_FAST_METHOD %90, 1u, R2, 1i, 0i
-  CHECK_CMP_INT %91, 0i, ge, bb_fallback_7
+  CHECK_STORAGE %90, 16i, bb_fallback_14
+  TEXT_PUSH %90, R4, 1i, bb_fallback_14
+  JUMP bb_4
+bb_fallback_14:
+  %94 = LOAD_POINTER R0
+  %95 = INVOKE_FAST_METHOD %94, 1u, R2, 1i, 0i
+  CHECK_CMP_INT %95, 0i, ge, bb_fallback_7
   JUMP bb_4
 bb_fallback_7:
-  %94 = LOAD_POINTER R0
-  %95 = TRY_OBJECT_NAMECALL_ADDR %94, 1u, K0 ('push'), bb_fallback_2
-  STORE_POINTER R3, %94
+  %98 = LOAD_POINTER R0
+  %99 = TRY_OBJECT_NAMECALL_ADDR %98, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %98
   STORE_TAG R3, tobject
-  %98 = LOAD_TVALUE %95
-  STORE_TVALUE R2, %98
+  %102 = LOAD_TVALUE %99
+  STORE_TVALUE R2, %102
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')

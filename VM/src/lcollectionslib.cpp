@@ -5219,13 +5219,13 @@ LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view)
 // cluster can grow.
 
 // true while every byte is ASCII and none is a carriage return
-static const int kTextSimple = LUAR_STORAGE_MEMBER + 1;
+static const int kTextSimple = LUAR_TEXT_SIMPLE_MEMBER;
 // a buffer of uint32 byte offsets where clusters start, or nil
 static const int kTextIndex = LUAR_STORAGE_MEMBER + 2;
 // how many offsets at the start of the index are right
 static const int kTextIndexed = LUAR_STORAGE_MEMBER + 3;
 // the number of clusters, or -1 until the index reaches the end
-static const int kTextClusters = LUAR_STORAGE_MEMBER + 4;
+static const int kTextClusters = LUAR_TEXT_CLUSTERS_MEMBER;
 
 static bool istext(lua_State* L, const TValue* value)
 {
@@ -5494,18 +5494,38 @@ static int64_t clusterat(lua_State* L, LuauObject* text, uint32_t offset)
 }
 
 // The block of `text` with room for `n` more bytes, made on the first write. More bytes than a block can hold raise.
+// The most bytes a Text holds: the longest string `tostring` can give, more than a Vec's kMaxEntries
+static const size_t kMaxTextBytes = MAXSSIZE;
+
 static LuauStorage* textroom(lua_State* L, LuauObject* text, size_t n)
 {
-    uint32_t extra = n > kMaxEntries ? kMaxEntries + 1 : uint32_t(n);
-    if (!luaR_storage(text))
+    LuauStorage* storage = luaR_storage(text);
+    size_t count = storage ? storage->count : 0;
+    if (n > kMaxTextBytes - count)
     {
-        LuauStorage* storage = allocstorage(L, text, 0, extra <= kMaxEntries ? extra : 0);
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseoutofrange(L, functionname, "size", double(count + n), NAN, double(kMaxTextBytes));
+    }
+
+    uint32_t size = uint32_t(count + n);
+    if (!storage)
+    {
+        storage = allocstorage(L, text, 0, size);
         storage->elementtag = LUAR_STORAGE_INTEGER;
         storage->elementenum = IntegerMode_U8;
         storage->elementclass = NULL;
         setstorage(text, storage);
+        return storage;
     }
-    return reservestorage(L, text, luaR_storage(text)->count + extra);
+
+    storage = ownstorage(L, text);
+    if (size <= storage->capacity)
+        return storage;
+    uint32_t capacity = storage->capacity;
+    while (capacity < size)
+        capacity *= 2;
+    return resizestorage(L, text, capacity);
 }
 
 // Replaces every byte of `text` with `n` bytes of valid UTF-8, which must not point into its block
@@ -5795,6 +5815,83 @@ static int textpushfast(lua_State* L, LuauObject* text, StkId res, StkId args, i
         textedited(text, indexed(text), false);
     setobjectvalue(L, res, text);
     return 1;
+}
+
+bool luaR_textappend(lua_State* L, LuauObject* text, StkId pieces, int n)
+{
+    size_t total = 0;
+    bool simple = issimple(text);
+    for (int i = 0; i < n; i++)
+    {
+        const TValue* piece = pieces + i;
+        if (ttisstring(piece))
+        {
+            TString* ts = tsvalue(piece);
+            uint8_t state = ts->textstate != LUAU_TEXT_UNKNOWN ? ts->textstate : luaU_textstate(ts);
+            if (state == LUAU_TEXT_INVALID)
+                return false;
+            total += ts->len;
+            simple = simple && simplestring(ts, state);
+        }
+        else if (istext(L, piece) && objectvalue(piece) != text)
+        {
+            uint32_t size;
+            textdata(objectvalue(piece), &size);
+            total += size;
+            simple = simple && issimple(objectvalue(piece));
+        }
+        else
+        {
+            return false;
+        }
+    }
+    if (total == 0)
+        return true;
+    // `__concat` raises for a Text that would grow past kMaxTextBytes, naming the function
+    uint32_t held = luaR_storage(text) ? luaR_storage(text)->count : 0;
+    if (total > kMaxTextBytes - held)
+        return false;
+
+    // the block usually has room already, and growing goes through the shared path
+    LuauStorage* storage = luaR_storage(text);
+    bool fits = storage && storage->views == 0 && total <= storage->capacity - storage->count;
+    if (!fits)
+        storage = textroom(L, text, total);
+    char* out = reinterpret_cast<char*>(storage->items) + storage->count;
+    for (int i = 0; i < n; i++)
+    {
+        const TValue* piece = pieces + i;
+        uint32_t size;
+        const char* bytes = ttisstring(piece) ? svalue(piece) : textdata(objectvalue(piece), &size);
+        if (ttisstring(piece))
+            size = tsvalue(piece)->len;
+        copypiece(out, bytes, size);
+        out += size;
+    }
+    storage->count += uint32_t(total);
+    // only the last cluster can take in what's added, so every start in the index stays
+    if (!simple)
+        textedited(text, indexed(text), false);
+    return true;
+}
+
+// `text .. s` (`Front` false) and `s .. text` (`Front` true): adds `s`, a string, a Text or a number, at the end or the
+// start of `text` in place and gives back `text` itself, so `text ..= s` never makes a new Text. A number is added as its
+// digits, the way `..` writes one, not as a codepoint.
+template<bool Front>
+static int textconcat(lua_State* L, LuauObject* text)
+{
+    lua_settop(L, 2);
+    if (lua_type(L, 2) == LUA_TNUMBER)
+        lua_tolstring(L, 2, NULL);
+
+    uint32_t size;
+    textdata(text, &size);
+    if (Front)
+        insertpieces(L, text, 0, 0, 2);
+    else
+        insertpieces(L, text, size, indexed(text), 2);
+    return returnself(L);
 }
 
 // `text:insert(position, ...)`: adds strings, Texts and codepoints before the cluster at `position`, or at the end for
@@ -6317,6 +6414,8 @@ static const luaR_NativeMember kTextMembers[] = {
     {"__len", textmethod<textlen>, 0},
     {"__iter", textmethod<textiter>, 0},
     {"__tostring", textmethod<texttostring>, 0},
+    {"__concat", textmethod<textconcat<false>>, 0},
+    {"__rconcat", textmethod<textconcat<true>>, 0},
     {"from", textfrom, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };

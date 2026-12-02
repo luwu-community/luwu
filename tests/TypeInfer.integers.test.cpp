@@ -586,6 +586,8 @@ local size: number = #text + text:len()
 local piece: collections.Text = text:sub(2, 3)
 local bytes: collections.Vec<integer.u8> = text:bytes()
 local made: collections.Text = ("naïve"):text()
+local joined: collections.Text = text .. "x" .. 1
+local front: collections.Text = "x" .. text
 local back: collections.Text = collections.Text.from(bytes)
 for position, character in text do
     local p: number = position
@@ -596,8 +598,8 @@ text:push({})
 )");
 
     LUAU_REQUIRE_ERROR_COUNT(2, result);
-    CHECK_EQ(result.errors[0].location.begin.line, 13);
-    CHECK_EQ(result.errors[1].location.begin.line, 14);
+    CHECK_EQ(result.errors[0].location.begin.line, 15);
+    CHECK_EQ(result.errors[1].location.begin.line, 16);
 }
 
 // `concat` takes a Vec or VecDeque of integers of any mode, and `buffer` one of sized integers: an `int` can be a bigint

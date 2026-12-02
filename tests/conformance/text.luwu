@@ -18,6 +18,28 @@ do
     assert(#Text() == 0 and tostring(Text()) == "")
 end
 
+-- `..` with a Text adds to it in place and gives it back, so `..=` never makes a new Text
+do
+    -- `..=` assigns, so it needs a `local` even though the Text it gives back is the same one
+    local t = Text("b")
+    assert(rawequal(t .. "c", t) and tostring(t) == "bc")
+    assert(rawequal("a" .. t, t) and tostring(t) == "abc")
+    local same = t
+    same ..= "d"
+    assert(rawequal(same, t) and tostring(t) == "abcd")
+    assert(rawequal("<" .. t .. ">", t) and tostring(t) == "<abcd>")
+    t ..= 5
+    assert(tostring(t) == "<abcd>5" and #t == 7)
+    t ..= t
+    assert(tostring(t) == "<abcd>5<abcd>5" and #t == 14)
+    local accent = Text("cafe")
+    accent ..= "\u{301}"
+    assert(#accent == 4 and accent:at(4) == "e\u{301}")
+    raises(function()
+        local _ = t .. {}
+    end, "string or Text")
+end
+
 -- `s:text()` makes a Text of a string
 do
     const greeting = ("naïve 🐱"):text()

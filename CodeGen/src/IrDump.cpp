@@ -432,6 +432,8 @@ const char* getCmdName(IrCmd cmd)
         return "STORE_STORAGE_PAYLOAD";
     case IrCmd::CHECK_STORAGE_ELEMENT:
         return "CHECK_STORAGE_ELEMENT";
+    case IrCmd::TEXT_PUSH:
+        return "TEXT_PUSH";
     case IrCmd::INVOKE_FAST_METHOD:
         return "INVOKE_FAST_METHOD";
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
