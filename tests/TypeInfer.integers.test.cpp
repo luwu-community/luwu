@@ -593,13 +593,22 @@ for position, character in text do
     local p: number = position
     local c: string = character
 end
+local popped: string? = text:pop()
+local edited: collections.Text = text:splice("x", 1):set(1, "y"):extend("z", 0x41)
+local drained: collections.Text = text:drain(1, 2)
+local matches: number = text:count("l", 1)
+local view: buffer = text:buffer()
+local clusters: {string} = text:table()
+local reserved: collections.Text = collections.Text.presized(64)
 local wrong: number = text:sub(1)
 text:push({})
+local empty: string = text:front()
 )");
 
-    LUAU_REQUIRE_ERROR_COUNT(2, result);
-    CHECK_EQ(result.errors[0].location.begin.line, 15);
-    CHECK_EQ(result.errors[1].location.begin.line, 16);
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 22);
+    CHECK_EQ(result.errors[1].location.begin.line, 23);
+    CHECK_EQ(result.errors[2].location.begin.line, 24);
 }
 
 // `concat` takes a Vec or VecDeque of integers of any mode, and `buffer` one of sized integers: an `int` can be a bigint

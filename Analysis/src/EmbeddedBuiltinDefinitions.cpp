@@ -1387,6 +1387,18 @@ class type Text
     public function graphemes(self): () -> (number?, string)
     public function bytes(self): Vec<integer<"u8">>
     public function clone(self): Text
+    public function pop(self): string?
+    public function front(self): string?
+    public function back(self): string?
+    public function get(self, position: number): string?
+    public function set(self, position: number, value: string | Text | number): Text
+    public function splice(self, value: string | Text | number, first: number, last: number?): Text
+    public function drain(self, first: number?, last: number?): Text
+    public function count(self, needle: string | Text, first: number?, last: number?): number
+    public function extend(self, ...: string | Text | number): Text
+    public function buffer(self, first: number?, last: number?): buffer
+    public function table(self): {string}
+    public function unpack(self, first: number?, last: number?): ...string
     public function tostring(self): string
     public function __len(self): number
     public function __iter(self): ((Text, number?) -> (number?, string), Text, nil)
@@ -1394,6 +1406,7 @@ class type Text
     public function __concat(self, other: string | Text | number): Text
     public function __rconcat(self, other: string | Text | number): Text
     public static function from(bytes: string | buffer | Vec<integer<"u8">>): Text
+    public static function presized(bytes: number): Text
 end
 
 )BUILTIN_SRC";

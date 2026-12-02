@@ -5633,11 +5633,21 @@ static int checkcodepoint(lua_State* L, int idx, char* utf8)
     return encodeutf8(utf8, uint32_t(codepoint));
 }
 
-// Inserts the pieces from stack `first` on at byte `at`, a cluster boundary: strings and Texts as they are, and numbers
-// as the character with that codepoint. The first `keep` clusters keep their starts.
-static void insertpieces(lua_State* L, LuauObject* text, uint32_t at, uint32_t keep, int first)
+static int texttostring(lua_State* L, LuauObject* text);
+
+// Replaces the bytes from `at` to `oldto`, both cluster boundaries, with the pieces from stack `first` on: strings and
+// Texts as they are, and numbers as the character with that codepoint. The first `keep` clusters keep their starts.
+static void replacepieces(
+    lua_State* L,
+    LuauObject* text,
+    uint32_t at,
+    uint32_t oldto,
+    uint32_t keep,
+    int first
+)
 {
     int top = lua_gettop(L);
+    uint32_t removed = oldto - at;
 
     // The first pass checks every piece and adds up their sizes, so the block grows at most once
     size_t total = 0;
@@ -5645,6 +5655,12 @@ static void insertpieces(lua_State* L, LuauObject* text, uint32_t at, uint32_t k
     for (int i = first; i <= top; i++)
     {
         const TValue* piece = L->base + i - 1;
+        if (removed > 0 && istext(L, piece) && objectvalue(piece) == text)
+        {
+            // the bytes being replaced are gone before the second pass, so `text` goes in as a string of its old bytes
+            texttostring(L, text);
+            lua_replace(L, i);
+        }
         size_t size;
         bool piecesimple;
         if (ttisnumber(piece))
@@ -5660,13 +5676,13 @@ static void insertpieces(lua_State* L, LuauObject* text, uint32_t at, uint32_t k
         total += size;
         simple = simple && piecesimple;
     }
-    if (total == 0)
+    if (total == 0 && removed == 0)
         return;
 
     uint32_t oldsize = luaR_storage(text) ? luaR_storage(text)->count : 0;
-    LuauStorage* storage = textroom(L, text, total);
+    LuauStorage* storage = total > removed ? textroom(L, text, total - removed) : ownstorage(L, text);
     char* data = reinterpret_cast<char*>(storage->items);
-    memmove(data + at + total, data + at, oldsize - at);
+    memmove(data + at + total, data + oldto, oldsize - oldto);
 
     // The second pass copies the pieces in. A piece that's `text` itself copies its old bytes, which are now before `at`
     // and after the gap.
@@ -5698,8 +5714,28 @@ static void insertpieces(lua_State* L, LuauObject* text, uint32_t at, uint32_t k
         }
     }
     LUAU_ASSERT(out == data + at + total);
-    storage->count += uint32_t(total);
-    textchanged(L, text, simple, keep, at, at, uint32_t(total));
+    storage->count = oldsize - removed + uint32_t(total);
+    textchanged(L, text, simple, keep, at, oldto, uint32_t(total));
+}
+
+// Inserts the pieces from stack `first` on at byte `at`, a cluster boundary. The first `keep` clusters keep their starts.
+static void insertpieces(lua_State* L, LuauObject* text, uint32_t at, uint32_t keep, int first)
+{
+    replacepieces(L, text, at, at, keep, first);
+}
+
+// Removes the bytes from `from` to `to`, both cluster boundaries. The first `keep` clusters are before them.
+static void removebytes(lua_State* L, LuauObject* text, uint32_t keep, uint32_t from, uint32_t to)
+{
+    if (from == to)
+        return;
+
+    LuauStorage* storage = ownstorage(L, text);
+    char* data = reinterpret_cast<char*>(storage->items);
+    memmove(data + from, data + to, storage->count - to);
+    storage->count -= to - from;
+    // the cluster before the removed ones can join what follows them, but its start stays
+    textchanged(L, text, true, keep, from, to, 0);
 }
 
 // Returns the Text a method changed, so calls chain
@@ -5918,14 +5954,217 @@ static int textremove(lua_State* L, LuauObject* text)
 
     uint32_t from = clusteroffset(L, text, first - 1);
     uint32_t to = clusteroffset(L, text, last);
-    LuauStorage* storage = ownstorage(L, text);
-    char* data = reinterpret_cast<char*>(storage->items);
+    uint32_t size;
+    const char* data = textdata(text, &size);
     lua_pushlstring(L, data + from, to - from);
-    memmove(data + from, data + to, storage->count - to);
-    storage->count -= to - from;
-    // the cluster before `first` can join what follows the removed ones, but its start stays
-    textchanged(L, text, true, first - 1, from, to, 0);
+    removebytes(L, text, first - 1, from, to);
     return 1;
+}
+
+// The clusters from `first` to `last` (stack `idx` and `idx + 1`, the whole Text by default) as byte offsets, with
+// sub's rules for the range. `firstcluster` is set to the first one's index from 0, and the result is how many there are.
+static uint32_t checktextrange(
+    lua_State* L,
+    LuauObject* text,
+    int idx,
+    uint32_t* firstcluster,
+    uint32_t* from,
+    uint32_t* to
+)
+{
+    int first, last;
+    checkrange(L, idx, int(clustercount(L, text)), &first, &last);
+    *firstcluster = uint32_t(first - 1);
+    *from = clusteroffset(L, text, uint32_t(first - 1));
+    *to = clusteroffset(L, text, uint32_t(last));
+    return uint32_t(last - first + 1);
+}
+
+// Pushes the cluster at `position` (from 1) as a string, or nil when there's none
+static int pushclusterat(lua_State* L, LuauObject* text, double position)
+{
+    if (!isposition(position, clustercount(L, text)))
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    uint32_t from = clusteroffset(L, text, uint32_t(position) - 1);
+    uint32_t to = clusteroffset(L, text, uint32_t(position));
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    lua_pushlstring(L, data + from, to - from);
+    return 1;
+}
+
+// `text:get(position)`: the cluster at `position` as a string, or nil when there's none
+static int textget(lua_State* L, LuauObject* text)
+{
+    return pushclusterat(L, text, luaL_checknumber(L, 2));
+}
+
+// `text:front()`: the first cluster, or nil for an empty Text. It doesn't count the clusters.
+static int textfront(lua_State* L, LuauObject* text)
+{
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    if (size == 0)
+        lua_pushnil(L);
+    else
+        lua_pushlstring(L, data, clusterend(data, size, 0));
+    return 1;
+}
+
+static int textback(lua_State* L, LuauObject* text)
+{
+    return pushclusterat(L, text, clustercount(L, text));
+}
+
+// `text:pop()`: removes the last cluster and returns it, or nil for an empty Text
+static int textpop(lua_State* L, LuauObject* text)
+{
+    uint32_t length = clustercount(L, text);
+    if (length == 0)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    uint32_t from = clusteroffset(L, text, length - 1);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    lua_pushlstring(L, data + from, size - from);
+    removebytes(L, text, length - 1, from, size);
+    return 1;
+}
+
+// `text:set(position, value)`: replaces the cluster at `position` with a string, a Text or a codepoint
+static int textset(lua_State* L, LuauObject* text)
+{
+    uint32_t position = checkposition(L, 2, clustercount(L, text));
+    lua_settop(L, 3);
+    uint32_t from = clusteroffset(L, text, position - 1);
+    uint32_t to = clusteroffset(L, text, position);
+    replacepieces(L, text, from, to, position - 1, 3);
+    return returnself(L);
+}
+
+// `text:splice(value, first, last?)`: replaces the clusters from `first` to `last` with `value`, with sub's rules for the
+// range. Without `last`, `value` goes in before `first` (from 1 to one past the last cluster) and nothing is replaced.
+static int textsplice(lua_State* L, LuauObject* text)
+{
+    uint32_t length = clustercount(L, text);
+    luaL_checknumber(L, 3);
+    int first, last;
+    if (lua_isnoneornil(L, 4))
+    {
+        first = int(checkposition(L, 3, length + 1));
+        last = first - 1;
+    }
+    else
+    {
+        checkrange(L, 3, int(length), &first, &last);
+    }
+    lua_settop(L, 2);
+    uint32_t from = clusteroffset(L, text, uint32_t(first - 1));
+    uint32_t to = clusteroffset(L, text, uint32_t(last));
+    replacepieces(L, text, from, to, uint32_t(first - 1), 2);
+    return returnself(L);
+}
+
+// `text:drain(first?, last?)`: removes the clusters from `first` to `last` and returns them as a new Text
+static int textdrain(lua_State* L, LuauObject* text)
+{
+    uint32_t firstcluster, from, to;
+    checktextrange(L, text, 2, &firstcluster, &from, &to);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    // the new Text copies the bytes into a separate block
+    pushnewtext(L, data + from, to - from);
+    removebytes(L, text, firstcluster, from, to);
+    return 1;
+}
+
+static int64_t findneedle(lua_State* L, LuauObject* text, const char* needle, size_t n, uint32_t start);
+
+// `text:count(needle, first?, last?)`: how many times `needle` appears from the cluster `first` to `last` without
+// overlapping. Matches are plain text at cluster boundaries. An empty needle appears once before each cluster and once
+// after the last, like Vec:count.
+static int textcount(lua_State* L, LuauObject* text)
+{
+    size_t n;
+    bool simple;
+    const char* needle = checktextarg(L, 2, "needle", &n, &simple);
+    uint32_t firstcluster, start, end;
+    uint32_t clusters = checktextrange(L, text, 3, &firstcluster, &start, &end);
+    if (n == 0)
+    {
+        lua_pushinteger(L, int(clusters + 1));
+        return 1;
+    }
+
+    int found = 0;
+    int64_t at = findneedle(L, text, needle, n, start);
+    while (at >= 0 && at + int64_t(n) <= int64_t(end))
+    {
+        found++;
+        at = findneedle(L, text, needle, n, uint32_t(at) + uint32_t(n));
+    }
+    lua_pushinteger(L, found);
+    return 1;
+}
+
+// `text:buffer(first?, last?)`: the bytes of the clusters from `first` to `last` in a new buffer
+static int textbuffer(lua_State* L, LuauObject* text)
+{
+    uint32_t firstcluster, from, to;
+    checktextrange(L, text, 2, &firstcluster, &from, &to);
+    void* out = lua_newbuffer(L, to - from);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    memcpy(out, data + from, to - from);
+    return 1;
+}
+
+// `text:table()`: a new table of the clusters in order, as strings
+static int texttable(lua_State* L, LuauObject* text)
+{
+    double known = issimple(text) ? double(simpleclusters(text)) : knownclusters(text);
+    lua_createtable(L, known > 0 ? int(known) : 0, 0);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    int n = 0;
+    size_t start = 0;
+    while (start < size)
+    {
+        size_t end = clusterend(data, size, start);
+        lua_pushlstring(L, data + start, end - start);
+        lua_rawseti(L, -2, ++n);
+        start = end;
+    }
+    return 1;
+}
+
+// `text:unpack(first?, last?)`, like `table.unpack`: the clusters from `first` to `last` as separate strings
+static int textunpack(lua_State* L, LuauObject* text)
+{
+    uint32_t firstcluster, from, to;
+    uint32_t clusters = checktextrange(L, text, 2, &firstcluster, &from, &to);
+    if (clusters == 0)
+        return 0;
+    if (!lua_checkstack(L, int(clusters)))
+        luaL_error(L, "too many results to unpack");
+
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    size_t start = from;
+    while (start < to)
+    {
+        size_t end = clusterend(data, size, start);
+        lua_pushlstring(L, data + start, end - start);
+        start = end;
+    }
+    return int(clusters);
 }
 
 static int textclear(lua_State* L, LuauObject* text)
@@ -6320,6 +6559,20 @@ static int textbytes(lua_State* L, LuauObject* text)
     return 1;
 }
 
+// `Text.presized(bytes)`: an empty Text with room for `bytes` bytes, so pushing that many never grows its block
+static int textpresized(lua_State* L)
+{
+    double bytes = luaL_checknumber(L, 1);
+    bool fits = bytes >= 0 && bytes <= double(kMaxTextBytes) && bytes == floor(bytes);
+    if (!fits)
+        raiseoutofrange(L, "Text.presized", "bytes", bytes, 0, double(kMaxTextBytes));
+
+    LuauObject* text = pushnewcontainer(L, builtinclass(L, LUWU_BUILTIN_TEXT));
+    if (bytes > 0)
+        textroom(L, text, size_t(bytes));
+    return 1;
+}
+
 // `Text.from(bytes)`: a Text of the bytes of a string, a buffer or a `Vec<u8>`, which must be valid UTF-8
 static int textfrom(lua_State* L)
 {
@@ -6410,6 +6663,18 @@ static const luaR_NativeMember kTextMembers[] = {
     {"graphemes", textmethod<textgraphemes>, 0},
     {"bytes", textmethod<textbytes>, 0},
     {"clone", textmethod<textclone>, 0},
+    {"pop", textmethod<textpop>, 0},
+    {"front", textmethod<textfront>, 0},
+    {"back", textmethod<textback>, 0},
+    {"get", textmethod<textget>, 0},
+    {"set", textmethod<textset>, 0},
+    {"splice", textmethod<textsplice>, 0},
+    {"drain", textmethod<textdrain>, 0},
+    {"count", textmethod<textcount>, 0},
+    {"extend", textmethod<textpush>, 0},
+    {"buffer", textmethod<textbuffer>, 0},
+    {"table", textmethod<texttable>, 0},
+    {"unpack", textmethod<textunpack>, 0},
     {"tostring", textmethod<texttostring>, 0},
     {"__len", textmethod<textlen>, 0},
     {"__iter", textmethod<textiter>, 0},
@@ -6417,6 +6682,7 @@ static const luaR_NativeMember kTextMembers[] = {
     {"__concat", textmethod<textconcat<false>>, 0},
     {"__rconcat", textmethod<textconcat<true>>, 0},
     {"from", textfrom, LBC_CLASSMEMBER_ONVALUE},
+    {"presized", textpresized, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
