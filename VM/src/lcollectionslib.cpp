@@ -2840,8 +2840,10 @@ static int findneedle(lua_State* L, LuauObject* container, const NewEntries& nee
         return 0;
 
     // A payload block jumps to each entry equal to the needle's first with findpayload before comparing the rest
+    // `__eq` from an earlier search can empty the needle, so its first entry is read only while it's there
     TValue head;
-    newentry(L, needle, 0, &head);
+    if (!needleentry(L, needle, 0, &head))
+        return 0;
     if (!hastype(L, storage, &head))
         return 0;
 
