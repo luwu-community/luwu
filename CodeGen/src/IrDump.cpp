@@ -117,6 +117,8 @@ const char* getCmdName(IrCmd cmd)
         return "LOAD_DOUBLE";
     case IrCmd::LOAD_INT:
         return "LOAD_INT";
+    case IrCmd::LOAD_EXTRA:
+        return "LOAD_EXTRA";
     case IrCmd::LOAD_INT64:
         return "LOAD_INT64";
     case IrCmd::LOAD_FLOAT:

@@ -161,4 +161,38 @@ assert(raises(utf8.normalize, "\xFF"))
 
 assert(type(utf8.unicodeversion) == "string")
 
+-- ASCII text takes byte paths once a string is known to be ASCII; each call below runs twice so the second one reads
+-- the cached state
+for _ = 1, 2 do
+    assert(string.casefold("Hello World") == "hello world")
+    assert(string.casefold("already lower") == "already lower")
+    assert(string.uppercase("mixed Case 123") == "MIXED CASE 123")
+    assert(string.lowercase("I", "tr") == "ı")
+    assert(string.casefold("I", "tr") == "ı")
+    assert(string.uppercase("i", "tr") == "İ")
+    assert(string.lowercase(12) == "12")
+    assert(string.casefold("") == "")
+
+    -- "\r\n" is one grapheme cluster, so ASCII with a carriage return isn't one cluster per byte
+    assert(string.textlen("a\r\nb") == 3)
+    assert(string.textlen("a\rb\n\r") == 5)
+    assert(string.textsub("a\r\nb", 2, 2) == "\r\n")
+    assert(string.textsub("a\r\nb", -1) == "b")
+    assert(string.textsub("hello", -3) == "llo")
+    assert(string.textsub("hello", 2, 100) == "ello")
+    assert(string.textsub("hello", 6) == "")
+    assert(string.textsub("hello", 0, 2) == "he")
+    assert(string.textsub("hello", 1) == "hello")
+    assert(string.textsub("hello", 3, 2) == "")
+    assert(table.concat(graphemes("a\r\nb\r"), "|") == "a|\r\n|b|\r")
+
+    assert(utf8.sub("hello", -2) == "lo")
+    assert(utf8.sub("hello", 2, 3) == "el")
+    assert(utf8.sub("hello", 9) == "")
+    assert(utf8.sub("hello", -9, 1) == "h")
+
+    assert(utf8.normalize("plain ascii", "nfkd") == "plain ascii")
+    assert(raises(string.textlen, "ok\xFF"))
+end
+
 return "OK"

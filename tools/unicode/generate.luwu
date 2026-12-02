@@ -218,8 +218,10 @@ type CompositionPair = {
 
 --- The normalization tables: combining classes, quick checks, decompositions and the composition pairs.
 type NormalizationTables = {
-    combining_class: PropertyTable,
-    quick_check: PropertyTable,
+    --- the combining class in the low byte and the quick check bits in the high byte
+    properties: PropertyTable,
+    --- for each form, the first codepoint whose quick check isn't Yes or whose combining class isn't 0
+    first_not_yes_cpp: string,
     canonical: PropertyTable,
     compatibility: PropertyTable,
     compositions_cpp: string,
@@ -260,6 +262,13 @@ const function normalization_tables(characters: ucd.PropertyMap<ucd.CharacterDat
         for _, check in QUICK_CHECKS
         give ucd.property(normalization_props, check.property, 3)
     }
+    const function quick_check_bits(code: number): number
+        local bits = 0
+        for i, check in QUICK_CHECKS when quick_check_maps[i][code] == check.value do
+            bits += check.bit
+        end
+        return bits
+    end
     local quick_check_limit = 0
     for _, map in quick_check_maps do
         quick_check_limit = math.max(quick_check_limit, limit_of(map))
@@ -310,17 +319,37 @@ const function normalization_tables(characters: ucd.PropertyMap<ucd.CharacterDat
         give [code] = character.combining_class
     }
 
+    const properties_limit = math.max(limit_of(combining_classes), quick_check_limit)
+
+    -- the forms in the order of `NormalizationForm` in Unicode.h, with the quick check bits that aren't Yes
+    const FORMS = {
+        { name = "Nfc", bits = 4 + 8 },
+        { name = "Nfd", bits = 1 },
+        { name = "Nfkc", bits = 16 + 32 },
+        { name = "Nfkd", bits = 2 },
+    }
+    const function first_not_yes(not_yes_bits: number): number
+        local code = 0
+        while (combining_classes[code] or 0) == 0 and bit32.band(quick_check_bits(code), not_yes_bits) == 0 do
+            code += 1
+        end
+        return code
+    end
+    const first_not_yes_values = {
+        for _, form in FORMS
+        give string.format("0x%X, // %s", first_not_yes(form.bits), form.name)
+    }
+    const first_not_yes_cpp = table.concat({
+        "const int32_t kFirstNotYes[] = {",
+        table.concat({ for _, value in first_not_yes_values give "    " .. value }, "\n"),
+        "};",
+    }, "\n")
+
     return {
-        combining_class = PropertyTable("combiningClass", limit_of(combining_classes), function(code)
-            return combining_classes[code] or 0
+        properties = PropertyTable("normalizationProperties", properties_limit, function(code)
+            return (combining_classes[code] or 0) + quick_check_bits(code) * 256
         end),
-        quick_check = PropertyTable("quickCheck", quick_check_limit, function(code)
-            local bits = 0
-            for i, check in QUICK_CHECKS when quick_check_maps[i][code] == check.value do
-                bits += check.bit
-            end
-            return bits
-        end),
+        first_not_yes_cpp = first_not_yes_cpp,
         canonical = PropertyTable("canonicalDecomposition", limit_of(canonical_offsets), function(code)
             return canonical_offsets[code] or 0
         end),
@@ -351,8 +380,7 @@ const identifiers = identifier_table()
 const lookups = {
     case_index,
     graphemes,
-    normalization.combining_class,
-    normalization.quick_check,
+    normalization.properties,
     normalization.canonical,
     normalization.compatibility,
     identifiers,
@@ -380,17 +408,15 @@ const source = table.concat({
     "",
     normalization.compositions_cpp,
     "",
-    table.concat({ for _, lookup in lookups give lookup:cpp() }, "\n\n"),
+    normalization.first_not_yes_cpp,
+    "",
+    table.concat({ for _, lookup in lookups give lookup:definitions() }, "\n\n"),
     "",
     "} // namespace Unicode",
     "} // namespace Luau",
     "",
 }, "\n")
 
-const declarations = {
-    for _, lookup in lookups
-    give `{lookup.value_type} {lookup.name}(int32_t codepoint);`
-}
 
 -- CaseRecord's full mappings are uint16_t offsets
 assert(#sequences.values < 65536, "kSequences is too long for uint16_t offsets")
@@ -438,8 +464,21 @@ const header = table.concat({
     "// Sorted by first and then second codepoint.",
     "extern const Composition kCompositions[];",
     "extern const size_t kCompositionCount;",
+    "// Indexed by NormalizationForm: the first codepoint whose quick check isn't Yes or whose combining class isn't 0.",
+    "extern const int32_t kFirstNotYes[];",
     "",
-    table.concat(declarations, "\n"),
+    table.concat({ for _, lookup in lookups give lookup:declarations() }, "\n\n"),
+    "",
+    "inline uint8_t combiningClass(int32_t codepoint)",
+    "{",
+    "    return uint8_t(normalizationProperties(codepoint));",
+    "}",
+    "",
+    "// One bit for each form whose quick check isn't Yes, as quickCheckNo and quickCheckMaybe in Unicode.cpp test them.",
+    "inline uint8_t quickCheck(int32_t codepoint)",
+    "{",
+    "    return uint8_t(normalizationProperties(codepoint) >> 8);",
+    "}",
     "",
     "} // namespace Unicode",
     "} // namespace Luau",

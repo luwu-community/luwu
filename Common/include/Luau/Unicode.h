@@ -28,6 +28,9 @@ void appendUtf8(std::string& out, int32_t codepoint);
 // The offset of the first byte that isn't part of a valid UTF-8 sequence, or size when the text is valid.
 size_t findInvalidUtf8(const char* data, size_t size);
 
+// The offset of the first byte that isn't ASCII, or size when the text is all ASCII.
+size_t findNonAscii(const char* data, size_t size);
+
 // SpecialCasing's language-specific rules. Lithuanian keeps the dot on i and j when an accent goes above them.
 enum class CaseLocale
 {

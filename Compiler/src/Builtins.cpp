@@ -655,8 +655,8 @@ BuiltinInfo getBuiltinInfo(int bfid)
     case LBF_VEC_POP:
     case LBF_VECDEQUE_POPBACK:
     case LBF_VECDEQUE_POPFRONT:
-    case LBF_VECDEQUE_FRONT:
-    case LBF_VECDEQUE_BACK:
+    case LBF_COLLECTION_FRONT:
+    case LBF_COLLECTION_BACK:
         return {1, 1};
     case LBF_COLLECTION_AT:
     case LBF_COLLECTION_GET:

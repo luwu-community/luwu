@@ -8754,3 +8754,47 @@ return always, asserted, guarded, split, upvalue, boxed, unproven, rewritten, fi
     for (const LintWarning& warning : off.warnings)
         CHECK(warning.code != LintWarning::Code_UnprovenInteger);
 }
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is integer` proves an integer, and the hint asks for it
+TEST_CASE_FIXTURE(BuiltinsFixture, "UnprovenIntegerTakesIntegerPatterns")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+local function asserted(x)
+    assert(x is integer)
+    return x:bxor(x:lshift(13u8))
+end
+
+local function guarded(x)
+    if x is integer.u32 then
+        return x:bxor(x:lshift(13u8))
+    end
+    return x
+end
+
+local function negated(x)
+    if x is not integer then
+        return x
+    end
+    return x:bxor(x:lshift(13u8))
+end
+
+return asserted, guarded, negated
+)");
+
+    std::vector<LintWarning> hints;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code == LintWarning::Code_UnprovenInteger)
+            hints.push_back(warning);
+    }
+
+    REQUIRE_EQ(hints.size(), 1);
+    CHECK_EQ(hints[0].location.begin.line, 17);
+    CHECK(hints[0].text.find("assert(x is integer)") != std::string::npos);
+}

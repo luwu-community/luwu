@@ -14396,14 +14396,14 @@ L1: LOADB R3 1
 L2: FASTCALL1 1 R3 L3
 GETIMPORT R2 4 [assert]
 CALL R2 1 0
-L3: FASTCALL2K 158 R0 K5 L4 [13]
+L3: FASTCALL2K 162 R0 K5 L4 [13]
 LOADK R6 K5 [13]
 NAMECALL R4 R0 K6 ['lshift']
 CALL R4 2 1
-L4: FASTCALL2 156 R0 R4 L5
+L4: FASTCALL2 160 R0 R4 L5
 NAMECALL R2 R0 K7 ['bxor']
 CALL R2 2 1
-L5: FASTCALL2K 158 R1 K5 L6 [13]
+L5: FASTCALL2K 162 R1 K5 L6 [13]
 LOADK R7 K5 [13]
 NAMECALL R5 R1 K6 ['lshift']
 CALL R5 2 -1
@@ -14412,6 +14412,33 @@ CALL R3 -1 -1
 RETURN R2 -1
 )"
     );
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `assert(x is integer)` proves `x` like the `type` test
+TEST_CASE("IntegerPatternProvesBitMethods")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    std::string bytecode = compileFunction(
+        R"(
+local function mix(x, y)
+    assert(x is integer)
+    if y is integer.u32 then
+        return x:bxor(x:lshift(13u8)), y:bxor(y:lshift(13u8))
+    end
+    return x:bxor(x:lshift(13u8))
+end
+)",
+        0,
+        2
+    );
+
+    // every call gives exactly one value, so no call or return passes on an unknown number of them
+    CHECK(bytecode.find(" -1") == std::string::npos);
+    CHECK(bytecode.find("FASTCALL2 160") != std::string::npos);
 }
 
 TEST_CASE("NoinlineAttribute")

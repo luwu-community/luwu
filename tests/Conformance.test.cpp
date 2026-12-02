@@ -24,6 +24,7 @@
 #include "Luau/CodeGen.h"
 #include "Luau/BytecodeSummary.h"
 #include "Luau/Unicode.h"
+#include "Luau/StringHash.h"
 
 #include "doctest.h"
 #include "ScopedFlags.h"
@@ -81,6 +82,7 @@ void luaC_validate(lua_State* L);
 
 LUAU_FASTFLAG(DebugLuwuLuauClassCompat)
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
+LUAU_FASTFLAG(LuwuFastStringHash)
 LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
@@ -2831,15 +2833,157 @@ TEST_CASE("SameHash")
     // To keep VM and compiler separate, we duplicate the hash function definition
     // This test validates that the hash function in question returns the same results on basic inputs
     // If this is violated, some code may regress in performance due to hash slot misprediction in inline caches
-    CHECK(luaS_hash("", 0) == Luau::BytecodeBuilder::getStringHash({"", 0}));
-    CHECK(luaS_hash("lua", 3) == Luau::BytecodeBuilder::getStringHash({"lua", 3}));
-    CHECK(luaS_hash("luau", 4) == Luau::BytecodeBuilder::getStringHash({"luau", 4}));
-    CHECK(luaS_hash("luaubytecode", 12) == Luau::BytecodeBuilder::getStringHash({"luaubytecode", 12}));
-    CHECK(luaS_hash("luaubytecodehash", 16) == Luau::BytecodeBuilder::getStringHash({"luaubytecodehash", 16}));
+    {
+        // Luwu: upstream's hash is the one LuwuFastStringHash turns off
+        ScopedFastFlag sff{FFlag::LuwuFastStringHash, false};
+        CHECK(luaS_hash("", 0) == Luau::BytecodeBuilder::getStringHash({"", 0}));
+        CHECK(luaS_hash("lua", 3) == Luau::BytecodeBuilder::getStringHash({"lua", 3}));
+        CHECK(luaS_hash("luau", 4) == Luau::BytecodeBuilder::getStringHash({"luau", 4}));
+        CHECK(luaS_hash("luaubytecode", 12) == Luau::BytecodeBuilder::getStringHash({"luaubytecode", 12}));
+        CHECK(luaS_hash("luaubytecodehash", 16) == Luau::BytecodeBuilder::getStringHash({"luaubytecodehash", 16}));
+    }
 
     // Also hash should work on unaligned source data even when hashing long strings
     char buf[128] = {};
     CHECK(luaS_hash(buf + 1, 120) == luaS_hash(buf + 2, 120));
+
+    // Luwu: under LuwuFastStringHash, the compiler's hints come from the hash the VM uses, long strings included
+    ScopedFastFlag sff{FFlag::LuwuFastStringHash, true};
+    const char* const keys[] = {"", "a", "lua", "luau", "luaubytecode", "luaubytecodehash", "a key long enough to take the hash's loop"};
+    for (const char* key : keys)
+        CHECK(Luau::fastStringHash(key, strlen(key)) == Luau::BytecodeBuilder::getStringHash({key, strlen(key)}));
+    CHECK(Luau::fastStringHash(buf + 1, 120) == Luau::fastStringHash(buf + 2, 120));
+
+    // strings of up to 16 bytes keep upstream's hash
+    CHECK(Luau::fastStringHash("luaubytecodehash", 16) == luaS_hash("luaubytecodehash", 16));
+    CHECK(Luau::fastStringHash("luaubytecodehashes", 18) != luaS_hash("luaubytecodehashes", 18));
+}
+
+// Luwu: a VM keeps the string hash it was created with when LuwuFastStringHash changes, and bytecode compiled under
+// one setting runs under the other: its hashes are slot hints the VM checks
+TEST_CASE("FastStringHashSettingsMix")
+{
+    const char* source = R"(
+        local t = { a_field_name_longer_than_16 = 1, another_long_field_name_here = 2, short = 3 }
+        t.a_field_name_longer_than_16 += 10
+        local key = "a_field_name_" .. "longer_than_16"
+        return t[key] + t.another_long_field_name_here + t.short
+    )";
+
+    for (bool compiledFast : {false, true})
+    {
+        for (bool vmFast : {false, true})
+        {
+            size_t bytecodeSize = 0;
+            char* bytecode = nullptr;
+            {
+                ScopedFastFlag compile{FFlag::LuwuFastStringHash, compiledFast};
+                bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+            }
+
+            ScopedFastFlag create{FFlag::LuwuFastStringHash, vmFast};
+            StateRef globalState(luaL_newstate(), lua_close);
+            lua_State* L = globalState.get();
+            lua_pushstring(L, "a string made before the flag changes, past 16 bytes");
+
+            // the flag changing after the VM exists changes nothing for it
+            ScopedFastFlag flip{FFlag::LuwuFastStringHash, !vmFast};
+            lua_pushstring(L, "a string made before the flag changes, past 16 bytes");
+            CHECK(lua_rawequal(L, -1, -2));
+            lua_pop(L, 2);
+
+            REQUIRE(luau_load(L, "=mix", bytecode, bytecodeSize, 0) == 0);
+            free(bytecode);
+            REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+            CHECK(lua_tonumber(L, -1) == 16);
+        }
+    }
+}
+
+// Luwu: how evenly `hashes` fill a power-of-two number of buckets picked by their low bits, as the string table and
+// tables pick them. The share of empty buckets must be near what a random hash gives, and no bucket may hold many.
+static void checkSpread(const std::vector<uint32_t>& hashes)
+{
+    uint32_t buckets = 1;
+    while (buckets < hashes.size())
+        buckets *= 2;
+
+    std::vector<int> load(buckets, 0);
+    for (uint32_t hash : hashes)
+        load[hash & (buckets - 1)]++;
+
+    int empty = 0;
+    int fullest = 0;
+    for (int count : load)
+    {
+        empty += count == 0;
+        fullest = std::max(fullest, count);
+    }
+
+    double expectedEmpty = exp(-double(hashes.size()) / buckets);
+    CHECK(fabs(double(empty) / buckets - expectedEmpty) < 0.03);
+    CHECK(fullest <= 12);
+}
+
+TEST_CASE("FastStringHashSpreadsKeys")
+{
+    std::vector<uint32_t> sequential;
+    for (int i = 1; i <= 100000; i++)
+    {
+        std::string key = "w" + std::to_string(i);
+        sequential.push_back(Luau::fastStringHash(key.data(), key.size()));
+    }
+    checkSpread(sequential);
+
+    std::vector<uint32_t> prefixed;
+    for (int i = 0; i < 20000; i++)
+    {
+        std::string key = "src/modules/shared/components/inventory/item_" + std::to_string(i);
+        prefixed.push_back(Luau::fastStringHash(key.data(), key.size()));
+    }
+    checkSpread(prefixed);
+
+    // every one-byte change of a 40-byte string, and how many of the hash's 32 bits each one-bit change flips
+    std::string base(40, 'k');
+    uint32_t baseHash = Luau::fastStringHash(base.data(), base.size());
+    std::vector<uint32_t> changed;
+    double flippedBits = 0;
+    int flips = 0;
+    for (size_t position = 0; position < base.size(); position++)
+    {
+        for (int byte = 0; byte < 256; byte++)
+        {
+            if (byte == 'k')
+                continue;
+
+            std::string key = base;
+            key[position] = char(byte);
+            uint32_t hash = Luau::fastStringHash(key.data(), key.size());
+            changed.push_back(hash);
+
+            bool oneBit = ((byte ^ 'k') & ((byte ^ 'k') - 1)) == 0;
+            if (oneBit)
+            {
+                uint32_t difference = hash ^ baseHash;
+                int bits = 0;
+                for (; difference; difference &= difference - 1)
+                    bits++;
+                flippedBits += bits;
+                flips++;
+            }
+        }
+    }
+    checkSpread(changed);
+    CHECK(flippedBits / flips > 14.0);
+    CHECK(flippedBits / flips < 18.0);
+
+    // strings of every length from 0 to 64 hash differently
+    std::vector<uint32_t> lengths;
+    std::string a(64, 'a');
+    for (size_t length = 0; length <= 64; length++)
+        lengths.push_back(Luau::fastStringHash(a.data(), length));
+    std::sort(lengths.begin(), lengths.end());
+    CHECK(std::unique(lengths.begin(), lengths.end()) == lengths.end());
 }
 
 TEST_CASE("Reference")
@@ -3478,6 +3622,119 @@ TEST_CASE("ApiAtoms")
 
     CHECK(strcmp(s3, "unimportant") == 0);
     CHECK(a3 == -1);
+}
+
+// Luwu: strings still alive stay interned through many sweeps, growth and shrinking of the string table, under either
+// string hash
+TEST_CASE("StringTableSurvivesSweeps")
+{
+    for (bool fast : {false, true})
+    {
+        ScopedFastFlag sff{FFlag::LuwuFastStringHash, fast};
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+
+        // keeps every third string alive across rounds
+        lua_newtable(L);
+        int kept = 0;
+        for (int round = 0; round < 4; round++)
+        {
+            for (int i = 0; i < 30000; i++)
+            {
+                std::string s = (i % 2 ? "short" : "a string long enough for the multiply hash ") + std::to_string(round * 30000 + i);
+                lua_pushlstring(L, s.data(), s.size());
+                if (i % 3 == 0)
+                    lua_rawseti(L, -2, ++kept);
+                else
+                    lua_pop(L, 1);
+            }
+            lua_gc(L, LUA_GCCOLLECT, 0);
+        }
+
+        // a string made again is the one the table kept
+        int checked = 0;
+        for (int round = 0; round < 4; round++)
+        {
+            for (int i = 0; i < 30000; i += 3)
+            {
+                std::string s = (i % 2 ? "short" : "a string long enough for the multiply hash ") + std::to_string(round * 30000 + i);
+                lua_rawgeti(L, -1, ++checked);
+                lua_pushlstring(L, s.data(), s.size());
+                CHECK(lua_rawequal(L, -1, -2));
+                lua_pop(L, 2);
+            }
+        }
+        CHECK(checked == kept);
+
+        // dropping them all lets the table shrink and empty
+        lua_pop(L, 1);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        lua_pushstring(L, "short7");
+        lua_pushstring(L, "short7");
+        CHECK(lua_rawequal(L, -1, -2));
+    }
+}
+
+// Luwu: lua_createstringarray makes the same interned strings lua_pushlstring does, across several batches and with
+// strings it already has, long ones and embedded zeros among them
+TEST_CASE("ApiCreateStringArray")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_callbacks(L)->useratom = [](lua_State* L, const char* s, size_t l) -> int16_t
+    {
+        return strcmp(s, "atom") == 0 ? 7 : -1;
+    };
+
+    std::vector<std::string> pieces;
+    for (int i = 0; i < 1000; i++)
+        pieces.push_back(i % 3 == 0 ? std::string("repeated") : "piece " + std::to_string(i));
+    pieces.push_back("");
+    pieces.push_back(std::string("with\0zero", 9));
+    pieces.push_back("a string long enough to take the hash's 12-byte blocks: " + std::string(40, 'x'));
+    pieces.push_back("atom");
+
+    std::vector<const char*> data;
+    std::vector<size_t> lens;
+    for (const std::string& piece : pieces)
+    {
+        data.push_back(piece.data());
+        lens.push_back(piece.size());
+    }
+
+    // a string that exists before the array is found, not made again
+    lua_pushstring(L, "repeated");
+    lua_createstringarray(L, data.data(), lens.data(), int(pieces.size()));
+    REQUIRE(lua_istable(L, -1));
+    CHECK(lua_objlen(L, -1) == int(pieces.size()));
+
+    lua_gc(L, LUA_GCCOLLECT, 0);
+
+    for (int i = 0; i < int(pieces.size()); i++)
+    {
+        lua_rawgeti(L, -1, i + 1);
+        lua_pushlstring(L, pieces[i].data(), pieces[i].size());
+        CHECK(lua_rawequal(L, -1, -2));
+        size_t len = 0;
+        const char* s = lua_tolstring(L, -2, &len);
+        CHECK(std::string(s, len) == pieces[i]);
+        lua_pop(L, 2);
+    }
+
+    lua_rawgeti(L, -1, 1);
+    CHECK(lua_rawequal(L, -1, -3));
+    lua_pop(L, 1);
+
+    int atom = 0;
+    lua_rawgeti(L, -1, int(pieces.size()));
+    lua_tostringatom(L, -1, &atom);
+    CHECK(atom == 7);
+    lua_pop(L, 1);
+
+    lua_createstringarray(L, NULL, NULL, 0);
+    REQUIRE(lua_istable(L, -1));
+    CHECK(lua_objlen(L, -1) == 0);
 }
 
 static bool endsWith(const std::string& str, const std::string& suffix)
@@ -9159,6 +9416,107 @@ TEST_CASE("BundleCApi")
         }
     );
     CHECK(tooMany == "lua_packbundle: a bundle holds at most 1024 values, but got 1025");
+}
+
+// Luwu collections: a host writes entries straight into a `Vec`'s storage and reads them through a view that a later
+// change doesn't touch
+TEST_CASE("CollectionsHostCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    SUBCASE("lua_newvec gives storage the host fills, and Luwu code reads it")
+    {
+        double* numbers = static_cast<double*>(lua_newvec(L, LUA_VECNUMBER, 1000));
+        REQUIRE(numbers);
+        for (int i = 0; i < 1000; i++)
+            numbers[i] = i + 1;
+        lua_setveccount(L, -1, 1000);
+        lua_setglobal(L, "numbers");
+
+        REQUIRE(runNativeClassSource(L, "numbers:push(1001) return numbers:sum(), #numbers, typeof(numbers), numbers.type == types.number", 4) == LUA_OK);
+        CHECK(lua_tonumber(L, -4) == 1001 * 1002 / 2);
+        CHECK(lua_tonumber(L, -3) == 1001);
+        CHECK(strcmp(lua_tostring(L, -2), "vec") == 0);
+        CHECK(lua_toboolean(L, -1));
+
+        CHECK(lua_newvec(L, 99, 4) == nullptr);
+        CHECK(lua_newvec(L, LUA_VECNUMBER, -1) == nullptr);
+    }
+
+    SUBCASE("lua_vecdata appends to a container, a wrapped VecDeque included")
+    {
+        const char* source = R"(
+            local ring = collections.VecDeque()
+            for i = 1, 6 do ring:pushback(i) end
+            for _ = 1, 3 do ring:popfront() end
+            for i = 7, 9 do ring:pushback(i) end
+            ring:pushfront(3)
+            return ring, collections.Vec("a"), collections.Vec()
+        )";
+        REQUIRE(runNativeClassSource(L, source, 3) == LUA_OK);
+
+        int count = 0;
+        double* numbers = static_cast<double*>(lua_vecdata(L, -3, LUA_VECNUMBER, 100, &count));
+        REQUIRE(numbers);
+        REQUIRE(count == 7);
+        for (int i = 0; i < count; i++)
+            CHECK(numbers[i] == i + 3);
+        for (int i = count; i < 100; i++)
+            numbers[i] = i + 3;
+        lua_setveccount(L, -3, 100);
+
+        CHECK(lua_vecdata(L, -2, LUA_VECNUMBER, 4, &count) == nullptr);
+        double* fresh = static_cast<double*>(lua_vecdata(L, -1, LUA_VECNUMBER, 2, &count));
+        REQUIRE(fresh);
+        CHECK(count == 0);
+        fresh[0] = 0.5;
+        lua_setveccount(L, -1, 1);
+
+        lua_setglobal(L, "fresh");
+        lua_pop(L, 1);
+        lua_setglobal(L, "ring");
+        REQUIRE(runNativeClassSource(L, "return ring:sum(), ring:back(), fresh:at(1), fresh.type == types.number", 4) == LUA_OK);
+        CHECK(lua_tonumber(L, -4) == (3 + 102) * 100 / 2);
+        CHECK(lua_tonumber(L, -3) == 102);
+        CHECK(lua_tonumber(L, -2) == 0.5);
+        CHECK(lua_toboolean(L, -1));
+    }
+
+    SUBCASE("a view keeps its entries while Luwu code changes the container, and outlives it")
+    {
+        REQUIRE(runNativeClassSource(L, "return collections.Vec(1, 2, 3)", 1) == LUA_OK);
+        lua_VecView view;
+        REQUIRE(lua_vecview(L, -1, LUA_VECNUMBER, &view));
+        REQUIRE(view.count == 3);
+        lua_setglobal(L, "numbers");
+
+        REQUIRE(runNativeClassSource(L, "numbers:set(1, 10) numbers:fill(7) numbers:push(4) return numbers:sum()", 1) == LUA_OK);
+        CHECK(lua_tonumber(L, -1) == 25);
+        const double* data = static_cast<const double*>(view.data);
+        CHECK((data[0] == 1 && data[1] == 2 && data[2] == 3));
+
+        lua_pushnil(L);
+        lua_setglobal(L, "numbers");
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        CHECK(data[2] == 3);
+        lua_releasevecview(L, &view);
+        CHECK(view.data == nullptr);
+
+        lua_VecView empty;
+        REQUIRE(runNativeClassSource(L, "return collections.Vec(), collections.Vec('a')", 2) == LUA_OK);
+        CHECK(lua_vecview(L, -2, LUA_VECNUMBER, &empty));
+        CHECK(empty.count == 0);
+        lua_releasevecview(L, &empty);
+        CHECK(!lua_vecview(L, -1, LUA_VECNUMBER, &empty));
+    }
 }
 
 TEST_CASE("TablePresizingLearnsFromTheLastTableOfASite")

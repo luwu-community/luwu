@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lcommon.h"
+#include "lstate.h"
 #include "lunicode.h"
 
 LUAU_FASTFLAG(LuwuUnicodeText)
@@ -281,17 +282,23 @@ static int iter_codes(lua_State* L)
 
 // Luwu Unicode text handling: grapheme clusters, normalization and codepoint slicing.
 
+// The iterator utf8.graphemes returns. Its upvalues are the text and the byte offset of the next cluster, read and
+// written directly: going through lua_upvalueindex and lua_replace cost a quarter of a loop over short strings.
 static int graphemes_aux(lua_State* L)
 {
-    size_t length;
-    const char* text = lua_tolstring(L, lua_upvalueindex(1), &length);
-    size_t start = size_t(lua_tointeger(L, lua_upvalueindex(2)));
+    Closure* cl = curr_func(L);
+    TString* ts = tsvalue(&cl->c.upvals[0]);
+    const char* text = getstr(ts);
+    size_t length = ts->len;
+    // strings are shorter than INT_MAX, and int converts to and from double in one instruction
+    size_t start = size_t(int(nvalue(&cl->c.upvals[1])));
     if (start >= length)
         return 0;
 
-    size_t end = Luau::Unicode::nextGraphemeBoundary(text, length, start);
-    lua_pushinteger(L, int(end));
-    lua_replace(L, lua_upvalueindex(2));
+    // in ASCII text, every byte but a carriage return is a cluster of its own
+    bool asciiByte = ts->textstate == LUAU_TEXT_ASCII && text[start] != '\r';
+    size_t end = asciiByte ? start + 1 : Luau::Unicode::nextGraphemeBoundary(text, length, start);
+    setnvalue(&cl->c.upvals[1], double(int(end)));
 
     lua_pushinteger(L, int(start + 1));
     lua_pushlstring(L, text + start, end - start);
@@ -314,11 +321,13 @@ static int utf8_normalize(lua_State* L)
     static const char* const forms[] = {"nfc", "nfd", "nfkc", "nfkd", NULL};
 
     size_t length;
-    const char* text = luaU_checkutf8(L, 1, &length);
+    bool ascii;
+    const char* text = luaU_checkutf8(L, 1, &length, &ascii);
     Luau::Unicode::NormalizationForm form = Luau::Unicode::NormalizationForm(luaL_checkoption(L, 2, "nfc", forms));
 
-    // text that's already normalized is returned as it is, so normalize(s) == s is a cheap check
-    if (Luau::Unicode::isNormalized(text, length, form))
+    // text that's already normalized is returned as it is, so normalize(s) == s is a cheap check. ASCII is in every
+    // form.
+    if (ascii || Luau::Unicode::isNormalized(text, length, form))
     {
         lua_settop(L, 1);
         return 1;
@@ -349,14 +358,15 @@ static int countcodepoints(const char* text, size_t length)
 static int utf8_sub(lua_State* L)
 {
     size_t length;
-    const char* text = luaL_checklstring(L, 1, &length);
+    bool ascii;
+    const char* text = luaU_checktext(L, 1, &length, &ascii);
     int first = luaL_checkinteger(L, 2);
     int last = luaL_optinteger(L, 3, -1);
 
     // negative positions count from the end, which needs the length first
     if (first < 0 || last < 0)
     {
-        int count = countcodepoints(text, length);
+        int count = ascii ? int(length) : countcodepoints(text, length);
         first = u_posrelat(first, count);
         last = u_posrelat(last, count);
     }
@@ -365,6 +375,12 @@ static int utf8_sub(lua_State* L)
     if (first > last)
     {
         lua_pushliteral(L, "");
+        return 1;
+    }
+
+    if (ascii)
+    {
+        luaU_pushbytesub(L, text, length, first, last);
         return 1;
     }
 

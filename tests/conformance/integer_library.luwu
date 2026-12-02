@@ -497,8 +497,8 @@ do
         assert(dq:popfront() == low and dq:popback() == high and #dq == 18)
         dq:set(1, high)
         assert(dq:at(1) == high and dq:get(18) == high)
-        dq:prepend({ low, low })
-        dq:extend({ high })
+        dq:prepend(VecDeque(low, low))
+        dq:extend(VecDeque(high))
         assert(#dq == 21 and dq:at(1) == low and dq:at(21) == high)
         local count = 0
         for _, value in dq do
@@ -775,6 +775,44 @@ do
     assert(rewritten(3u8) == 2)
     assert(reassigned() == 2)
     assert(concatenated() == 2)
+end
+
+
+-- an integer's mode that native code loaded and then spilled comes back from `extra`, not from the integer's value
+do
+    local function spilled(a)
+        local x = a:band(a)
+        local y = a:bnot()
+        local t = typeof(a)
+        local z = y:bnot()
+        return z, t, x
+    end
+
+    for _ = 1, 3 do
+        local z, t = spilled(4294967297u64)
+        assert(z == 4294967297u64 and typeof(z) == "u64" and t == "u64")
+    end
+end
+
+-- a u64 rotation count past INT64_MAX rotates by its remainder in the fastcall as in the library
+do
+    local count = 9223372036854775808u64
+    assert(integer.lrotate(1u8, count) == 1u8 and (1u8):lrotate(count) == 1u8 and integer.rrotate(1u8, count) == 1u8)
+    assert(integer.lrotate(1u8, count) == select(2, pcall(integer.lrotate, 1u8, count)))
+end
+
+-- sorting 64-bit integers without a comparator raises like the other integer widths, since only numbers and strings sort
+do
+    local ok = pcall(function()
+        collections.Vec(0x41414141i64, 0x42424242i64, 3i64):sort()
+        return true
+    end)
+    assert(not ok)
+    ok = pcall(function()
+        collections.Vec(3u64, 1u64):sort()
+        return true
+    end)
+    assert(not ok)
 end
 
 return "OK"

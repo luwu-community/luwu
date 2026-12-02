@@ -1285,7 +1285,8 @@ static int luauF_integerbits(lua_State* L, StkId res, TValue* arg0, int nresults
     {
         if (!sized || nparams < 2 || count < 0)
             return -1;
-        int left = int(count % width);
+        // the count's bits, since integercount caps a u64 count past INT64_MAX, which changes the remainder
+        int left = int(uint64_t(args->value.l) % uint64_t(width));
         if (Bfid == LBF_INTEGER_RROTATE)
             left = (width - left) % width;
         uint64_t rotated = left == 0 ? bits : ((bits << left) | (bits >> (width - left))) & mask;
@@ -2637,8 +2638,8 @@ const luau_FastFunction luauF_table[256] = {
     luauF_collectionmethod<LBF_VECDEQUE_PUSHFRONT>,
     luauF_collectionmethod<LBF_VECDEQUE_POPBACK>,
     luauF_collectionmethod<LBF_VECDEQUE_POPFRONT>,
-    luauF_collectionmethod<LBF_VECDEQUE_FRONT>,
-    luauF_collectionmethod<LBF_VECDEQUE_BACK>,
+    luauF_collectionmethod<LBF_COLLECTION_FRONT>,
+    luauF_collectionmethod<LBF_COLLECTION_BACK>,
 
     luauF_integermode,
     luauF_integercast,

@@ -6338,11 +6338,12 @@ struct Compiler
 
         // The fields on the class value whose values are computed once the class is complete, in declaration order.
         // A value like `static empty = Box(0)` constructs the class, so it needs `__init`, the constructor and the
-        // implemented traits.
+        // implemented traits. `trait` is set for a class's value of a trait's scoped field (`static Animal.kind = v`).
         struct StaticFieldValue
         {
             const AstClassProperty* prop;
             int32_t nameCid;
+            AstExpr* trait = nullptr;
         };
 
         std::vector<StaticFieldValue> staticFieldValues;
@@ -6694,7 +6695,8 @@ struct Compiler
 
         // Luwu Traits (rfcs/classes/traits.md): the class's qualified implementations, `function Json.name`, and its values of
         // scoped fields, each with its trait. A per-object value is computed by the class's constructors, so the class
-        // statement only says which slot holds it; a value on the class (`shared Animal.kind = v`) is computed here, once.
+        // statement only says which slot holds it. A trait's value on the class (`shared Animal.kind = v`) is computed here,
+        // once, and a class's with its other fields on the class value.
         {
             RegScope rsQualified(this);
             uint8_t qualifiedRegs = allocReg(decl, 2u);
@@ -6731,7 +6733,13 @@ struct Compiler
                 }
                 else
                 {
-                    compileExprTemp(prop->defaultValue, qualifiedRegs);
+                    // A class's value is computed with its other fields on the class value, once it implements its traits.
+                    // Until then a placeholder says the class gives the field a value.
+                    if (decl->isTrait)
+                        compileExprTemp(prop->defaultValue, qualifiedRegs);
+                    else
+                        bytecode.emitABC(LOP_LOADB, qualifiedRegs, 1, 0);
+
                     bool isStatic = classMemberPlacementIn(decl->isTrait, prop->placement) == AstClassMemberPlacement::Static;
                     form = isStatic ? LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC : LBC_NEWCLASSMEMBER_QUALIFIEDSHARED;
                 }
@@ -6741,6 +6749,9 @@ struct Compiler
                 AstName name = method ? method->functionName : prop->name;
                 int nameCid = bytecode.addConstantString(sref(name));
                 checkConstant(nameCid, method ? method->nameLocation : prop->nameLocation);
+
+                if (form != LBC_NEWCLASSMEMBER_QUALIFIEDFIELD && form != LBC_NEWCLASSMEMBER_QUALIFIED && !decl->isTrait)
+                    staticFieldValues.push_back({prop, nameCid, trait});
 
                 bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, qualifiedRegs);
                 bytecode.emitAux(nameCid);
@@ -6769,8 +6780,28 @@ struct Compiler
             bytecode.emitAux(uint32_t(count));
         }
 
+        std::stable_sort(
+            staticFieldValues.begin(),
+            staticFieldValues.end(),
+            [](const StaticFieldValue& a, const StaticFieldValue& b)
+            {
+                return a.prop->nameLocation.begin < b.prop->nameLocation.begin;
+            }
+        );
+
         for (const StaticFieldValue& field : staticFieldValues)
         {
+            if (field.trait)
+            {
+                RegScope rsValue(this);
+                uint8_t valueRegs = allocReg(decl, 2u);
+                compileExprTemp(field.prop->defaultValue, valueRegs);
+                compileExprTemp(field.trait, uint8_t(valueRegs + 1));
+                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_QUALIFIEDVALUE, valueRegs);
+                bytecode.emitAux(field.nameCid);
+                continue;
+            }
+
             compileExprTemp(field.prop->defaultValue, temp);
             bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_FIELD, temp);
             bytecode.emitAux(field.nameCid);
@@ -8182,6 +8213,9 @@ struct Compiler
     // the builtin `type`, or null
     AstExpr* integerTestedValue(AstExpr* expr)
     {
+        if (AstExprMatchPattern* pattern = expr->as<AstExprMatchPattern>())
+            return integerPatternValue(pattern);
+
         AstExprBinary* compare = expr->as<AstExprBinary>();
         if (!compare || compare->op != AstExprBinary::CompareEq)
             return nullptr;
@@ -8202,6 +8236,24 @@ struct Compiler
             return nullptr;
 
         return call->args.data[0];
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value `value is integer` or `value is integer.u8`
+    // checks is an integer. Every alternative must be one of these, and the pattern must bind nothing.
+    AstExpr* integerPatternValue(AstExprMatchPattern* pattern)
+    {
+        if (pattern->negated || pattern->implements || !pattern->value || pattern->subject || pattern->alternatives.size == 0)
+            return nullptr;
+
+        for (const AstPatternAlternative& alternative : pattern->alternatives)
+        {
+            bool tag = alternative.kind == AstPatternAlternative::Tag && !alternative.tagIsTypeof && alternative.tag == "integer";
+            bool mode = alternative.kind == AstPatternAlternative::Class && integerModeNamedBy(alternative.operand);
+            if (alternative.fields || (!tag && !mode))
+                return nullptr;
+        }
+
+        return pattern->value;
     }
 
     // Luwu Integers (rfcs/integers.md): the local `expr` proves holds an integer (integerTestedValue) when it's a local of

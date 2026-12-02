@@ -10535,9 +10535,33 @@ private:
         }
     }
 
-    // the value `expr` checks is an integer when it's `type(value) == "integer"`, or null
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value `value is integer` or `value is integer.u8`
+    // checks is an integer, as Compiler.cpp's integerPatternValue reads it
+    static AstExpr* integerPatternValue(AstExprMatchPattern* pattern)
+    {
+        if (pattern->negated || pattern->implements || !pattern->value || pattern->subject || pattern->alternatives.size == 0)
+            return nullptr;
+
+        for (const AstPatternAlternative& alternative : pattern->alternatives)
+        {
+            AstExprIndexName* path = alternative.operand ? unwrapGroup(alternative.operand)->as<AstExprIndexName>() : nullptr;
+            AstExprGlobal* library = path ? path->expr->as<AstExprGlobal>() : nullptr;
+            bool mode = alternative.kind == AstPatternAlternative::Class && library && library->name == "integer" &&
+                        integerModeNamed(path->index.value);
+            bool tag = alternative.kind == AstPatternAlternative::Tag && !alternative.tagIsTypeof && alternative.tag == "integer";
+            if (alternative.fields || (!tag && !mode))
+                return nullptr;
+        }
+
+        return pattern->value;
+    }
+
+    // the value `expr` checks is an integer when it's `type(value) == "integer"` or an integer pattern, or null
     static AstExpr* integerTestedValue(AstExpr* expr)
     {
+        if (AstExprMatchPattern* pattern = expr->as<AstExprMatchPattern>())
+            return integerPatternValue(pattern);
+
         AstExprBinary* compare = expr->as<AstExprBinary>();
         if (!compare || compare->op != AstExprBinary::CompareEq)
             return nullptr;
@@ -10706,9 +10730,11 @@ private:
         AstExprIndexName* outerMethod = node->self ? node->func->as<AstExprIndexName>() : nullptr;
         std::string outer = outerMethod ? outerMethod->index.value : std::string("integer.") + node->func->as<AstExprIndexName>()->index.value;
 
-        // the assert that proves `name` is an integer
+        // the assert that proves `name` is an integer, as a pattern where patterns are on
         auto proof = [](const char* name)
         {
+            if (FFlag::DebugLuwuMatchExpressions)
+                return format("assert(%s is integer)", name);
             return format("assert(type(%s) == \"integer\")", name);
         };
 

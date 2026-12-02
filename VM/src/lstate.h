@@ -335,6 +335,10 @@ typedef struct global_State
     uint8_t currentwhite;
     uint8_t gcstate; // state of garbage collector
 
+    // Luwu: whether this VM's strings are hashed with Luau::fastStringHash (LuwuFastStringHash when it was created).
+    // Every string of one VM must use the same hash, or a lookup misses an equal string.
+    uint8_t faststringhash;
+
     GCObject* gray;      // list of gray objects
     GCObject* grayagain; // list of objects to be traversed atomically
     GCObject* weak;      // list of weak tables (to be cleared)

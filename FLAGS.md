@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 193 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 195 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -81,6 +81,7 @@ upstream hasn't taken.
 | `LuwuExternTypeUseDefinitionScope` | FFlag | Analysis | Fix | Dev Chrysalis Dalal | 2026-09-27 | Fixes | master | Resolves type references inside a declared extern type's body, such as a generic method's type parameters, in the declaration's scope. |
 | `LuwuExternalString` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Enables `lua_pushexternalstring` and related APIs, so a Lua string can point at embedder-owned memory that is released through a free callback. |
 | `LuwuExternallyManagedBuffers` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Enables `lua_newexternalbuffer`, so embedders can wrap memory they own as a buffer with a free callback and a read-only or read-write mode. |
+| `LuwuFastStringHash` | FFlag | VM | Perf | Dev Chrysalis Dalal | 2026-12-01 | Recommended | `fast-string-creation` | Hashes strings longer than 16 bytes 16 bytes at a time with a multiply-based hash instead of upstream's byte-at-a-time loop, in the VM and in the compiler's slot hints. Changes the `pairs` order of those string keys. |
 | `LuwuFatCClosure` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Enables `lua_pushcclosurewithdatak` and `lua_getcclosuredata`, so a C closure carries an inline data block with an optional destructor. |
 | `LuwuGenericNominals` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-09-13 | New | master | Lets classes and extern types take generic parameters with defaults, and makes Analysis track their instantiated type arguments. |
 | `LuwuHelpfulSubtypingErrors` | FFlag | Analysis | Analysis | Dev Chrysalis Dalal | 2026-09-26 | Recommended | master | Gives structural explanations of type mismatches, typo suggestions for misspelled properties and type names, and `t.f` fix hints for failing `t:f()` calls. |
@@ -94,6 +95,8 @@ upstream hasn't taken.
 | `LuwuPcallMulti` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Enables `lua_pcallmulti`, whose error handler may return several values that are all passed back to the caller. |
 | `LuwuStringExtensions` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-10-22 | New | `string-extensions` | Adds `string.trim`, `trimstart`, `trimend`, `startswith`, `endswith`, `contains`, `replace` and `split`'s `maxpieces`, plus their fastcalls and fast string method calls. |
 | `LuwuStringFormatFastcall` | FFlag | Compiler | Perf | Dev Chrysalis Dalal | 2026-11-23 | New | `fast-string-format` | Compiles `string.format` and interpolated strings to the `LBF_STRING_FORMAT` fastcall and emits WIP bytecode version 200. |
+| `LuwuUnicodeIdentifiers` | FFlag | Ast | Feature | Dev Chrysalis Dalal | 2026-12-01 | New | `full-unicode-support` | Lets names in .luwu files use letters from every script (`XID_Start`/`XID_Continue`), normalized to NFC. |
+| `LuwuUnicodeText` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-01 | New | `full-unicode-support` | Adds `string.lowercase`, `uppercase`, `casefold`, `encoding`, `transcode`, `textlen` and `textsub`, and `utf8.graphemes`, `normalize`, `sub`, `reverse` and `unicodeversion`. |
 | `LuwuTableComprehensions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-07 | New | `expressive-control-flow` | Enables table comprehensions (`{ for ... when ... give item }`) and emits WIP bytecode with `PRESIZETABLE` and `APPENDTABLE`. |
 | `LuwuTableDiscard` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-18 | Recommended | master | Adds `table.discard(t, value, count?)` to the table library and its type definition (Luwu's rename of `table.drop`). |
 | `LuwuTableFunctionFields` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-08 | New | `expressive-control-flow` | Lets a table literal contain `function foo() end`, meaning `foo = function() end`. |
