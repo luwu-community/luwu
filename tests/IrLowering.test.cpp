@@ -8800,7 +8800,7 @@ end
                    /* optimizationLevel= */ 2
                ),
         R"(
-; function pairsum($arg0) line 2
+; function pairsum(v) line 2
 bb_bytecode_0:
   STORE_DOUBLE R1, 0
   STORE_TAG R1, tnumber
