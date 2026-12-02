@@ -2238,7 +2238,6 @@ void Parser::parseDestructureElements(DestructureTarget& target)
     bool array = open.type == '[';
     Lexeme::Type close = array ? Lexeme::Type(']') : Lexeme::Type(')');
     const char* kind = array ? "array" : "positional";
-    const char* kindTitle = array ? "Array" : "Positional";
     const char* example = array ? "'local t.[x] = ...'" : "'local t.(x) = ...'";
     target.positional = !array;
     target.array = array;
@@ -2283,8 +2282,8 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             skipDestructureField();
             report(
                 Location(as, lexer.previousLocation()),
-                "%s elements are bound to the name written in their place; 'as' only renames fields of '.{...}'",
-                kindTitle
+                "Remove 'as': %s elements take the name written in their place, and 'as' only renames fields of '.{...}'",
+                kind
             );
         }
         else if (lexer.current().type == '=')
@@ -2293,7 +2292,7 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             skipDestructureField();
             report(
                 Location(equals, lexer.previousLocation()),
-                "Destructured elements can't have default values; a missing element reads as whatever indexing the value gives"
+                "Destructured elements can't have default values: a missing element is nil, or whatever the value's '__index' gives"
             );
         }
         else
@@ -2422,7 +2421,7 @@ Parser::DestructureField Parser::parseDestructureField()
         AstExpr* defaultValue = parseExpr();
         report(
             Location(equals, defaultValue->location),
-            "Destructured fields can't have default values; a missing field reads as whatever indexing the value gives"
+            "Destructured fields can't have default values: a missing field is nil, or whatever the value's '__index' gives"
         );
     }
 

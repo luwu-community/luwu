@@ -8054,7 +8054,7 @@ TEST_CASE_FIXTURE(Fixture, "destructuring_mistakes_get_one_error_that_names_the_
     matchOnlyDestructuringError(*this, "local .{x: number as y} = t", "An annotation goes after the name it types: 'x as y: T'");
     matchOnlyDestructuringError(*this, "local .{...rest} = t", "Destructuring has no rest pattern; bind the value with a name to keep the rest: 'local t.{x} = ...'");
     matchOnlyDestructuringError(
-        *this, "local .{x = 1, y} = t", "Destructured fields can't have default values; a missing field reads as whatever indexing the value gives"
+        *this, "local .{x = 1, y} = t", "Destructured fields can't have default values: a missing field is nil, or whatever the value's '__index' gives"
     );
 
     // Keys other than names
@@ -8520,7 +8520,7 @@ TEST_CASE_FIXTURE(Fixture, "array_pattern_mistakes_get_one_error_that_names_the_
 
     matchOnlyDestructuringError(*this, "local .[] = t", "An array pattern needs at least one element");
     matchOnlyDestructuringError(
-        *this, "local .[a as b] = t", "Array elements are bound to the name written in their place; 'as' only renames fields of '.{...}'"
+        *this, "local .[a as b] = t", "Remove 'as': array elements take the name written in their place, and 'as' only renames fields of '.{...}'"
     );
     matchOnlyDestructuringError(*this, "local .[a b] = t", "Expected ',' or ']' after an array element, got 'b'");
     matchOnlyDestructuringError(
@@ -8534,10 +8534,10 @@ TEST_CASE_FIXTURE(Fixture, "positional_destructuring_mistakes_get_one_error_that
 
     matchOnlyDestructuringError(*this, "local .() = t", "A positional pattern needs at least one element");
     matchOnlyDestructuringError(
-        *this, "local .(a as b) = t", "Positional elements are bound to the name written in their place; 'as' only renames fields of '.{...}'"
+        *this, "local .(a as b) = t", "Remove 'as': positional elements take the name written in their place, and 'as' only renames fields of '.{...}'"
     );
     matchOnlyDestructuringError(
-        *this, "local .(a = 1, b) = t", "Destructured elements can't have default values; a missing element reads as whatever indexing the value gives"
+        *this, "local .(a = 1, b) = t", "Destructured elements can't have default values: a missing element is nil, or whatever the value's '__index' gives"
     );
     matchOnlyDestructuringError(
         *this, "local .(a, ...) = t", "Destructuring has no rest pattern; bind the value with a name to keep the rest: 'local t.(x) = ...'"
