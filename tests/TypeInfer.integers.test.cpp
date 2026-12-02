@@ -9,6 +9,7 @@
 
 using namespace Luau;
 
+LUAU_FASTFLAG(LuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
@@ -18,6 +19,8 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 
 namespace
 {
@@ -562,6 +565,34 @@ local d = math.maxinteger
     LUAU_REQUIRE_NO_ERRORS(lua);
 }
 
+// Luwu Text: `collections.Text` takes strings, Texts and codepoints, and its bytes are a `Vec<u8>`
+TEST_CASE_FIXTURE(IntegersFixture, "collections_text_is_typed_from_its_declaration")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag unicode{FFlag::LuwuUnicodeText, true};
+
+    CheckResult result = check(R"(
+local text = collections.Text("héllo", 0x21)
+text:push(collections.Text(" wörld"))
+local first: number?, last: number? = text:find("wö")
+local size: number = #text + text:len()
+local piece: collections.Text = text:sub(2, 3)
+local bytes: collections.Vec<integer.u8> = text:bytes()
+local back: collections.Text = collections.Text.from(bytes)
+for position, character in text do
+    local p: number = position
+    local c: string = character
+end
+local wrong: number = text:sub(1)
+text:push({})
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 12);
+    CHECK_EQ(result.errors[1].location.begin.line, 13);
+}
+
 // `concat` takes a Vec or VecDeque of integers of any mode, and `buffer` one of sized integers: an `int` can be a bigint
 TEST_CASE_FIXTURE(IntegersFixture, "collections_of_integers_concat_and_give_buffers")
 {
@@ -585,6 +616,55 @@ local nothing = tables:concat()
     CHECK_EQ(result.errors[0].location.begin.line, 8);
     CHECK(mentions(result.errors[0], "Vec<u8>"));
     CHECK_EQ(result.errors[1].location.begin.line, 10);
+}
+
+// Luwu Integers (rfcs/integers.md): `is int` and `is integer.u8` narrow to the mode, and what didn't match isn't that mode
+TEST_CASE_FIXTURE(IntegersFixture, "integer_patterns_narrow_to_the_mode")
+{
+    // patterns check as `class.isinstance` calls
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local u64 = integer.u64
+        local function f(n: integer.u64 | int | number)
+            if n is number then
+                local _number: number = n
+            elseif n is int then
+                local _sign: int = integer.signum(n)
+            else
+                local _rest: integer.u64 = n
+            end
+        end
+        local function g(n: integer.u8 | integer.u64)
+            if n is integer.u8 then
+                local _small: integer.u8 = n
+            elseif n is u64 then
+                local _large: integer.u64 = n
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_patterns")
+{
+    // patterns check as `class.isinstance` calls
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+    };
+
+    const std::string before = "local n: integer.u8 | int = 5u8\n";
+    const std::string after = "\nlocal after = 2\nprint(after)\n";
+
+    checkTypewriting(*this, before, "local a = n is integer.u8", after);
+    checkTypewriting(*this, before, "local b = n is int", after);
+    checkTypewriting(*this, before, "local c = n is not integer.dynamic", after);
 }
 
 TEST_SUITE_END();

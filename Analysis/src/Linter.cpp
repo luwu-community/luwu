@@ -41,6 +41,7 @@ LUAU_FASTFLAG(DebugLuwuIntegers)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuUnicodeText)
 
 namespace Luau
@@ -829,11 +830,9 @@ private:
             if (AstStatTypeAlias* alias = node->body.data[i]->as<AstStatTypeAlias>(); alias && alias->destructuredFrom)
                 continue;
 
-            // A loop's destructured fields are written in the loop's header, before its body
+            // A loop's destructured fields and its `when` chain are written in the loop's header, before its body
             if (AstStatLocal* local = node->body.data[i - 1]->as<AstStatLocal>(); local && local->destructuredFromLoop)
                 continue;
-
-            // A loop's destructured fields and its `when` chain are written in the loop's header, before its body
             if (AstStatIf* guard = node->body.data[i]->as<AstStatIf>(); guard && guard->isWhenGuard)
                 continue;
 
@@ -1247,6 +1246,8 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `none` in a pattern, which is the primitive whatever a
     // local named `none` holds
     std::vector<AstExprGlobal*> nonePatterns;
+    // Luwu ok operators: the name in `x ? case bad then v`, a match whose one arm takes every value
+    DenseHashMap<AstLocal*, AstExprMatch*> okArmBindings{nullptr};
 
     // Luwu structured runtime errors: a `todo()` call stands for code still to write, which may read the bindings in
     // scope there. A binding the call can see isn't reported as unused.
@@ -1314,7 +1315,7 @@ private:
             }
             else if (l.second.defined)
                 reportUnusedLocal(l.first, l.second);
-            else if (l.second.unusedKind && l.first->name.value[0] != '_')
+            else if (reportsUnusedParameter(l.first, l.second))
                 // Luwu: `recurse(tab)` iterating an upvalue instead of `tab`: a name written and then not the one used
                 emitWarning(
                     *context,
@@ -1325,6 +1326,12 @@ private:
                     l.first->name.value
                 );
         }
+    }
+
+    bool reportsUnusedParameter(AstLocal* local, const Local& info) const
+    {
+        bool silenced = local->name.value[0] == '_' || seenByTodo(local);
+        return info.unusedKind && !silenced;
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is none` in a module that declares a local named
@@ -1424,7 +1431,8 @@ private:
                 if (var->name.value[0] != '_')
                     named = var;
             }
-            if (named && !anyUsed)
+            bool unfinished = named && seenByTodo(named);
+            if (named && !anyUsed && !unfinished)
                 emitWarning(
                     *context,
                     LintWarning::Code_LocalUnused,
@@ -1596,11 +1604,68 @@ private:
         {
             emitWarning(*context, LintWarning::Code_ImportUnused, local->location, "Import '%s' is never used; prefix with '_' to silence", local->name.value);
         }
+        else if (AstExprMatch** okMatch = okArmBindings.find(local))
+        {
+            reportUnusedOkArmBinding(local, *okMatch);
+        }
         else
         {
             emitWarning(*context, LintWarning::Code_LocalUnused, local->location, "Variable '%s' is never used; prefix with '_' to silence", local->name.value);
         }
 
+    }
+
+    // Luwu ok operators: `x ? case bad then v` that never reads `bad` is `x ? v`. A Result's Ok passes through `?` as it
+    // is, which `x:ok() ? v` doesn't.
+    void reportUnusedOkArmBinding(AstLocal* local, AstExprMatch* match)
+    {
+        // A suggestion longer than this names the parts instead of quoting them
+        constexpr size_t kMaxSuggestionLength = 80;
+
+        const AstMatchArm& arm = match->arms.data[0];
+        std::string subject = toString(match->subject.value);
+        std::string value = toString(arm.value);
+        bool quote = subject.size() + value.size() + 3 <= kMaxSuggestionLength;
+        std::string rewrite = quote ? subject + " ? " + value : "x ? <value>";
+        std::string unwrap = quote ? subject + ":ok() ? " + value : "x:ok() ? <value>";
+
+        if (isResult(match->subject.value))
+            emitWarning(
+                *context,
+                LintWarning::Code_LocalUnused,
+                local->location,
+                "Write '%s': the arm never uses '%s'. An Ok passes through '?' as it is; '%s' gives its value",
+                rewrite.c_str(),
+                local->name.value,
+                unwrap.c_str()
+            );
+        else
+            emitWarning(
+                *context,
+                LintWarning::Code_LocalUnused,
+                local->location,
+                "Write '%s': the arm never uses '%s'",
+                rewrite.c_str(),
+                local->name.value
+            );
+    }
+
+    // Luwu ok operators: whether `expr` is typed as a Result or Ok, whose ok values are wrapped
+    bool isResult(AstExpr* expr)
+    {
+        std::optional<TypeId> ty = context->getType(expr);
+        if (!ty)
+            return false;
+
+        auto isOk = [](TypeId option)
+        {
+            const ExternType* extern_ = get<ExternType>(follow(option));
+            return extern_ && extern_->name == "Ok";
+        };
+
+        if (const UnionType* options = get<UnionType>(follow(*ty)))
+            return std::any_of(options->options.begin(), options->options.end(), isOk);
+        return isOk(*ty);
     }
 
     bool isRequireCall(AstExpr* expr)
@@ -1702,8 +1767,13 @@ private:
         l.defined = node;
         l.function.emplace(node->location);
 
+        // Luwu structured runtime errors: a parameter is seen by the `todo()` calls in the function's body
+        Location body = node->func->body->location;
         for (AstLocal* arg : node->func->args)
+        {
             locals[arg].unusedKind = "Parameter";
+            bindingScopes[arg] = BindingScope{body, body};
+        }
 
         return true;
     }
@@ -1712,6 +1782,13 @@ private:
     bool visit(AstStatForIn* node) override
     {
         forInLoops.push_back(node);
+
+        // Luwu structured runtime errors: a loop variable is seen by the `todo()` calls in the loop's body
+        BindingScope scope = scopeAround(node->location);
+        scope.scope = node->body->location;
+        for (AstLocal* var : node->vars)
+            bindingScopes[var] = scope;
+
         return true;
     }
 
@@ -1734,6 +1811,14 @@ private:
         if (node->local->isComprehensionTable && firstRead)
             l.firstUse = node->location;
 
+        return true;
+    }
+
+    bool visit(AstExprMatch* node) override
+    {
+        bool oneCatchAll = node->okPosition && node->arms.size == 1 && node->arms.data[0].catchAll && node->arms.data[0].binding;
+        if (oneCatchAll)
+            okArmBindings[node->arms.data[0].binding] = node;
         return true;
     }
 
@@ -2163,6 +2248,10 @@ private:
 
         if (AstExprMatch* match = expr->as<AstExprMatch>())
         {
+            // Luwu ok operators: an ok value skips the arms of `x ? case ...`
+            if (match->okPosition)
+                return false;
+
             for (const AstMatchArm& arm : match->arms)
             {
                 if (!collectBranchReturns(arm.value, returns))
@@ -5304,7 +5393,9 @@ private:
     {
         for (const AstIfClause& clause : clauses)
         {
-            if (clause.declaration)
+            // a destructuring clause's value is the destructured source, never a condition
+            bool plainBinding = clause.declaration && !clause.declaration->destructure && !clause.declaration->isDesugaredField();
+            if (plainBinding)
                 checkBinding(clause.local, clause.expr);
         }
     }
@@ -5490,6 +5581,10 @@ private:
 
         AstStatExpr* statExpr = stat->as<AstStatExpr>();
         if (!statExpr || !isLeaveStatement(statExpr->expr))
+            return;
+
+        // Luwu ok operators: `x ? return v` is the guard `?` exists for, and its several values are parenthesized
+        if (asOkLeave(statExpr->expr))
             return;
 
         // `x or y and continue` and `x and continue or break` have no single leave on the right
@@ -6164,7 +6259,13 @@ private:
     // line reads as a new statement. `operand` is the code that starts the line, after the `-` if there is one.
     void checkContinuation(AstExpr* continued, AstExpr* operand, unsigned int extraColumns, const std::string& reading)
     {
-        if (statementStarts.empty() || continued->location.end.line >= operand->location.begin.line)
+        checkContinuation(continued->location, operand, extraColumns, reading);
+    }
+
+    // `continued` is the code the line continues, such as a `try` keyword
+    void checkContinuation(const Location& continued, AstExpr* operand, unsigned int extraColumns, const std::string& reading)
+    {
+        if (statementStarts.empty() || continued.end.line >= operand->location.begin.line)
             return;
 
         // A line that doesn't parse as an operand (`x -` with `local` below it) is code being typed, which the parser
@@ -6186,7 +6287,7 @@ private:
             line,
             "This line continues the expression above it as %s; to start a new statement here, end line %d with ';'",
             reading.c_str(),
-            continued->location.end.line + 1
+            continued.end.line + 1
         );
     }
 
@@ -6211,6 +6312,15 @@ private:
 
     // The longest code a continuation warning quotes
     static constexpr size_t kMaxContinuationQuote = 40;
+
+    // Luwu try expressions: `try` at the end of a line takes the expression on the next one
+    bool visit(AstExprTry* node) override
+    {
+        if (enabled.ambiguousContinuation && luwuFile())
+            checkContinuation(node->tryLocation, node->expr, 0, "a 'try' expression");
+
+        return true;
+    }
 
     bool visitLoopBody(AstStatBlock* body)
     {
@@ -9823,8 +9933,8 @@ private:
 
     bool visit(AstStatLocal* node) override
     {
-        // A local without a value can't be `const`
-        bool candidate = !node->isConst && node->values.size > 0;
+        // A destructuring declaration desugars to several locals, and one without a value can't be `const`
+        bool candidate = !node->isConst && node->values.size > 0 && !node->destructure && !node->isDesugaredField();
         if (!candidate)
             return true;
 
@@ -10425,9 +10535,33 @@ private:
         }
     }
 
-    // the value `expr` checks is an integer when it's `type(value) == "integer"`, or null
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the value `value is integer` or `value is integer.u8`
+    // checks is an integer, as Compiler.cpp's integerPatternValue reads it
+    static AstExpr* integerPatternValue(AstExprMatchPattern* pattern)
+    {
+        if (pattern->negated || pattern->implements || !pattern->value || pattern->subject || pattern->alternatives.size == 0)
+            return nullptr;
+
+        for (const AstPatternAlternative& alternative : pattern->alternatives)
+        {
+            AstExprIndexName* path = alternative.operand ? unwrapGroup(alternative.operand)->as<AstExprIndexName>() : nullptr;
+            AstExprGlobal* library = path ? path->expr->as<AstExprGlobal>() : nullptr;
+            bool mode = alternative.kind == AstPatternAlternative::Class && library && library->name == "integer" &&
+                        integerModeNamed(path->index.value);
+            bool tag = alternative.kind == AstPatternAlternative::Tag && !alternative.tagIsTypeof && alternative.tag == "integer";
+            if (alternative.fields || (!tag && !mode))
+                return nullptr;
+        }
+
+        return pattern->value;
+    }
+
+    // the value `expr` checks is an integer when it's `type(value) == "integer"` or an integer pattern, or null
     static AstExpr* integerTestedValue(AstExpr* expr)
     {
+        if (AstExprMatchPattern* pattern = expr->as<AstExprMatchPattern>())
+            return integerPatternValue(pattern);
+
         AstExprBinary* compare = expr->as<AstExprBinary>();
         if (!compare || compare->op != AstExprBinary::CompareEq)
             return nullptr;
@@ -10596,9 +10730,11 @@ private:
         AstExprIndexName* outerMethod = node->self ? node->func->as<AstExprIndexName>() : nullptr;
         std::string outer = outerMethod ? outerMethod->index.value : std::string("integer.") + node->func->as<AstExprIndexName>()->index.value;
 
-        // the assert that proves `name` is an integer
+        // the assert that proves `name` is an integer, as a pattern where patterns are on
         auto proof = [](const char* name)
         {
+            if (FFlag::DebugLuwuMatchExpressions)
+                return format("assert(%s is integer)", name);
             return format("assert(type(%s) == \"integer\")", name);
         };
 
@@ -11944,7 +12080,8 @@ private:
 };
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `_` before `is` that binds nothing the pattern
-// wouldn't bind without it (`case _ is Cat`). Each one is reported on its `_`, quoting the arm's head without any of them.
+// wouldn't bind without it (`case _ is Cat`, `Err(_ is NotFound)`). Each one is reported on its `_`, quoting the arm's head
+// or the whole pattern without any of them.
 class LintUnneededPlaceholder : AstVisitor
 {
 public:
@@ -11986,6 +12123,46 @@ private:
         }
     }
 
+    // Luwu Destructuring (rfcs/destructuring.md): the `_`s in `pattern`'s elements (`Cat(_ is string)`) and in the patterns
+    // nested in it. A field's `as _ is` needs its `_`.
+    static void collectPlaceholders(const AstDestructurePattern& pattern, std::vector<Location>& placeholders)
+    {
+        bool elements = pattern.positional || pattern.array;
+        for (const AstDestructureField& field : pattern.fields)
+        {
+            const AstDestructurePattern& target = field.target;
+            if (elements && target.placeholder && target.test)
+                placeholders.push_back(*target.placeholder);
+
+            collectPlaceholders(target, placeholders);
+            if (target.test)
+                collectPlaceholders(*target.test, placeholders);
+        }
+    }
+
+    static void collectPlaceholders(const AstExprMatchPattern& pattern, std::vector<Location>& placeholders)
+    {
+        for (const AstPatternAlternative& alternative : pattern.alternatives)
+        {
+            if (alternative.fields)
+                collectPlaceholders(*alternative.fields, placeholders);
+        }
+    }
+
+    // The `_`s in a `case` arm's pattern, `case is A | is B` joining several
+    static void collectPlaceholders(AstExpr* armPattern, std::vector<Location>& placeholders)
+    {
+        if (AstExprBinary* joined = armPattern->as<AstExprBinary>())
+        {
+            collectPlaceholders(joined->left, placeholders);
+            collectPlaceholders(joined->right, placeholders);
+        }
+        else if (AstExprMatchPattern* pattern = armPattern->as<AstExprMatchPattern>())
+        {
+            collectPlaceholders(*pattern, placeholders);
+        }
+    }
+
     void reportArms(const AstArray<AstMatchArm>& arms)
     {
         for (const AstMatchArm& arm : arms)
@@ -11993,10 +12170,25 @@ private:
             std::vector<Location> placeholders;
             if (std::optional<Location> binding = arm.unneededPlaceholder())
                 placeholders.push_back(*binding);
+            if (AstExpr* pattern = arm.pattern())
+                collectPlaceholders(pattern, placeholders);
 
             if (!placeholders.empty())
                 report(placeholders, toStringCaseHead(arm));
         }
+    }
+
+    // A pattern outside a `case` arm (`if r is Err(_ is NotFound) then`). A pattern nested in another has no value.
+    bool visit(AstExprMatchPattern* node) override
+    {
+        if (!node->value)
+            return true;
+
+        std::vector<Location> placeholders;
+        collectPlaceholders(*node, placeholders);
+        if (!placeholders.empty())
+            report(placeholders, toStringWithoutPlaceholders(node));
+        return true;
     }
 
     bool visit(AstExprMatch* node) override
@@ -12008,6 +12200,245 @@ private:
     bool visit(AstStatMatch* node) override
     {
         reportArms(node->arms);
+        return true;
+    }
+};
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): an arm that binds its value with a class pattern and
+// reads a position of it (`case err is NotFound then return err.1`). The pattern can bind the position by name instead
+// (`case is NotFound(what) then return what`). It's a hint, since reading the position works.
+class LintArmPositionRead : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintArmPositionRead pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    // The longest rewritten head the message quotes
+    static constexpr size_t kMaxQuotedLength = 60;
+
+    // What an arm does with the name its `case` binds
+    struct BindingUses : AstVisitor
+    {
+        AstLocal* binding = nullptr;
+        // The reads of a constant position, `err.1`
+        std::vector<AstExprIndexExpr*> positionReads;
+        bool otherUses = false;
+        // The names the arm reads or declares. A position bound under one of them would hide it.
+        std::set<std::string> names;
+
+        bool visit(AstExprIndexExpr* node) override
+        {
+            AstExprLocal* object = node->expr->as<AstExprLocal>();
+            bool readsPosition = node->positional && object && object->local == binding && node->index->is<AstExprConstantNumber>();
+            if (!readsPosition)
+                return true;
+
+            positionReads.push_back(node);
+            return false;
+        }
+
+        bool visit(AstExprLocal* node) override
+        {
+            otherUses = otherUses || node->local == binding;
+            names.insert(node->local->name.value);
+            return true;
+        }
+
+        bool visit(AstExprGlobal* node) override
+        {
+            names.insert(node->name.value);
+            return true;
+        }
+
+        bool visit(AstStatLocal* node) override
+        {
+            for (AstLocal* local : node->vars)
+                names.insert(local->name.value);
+            return true;
+        }
+
+        bool visit(AstExprFunction* node) override
+        {
+            for (AstLocal* arg : node->args)
+                names.insert(arg->name.value);
+            return true;
+        }
+    };
+
+    // The class of an arm with one class pattern and nothing bound inside it (`case err is NotFound`), or null
+    static AstExpr* patternClass(const AstMatchArm& arm)
+    {
+        AstExprMatchPattern* pattern = arm.pattern() ? arm.pattern()->as<AstExprMatchPattern>() : nullptr;
+        bool plainTest = pattern && !pattern->negated && !pattern->implements && pattern->alternatives.size == 1;
+        if (!plainTest)
+            return nullptr;
+
+        const AstPatternAlternative& alternative = pattern->alternatives.data[0];
+        bool bareClass = alternative.kind == AstPatternAlternative::Class && alternative.operand && !alternative.fields;
+        return bareClass ? alternative.operand : nullptr;
+    }
+
+    // The names of the class's positions, from the type of the value the arm binds
+    const std::vector<Name>* positionNames(AstExprIndexExpr* read)
+    {
+        std::optional<TypeId> type = context->getType(read->expr);
+        const ClassFieldUserData* data = type ? getClassFieldUserData(*type) : nullptr;
+        return data && data->positionalFields ? &*data->positionalFields : nullptr;
+    }
+
+    void check(const AstMatchArm& arm)
+    {
+        bool binds = arm.binding && arm.binding->name != "_";
+        AstExpr* cls = binds ? patternClass(arm) : nullptr;
+        if (!cls)
+            return;
+
+        BindingUses uses;
+        uses.binding = arm.binding;
+        arm.visitCondition(&uses);
+        if (arm.value)
+            arm.value->visit(&uses);
+        if (arm.body)
+            arm.body->visit(&uses);
+
+        if (uses.positionReads.empty())
+            return;
+
+        const std::vector<Name>* names = positionNames(uses.positionReads.front());
+        if (!names)
+            return;
+
+        // the elements up to the last position read: its name where it's read, `_` elsewhere
+        std::vector<std::string> elements;
+        for (AstExprIndexExpr* read : uses.positionReads)
+        {
+            size_t position = size_t(read->index->as<AstExprConstantNumber>()->value);
+            bool named = position >= 1 && position <= names->size() && !uses.names.count((*names)[position - 1]);
+            if (!named)
+                return;
+
+            if (elements.size() < position)
+                elements.resize(position, "_");
+            elements[position - 1] = (*names)[position - 1];
+        }
+
+        std::string head = "case ";
+        if (uses.otherUses)
+            head += std::string(arm.binding->name.value) + " ";
+        head += "is " + toString(cls) + "(" + join(elements, ", ") + ")";
+
+        for (AstExprIndexExpr* read : uses.positionReads)
+        {
+            const std::string& name = (*names)[size_t(read->index->as<AstExprConstantNumber>()->value) - 1];
+            if (head.size() <= kMaxQuotedLength)
+            {
+                emitWarning(
+                    *context,
+                    LintWarning::Code_ArmPositionRead,
+                    read->location,
+                    "Bind this position in the pattern as '%s': '%s'",
+                    name.c_str(),
+                    head.c_str()
+                );
+            }
+            else
+            {
+                emitWarning(*context, LintWarning::Code_ArmPositionRead, read->location, "Bind this position in the pattern as '%s'", name.c_str());
+            }
+            context->result.back().hint = true;
+        }
+    }
+
+    bool visit(AstExprMatch* node) override
+    {
+        for (const AstMatchArm& arm : node->arms)
+            check(arm);
+        return true;
+    }
+
+    bool visit(AstStatMatch* node) override
+    {
+        for (const AstMatchArm& arm : node->arms)
+            check(arm);
+        return true;
+    }
+};
+
+// Luwu try expressions: a `match` on a `try` that doesn't need the `match` or that reads the result's field. `try e case
+// ...` already matches on the result (MatchTry), and `match (try e).value` can match on the `try` (MatchTryField).
+class LintMatchTry : AstVisitor
+{
+public:
+    struct Enabled
+    {
+        bool matchTry = false;
+        bool matchTryField = false;
+    };
+
+    LUAU_NOINLINE static void process(LintContext& context, const Enabled& enabled)
+    {
+        LintMatchTry pass;
+        pass.context = &context;
+        pass.enabled = enabled;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+    Enabled enabled;
+
+    // `(try e).value` or `(try e).error`
+    void checkSubjectField(const AstMatchSubject& subject)
+    {
+        AstExprIndexName* field = subject.value->as<AstExprIndexName>();
+        bool resultField = field && (field->index == "value" || field->index == "error") && withoutGroups(field->expr)->is<AstExprTry>();
+        if (!enabled.matchTryField || !resultField)
+            return;
+
+        emitWarning(
+            *context,
+            LintWarning::Code_MatchTryField,
+            field->location,
+            "Pattern match on this 'try' directly instead of accessing its %s",
+            field->index.value
+        );
+    }
+
+    bool visit(AstExprMatch* node) override
+    {
+        checkSubjectField(node->subject);
+
+        // `try e case ...` starts where the `try` does, and a named subject (`match const r = try e`) needs its `match`
+        AstExprTry* tried = node->subject.value->as<AstExprTry>();
+        bool matchWritten = tried && node->location.begin != tried->tryLocation.begin;
+        bool named = node->subject.declaration && node->subject.declaration->keywordLocation;
+        if (enabled.matchTry && matchWritten && !named && !node->okPosition)
+        {
+            Position begin = node->location.begin;
+            Location keyword(begin, Position(begin.line, begin.column + unsigned(sizeof("match") - 1)));
+            emitWarning(
+                *context,
+                LintWarning::Code_MatchTry,
+                keyword,
+                "The 'match' keyword isn't needed in this position because 'try' automatically opens match arms"
+            );
+        }
+        return true;
+    }
+
+    // A match statement needs its `match`: `try e case ...` has no form whose arms are blocks
+    bool visit(AstStatMatch* node) override
+    {
+        checkSubjectField(node->subject);
         return true;
     }
 };
@@ -13020,6 +13451,9 @@ static LintWarning::Code lintGroupOf(LintWarning::Code code)
     case LintWarning::Code_IsComparison:
     case LintWarning::Code_UnneededPlaceholder:
     case LintWarning::Code_PlacementKeyword:
+    case LintWarning::Code_ArmPositionRead:
+    case LintWarning::Code_MatchTry:
+    case LintWarning::Code_MatchTryField:
         return LintWarning::Code_Style;
     case LintWarning::Code_DuplicateKey:
     case LintWarning::Code_DuplicateProperty:
@@ -13544,8 +13978,17 @@ std::vector<LintWarning> lint(
     if (FFlag::DebugLuwuMatchExpressions && context.warningEnabled(LintWarning::Code_UnneededPlaceholder))
         LintUnneededPlaceholder::process(context);
 
+    if (FFlag::DebugLuwuMatchExpressions && context.warningEnabled(LintWarning::Code_ArmPositionRead))
+        LintArmPositionRead::process(context);
+
     if (FFlag::LuwuTraits && context.warningEnabled(LintWarning::Code_PlacementKeyword))
         LintPlacementKeyword::process(context);
+
+    LintMatchTry::Enabled matchTry;
+    matchTry.matchTry = context.warningEnabled(LintWarning::Code_MatchTry);
+    matchTry.matchTryField = context.warningEnabled(LintWarning::Code_MatchTryField);
+    if (FFlag::DebugLuwuMatchExpressions && FFlag::DebugLuwuTryExpressions && (matchTry.matchTry || matchTry.matchTryField))
+        LintMatchTry::process(context, matchTry);
 
     // UnflippedGuard also checks plain `if` guards, so it runs without do expressions
     LintDoExpressions::Enabled doExpressions;
