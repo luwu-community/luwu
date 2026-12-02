@@ -4737,14 +4737,32 @@ static int vecbytes(lua_State* L)
 // Vec's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or mistyped
 // value, growing, a missing argument and a position that isn't a number.
 
+// `v:push(...)` without a frame when every value has the Vec's type and fits in the block
 static int vecpushfast(lua_State* L, LuauObject* vec, StkId res, StkId args, int nargs)
 {
-    if (!fitsonemore(L, vec, args, nargs))
-        return -1;
+    if (nargs == 1)
+    {
+        if (!fitsonemore(L, vec, args, nargs))
+            return -1;
+
+        LuauStorage* storage = luaR_storage(vec);
+        storeentry(L, vec, storage, storage->count, args);
+        storage->count++;
+        return 0;
+    }
 
     LuauStorage* storage = luaR_storage(vec);
-    storeentry(L, vec, storage, storage->count, args);
-    storage->count++;
+    if (nargs < 1 || !storage || storage->views != 0 || uint32_t(nargs) > storage->capacity - storage->count)
+        return -1;
+    for (int i = 0; i < nargs; i++)
+    {
+        if (!fitselement(L, storage, args + i))
+            return -1;
+    }
+
+    for (int i = 0; i < nargs; i++)
+        storeentry(L, vec, storage, storage->count + uint32_t(i), args + i);
+    storage->count += uint32_t(nargs);
     return 0;
 }
 
@@ -4800,8 +4818,14 @@ static const luaR_NativeMember kVecMembers[] = {
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
 
+static int textpushfast(lua_State* L, LuauObject* text, StkId res, StkId args, int nargs);
+
 int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
+    // Luwu Text: `text:push(s)` compiles to the same builtin as `v:push(x)`, so a Text runs its push here too
+    if (bfid == LBF_VEC_PUSH && ttisobject(arg0) && objectvalue(arg0)->storagekind == LUAR_STORAGE_TEXT)
+        return nresults <= 1 ? textpushfast(L, objectvalue(arg0), res, args, nparams - 1) : -1;
+
     luaR_FastMethod method = NULL;
     uint8_t kind = LUAR_STORAGE_CONTAINER;
     int results = 1;
@@ -5119,24 +5143,62 @@ LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view)
 }
 
 // Luwu Text: `collections.Text`, mutable UTF-8 text. A Text owns a block of bytes like a `Vec<u8>`'s
-// (LUAR_STORAGE_TEXT). Every change keeps the bytes valid UTF-8. Positions count characters (codepoints) the way `utf8.sub`'s do. The length in
-// characters is a field that `#text` and `text:len()` read without a scan.
+// (LUAR_STORAGE_TEXT). Every change keeps the bytes valid UTF-8. Positions count extended grapheme clusters, what a
+// reader sees as one character, like string.textsub and string.textlen.
+//
+// Text that's all ASCII without a carriage return is "simple": each byte is a cluster, so positions are byte offsets.
+// Other text keeps an index of the byte offsets where clusters start, in a buffer, built as far as positions need it. An
+// edit keeps the starts before the cluster it touches and drops the rest, and appending keeps them all: only the last
+// cluster can grow.
 
-static const int kTextLength = LUAR_STORAGE_MEMBER + 1;
+// true while every byte is ASCII and none is a carriage return
+static const int kTextSimple = LUAR_STORAGE_MEMBER + 1;
+// a buffer of uint32 byte offsets where clusters start, or nil
+static const int kTextIndex = LUAR_STORAGE_MEMBER + 2;
+// how many offsets at the start of the index are right
+static const int kTextIndexed = LUAR_STORAGE_MEMBER + 3;
+// the number of clusters, or -1 until the index reaches the end
+static const int kTextClusters = LUAR_STORAGE_MEMBER + 4;
 
 static bool istext(lua_State* L, const TValue* value)
 {
     return ttisobject(value) && objectvalue(value)->lclass == builtinclass(L, LUWU_BUILTIN_TEXT);
 }
 
-static uint32_t textlength(LuauObject* text)
+static TValue* textfield(LuauObject* text, int field)
 {
-    return uint32_t(nvalue(&luaR_members(text)[kTextLength]));
+    return &luaR_members(text)[field];
 }
 
-static void settextlength(LuauObject* text, uint32_t length)
+static bool issimple(LuauObject* text)
 {
-    setnvalue(&luaR_members(text)[kTextLength], double(length));
+    return !l_isfalse(textfield(text, kTextSimple));
+}
+
+static uint32_t indexed(LuauObject* text)
+{
+    return uint32_t(nvalue(textfield(text, kTextIndexed)));
+}
+
+static void setindexed(LuauObject* text, uint32_t count)
+{
+    setnvalue(textfield(text, kTextIndexed), double(count));
+}
+
+static double knownclusters(LuauObject* text)
+{
+    return nvalue(textfield(text, kTextClusters));
+}
+
+static void setclusters(LuauObject* text, double count)
+{
+    setnvalue(textfield(text, kTextClusters), count);
+}
+
+static uint32_t* indexstarts(LuauObject* text)
+{
+    const TValue* index = textfield(text, kTextIndex);
+    return ttisbuffer(index) ? reinterpret_cast<uint32_t*>(bufvalue(index)->data) : NULL;
 }
 
 // The bytes of `text`, which start at slot 0 like a Vec's and are always one run
@@ -5147,48 +5209,221 @@ static const char* textdata(LuauObject* text, uint32_t* size)
     return storage ? reinterpret_cast<const char*>(storage->items) : "";
 }
 
-static bool iscontinuation(char byte)
+// Whether `n` bytes of valid UTF-8 are all ASCII with no carriage return
+static bool simplebytes(const char* data, size_t n)
 {
-    return (uint8_t(byte) & 0xC0) == 0x80;
+    return Luau::Unicode::findNonAscii(data, n) == n && !memchr(data, '\r', n);
 }
 
-static uint32_t countchars(const char* data, size_t size)
+// Whether a string of valid UTF-8 is all ASCII with no carriage return. The string caches both answers
+// (luaU_textstate and TString::carriagereturn), so a string seen before isn't scanned again.
+static bool simplestring(TString* ts, uint8_t state)
 {
-    uint32_t chars = 0;
-    for (size_t i = 0; i < size; i++)
-        chars += !iscontinuation(data[i]);
-    return chars;
+    if (state != LUAU_TEXT_ASCII)
+        return false;
+    if (ts->carriagereturn == LUAU_CR_UNKNOWN)
+        ts->carriagereturn = memchr(getstr(ts), '\r', ts->len) ? LUAU_CR_SOME : LUAU_CR_NONE;
+    return ts->carriagereturn == LUAU_CR_NONE;
 }
 
-// The byte offset of the character `index` places from the start (0-based), or the size for the end. Text with as many
-// characters as bytes is all ASCII and needs no scan.
-static uint32_t byteoffset(LuauObject* text, uint32_t index)
+// Records that `text` changed from the cluster `keep` (from 0) on: the starts before it stay, the rest of the index goes
+// and the count is unknown again. A simple Text stays simple only when `stayssimple`.
+static void textedited(LuauObject* text, uint32_t keep, bool stayssimple)
+{
+    if (issimple(text) && !stayssimple)
+    {
+        // a simple Text has no index: positions were byte offsets
+        setbvalue(textfield(text, kTextSimple), false);
+        keep = 0;
+    }
+    if (indexed(text) > keep)
+        setindexed(text, keep);
+    setclusters(text, issimple(text) ? -2 : -1);
+}
+
+// The number of clusters in a simple Text is its size; -2 marks it as not counted in the index
+static uint32_t simpleclusters(LuauObject* text)
 {
     uint32_t size;
-    const char* data = textdata(text, &size);
-    if (index >= textlength(text))
-        return size;
-    if (textlength(text) == size)
-        return index;
-
-    uint32_t seen = 0;
-    for (uint32_t i = 0; i < size; i++)
-    {
-        if (iscontinuation(data[i]))
-            continue;
-        if (seen == index)
-            return i;
-        seen++;
-    }
+    textdata(text, &size);
     return size;
 }
 
-// The number of characters before byte `offset`, which starts a character
-static uint32_t charindex(LuauObject* text, uint32_t offset)
+// The end of the cluster starting at byte `pos`. An ASCII byte other than a carriage return, followed by another ASCII
+// byte or the end, is a cluster alone.
+static size_t clusterend(const char* data, size_t size, size_t pos)
 {
+    uint8_t byte = uint8_t(data[pos]);
+    bool alone = byte < 0x80 && byte != '\r' && (pos + 1 == size || uint8_t(data[pos + 1]) < 0x80);
+    return alone ? pos + 1 : Luau::Unicode::nextGraphemeBoundary(data, size, pos);
+}
+
+// Gives the index of `text` room for `count` starts, keeping the first `have`
+static uint32_t* reserveindex(lua_State* L, LuauObject* text, uint32_t count, uint32_t have)
+{
+    uint32_t* starts = indexstarts(text);
+    uint32_t capacity = starts ? bufvalue(textfield(text, kTextIndex))->len / sizeof(uint32_t) : 0;
+    if (count <= capacity)
+        return starts;
+
+    uint32_t grown = capacity < 16 ? 16 : capacity;
+    while (grown < count)
+        grown *= 2;
+    Buffer* buffer = luaB_newbuffer(L, size_t(grown) * sizeof(uint32_t));
+    if (starts)
+        memcpy(buffer->data, starts, size_t(have) * sizeof(uint32_t));
+    TValue index;
+    setbufvalue(L, &index, buffer);
+    setfield(L, text, kTextIndex, &index);
+    return reinterpret_cast<uint32_t*>(buffer->data);
+}
+
+
+// Extends the index of a Text that isn't simple until it holds the starts of the first `want` clusters, or of all of
+// them, and returns how many it holds. Reaching the end records the count.
+static uint32_t extendindex(lua_State* L, LuauObject* text, uint32_t want)
+{
+    uint32_t have = indexed(text);
+    if (have >= want || knownclusters(text) >= 0)
+        return have;
+
     uint32_t size;
     const char* data = textdata(text, &size);
-    return textlength(text) == size ? offset : countchars(data, offset);
+    uint32_t* starts = indexstarts(text);
+    uint32_t capacity = starts ? bufvalue(textfield(text, kTextIndex))->len / sizeof(uint32_t) : 0;
+    size_t pos = have == 0 ? 0 : clusterend(data, size, starts[have - 1]);
+    while (have < want && pos < size)
+    {
+        if (have == capacity)
+        {
+            starts = reserveindex(L, text, have + 1, have);
+            capacity = bufvalue(textfield(text, kTextIndex))->len / sizeof(uint32_t);
+        }
+        starts[have++] = uint32_t(pos);
+        pos = clusterend(data, size, pos);
+    }
+    setindexed(text, have);
+    if (pos >= size)
+        setclusters(text, have);
+    return have;
+}
+
+// The most clusters an edit re-segments before it gives up on repairing the index and drops what follows instead
+static const uint32_t kRepairWindow = 64;
+
+/**
+ * Repairs the index of a Text that isn't simple after its bytes from `from` to `oldto` became `n` new bytes. The first
+ * `keep` starts are before the edit and stay. Clusters are re-segmented from the last of them until a boundary lands on
+ * an old start past the edit. Segmenting from a boundary depends only on the bytes after it: every old start from there
+ * on is still right once shifted by the change in size. When kRepairWindow clusters pass without meeting an old start,
+ * the starts after `keep` go, and positions past them are segmented again when they're needed.
+ */
+static void repairindex(lua_State* L, LuauObject* text, uint32_t keep, uint32_t from, uint32_t oldto, uint32_t n)
+{
+    uint32_t have = indexed(text);
+    if (keep > have)
+        keep = have;
+    uint32_t* starts = indexstarts(text);
+    int64_t delta = int64_t(n) - int64_t(oldto - from);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+
+    uint32_t fresh[kRepairWindow];
+    uint32_t made = 0;
+    uint32_t old = starts ? uint32_t(std::lower_bound(starts + keep, starts + have, oldto) - starts) : have;
+    size_t pos = keep == 0 ? 0 : clusterend(data, size, starts[keep - 1]);
+    bool resynced = false;
+    while (pos < size)
+    {
+        while (old < have && int64_t(starts[old]) + delta < int64_t(pos))
+            old++;
+        if (old < have && int64_t(starts[old]) + delta == int64_t(pos))
+        {
+            resynced = true;
+            break;
+        }
+        if (made == kRepairWindow)
+        {
+            setindexed(text, keep);
+            setclusters(text, -1);
+            return;
+        }
+        fresh[made++] = uint32_t(pos);
+        pos = clusterend(data, size, pos);
+    }
+
+    uint32_t tail = resynced ? have - old : 0;
+    bool complete = !resynced || knownclusters(text) >= 0;
+    uint32_t total = keep + made + tail;
+    if (tail > 0)
+    {
+        // the old starts move before the buffer can grow, so they're shifted in place first
+        for (uint32_t i = old; i < have; i++)
+            starts[i] = uint32_t(int64_t(starts[i]) + delta);
+    }
+    uint32_t* grown = reserveindex(L, text, total, have);
+    memmove(grown + keep + made, grown + old, size_t(tail) * sizeof(uint32_t));
+    memcpy(grown + keep, fresh, size_t(made) * sizeof(uint32_t));
+    setindexed(text, total);
+    setclusters(text, complete ? double(total) : -1);
+}
+
+// Keeps what `text` knows about its clusters right after its bytes from `from` to `oldto` became `n` new bytes, all
+// simple when `stayssimple`. The first `keep` clusters are before the edit.
+static void textchanged(lua_State* L, LuauObject* text, bool stayssimple, uint32_t keep, uint32_t from, uint32_t oldto, uint32_t n)
+{
+    if (issimple(text) && stayssimple)
+        return;
+    if (issimple(text))
+    {
+        // a simple Text has no index: positions were byte offsets
+        setbvalue(textfield(text, kTextSimple), false);
+        setindexed(text, 0);
+        setclusters(text, -1);
+        return;
+    }
+    repairindex(L, text, keep, from, oldto, n);
+}
+
+// The number of clusters in `text`
+static uint32_t clustercount(lua_State* L, LuauObject* text)
+{
+    if (issimple(text))
+        return simpleclusters(text);
+    double known = knownclusters(text);
+    return known >= 0 ? uint32_t(known) : extendindex(L, text, UINT32_MAX);
+}
+
+// The byte offset where the cluster `index` (from 0) starts, or the size for the end
+static uint32_t clusteroffset(lua_State* L, LuauObject* text, uint32_t index)
+{
+    uint32_t size;
+    textdata(text, &size);
+    if (issimple(text))
+        return index < size ? index : size;
+
+    uint32_t have = extendindex(L, text, index + 1);
+    return index < have ? indexstarts(text)[index] : size;
+}
+
+// The cluster (from 0) that starts at byte `offset`, the count for the end, or -1 when `offset` is inside a cluster
+static int64_t clusterat(lua_State* L, LuauObject* text, uint32_t offset)
+{
+    uint32_t size;
+    textdata(text, &size);
+    if (issimple(text))
+        return offset;
+    if (offset >= size)
+        return clustercount(L, text);
+
+    // the index grows until it passes `offset`
+    uint32_t have = indexed(text);
+    while ((have == 0 || indexstarts(text)[have - 1] < offset) && knownclusters(text) < 0)
+        have = extendindex(L, text, have < 16 ? 16 : have * 2);
+
+    const uint32_t* starts = indexstarts(text);
+    const uint32_t* found = std::lower_bound(starts, starts + have, offset);
+    return found != starts + have && *found == offset ? int64_t(found - starts) : -1;
 }
 
 // The block of `text` with room for `n` more bytes, made on the first write. More bytes than a block can hold raise.
@@ -5206,31 +5441,19 @@ static LuauStorage* textroom(lua_State* L, LuauObject* text, size_t n)
     return reservestorage(L, text, luaR_storage(text)->count + extra);
 }
 
-// Puts `n` bytes holding `chars` characters at byte `at`. `bytes` must not point into `text`'s block: growing moves the block.
-static void insertbytes(lua_State* L, LuauObject* text, uint32_t at, const char* bytes, size_t n, uint32_t chars)
+// Replaces every byte of `text` with `n` bytes of valid UTF-8, which must not point into its block
+static void settextbytes(lua_State* L, LuauObject* text, const char* bytes, size_t n)
 {
+    clearstorage(L, text);
+    setbvalue(textfield(text, kTextSimple), simplebytes(bytes, n));
+    setindexed(text, 0);
+    setclusters(text, issimple(text) ? -2 : -1);
     if (n == 0)
         return;
 
     LuauStorage* storage = textroom(L, text, n);
-    char* data = reinterpret_cast<char*>(storage->items);
-    memmove(data + at + n, data + at, storage->count - at);
-    memcpy(data + at, bytes, n);
-    storage->count += uint32_t(n);
-    settextlength(text, textlength(text) + chars);
-}
-
-// Removes the bytes from `first` to `last` (exclusive), which hold `chars` characters
-static void removebytes(lua_State* L, LuauObject* text, uint32_t first, uint32_t last, uint32_t chars)
-{
-    if (first == last)
-        return;
-
-    LuauStorage* storage = ownstorage(L, text);
-    char* data = reinterpret_cast<char*>(storage->items);
-    memmove(data + first, data + last, storage->count - last);
-    storage->count -= last - first;
-    settextlength(text, textlength(text) - chars);
+    memcpy(storage->items, bytes, n);
+    storage->count = uint32_t(n);
 }
 
 // Writes the UTF-8 encoding of a valid codepoint and returns its length
@@ -5276,10 +5499,10 @@ static l_noret raiseinvalidutf8(lua_State* L, const char* functionname, const ch
     raiseinvalidargument(L, functionname, argument, "valid UTF-8", reason);
 }
 
-// The bytes of the string or Text at stack `idx`, which the running function takes as `argument`, and its length in
-// characters. A string must be valid UTF-8. Strings cache whether they're ASCII or valid UTF-8 (luaU_checktext), so a
-// string seen before isn't scanned again, and ASCII needs no count.
-static const char* checktextarg(lua_State* L, int idx, const char* argument, size_t* size, uint32_t* chars)
+// The bytes of the string or Text at stack `idx`, which the running function takes as `argument`. A string must be
+// valid UTF-8. Strings cache whether they are (luaU_textstate), so a string seen before isn't scanned again.
+// `simple` is set to whether the bytes are all ASCII without a carriage return.
+static const char* checktextarg(lua_State* L, int idx, const char* argument, size_t* size, bool* simple)
 {
     const TValue* value = L->base + idx - 1;
     bool given = idx <= lua_gettop(L);
@@ -5288,7 +5511,7 @@ static const char* checktextarg(lua_State* L, int idx, const char* argument, siz
         uint32_t bytes;
         const char* data = textdata(objectvalue(value), &bytes);
         *size = bytes;
-        *chars = textlength(objectvalue(value));
+        *simple = issimple(objectvalue(value));
         return data;
     }
     if (!given || !ttisstring(value))
@@ -5298,17 +5521,13 @@ static const char* checktextarg(lua_State* L, int idx, const char* argument, siz
         raiseunexpectedtype(L, functionname, argument, given ? value : luaO_nilobject, "string or Text");
     }
 
-    bool ascii;
-    const char* data = luaU_checktext(L, idx, size, &ascii);
-    if (ascii)
-    {
-        *chars = uint32_t(*size);
-        return data;
-    }
-    if (tsvalue(value)->textstate == LUAU_TEXT_INVALID)
-        raiseinvalidutf8(L, NULL, argument, Luau::Unicode::findInvalidUtf8(data, *size));
-    *chars = countchars(data, *size);
-    return data;
+    TString* ts = tsvalue(value);
+    uint8_t state = luaU_textstate(ts);
+    if (state == LUAU_TEXT_INVALID)
+        raiseinvalidutf8(L, NULL, argument, Luau::Unicode::findInvalidUtf8(getstr(ts), ts->len));
+    *size = ts->len;
+    *simple = simplestring(ts, state);
+    return getstr(ts);
 }
 
 // The codepoint at stack `idx` encoded into `utf8`, returning its size. Raises unless it's a whole number from 0 to
@@ -5327,31 +5546,36 @@ static int checkcodepoint(lua_State* L, int idx, char* utf8)
     return encodeutf8(utf8, uint32_t(codepoint));
 }
 
-// Inserts the pieces from stack `first` on before the character `index` places from the start: strings and Texts as
-// they are, and numbers as the character with that codepoint
-static void insertpieces(lua_State* L, LuauObject* text, uint32_t index, int first)
+// Inserts the pieces from stack `first` on at byte `at`, a cluster boundary: strings and Texts as they are, and numbers
+// as the character with that codepoint. The first `keep` clusters keep their starts.
+static void insertpieces(lua_State* L, LuauObject* text, uint32_t at, uint32_t keep, int first)
 {
     int top = lua_gettop(L);
 
     // The first pass checks every piece and adds up their sizes, so the block grows at most once
     size_t total = 0;
-    uint32_t chars = 0;
+    bool simple = true;
     for (int i = first; i <= top; i++)
     {
+        const TValue* piece = L->base + i - 1;
         size_t size;
-        uint32_t piecechars = 1;
-        char utf8[4];
-        if (ttisnumber(L->base + i - 1))
+        bool piecesimple;
+        if (ttisnumber(piece))
+        {
+            char utf8[4];
             size = checkcodepoint(L, i, utf8);
+            piecesimple = size == 1 && utf8[0] != '\r';
+        }
         else
-            checktextarg(L, i, "value", &size, &piecechars);
+        {
+            checktextarg(L, i, "value", &size, &piecesimple);
+        }
         total += size;
-        chars += piecechars;
+        simple = simple && piecesimple;
     }
     if (total == 0)
         return;
 
-    uint32_t at = byteoffset(text, index);
     uint32_t oldsize = luaR_storage(text) ? luaR_storage(text)->count : 0;
     LuauStorage* storage = textroom(L, text, total);
     char* data = reinterpret_cast<char*>(storage->items);
@@ -5388,18 +5612,7 @@ static void insertpieces(lua_State* L, LuauObject* text, uint32_t index, int fir
     }
     LUAU_ASSERT(out == data + at + total);
     storage->count += uint32_t(total);
-    settextlength(text, textlength(text) + chars);
-}
-
-// Replaces the bytes of `text` with the string on top of the stack, which must be valid UTF-8, and pops the string
-static void settextfromtop(lua_State* L, LuauObject* text)
-{
-    size_t n;
-    const char* bytes = lua_tolstring(L, -1, &n);
-    clearstorage(L, text);
-    settextlength(text, 0);
-    insertbytes(L, text, 0, bytes, n, countchars(bytes, n));
-    lua_pop(L, 1);
+    textchanged(L, text, simple, keep, at, at, uint32_t(total));
 }
 
 // Returns the Text a method changed, so calls chain
@@ -5409,11 +5622,11 @@ static int returnself(lua_State* L)
     return 1;
 }
 
-// Pushes a new Text holding `n` bytes with `chars` characters, which must be valid UTF-8
-static LuauObject* pushnewtext(lua_State* L, const char* bytes, size_t n, uint32_t chars)
+// Pushes a new Text holding `n` bytes of valid UTF-8, which must not point into a block the new Text could move
+static LuauObject* pushnewtext(lua_State* L, const char* bytes, size_t n)
 {
     LuauObject* text = pushnewcontainer(L, builtinclass(L, LUWU_BUILTIN_TEXT));
-    insertbytes(L, text, 0, bytes, n, chars);
+    settextbytes(L, text, bytes, n);
     return text;
 }
 
@@ -5438,16 +5651,47 @@ static int textinit(lua_State* L)
     LuauObject* text = objectvalue(L->base);
     setnilvalue(&luaR_members(text)[LUAR_STORAGE_MEMBER]);
     text->storagekind = LUAR_STORAGE_TEXT;
-    settextlength(text, 0);
-    insertpieces(L, text, 0, 2);
+    setbvalue(textfield(text, kTextSimple), true);
+    setnilvalue(textfield(text, kTextIndex));
+    setindexed(text, 0);
+    setclusters(text, -2);
+    insertpieces(L, text, 0, 0, 2);
     return 0;
 }
 
-// `text:push(...)`: adds strings, Texts and codepoints at the end
+// `text:push(...)`: adds strings, Texts and codepoints at the end. Only the last cluster can take in what's added, so
+// every start in the index stays.
 static int textpush(lua_State* L, LuauObject* text)
 {
-    insertpieces(L, text, textlength(text), 2);
+    uint32_t size;
+    textdata(text, &size);
+    insertpieces(L, text, size, indexed(text), 2);
     return returnself(L);
+}
+
+// Copies `n` bytes. Pieces are usually a few bytes long, where a call to memcpy costs more than the copy: two
+// overlapping fixed-size copies cover any size from 4 to 16 bytes.
+static void copypiece(char* out, const char* in, uint32_t n)
+{
+    if (n >= 8 && n <= 16)
+    {
+        memcpy(out, in, 8);
+        memcpy(out + n - 8, in + n - 8, 8);
+    }
+    else if (n >= 4 && n < 8)
+    {
+        memcpy(out, in, 4);
+        memcpy(out + n - 4, in + n - 4, 4);
+    }
+    else if (n < 4)
+    {
+        for (uint32_t i = 0; i < n; i++)
+            out[i] = in[i];
+    }
+    else
+    {
+        memcpy(out, in, n);
+    }
 }
 
 // `text:push(...)` without a frame when every piece is a string of valid UTF-8 that fits in the block. Anything else
@@ -5458,49 +5702,48 @@ static int textpushfast(lua_State* L, LuauObject* text, StkId res, StkId args, i
     if (!storage || storage->views != 0)
         return -1;
 
-    size_t total = 0;
-    uint32_t chars = 0;
+    uint32_t count = storage->count;
+    uint32_t room = storage->capacity - count;
+    char* out = reinterpret_cast<char*>(storage->items) + count;
+    bool simple = issimple(text);
     for (int i = 0; i < nargs; i++)
     {
         if (!ttisstring(args + i))
             return -1;
 
         TString* ts = tsvalue(args + i);
-        uint8_t state = luaU_textstate(ts);
-        if (state == LUAU_TEXT_INVALID)
+        uint8_t state = ts->textstate != LUAU_TEXT_UNKNOWN ? ts->textstate : luaU_textstate(ts);
+        uint32_t len = ts->len;
+        if (state == LUAU_TEXT_INVALID || len > room)
             return -1;
-        total += ts->len;
-        chars += state == LUAU_TEXT_ASCII ? ts->len : countchars(getstr(ts), ts->len);
-    }
-    if (total > storage->capacity - storage->count)
-        return -1;
 
-    char* out = reinterpret_cast<char*>(storage->items) + storage->count;
-    for (int i = 0; i < nargs; i++)
-    {
-        TString* ts = tsvalue(args + i);
-        memcpy(out, getstr(ts), ts->len);
-        out += ts->len;
+        // bytes past `count` aren't entries yet, so bailing leaves the Text as it was
+        copypiece(out, getstr(ts), len);
+        out += len;
+        room -= len;
+        simple = simple && simplestring(ts, state);
     }
-    storage->count += uint32_t(total);
-    settextlength(text, textlength(text) + chars);
+    storage->count = storage->capacity - room;
+    if (!simple)
+        textedited(text, indexed(text), false);
     setobjectvalue(L, res, text);
     return 1;
 }
 
-// `text:insert(position, ...)`: adds strings, Texts and codepoints before the character at `position`, or at the end
-// for the position after the last character
+// `text:insert(position, ...)`: adds strings, Texts and codepoints before the cluster at `position`, or at the end for
+// the position after the last one
 static int textinsert(lua_State* L, LuauObject* text)
 {
-    uint32_t position = checkposition(L, 2, textlength(text) + 1);
-    insertpieces(L, text, position - 1, 3);
+    uint32_t position = checkposition(L, 2, clustercount(L, text) + 1);
+    // the cluster before `position` can take in what's inserted, but its start stays
+    insertpieces(L, text, clusteroffset(L, text, position - 1), position - 1, 3);
     return returnself(L);
 }
 
-// `text:remove(first, last?)`: removes the characters from `first` to `last` and returns them as a string
+// `text:remove(first, last?)`: removes the clusters from `first` to `last` and returns them as a string
 static int textremove(lua_State* L, LuauObject* text)
 {
-    uint32_t length = textlength(text);
+    uint32_t length = clustercount(L, text);
     uint32_t first = checkposition(L, 2, length);
     uint32_t last = lua_isnoneornil(L, 3) ? first : checkposition(L, 3, length);
     if (last < first)
@@ -5509,19 +5752,21 @@ static int textremove(lua_State* L, LuauObject* text)
         return 1;
     }
 
-    uint32_t from = byteoffset(text, first - 1);
-    uint32_t to = byteoffset(text, last);
-    uint32_t size;
-    const char* data = textdata(text, &size);
+    uint32_t from = clusteroffset(L, text, first - 1);
+    uint32_t to = clusteroffset(L, text, last);
+    LuauStorage* storage = ownstorage(L, text);
+    char* data = reinterpret_cast<char*>(storage->items);
     lua_pushlstring(L, data + from, to - from);
-    removebytes(L, text, from, to, last - first + 1);
+    memmove(data + from, data + to, storage->count - to);
+    storage->count -= to - from;
+    // the cluster before `first` can join what follows the removed ones, but its start stays
+    textchanged(L, text, true, first - 1, from, to, 0);
     return 1;
 }
 
 static int textclear(lua_State* L, LuauObject* text)
 {
-    clearstorage(L, text);
-    settextlength(text, 0);
+    settextbytes(L, text, "", 0);
     return returnself(L);
 }
 
@@ -5535,7 +5780,7 @@ static int textshrink(lua_State* L, LuauObject* text)
 
 static int textlen(lua_State* L, LuauObject* text)
 {
-    lua_pushinteger(L, int(textlength(text)));
+    lua_pushinteger(L, int(clustercount(L, text)));
     return 1;
 }
 
@@ -5547,10 +5792,10 @@ static int texttostring(lua_State* L, LuauObject* text)
     return 1;
 }
 
-// `text:sub(first?, last?)`: a new Text of the characters from `first` to `last`, read like string.sub's positions
+// `text:sub(first?, last?)`: a new Text of the clusters from `first` to `last`, read like string.textsub's positions
 static int textsub(lua_State* L, LuauObject* text)
 {
-    uint32_t length = textlength(text);
+    uint32_t length = clustercount(L, text);
     int64_t first = relposition(L, 2, 1, length);
     int64_t last = relposition(L, 3, -1, length);
     if (first < 1)
@@ -5559,16 +5804,16 @@ static int textsub(lua_State* L, LuauObject* text)
         last = length;
     if (first > last)
     {
-        pushnewtext(L, "", 0, 0);
+        pushnewtext(L, "", 0);
         return 1;
     }
 
-    uint32_t from = byteoffset(text, uint32_t(first - 1));
-    uint32_t to = byteoffset(text, uint32_t(last));
+    uint32_t from = clusteroffset(L, text, uint32_t(first - 1));
+    uint32_t to = clusteroffset(L, text, uint32_t(last));
     uint32_t size;
     const char* data = textdata(text, &size);
     // growing the new Text never moves this Text's block
-    pushnewtext(L, data + from, to - from, uint32_t(last - first + 1));
+    pushnewtext(L, data + from, to - from);
     return 1;
 }
 
@@ -5576,26 +5821,26 @@ static int textclone(lua_State* L, LuauObject* text)
 {
     uint32_t size;
     const char* data = textdata(text, &size);
-    pushnewtext(L, data, size, textlength(text));
+    pushnewtext(L, data, size);
     return 1;
 }
 
-// `text:at(position)`: the character at `position` as a string, raising when there's none
+// `text:at(position)`: the cluster at `position` as a string, raising when there's none
 static int textat(lua_State* L, LuauObject* text)
 {
-    uint32_t position = checkposition(L, 2, textlength(text));
-    uint32_t from = byteoffset(text, position - 1);
-    uint32_t to = byteoffset(text, position);
+    uint32_t position = checkposition(L, 2, clustercount(L, text));
+    uint32_t from = clusteroffset(L, text, position - 1);
+    uint32_t to = clusteroffset(L, text, position);
     uint32_t size;
     const char* data = textdata(text, &size);
     lua_pushlstring(L, data + from, to - from);
     return 1;
 }
 
-// `text:codepoint(first?, last?)`: the codepoints of the characters from `first` (1) to `last` (`first`)
+// `text:codepoint(first?, last?)`: the codepoints of the clusters from `first` (1) to `last` (`first`)
 static int textcodepoint(lua_State* L, LuauObject* text)
 {
-    uint32_t length = textlength(text);
+    uint32_t length = clustercount(L, text);
     int64_t first = relposition(L, 2, 1, length);
     int64_t last = lua_isnoneornil(L, 3) ? first : relposition(L, 3, -1, length);
     if (first < 1 || last > int64_t(length))
@@ -5603,36 +5848,53 @@ static int textcodepoint(lua_State* L, LuauObject* text)
     if (first > last)
         return 0;
 
-    int n = int(last - first + 1);
-    luaL_checkstack(L, n, "too many codepoints");
     uint32_t size;
     const char* data = textdata(text, &size);
-    size_t at = byteoffset(text, uint32_t(first - 1));
-    for (int i = 0; i < n; i++)
+    size_t at = clusteroffset(L, text, uint32_t(first - 1));
+    size_t end = clusteroffset(L, text, uint32_t(last));
+    int n = 0;
+    while (at < end)
+    {
+        luaL_checkstack(L, 1, "too many codepoints");
         lua_pushinteger(L, Luau::Unicode::decodeUtf8(data, size, at));
+        n++;
+    }
     return n;
 }
 
-// The byte offset where the needle at stack `idx` first starts in `text` at or after byte `start`, or -1
-static int64_t findtext(lua_State* L, LuauObject* text, int idx, uint32_t start, size_t* needlesize, uint32_t* needlechars)
+// The byte offset of the first match of `needle` (`n` bytes) in `text` at or after byte `start`, or -1. A match starts
+// and ends at cluster boundaries, so "e" doesn't match the start of "é" written as e and a combining accent.
+static int64_t findneedle(lua_State* L, LuauObject* text, const char* needle, size_t n, uint32_t start)
 {
-    const char* needle = checktextarg(L, idx, "needle", needlesize, needlechars);
-
     uint32_t size;
     const char* data = textdata(text, &size);
-    if (*needlesize == 0)
+    if (n == 0)
         return start;
 
-    // a valid UTF-8 needle can only match where a character starts
-    const char* found = findbytes(data + start, size - start, needle, *needlesize);
-    return found ? int64_t(found - data) : -1;
+    while (start + n <= size)
+    {
+        // a valid UTF-8 needle can only match where a codepoint starts
+        const char* found = findbytes(data + start, size - start, needle, n);
+        if (!found)
+            return -1;
+
+        uint32_t offset = uint32_t(found - data);
+        bool bounded = issimple(text) || (clusterat(L, text, offset) >= 0 && clusterat(L, text, offset + uint32_t(n)) >= 0);
+        if (bounded)
+            return offset;
+        start = offset + 1;
+    }
+    return -1;
 }
 
-// `text:find(needle, init?)`: the positions of the first and last character of the first match of `needle` at or
-// after the character `init`, or nil. Matches are plain text, not patterns.
+// `text:find(needle, init?)`: the positions of the first and last cluster of the first match of `needle` at or after the
+// cluster `init`, or nil. Matches are plain text, not patterns.
 static int textfind(lua_State* L, LuauObject* text)
 {
-    uint32_t length = textlength(text);
+    size_t n;
+    bool simple;
+    const char* needle = checktextarg(L, 2, "needle", &n, &simple);
+    uint32_t length = clustercount(L, text);
     int64_t init = relposition(L, 3, 1, length);
     if (init < 1)
         init = 1;
@@ -5642,49 +5904,49 @@ static int textfind(lua_State* L, LuauObject* text)
         return 1;
     }
 
-    size_t needlesize;
-    uint32_t needlechars;
-    int64_t found = findtext(L, text, 2, byteoffset(text, uint32_t(init - 1)), &needlesize, &needlechars);
+    int64_t found = findneedle(L, text, needle, n, clusteroffset(L, text, uint32_t(init - 1)));
     if (found < 0)
     {
         lua_pushnil(L);
         return 1;
     }
 
-    uint32_t first = charindex(text, uint32_t(found)) + 1;
-    lua_pushinteger(L, int(first));
-    lua_pushinteger(L, int(first + needlechars - 1));
+    int64_t first = clusterat(L, text, uint32_t(found));
+    int64_t end = clusterat(L, text, uint32_t(found + int64_t(n)));
+    lua_pushinteger(L, int(first + 1));
+    lua_pushinteger(L, int(end));
     return 2;
 }
 
 static int textcontains(lua_State* L, LuauObject* text)
 {
-    size_t needlesize;
-    uint32_t needlechars;
-    lua_pushboolean(L, findtext(L, text, 2, 0, &needlesize, &needlechars) >= 0);
+    size_t n;
+    bool simple;
+    const char* needle = checktextarg(L, 2, "needle", &n, &simple);
+    lua_pushboolean(L, findneedle(L, text, needle, n, 0) >= 0);
     return 1;
 }
 
-// Whether `text` starts (or ends) with the string or Text at stack 2
+// Whether `text` starts (or ends) with the string or Text at stack 2, ending (or starting) at a cluster boundary
 template<bool End>
 static int textaffix(lua_State* L, LuauObject* text)
 {
     size_t n;
-    uint32_t chars;
-    const char* affix = checktextarg(L, 2, End ? "suffix" : "prefix", &n, &chars);
+    bool simple;
+    const char* affix = checktextarg(L, 2, End ? "suffix" : "prefix", &n, &simple);
 
     uint32_t size;
     const char* data = textdata(text, &size);
-    bool fits = n <= size;
-    lua_pushboolean(L, fits && memcmp(End ? data + size - n : data, affix, n) == 0);
+    bool matches = n <= size && memcmp(End ? data + size - n : data, affix, n) == 0;
+    lua_pushboolean(L, matches && clusterat(L, text, uint32_t(End ? size - n : n)) >= 0);
     return 1;
 }
 
 static int textequals(lua_State* L, LuauObject* text)
 {
     size_t n;
-    uint32_t chars;
-    const char* other = checktextarg(L, 2, "other", &n, &chars);
+    bool simple;
+    const char* other = checktextarg(L, 2, "other", &n, &simple);
 
     uint32_t size;
     const char* data = textdata(text, &size);
@@ -5693,12 +5955,12 @@ static int textequals(lua_State* L, LuauObject* text)
 }
 
 // `text:replace(old, new, max?)`: replaces matches of `old` with `new`, at most `max` of them, and returns how many it
-// replaced. Matches are plain text and don't overlap.
+// replaced. Matches are plain text at cluster boundaries and don't overlap.
 static int textreplace(lua_State* L, LuauObject* text)
 {
     size_t oldsize;
-    uint32_t oldchars;
-    const char* old = checktextarg(L, 2, "old", &oldsize, &oldchars);
+    bool oldsimple;
+    const char* old = checktextarg(L, 2, "old", &oldsize, &oldsimple);
     if (oldsize == 0)
     {
         char functionname[96];
@@ -5706,24 +5968,24 @@ static int textreplace(lua_State* L, LuauObject* text)
         raiseinvalidargument(L, functionname, "old", "not empty", NULL);
     }
     size_t newsize;
-    uint32_t newchars;
-    const char* replacement = checktextarg(L, 3, "new", &newsize, &newchars);
+    bool newsimple;
+    const char* replacement = checktextarg(L, 3, "new", &newsize, &newsimple);
     double max = luaL_optnumber(L, 4, HUGE_VAL);
 
     uint32_t size;
     const char* data = textdata(text, &size);
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
-    size_t start = 0;
+    uint32_t start = 0;
     int replaced = 0;
     while (replaced < max)
     {
-        const char* found = findbytes(data + start, size - start, old, oldsize);
-        if (!found)
+        int64_t found = findneedle(L, text, old, oldsize, start);
+        if (found < 0)
             break;
-        luaL_addlstring(&b, data + start, size_t(found - data) - start);
+        luaL_addlstring(&b, data + start, size_t(found) - start);
         luaL_addlstring(&b, replacement, newsize);
-        start = size_t(found - data) + oldsize;
+        start = uint32_t(found) + uint32_t(oldsize);
         replaced++;
     }
     if (replaced == 0)
@@ -5733,7 +5995,10 @@ static int textreplace(lua_State* L, LuauObject* text)
     }
     luaL_addlstring(&b, data + start, size - start);
     luaL_pushresult(&b);
-    settextfromtop(L, text);
+
+    size_t n;
+    const char* bytes = lua_tolstring(L, -1, &n);
+    settextbytes(L, text, bytes, n);
     lua_pushinteger(L, replaced);
     return 1;
 }
@@ -5742,25 +6007,34 @@ static int textreplace(lua_State* L, LuauObject* text)
 static int textsplit(lua_State* L, LuauObject* text)
 {
     size_t sepsize = 1;
-    uint32_t sepchars = 1;
-    const char* separator = lua_isnoneornil(L, 2) ? "," : checktextarg(L, 2, "separator", &sepsize, &sepchars);
+    bool sepsimple = true;
+    const char* separator = lua_isnoneornil(L, 2) ? "," : checktextarg(L, 2, "separator", &sepsize, &sepsimple);
 
     uint32_t size;
     const char* data = textdata(text, &size);
     lua_createtable(L, 0, 0);
     int n = 0;
-    size_t start = 0;
+    uint32_t start = 0;
     while (true)
     {
-        const char* found = sepsize == 0 ? NULL : findbytes(data + start, size - start, separator, sepsize);
-        size_t end = found ? size_t(found - data) : size;
+        int64_t found = sepsize == 0 ? -1 : findneedle(L, text, separator, sepsize, start);
+        uint32_t end = found >= 0 ? uint32_t(found) : size;
         lua_pushlstring(L, data + start, end - start);
         lua_rawseti(L, -2, ++n);
-        if (!found)
+        if (found < 0)
             break;
-        start = end + sepsize;
+        start = end + uint32_t(sepsize);
     }
     return 1;
+}
+
+// Replaces the bytes of `text` with the string on top of the stack, which must be valid UTF-8, and pops the string
+static void settextfromtop(lua_State* L, LuauObject* text)
+{
+    size_t n;
+    const char* bytes = lua_tolstring(L, -1, &n);
+    settextbytes(L, text, bytes, n);
+    lua_pop(L, 1);
 }
 
 typedef void (*TextCaseFunction)(std::string& out, const char* data, size_t size, Luau::Unicode::CaseLocale locale);
@@ -5799,7 +6073,7 @@ static int textnormalize(lua_State* L, LuauObject* text)
     Luau::Unicode::NormalizationForm form = Luau::Unicode::NormalizationForm(luaL_checkoption(L, 2, "nfc", forms));
     uint32_t size;
     const char* data = textdata(text, &size);
-    if (textlength(text) == size || Luau::Unicode::isNormalized(data, size, form))
+    if (issimple(text) || Luau::Unicode::isNormalized(data, size, form))
         return returnself(L);
 
     std::string normalized;
@@ -5809,8 +6083,7 @@ static int textnormalize(lua_State* L, LuauObject* text)
     return returnself(L);
 }
 
-// `text:reverse()`: reverses the order of the grapheme clusters in place, not of the characters. Accents stay on their
-// letter.
+// `text:reverse()`: reverses the order of the clusters in place. Accents stay on their letter.
 static int textreverse(lua_State* L, LuauObject* text)
 {
     uint32_t size;
@@ -5820,7 +6093,7 @@ static int textreverse(lua_State* L, LuauObject* text)
     size_t start = 0;
     while (start < size)
     {
-        size_t end = Luau::Unicode::nextGraphemeBoundary(data, size, start);
+        size_t end = clusterend(data, size, start);
         memcpy(out + (size - end), data + start, end - start);
         start = end;
     }
@@ -5829,9 +6102,8 @@ static int textreverse(lua_State* L, LuauObject* text)
     return returnself(L);
 }
 
-// The iterators `text:chars()` and `text:graphemes()` return. Their upvalues are the Text, the byte offset of the next
-// step and the position of its first character. A Text changed during the loop ends it at its new end.
-template<bool Graphemes>
+// The iterator `text:graphemes()` and `for position, cluster in text` use. Its upvalues are the Text, the byte offset of
+// the next cluster and its position. A Text changed during the loop ends it at its new end.
 static int textstep(lua_State* L)
 {
     Closure* cl = curr_func(L);
@@ -5843,40 +6115,28 @@ static int textstep(lua_State* L)
     if (start >= size)
         return 0;
 
-    size_t end = start;
-    if (Graphemes)
-    {
-        end = Luau::Unicode::nextGraphemeBoundary(data, size, start);
-    }
-    else
-    {
-        end++;
-        while (end < size && iscontinuation(data[end]))
-            end++;
-    }
+    size_t end = clusterend(data, size, start);
     setnvalue(&cl->c.upvals[1], double(end));
-    setnvalue(&cl->c.upvals[2], double(position + countchars(data + start, end - start)));
+    setnvalue(&cl->c.upvals[2], double(position + 1));
 
     lua_pushinteger(L, int(position));
     lua_pushlstring(L, data + start, end - start);
     return 2;
 }
 
-template<bool Graphemes>
-static int textloop(lua_State* L, LuauObject* text)
+static int textgraphemes(lua_State* L, LuauObject* text)
 {
     lua_settop(L, 1);
     lua_pushinteger(L, 0);
     lua_pushinteger(L, 1);
-    lua_pushcclosure(L, textstep<Graphemes>, Graphemes ? "graphemes" : "chars", 3);
+    lua_pushcclosure(L, textstep, "graphemes", 3);
     return 1;
 }
 
-// `for position, char in text`: the characters and the position of each. The iterator ignores the loop's
-// state, the Text.
+// `for position, cluster in text`: each cluster and its position. The iterator ignores the loop's state, the Text.
 static int textiter(lua_State* L, LuauObject* text)
 {
-    textloop<false>(L, text);
+    textgraphemes(L, text);
     lua_pushvalue(L, 1);
     lua_pushnil(L);
     return 3;
@@ -5928,13 +6188,16 @@ static int textfrom(lua_State* L)
     if (invalid != size)
         raiseinvalidutf8(L, "Text.from", "bytes", invalid);
     // the new Text copies the bytes into a separate block
-    pushnewtext(L, data, size, countchars(data, size));
+    pushnewtext(L, data, size);
     return 1;
 }
 
 static const luaR_NativeMember kTextMembers[] = {
     {"storage", NULL, kPrivateField},
-    {"length", NULL, kPrivateField},
+    {"simple", NULL, kPrivateField},
+    {"index", NULL, kPrivateField},
+    {"indexed", NULL, kPrivateField},
+    {"clusters", NULL, kPrivateField},
     {"push", textmethod<textpush>, 0, textpushfast},
     {"insert", textmethod<textinsert>, 0},
     {"remove", textmethod<textremove>, 0},
@@ -5956,8 +6219,7 @@ static const luaR_NativeMember kTextMembers[] = {
     {"casefold", textmethod<textcasefold>, 0},
     {"normalize", textmethod<textnormalize>, 0},
     {"reverse", textmethod<textreverse>, 0},
-    {"chars", textmethod<textloop<false>>, 0},
-    {"graphemes", textmethod<textloop<true>>, 0},
+    {"graphemes", textmethod<textgraphemes>, 0},
     {"bytes", textmethod<textbytes>, 0},
     {"clone", textmethod<textclone>, 0},
     {"tostring", textmethod<texttostring>, 0},
@@ -5998,7 +6260,7 @@ int luaopen_collections(lua_State* L)
     addclass(L, LUWU_BUILTIN_GROUPS, "Groups", "groups", kGroupsMembers, groupsinit);
     // Luwu Text needs `u8` integers for its bytes and the Unicode text functions for its case and grapheme methods
     if (FFlag::DebugLuwuIntegers && FFlag::LuwuUnicodeText)
-        addclass(L, LUWU_BUILTIN_TEXT, "Text", "text", kTextMembers, textinit, kTextLength);
+        addclass(L, LUWU_BUILTIN_TEXT, "Text", "text", kTextMembers, textinit);
 
     // `types`, the values `v.type` compares with
     lua_createtable(L, 0, int(sizeof(kPrimitiveTypeNames) / sizeof(kPrimitiveTypeNames[0])));

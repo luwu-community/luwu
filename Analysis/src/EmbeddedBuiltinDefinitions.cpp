@@ -1359,7 +1359,7 @@ std::string getClassDefinitionSource()
     return source + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
 }
 
-// Luwu Text: `collections.Text`, mutable UTF-8 text whose positions count characters
+// Luwu Text: `collections.Text`, mutable UTF-8 text whose positions count grapheme clusters
 static const char* const kBuiltinDefinitionTextSrc = R"BUILTIN_SRC(
 class type Text
     public function __init(self, ...: string | Text | number)
@@ -1384,7 +1384,6 @@ class type Text
     public function casefold(self, locale: string?): string
     public function normalize(self, form: ("nfc" | "nfd" | "nfkc" | "nfkd")?): Text
     public function reverse(self): Text
-    public function chars(self): () -> (number?, string)
     public function graphemes(self): () -> (number?, string)
     public function bytes(self): Vec<integer<"u8">>
     public function clone(self): Text

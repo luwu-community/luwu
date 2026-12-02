@@ -295,6 +295,11 @@ typedef TValue* StkId; // index to stack elements
 #define LUAU_TEXT_UTF8 2
 #define LUAU_TEXT_INVALID 3
 
+// Luwu Text: whether a string has a carriage return (TString::carriagereturn), worked out the first time Text reads it
+#define LUAU_CR_UNKNOWN 0
+#define LUAU_CR_NONE 1
+#define LUAU_CR_SOME 2
+
 typedef struct TString
 {
     CommonHeader;
@@ -305,7 +310,8 @@ typedef struct TString
     int16_t atom;
     uint8_t is_external;
 
-    // 1 byte padding
+    // Luwu Text: one of LUAU_CR_*, in what was padding
+    uint8_t carriagereturn;
 
     TString* next; // next string in the hash table bucket
 
