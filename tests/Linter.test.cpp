@@ -3768,7 +3768,7 @@ return f
     CHECK_EQ(hints[3].location.begin.line, 32);
     CHECK(hints[3].text.find("or pass another argument after it") != std::string::npos);
     CHECK_EQ(hints[4].location.begin.line, 33);
-    CHECK(hints[4].text.find("'(half(...))' proves") != std::string::npos);
+    CHECK(hints[4].text.find("Write '(half(...))'") != std::string::npos);
     CHECK_EQ(hints[5].location.begin.line, 40);
 
     // without `--!optimize 2` or `--!native` nothing is inlined, so there's nothing to hint
@@ -4063,7 +4063,7 @@ return f
     // `self` and `this` are exempt, and `{ any }` is the Any group's, which is off
     std::vector<LintWarning> annotations = warningsOf(result, LintWarning::Code_AnyAnnotation);
     REQUIRE_EQ(annotations.size(), 3);
-    CHECK_EQ(annotations[0].text, "Annotate 'x' with 'unknown' instead of 'any', which turns off type checking for it");
+    CHECK_EQ(annotations[0].text, "'any' turns off type checking for 'x'; annotate it with 'unknown' instead");
     CHECK_EQ(annotations[1].location.begin.line, 3);
     CHECK_EQ(annotations[2].location.begin.line, 6);
     CHECK(warningsOf(result, LintWarning::Code_Any).empty());
