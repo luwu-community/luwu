@@ -11,6 +11,7 @@
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuSerialization)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
@@ -5994,6 +5995,31 @@ return missing, check
             names.push_back(warning.text.substr(0, warning.text.find(' ')));
 
     CHECK_EQ(names, std::vector<std::string>{"'Error'", "'unreachable'", "'todo'"});
+}
+
+// Luwu Serialization (rfcs/serialization.md): `serialization` is a Luwu-only library
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsSerializationInLuauFiles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    fileResolver.source["game/a"] = R"(
+local text = serialization.Json.encode({ 1, 2 })
+return text
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<std::string> names;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            names.push_back(warning.text.substr(0, warning.text.find(' ')));
+
+    CHECK_EQ(names, std::vector<std::string>{"'serialization'"});
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsPointAtUnreachableAndTodo")
