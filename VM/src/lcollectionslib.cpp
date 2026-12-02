@@ -2928,6 +2928,28 @@ static int countpayloads(LuauStorage* storage, T wanted, int first, int last)
     return found;
 }
 
+// Luwu Integers (rfcs/integers.md): the first position from `first` to `last` of a block of 1-byte integers holding
+// `byte`, or 0. memchr is vectorized by the C library, which beats findinrun's lanes.
+static int findbyte(LuauStorage* storage, uint8_t byte, int first, int last)
+{
+    int found = 0;
+    int position = first;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const char* run = luaR_slotaddress(storage, start);
+            const char* hit = found == 0 ? static_cast<const char*>(memchr(run, byte, n)) : NULL;
+            if (hit)
+                found = position + int(hit - run);
+            position += int(n);
+        }
+    );
+    return found;
+}
+
 // findpayload over a block scansraw reads, for `value`, which has the element type. Luwu Integers (rfcs/integers.md):
 // sized integers compare by the bits of their width, since equal bits are equal integers of one mode.
 static int findraw(LuauStorage* storage, const TValue* value, int first, int last)
@@ -2941,7 +2963,7 @@ static int findraw(LuauStorage* storage, const TValue* value, int first, int las
     switch (storage->slotshift)
     {
     case 0:
-        return findpayload<uint8_t>(storage, uint8_t(bits), first, last);
+        return findbyte(storage, uint8_t(bits), first, last);
     case 1:
         return findpayload<uint16_t>(storage, uint16_t(bits), first, last);
     case 2:
@@ -3021,6 +3043,163 @@ static bool needleentry(lua_State* L, const NewEntries& needle, int i, TValue* o
 
 // Whether the entries of `needle` equal the entries from `offset` places from the front on, as `find` compares them.
 // `__eq` may change either side, so counts are checked again after each compare.
+static LuauStorage* contiguousstorage(lua_State* L, LuauObject* container);
+
+// Luwu Integers (rfcs/integers.md): whether a block's entries are equal exactly when their slots' bytes are: interned
+// strings, whose slots are pointers, and sized integers. Numbers aren't, since 0 equals -0 and NaN equals nothing.
+static bool comparesbytes(const LuauStorage* storage)
+{
+    bool strings = storage->elementtag == LUA_TSTRING && storage->slotshift == LUAR_SLOT_PAYLOAD;
+    return strings || holdssizedintegers(storage);
+}
+
+// When `container` and the container `needle` reads have one element type that comparesbytes, sets `*haystack` and
+// `*pins` to their blocks with each one's entries in one run, and returns true
+static bool bytewiseblocks(lua_State* L, LuauObject* container, const NewEntries& needle, LuauStorage** haystack, LuauStorage** pins)
+{
+    if (needle.source != ENTRIES_CONTAINER)
+        return false;
+
+    LuauObject* other = objectvalue(L->base + needle.first - 1);
+    LuauStorage* storage = luaR_storage(container);
+    LuauStorage* source = luaR_storage(other);
+    bool bytewise = storage && source && comparesbytes(storage) && sameelementtype(storage, source);
+    if (!bytewise)
+        return false;
+
+    *haystack = contiguousstorage(L, container);
+    *pins = contiguousstorage(L, other);
+    return true;
+}
+
+// How common byte `b` is in typical data, higher for more common: zeros, spaces, text and 0xFF rank high, and control
+// and high bytes low. findbytes scans for a needle's least common byte, as Rust's memchr crate does.
+static int byterank(uint8_t b)
+{
+    if (b == 0)
+        return 255;
+    if (b == ' ')
+        return 250;
+    if (b == 0xff)
+        return 220;
+    if (b == '\n' || b == '\r' || b == '\t')
+        return 210;
+    if (b >= 'a' && b <= 'z')
+        return strchr("etaoinsrhl", b) ? 240 : 200;
+    if (b >= '0' && b <= '9')
+        return 190;
+    if (b >= 'A' && b <= 'Z')
+        return 170;
+    if (b < 0x80)
+        return b < 0x20 ? 60 : 150;
+    return 80;
+}
+
+// The first match of `n` bytes at `needle` searched with the general algorithm, for findbytes to fall back on
+static const char* searchbytes(const char* haystack, size_t size, const char* needle, size_t n)
+{
+#if defined(_WIN32)
+    // MSVC's C library has no memmem: find each candidate's first byte with memchr and compare the rest
+    const char* end = haystack + size;
+    for (const char* at = haystack; size_t(end - at) >= n; at++)
+    {
+        at = static_cast<const char*>(memchr(at, needle[0], size_t(end - at) - n + 1));
+        if (!at)
+            return NULL;
+        if (memcmp(at, needle, n) == 0)
+            return at;
+    }
+    return NULL;
+#else
+    return static_cast<const char*>(memmem(haystack, size, needle, n));
+#endif
+}
+
+// findbytes verifies this many candidates before it checks whether scanning for the rare byte pays
+static const size_t kRareByteGrace = 64;
+
+// The first `n` bytes at `needle` inside the `size` bytes at `haystack`, or NULL. It scans for the needle's least
+// common byte with memchr, which the C library vectorizes, and compares each candidate with memcmp. When candidates keep
+// failing (more than one per 16 bytes scanned), the rest goes to searchbytes, so the worst case stays linear.
+static const char* findbytes(const char* haystack, size_t size, const char* needle, size_t n)
+{
+    if (n > size)
+        return NULL;
+    if (n == 1)
+        return static_cast<const char*>(memchr(haystack, needle[0], size));
+
+    size_t rare = 0;
+    for (size_t k = 1; k < n; k++)
+    {
+        if (byterank(uint8_t(needle[k])) < byterank(uint8_t(needle[rare])))
+            rare = k;
+    }
+
+    // the rare byte of a match starting at `at` is at `at + rare`, and a match starts no later than `size - n`
+    const char* scan = haystack + rare;
+    const char* lastscan = haystack + (size - n) + rare;
+    size_t candidates = 0;
+    while (scan <= lastscan)
+    {
+        const char* hit = static_cast<const char*>(memchr(scan, needle[rare], size_t(lastscan - scan) + 1));
+        if (!hit)
+            return NULL;
+
+        const char* candidate = hit - rare;
+        if (memcmp(candidate, needle, n) == 0)
+            return candidate;
+
+        candidates++;
+        bool noisy = candidates > kRareByteGrace && candidates * 16 > size_t(hit - haystack);
+        if (noisy)
+            return searchbytes(candidate + 1, size - size_t(candidate + 1 - haystack), needle, n);
+        scan = hit + 1;
+    }
+    return NULL;
+}
+
+// The first position from `first` to `last` where the entries of `pins` start in `storage`, or 0. Both blocks have one
+// run of entries and compare them by their bytes (bytewiseblocks). A match of the bytes that doesn't start at an entry
+// is skipped.
+static int findbytewise(LuauStorage* storage, LuauStorage* pins, int first, int last)
+{
+    const size_t width = size_t(1) << storage->slotshift;
+    const size_t n = size_t(pins->count) << storage->slotshift;
+    const char* start = luaR_slotaddress(storage, storage->head);
+    const char* from = start + (size_t(first - 1) << storage->slotshift);
+    const char* end = start + (size_t(last) << storage->slotshift);
+    const char* wanted = luaR_slotaddress(pins, pins->head);
+    while (from < end && size_t(end - from) >= n)
+    {
+        const char* hit = findbytes(from, size_t(end - from), wanted, n);
+        if (!hit)
+            return 0;
+
+        size_t offset = size_t(hit - start);
+        if (offset % width == 0)
+            return int(offset / width) + 1;
+        from = start + (offset / width + 1) * width;
+    }
+    return 0;
+}
+
+static bool needleat(lua_State* L, LuauObject* container, uint32_t offset, const NewEntries& needle);
+
+// Whether the needle's entries equal `container`'s from `offset` places from the front: one memcmp for blocks that
+// compare by bytes, and needleat otherwise
+static bool needlematchesat(lua_State* L, LuauObject* container, uint32_t offset, const NewEntries& needle)
+{
+    LuauStorage* storage = NULL;
+    LuauStorage* pins = NULL;
+    bool fits = needle.count > 0 && offset + uint32_t(needle.count) <= countof(container);
+    if (fits && bytewiseblocks(L, container, needle, &storage, &pins))
+    {
+        const char* at = luaR_slotaddress(storage, storage->head) + (size_t(offset) << storage->slotshift);
+        return memcmp(at, luaR_slotaddress(pins, pins->head), size_t(pins->count) << storage->slotshift) == 0;
+    }
+    return needleat(L, container, offset, needle);
+}
+
 static bool needleat(lua_State* L, LuauObject* container, uint32_t offset, const NewEntries& needle)
 {
     for (int i = 0; i < needle.count; i++)
@@ -3041,6 +3220,14 @@ static int findneedle(lua_State* L, LuauObject* container, const NewEntries& nee
 {
     if (needle.count == 0)
         return first <= last + 1 ? first : 0;
+
+    if (last - first + 1 < needle.count)
+        return 0;
+
+    LuauStorage* haystack = NULL;
+    LuauStorage* pins = NULL;
+    if (bytewiseblocks(L, container, needle, &haystack, &pins))
+        return findbytewise(haystack, pins, first, last);
 
     LuauStorage* storage = luaR_storage(container);
     if (!storage)
@@ -3173,7 +3360,7 @@ static int containercount(lua_State* L, LuauObject* container)
 static int containerstartswith(lua_State* L, LuauObject* container)
 {
     NewEntries needle = sameclassentries(L, container, 2);
-    lua_pushboolean(L, uint32_t(needle.count) <= countof(container) && needleat(L, container, 0, needle));
+    lua_pushboolean(L, uint32_t(needle.count) <= countof(container) && needlematchesat(L, container, 0, needle));
     return 1;
 }
 
@@ -3183,7 +3370,7 @@ static int containerendswith(lua_State* L, LuauObject* container)
 {
     NewEntries needle = sameclassentries(L, container, 2);
     uint32_t count = countof(container);
-    lua_pushboolean(L, uint32_t(needle.count) <= count && needleat(L, container, count - uint32_t(needle.count), needle));
+    lua_pushboolean(L, uint32_t(needle.count) <= count && needlematchesat(L, container, count - uint32_t(needle.count), needle));
     return 1;
 }
 
@@ -3192,7 +3379,7 @@ static int containerendswith(lua_State* L, LuauObject* container)
 static int containerequals(lua_State* L, LuauObject* container)
 {
     NewEntries needle = sameclassentries(L, container, 2);
-    lua_pushboolean(L, uint32_t(needle.count) == countof(container) && needleat(L, container, 0, needle));
+    lua_pushboolean(L, uint32_t(needle.count) == countof(container) && needlematchesat(L, container, 0, needle));
     return 1;
 }
 
