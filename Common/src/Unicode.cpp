@@ -153,6 +153,8 @@ size_t findInvalidUtf8(const char* data, size_t size)
     return size;
 }
 
+#ifndef LUWU_NO_FULL_UNICODE
+
 // The codepoint ending at data[pos - 1], moving pos to its start. An invalid byte gives -1 and moves pos back one.
 static int32_t decodeUtf8Before(const char* data, size_t& pos)
 {
@@ -527,6 +529,26 @@ void casefold(std::string& out, const char* data, size_t size, CaseLocale locale
     mapCase(out, data, size, locale, CaseMapping::Fold);
 }
 
+#else
+
+// A build without full Unicode has no case tables. Callers check kFullUnicode first, so these only keep the build linking.
+void lowercase(std::string& out, const char* data, size_t size, CaseLocale locale)
+{
+    out.append(data, size);
+}
+
+void uppercase(std::string& out, const char* data, size_t size, CaseLocale locale)
+{
+    out.append(data, size);
+}
+
+void casefold(std::string& out, const char* data, size_t size, CaseLocale locale)
+{
+    out.append(data, size);
+}
+
+#endif
+
 // The values of the low four bits of graphemeProperties, in the order generate.luwu writes them.
 enum GraphemeBreak : uint8_t
 {
@@ -661,6 +683,175 @@ size_t nextGraphemeBoundary(const char* data, size_t size, size_t pos)
         pos = next;
     }
     return pos;
+}
+
+#ifndef LUWU_NO_FULL_UNICODE
+
+// The values of the low five bits of wordProperties, in the order generate.luwu writes them.
+enum WordBreak : uint8_t
+{
+    WordOther,
+    WordCR,
+    WordLF,
+    WordNewline,
+    WordExtend,
+    WordZWJ,
+    WordRegionalIndicator,
+    WordFormat,
+    WordKatakana,
+    WordHebrewLetter,
+    WordALetter,
+    WordSingleQuote,
+    WordDoubleQuote,
+    WordMidNumLet,
+    WordMidLetter,
+    WordMidNum,
+    WordNumeric,
+    WordExtendNumLet,
+    WordWSegSpace,
+};
+
+const uint8_t kWordBreakMask = 31;
+const uint8_t kWordLetterOrNumber = 32;
+
+static WordBreak wordBreakAt(const char* data, size_t size, size_t& pos)
+{
+    int32_t codepoint = decodeUtf8(data, size, pos);
+    return codepoint < 0 ? WordOther : WordBreak(wordProperties(codepoint) & kWordBreakMask);
+}
+
+static bool isNewlineBreak(WordBreak value)
+{
+    return value == WordNewline || value == WordCR || value == WordLF;
+}
+
+// WB4: characters that join the one before them, so the rules after WB4 skip them
+static bool isWordIgnored(WordBreak value)
+{
+    return value == WordExtend || value == WordFormat || value == WordZWJ;
+}
+
+// AHLetter in UAX #29
+static bool isWordLetter(WordBreak value)
+{
+    return value == WordALetter || value == WordHebrewLetter;
+}
+
+// MidLetter or MidNumLetQ, which WB6 and WB7 allow between letters
+static bool isMidLetter(WordBreak value)
+{
+    return value == WordMidLetter || value == WordMidNumLet || value == WordSingleQuote;
+}
+
+// MidNum or MidNumLetQ, which WB11 and WB12 allow between numbers
+static bool isMidNumber(WordBreak value)
+{
+    return value == WordMidNum || value == WordMidNumLet || value == WordSingleQuote;
+}
+
+// The word break property of the first character from byte `pos` on that WB4 doesn't skip, or WordOther at the end
+static WordBreak nextUnignoredWordBreak(const char* data, size_t size, size_t pos)
+{
+    while (pos < size)
+    {
+        WordBreak value = wordBreakAt(data, size, pos);
+        if (!isWordIgnored(value))
+            return value;
+    }
+    return WordOther;
+}
+
+// Whether the rules from WB5 on put a boundary between `left` and `right`. `beforeLeft` is the character before `left`
+// and `afterRight` the one after `right`, both skipping what WB4 skips, and `regionalIndicators` counts the regional
+// indicators in a row that end with `left`.
+static bool isWordBoundary(WordBreak beforeLeft, WordBreak left, WordBreak right, WordBreak afterRight, int regionalIndicators)
+{
+    if (isWordLetter(left) && isWordLetter(right)) // WB5
+        return false;
+    if (isWordLetter(left) && isMidLetter(right) && isWordLetter(afterRight)) // WB6
+        return false;
+    if (isWordLetter(beforeLeft) && isMidLetter(left) && isWordLetter(right)) // WB7
+        return false;
+    if (left == WordHebrewLetter && right == WordSingleQuote) // WB7a
+        return false;
+    if (left == WordHebrewLetter && right == WordDoubleQuote && afterRight == WordHebrewLetter) // WB7b
+        return false;
+    if (beforeLeft == WordHebrewLetter && left == WordDoubleQuote && right == WordHebrewLetter) // WB7c
+        return false;
+
+    bool leftAlphanumeric = isWordLetter(left) || left == WordNumeric;
+    bool rightAlphanumeric = isWordLetter(right) || right == WordNumeric;
+    if (leftAlphanumeric && rightAlphanumeric) // WB8, WB9, WB10
+        return false;
+    if (beforeLeft == WordNumeric && isMidNumber(left) && right == WordNumeric) // WB11
+        return false;
+    if (left == WordNumeric && isMidNumber(right) && afterRight == WordNumeric) // WB12
+        return false;
+    if (left == WordKatakana && right == WordKatakana) // WB13
+        return false;
+    if ((leftAlphanumeric || left == WordKatakana || left == WordExtendNumLet) && right == WordExtendNumLet) // WB13a
+        return false;
+    if (left == WordExtendNumLet && (rightAlphanumeric || right == WordKatakana)) // WB13b
+        return false;
+    if (left == WordRegionalIndicator && right == WordRegionalIndicator && regionalIndicators % 2 == 1) // WB15, WB16
+        return false;
+    return true; // WB999
+}
+
+size_t nextWordBoundary(const char* data, size_t size, size_t pos)
+{
+    if (pos >= size)
+        return size;
+
+    WordBreak previous = wordBreakAt(data, size, pos);
+    WordBreak left = previous;
+    WordBreak beforeLeft = WordOther;
+    int regionalIndicators = previous == WordRegionalIndicator ? 1 : 0;
+
+    while (pos < size)
+    {
+        size_t next = pos;
+        int32_t codepoint = decodeUtf8(data, size, next);
+        WordBreak right = codepoint < 0 ? WordOther : WordBreak(wordProperties(codepoint) & kWordBreakMask);
+
+        bool joins = false;
+        if (previous == WordCR && right == WordLF) // WB3
+            joins = true;
+        else if (isNewlineBreak(previous) || isNewlineBreak(right)) // WB3a, WB3b
+            joins = false;
+        else if (previous == WordZWJ && codepoint >= 0 && (graphemeProperties(codepoint) & kExtendedPictographic)) // WB3c
+            joins = true;
+        else if (previous == WordWSegSpace && right == WordWSegSpace) // WB3d
+            joins = true;
+        else if (isWordIgnored(right)) // WB4
+            joins = true;
+        else
+            joins = !isWordBoundary(beforeLeft, left, right, nextUnignoredWordBreak(data, size, next), regionalIndicators);
+
+        if (!joins)
+            break;
+
+        if (!isWordIgnored(right))
+        {
+            regionalIndicators = right == WordRegionalIndicator ? regionalIndicators + 1 : 0;
+            beforeLeft = left;
+            left = right;
+        }
+        previous = right;
+        pos = next;
+    }
+    return pos;
+}
+
+bool isWordLike(const char* data, size_t size)
+{
+    for (size_t pos = 0; pos < size;)
+    {
+        int32_t codepoint = decodeUtf8(data, size, pos);
+        if (codepoint >= 0 && (wordProperties(codepoint) & kWordLetterOrNumber))
+            return true;
+    }
+    return false;
 }
 
 const int32_t kHangulSyllableBase = 0xAC00;
@@ -1040,6 +1231,32 @@ void normalize(std::string& out, const char* data, size_t size, NormalizationFor
 
     out.append(data + copied, size - copied);
 }
+
+#else
+
+// A build without full Unicode has no word break or normalization tables. Callers check kFullUnicode first, so these
+// only keep the build linking.
+size_t nextWordBoundary(const char* data, size_t size, size_t pos)
+{
+    return size;
+}
+
+bool isWordLike(const char* data, size_t size)
+{
+    return false;
+}
+
+bool isNormalized(const char* data, size_t size, NormalizationForm form)
+{
+    return true;
+}
+
+void normalize(std::string& out, const char* data, size_t size, NormalizationForm form)
+{
+    out.append(data, size);
+}
+
+#endif
 
 // The length of the encoding's byte order mark when the text starts with it, and 0 otherwise.
 static size_t bomSize(const char* data, size_t size, Encoding encoding)

@@ -26,7 +26,7 @@
 #include <string.h>
 
 LUAU_FASTFLAG(DebugLuwuIntegers)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 // Luwu collections: the `collections` library, builtin classes written in C++ (luaR_newnativeclass). Each method
 // checks its receiver against the class in global_State::builtinclasses, then reads the object's fields by offset.
@@ -6848,7 +6848,7 @@ int luaopen_collections(lua_State* L)
     addclass(L, LUWU_BUILTIN_VECDEQUE, "VecDeque", "vecdeque", kVecDequeMembers, vecdequeinit);
     addclass(L, LUWU_BUILTIN_GROUPS, "Groups", "groups", kGroupsMembers, groupsinit);
     // Luwu Text needs `u8` integers for its bytes and the Unicode text functions for its case and grapheme methods
-    if (FFlag::DebugLuwuIntegers && FFlag::LuwuUnicodeText)
+    if (FFlag::DebugLuwuIntegers && FFlag::DebugLuwuUnicodeText)
     {
         addclass(L, LUWU_BUILTIN_TEXT, "Text", "text", kTextMembers, textinit);
 

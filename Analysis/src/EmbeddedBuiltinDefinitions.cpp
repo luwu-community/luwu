@@ -5,7 +5,7 @@
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
@@ -973,7 +973,7 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
 
     result += kBuiltinDefinitionDebugSrc;
     result += kBuiltinDefinitionUtf8SrcCore;
-    if (FFlag::LuwuUnicodeText)
+    if (FFlag::DebugLuwuUnicodeText)
         result += kBuiltinDefinitionUtf8SrcUnicode;
     result += kBuiltinDefinitionUtf8SrcClose;
     result += kBuiltinDefinitionBufferSrcCore;
@@ -1468,7 +1468,7 @@ std::string getCollectionsDefinitionSource()
     }
 
     // Luwu Text needs `u8` integers for its bytes and the Unicode text functions for its case and grapheme methods
-    if (integerLibraryEnabled() && FFlag::LuwuUnicodeText)
+    if (integerLibraryEnabled() && FFlag::DebugLuwuUnicodeText)
     {
         const std::string library = "declare collections: {\n";
         size_t at = source.find(library);

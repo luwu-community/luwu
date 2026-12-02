@@ -81,11 +81,11 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuBundles)
 
 // Luwu Unicode text handling: string.lowercase, uppercase, casefold, encoding, transcode, textsub and textlen, and
 // utf8.graphemes, normalize, sub and reverse. In progress, and off means the libraries are exactly upstream's.
-LUAU_FASTFLAGVARIABLE(LuwuUnicodeText)
+LUAU_FASTFLAGVARIABLE(DebugLuwuUnicodeText)
 
 // Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): names in .luwu files may use XID_Start and XID_Continue
 // characters and are normalized to NFC. In progress; off, a non-ASCII name is a syntax error as upstream.
-LUAU_FASTFLAGVARIABLE(LuwuUnicodeIdentifiers)
+LUAU_FASTFLAGVARIABLE(DebugLuwuUnicodeIdentifiers)
 
 // Luwu: hashes strings longer than 16 bytes with Luau::fastStringHash (Luau/StringHash.h) instead of upstream's hash, in
 // the VM and in the slot hints the compiler writes into bytecode. A VM reads it once when it's created. Turning it off

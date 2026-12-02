@@ -9,7 +9,7 @@
 
 using namespace Luau;
 
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
@@ -576,7 +576,7 @@ TEST_CASE_FIXTURE(IntegersFixture, "collections_text_is_typed_from_its_declarati
 {
     ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
     ScopedFastFlag traits{FFlag::LuwuTraits, true};
-    ScopedFastFlag unicode{FFlag::LuwuUnicodeText, true};
+    ScopedFastFlag unicode{FFlag::DebugLuwuUnicodeText, true};
 
     CheckResult result = check(R"(
 local text = collections.Text("héllo", 0x21)

@@ -94,3 +94,8 @@ void luaU_pushstdstring(lua_State* L, const std::string& text)
 {
     lua_pushlstring(L, text.data(), text.size());
 }
+
+l_noret luaU_nofullunicode(lua_State* L, const char* function)
+{
+    luaL_error(L, "%s needs Unicode tables that this build of Luwu leaves out (it was built with LUWU_NO_FULL_UNICODE)", function);
+}

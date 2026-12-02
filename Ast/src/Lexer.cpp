@@ -797,9 +797,10 @@ std::pair<AstName, Lexeme::Type> Lexer::readName()
     const char* name = &buffer[startOffset];
     size_t length = offset - startOffset;
 
-    // Names are NFC, so the same name typed with a precomposed letter or with a combining mark is one name
+    // Names are NFC, so the same name typed with a precomposed letter or with a combining mark is one name. A build
+    // without full Unicode has no normalization tables and keeps names as written.
     std::string normalized;
-    if (!ascii && !Unicode::isNormalized(name, length, Unicode::NormalizationForm::Nfc))
+    if (!ascii && Unicode::kFullUnicode && !Unicode::isNormalized(name, length, Unicode::NormalizationForm::Nfc))
     {
         Unicode::normalize(normalized, name, length, Unicode::NormalizationForm::Nfc);
         name = normalized.data();

@@ -15,7 +15,7 @@
 #include <stdio.h>
 
 LUAU_FASTFLAG(LuwuStringExtensions)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 // macro to `unsign' a character
 #define uchar(c) ((unsigned char)(c))
@@ -1609,7 +1609,12 @@ static int mapasciicase(lua_State* L, const char* text, size_t length, bool uppe
     return 1;
 }
 
-static int mapcase(lua_State* L, CaseFunction map, bool upper)
+static int mapcase(
+    lua_State* L,
+    CaseFunction map,
+    const char* name,
+    bool upper
+)
 {
     size_t length;
     bool ascii;
@@ -1617,6 +1622,8 @@ static int mapcase(lua_State* L, CaseFunction map, bool upper)
     Luau::Unicode::CaseLocale locale = luaU_optcaselocale(L, 2);
     if (ascii && locale == Luau::Unicode::CaseLocale::Default)
         return mapasciicase(L, text, length, upper);
+    if (!Luau::Unicode::kFullUnicode)
+        luaU_nofullunicode(L, name);
 
     std::string result;
     map(result, text, length, locale);
@@ -1626,17 +1633,17 @@ static int mapcase(lua_State* L, CaseFunction map, bool upper)
 
 static int str_lowercase(lua_State* L)
 {
-    return mapcase(L, Luau::Unicode::lowercase, /* upper */ false);
+    return mapcase(L, Luau::Unicode::lowercase, "string.lowercase", /* upper */ false);
 }
 
 static int str_uppercase(lua_State* L)
 {
-    return mapcase(L, Luau::Unicode::uppercase, /* upper */ true);
+    return mapcase(L, Luau::Unicode::uppercase, "string.uppercase", /* upper */ true);
 }
 
 static int str_casefold(lua_State* L)
 {
-    return mapcase(L, Luau::Unicode::casefold, /* upper */ false);
+    return mapcase(L, Luau::Unicode::casefold, "string.casefold", /* upper */ false);
 }
 
 // The names string.encoding returns and string.transcode takes, in the order of Luau::Unicode::Encoding.
@@ -2348,7 +2355,7 @@ int luaopen_string(lua_State* L)
     luaL_register(L, LUA_STRLIBNAME, strlib);
     if (FFlag::LuwuStringExtensions)
         luaL_register(L, NULL, strlibextensions);
-    if (FFlag::LuwuUnicodeText)
+    if (FFlag::DebugLuwuUnicodeText)
         luaL_register(L, NULL, strlibunicode);
     createmetatable(L);
 

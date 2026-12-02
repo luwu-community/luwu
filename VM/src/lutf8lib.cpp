@@ -6,7 +6,7 @@
 #include "lstate.h"
 #include "lunicode.h"
 
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 #define MAXUNICODE 0x10FFFF
 
@@ -327,7 +327,14 @@ static int utf8_normalize(lua_State* L)
 
     // text that's already normalized is returned as it is, so normalize(s) == s is a cheap check. ASCII is in every
     // form.
-    if (ascii || Luau::Unicode::isNormalized(text, length, form))
+    if (ascii)
+    {
+        lua_settop(L, 1);
+        return 1;
+    }
+    if (!Luau::Unicode::kFullUnicode)
+        luaU_nofullunicode(L, "utf8.normalize");
+    if (Luau::Unicode::isNormalized(text, length, form))
     {
         lua_settop(L, 1);
         return 1;
@@ -446,7 +453,7 @@ int luaopen_utf8(lua_State* L)
     lua_pushlstring(L, UTF8PATT, sizeof(UTF8PATT) / sizeof(char) - 1);
     lua_setfield(L, -2, "charpattern");
 
-    if (FFlag::LuwuUnicodeText)
+    if (FFlag::DebugLuwuUnicodeText)
     {
         luaL_register(L, NULL, unicodefuncs);
         lua_pushstring(L, Luau::Unicode::version());

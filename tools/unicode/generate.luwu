@@ -8,9 +8,10 @@
     ```
 
     The folder needs UnicodeData.txt, SpecialCasing.txt, CaseFolding.txt, DerivedCoreProperties.txt, PropList.txt,
-    DerivedNormalizationProps.txt, GraphemeBreakProperty.txt and emoji-data.txt, all from
-    https://www.unicode.org/Public/<version>/ucd/ (GraphemeBreakProperty.txt is in `auxiliary/`, emoji-data.txt in
-    `emoji/`). The tests also read GraphemeBreakTest.txt and NormalizationTest.txt from there.
+    DerivedNormalizationProps.txt, GraphemeBreakProperty.txt, WordBreakProperty.txt and emoji-data.txt, all from
+    https://www.unicode.org/Public/<version>/ucd/ (GraphemeBreakProperty.txt and WordBreakProperty.txt are in
+    `auxiliary/`, emoji-data.txt in `emoji/`). The tests also read GraphemeBreakTest.txt, WordBreakTest.txt and
+    NormalizationTest.txt from there.
 ]=]
 
 const fs = require("@std/fs")
@@ -209,6 +210,57 @@ const function grapheme_table(): PropertyTable
     end)
 end
 
+--[=[
+    The word break property of every codepoint in the low five bits, and bit 6 for a letter or number: Alphabetic or a
+    general category of Nd, Nl or No. A segment holding a letter or number is a word.
+]=]
+const function word_table(characters: ucd.PropertyMap<ucd.CharacterData>): PropertyTable
+    const break_property = ucd.values(ucd_file("WordBreakProperty.txt"))
+    const alphabetic = ucd.property(ucd_file("DerivedCoreProperties.txt"), "Alphabetic")
+
+    -- the values of `WordBreak` in Unicode.cpp
+    const BREAK_VALUES: { [string]: number? } = {
+        CR = 1,
+        LF = 2,
+        Newline = 3,
+        Extend = 4,
+        ZWJ = 5,
+        Regional_Indicator = 6,
+        Format = 7,
+        Katakana = 8,
+        Hebrew_Letter = 9,
+        ALetter = 10,
+        Single_Quote = 11,
+        Double_Quote = 12,
+        MidNumLet = 13,
+        MidLetter = 14,
+        MidNum = 15,
+        Numeric = 16,
+        ExtendNumLet = 17,
+        WSegSpace = 18,
+    }
+    const NUMBER_CATEGORIES: { [string]: boolean? } = {
+        Nd = true,
+        Nl = true,
+        No = true,
+    }
+
+    const function is_letter_or_number(code: number): boolean
+        if alphabetic[code] then
+            return true
+        end
+
+        const character = characters[code]
+        return character ~= nil and NUMBER_CATEGORIES[character.general_category] == true
+    end
+
+    const limit = math.max(limit_of(break_property), limit_of(alphabetic))
+    return PropertyTable("wordProperties", limit, function(code)
+        const break_value = BREAK_VALUES[break_property[code] or ""] or 0
+        return break_value + (if is_letter_or_number(code) then 32 else 0)
+    end)
+end
+
 --- Two codepoints that compose into `composite`.
 type CompositionPair = {
     first: number,
@@ -376,14 +428,28 @@ const case_records_cpp, case_index = case_tables(characters, sequences)
 const graphemes = grapheme_table()
 const normalization = normalization_tables(characters, sequences)
 const identifiers = identifier_table()
+const words = word_table(characters)
 
-const lookups = {
-    case_index,
+--- The lookups every build has: Text positions and the lexer need them.
+const core_lookups = {
     graphemes,
+    identifiers,
+}
+
+--- The lookups a build with LUWU_NO_FULL_UNICODE leaves out.
+const full_lookups = {
+    case_index,
     normalization.properties,
     normalization.canonical,
     normalization.compatibility,
-    identifiers,
+    words,
+}
+
+--- Every lookup, for the header and the size report.
+const lookups = {
+    for _, group in { core_lookups, full_lookups }
+        for _, lookup in group
+            give lookup
 }
 
 const GENERATED_NOTICE = table.concat({
@@ -400,6 +466,10 @@ const source = table.concat({
     "namespace Unicode",
     "{",
     "",
+    table.concat({ for _, lookup in core_lookups give lookup:definitions() }, "\n\n"),
+    "",
+    "#ifndef LUWU_NO_FULL_UNICODE",
+    "",
     case_records_cpp,
     "",
     "const uint32_t kSequences[] = {",
@@ -410,7 +480,9 @@ const source = table.concat({
     "",
     normalization.first_not_yes_cpp,
     "",
-    table.concat({ for _, lookup in lookups give lookup:definitions() }, "\n\n"),
+    table.concat({ for _, lookup in full_lookups give lookup:definitions() }, "\n\n"),
+    "",
+    "#endif",
     "",
     "} // namespace Unicode",
     "} // namespace Luau",

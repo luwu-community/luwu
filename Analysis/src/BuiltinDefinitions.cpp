@@ -37,7 +37,7 @@
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuStringExtensions)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuBufferBatched)
 
@@ -2247,7 +2247,7 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
         )};
     }
 
-    if (FFlag::LuwuUnicodeText)
+    if (FFlag::DebugLuwuUnicodeText)
     {
         // Luwu Unicode text handling: case mapping takes an optional locale, and encoding names are string singletons.
         auto singletons = [&](std::initializer_list<const char*> names)
@@ -2285,7 +2285,7 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
 
     // Luwu Text: `s:text()` gives a `collections.Text`. The collections library declares that class after this table is
     // made, so the call reads it from the calling module's scope (MagicStringText).
-    if (collectionsLibraryEnabled() && integerLibraryEnabled() && FFlag::LuwuUnicodeText)
+    if (collectionsLibraryEnabled() && integerLibraryEnabled() && FFlag::DebugLuwuUnicodeText)
     {
         TypeId textFunc = makeFunction(*arena, stringType, {}, {}, {}, {}, {builtinTypes->unknownType}, /* checked */ true);
         attachMagicFunction(textFunc, std::make_shared<MagicStringText>());

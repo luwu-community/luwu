@@ -24,7 +24,7 @@ LUAU_FASTINTVARIABLE(LuauTypeLengthLimit, 1000)
 LUAU_FASTINTVARIABLE(LuauParseErrorLimit, 100)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
-LUAU_FASTFLAG(LuwuUnicodeIdentifiers)
+LUAU_FASTFLAG(DebugLuwuUnicodeIdentifiers)
 
 // Warning: If you are introducing new syntax, ensure that it is behind a separate
 // flag so that we don't break production games by reverting syntax changes.
@@ -202,7 +202,7 @@ const LuwuFeature kDotTableFeature{"'.{...}' table constructors", /* plural= */ 
 const char* const kDotTableMissingBraceError = "Expected '{' after '.': '.{x, y}' builds a table from the locals 'x' and 'y'";
 const char* const kDotTableFieldError = "Fields in '.{...}' are names or 'key = value'; use '{...}' for list items and '[key]' fields";
 const LuwuFeature kOctalLiteralsFeature{"octal number literals", /* plural= */ true, "LuwuOctalLiterals"};
-const LuwuFeature kUnicodeNamesFeature{"Unicode names", /* plural= */ true, "LuwuUnicodeIdentifiers"};
+const LuwuFeature kUnicodeNamesFeature{"Unicode names", /* plural= */ true, "DebugLuwuUnicodeIdentifiers"};
 
 // Luwu Classes (rfcs/classes): class members may not be named after the keywords that appear in the
 // class header or in front of a member. This keeps those positions unambiguous, and leaves room to give
@@ -924,7 +924,7 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
 
     // required for lookahead() to work across a comment boundary and for nextLexeme() to work when captureComments is false
     lexer.setSkipComments(true);
-    lexer.setUnicodeNames(FFlag::LuwuUnicodeIdentifiers);
+    lexer.setUnicodeNames(FFlag::DebugLuwuUnicodeIdentifiers);
 
     // read first lexeme (any hot comments get .header = true)
     LUAU_ASSERT(hotcommentHeader);
@@ -16188,7 +16188,7 @@ LUAU_NOINLINE void Parser::reportNameError(const char* context)
     bool unicodeName = current.type == Lexeme::BrokenUnicode && Unicode::isIdentifierStart(int32_t(current.codepoint));
     if (unicodeName)
     {
-        checkLuwuFeature(current.location, kUnicodeNamesFeature, FFlag::LuwuUnicodeIdentifiers);
+        checkLuwuFeature(current.location, kUnicodeNamesFeature, FFlag::DebugLuwuUnicodeIdentifiers);
         return;
     }
 
@@ -16389,7 +16389,7 @@ void Parser::nextLexeme()
 
     // Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): the lexer reads Unicode names in every module, so a Luau
     // module gets the Luwu-only error instead of an unexpected character
-    bool unicodeNameInLuau = type == Lexeme::Name && options.language != Language::Luwu && FFlag::LuwuUnicodeIdentifiers;
+    bool unicodeNameInLuau = type == Lexeme::Name && options.language != Language::Luwu && FFlag::DebugLuwuUnicodeIdentifiers;
     if (unicodeNameInLuau && hasNonAsciiByte(lexer.current().name))
         checkLuwuFeature(lexer.current().location, kUnicodeNamesFeature, true);
 }

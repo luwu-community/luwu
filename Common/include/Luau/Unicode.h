@@ -44,8 +44,23 @@ void lowercase(std::string& out, const char* data, size_t size, CaseLocale local
 void uppercase(std::string& out, const char* data, size_t size, CaseLocale locale);
 void casefold(std::string& out, const char* data, size_t size, CaseLocale locale);
 
+// Whether this build has the case mapping, normalization and word break tables. An embedder that builds with
+// LUWU_NO_FULL_UNICODE leaves them out to save about 120 KB: the functions that need them then copy their input and the
+// libraries raise instead of calling them. Graphemes, identifiers, UTF-8 and encodings work in every build.
+#ifdef LUWU_NO_FULL_UNICODE
+constexpr bool kFullUnicode = false;
+#else
+constexpr bool kFullUnicode = true;
+#endif
+
 // The end of the extended grapheme cluster starting at data[pos], following UAX #29. The text must be valid UTF-8.
 size_t nextGraphemeBoundary(const char* data, size_t size, size_t pos);
+
+// The end of the word segment starting at data[pos], following UAX #29's word boundaries. Spaces and punctuation are
+// segments too. The text must be valid UTF-8.
+size_t nextWordBoundary(const char* data, size_t size, size_t pos);
+// Whether a word segment holds a letter or a number, which makes it a word rather than spaces or punctuation
+bool isWordLike(const char* data, size_t size);
 
 enum class NormalizationForm
 {

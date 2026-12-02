@@ -107,7 +107,7 @@ LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuTableDiscard)
 LUAU_FASTFLAG(LuwuStringExtensions)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuauUdataMetatablePinned)
 LUAU_FASTFLAG(LuauGcTraceUdata)
 LUAU_FASTFLAG(LuwuDefaultArguments)
@@ -1466,14 +1466,14 @@ TEST_CASE("StringExtensions")
 
 TEST_CASE("UnicodeText")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
 
     runConformance("unicode_text.luau");
 }
 
 TEST_CASE("UnicodeTextFlagDisabled")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, false};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, false};
 
     lua_State* L = luaL_newstate();
     luaL_openlibs(L);
@@ -1563,6 +1563,48 @@ TEST_CASE("UnicodeGraphemeBreakTest")
         INFO(fields[0]);
         CHECK(boundaries == expected);
     }
+}
+
+TEST_CASE("UnicodeWordBreakTest")
+{
+    for (const std::vector<std::string>& fields : readUnicodeTestFile("unicode/WordBreakTest.txt", '\t'))
+    {
+        std::istringstream tokens(fields[0]);
+        std::string token;
+        std::string text;
+        std::vector<size_t> expected;
+        while (tokens >> token)
+        {
+            if (token == "\xC3\xB7" && !text.empty())
+                expected.push_back(text.size());
+            else if (token != "\xC3\xB7" && token != "\xC3\x97")
+                Luau::Unicode::appendUtf8(text, int32_t(std::stoul(token, nullptr, 16)));
+        }
+
+        std::vector<size_t> boundaries;
+        for (size_t pos = 0; pos < text.size();)
+        {
+            pos = Luau::Unicode::nextWordBoundary(text.data(), text.size(), pos);
+            boundaries.push_back(pos);
+        }
+        INFO(fields[0]);
+        CHECK(boundaries == expected);
+    }
+}
+
+TEST_CASE("UnicodeWordLike")
+{
+    auto wordLike = [](const char* text)
+    {
+        return Luau::Unicode::isWordLike(text, strlen(text));
+    };
+
+    CHECK(wordLike("can't"));
+    CHECK(wordLike("3.14"));
+    CHECK(wordLike("\xE6\x97\xA5")); // 日
+    CHECK(!wordLike(" "));
+    CHECK(!wordLike(","));
+    CHECK(!wordLike("\xF0\x9F\x90\xB1")); // 🐱
 }
 
 TEST_CASE("UnicodeNormalizationTest")
@@ -5419,7 +5461,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuauIntegerType2, true},
         {FFlag::DebugLuwuIntegers, true},
-        {FFlag::LuwuUnicodeText, true},
+        {FFlag::DebugLuwuUnicodeText, true},
     };
 
     Luau::NullFileResolver fileResolver;
@@ -5502,7 +5544,7 @@ TEST_CASE("Text")
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuIntegers, true},
-        {FFlag::LuwuUnicodeText, true},
+        {FFlag::DebugLuwuUnicodeText, true},
         {FFlag::LuwuDestructuring, true},
     };
 
@@ -9544,7 +9586,7 @@ TEST_CASE("TextHostCApi")
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuIntegers, true},
-        {FFlag::LuwuUnicodeText, true},
+        {FFlag::DebugLuwuUnicodeText, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);

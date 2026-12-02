@@ -1,6 +1,6 @@
 --!strict
 -- Nanoseconds per call of the Unicode text functions on the short strings real code passes them: names, tags, file
--- names and chat lines. Run it from this folder with LuwuUnicodeText on:
+-- names and chat lines. Run it from this folder with DebugLuwuUnicodeText on:
 --
 --     luwu --fflags=true short.luau
 --

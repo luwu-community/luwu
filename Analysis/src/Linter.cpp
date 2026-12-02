@@ -42,7 +42,7 @@ LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 namespace Luau
 {
@@ -3793,7 +3793,7 @@ private:
     bool reportsLuwuStringDeprecations() const
     {
         bool luwuFile = !context->module || context->module->language == Language::Luwu;
-        return FFlag::LuwuUnicodeText && luwuFile;
+        return FFlag::DebugLuwuUnicodeText && luwuFile;
     }
 
     // Whether the expression reads a function from the string library, as `string.name` or as a method on a string.

@@ -27,7 +27,8 @@ LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
-LUAU_FASTFLAG(LuwuUnicodeIdentifiers)
+LUAU_FASTFLAG(DebugLuwuUnicodeIdentifiers)
+LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuIfLocal)
@@ -2517,7 +2518,7 @@ TEST_CASE_FIXTURE(Fixture, "default_arguments_are_gated")
 
 TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names")
 {
-    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, true};
+    ScopedFastFlag unicodeNames{FFlag::DebugLuwuUnicodeIdentifiers, true};
 
     AstStatBlock* block = parse(R"(
 local größe = 12
@@ -2536,7 +2537,7 @@ print(point.ÿ, größe, 名前, Δt2)
 
 TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_are_nfc")
 {
-    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, true};
+    ScopedFastFlag unicodeNames{FFlag::DebugLuwuUnicodeIdentifiers, true};
 
     // the first name is e followed by U+0301, the second U+00E9
     AstStatBlock* block = parse("local cafe\xCC\x81 = 1\nprint(caf\xC3\xA9)");
@@ -2559,7 +2560,7 @@ TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_are_nfc")
 
 TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_reject_symbols")
 {
-    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, true};
+    ScopedFastFlag unicodeNames{FFlag::DebugLuwuUnicodeIdentifiers, true};
 
     // emoji aren't XID_Start, and digits of other scripts can't start a name
     CHECK_FALSE(tryParse("local 🙂 = 1").errors.empty());
@@ -2569,7 +2570,7 @@ TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_reject_symbols")
 
 TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_in_a_luau_module")
 {
-    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, true};
+    ScopedFastFlag unicodeNames{FFlag::DebugLuwuUnicodeIdentifiers, true};
 
     ParseOptions runtime;
     runtime.language = Language::Luau;
@@ -2581,7 +2582,7 @@ TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_in_a_luau_module")
 
 TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_flag_off")
 {
-    ScopedFastFlag unicodeNames{FFlag::LuwuUnicodeIdentifiers, false};
+    ScopedFastFlag unicodeNames{FFlag::DebugLuwuUnicodeIdentifiers, false};
 
     ParseResult result = tryParse("local größe = 12");
     CHECK_FALSE(result.errors.empty());
