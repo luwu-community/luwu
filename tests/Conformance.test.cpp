@@ -91,7 +91,7 @@ LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuauAutoStack)
 LUAU_FASTFLAG(LuwuTableDiscard)
 LUAU_FASTFLAG(LuwuStringExtensions)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuauUdataMetatablePinned)
 LUAU_FASTFLAG(LuauGcTraceUdata)
 LUAU_DYNAMIC_FASTFLAG(LuauGcTableStepFix)
@@ -1373,14 +1373,14 @@ TEST_CASE("StringExtensions")
 
 TEST_CASE("UnicodeText")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
 
     runConformance("unicode_text.luau");
 }
 
 TEST_CASE("UnicodeTextFlagDisabled")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, false};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, false};
 
     lua_State* L = luaL_newstate();
     luaL_openlibs(L);

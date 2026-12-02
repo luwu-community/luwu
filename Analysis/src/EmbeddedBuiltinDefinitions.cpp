@@ -4,7 +4,7 @@
 LUAU_FASTFLAG(LuauIntegerLibrary)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauUdtfTypeIsSubtypeOf)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
@@ -409,7 +409,7 @@ std::string getBuiltinDefinitionSource()
 
     result += kBuiltinDefinitionDebugSrc;
     result += kBuiltinDefinitionUtf8SrcCore;
-    if (FFlag::LuwuUnicodeText)
+    if (FFlag::DebugLuwuUnicodeText)
         result += kBuiltinDefinitionUtf8SrcUnicode;
     result += kBuiltinDefinitionUtf8SrcClose;
     result += kBuiltinDefinitionBufferSrcCore;

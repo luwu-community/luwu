@@ -32,7 +32,7 @@
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuStringExtensions)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 
 namespace Luau
@@ -1332,7 +1332,7 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
         )};
     }
 
-    if (FFlag::LuwuUnicodeText)
+    if (FFlag::DebugLuwuUnicodeText)
     {
         // Luwu Unicode text handling: case mapping takes an optional locale, and encoding names are string singletons.
         auto singletons = [&](std::initializer_list<const char*> names)

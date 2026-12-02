@@ -2,7 +2,7 @@
 
 Status: Proposed
 
-FFlag: LuwuUnicodeIdentifiers
+FFlag: DebugLuwuUnicodeIdentifiers
 
 ## Summary
 

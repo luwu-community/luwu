@@ -1,5 +1,5 @@
 --!strict
--- Luwu's side of the Unicode comparison with Python and Node. compare.luwu runs it with LuwuUnicodeText on, from a
+-- Luwu's side of the Unicode comparison with Python and Node. compare.luwu runs it with DebugLuwuUnicodeText on, from a
 -- folder where `samples` returns the lines of samples.txt.
 local samples: { string } = require("./samples")
 

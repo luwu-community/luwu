@@ -15,7 +15,7 @@ LUAU_FASTFLAG(LuauDeprecatedAttributeOnAnonymousFunctions)
 LUAU_FASTFLAG(LuauFunctionUnusedRecursiveLinting)
 LUAU_FASTFLAG(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuTableDiscard)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 using namespace Luau;
 
@@ -1794,7 +1794,7 @@ setfenv(h :: any, {})
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedApiLuwuStringFunctions")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
 
     LintResult result = lint(R"(
 local s = "ÉCOLE"
@@ -1812,7 +1812,7 @@ print(s:lowercase(), s:len())
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedApiLuwuStringFunctionsNotInLuau")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
 
     fileResolver.source["game/a"] = R"(
 local s = "ÉCOLE"
@@ -1826,7 +1826,7 @@ print(s:lower(), string.upper(s), s:reverse(), s:lower() == s:upper())
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedApiLuwuCaseComparison")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
 
     LintResult result = lint(R"(
 local a, b = "José", "JOSÉ"

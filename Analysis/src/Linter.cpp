@@ -24,7 +24,7 @@ LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAGVARIABLE(LuwuTableRemoveFootgunLint)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
 LUAU_FASTFLAG(LuwuNonePrimitive)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 namespace Luau
 {
@@ -2552,7 +2552,7 @@ private:
     bool reportsLuwuStringDeprecations() const
     {
         bool luwuFile = !context->module || context->module->language == Language::Luwu;
-        return FFlag::LuwuUnicodeText && luwuFile;
+        return FFlag::DebugLuwuUnicodeText && luwuFile;
     }
 
     // Whether the expression reads a function from the string library, as `string.name` or as a method on a string.

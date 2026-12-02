@@ -11,7 +11,7 @@
 #include <stdio.h>
 
 LUAU_FASTFLAG(LuwuStringExtensions)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 // macro to `unsign' a character
 #define uchar(c) ((unsigned char)(c))
@@ -2152,7 +2152,7 @@ int luaopen_string(lua_State* L)
     luaL_register(L, LUA_STRLIBNAME, strlib);
     if (FFlag::LuwuStringExtensions)
         luaL_register(L, NULL, strlibextensions);
-    if (FFlag::LuwuUnicodeText)
+    if (FFlag::DebugLuwuUnicodeText)
         luaL_register(L, NULL, strlibunicode);
     createmetatable(L);
 

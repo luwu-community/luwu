@@ -6,7 +6,7 @@
 #include "lstate.h"
 #include "lunicode.h"
 
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 #define MAXUNICODE 0x10FFFF
 
@@ -446,7 +446,7 @@ int luaopen_utf8(lua_State* L)
     lua_pushlstring(L, UTF8PATT, sizeof(UTF8PATT) / sizeof(char) - 1);
     lua_setfield(L, -2, "charpattern");
 
-    if (FFlag::LuwuUnicodeText)
+    if (FFlag::DebugLuwuUnicodeText)
     {
         luaL_register(L, NULL, unicodefuncs);
         lua_pushstring(L, Luau::Unicode::version());

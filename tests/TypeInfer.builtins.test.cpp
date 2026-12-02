@@ -13,7 +13,7 @@ using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuwuStringExtensions)
-LUAU_FASTFLAG(LuwuUnicodeText)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 TEST_SUITE_BEGIN("BuiltinTests");
 
@@ -1007,7 +1007,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_string_extensions")
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_unicode_text_functions")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
 
     CheckResult result = check(R"(
         local s = "ÉCOLE"
@@ -1045,7 +1045,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_unicode_text_functions")
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_unicode_text_typewriting")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
 
     const std::string before = "local s = \"ÉCOLE\"\n";
     const std::string after = "\nlocal after = s\nprint(after)\n";
@@ -1057,7 +1057,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_unicode_text_typewriting")
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "luwu_unicode_text_rejects_unknown_names")
 {
-    ScopedFastFlag unicodeText{FFlag::LuwuUnicodeText, true};
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
 
     CheckResult result = check(R"(
         local a = ("x"):lowercase("fr")
