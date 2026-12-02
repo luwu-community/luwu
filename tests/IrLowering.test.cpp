@@ -5622,7 +5622,7 @@ end
     CHECK_EQ(
         "\n" + getCodegenAssembly(source),
         R"(
-; function foo($arg0, $arg1, $arg2) line 2
+; function foo(zero, b1, b2) line 2
 bb_0:
   CHECK_TAG R0, tnumber, exit(entry)
   CHECK_TAG R1, tbuffer, exit(entry)
@@ -8583,7 +8583,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "CollectionLoopStepsInline")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
     ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
 
     // Luwu collections: a generic `for` over a `Vec` or `VecDeque` steps in the IR, a plain loop one entry at a time and
     // `v:groups(2)` two at a time when the loop has a variable for each. A table steps with FORGLOOP, and anything else
