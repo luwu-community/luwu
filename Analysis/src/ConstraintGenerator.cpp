@@ -501,6 +501,15 @@ static void findTailBranches(const AstStat* stat, const AstStatIf* chainHead, De
     {
         findTailBranches(repeat->body, nullptr, branches);
     }
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `match` without a catch-all arm
+    else if (const AstStatMatch* match = stat->as<AstStatMatch>())
+    {
+        for (const AstMatchArm& arm : match->arms)
+            findTailBranches(arm.body, nullptr, branches);
+
+        if (!matchesEveryValue(match->arms))
+            branches[match] = nullptr;
+    }
 }
 
 // Luwu exhaustive fallthrough: the locals a condition tests directly. A local only read through a field (`t.kind`) or
@@ -546,6 +555,18 @@ static std::vector<DefId> chainTestedLocals(const DataFlowGraph& dfg, const AstS
     }
 
     return tested;
+}
+
+// Luwu exhaustive fallthrough: the local a `match` statement's arms test
+static std::vector<DefId> matchSubjectDefs(const DataFlowGraph& dfg, const AstMatchSubject& subject)
+{
+    if (subject.declaration && subject.local)
+        return {dfg.getDef(subject.local)};
+
+    if (std::optional<DefId> def = subject.value ? dfg.getDefOptional(subject.value) : std::nullopt)
+        return {*def};
+
+    return {};
 }
 
 // The `require(...)` call that `local` is declared with by a statement of `block`, if it is
@@ -4302,6 +4323,142 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStat* stat)
     }
 }
 
+ConstraintGenerator::ResolvedAnnotation ConstraintGenerator::resolveLocalAnnotation(const ScopePtr& scope, AstLocal* local)
+{
+    if (ResolvedAnnotation* resolved = bundleElementAnnotations.find(local))
+        return *resolved;
+
+    polarity = Polarity::Positive;
+    if (FFlag::LuwuLiteralTypes)
+        return resolveLiteralCheckAnnotation(scope, local->annotation, /* inTypeArguments */ false, /* replaceErrorWithFresh */ false);
+    return ResolvedAnnotation{resolveType(scope, local->annotation, /* inTypeArguments */ false), std::nullopt};
+}
+
+// Luwu bundles: each `.(...)` (Parser::parseDotPositional) that `expr` can evaluate to, looking through parentheses,
+// if-else branches, the values a `do` expression gives and a `match`'s arms
+static void collectDotPositionals(AstExpr* expr, std::vector<AstExprCall*>& out)
+{
+    if (AstExprGroup* group = expr->as<AstExprGroup>())
+    {
+        collectDotPositionals(group->expr, out);
+    }
+    else if (AstExprIfElse* ifElse = expr->as<AstExprIfElse>())
+    {
+        collectDotPositionals(ifElse->trueExpr, out);
+        collectDotPositionals(ifElse->falseExpr, out);
+    }
+    else if (AstExprDo* doExpr = expr->as<AstExprDo>(); doExpr && !doExpr->shorthand)
+    {
+        for (AstStatGive* give : doExpr->gives())
+        {
+            if (!give->item)
+                collectDotPositionals(give->value, out);
+        }
+    }
+    else if (AstExprMatch* match = expr->as<AstExprMatch>())
+    {
+        for (const AstMatchArm& arm : match->arms)
+            collectDotPositionals(arm.value, out);
+    }
+    else if (AstExprCall* call = expr->as<AstExprCall>(); call && call->fromDotPositional)
+    {
+        out.push_back(call);
+    }
+}
+
+// Luwu bundles: how many values the `.(...)` that `expr` evaluates to holds, the first of collectDotPositionals whose size
+// is known. 0 when there's none.
+static size_t dotPositionalSize(AstExpr* expr)
+{
+    std::vector<AstExprCall*> calls;
+    collectDotPositionals(expr, calls);
+
+    for (AstExprCall* call : calls)
+    {
+        if (call->args.size == 0)
+            continue;
+
+        // a last value that's a call or `...` decides the size at runtime
+        AstExpr* last = call->args.data[call->args.size - 1];
+        if (!last->is<AstExprCall>() && !last->is<AstExprVarargs>())
+            return call->args.size;
+    }
+    return 0;
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): a positional pattern on a `.(...)` value gives the bundle its elements'
+// annotations as its expected type, so `const .(format: Format, extension: string) = .("Zip", "zip")` checks "Zip"
+// against `Format` instead of widening it to `string`. An element without an annotation expects nothing, and is `unknown`
+// in the bundle's expected type, which pushes nothing into its value.
+std::optional<TypeId> ConstraintGenerator::expectedBundleType(const ScopePtr& scope, AstStatLocal* statLocal)
+{
+    AstDestructurePattern* pattern = statLocal->destructure;
+    if (!pattern || !pattern->positional || statLocal->vars.size != 1 || statLocal->values.size != 1 || statLocal->vars.data[0]->annotation)
+        return std::nullopt;
+
+    // the bundle class of each fixed size, as the `bundle` library exports them, then `BigBundle` for any larger one
+    static const char* const kBundles[] = {
+        "Bundle0", "Bundle1", "Bundle2", "Bundle3", "Bundle4", "Bundle5", "Bundle6",
+    };
+    static constexpr size_t kBundleCount = sizeof(kBundles) / sizeof(kBundles[0]);
+
+    size_t size = dotPositionalSize(statLocal->values.data[0]);
+    const char* className = size < kBundleCount ? kBundles[size] : "BigBundle";
+    if (size == 0 || pattern->fields.size != size || !globalScope->lookupImportedType("bundle", className))
+        return std::nullopt;
+
+    std::vector<std::optional<TypeId>> elements;
+    std::vector<TypeId> positions;
+    bool annotated = false;
+    for (const AstDestructureField& field : pattern->fields)
+    {
+        AstLocal* local = field.target.location ? nullptr : field.target.local;
+        if (!local || !local->annotation)
+        {
+            elements.push_back(std::nullopt);
+            positions.push_back(builtinTypes->unknownType);
+            continue;
+        }
+
+        ResolvedAnnotation annotation = resolveLocalAnnotation(scope, local);
+        bundleElementAnnotations[local] = annotation;
+        elements.push_back(annotation.type);
+        positions.push_back(annotation.type);
+        annotated = true;
+    }
+
+    if (!annotated)
+        return std::nullopt;
+
+    expectDotPositionalElements(statLocal->values.data[0], elements);
+
+    // a `BigBundle`'s positions are its one type pack
+    std::vector<TypeId> typeArguments;
+    std::vector<TypePackId> packArguments;
+    if (size < kBundleCount)
+        typeArguments = std::move(positions);
+    else
+        packArguments.push_back(arena->addTypePack(std::move(positions)));
+
+    TypeId bundle =
+        arena->addType(PendingExpansionType{AstName{"bundle"}, AstName{className}, std::move(typeArguments), std::move(packArguments)});
+    addConstraint(globalScope, statLocal->location, TypeAliasExpansionConstraint{/* target */ bundle});
+    return bundle;
+}
+
+// Each `.(...)` that `expr` evaluates to (collectDotPositionals) with as many values as there are elements
+void ConstraintGenerator::expectDotPositionalElements(AstExpr* expr, const std::vector<std::optional<TypeId>>& elements)
+{
+    std::vector<AstExprCall*> calls;
+    collectDotPositionals(expr, calls);
+
+    for (AstExprCall* call : calls)
+    {
+        if (call->args.size == elements.size())
+            dotPositionalElementTypes[call] = elements;
+    }
+}
+
 ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* statLocal)
 {
     std::vector<TypeId> annotatedTypes;
@@ -4344,13 +4501,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
 
         ResolvedAnnotation annotation{nullptr, std::nullopt};
         if (local->annotation)
-        {
-            polarity = Polarity::Positive;
-            if (FFlag::LuwuLiteralTypes)
-                annotation = resolveLiteralCheckAnnotation(scope, local->annotation, /* inTypeArguments */ false, /* replaceErrorWithFresh */ false);
-            else
-                annotation.type = resolveType(scope, local->annotation, /* inTypeArguments */ false);
-        }
+            annotation = resolveLocalAnnotation(scope, local);
 
         if (annotation.check)
         {
@@ -4388,6 +4539,9 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
             scope->lvalueTypes[def] = assignee;
         }
     }
+
+    if (std::optional<TypeId> bundle = expectedBundleType(scope, statLocal))
+        expectedTypes[0] = bundle;
 
     Checkpoint start = checkpoint(this);
     TypePackId rvaluePack = checkPack(scope, statLocal->values, expectedTypes).tp;
@@ -5183,10 +5337,20 @@ static void bindFreeType(TypeId a, TypeId b)
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): every value of a statement runs, so after a value that is `x or return`
 // (asLeaveGuard), `x` is truthy, and after `x and return`, falsy.
+// Luwu ok operators: after `x ? return` (asOkLeave), `x` is ok.
 void ConstraintGenerator::applyOrLeaveRefinements(const ScopePtr& scope, const AstArray<AstExpr*>& values)
 {
     for (AstExpr* value : values)
     {
+        if (AstExprOkCoalesce* okLeave = asOkLeave(value))
+        {
+            const RefinementKey* key = dfg->getRefinementKey(okLeave->left);
+            TypeId* okTy = okLeaveTypes.find(okLeave);
+            if (key && okTy)
+                updateRValueRefinements(scope, key->def, *okTy);
+            continue;
+        }
+
         AstExprBinary* guard = asLeaveGuard(value);
         if (!guard)
             continue;
@@ -5559,7 +5723,13 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatMatch* matc
 ControlFlow ConstraintGenerator::visitMatchArms(const ScopePtr& scope, AstStatMatch* match, size_t index)
 {
     if (index == match->arms.size)
+    {
+        // Luwu exhaustive fallthrough: here no arm matched
+        if (tailBranches.contains(match))
+            recordSkipPathTypes(scope, match, matchSubjectDefs(*dfg, match->subject));
+
         return ControlFlow::None;
+    }
 
     const AstMatchArm& arm = match->arms.data[index];
     if (!arm.condition)
@@ -7065,6 +7235,10 @@ InferencePack ConstraintGenerator::checkExprCall(
 
     std::vector<std::optional<TypeId>> expectedTypesForCall = getExpectedCallTypesForFunctionOverloads(fnType);
 
+    // Luwu Destructuring (rfcs/destructuring.md): a `.(...)` value destructured by an annotated positional pattern
+    if (const std::vector<std::optional<TypeId>>* elements = call->fromDotPositional ? dotPositionalElementTypes.find(call) : nullptr)
+        expectedTypesForCall.assign(elements->begin(), elements->end());
+
     module->astOriginalCallTypes[call->func] = fnType;
 
     Checkpoint argBeginCheckpoint = checkpoint(this);
@@ -7891,7 +8065,44 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprUnary* unary)
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprBinary* binary, std::optional<TypeId> expectedType)
 {
-    return checkAstExprBinary(scope, binary->location, binary->op, binary->left, binary->right, expectedType);
+    Inference result = checkAstExprBinary(scope, binary->location, binary->op, binary->left, binary->right, expectedType);
+    if (RefinementId size = bundleSizeRefinement(scope, binary))
+        result.refinement = result.refinement ? refinementArena.conjunction(result.refinement, size) : size;
+    return result;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a bundle pattern's size test (`#value == 2`) narrows
+// `value` to the bundles of that size, so `.(x, y) | .(x, y, z)` reads `z` only from the bundles that have it. Its
+// discriminant is the bundle class of that size with every position `unknown`, which every bundle of the size is. Bundles
+// past the fixed sizes, and `..` patterns, keep what `typeof(value) == "bundle"` narrowed them to.
+RefinementId ConstraintGenerator::bundleSizeRefinement(const ScopePtr& scope, AstExprBinary* binary)
+{
+    static const char* const kBundles[] = {"Bundle0", "Bundle1", "Bundle2", "Bundle3", "Bundle4", "Bundle5", "Bundle6"};
+    static constexpr size_t kBundleCount = sizeof(kBundles) / sizeof(kBundles[0]);
+
+    if (!binary->fromBundlePattern || binary->op != AstExprBinary::CompareEq)
+        return nullptr;
+
+    AstExprUnary* size = binary->left->as<AstExprUnary>();
+    AstExprConstantNumber* count = binary->right->as<AstExprConstantNumber>();
+    if (!size || size->op != AstExprUnary::Op::Len || !count || count->value < 0 || count->value >= double(kBundleCount))
+        return nullptr;
+
+    const RefinementKey* key = dfg->getRefinementKey(size->expr);
+    std::optional<TypeFun> sized = key ? globalScope->lookupImportedType("bundle", kBundles[size_t(count->value)]) : std::nullopt;
+    if (!sized)
+        return nullptr;
+
+    TypeId sizedTemplate = follow(sized->type);
+    std::vector<TypeId> positions(size_t(count->value), builtinTypes->unknownType);
+    if (positions.empty())
+        return refinementArena.proposition(key, sizedTemplate);
+
+    std::vector<TypeId> copiedReferences;
+    TypeId anyOfSize = instantiateGenericNominal(arena, sizedTemplate, std::move(positions), {}, copiedReferences);
+    for (TypeId reference : copiedReferences)
+        addConstraint(scope, binary->location, TypeAliasExpansionConstraint{reference});
+    return refinementArena.proposition(key, anyOfSize);
 }
 
 Inference ConstraintGenerator::checkAstExprBinary(
@@ -8036,10 +8247,34 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprMatch* match,
     ScopePtr matchScope = childScope(match, scope);
     checkMatchSubject(matchScope, match->subject);
 
+    // Luwu ok operators: the arms of `x ? case ...` see only the part of x that isn't ok, and the rest is the match's value
+    std::optional<TypeId> okTy;
+    if (match->okPosition)
+        okTy = narrowOkMatchSubject(matchScope, match);
+
     Inference result = checkMatchArms(matchScope, match, 0, expectedType);
 
     scope->inheritAssignments(matchScope);
+    if (okTy)
+        return Inference{makeUnion(scope, match->location, *okTy, result.ty)};
     return result;
+}
+
+// Luwu ok operators: narrows the subject of `x ? case ...` to the part of x that isn't ok, and gives the part that is
+TypeId ConstraintGenerator::narrowOkMatchSubject(const ScopePtr& scope, AstExprMatch* match)
+{
+    // The parser gives these matches a hidden local for their subject (parseMatchSubject)
+    AstLocal* subject = match->subject.local;
+    if (!subject)
+        return builtinTypes->errorType;
+
+    DefId def = dfg->getDef(subject);
+    std::optional<TypeId> subjectTy = scope->lookup(def);
+    if (!subjectTy)
+        return builtinTypes->errorType;
+
+    updateRValueRefinements(scope, def, refineOk(scope, match->location, *subjectTy, /* ok= */ false));
+    return refineOk(scope, match->location, *subjectTy, /* ok= */ true);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the union of `match->arms[index]`'s value and the values of
@@ -8404,7 +8639,11 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkCoalesce* c
     TypeId leftTy = check(scope, coalesce->left).ty;
     TypeId rightTy = check(scope, coalesce->right, expectedType).ty;
 
-    return Inference{makeUnion({refineOk(scope, coalesce->location, leftTy, /* ok= */ true), rightTy})};
+    TypeId okTy = refineOk(scope, coalesce->location, leftTy, /* ok= */ true);
+    if (asLeave(coalesce->right))
+        okLeaveTypes[coalesce] = okTy;
+
+    return Inference{makeUnion({okTy, rightTy})};
 }
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprInstantiate* explicitTypeInstantiation)
@@ -9587,6 +9826,7 @@ ConstraintGenerator::ResolvedAnnotation ConstraintGenerator::resolveLiteralCheck
             }
         }
 
+        weakenUnknownMembers(options, members);
         TypeId unionTy = arena->addType(UnionType{std::move(members)});
         module->astResolvedTypes[options] = unionTy;
         // Every member literal (reported above) leaves no alternatives
