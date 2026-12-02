@@ -3,7 +3,7 @@
 -- that match on a value that isn't ok
 
 class NotOk
-    public __ok = false
+    private const __ok = false
 end
 
 -- `? return` returns its value when the left side isn't ok, as a value and as a statement
