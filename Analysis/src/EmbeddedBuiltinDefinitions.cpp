@@ -487,9 +487,9 @@ class type Vec<T>
     public function drain(self, first: number?, last: number?): Vec<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
     public function groups(self, size: number, fill: boolean?): Groups<T>
-    public function sum(self: Vec<number>, first: number?, last: number?): number
-    public function min(self: Vec<number>, first: number?, last: number?): number
-    public function max(self: Vec<number>, first: number?, last: number?): number
+    public function sum(self: Vec<number>, first: number?, last: number?): T
+    public function min(self: Vec<number>, first: number?, last: number?): T
+    public function max(self: Vec<number>, first: number?, last: number?): T
     public function count(self, value: T | Vec<T>, first: number?, last: number?): number
     public function contains(self, value: T | Vec<T>): boolean
     public function startswith(self, items: Vec<T>): boolean
@@ -539,9 +539,9 @@ class type VecDeque<T>
     public function drain(self, first: number?, last: number?): VecDeque<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
     public function groups(self, size: number, fill: boolean?): Groups<T>
-    public function sum(self: VecDeque<number>, first: number?, last: number?): number
-    public function min(self: VecDeque<number>, first: number?, last: number?): number
-    public function max(self: VecDeque<number>, first: number?, last: number?): number
+    public function sum(self: VecDeque<number>, first: number?, last: number?): T
+    public function min(self: VecDeque<number>, first: number?, last: number?): T
+    public function max(self: VecDeque<number>, first: number?, last: number?): T
     public function count(self, value: T | VecDeque<T>, first: number?, last: number?): number
     public function contains(self, value: T | VecDeque<T>): boolean
     public function startswith(self, items: VecDeque<T>): boolean
@@ -1049,18 +1049,22 @@ std::string getCollectionsDefinitionSource()
         source.replace(at, bundleInit.size(), "public function __init(self)");
     }
 
-    // Luwu Integers (rfcs/integers.md): `concat` takes containers of integers too, and `buffer` containers of sized ones
-    // (an `int` can be a bigint). The `integer` type is there only with the library. A container's type parameter is
-    // invariant, so each mode is listed.
+    // Luwu Integers (rfcs/integers.md): `concat` takes containers of integers too, and `buffer`, `sum`, `min` and `max`
+    // containers of sized ones (an `int` can be a bigint, so its slots aren't raw). The `integer` type is there only with
+    // the library. A container's type parameter is invariant, so each mode is listed.
     if (integerLibraryEnabled())
     {
         for (const char* container : {"Vec", "VecDeque"})
         {
-            for (const char* method : {"concat", "buffer"})
+            for (const char* method : {"concat", "buffer", "sum", "min", "max"})
             {
-                const std::string self = std::string(method) + "(self: " + container + "<string> | " + container + "<number>";
+                bool takesStrings = strcmp(method, "concat") == 0 || strcmp(method, "buffer") == 0;
+                std::string self = std::string(method) + "(self: ";
+                if (takesStrings)
+                    self += std::string(container) + "<string> | ";
+                self += std::string(container) + "<number>";
                 std::string withIntegers = self;
-                for (int mode = strcmp(method, "buffer") == 0 ? 1 : 0; mode < kIntegerModeCount; mode++)
+                for (int mode = strcmp(method, "concat") == 0 ? 0 : 1; mode < kIntegerModeCount; mode++)
                     withIntegers += std::string(" | ") + container + "<integer<\"" + integerModeSuffix(IntegerMode(mode)) + "\">>";
 
                 size_t at = source.find(self);
