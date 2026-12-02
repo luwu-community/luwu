@@ -5515,8 +5515,7 @@ return startswith, trim, a, b
     CHECK_EQ(warnings[0], "Consider 'string.startswith' for a prefix check instead of defining 'startswith'");
     CHECK_EQ(
         warnings[1],
-        "Consider 'path:endswith(\".luwu\")' for a suffix check instead of 'lib.endswith' unless the library function provides "
-        "additional functionality"
+        "Consider 'path:endswith(\".luwu\")' for a suffix check if 'lib.endswith' does nothing more"
     );
 }
 
@@ -5552,13 +5551,11 @@ return ends_with, a, b, c
     CHECK_EQ(warnings[1], "Consider 's:endswith(suffix)' instead of a manual suffix check");
     CHECK_EQ(
         warnings[2],
-        "Consider 'path:startswith(\"a\")' for a prefix check instead of 'lib.startswith' unless the library function provides "
-        "additional functionality"
+        "Consider 'path:startswith(\"a\")' for a prefix check if 'lib.startswith' does nothing more"
     );
     CHECK_EQ(
         warnings[3],
-        "Consider 'path:trim()' for trimming whitespace instead of 'lib.trim' unless the library function provides additional "
-        "functionality"
+        "Consider 'path:trim()' for trimming whitespace if 'lib.trim' does nothing more"
     );
 }
 

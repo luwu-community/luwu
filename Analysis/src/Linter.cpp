@@ -8963,7 +8963,7 @@ private:
             *context,
             LintWarning::Code_LuaStringHelper,
             node->location,
-            "Consider '%s' for %s instead of '%s' unless the library function provides additional functionality",
+            "Consider '%s' for %s if '%s' does nothing more",
             replacement.c_str(),
             purposeOf(builtin),
             toString(node->func).c_str()
