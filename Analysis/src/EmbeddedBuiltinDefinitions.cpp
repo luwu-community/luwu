@@ -508,11 +508,10 @@ class type Vec<T>
     public function absorb(self, items: {T} | Vec<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): Vec<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
-    public static function from<U>(items: {U} | Vec<U> | VecDeque<U> | string | buffer): Vec<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): Vec<U>
     public function __len(self): number
     public function __iter(self): ((Vec<T>, number?) -> (number?, T), Vec<T>, nil)
     public function __tostring(self): string
-    -- Luwu Integers (rfcs/integers.md): a string or a buffer gives a Vec of its bytes as `u8` integers
     public function tostring(self): string
 end
 
@@ -561,11 +560,10 @@ class type VecDeque<T>
     public function absorb(self, items: {T} | VecDeque<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): VecDeque<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
-    public static function from<U>(items: {U} | Vec<U> | VecDeque<U> | string | buffer): VecDeque<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): VecDeque<U>
     public function __len(self): number
     public function __iter(self): ((VecDeque<T>, number?) -> (number?, T), VecDeque<T>, nil)
     public function __tostring(self): string
-    -- Luwu Integers (rfcs/integers.md): a string or a buffer gives a VecDeque of its bytes as `u8` integers
     public function tostring(self): string
 end
 
@@ -1058,6 +1056,15 @@ std::string getCollectionsDefinitionSource()
     {
         for (const char* container : {"Vec", "VecDeque"})
         {
+            // `from` gives a string's or a buffer's bytes as `u8` integers. Since class declarations can't overload
+            // methods, `from` is a static field whose intersection type holds both signatures.
+            std::string from = std::string("public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): ") + container + "<U>";
+            std::string overloads = std::string("public static from: ((items: string | buffer) -> ") + container +
+                                    "<integer<\"u8\">>) & (<U>(items: {U} | Vec<U> | VecDeque<U>) -> " + container + "<U>)";
+            size_t at = source.find(from);
+            LUAU_ASSERT(at != std::string::npos);
+            source.replace(at, from.size(), overloads);
+
             for (const char* method : {"concat", "buffer", "sum", "min", "max"})
             {
                 bool takesStrings = strcmp(method, "concat") == 0 || strcmp(method, "buffer") == 0;

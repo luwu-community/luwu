@@ -505,6 +505,24 @@ TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_code")
     checkTypewriting(*this, before, "local h: Small = integer.u8(255) - a", after);
 }
 
+// `Vec.from` gives a string's or a buffer's bytes as `u8` integers and copies a list's or a container's values
+TEST_CASE_FIXTURE(IntegersFixture, "collections_from_bytes_give_u8_containers")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+local bytes: collections.Vec<integer.u8> = collections.Vec.from("hi")
+local queued: collections.VecDeque<integer.u8> = collections.VecDeque.from(buffer.create(2))
+local numbers: collections.Vec<number> = collections.Vec.from({ 1, 2 })
+local copied: collections.VecDeque<number> = collections.VecDeque.from(numbers)
+local wrong: collections.Vec<string> = collections.Vec.from("hi")
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 5);
+}
+
 // Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions get an error of their own in a Lua module, instead of an
 // unknown property of `math`
 TEST_CASE_FIXTURE(BuiltinsFixture, "lua_integer_functions_get_an_error_naming_what_to_write")
