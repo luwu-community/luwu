@@ -1113,7 +1113,7 @@ TEST_CASE_FIXTURE(Fixture, "integer_literal_upstream_suffix")
     matchParseError(
         "return 0xffi",
         "Write '0xffint' or '0xffi64' instead of '0xffi': Luwu sizes integers with 'u8' and 'i8' up to 'u64' and 'i64', or 'int' for "
-        "integers of dynamic size, bigints included",
+        "integers of dynamic size",
         Location({0, 7}, {0, 12})
     );
 
@@ -6488,7 +6488,7 @@ TEST_CASE_FIXTURE(Fixture, "trait_scoped_functions_and_qualified_reads_parse_err
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
-    matchParseError("trait T scoped function __tostring(self) end end", "'__tostring' can't be scoped to a trait: the VM looks it up as a member of the class");
+    matchParseError("trait T scoped function __tostring(self) end end", "'__tostring' can't be scoped to a trait: Luwu always reads it from the class");
     matchParseError("class C() function T.f(self) end end", "Class 'C' implements no traits, so it can't implement 'T.f'");
     matchParseError("class C() implements T function T.f(self) end function T.f(self) end end", "Duplicate class member 'T.f'");
     matchParseError("trait T scoped function f(self) end scoped x = 1 scoped function x(self) end end", "Duplicate trait member 'x'");
@@ -6705,12 +6705,12 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     );
     matchParseError(
         "trait T function __tostring(Self) end end",
-        "Write 'own function __tostring(trait)' to give the trait value its own '__tostring'; each class writes its own "
-        "'function __tostring(Self)'"
+        "Write 'own function __tostring(trait)' to give the trait value a '__tostring'; each class writes "
+        "'function __tostring(Self)' for its class value"
     );
     matchParseError(
         "trait T own function __tostring(self) end end",
-        "Rename 'self': a trait value's own '__tostring' is given the trait, as in 'own function __tostring(trait)'"
+        "Rename 'self': a trait value's '__tostring' is passed the trait, as in 'own function __tostring(trait)'"
     );
     matchParseError(
         "class C function __tostring(Self) end static function __tostring(Self) end end", "Duplicate class member 'Self.__tostring'"
@@ -6750,15 +6750,15 @@ TEST_CASE_FIXTURE(Fixture, "function_placements_follow_the_first_parameter")
 
     matchParseError(
         "class C static function make(self) end end",
-        "A static function can't take 'self': write 'function make(Self)' for a class method, or drop 'self' for a static"
+        "A static function can't take 'self': write 'function make(Self)' for a class method, or remove 'self' for a static function"
     );
     matchParseError(
         "trait T scoped static function make(self) end end",
-        "A static function can't take 'self': write 'function make(Self)' for a class method, or drop 'self' for a static"
+        "A static function can't take 'self': write 'function make(Self)' for a class method, or remove 'self' for a static function"
     );
     matchParseError(
         "class C shared function make(Self) end end",
-        "Remove 'shared': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+        "Remove 'shared': an object calling a class method would be passed as 'Self' in place of the class"
     );
 }
 
@@ -7042,8 +7042,8 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     matchParseError("class C(n: number) shared n = 1 end", "'n' is a parameter, so it's a field of each object and can't be 'shared'");
 
     // the VM finds metamethods and constructors where they always are
-    matchParseError("class C static function __tostring(self) end end", "A class value's own '__tostring' takes the class as 'Self': write 'function __tostring(Self)'");
-    matchParseError("class C shared function __init(self) end end", "'__init' can't be 'shared'");
+    matchParseError("class C static function __tostring(self) end end", "A class value's '__tostring' takes the class as 'Self': write 'function __tostring(Self)'");
+    matchParseError("class C shared function __init(self) end end", "'__init' can't be 'shared': Luwu always looks it up in the same place");
     CHECK_EQ(parse("trait T own function __create() end end")->body.size, 1);
 }
 
@@ -7147,7 +7147,7 @@ TEST_CASE_FIXTURE(Fixture, "inherit_pattern_errors")
     );
     matchParseError(
         "trait T inherit(objects) function f(Self) end end",
-        "Remove 'objects': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+        "Remove 'objects': an object calling a class method would be passed as 'Self' in place of the class"
     );
     CHECK_EQ(parse("trait T inherit(own) function f(self) end end")->body.size, 1);
 
@@ -7296,7 +7296,7 @@ TEST_CASE_FIXTURE(Fixture, "scoped_fields_parse")
 
     matchParseError("trait T end class C implements T T.x end", "'T.x' needs a value: write 'T.x = value'");
     matchParseError("trait T end class C implements T T.x = 1 T.x = 2 end", "Duplicate class member 'T.x'");
-    matchParseError("trait T end class C implements T const T.x = 1 end", "Remove 'const': 'T.x' only gives a trait's scoped field its value for this class");
+    matchParseError("trait T end class C implements T const T.x = 1 end", "Remove 'const': the trait declares 'T.x', and a class only gives it a value");
     matchParseError("class C T.x = 1 end", "Expected 'end' (to close 'class' at line 1), got 'T'");
 }
 
@@ -11530,8 +11530,7 @@ TEST_CASE_FIXTURE(Fixture, "do_expression_mistakes_get_one_error")
     matchOnlyDoExprError(
         *this,
         "local x = a or return",
-        "'or return' with no value must be parenthesized, 'or (return)', or end its statement with ';', so a value on the next "
-        "line isn't read as the value to return"
+        "Write 'or (return)' or end the statement with ';': otherwise the next line is read as the value to return"
     );
     matchOnlyDoExprError(*this, "local x = do if a then give 1, 2 end give 3", "'give' gives exactly one value");
     matchOnlyDoExprError(*this, "local x = do give", "Expected a value after 'give'");
@@ -11914,8 +11913,7 @@ TEST_CASE_FIXTURE(Fixture, "expression_statements_that_dont_leave_get_one_error"
     matchOnlyIfLocalError(
         *this,
         "local x\nx or return\nlocal y = 1",
-        "'or return' with no value must be parenthesized, 'or (return)', or end its statement with ';', so a value on the next line "
-        "isn't read as the value to return"
+        "Write 'or (return)' or end the statement with ';': otherwise the next line is read as the value to return"
     );
 
     // a `;` ends a bare `or return` as a statement or as a declaration's value
@@ -12114,8 +12112,7 @@ TEST_CASE_FIXTURE(Fixture, "if_else_expression_arms_can_leave")
     matchOnlyDoExprError(
         *this,
         "local function f(x) local v = if x then x else return end",
-        "'else return' with no value must be parenthesized, 'else (return)', or end its statement with ';', so a value on the next "
-        "line isn't read as the value to return"
+        "Write 'else (return)' or end the statement with ';': otherwise the next line is read as the value to return"
     );
 }
 
@@ -13377,7 +13374,7 @@ TEST_CASE_FIXTURE(Fixture, "destructuring_mistakes_get_one_error_that_names_the_
     matchOnlyDestructuringError(*this, "local .{x: number as y} = t", "An annotation goes after the name it types: 'x as y: T'");
     matchOnlyDestructuringError(*this, "local .{...rest} = t", "Destructuring has no rest pattern; bind the value with a name to keep the rest: 'local t.{x} = ...'");
     matchOnlyDestructuringError(
-        *this, "local .{x = 1, y} = t", "Destructured fields can't have default values; a missing field reads as whatever indexing the value gives"
+        *this, "local .{x = 1, y} = t", "Destructured fields can't have default values: a missing field is nil, or whatever the value's '__index' gives"
     );
 
     // Keys other than names
@@ -13843,7 +13840,7 @@ TEST_CASE_FIXTURE(Fixture, "array_pattern_mistakes_get_one_error_that_names_the_
 
     matchOnlyDestructuringError(*this, "local .[] = t", "An array pattern needs at least one element");
     matchOnlyDestructuringError(
-        *this, "local .[a as b] = t", "Array elements are bound to the name written in their place; 'as' only renames fields of '.{...}'"
+        *this, "local .[a as b] = t", "Remove 'as': array elements take the name written in their place, and 'as' only renames fields of '.{...}'"
     );
     matchOnlyDestructuringError(*this, "local .[a b] = t", "Expected ',' or ']' after an array element, got 'b'");
     matchOnlyDestructuringError(
@@ -14045,10 +14042,10 @@ TEST_CASE_FIXTURE(Fixture, "positional_destructuring_mistakes_get_one_error_that
 
     matchOnlyDestructuringError(*this, "local .() = t", "A positional pattern needs at least one element");
     matchOnlyDestructuringError(
-        *this, "local .(a as b) = t", "Positional elements are bound to the name written in their place; 'as' only renames fields of '.{...}'"
+        *this, "local .(a as b) = t", "Remove 'as': positional elements take the name written in their place, and 'as' only renames fields of '.{...}'"
     );
     matchOnlyDestructuringError(
-        *this, "local .(a = 1, b) = t", "Destructured elements can't have default values; a missing element reads as whatever indexing the value gives"
+        *this, "local .(a = 1, b) = t", "Destructured elements can't have default values: a missing element is nil, or whatever the value's '__index' gives"
     );
     matchOnlyDestructuringError(
         *this, "local .(a, ...) = t", "Destructuring has no rest pattern; bind the value with a name to keep the rest: 'local t.(x) = ...'"

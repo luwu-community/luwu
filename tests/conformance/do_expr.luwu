@@ -443,7 +443,7 @@ do
     compileError("local x = do if true then give 1 end", mustEnd)
     compileError("local x = do error('x')", "write 'give error(...)'")
     compileError("local x = 1 or do return", "must be parenthesized, '(do return)'")
-    compileError("local x = 1 or return", "must be parenthesized, 'or (return)'")
+    compileError("local x = 1 or return", "Write 'or (return)' or end the statement with ';'")
     compileError("local x = do if true then give 1, 2 end give 3", "'give' gives exactly one value")
     compileError("local x = do give", "Expected a value after 'give'")
     compileError("local x = do local give = 1 give give", "'give' is a keyword inside a 'do' expression")

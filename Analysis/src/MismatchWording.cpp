@@ -731,6 +731,20 @@ std::string countValues(size_t count)
     return std::to_string(count) + (count == 1 ? " value" : " values");
 }
 
+std::string missingValues(size_t count)
+{
+    if (count == 1)
+        return "the missing value";
+    return "the " + std::to_string(count) + " missing values";
+}
+
+std::string firstValues(size_t count)
+{
+    if (count == 1)
+        return "only the first value";
+    return "the first " + std::to_string(count) + " values";
+}
+
 std::string swappedReturnsHelp(size_t i, size_t j, const Helpifier& helpifier)
 {
     return helpifier("return order", {"The " + ordinal(i + 1) + " and " + ordinal(j + 1) + " return values look like they're in the wrong order"});
@@ -738,14 +752,14 @@ std::string swappedReturnsHelp(size_t i, size_t j, const Helpifier& helpifier)
 
 std::string bundleSizeSentence(size_t given, size_t expected)
 {
-    return "A bundle of " + countValues(given) + " is never a bundle of " + countValues(expected) + ".";
+    return "A bundle of " + countValues(given) + " can't be a bundle of " + countValues(expected) + ".";
 }
 
 std::string bundleSizeHelp(size_t given, size_t expected, const Helpifier& helpifier)
 {
     if (given > expected)
-        return helpifier("bundle size", {"Use ':sub(1, " + std::to_string(expected) + ")' to keep the first " + countValues(expected)});
-    return helpifier("bundle size", {"Add the " + countValues(expected - given) + " the bundle is missing"});
+        return helpifier("bundle size", {"Use ':sub(1, " + std::to_string(expected) + ")' to keep " + firstValues(expected)});
+    return helpifier("bundle size", {"Add " + missingValues(expected - given)});
 }
 
 std::string misspelledStringHelp(const std::string& suggestion, const Helpifier& helpifier)

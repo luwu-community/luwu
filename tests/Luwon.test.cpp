@@ -187,16 +187,16 @@ TEST_CASE("luwon_rejects_everything_but_data")
     CHECK(firstError("return vector.zero") == "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file");
     CHECK(firstError("return function() end") == "Data files can't define functions");
     CHECK(firstError("return if true then 1 else 2") == "Data files can't branch: if-else expressions aren't allowed");
-    CHECK(firstError("return true and 1") == "'and' isn't allowed in a data file, since data files don't branch");
-    CHECK(firstError("return not true") == "'not' isn't allowed in a data file, since data files don't branch");
-    CHECK(firstError("return 1 == 1") == "'==' isn't allowed in a data file: comparisons only matter for branching");
+    CHECK(firstError("return true and 1") == "Data files can't branch: 'and' isn't allowed");
+    CHECK(firstError("return not true") == "Data files can't branch: 'not' isn't allowed");
+    CHECK(firstError("return 1 == 1") == "Data files can't branch: '==' isn't allowed");
     CHECK(firstError("return #'abc'") == "'#' isn't allowed in a data file");
     CHECK(firstError("return math.pi") == "Unknown name 'math': a data file can only use consts declared above");
     CHECK(firstError("for i = 1, 2 do end\nreturn 1") == "Data files can't loop");
     CHECK(firstError("if true then end\nreturn 1") == "Data files can't branch: 'if' statements aren't allowed");
     CHECK(firstError("y = 2\nreturn 1") == "Data files can't reassign anything: every binding is const");
-    CHECK(firstError("vector.create(1, 2, 3)\nreturn 1") == "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file, to give a const or the returned value");
-    CHECK(firstError("print(1)\nreturn 1") == "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file, to give a const or the returned value");
+    CHECK(firstError("vector.create(1, 2, 3)\nreturn 1") == "A data file can only call 'vector.create', 'buffer.fromstring' and classes, and only to give a const or the returned value");
+    CHECK(firstError("print(1)\nreturn 1") == "A data file can only call 'vector.create', 'buffer.fromstring' and classes, and only to give a const or the returned value");
     CHECK(firstError("return 1, 2") == "Return exactly one value from a data file");
     CHECK(firstError("const x = 1") == "End the data file with 'return <value>'");
 }
@@ -221,7 +221,7 @@ TEST_CASE("luwon_reports_evaluation_errors_at_the_expression")
     CHECK(firstError("return { a = 1, a = 2 }") == "This key is already in the table");
     CHECK(firstError("return { [1] = 'a', 'b' }") == "Index 1 is already a positional item of this table");
     CHECK(firstError("return { [0 / 0] = 1 }") == "A table key can't be NaN");
-    CHECK(firstError("return { [{}] = 1 }") == "A table key in a data file is a string, number or boolean, not a table");
+    CHECK(firstError("return { [{}] = 1 }") == "A table key in a data file must be a string, number or boolean, not a table");
     CHECK(firstError("return 1 + 'a'") == "'+' needs numbers, but got a number and a string");
     CHECK(firstError("return vector.create(1, 2)") == "vector.create takes 3 or 4 numbers, but got 2");
     CHECK(firstError("return buffer.fromstring(1)") == "buffer.fromstring takes one string");

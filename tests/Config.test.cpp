@@ -83,18 +83,18 @@ TEST_CASE("config_files_are_jsonc")
     // a syntax error says where it is
     err = parseConfig("{\n    \"languageMode\": \"strict\"\n    \"lintErrors\": true\n}", config);
     REQUIRE(err);
-    CHECK_EQ(*err, "expected ',' or '}' after an object's entry at line 3, column 5");
+    CHECK_EQ(*err, "line 3, column 5: expected ',' or '}' after an object's entry");
 
     // the Lua forms the Luau lexer accepted say what to write instead
     err = parseConfig("{\n    -- strict everywhere\n    \"languageMode\": \"strict\"\n}", config);
     REQUIRE(err);
-    CHECK_EQ(*err, "'--' comments aren't JSONC; write // or /* */ instead at line 2, column 5");
+    CHECK_EQ(*err, "line 2, column 5: '--' comments aren't JSONC; write // or /* */ instead");
     err = parseConfig("{\"languageMode\": -- strict\n\"strict\"}", config);
     REQUIRE(err);
-    CHECK_EQ(*err, "'--' comments aren't JSONC; write // or /* */ instead at line 1, column 18");
+    CHECK_EQ(*err, "line 1, column 18: '--' comments aren't JSONC; write // or /* */ instead");
     err = parseConfig("{'languageMode': 'strict'}", config);
     REQUIRE(err);
-    CHECK_EQ(*err, "strings in .luaurc use double quotes; write \"...\" instead of '...' at line 1, column 2");
+    CHECK_EQ(*err, "line 1, column 2: strings in .luaurc use double quotes; write \"...\" instead of '...'");
 
     // numbers, nested arrays and a top-level array aren't settings
     CHECK(parseConfig(R"({"lintErrors": 1})", config));

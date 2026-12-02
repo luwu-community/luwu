@@ -907,10 +907,9 @@ static std::optional<std::string> bundleCastHelp(const TypesAreUnrelated& e)
     size_t given = from->head.size();
     size_t wanted = to->head.size();
     if (given > wanted)
-        return "A cast never changes a bundle's size: use ':sub(1, " + std::to_string(wanted) + ")' to keep the first " +
-               MismatchWording::countValues(wanted);
-    return "A cast never changes a bundle's size: use 'bundle.concat' to add the " + MismatchWording::countValues(wanted - given) +
-           " it's missing";
+        return "A cast never changes a bundle's size: use ':sub(1, " + std::to_string(wanted) + ")' to keep " +
+               MismatchWording::firstValues(wanted);
+    return "A cast never changes a bundle's size: use 'bundle.concat' to add " + MismatchWording::missingValues(wanted - given);
 }
 
 static std::optional<std::string> missingUnionPropertyHelp(const MissingUnionProperty& e)

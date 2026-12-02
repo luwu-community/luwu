@@ -219,7 +219,7 @@ return luwon.encode(package)
     CHECK(run(state.get(), built) == "return {\n    -- the registry's name for it\n    name = \"chimera\", -- lowercase\n}\n");
 
     // A table with its own metatable can't carry them
-    CHECK(run(state.get(), "return luwon.setcomments(setmetatable({}, {}), 'a', {})").find("metatable of its own") != std::string::npos);
+    CHECK(run(state.get(), "return luwon.setcomments(setmetatable({}, {}), 'a', {})").find("a table that has a metatable") != std::string::npos);
     CHECK(run(state.get(), "return luwon.encode({ a = setmetatable({}, {}) })") == "error: test:1: luwon.encode: a data file can't hold a table with a metatable, at value.a");
 }
 

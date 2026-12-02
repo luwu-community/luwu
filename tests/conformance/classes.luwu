@@ -328,15 +328,15 @@ class DiskSize(public bytes: number)
     end
 end
 
-expectfail("an operator method without its reflected operator names it", "DiskSize doesn't support number - DiskSize (no __rsub)", function()
+expectfail("an operator method without its reflected operator names it", "'DiskSize' needs a '__rsub' method to be on the right of '-'", function()
     return 10 - DiskSize(1)
 end)
 
-expectfail("concatenating onto an object without __rconcat names it", "DiskSize doesn't support string .. DiskSize (no __rconcat)", function()
+expectfail("concatenating onto an object without __rconcat names it", "'DiskSize' needs a '__rconcat' method to be on the right of '..'", function()
     return "size: " .. DiskSize(1)
 end)
 
-expectfail("a vararg operator method without its reflected operator names it", "DiskSize doesn't support Meters / DiskSize (no __rdiv)", function()
+expectfail("a vararg operator method without its reflected operator names it", "'DiskSize' needs a '__rdiv' method to be on the right of '/'", function()
     return Meters { x = 1 } / DiskSize(1)
 end)
 

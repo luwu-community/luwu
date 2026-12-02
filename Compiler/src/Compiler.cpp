@@ -13082,7 +13082,7 @@ struct Compiler
     {
         // LOP_PUSH encodes the value count + 1 in a byte, with 0 meaning multret
         if (stat->values.size >= 255)
-            CompileError::raise(stat->location, "Exceeded push value count limit; simplify the code to compile");
+            CompileError::raise(stat->location, "A push can take at most 254 values; push the rest in another statement");
 
         RegScope rs(this);
 

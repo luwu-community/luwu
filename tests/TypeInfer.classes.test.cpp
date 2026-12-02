@@ -6700,11 +6700,11 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_expectation_targets_are_checked")
     LUAU_REQUIRE_ERROR_COUNT(3, result);
     // a needing trait can't provide what only a class may
     CHECK_EQ(result.errors[0].location.begin.line, 8);
-    CHECK_EQ(toString(result.errors[0]), "Trait 'Json' can't provide 'name': trait 'Codec' expects an implementing class to provide it");
+    CHECK_EQ(toString(result.errors[0]), "Trait 'Json' can't provide 'name': only classes implementing 'Codec' can");
     // a class can't provide what only a needing trait may, reported on the entry and on the member
     CHECK_EQ(result.errors[1].location.begin.line, 17);
     CHECK_EQ(result.errors[2].location.begin.line, 19);
-    CHECK_EQ(toString(result.errors[2]), "Class 'Bad' can't provide 'encode': trait 'Codec' expects a trait that needs it to provide it");
+    CHECK_EQ(toString(result.errors[2]), "Class 'Bad' can't provide 'encode': only traits that need 'Codec' can");
 }
 
 // Luwu Traits (rfcs/classes/traits.md): typing placement modifiers and expectation targets doesn't cascade
@@ -7429,9 +7429,9 @@ TEST_CASE_FIXTURE(ClassesFixture, "self_qualified_reads_get_the_traits_version")
     CHECK_EQ(toString(requireType("base")), "string");
     CHECK_EQ(toString(requireType("ceiling")), "number");
     CHECK_EQ(result.errors[0].location.begin.line, 28);
-    CHECK(toString(result.errors[0]).find("own scoped members") != std::string::npos);
+    CHECK(toString(result.errors[0]).find("scoped members it declares") != std::string::npos);
     CHECK_EQ(result.errors[1].location.begin.line, 29);
-    CHECK(toString(result.errors[1]).find("no version of it") != std::string::npos);
+    CHECK(toString(result.errors[1]).find("it only expects one from its classes") != std::string::npos);
     CHECK_EQ(result.errors[2].location.begin.line, 30);
     CHECK(toString(result.errors[2]).find("field of each object") != std::string::npos);
     CHECK_EQ(result.errors[3].location.begin.line, 31);
@@ -9963,7 +9963,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundle_mismatches_say_sizes_and_positions")
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(7, result);
-    CHECK(toString(result.errors[0]).find("A bundle of 1 value is never a bundle of 2 values") != std::string::npos);
+    CHECK(toString(result.errors[0]).find("A bundle of 1 value can't be a bundle of 2 values") != std::string::npos);
     CHECK(toString(result.errors[1]).find(":sub(1, 2)") != std::string::npos);
     CHECK(toString(result.errors[2]).find("A bundle of 3 values") != std::string::npos);
     CHECK(toString(result.errors[3]).find("p.2") != std::string::npos);

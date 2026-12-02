@@ -388,12 +388,12 @@ std::optional<ConstraintGenerator::ResolvedLiteral> ConstraintGenerator::literal
 // or a table field, and the type arguments of a validator there
 static const char* literalNotSupportedHereMessage()
 {
-    return "literal<T> only works in the annotation of a function parameter, a local, a table field or a type alias, or as the "
-           "argument of a type function there (`name: Validate<literal<string>>`)";
+    return "literal<T> only works in parameter, local, table field and type alias annotations, like "
+           "'name: Validate<literal<string>>'";
 }
 
 // Luwu literal types: a union with two literal members could check a literal two ways
-static const char* const kOneLiteralMemberMessage = "a union can have only one literal<T> member";
+static const char* const kOneLiteralMemberMessage = "A union can have only one literal<T> member: two would check a literal two ways";
 
 // Luwu literal types: the variadic type of `...: T`, which is where a variadic parameter's annotation is
 static AstType* variadicParameterAnnotation(AstTypePack* tail)
@@ -2639,7 +2639,7 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
                 reportError(
                     location,
                     GenericError{format(
-                        "Define 'own %s' in trait '%s': trait '%s', which it needs, expects it",
+                        "Define 'own %s' in trait '%s': every trait that needs '%s' has to",
                         name.c_str(),
                         trait->name->name.value,
                         neededType->name.c_str()
@@ -2678,7 +2678,7 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
                     reportError(
                         *declared,
                         GenericError{format(
-                            "Trait '%s' can't provide '%s': trait '%s' expects an implementing class to provide it",
+                            "Trait '%s' can't provide '%s': only classes implementing '%s' can",
                             trait->name->name.value,
                             name.c_str(),
                             neededType->name.c_str()
@@ -2901,7 +2901,7 @@ TypeId ConstraintGenerator::qualifiedMemberTrait(
     if (!traitType)
     {
         const char* verb = cls->isTrait ? "needs" : "implements";
-        reportError(qualifiedTrait->location, GenericError{format("Qualify '%s' with a trait '%s' %s", name, cls->name->name.value, verb)});
+        reportError(qualifiedTrait->location, GenericError{format("'%s' is qualified with something that isn't a trait; qualify it with a trait '%s' %s", name, cls->name->name.value, verb)});
         return nullptr;
     }
 
@@ -3722,7 +3722,7 @@ std::map<Name, TypeId> ConstraintGenerator::implementTraits(const ScopePtr& scop
                     name,
                     location,
                     format(
-                        "Class '%s' can't provide '%s': trait '%s' expects a trait that needs it to provide it",
+                        "Class '%s' can't provide '%s': only traits that need '%s' can",
                         className.c_str(),
                         name.c_str(),
                         traitType->name.c_str()

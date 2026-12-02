@@ -1670,11 +1670,11 @@ static l_noret raiseAtCursor(lua_State* L, CursorData* data, const std::string& 
     lua_getfieldslot(L, 1, CursorError);
     if (lua_isnil(L, -1))
     {
-        lua_pushfstring(L, "%s at line %d, column %d", message.c_str(), line, column);
+        lua_pushfstring(L, "line %d, column %d: %s", line, column, message.c_str());
         lua_error(L);
     }
     lua_pushnil(L);
-    lua_pushfstring(L, "%s at line %d, column %d", message.c_str(), line, column);
+    lua_pushfstring(L, "line %d, column %d: %s", line, column, message.c_str());
     lua_call(L, 2, 1);
     lua_error(L);
 }
@@ -2194,7 +2194,7 @@ static int decodeText(lua_State* L, int rootcls)
             lua_pushnil(L);
         else
             lua_pushlstring(L, excerpt.data(), excerpt.size());
-        lua_pushfstring(L, "%s at line %d, column %d", reader.problem, line, column);
+        lua_pushfstring(L, "line %d, column %d: %s", line, column, reader.problem);
     }
 
     // `Error.CannotBeParsed(excerpt, message)`, or the message when the result library isn't open

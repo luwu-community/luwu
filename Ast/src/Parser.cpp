@@ -3782,7 +3782,6 @@ void Parser::parseDestructureElements(DestructureTarget& target)
     bool array = open.type == '[';
     Lexeme::Type close = array ? Lexeme::Type(']') : Lexeme::Type(')');
     const char* kind = array ? "array" : "positional";
-    const char* kindTitle = array ? "Array" : "Positional";
     const char* example = array ? "'local t.[x] = ...'" : "'local t.(x) = ...'";
     target.positional = !array;
     target.array = array;
@@ -3842,8 +3841,8 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             skipDestructureField();
             report(
                 Location(as, lexer.previousLocation()),
-                "%s elements are bound to the name written in their place; 'as' only renames fields of '.{...}'",
-                kindTitle
+                "Remove 'as': %s elements take the name written in their place, and 'as' only renames fields of '.{...}'",
+                kind
             );
         }
         else if (lexer.current().type == '=')
@@ -3852,7 +3851,7 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             skipDestructureField();
             report(
                 Location(equals, lexer.previousLocation()),
-                "Destructured elements can't have default values; a missing element reads as whatever indexing the value gives"
+                "Destructured elements can't have default values: a missing element is nil, or whatever the value's '__index' gives"
             );
         }
         else
@@ -3994,7 +3993,7 @@ Parser::DestructureField Parser::parseDestructureField()
         parsingPattern = inPattern;
         report(
             Location(equals, defaultValue->location),
-            "Destructured fields can't have default values; a missing field reads as whatever indexing the value gives"
+            "Destructured fields can't have default values: a missing field is nil, or whatever the value's '__index' gives"
         );
     }
 
@@ -5237,7 +5236,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             nextLexeme();
         }
 
-        report(Location(implementsLocation, lastLocation), "The 'implements' keyword has not yet been implemented");
+        report(Location(implementsLocation, lastLocation), "'implements' lists traits, which are disabled; enable the 'LuwuTraits' FFlag to use them");
     };
 
     rejectExtends();
@@ -5992,7 +5991,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 // `scoped shared` field and `static Animal.kind = v` for a `scoped static` one, which the runtime and Analysis
                 // check against the trait. A value in each object is written without one. In a class, `own`
                 // means `static`.
-                const char* modifierMessage = "Remove '%s': '%s' only gives a trait's scoped field its value for this class";
+                const char* modifierMessage = "Remove '%s': the trait declares '%s', and a class only gives it a value";
                 if (scopedLocation)
                     report(*scopedLocation, modifierMessage, "scoped", qualifiedName.c_str());
                 if (constLocation)
@@ -6347,7 +6346,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool placedSpecialName =
                 placementLocation && specialName && !scopedLocation && !allowsPlacement(*special, toClassMemberNamePlacement(placement));
             if (placedSpecialName)
-                report(*placementLocation, "'%s' can't be '%s'", name.name.value, placementText().c_str());
+                report(*placementLocation, "'%s' can't be '%s': Luwu always looks it up in the same place", name.name.value, placementText().c_str());
 
             // Luwu Traits (rfcs/classes/traits.md): a function's first parameter places it by default: `self` makes a shared
             // method, `Self` a class method, and anything else a static. A modifier may restate that, or make a function
@@ -6359,13 +6358,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (checkPlacement && takesSelf && placement == AstClassMemberPlacement::Static)
                 report(
                     body->args.data[0]->location,
-                    "A static function can't take 'self': write 'function %s(Self)' for a class method, or drop 'self' for a static",
+                    "A static function can't take 'self': write 'function %s(Self)' for a class method, or remove 'self' for a static function",
                     name.name.value
                 );
             else if (checkPlacement && takesClass && placement == AstClassMemberPlacement::Shared)
                 report(
                     *placementLocation,
-                    "Remove '%s': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead",
+                    "Remove '%s': an object calling a class method would be passed as 'Self' in place of the class",
                     placementText().c_str()
                 );
 
@@ -6388,7 +6387,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 else if (!specialName && takesClass && objects)
                     report(
                         inheritPattern->location,
-                        "Remove 'objects': a class method takes its class as 'Self', and an object calling it would arrive as 'Self' instead"
+                        "Remove 'objects': an object calling a class method would be passed as 'Self' in place of the class"
                     );
 
             }
@@ -6407,7 +6406,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 report(
                     name.location,
-                    "Write 'own function %s(trait)' to give the trait value its own '%s'; each class writes its own 'function %s(Self)'",
+                    "Write 'own function %s(trait)' to give the trait value a '%s'; each class writes 'function %s(Self)' for its class value",
                     name.name.value,
                     name.name.value,
                     name.name.value
@@ -6417,7 +6416,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 report(
                     body->args.data[0]->location,
-                    "Rename '%s': a trait value's own '%s' is given the trait, as in 'own function %s(trait)'",
+                    "Rename '%s': a trait value's '%s' is passed the trait, as in 'own function %s(trait)'",
                     firstParam,
                     name.name.value,
                     name.name.value
@@ -6425,7 +6424,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
             else if (valueMetamethod && !isTrait && !takesClass)
             {
-                report(name.location, "A class value's own '%s' takes the class as 'Self': write 'function %s(Self)'", name.name.value, name.name.value);
+                report(name.location, "A class value's '%s' takes the class as 'Self': write 'function %s(Self)'", name.name.value, name.name.value);
             }
 
             // Luwu Traits (rfcs/classes/traits.md): a scoped or qualified function is only reached through its trait, so
@@ -6433,7 +6432,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (scopedOrQualified)
             {
                 if (specialName)
-                    report(name.location, "'%s' can't be scoped to a trait: the VM looks it up as a member of the class", name.name.value);
+                    report(name.location, "'%s' can't be scoped to a trait: Luwu always reads it from the class", name.name.value);
             }
             else if (strncmp(name.name.value, "__", 2) == 0)
             {
@@ -13784,7 +13783,7 @@ AstExpr* Parser::parseMatchExpr(AstExprTry* tried, AstExpr* okSubject, std::opti
     }
 
     // An unfinished header or arm has already said what's missing, so it gets no second error
-    std::string missingArm = arms.empty() ? "Expected 'case' after the value 'match' tests" : "Not all cases evaluate to a value.";
+    std::string missingArm = arms.empty() ? "Expected a 'case' arm after the 'match' value" : "Not all cases evaluate to a value.";
     if (!arms.empty())
         appendMatchCatchAllHelp(missingArm, Helpifier{});
     bool endsInCatchAll = !arms.empty() && arms.back().catchAll;
@@ -13865,7 +13864,7 @@ AstStat* Parser::parseMatchStat(AstExprTry* tried)
             arms.push_back(arm);
         }
 
-        const char* missingArm = "Expected 'case' after the value 'match' tests";
+        const char* missingArm = "Expected a 'case' arm after the 'match' value";
         bool reportMissingArm = parseErrors.size() == errorsBefore && arms.empty();
         if (skipArmBeingTyped(reportMissingArm, missingArm))
             reportMissingArm = false;
@@ -14522,9 +14521,7 @@ AstExpr* Parser::parseOrLeave(const char* introducer)
             {
                 report(
                     start,
-                    "'%s return' with no value must be parenthesized, '%s (return)', or end its statement with ';', so a value on the "
-                    "next line isn't read as the value to return",
-                    introducer,
+                    "Write '%s (return)' or end the statement with ';': otherwise the next line is read as the value to return",
                     introducer
                 );
             }
@@ -15649,7 +15646,7 @@ AstExpr* Parser::parseNumber()
             report(
                 start,
                 "Write '%sint' or '%si64' instead of '%s': Luwu sizes integers with 'u8' and 'i8' up to 'u64' and 'i64', or 'int' "
-                "for integers of dynamic size, bigints included",
+                "for integers of dynamic size",
                 digits.c_str(),
                 digits.c_str(),
                 written.c_str()

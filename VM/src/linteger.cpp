@@ -192,7 +192,7 @@ static int64_t divide(int64_t a, int64_t b, TMS op)
 static l_noret negatedunsigned(lua_State* L, IntegerMode mode)
 {
     const char* name = luaZ_modename(mode);
-    luaG_runerror(L, "attempt to negate a %s, which can't be negative; write 0%s - x for its wrapped negation", name, name);
+    luaG_runerror(L, "attempt to negate a %s: unsigned integers can't be negative; write 0%s - x to wrap around zero", name, name);
 }
 
 // An operator on two sized integers of `mode`

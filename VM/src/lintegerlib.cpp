@@ -852,7 +852,7 @@ static int integer_countrz(lua_State* L)
 
     // zero has no lowest set bit: a sized one counts its whole width, and a dynamically-sized one has none
     if (luaZ_sign(i) == 0 && mode == IntegerMode_Dynamic)
-        invalidargument(L, 1, 1, "0int has no lowest set bit to count up to");
+        invalidargument(L, 1, 1, "0int has infinitely many trailing zeros");
     if (luaZ_sign(i) == 0)
     {
         pushint(L, luaZ_modewidth(mode), mode);

@@ -123,7 +123,7 @@ do
     assert(#Text("abc"):clear() == 0)
 
     const parts = Text("a,b,,ç"):split()
-    assert(#parts == 4 and parts[3] == "" and parts[4] == "ç")
+    assert(#parts == 4 and typeof(parts[1]) == "text" and parts[3]:equals("") and parts[4]:equals("ç"))
     assert(#Text("x y"):split(" ") == 2)
 end
 
@@ -291,11 +291,27 @@ do
     assert(Text("aaaa"):count("aa") == 2 and Text("ab"):count("") == 3)
 
     assert(buffer.tostring(word:buffer()) == "日日bAA" and buffer.tostring(word:buffer(2, 3)) == "日b")
-    const clusters = Text("ae\u{301}🇫🇷"):table()
-    assert(#clusters == 3 and clusters[2] == "e\u{301}" and clusters[3] == "🇫🇷")
     const first, second = Text("ae\u{301}🇫🇷"):unpack(2)
     assert(first == "e\u{301}" and second == "🇫🇷")
     assert(select("#", Text("abc"):unpack(2, 1)) == 0)
+
+    -- names gives each name the lexer would read, with its position, as a new Text
+    const found = {}
+    for position, name in Text("local größe = x1 + _y.e\u{301}t 2z 🐱cat"):names() do
+        table.insert(found, `{position}:{tostring(name)}`)
+        assert(typeof(name) == "text")
+    end
+    assert(table.concat(found, " ") == "1:local 7:größe 15:x1 20:_y 23:e\u{301}t 27:z 30:cat", table.concat(found, " "))
+
+    -- only names that fit in the range, and none that end inside a cluster
+    const ranged = {}
+    for position, name in Text("ab cd ef"):names(2, 7) do
+        table.insert(ranged, `{position}:{tostring(name)}`)
+    end
+    assert(table.concat(ranged, " ") == "4:cd", table.concat(ranged, " "))
+    assert(Text("a\u{20DD} b"):names()() == 3)
+    assert(Text("3abc"):names(2)() == 2 and Text("xabc"):names(2)() == nil and Text("x_1 b"):names(2)() == 5)
+    assert(Text(""):names()() == nil and Text("abc"):names(3, 2)() == nil)
 
     assert(tostring(Text("a"):extend("b", Text("c"), 0x64)) == "abcd")
     const reserved = Text.presized(64)

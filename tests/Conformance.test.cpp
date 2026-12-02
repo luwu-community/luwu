@@ -9536,6 +9536,44 @@ TEST_CASE("CollectionsHostCApi")
     }
 }
 
+// Luwu Text: a host makes a `Text` from its UTF-8 bytes and appends more without making a string per piece
+TEST_CASE("TextHostCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuUnicodeText, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    REQUIRE(lua_newtext(L, "caf\xC3\xA9", 5) == 1);
+    CHECK(lua_textpush(L, -1, " e\xCC\x81", 4) == 1);
+    CHECK(lua_textpush(L, -1, "", 0) == 1);
+    lua_setglobal(L, "text");
+
+    REQUIRE(runNativeClassSource(L, "return typeof(text), tostring(text), #text, text:at(6)", 4) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -4), "text") == 0);
+    CHECK(strcmp(lua_tostring(L, -3), "caf\xC3\xA9 e\xCC\x81") == 0);
+    CHECK(lua_tonumber(L, -2) == 6);
+    CHECK(strcmp(lua_tostring(L, -1), "e\xCC\x81") == 0);
+    lua_settop(L, 0);
+
+    // invalid UTF-8 and values that aren't Texts change nothing
+    lua_getglobal(L, "text");
+    CHECK(lua_textpush(L, -1, "\xFF", 1) == 0);
+    CHECK(lua_newtext(L, "a\xC3", 2) == 0);
+    CHECK(lua_gettop(L) == 1);
+    lua_pushstring(L, "plain");
+    CHECK(lua_textpush(L, -1, "x", 1) == 0);
+    REQUIRE(runNativeClassSource(L, "return tostring(text)", 1) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -1), "caf\xC3\xA9 e\xCC\x81") == 0);
+}
+
 TEST_CASE("TablePresizingLearnsFromTheLastTableOfASite")
 {
     // Luwu table presizing: a NEWTABLE starts its table as long as the last table it made got, as long as that table

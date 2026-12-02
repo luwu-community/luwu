@@ -180,7 +180,7 @@ struct LuwonSyntaxChecker
     void checkUnary(AstExprUnary* unary)
     {
         if (unary->op == AstExprUnary::Op::Not)
-            report(unary->location, "'not' isn't allowed in a data file, since data files don't branch");
+            report(unary->location, "Data files can't branch: 'not' isn't allowed");
         else if (unary->op == AstExprUnary::Op::Len)
             report(unary->location, "'#' isn't allowed in a data file");
         else
@@ -193,7 +193,7 @@ struct LuwonSyntaxChecker
         {
         case AstExprBinary::And:
         case AstExprBinary::Or:
-            report(binary->location, "'" + toString(binary->op) + "' isn't allowed in a data file, since data files don't branch");
+            report(binary->location, "Data files can't branch: '" + toString(binary->op) + "' isn't allowed");
             return;
         case AstExprBinary::CompareNe:
         case AstExprBinary::CompareEq:
@@ -201,7 +201,7 @@ struct LuwonSyntaxChecker
         case AstExprBinary::CompareLe:
         case AstExprBinary::CompareGt:
         case AstExprBinary::CompareGe:
-            report(binary->location, "'" + toString(binary->op) + "' isn't allowed in a data file: comparisons only matter for branching");
+            report(binary->location, "Data files can't branch: '" + toString(binary->op) + "' isn't allowed");
             return;
         default:
             checkExpr(binary->left);
@@ -264,7 +264,7 @@ struct LuwonSyntaxChecker
         else if (stat->is<AstStatFunction>() || stat->is<AstStatLocalFunction>())
             report(stat->location, "Data files can't define functions");
         else if (stat->is<AstStatClass>())
-            report(stat->location, "Data files can't declare classes, since methods are code");
+            report(stat->location, "Data files can't declare classes: declare the class in a module and pass it to luwon.reader");
         else if (AstStatExpr* expr = stat->as<AstStatExpr>())
             checkStatExpr(expr);
         else
@@ -276,7 +276,7 @@ struct LuwonSyntaxChecker
     void checkStatExpr(AstStatExpr* stat)
     {
         if (stat->expr->is<AstExprCall>())
-            report(stat->location, "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file, to give a const or the returned value");
+            report(stat->location, "A data file can only call 'vector.create', 'buffer.fromstring' and classes, and only to give a const or the returned value");
     }
 
     void checkChunk(AstStatBlock* root)

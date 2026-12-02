@@ -1378,13 +1378,14 @@ class type Text
     public function startswith(self, prefix: string | Text): boolean
     public function endswith(self, suffix: string | Text): boolean
     public function equals(self, other: string | Text): boolean
-    public function split(self, separator: (string | Text)?): {string}
+    public function split(self, separator: (string | Text)?): {Text}
     public function uppercase(self, locale: string?): Text
     public function lowercase(self, locale: string?): Text
     public function casefold(self, locale: string?): string
     public function normalize(self, form: ("nfc" | "nfd" | "nfkc" | "nfkd")?): Text
     public function reverse(self): Text
     public function graphemes(self): () -> (number?, string)
+    public function names(self, first: number?, last: number?): () -> (number?, Text)
     public function bytes(self): Vec<integer<"u8">>
     public function clone(self): Text
     public function pop(self): string?
@@ -1397,7 +1398,6 @@ class type Text
     public function count(self, needle: string | Text, first: number?, last: number?): number
     public function extend(self, ...: string | Text | number): Text
     public function buffer(self, first: number?, last: number?): buffer
-    public function table(self): {string}
     public function unpack(self, first: number?, last: number?): ...string
     public function tostring(self): string
     public function __len(self): number

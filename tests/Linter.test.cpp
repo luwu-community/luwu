@@ -3890,7 +3890,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "OneLineGuardInALuauFileOnlySuggestsThreeLine
     REQUIRE_EQ(warnings.size(), 1);
     CHECK_EQ(
         warnings[0].text,
-        "Put the 'return' on its own line, so it isn't hidden at the end of this one"
+        "Move this 'return' to a separate line: at the end of this one it's easy to miss"
     );
 }
 
@@ -3941,7 +3941,7 @@ return f
     CHECK_EQ(warnings[0].location.begin.line, 4);
     CHECK_EQ(
         warnings[0].text,
-        "Move 'or return' to its own line, indented; it's easy to miss at the end of a line this long"
+        "Move 'or return' to the next line, indented: it's easy to miss at the end of a line this long"
     );
 }
 
@@ -4120,7 +4120,7 @@ if local .{name} = find(1) then print(name) end
     CHECK_EQ(warnings[0].location.begin.line, 9);
     CHECK_EQ(
         warnings[0].text,
-        "This 'and' is part of 'perms''s value, so the 'perms' in it isn't the binding; use 'when' to test the binding"
+        "Use 'when' instead of 'and' to test 'perms': this 'and' is part of the value, so it reads the outer 'perms'"
     );
     CHECK_EQ(warnings[1].location.begin.line, 14);
     CHECK_EQ(warnings[2].location.begin.line, 15);
@@ -4377,7 +4377,7 @@ return f, g
 
     std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_UnreachableCode);
     REQUIRE_EQ(found.size(), 2);
-    CHECK_EQ(found[0].text, "Unreachable code (the condition always returns before it can be true)");
+    CHECK_EQ(found[0].text, "Unreachable code (the 'do' in this condition always returns)");
     CHECK_EQ(found[0].location.begin.line, 3);
     CHECK_EQ(found[1].text, "Unreachable code (previous statement always returns)");
     CHECK_EQ(found[1].location.begin.line, 6);
@@ -5618,7 +5618,7 @@ return f
     CHECK_EQ(hints[3].location.begin.line, 32);
     CHECK(hints[3].text.find("or pass another argument after it") != std::string::npos);
     CHECK_EQ(hints[4].location.begin.line, 33);
-    CHECK(hints[4].text.find("'(half(...))' proves") != std::string::npos);
+    CHECK(hints[4].text.find("Write '(half(...))'") != std::string::npos);
     CHECK_EQ(hints[5].location.begin.line, 40);
 
     // without `--!optimize 2` or `--!native` nothing is inlined, so there's nothing to hint
@@ -6022,7 +6022,7 @@ return f
     // `self` and `this` are exempt, and `{ any }` is the Any group's, which is off
     std::vector<LintWarning> annotations = warningsOf(result, LintWarning::Code_AnyAnnotation);
     REQUIRE_EQ(annotations.size(), 3);
-    CHECK_EQ(annotations[0].text, "Annotate 'x' with 'unknown' instead of 'any', which turns off type checking for it");
+    CHECK_EQ(annotations[0].text, "'any' turns off type checking for 'x'; annotate it with 'unknown' instead");
     CHECK_EQ(annotations[1].location.begin.line, 3);
     CHECK_EQ(annotations[2].location.begin.line, 6);
     CHECK(warningsOf(result, LintWarning::Code_Any).empty());
@@ -8333,8 +8333,7 @@ return startswith, trim, a, b
     CHECK_EQ(warnings[0], "Consider 'string.startswith' for a prefix check instead of defining 'startswith'");
     CHECK_EQ(
         warnings[1],
-        "Consider 'path:endswith(\".luwu\")' for a suffix check instead of 'lib.endswith' unless the library function provides "
-        "additional functionality"
+        "Consider 'path:endswith(\".luwu\")' for a suffix check if 'lib.endswith' does nothing more"
     );
 }
 
@@ -8370,13 +8369,11 @@ return ends_with, a, b, c
     CHECK_EQ(warnings[1], "Consider 's:endswith(suffix)' instead of a manual suffix check");
     CHECK_EQ(
         warnings[2],
-        "Consider 'path:startswith(\"a\")' for a prefix check instead of 'lib.startswith' unless the library function provides "
-        "additional functionality"
+        "Consider 'path:startswith(\"a\")' for a prefix check if 'lib.startswith' does nothing more"
     );
     CHECK_EQ(
         warnings[3],
-        "Consider 'path:trim()' for trimming whitespace instead of 'lib.trim' unless the library function provides additional "
-        "functionality"
+        "Consider 'path:trim()' for trimming whitespace if 'lib.trim' does nothing more"
     );
 }
 

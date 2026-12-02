@@ -800,7 +800,7 @@ private:
             else if (number->bytes == "-inf")
                 value.number = -HUGE_VAL;
             else
-                return fail("'$number' is \"nan\", \"inf\" or \"-inf\"");
+                return fail("'$number' must be \"nan\", \"inf\" or \"-inf\"");
             return value;
         }
 
@@ -840,11 +840,11 @@ private:
             {
                 bool isPair = isList(&pair.value) && pair.value.table->array.size() == 2;
                 if (!isPair)
-                    return fail("each of '$entries' is a [key, value] list");
+                    return fail("each item of '$entries' must be a [key, value] list");
 
                 const LuwonValue& key = pair.value.table->array[0].value;
                 if (!isLuwonKey(key))
-                    return fail("a key in '$entries' is a string, a boolean or a number other than NaN");
+                    return fail("a key in '$entries' must be a string, a boolean or a number other than NaN");
                 if (!table->add(key, pair.value.table->array[1].value))
                     return fail(format("the key '%s' is in '$entries' twice", keyText(key).c_str()));
             }

@@ -3396,8 +3396,10 @@ static int findneedle(lua_State* L, LuauObject* container, const NewEntries& nee
         return 0;
 
     // A payload block jumps to each entry equal to the needle's first with findpayload before comparing the rest
+    // `__eq` from an earlier search can empty the needle, so its first entry is read only while it's there
     TValue head;
-    newentry(L, needle, 0, &head);
+    if (!needleentry(L, needle, 0, &head))
+        return 0;
     if (!hastype(L, storage, &head))
         return 0;
 
@@ -5911,6 +5913,47 @@ bool luaR_textappend(lua_State* L, LuauObject* text, StkId pieces, int n)
     return true;
 }
 
+// Appends `n` bytes from a host to `text`. Returns false and leaves `text` as it was when the bytes aren't valid UTF-8
+// or `text` would hold more than kMaxTextBytes.
+static bool appendhostbytes(lua_State* L, LuauObject* text, const char* bytes, size_t n)
+{
+    bool valid = Luau::Unicode::findInvalidUtf8(bytes, n) == n;
+    uint32_t held = luaR_storage(text) ? luaR_storage(text)->count : 0;
+    bool fits = n <= kMaxTextBytes - held;
+    if (!valid || !fits)
+        return false;
+    if (n == 0)
+        return true;
+
+    bool simple = issimple(text) && simplebytes(bytes, n);
+    LuauStorage* storage = textroom(L, text, n);
+    memcpy(reinterpret_cast<char*>(storage->items) + storage->count, bytes, n);
+    storage->count += uint32_t(n);
+    // only the last cluster can take in what's added, so every start in the index stays
+    if (!simple)
+        textedited(text, indexed(text), false);
+    return true;
+}
+
+LUA_API int lua_newtext(lua_State* L, const char* s, size_t len)
+{
+    LuauClass* textclass = builtinclass(L, LUWU_BUILTIN_TEXT);
+    bool valid = textclass && len <= kMaxTextBytes && Luau::Unicode::findInvalidUtf8(s, len) == len;
+    if (!valid)
+        return 0;
+
+    pushnewtext(L, s, len);
+    return 1;
+}
+
+LUA_API int lua_textpush(lua_State* L, int idx, const char* s, size_t len)
+{
+    const TValue* value = luaA_toobject(L, idx);
+    if (!value || !istext(L, value))
+        return 0;
+    return appendhostbytes(L, objectvalue(value), s, len) ? 1 : 0;
+}
+
 // `text .. s` (`Front` false) and `s .. text` (`Front` true): adds `s`, a string, a Text or a number, at the end or the
 // start of `text` in place and gives back `text` itself, so `text ..= s` never makes a new Text. A number is added as its
 // digits, the way `..` writes one, not as a codepoint.
@@ -6123,25 +6166,6 @@ static int textbuffer(lua_State* L, LuauObject* text)
     uint32_t size;
     const char* data = textdata(text, &size);
     memcpy(out, data + from, to - from);
-    return 1;
-}
-
-// `text:table()`: a new table of the clusters in order, as strings
-static int texttable(lua_State* L, LuauObject* text)
-{
-    double known = issimple(text) ? double(simpleclusters(text)) : knownclusters(text);
-    lua_createtable(L, known > 0 ? int(known) : 0, 0);
-    uint32_t size;
-    const char* data = textdata(text, &size);
-    int n = 0;
-    size_t start = 0;
-    while (start < size)
-    {
-        size_t end = clusterend(data, size, start);
-        lua_pushlstring(L, data + start, end - start);
-        lua_rawseti(L, -2, ++n);
-        start = end;
-    }
     return 1;
 }
 
@@ -6406,7 +6430,7 @@ static int textreplace(lua_State* L, LuauObject* text)
     return 1;
 }
 
-// `text:split(separator?)`: the pieces between matches of `separator` (",") as strings, like string.split
+// `text:split(separator?)`: the pieces between matches of `separator` (",") as new Texts
 static int textsplit(lua_State* L, LuauObject* text)
 {
     size_t sepsize = 1;
@@ -6422,7 +6446,7 @@ static int textsplit(lua_State* L, LuauObject* text)
     {
         int64_t found = sepsize == 0 ? -1 : findneedle(L, text, separator, sepsize, start);
         uint32_t end = found >= 0 ? uint32_t(found) : size;
-        lua_pushlstring(L, data + start, end - start);
+        pushnewtext(L, data + start, end - start);
         lua_rawseti(L, -2, ++n);
         if (found < 0)
             break;
@@ -6533,6 +6557,115 @@ static int textgraphemes(lua_State* L, LuauObject* text)
     lua_pushinteger(L, 0);
     lua_pushinteger(L, 1);
     lua_pushcclosure(L, textstep, "graphemes", 3);
+    return 1;
+}
+
+// Whether `codepoint` can start a name (`start`) or continue one, by the rule the lexer reads names with
+static bool namecodepoint(int32_t codepoint, bool start)
+{
+    if (codepoint == '_')
+        return true;
+    return start ? Luau::Unicode::isIdentifierStart(codepoint) : Luau::Unicode::isIdentifierContinue(codepoint);
+}
+
+// Whether the codepoint at byte `at` continues a name that starts before it
+static bool insidename(const char* data, size_t size, size_t at)
+{
+    size_t next = at;
+    if (at == 0 || !namecodepoint(Luau::Unicode::decodeUtf8(data, size, next), false))
+        return false;
+
+    // walk back over the name characters before `at`: the name started at one of them if any can start one
+    while (at > 0)
+    {
+        size_t start = at - 1;
+        while (start > 0 && (data[start] & 0xC0) == 0x80)
+            start--;
+        size_t end = start;
+        int32_t codepoint = Luau::Unicode::decodeUtf8(data, size, end);
+        if (!namecodepoint(codepoint, false))
+            return false;
+        if (namecodepoint(codepoint, true))
+            return true;
+        at = start;
+    }
+    return false;
+}
+
+// The iterator `text:names()` gives. Its upvalues are the Text, the byte offset and position of the next cluster to read
+// and the byte offset the names must end by. A name that starts or ends inside a cluster is skipped.
+static int textnamestep(lua_State* L)
+{
+    Closure* cl = curr_func(L);
+    LuauObject* text = objectvalue(&cl->c.upvals[0]);
+    size_t at = size_t(nvalue(&cl->c.upvals[1]));
+    uint32_t position = uint32_t(nvalue(&cl->c.upvals[2]));
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    size_t to = std::min(size_t(nvalue(&cl->c.upvals[3])), size_t(size));
+    while (at < to)
+    {
+        size_t clusterafter = clusterend(data, size, at);
+        size_t namestart = at;
+        size_t nameend = at;
+        if (!namecodepoint(Luau::Unicode::decodeUtf8(data, size, nameend), true))
+        {
+            at = clusterafter;
+            position++;
+            continue;
+        }
+
+        for (size_t next = nameend; nameend < size && namecodepoint(Luau::Unicode::decodeUtf8(data, size, next), false);)
+            nameend = next;
+
+        uint32_t nameposition = position;
+        at = clusterafter;
+        position++;
+        for (; at < nameend; position++)
+            at = clusterend(data, size, at);
+
+        bool endsatcluster = at == nameend;
+        if (!endsatcluster)
+            continue;
+        if (nameend > to)
+            break;
+
+        setnvalue(&cl->c.upvals[1], double(at));
+        setnvalue(&cl->c.upvals[2], double(position));
+        lua_pushinteger(L, int(nameposition));
+        pushnewtext(L, data + namestart, nameend - namestart);
+        return 2;
+    }
+    setnvalue(&cl->c.upvals[1], double(to));
+    return 0;
+}
+
+// `text:names(first?, last?)`: each name the lexer would read in the clusters from `first` (1) to `last` (the end), as
+// its position and a new Text
+static int textnames(lua_State* L, LuauObject* text)
+{
+    uint32_t length = clustercount(L, text);
+    int64_t first = relposition(L, 2, 1, length);
+    int64_t last = relposition(L, 3, -1, length);
+    first = std::max(first, int64_t(1));
+    last = std::min(last, int64_t(length));
+    uint32_t from = first > last ? 0 : clusteroffset(L, text, uint32_t(first - 1));
+    uint32_t to = first > last ? 0 : clusteroffset(L, text, uint32_t(last));
+
+    // a name that starts before `first` isn't one of the range's names: skip the rest of it
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    while (from < to && insidename(data, size, from))
+    {
+        from = uint32_t(clusterend(data, size, from));
+        first++;
+    }
+
+    lua_settop(L, 1);
+    lua_pushnumber(L, double(from));
+    lua_pushinteger(L, int(first));
+    lua_pushnumber(L, double(to));
+    lua_pushcclosure(L, textnamestep, "names", 4);
     return 1;
 }
 
@@ -6661,6 +6794,7 @@ static const luaR_NativeMember kTextMembers[] = {
     {"normalize", textmethod<textnormalize>, 0},
     {"reverse", textmethod<textreverse>, 0},
     {"graphemes", textmethod<textgraphemes>, 0},
+    {"names", textmethod<textnames>, 0},
     {"bytes", textmethod<textbytes>, 0},
     {"clone", textmethod<textclone>, 0},
     {"pop", textmethod<textpop>, 0},
@@ -6673,7 +6807,6 @@ static const luaR_NativeMember kTextMembers[] = {
     {"count", textmethod<textcount>, 0},
     {"extend", textmethod<textpush>, 0},
     {"buffer", textmethod<textbuffer>, 0},
-    {"table", textmethod<texttable>, 0},
     {"unpack", textmethod<textunpack>, 0},
     {"tostring", textmethod<texttostring>, 0},
     {"__len", textmethod<textlen>, 0},

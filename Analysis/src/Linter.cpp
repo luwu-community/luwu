@@ -2137,7 +2137,7 @@ private:
                         *context,
                         LintWarning::Code_UnreachableCode,
                         stat->thenbody->body.data[0]->location,
-                        "Unreachable code (the condition %s before it can be true)",
+                        "Unreachable code (the 'do' in this condition %s)",
                         getReason(ifs)
                     );
             }
@@ -3777,7 +3777,7 @@ private:
         static const LuwuStringDeprecation deprecations[] = {
             {"lower", "Consider 'lowercase': 'lower' only changes the letters A to Z"},
             {"upper", "Consider 'uppercase': 'upper' only changes the letters a to z"},
-            {"reverse", "Consider 'utf8.reverse': 'string.reverse' reverses bytes, which breaks every character longer than one"},
+            {"reverse", "Consider 'utf8.reverse': 'string.reverse' reverses bytes and breaks characters longer than one byte"},
         };
         for (const LuwuStringDeprecation& deprecation : deprecations)
         {
@@ -5419,9 +5419,10 @@ private:
                 *context,
                 LintWarning::Code_BindingSwallowsCondition,
                 binary->right->location,
-                "This '%s' is part of '%s''s value, so the '%s' in it isn't the binding; use 'when' to test the binding",
+                "Use 'when' instead of '%s' to test '%s': this '%s' is part of the value, so it reads the outer '%s'",
                 op,
                 local->name.value,
+                op,
                 local->name.value
             );
             return;
@@ -5677,7 +5678,7 @@ private:
                 *context,
                 LintWarning::Code_OneLineGuard,
                 node->location,
-                "Put the '%s' on its own line, so it isn't hidden at the end of this one",
+                "Move this '%s' to a separate line: at the end of this one it's easy to miss",
                 keyword
             );
 
@@ -5753,7 +5754,7 @@ private:
             *context,
             LintWarning::Code_InlineOrLeave,
             right->location,
-            "Move 'or %s' to its own line, indented; it's easy to miss at the end of a line this long",
+            "Move 'or %s' to the next line, indented: it's easy to miss at the end of a line this long",
             keyword
         );
     }
@@ -6584,7 +6585,7 @@ private:
                 *context,
                 LintWarning::Code_MisleadingIndentation,
                 endKeyword,
-                "This 'end' closes the 'match' on line %d; add another 'end' below it at the 'match''s indent, or unindent this one",
+                "This 'end' closes the 'match' on line %d; add another 'end' below it at the indent of the 'match', or unindent this one",
                 matchBegin.line + 1
             );
         }
@@ -6616,7 +6617,7 @@ private:
                     *context,
                     LintWarning::Code_MisleadingIndentation,
                     arm.keywordLocation,
-                    "This '%s' is left of the 'match' on line %d; indent it to the 'match''s column or one level past it",
+                    "This '%s' is left of the 'match' on line %d; indent it to the column of the 'match' or one level past it",
                     armKeyword(arm),
                     matchLine + 1
                 );
@@ -7987,8 +7988,7 @@ private:
                 *context,
                 LintWarning::Code_MethodsNotInlined,
                 call->location,
-                "Wrap this call in parentheses so it gets inlined by the compiler: 'return (%s(...))' proves the call "
-                "evaluates to exactly one value at runtime",
+                "Write 'return (%s(...))' so the compiler can inline this call: the parentheses keep only its first value",
                 callee.c_str()
             );
             break;
@@ -7997,8 +7997,8 @@ private:
                 *context,
                 LintWarning::Code_MethodsNotInlined,
                 call->location,
-                "Wrap this call in parentheses or pass another argument after it so it gets inlined by the compiler: "
-                "'(%s(...))' proves the call evaluates to exactly one value at runtime",
+                "Write '(%s(...))' or pass another argument after it so the compiler can inline this call: the parentheses "
+                "keep only its first value",
                 callee.c_str()
             );
             break;
@@ -8007,8 +8007,7 @@ private:
                 *context,
                 LintWarning::Code_MethodsNotInlined,
                 call->location,
-                "Wrap this call in parentheses so it gets inlined by the compiler: '(%s(...))' proves the call evaluates to "
-                "exactly one value at runtime",
+                "Write '(%s(...))' so the compiler can inline this call: the parentheses keep only its first value",
                 callee.c_str()
             );
             break;
@@ -10270,7 +10269,7 @@ private:
             *context,
             LintWarning::Code_AnyAnnotation,
             annotation->location,
-            "Annotate '%s' with 'unknown' instead of 'any', which turns off type checking for it",
+            "'any' turns off type checking for '%s'; annotate it with 'unknown' instead",
             name
         );
     }
@@ -10746,12 +10745,9 @@ private:
                 *context,
                 LintWarning::Code_UnprovenInteger,
                 inner->location,
-                "Nothing here proves to the compiler that '%s' is an integer; use '%s' before this so '%s:%s(...)' gives one "
-                "value and '%s' runs as a builtin",
-                name,
+                "Add '%s' above this so the compiler knows '%s' is an integer and runs '%s' as a fast builtin",
                 proof(name).c_str(),
                 name,
-                method,
                 outer.c_str()
             );
         }
@@ -10762,14 +10758,12 @@ private:
                 *context,
                 LintWarning::Code_UnprovenInteger,
                 inner->location,
-                "The compiler doesn't prove anything about upvalues like '%s'; use 'local %s = %s' and '%s' so '%s:%s(...)' "
-                "gives one value and '%s' runs as a builtin",
+                "Copy '%s' into a local with 'local %s = %s' and add '%s' so the compiler runs '%s' as a fast builtin: it "
+                "proves nothing about upvalues",
                 name,
                 name,
                 name,
                 proof(name).c_str(),
-                name,
-                method,
                 outer.c_str()
             );
         }
@@ -10781,11 +10775,11 @@ private:
                 *context,
                 LintWarning::Code_UnprovenInteger,
                 inner->location,
-                "The compiler only proves locals are integers; use 'local %s = ...' and '%s' so '%s(...)' gives one value and "
-                "'%s' runs as a builtin",
+                "Read '%s' into a local with 'local %s = ...' and add '%s' so the compiler runs '%s' as a fast builtin: it only "
+                "proves locals are integers",
+                name,
                 name,
                 proof(name).c_str(),
-                method,
                 outer.c_str()
             );
         }
@@ -11383,8 +11377,8 @@ private:
                 "  - In Luau and Luwu you can directly iterate over tables (generalized iteration)\n"
                 "  - Unlike 'pairs', generalized iteration uses the '__iter' metamethod of a table, object or extern type when it "
                 "has one\n"
-                "  - To read a table's own entries on purpose (a pretty printer, a serializer), add '--@[nolint(Pairs)]' above "
-                "it or '--!nolint LuaIterators'",
+                "  - To skip '__iter' on purpose (in a pretty printer or a serializer), add '--@[nolint(Pairs)]' above it or "
+                "'--!nolint LuaIterators'",
                 name.c_str()
             );
         else if (node->name == "ipairs")
@@ -11412,7 +11406,7 @@ private:
             "'%s' skips the '__iter' of '%s'; iterate it with 'for %s, value in %s do'.\n"
             "\n"
             "Help (%s):\n"
-            "  - To read its own entries on purpose (a pretty printer, a serializer), add '--@[nolint(%s)]' above it or "
+            "  - To skip '__iter' on purpose (in a pretty printer or a serializer), add '--@[nolint(%s)]' above it or "
             "'--!nolint LuaIterators'",
             node->name.value,
             name.c_str(),
@@ -13214,7 +13208,7 @@ private:
             *context,
             LintWarning::Code_LuaStringHelper,
             node->location,
-            "Consider '%s' for %s instead of '%s' unless the library function provides additional functionality",
+            "Consider '%s' for %s if '%s' does nothing more",
             replacement.c_str(),
             purposeOf(builtin),
             toString(node->func).c_str()
