@@ -139,7 +139,7 @@ enum ClassMemberField
 
 static int classmember_init(lua_State* L)
 {
-    luaL_error(L, "class.Member objects come from class.member and class.fields");
+    luaL_error(L, "class.Member can't be constructed; get one from class.member or class.fields");
 }
 
 static LuauClass* classmemberclass(lua_State* L)
