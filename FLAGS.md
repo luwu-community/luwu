@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 259 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 260 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -36,7 +36,7 @@ or the features still under heavy work: integers, builtin classes and bundles, t
 batched buffer reads and writes, and luwon. A flag that only exists on a branch joins its preset when the branch lands.
 The Preset column below says which preset it will join.
 
-## Luwu's flags (59)
+## Luwu's flags (62)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
