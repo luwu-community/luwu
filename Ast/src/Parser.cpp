@@ -11367,8 +11367,8 @@ AstExpr* Parser::parseTableConstructor()
 
 const LuwuFeature kDotPositionalFeature{"'.(...)' bundles", /* plural= */ true, "DebugLuwuBundles"};
 const char* const kDotPositionalTooManyError =
-    "'.(...)' makes a bundle of at most 1024 values. Consider giving a table here or factoring this logic into a function that "
-    "returns multiple values";
+    "A '.(...)' bundle holds at most 1024 values; "
+    "use a table for more";
 // Luwu bundles: the most values a bundle holds (LUWU_BUNDLE_LIMIT in the VM)
 static constexpr size_t kMaxBundleValues = 1024;
 
@@ -12536,12 +12536,12 @@ static const char* patternForm(bool bundle, bool positional)
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's fields or elements in a condition it isn't
 // the whole of, with the pattern's form
 static const char* const kMisplacedPatternBindingsError =
-    "A '%s' after a type test binds names only when the test is the whole condition; join other conditions with 'when'";
+    "A '%s' after an 'is' pattern binds names only when the pattern is the whole condition; join other conditions with 'when'";
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's fields or elements outside any condition,
 // with the pattern's form
 static const char* const kPatternBindingsOutsideConditionError =
-    "Can't bind names in this position; a type test's '%s' binds only as the condition of an 'if', 'while', 'when' or 'case'";
+    "Can't bind names here: an 'is' pattern's '%s' binds only as the condition of an 'if', 'while', 'when' or 'case'";
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the first alternative of `pattern` that binds names, or
 // nullptr when none does. `is not Cat(name)` can't bind: it's reported and gives nullptr too, and its bindings are

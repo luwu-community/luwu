@@ -13921,7 +13921,7 @@ TEST_CASE_FIXTURE(Fixture, "dot_positional_values_build_bundles")
     matchOnlyDestructuringError(
         *this,
         tooMany,
-        "'.(...)' makes a bundle of at most 1024 values. Consider giving a table here or factoring this logic into a function that returns multiple values"
+        "A '.(...)' bundle holds at most 1024 values; use a table for more"
     );
 }
 

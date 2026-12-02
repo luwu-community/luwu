@@ -1363,11 +1363,11 @@ std::string getClassDefinitionSource()
 static const char* const kBuiltinDefinitionTextSrc = R"BUILTIN_SRC(
 class type Text
     public function __init(self, ...: string | Text | number)
-    public function push(self, ...: string | Text | number)
-    public function insert(self, position: number, ...: string | Text | number)
+    public function push(self, ...: string | Text | number): Text
+    public function insert(self, position: number, ...: string | Text | number): Text
     public function remove(self, first: number, last: number?): string
     public function replace(self, old: string | Text, new: string | Text, max: number?): number
-    public function clear(self)
+    public function clear(self): Text
     public function len(self): number
     public function sub(self, first: number?, last: number?): Text
     public function at(self, position: number): string
@@ -1378,10 +1378,10 @@ class type Text
     public function endswith(self, suffix: string | Text): boolean
     public function equals(self, other: string | Text): boolean
     public function split(self, separator: (string | Text)?): {string}
-    public function upper(self, locale: string?): Text
-    public function lower(self, locale: string?): Text
+    public function uppercase(self, locale: string?): Text
+    public function lowercase(self, locale: string?): Text
     public function casefold(self, locale: string?): string
-    public function normalize(self, form: ("nfc" | "nfd" | "nfkc" | "nfkd")?): string
+    public function normalize(self, form: ("nfc" | "nfd" | "nfkc" | "nfkd")?): Text
     public function reverse(self): Text
     public function chars(self): () -> (number?, string)
     public function graphemes(self): () -> (number?, string)

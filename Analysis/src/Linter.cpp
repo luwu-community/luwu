@@ -1634,7 +1634,7 @@ private:
                 *context,
                 LintWarning::Code_LocalUnused,
                 local->location,
-                "Write '%s': the arm never uses '%s'. An Ok passes through '?' as it is; '%s' gives its value",
+                "Write '%s': the arm never uses '%s'. '?' gives an Ok unchanged; use '%s' to get its value",
                 rewrite.c_str(),
                 local->name.value,
                 unwrap.c_str()

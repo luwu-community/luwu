@@ -5337,6 +5337,24 @@ static void insertpieces(lua_State* L, LuauObject* text, uint32_t index, int fir
     lua_pop(L, 1);
 }
 
+// Replaces the bytes of `text` with the string on top of the stack, which must be valid UTF-8, and pops the string
+static void settextfromtop(lua_State* L, LuauObject* text)
+{
+    size_t n;
+    const char* bytes = lua_tolstring(L, -1, &n);
+    clearstorage(L, text);
+    settextlength(text, 0);
+    insertbytes(L, text, 0, bytes, n, countchars(bytes, n));
+    lua_pop(L, 1);
+}
+
+// Returns the Text a method changed, so calls chain
+static int returnself(lua_State* L)
+{
+    lua_settop(L, 1);
+    return 1;
+}
+
 // Pushes a new Text holding `n` bytes with `chars` characters, which must be valid UTF-8
 static LuauObject* pushnewtext(lua_State* L, const char* bytes, size_t n, uint32_t chars)
 {
@@ -5375,7 +5393,7 @@ static int textinit(lua_State* L)
 static int textpush(lua_State* L, LuauObject* text)
 {
     insertpieces(L, text, textlength(text), 2);
-    return 0;
+    return returnself(L);
 }
 
 // `text:insert(position, ...)`: adds strings, Texts and codepoints before the character at `position`, or at the end
@@ -5384,7 +5402,7 @@ static int textinsert(lua_State* L, LuauObject* text)
 {
     uint32_t position = checkposition(L, 2, textlength(text) + 1);
     insertpieces(L, text, position - 1, 3);
-    return 0;
+    return returnself(L);
 }
 
 // `text:remove(first, last?)`: removes the characters from `first` to `last` and returns them as a string
@@ -5412,7 +5430,7 @@ static int textclear(lua_State* L, LuauObject* text)
 {
     clearstorage(L, text);
     settextlength(text, 0);
-    return 0;
+    return returnself(L);
 }
 
 static int textlen(lua_State* L, LuauObject* text)
@@ -5619,13 +5637,7 @@ static int textreplace(lua_State* L, LuauObject* text)
     }
     luaL_addlstring(&b, data + start, size - start);
     luaL_pushresult(&b);
-
-    size_t n;
-    const char* bytes = lua_tolstring(L, -1, &n);
-    uint32_t chars = textlength(text) + uint32_t(replaced) * newchars - uint32_t(replaced) * oldchars;
-    clearstorage(L, text);
-    settextlength(text, 0);
-    insertbytes(L, text, 0, bytes, n, chars);
+    settextfromtop(L, text);
     lua_pushinteger(L, replaced);
     return 1;
 }
@@ -5659,7 +5671,7 @@ static int textsplit(lua_State* L, LuauObject* text)
 
 typedef void (*TextCaseFunction)(std::string& out, const char* data, size_t size, Luau::Unicode::CaseLocale locale);
 
-// A new Text with the case of `text` mapped by `map`, in the locale at stack 2
+// `text:uppercase(locale?)` and `text:lowercase(locale?)`: maps the case of `text` with `Map` in place
 template<TextCaseFunction Map>
 static int textcase(lua_State* L, LuauObject* text)
 {
@@ -5668,8 +5680,9 @@ static int textcase(lua_State* L, LuauObject* text)
     const char* data = textdata(text, &size);
     std::string mapped;
     Map(mapped, data, size, locale);
-    pushnewtext(L, mapped.data(), mapped.size(), countchars(mapped.data(), mapped.size()));
-    return 1;
+    luaU_pushstdstring(L, mapped);
+    settextfromtop(L, text);
+    return returnself(L);
 }
 
 // `text:casefold(locale?)`: the text casefolded as a string, for comparing text without case like string.casefold
@@ -5684,8 +5697,8 @@ static int textcasefold(lua_State* L, LuauObject* text)
     return 1;
 }
 
-// `text:normalize(form?)`: the text in a Unicode normalization form ("nfc", "nfd", "nfkc" or "nfkd") as a string, like
-// utf8.normalize
+// `text:normalize(form?)`: puts `text` in a Unicode normalization form ("nfc", "nfd", "nfkc" or "nfkd") in place, like
+// utf8.normalize. ASCII text and text already in the form stay as they are.
 static int textnormalize(lua_State* L, LuauObject* text)
 {
     static const char* const forms[] = {"nfc", "nfd", "nfkc", "nfkd", NULL};
@@ -5693,19 +5706,17 @@ static int textnormalize(lua_State* L, LuauObject* text)
     uint32_t size;
     const char* data = textdata(text, &size);
     if (textlength(text) == size || Luau::Unicode::isNormalized(data, size, form))
-    {
-        lua_pushlstring(L, data, size);
-        return 1;
-    }
+        return returnself(L);
 
     std::string normalized;
     Luau::Unicode::normalize(normalized, data, size, form);
     luaU_pushstdstring(L, normalized);
-    return 1;
+    settextfromtop(L, text);
+    return returnself(L);
 }
 
-// `text:reverse()`: a new Text that reverses the order of the grapheme clusters, not the characters. Accents stay on
-// their letter.
+// `text:reverse()`: reverses the order of the grapheme clusters in place, not of the characters. Accents stay on their
+// letter.
 static int textreverse(lua_State* L, LuauObject* text)
 {
     uint32_t size;
@@ -5720,11 +5731,8 @@ static int textreverse(lua_State* L, LuauObject* text)
         start = end;
     }
     luaL_pushresultsize(&b, size);
-
-    size_t n;
-    const char* bytes = lua_tolstring(L, -1, &n);
-    pushnewtext(L, bytes, n, textlength(text));
-    return 1;
+    settextfromtop(L, text);
+    return returnself(L);
 }
 
 // The iterators `text:chars()` and `text:graphemes()` return. Their upvalues are the Text, the byte offset of the next
@@ -5846,8 +5854,8 @@ static const luaR_NativeMember kTextMembers[] = {
     {"endswith", textmethod<textaffix<true>>, 0},
     {"equals", textmethod<textequals>, 0},
     {"split", textmethod<textsplit>, 0},
-    {"upper", textmethod<textcase<Luau::Unicode::uppercase>>, 0},
-    {"lower", textmethod<textcase<Luau::Unicode::lowercase>>, 0},
+    {"uppercase", textmethod<textcase<Luau::Unicode::uppercase>>, 0},
+    {"lowercase", textmethod<textcase<Luau::Unicode::lowercase>>, 0},
     {"casefold", textmethod<textcasefold>, 0},
     {"normalize", textmethod<textnormalize>, 0},
     {"reverse", textmethod<textreverse>, 0},

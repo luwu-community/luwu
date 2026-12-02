@@ -641,11 +641,11 @@ TEST_CASE_FIXTURE(Fixture, "a_pattern_binds_only_as_the_whole_condition")
     for (const Case& c : {
              Case{
                  "local ok, p, Point\nif ok and p is Point {x} then end\n",
-                 "A '{...}' after a type test binds names only when the test is the whole condition; join other conditions with 'when'",
+                 "A '{...}' after an 'is' pattern binds names only when the pattern is the whole condition; join other conditions with 'when'",
              },
              Case{
                  "local p, Point\nlocal b = p is Point {x}\n",
-                 "Can't bind names in this position; a type test's '{...}' binds only as the condition of an 'if', 'while', 'when' or 'case'",
+                 "Can't bind names here: an 'is' pattern's '{...}' binds only as the condition of an 'if', 'while', 'when' or 'case'",
              },
              Case{
                  "local p, Point\nif p is not Point {x} then end\n",
@@ -1248,11 +1248,11 @@ TEST_CASE_FIXTURE(Fixture, "positional_type_test_mistakes_get_one_error")
     for (const Case& c : {
              Case{
                  "local ok, p, Point\nif ok and p is Point(x) then end\n",
-                 "A '(...)' after a type test binds names only when the test is the whole condition; join other conditions with 'when'",
+                 "A '(...)' after an 'is' pattern binds names only when the pattern is the whole condition; join other conditions with 'when'",
              },
              Case{
                  "local p, Point\nlocal ok = p is Point(x)\n",
-                 "Can't bind names in this position; a type test's '(...)' binds only as the condition of an 'if', 'while', 'when' or 'case'",
+                 "Can't bind names here: an 'is' pattern's '(...)' binds only as the condition of an 'if', 'while', 'when' or 'case'",
              },
              Case{
                  "local p, Point\nif p is not Point(x) then end\n",
@@ -1530,7 +1530,7 @@ TEST_CASE_FIXTURE(Fixture, "patterns_that_bind_nothing_test_anywhere")
     REQUIRE_EQ(binds.errors.size(), 1);
     CHECK_EQ(
         binds.errors[0].getMessage(),
-        "Can't bind names in this position; a type test's '(...)' binds only as the condition of an 'if', 'while', 'when' or 'case'"
+        "Can't bind names here: an 'is' pattern's '(...)' binds only as the condition of an 'if', 'while', 'when' or 'case'"
     );
 }
 

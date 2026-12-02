@@ -66,17 +66,25 @@ do
     assert(tostring(line) == "again")
 end
 
--- case, reversal and splitting
+-- case, normalization and reversal change the Text in place and return it, and clone() gives a new one first
 do
     const word = Text("Straße ı")
-    assert(tostring(word:upper()) == "STRASSE I")
-    assert(tostring(Text("İ"):lower("tr")) == "i")
+    assert(rawequal(word:uppercase(), word) and tostring(word) == "STRASSE I" and #word == 9)
+    assert(tostring(Text("İ"):lowercase("tr")) == "i")
     assert(tostring(Text("ae\u{301}b"):reverse()) == "be\u{301}a")
     assert(Text("Straße"):casefold() == "strasse")
     assert(Text("İ"):casefold("tr") == "i")
-    assert(Text("e\u{301}"):normalize() == "é")
-    assert(Text("é"):normalize("nfd") == "e\u{301}")
-    assert(Text("ok"):normalize("nfkc") == "ok")
+
+    const accented = Text("e\u{301}")
+    assert(rawequal(accented:normalize(), accented) and tostring(accented) == "é" and #accented == 1)
+    assert(tostring(accented:normalize("nfd")) == "e\u{301}" and #accented == 2)
+    assert(tostring(Text("ok"):normalize("nfkc")) == "ok")
+
+    const original = Text("abc")
+    const shouted = original:clone():uppercase()
+    assert(tostring(original) == "abc" and tostring(shouted) == "ABC")
+    assert(tostring(Text():push("a", "b"):insert(1, "x"):push("!")) == "xab!")
+    assert(#Text("abc"):clear() == 0)
 
     const parts = Text("a,b,,ç"):split()
     assert(#parts == 4 and parts[3] == "" and parts[4] == "ç")
