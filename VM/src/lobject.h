@@ -295,6 +295,11 @@ typedef TValue* StkId; // index to stack elements
 #define LUAU_TEXT_UTF8 2
 #define LUAU_TEXT_INVALID 3
 
+// Luwu Text: whether a string has a carriage return (TString::carriagereturn), worked out the first time Text reads it
+#define LUAU_CR_UNKNOWN 0
+#define LUAU_CR_NONE 1
+#define LUAU_CR_SOME 2
+
 typedef struct TString
 {
     CommonHeader;
@@ -305,7 +310,8 @@ typedef struct TString
     int16_t atom;
     uint8_t is_external;
 
-    // 1 byte padding
+    // Luwu Text: one of LUAU_CR_*, in what was padding
+    uint8_t carriagereturn;
 
     TString* next; // next string in the hash table bucket
 
@@ -950,10 +956,16 @@ enum LuwuStorageKind
     // Luwu Native Classes (rfcs/native-classes.md): no storage block. A LuauNativeData header follows the members in the
     // same allocation, and the embedder's bytes follow it (luaR_objectdata).
     LUAR_STORAGE_NATIVE = 8,
+    // Luwu Text: a block of UTF-8 bytes like a `Vec<u8>`'s. It isn't in LUAR_STORAGE_CONTAINER: Vec's fast paths must
+    // not write bytes that break the UTF-8.
+    LUAR_STORAGE_TEXT = 16,
 };
 
-// Luwu collections: the kinds that own a storage block
+// Luwu collections: the kinds that Vec and VecDeque methods and their fast paths take
 #define LUAR_STORAGE_CONTAINER (LUAR_STORAGE_VEC | LUAR_STORAGE_RING)
+
+// Luwu collections: the kinds that own a storage block
+#define LUAR_STORAGE_BLOCK (LUAR_STORAGE_CONTAINER | LUAR_STORAGE_TEXT)
 
 // Luwu bundles: what a bundle's key compares by, computed once when the bundle is built. Its values can't change, and
 // each one hashes by identity or by a value that can't change either.

@@ -117,8 +117,6 @@ const char* getCmdName(IrCmd cmd)
         return "LOAD_DOUBLE";
     case IrCmd::LOAD_INT:
         return "LOAD_INT";
-    case IrCmd::LOAD_EXTRA:
-        return "LOAD_EXTRA";
     case IrCmd::LOAD_INT64:
         return "LOAD_INT64";
     case IrCmd::LOAD_FLOAT:
@@ -532,8 +530,6 @@ const char* getCmdName(IrCmd cmd)
         return "FALLBACK_POP";
     case IrCmd::FALLBACK_WRAPRESULT:
         return "FALLBACK_WRAPRESULT";
-    case IrCmd::FALLBACK_GETQUALIFIED:
-        return "FALLBACK_GETQUALIFIED";
     case IrCmd::OK_TEST:
         return "OK_TEST";
     case IrCmd::SUBSTITUTE:

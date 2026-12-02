@@ -594,7 +594,7 @@ LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
 // userdata there as a block.
 LUAU_FORCEINLINE LuauStorage* luaR_storage(LuauObject* object)
 {
-    if ((object->storagekind & LUAR_STORAGE_CONTAINER) == 0)
+    if ((object->storagekind & LUAR_STORAGE_BLOCK) == 0)
         return NULL;
 
     const TValue* member = &luaR_members(object)[LUAR_STORAGE_MEMBER];
