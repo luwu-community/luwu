@@ -1997,7 +1997,7 @@ static void addfront(lua_State* L, LuauObject* container, const NewEntries& entr
     }
 }
 
-// Empties `container` without changing its element type, and shrinks a grown block back
+// Empties `container` and keeps its element type and its capacity: filling it again doesn't grow the block
 static void clearstorage(lua_State* L, LuauObject* container)
 {
     LuauStorage* storage = ownstorage(L, container);
@@ -2006,8 +2006,38 @@ static void clearstorage(lua_State* L, LuauObject* container)
 
     storage->count = 0;
     storage->head = 0;
-    if (storage->capacity > kInitialSlots)
-        resizestorage(L, container, kInitialSlots);
+}
+
+// Gives `container`'s block the fewest slots that hold its entries (slotsfor), moving the entries to slot 0 first
+static void shrinkstorage(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = ownstorage(L, container);
+    if (!storage)
+        return;
+
+    uint32_t capacity = slotsfor(storage->count);
+    if (capacity >= storage->capacity)
+        return;
+
+    // the entries go to slot 0 in one run, so the smaller block keeps all of them
+    if (storage->head + storage->count > storage->capacity)
+    {
+        char* items = reinterpret_cast<char*>(storage->items);
+        std::rotate(items, luaR_slotaddress(storage, storage->head), luaR_slotaddress(storage, storage->capacity));
+        storage->head = 0;
+    }
+    else if (storage->head != 0)
+    {
+        memmove(storage->items, luaR_slotaddress(storage, storage->head), size_t(storage->count) << storage->slotshift);
+        storage->head = 0;
+    }
+
+    uint8_t slotshift = storage->slotshift;
+    storage = static_cast<LuauStorage*>(luaM_realloc_(
+        L, storage, luaR_storagesize(storage->capacity, slotshift), luaR_storagesize(capacity, slotshift), container->memcat
+    ));
+    storage->capacity = capacity;
+    setstorage(container, storage);
 }
 
 // Pushes the entry at `position` (from 1 at the front), or nil when there's none
@@ -4019,6 +4049,13 @@ static int containerresize(lua_State* L, LuauObject* container)
     return 0;
 }
 
+// `v:shrink()`: gives back the memory a container holds past what its entries need
+static int containershrink(lua_State* L, LuauObject* container)
+{
+    shrinkstorage(L, container);
+    return 0;
+}
+
 // `v:clone()`: a new container of the same class and element type holding the same entries
 static int containerclone(lua_State* L, LuauObject* container)
 {
@@ -4543,6 +4580,7 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"fill", containermethod<LUWU_BUILTIN_VECDEQUE, containerfill>, 0},
     {"resize", containermethod<LUWU_BUILTIN_VECDEQUE, containerresize>, 0},
     {"clone", containermethod<LUWU_BUILTIN_VECDEQUE, containerclone>, 0},
+    {"shrink", containermethod<LUWU_BUILTIN_VECDEQUE, containershrink>, 0},
     {"table", containermethod<LUWU_BUILTIN_VECDEQUE, containertable>, 0},
     {"unpack", containermethod<LUWU_BUILTIN_VECDEQUE, containerunpack>, 0},
     {"dedupe", containermethod<LUWU_BUILTIN_VECDEQUE, containerdedupe>, 0},
@@ -4740,6 +4778,7 @@ static const luaR_NativeMember kVecMembers[] = {
     {"fill", containermethod<LUWU_BUILTIN_VEC, containerfill>, 0},
     {"resize", containermethod<LUWU_BUILTIN_VEC, containerresize>, 0},
     {"clone", containermethod<LUWU_BUILTIN_VEC, containerclone>, 0},
+    {"shrink", containermethod<LUWU_BUILTIN_VEC, containershrink>, 0},
     {"table", containermethod<LUWU_BUILTIN_VEC, containertable>, 0},
     {"unpack", containermethod<LUWU_BUILTIN_VEC, containerunpack>, 0},
     {"dedupe", containermethod<LUWU_BUILTIN_VEC, containerdedupe>, 0},
