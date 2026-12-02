@@ -1368,6 +1368,7 @@ class type Text
     public function remove(self, first: number, last: number?): string
     public function replace(self, old: string | Text, new: string | Text, max: number?): number
     public function clear(self): Text
+    public function shrink(self): Text
     public function len(self): number
     public function sub(self, first: number?, last: number?): Text
     public function at(self, position: number): string

@@ -5191,21 +5191,28 @@ static uint32_t charindex(LuauObject* text, uint32_t offset)
     return textlength(text) == size ? offset : countchars(data, offset);
 }
 
+// The block of `text` with room for `n` more bytes, made on the first write. More bytes than a block can hold raise.
+static LuauStorage* textroom(lua_State* L, LuauObject* text, size_t n)
+{
+    uint32_t extra = n > kMaxEntries ? kMaxEntries + 1 : uint32_t(n);
+    if (!luaR_storage(text))
+    {
+        LuauStorage* storage = allocstorage(L, text, 0, extra <= kMaxEntries ? extra : 0);
+        storage->elementtag = LUAR_STORAGE_INTEGER;
+        storage->elementenum = IntegerMode_U8;
+        storage->elementclass = NULL;
+        setstorage(text, storage);
+    }
+    return reservestorage(L, text, luaR_storage(text)->count + extra);
+}
+
 // Puts `n` bytes holding `chars` characters at byte `at`. `bytes` must not point into `text`'s block: growing moves the block.
 static void insertbytes(lua_State* L, LuauObject* text, uint32_t at, const char* bytes, size_t n, uint32_t chars)
 {
     if (n == 0)
         return;
 
-    if (!luaR_storage(text))
-    {
-        LuauStorage* storage = allocstorage(L, text, 0, uint32_t(n));
-        storage->elementtag = LUAR_STORAGE_INTEGER;
-        storage->elementenum = IntegerMode_U8;
-        storage->elementclass = NULL;
-        setstorage(text, storage);
-    }
-    LuauStorage* storage = reservestorage(L, text, luaR_storage(text)->count + uint32_t(n));
+    LuauStorage* storage = textroom(L, text, n);
     char* data = reinterpret_cast<char*>(storage->items);
     memmove(data + at + n, data + at, storage->count - at);
     memcpy(data + at, bytes, n);
@@ -5254,24 +5261,29 @@ static int encodeutf8(char* out, uint32_t codepoint)
     return 4;
 }
 
-// Raises unless the `size` bytes at `data`, the argument `argument` of `functionname`, are valid UTF-8
-static void checkutf8bytes(lua_State* L, const char* functionname, const char* argument, const char* data, size_t size)
+// Raises that argument `argument` isn't valid UTF-8 because of its byte `invalid` (from 0). `functionname` names the
+// function, or NULL for the running one.
+static l_noret raiseinvalidutf8(lua_State* L, const char* functionname, const char* argument, size_t invalid)
 {
-    size_t invalid = Luau::Unicode::findInvalidUtf8(data, size);
-    if (invalid == size)
-        return;
-
+    char running[96];
+    if (!functionname)
+    {
+        runningfunction(L, running, sizeof(running));
+        functionname = running;
+    }
     char reason[64];
     snprintf(reason, sizeof(reason), "an invalid byte at %u", unsigned(invalid + 1));
     raiseinvalidargument(L, functionname, argument, "valid UTF-8", reason);
 }
 
-// The bytes of the string or Text at stack `idx`, which `functionname` takes as `argument`, and its length in
-// characters. A string must be valid UTF-8.
-static const char* checktextarg(lua_State* L, int idx, const char* functionname, const char* argument, size_t* size, uint32_t* chars)
+// The bytes of the string or Text at stack `idx`, which the running function takes as `argument`, and its length in
+// characters. A string must be valid UTF-8. Strings cache whether they're ASCII or valid UTF-8 (luaU_checktext), so a
+// string seen before isn't scanned again, and ASCII needs no count.
+static const char* checktextarg(lua_State* L, int idx, const char* argument, size_t* size, uint32_t* chars)
 {
     const TValue* value = L->base + idx - 1;
-    if (idx <= lua_gettop(L) && istext(L, value))
+    bool given = idx <= lua_gettop(L);
+    if (given && istext(L, value))
     {
         uint32_t bytes;
         const char* data = textdata(objectvalue(value), &bytes);
@@ -5279,62 +5291,104 @@ static const char* checktextarg(lua_State* L, int idx, const char* functionname,
         *chars = textlength(objectvalue(value));
         return data;
     }
-    if (idx > lua_gettop(L) || !ttisstring(value))
-        raiseunexpectedtype(L, functionname, argument, idx <= lua_gettop(L) ? value : luaO_nilobject, "string or Text");
+    if (!given || !ttisstring(value))
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseunexpectedtype(L, functionname, argument, given ? value : luaO_nilobject, "string or Text");
+    }
 
-    const char* data = lua_tolstring(L, idx, size);
-    checkutf8bytes(L, functionname, argument, data, *size);
+    bool ascii;
+    const char* data = luaU_checktext(L, idx, size, &ascii);
+    if (ascii)
+    {
+        *chars = uint32_t(*size);
+        return data;
+    }
+    if (tsvalue(value)->textstate == LUAU_TEXT_INVALID)
+        raiseinvalidutf8(L, NULL, argument, Luau::Unicode::findInvalidUtf8(data, *size));
     *chars = countchars(data, *size);
     return data;
 }
 
-// Adds the piece at stack `idx` to `b` and returns its length in characters: a string or a Text as it is, and a number
-// as the character with that codepoint
-static uint32_t addpiece(lua_State* L, luaL_Strbuf* b, int idx, const char* functionname)
+// The codepoint at stack `idx` encoded into `utf8`, returning its size. Raises unless it's a whole number from 0 to
+// U+10FFFF that isn't a surrogate.
+static int checkcodepoint(lua_State* L, int idx, char* utf8)
 {
-    const TValue* value = L->base + idx - 1;
-    if (ttisnumber(value))
+    double codepoint = nvalue(L->base + idx - 1);
+    bool surrogate = codepoint >= 0xD800 && codepoint <= 0xDFFF;
+    bool valid = codepoint >= 0 && codepoint <= Luau::Unicode::kMaxCodepoint && codepoint == floor(codepoint) && !surrogate;
+    if (!valid)
     {
-        double codepoint = nvalue(value);
-        bool surrogate = codepoint >= 0xD800 && codepoint <= 0xDFFF;
-        bool valid = codepoint >= 0 && codepoint <= Luau::Unicode::kMaxCodepoint && codepoint == floor(codepoint) && !surrogate;
-        if (!valid)
-            raiseoutofrange(L, functionname, "codepoint", codepoint, 0, Luau::Unicode::kMaxCodepoint, surrogate ? "(a surrogate)" : NULL);
-
-        char utf8[4];
-        luaL_addlstring(b, utf8, encodeutf8(utf8, uint32_t(codepoint)));
-        return 1;
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseoutofrange(L, functionname, "codepoint", codepoint, 0, Luau::Unicode::kMaxCodepoint, surrogate ? "(a surrogate)" : NULL);
     }
-
-    size_t size;
-    uint32_t chars;
-    const char* data = checktextarg(L, idx, functionname, "value", &size, &chars);
-    luaL_addlstring(b, data, size);
-    return chars;
+    return encodeutf8(utf8, uint32_t(codepoint));
 }
 
-// Inserts the pieces from stack `first` on before the character `index` places from the start
+// Inserts the pieces from stack `first` on before the character `index` places from the start: strings and Texts as
+// they are, and numbers as the character with that codepoint
 static void insertpieces(lua_State* L, LuauObject* text, uint32_t index, int first)
 {
     int top = lua_gettop(L);
-    if (first > top)
-        return;
 
-    char functionname[96];
-    runningfunction(L, functionname, sizeof(functionname));
-
-    // A piece can be `text` itself. The pieces are joined into a string first because growing `text` moves its block.
-    luaL_Strbuf b;
-    luaL_buffinit(L, &b);
+    // The first pass checks every piece and adds up their sizes, so the block grows at most once
+    size_t total = 0;
     uint32_t chars = 0;
     for (int i = first; i <= top; i++)
-        chars += addpiece(L, &b, i, functionname);
-    luaL_pushresult(&b);
+    {
+        size_t size;
+        uint32_t piecechars = 1;
+        char utf8[4];
+        if (ttisnumber(L->base + i - 1))
+            size = checkcodepoint(L, i, utf8);
+        else
+            checktextarg(L, i, "value", &size, &piecechars);
+        total += size;
+        chars += piecechars;
+    }
+    if (total == 0)
+        return;
 
-    size_t n;
-    const char* bytes = lua_tolstring(L, -1, &n);
-    insertbytes(L, text, byteoffset(text, index), bytes, n, chars);
-    lua_pop(L, 1);
+    uint32_t at = byteoffset(text, index);
+    uint32_t oldsize = luaR_storage(text) ? luaR_storage(text)->count : 0;
+    LuauStorage* storage = textroom(L, text, total);
+    char* data = reinterpret_cast<char*>(storage->items);
+    memmove(data + at + total, data + at, oldsize - at);
+
+    // The second pass copies the pieces in. A piece that's `text` itself copies its old bytes, which are now before `at`
+    // and after the gap.
+    char* out = data + at;
+    for (int i = first; i <= top; i++)
+    {
+        const TValue* piece = L->base + i - 1;
+        if (ttisnumber(piece))
+        {
+            out += checkcodepoint(L, i, out);
+        }
+        else if (ttisstring(piece))
+        {
+            memcpy(out, svalue(piece), tsvalue(piece)->len);
+            out += tsvalue(piece)->len;
+        }
+        else if (objectvalue(piece) == text)
+        {
+            memcpy(out, data, at);
+            memcpy(out + at, data + at + total, oldsize - at);
+            out += oldsize;
+        }
+        else
+        {
+            uint32_t size;
+            const char* bytes = textdata(objectvalue(piece), &size);
+            memcpy(out, bytes, size);
+            out += size;
+        }
+    }
+    LUAU_ASSERT(out == data + at + total);
+    storage->count += uint32_t(total);
+    settextlength(text, textlength(text) + chars);
 }
 
 // Replaces the bytes of `text` with the string on top of the stack, which must be valid UTF-8, and pops the string
@@ -5396,6 +5450,44 @@ static int textpush(lua_State* L, LuauObject* text)
     return returnself(L);
 }
 
+// `text:push(...)` without a frame when every piece is a string of valid UTF-8 that fits in the block. Anything else
+// goes to textpush, which grows the block and raises.
+static int textpushfast(lua_State* L, LuauObject* text, StkId res, StkId args, int nargs)
+{
+    LuauStorage* storage = luaR_storage(text);
+    if (!storage || storage->views != 0)
+        return -1;
+
+    size_t total = 0;
+    uint32_t chars = 0;
+    for (int i = 0; i < nargs; i++)
+    {
+        if (!ttisstring(args + i))
+            return -1;
+
+        TString* ts = tsvalue(args + i);
+        uint8_t state = luaU_textstate(ts);
+        if (state == LUAU_TEXT_INVALID)
+            return -1;
+        total += ts->len;
+        chars += state == LUAU_TEXT_ASCII ? ts->len : countchars(getstr(ts), ts->len);
+    }
+    if (total > storage->capacity - storage->count)
+        return -1;
+
+    char* out = reinterpret_cast<char*>(storage->items) + storage->count;
+    for (int i = 0; i < nargs; i++)
+    {
+        TString* ts = tsvalue(args + i);
+        memcpy(out, getstr(ts), ts->len);
+        out += ts->len;
+    }
+    storage->count += uint32_t(total);
+    settextlength(text, textlength(text) + chars);
+    setobjectvalue(L, res, text);
+    return 1;
+}
+
 // `text:insert(position, ...)`: adds strings, Texts and codepoints before the character at `position`, or at the end
 // for the position after the last character
 static int textinsert(lua_State* L, LuauObject* text)
@@ -5430,6 +5522,14 @@ static int textclear(lua_State* L, LuauObject* text)
 {
     clearstorage(L, text);
     settextlength(text, 0);
+    return returnself(L);
+}
+
+// `text:shrink()`: gives back the memory the bytes don't need. The block grows by doubling, so a finished Text can hold
+// up to twice its size.
+static int textshrink(lua_State* L, LuauObject* text)
+{
+    shrinkstorage(L, text);
     return returnself(L);
 }
 
@@ -5516,9 +5616,7 @@ static int textcodepoint(lua_State* L, LuauObject* text)
 // The byte offset where the needle at stack `idx` first starts in `text` at or after byte `start`, or -1
 static int64_t findtext(lua_State* L, LuauObject* text, int idx, uint32_t start, size_t* needlesize, uint32_t* needlechars)
 {
-    char functionname[96];
-    runningfunction(L, functionname, sizeof(functionname));
-    const char* needle = checktextarg(L, idx, functionname, "needle", needlesize, needlechars);
+    const char* needle = checktextarg(L, idx, "needle", needlesize, needlechars);
 
     uint32_t size;
     const char* data = textdata(text, &size);
@@ -5571,11 +5669,9 @@ static int textcontains(lua_State* L, LuauObject* text)
 template<bool End>
 static int textaffix(lua_State* L, LuauObject* text)
 {
-    char functionname[96];
-    runningfunction(L, functionname, sizeof(functionname));
     size_t n;
     uint32_t chars;
-    const char* affix = checktextarg(L, 2, functionname, End ? "suffix" : "prefix", &n, &chars);
+    const char* affix = checktextarg(L, 2, End ? "suffix" : "prefix", &n, &chars);
 
     uint32_t size;
     const char* data = textdata(text, &size);
@@ -5586,11 +5682,9 @@ static int textaffix(lua_State* L, LuauObject* text)
 
 static int textequals(lua_State* L, LuauObject* text)
 {
-    char functionname[96];
-    runningfunction(L, functionname, sizeof(functionname));
     size_t n;
     uint32_t chars;
-    const char* other = checktextarg(L, 2, functionname, "other", &n, &chars);
+    const char* other = checktextarg(L, 2, "other", &n, &chars);
 
     uint32_t size;
     const char* data = textdata(text, &size);
@@ -5602,16 +5696,18 @@ static int textequals(lua_State* L, LuauObject* text)
 // replaced. Matches are plain text and don't overlap.
 static int textreplace(lua_State* L, LuauObject* text)
 {
-    char functionname[96];
-    runningfunction(L, functionname, sizeof(functionname));
     size_t oldsize;
     uint32_t oldchars;
-    const char* old = checktextarg(L, 2, functionname, "old", &oldsize, &oldchars);
+    const char* old = checktextarg(L, 2, "old", &oldsize, &oldchars);
     if (oldsize == 0)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
         raiseinvalidargument(L, functionname, "old", "not empty", NULL);
+    }
     size_t newsize;
     uint32_t newchars;
-    const char* replacement = checktextarg(L, 3, functionname, "new", &newsize, &newchars);
+    const char* replacement = checktextarg(L, 3, "new", &newsize, &newchars);
     double max = luaL_optnumber(L, 4, HUGE_VAL);
 
     uint32_t size;
@@ -5645,11 +5741,9 @@ static int textreplace(lua_State* L, LuauObject* text)
 // `text:split(separator?)`: the pieces between matches of `separator` (",") as strings, like string.split
 static int textsplit(lua_State* L, LuauObject* text)
 {
-    char functionname[96];
-    runningfunction(L, functionname, sizeof(functionname));
     size_t sepsize = 1;
     uint32_t sepchars = 1;
-    const char* separator = lua_isnoneornil(L, 2) ? "," : checktextarg(L, 2, functionname, "separator", &sepsize, &sepchars);
+    const char* separator = lua_isnoneornil(L, 2) ? "," : checktextarg(L, 2, "separator", &sepsize, &sepchars);
 
     uint32_t size;
     const char* data = textdata(text, &size);
@@ -5830,7 +5924,9 @@ static int textfrom(lua_State* L)
         raiseunexpectedtype(L, "Text.from", "bytes", lua_gettop(L) >= 1 ? value : luaO_nilobject, "string, buffer or Vec of u8 integers");
     }
 
-    checkutf8bytes(L, "Text.from", "bytes", data, size);
+    size_t invalid = Luau::Unicode::findInvalidUtf8(data, size);
+    if (invalid != size)
+        raiseinvalidutf8(L, "Text.from", "bytes", invalid);
     // the new Text copies the bytes into a separate block
     pushnewtext(L, data, size, countchars(data, size));
     return 1;
@@ -5839,11 +5935,12 @@ static int textfrom(lua_State* L)
 static const luaR_NativeMember kTextMembers[] = {
     {"storage", NULL, kPrivateField},
     {"length", NULL, kPrivateField},
-    {"push", textmethod<textpush>, 0},
+    {"push", textmethod<textpush>, 0, textpushfast},
     {"insert", textmethod<textinsert>, 0},
     {"remove", textmethod<textremove>, 0},
     {"replace", textmethod<textreplace>, 0},
     {"clear", textmethod<textclear>, 0},
+    {"shrink", textmethod<textshrink>, 0},
     {"len", textmethod<textlen>, 0},
     {"sub", textmethod<textsub>, 0},
     {"at", textmethod<textat>, 0},

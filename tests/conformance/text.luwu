@@ -60,6 +60,7 @@ do
     assert(replaced:replace("ee", "é", 1) == 1 and tostring(replaced) == "é-ee-ee")
     assert(replaced:replace("x", "y") == 0)
 
+    assert(rawequal(line:shrink(), line) and tostring(line) == "caf!❤?caf!❤?")
     line:clear()
     assert(#line == 0 and tostring(line) == "")
     line:push("again")
