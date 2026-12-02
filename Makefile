@@ -121,6 +121,11 @@ ifeq ($(findstring clang,$(shell $(CXX) --version)),clang)
 	CXXFLAGS+=-Wno-pass-failed
 endif
 
+# Luwu Unicode text handling: `make fullunicode=off` leaves out the case mapping, normalization and word break tables
+ifeq ($(fullunicode),off)
+	CXXFLAGS+=-DLUWU_NO_FULL_UNICODE
+endif
+
 # enabled in CI; we should be warning free on our main compiler versions but don't guarantee being warning free everywhere
 ifneq ($(werror),)
 	CXXFLAGS+=-Werror

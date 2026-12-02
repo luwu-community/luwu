@@ -28,3 +28,6 @@ LUAI_FUNC void luaU_pushbytesub(lua_State* L, const char* text, size_t length, i
 LUAI_FUNC Luau::Unicode::CaseLocale luaU_optcaselocale(lua_State* L, int arg);
 
 LUAI_FUNC void luaU_pushstdstring(lua_State* L, const std::string& text);
+
+// Raises that `function` needs tables a build with LUWU_NO_FULL_UNICODE leaves out (Luau::Unicode::kFullUnicode)
+LUAI_FUNC l_noret luaU_nofullunicode(lua_State* L, const char* function);

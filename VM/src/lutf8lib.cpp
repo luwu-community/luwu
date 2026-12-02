@@ -327,7 +327,14 @@ static int utf8_normalize(lua_State* L)
 
     // text that's already normalized is returned as it is, so normalize(s) == s is a cheap check. ASCII is in every
     // form.
-    if (ascii || Luau::Unicode::isNormalized(text, length, form))
+    if (ascii)
+    {
+        lua_settop(L, 1);
+        return 1;
+    }
+    if (!Luau::Unicode::kFullUnicode)
+        luaU_nofullunicode(L, "utf8.normalize");
+    if (Luau::Unicode::isNormalized(text, length, form))
     {
         lua_settop(L, 1);
         return 1;

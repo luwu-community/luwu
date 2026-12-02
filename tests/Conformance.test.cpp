@@ -1472,6 +1472,48 @@ TEST_CASE("UnicodeGraphemeBreakTest")
     }
 }
 
+TEST_CASE("UnicodeWordBreakTest")
+{
+    for (const std::vector<std::string>& fields : readUnicodeTestFile("unicode/WordBreakTest.txt", '\t'))
+    {
+        std::istringstream tokens(fields[0]);
+        std::string token;
+        std::string text;
+        std::vector<size_t> expected;
+        while (tokens >> token)
+        {
+            if (token == "\xC3\xB7" && !text.empty())
+                expected.push_back(text.size());
+            else if (token != "\xC3\xB7" && token != "\xC3\x97")
+                Luau::Unicode::appendUtf8(text, int32_t(std::stoul(token, nullptr, 16)));
+        }
+
+        std::vector<size_t> boundaries;
+        for (size_t pos = 0; pos < text.size();)
+        {
+            pos = Luau::Unicode::nextWordBoundary(text.data(), text.size(), pos);
+            boundaries.push_back(pos);
+        }
+        INFO(fields[0]);
+        CHECK(boundaries == expected);
+    }
+}
+
+TEST_CASE("UnicodeWordLike")
+{
+    auto wordLike = [](const char* text)
+    {
+        return Luau::Unicode::isWordLike(text, strlen(text));
+    };
+
+    CHECK(wordLike("can't"));
+    CHECK(wordLike("3.14"));
+    CHECK(wordLike("\xE6\x97\xA5")); // 日
+    CHECK(!wordLike(" "));
+    CHECK(!wordLike(","));
+    CHECK(!wordLike("\xF0\x9F\x90\xB1")); // 🐱
+}
+
 TEST_CASE("UnicodeNormalizationTest")
 {
     using Luau::Unicode::NormalizationForm;

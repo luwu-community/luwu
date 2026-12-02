@@ -44,20 +44,6 @@ extern const size_t kCompositionCount;
 // Indexed by NormalizationForm: the first codepoint whose quick check isn't Yes or whose combining class isn't 0.
 extern const int32_t kFirstNotYes[];
 
-extern const uint8_t caseRecordIndexStage1[];
-extern const uint16_t caseRecordIndexStage2[];
-extern const uint16_t caseRecordIndexStage3[];
-
-inline uint16_t caseRecordIndex(int32_t codepoint)
-{
-    if (uint32_t(codepoint) >= 1114110u)
-        return 0;
-
-    uint32_t branch = caseRecordIndexStage1[codepoint >> 9];
-    uint32_t leaf = caseRecordIndexStage2[(branch << 6) | ((codepoint >> 3) & 63)];
-    return caseRecordIndexStage3[(leaf << 3) | (codepoint & 7)];
-}
-
 extern const uint8_t graphemePropertiesStage1[];
 extern const uint16_t graphemePropertiesStage2[];
 extern const uint8_t graphemePropertiesStage3[];
@@ -70,6 +56,34 @@ inline uint8_t graphemeProperties(int32_t codepoint)
     uint32_t branch = graphemePropertiesStage1[codepoint >> 9];
     uint32_t leaf = graphemePropertiesStage2[(branch << 5) | ((codepoint >> 4) & 31)];
     return graphemePropertiesStage3[(leaf << 4) | (codepoint & 15)];
+}
+
+extern const uint8_t identifierPropertiesStage1[];
+extern const uint8_t identifierPropertiesStage2[];
+extern const uint8_t identifierPropertiesStage3[];
+
+inline uint8_t identifierProperties(int32_t codepoint)
+{
+    if (uint32_t(codepoint) >= 918000u)
+        return 0;
+
+    uint32_t branch = identifierPropertiesStage1[codepoint >> 9];
+    uint32_t leaf = identifierPropertiesStage2[(branch << 6) | ((codepoint >> 3) & 63)];
+    return identifierPropertiesStage3[(leaf << 3) | (codepoint & 7)];
+}
+
+extern const uint8_t caseRecordIndexStage1[];
+extern const uint16_t caseRecordIndexStage2[];
+extern const uint16_t caseRecordIndexStage3[];
+
+inline uint16_t caseRecordIndex(int32_t codepoint)
+{
+    if (uint32_t(codepoint) >= 1114110u)
+        return 0;
+
+    uint32_t branch = caseRecordIndexStage1[codepoint >> 9];
+    uint32_t leaf = caseRecordIndexStage2[(branch << 6) | ((codepoint >> 3) & 63)];
+    return caseRecordIndexStage3[(leaf << 3) | (codepoint & 7)];
 }
 
 extern const uint8_t normalizationPropertiesStage1[];
@@ -114,18 +128,18 @@ inline uint16_t compatibilityDecomposition(int32_t codepoint)
     return compatibilityDecompositionStage3[(leaf << 3) | (codepoint & 7)];
 }
 
-extern const uint8_t identifierPropertiesStage1[];
-extern const uint8_t identifierPropertiesStage2[];
-extern const uint8_t identifierPropertiesStage3[];
+extern const uint8_t wordPropertiesStage1[];
+extern const uint16_t wordPropertiesStage2[];
+extern const uint8_t wordPropertiesStage3[];
 
-inline uint8_t identifierProperties(int32_t codepoint)
+inline uint8_t wordProperties(int32_t codepoint)
 {
     if (uint32_t(codepoint) >= 918000u)
         return 0;
 
-    uint32_t branch = identifierPropertiesStage1[codepoint >> 9];
-    uint32_t leaf = identifierPropertiesStage2[(branch << 6) | ((codepoint >> 3) & 63)];
-    return identifierPropertiesStage3[(leaf << 3) | (codepoint & 7)];
+    uint32_t branch = wordPropertiesStage1[codepoint >> 9];
+    uint32_t leaf = wordPropertiesStage2[(branch << 5) | ((codepoint >> 4) & 31)];
+    return wordPropertiesStage3[(leaf << 4) | (codepoint & 15)];
 }
 
 inline uint8_t combiningClass(int32_t codepoint)
