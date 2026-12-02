@@ -271,6 +271,12 @@ std::string narrowedParameterHelp(const std::vector<const Difference*>& narrowed
 // "1 value", "2 values"
 std::string countValues(size_t count);
 
+// "the missing value", "the 2 missing values"
+std::string missingValues(size_t count);
+
+// "only the first value", "the first 2 values"
+std::string firstValues(size_t count);
+
 // Helps: what to do, printed right after the two types.
 std::string swappedParametersHelp(const std::string& first, const std::string& second, size_t i, size_t j, const Helpifier& helpifier);
 std::string swappedReturnsHelp(size_t i, size_t j, const Helpifier& helpifier);
