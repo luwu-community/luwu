@@ -15,6 +15,7 @@
 #include "lstring.h"
 #include "ltable.h"
 #include "ltm.h"
+#include "lunicode.h"
 #include "lvm.h"
 
 #include <algorithm>
@@ -23,6 +24,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(LuwuUnicodeText)
 
 // Luwu collections: the `collections` library, builtin classes written in C++ (luaR_newnativeclass). Each method
 // checks its receiver against the class in global_State::builtinclasses, then reads the object's fields by offset.
@@ -5114,6 +5118,759 @@ LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view)
     view->block = NULL;
 }
 
+// Luwu Text: `collections.Text`, mutable UTF-8 text. A Text owns a block of bytes like a `Vec<u8>`'s
+// (LUAR_STORAGE_TEXT). Every change keeps the bytes valid UTF-8. Positions count characters (codepoints) the way `utf8.sub`'s do. The length in
+// characters is a field that `#text` and `text:len()` read without a scan.
+
+static const int kTextLength = LUAR_STORAGE_MEMBER + 1;
+
+static bool istext(lua_State* L, const TValue* value)
+{
+    return ttisobject(value) && objectvalue(value)->lclass == builtinclass(L, LUWU_BUILTIN_TEXT);
+}
+
+static uint32_t textlength(LuauObject* text)
+{
+    return uint32_t(nvalue(&luaR_members(text)[kTextLength]));
+}
+
+static void settextlength(LuauObject* text, uint32_t length)
+{
+    setnvalue(&luaR_members(text)[kTextLength], double(length));
+}
+
+// The bytes of `text`, which start at slot 0 like a Vec's and are always one run
+static const char* textdata(LuauObject* text, uint32_t* size)
+{
+    LuauStorage* storage = luaR_storage(text);
+    *size = storage ? storage->count : 0;
+    return storage ? reinterpret_cast<const char*>(storage->items) : "";
+}
+
+static bool iscontinuation(char byte)
+{
+    return (uint8_t(byte) & 0xC0) == 0x80;
+}
+
+static uint32_t countchars(const char* data, size_t size)
+{
+    uint32_t chars = 0;
+    for (size_t i = 0; i < size; i++)
+        chars += !iscontinuation(data[i]);
+    return chars;
+}
+
+// The byte offset of the character `index` places from the start (0-based), or the size for the end. Text with as many
+// characters as bytes is all ASCII and needs no scan.
+static uint32_t byteoffset(LuauObject* text, uint32_t index)
+{
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    if (index >= textlength(text))
+        return size;
+    if (textlength(text) == size)
+        return index;
+
+    uint32_t seen = 0;
+    for (uint32_t i = 0; i < size; i++)
+    {
+        if (iscontinuation(data[i]))
+            continue;
+        if (seen == index)
+            return i;
+        seen++;
+    }
+    return size;
+}
+
+// The number of characters before byte `offset`, which starts a character
+static uint32_t charindex(LuauObject* text, uint32_t offset)
+{
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    return textlength(text) == size ? offset : countchars(data, offset);
+}
+
+// Puts `n` bytes holding `chars` characters at byte `at`. `bytes` must not point into `text`'s block: growing moves the block.
+static void insertbytes(lua_State* L, LuauObject* text, uint32_t at, const char* bytes, size_t n, uint32_t chars)
+{
+    if (n == 0)
+        return;
+
+    if (!luaR_storage(text))
+    {
+        LuauStorage* storage = allocstorage(L, text, 0, uint32_t(n));
+        storage->elementtag = LUAR_STORAGE_INTEGER;
+        storage->elementenum = IntegerMode_U8;
+        storage->elementclass = NULL;
+        setstorage(text, storage);
+    }
+    LuauStorage* storage = reservestorage(L, text, luaR_storage(text)->count + uint32_t(n));
+    char* data = reinterpret_cast<char*>(storage->items);
+    memmove(data + at + n, data + at, storage->count - at);
+    memcpy(data + at, bytes, n);
+    storage->count += uint32_t(n);
+    settextlength(text, textlength(text) + chars);
+}
+
+// Removes the bytes from `first` to `last` (exclusive), which hold `chars` characters
+static void removebytes(lua_State* L, LuauObject* text, uint32_t first, uint32_t last, uint32_t chars)
+{
+    if (first == last)
+        return;
+
+    LuauStorage* storage = ownstorage(L, text);
+    char* data = reinterpret_cast<char*>(storage->items);
+    memmove(data + first, data + last, storage->count - last);
+    storage->count -= last - first;
+    settextlength(text, textlength(text) - chars);
+}
+
+// Writes the UTF-8 encoding of a valid codepoint and returns its length
+static int encodeutf8(char* out, uint32_t codepoint)
+{
+    if (codepoint < 0x80)
+    {
+        out[0] = char(codepoint);
+        return 1;
+    }
+    if (codepoint < 0x800)
+    {
+        out[0] = char(0xC0 | (codepoint >> 6));
+        out[1] = char(0x80 | (codepoint & 0x3F));
+        return 2;
+    }
+    if (codepoint < 0x10000)
+    {
+        out[0] = char(0xE0 | (codepoint >> 12));
+        out[1] = char(0x80 | ((codepoint >> 6) & 0x3F));
+        out[2] = char(0x80 | (codepoint & 0x3F));
+        return 3;
+    }
+    out[0] = char(0xF0 | (codepoint >> 18));
+    out[1] = char(0x80 | ((codepoint >> 12) & 0x3F));
+    out[2] = char(0x80 | ((codepoint >> 6) & 0x3F));
+    out[3] = char(0x80 | (codepoint & 0x3F));
+    return 4;
+}
+
+// Raises unless the `size` bytes at `data`, the argument `argument` of `functionname`, are valid UTF-8
+static void checkutf8bytes(lua_State* L, const char* functionname, const char* argument, const char* data, size_t size)
+{
+    size_t invalid = Luau::Unicode::findInvalidUtf8(data, size);
+    if (invalid == size)
+        return;
+
+    char reason[64];
+    snprintf(reason, sizeof(reason), "an invalid byte at %u", unsigned(invalid + 1));
+    raiseinvalidargument(L, functionname, argument, "valid UTF-8", reason);
+}
+
+// The bytes of the string or Text at stack `idx`, which `functionname` takes as `argument`, and its length in
+// characters. A string must be valid UTF-8.
+static const char* checktextarg(lua_State* L, int idx, const char* functionname, const char* argument, size_t* size, uint32_t* chars)
+{
+    const TValue* value = L->base + idx - 1;
+    if (idx <= lua_gettop(L) && istext(L, value))
+    {
+        uint32_t bytes;
+        const char* data = textdata(objectvalue(value), &bytes);
+        *size = bytes;
+        *chars = textlength(objectvalue(value));
+        return data;
+    }
+    if (idx > lua_gettop(L) || !ttisstring(value))
+        raiseunexpectedtype(L, functionname, argument, idx <= lua_gettop(L) ? value : luaO_nilobject, "string or Text");
+
+    const char* data = lua_tolstring(L, idx, size);
+    checkutf8bytes(L, functionname, argument, data, *size);
+    *chars = countchars(data, *size);
+    return data;
+}
+
+// Adds the piece at stack `idx` to `b` and returns its length in characters: a string or a Text as it is, and a number
+// as the character with that codepoint
+static uint32_t addpiece(lua_State* L, luaL_Strbuf* b, int idx, const char* functionname)
+{
+    const TValue* value = L->base + idx - 1;
+    if (ttisnumber(value))
+    {
+        double codepoint = nvalue(value);
+        bool surrogate = codepoint >= 0xD800 && codepoint <= 0xDFFF;
+        bool valid = codepoint >= 0 && codepoint <= Luau::Unicode::kMaxCodepoint && codepoint == floor(codepoint) && !surrogate;
+        if (!valid)
+            raiseoutofrange(L, functionname, "codepoint", codepoint, 0, Luau::Unicode::kMaxCodepoint, surrogate ? "(a surrogate)" : NULL);
+
+        char utf8[4];
+        luaL_addlstring(b, utf8, encodeutf8(utf8, uint32_t(codepoint)));
+        return 1;
+    }
+
+    size_t size;
+    uint32_t chars;
+    const char* data = checktextarg(L, idx, functionname, "value", &size, &chars);
+    luaL_addlstring(b, data, size);
+    return chars;
+}
+
+// Inserts the pieces from stack `first` on before the character `index` places from the start
+static void insertpieces(lua_State* L, LuauObject* text, uint32_t index, int first)
+{
+    int top = lua_gettop(L);
+    if (first > top)
+        return;
+
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+
+    // A piece can be `text` itself. The pieces are joined into a string first because growing `text` moves its block.
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    uint32_t chars = 0;
+    for (int i = first; i <= top; i++)
+        chars += addpiece(L, &b, i, functionname);
+    luaL_pushresult(&b);
+
+    size_t n;
+    const char* bytes = lua_tolstring(L, -1, &n);
+    insertbytes(L, text, byteoffset(text, index), bytes, n, chars);
+    lua_pop(L, 1);
+}
+
+// Replaces the bytes of `text` with the string on top of the stack, which must be valid UTF-8, and pops the string
+static void settextfromtop(lua_State* L, LuauObject* text)
+{
+    size_t n;
+    const char* bytes = lua_tolstring(L, -1, &n);
+    clearstorage(L, text);
+    settextlength(text, 0);
+    insertbytes(L, text, 0, bytes, n, countchars(bytes, n));
+    lua_pop(L, 1);
+}
+
+// Returns the Text a method changed, so calls chain
+static int returnself(lua_State* L)
+{
+    lua_settop(L, 1);
+    return 1;
+}
+
+// Pushes a new Text holding `n` bytes with `chars` characters, which must be valid UTF-8
+static LuauObject* pushnewtext(lua_State* L, const char* bytes, size_t n, uint32_t chars)
+{
+    LuauObject* text = pushnewcontainer(L, builtinclass(L, LUWU_BUILTIN_TEXT));
+    insertbytes(L, text, 0, bytes, n, chars);
+    return text;
+}
+
+// A position from stack `idx` the way string.sub reads one: negative positions count back from the end
+static int64_t relposition(lua_State* L, int idx, int fallback, uint32_t length)
+{
+    int64_t position = luaL_optinteger(L, idx, fallback);
+    if (position >= 0)
+        return position;
+    return -position > int64_t(length) ? 0 : int64_t(length) + position + 1;
+}
+
+template<int (*Method)(lua_State*, LuauObject*)>
+static int textmethod(lua_State* L)
+{
+    return Method(L, luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_TEXT), runningname(L)));
+}
+
+// `Text(...)`: the strings, Texts and codepoints given, joined
+static int textinit(lua_State* L)
+{
+    LuauObject* text = objectvalue(L->base);
+    setnilvalue(&luaR_members(text)[LUAR_STORAGE_MEMBER]);
+    text->storagekind = LUAR_STORAGE_TEXT;
+    settextlength(text, 0);
+    insertpieces(L, text, 0, 2);
+    return 0;
+}
+
+// `text:push(...)`: adds strings, Texts and codepoints at the end
+static int textpush(lua_State* L, LuauObject* text)
+{
+    insertpieces(L, text, textlength(text), 2);
+    return returnself(L);
+}
+
+// `text:insert(position, ...)`: adds strings, Texts and codepoints before the character at `position`, or at the end
+// for the position after the last character
+static int textinsert(lua_State* L, LuauObject* text)
+{
+    uint32_t position = checkposition(L, 2, textlength(text) + 1);
+    insertpieces(L, text, position - 1, 3);
+    return returnself(L);
+}
+
+// `text:remove(first, last?)`: removes the characters from `first` to `last` and returns them as a string
+static int textremove(lua_State* L, LuauObject* text)
+{
+    uint32_t length = textlength(text);
+    uint32_t first = checkposition(L, 2, length);
+    uint32_t last = lua_isnoneornil(L, 3) ? first : checkposition(L, 3, length);
+    if (last < first)
+    {
+        lua_pushliteral(L, "");
+        return 1;
+    }
+
+    uint32_t from = byteoffset(text, first - 1);
+    uint32_t to = byteoffset(text, last);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    lua_pushlstring(L, data + from, to - from);
+    removebytes(L, text, from, to, last - first + 1);
+    return 1;
+}
+
+static int textclear(lua_State* L, LuauObject* text)
+{
+    clearstorage(L, text);
+    settextlength(text, 0);
+    return returnself(L);
+}
+
+static int textlen(lua_State* L, LuauObject* text)
+{
+    lua_pushinteger(L, int(textlength(text)));
+    return 1;
+}
+
+static int texttostring(lua_State* L, LuauObject* text)
+{
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    lua_pushlstring(L, data, size);
+    return 1;
+}
+
+// `text:sub(first?, last?)`: a new Text of the characters from `first` to `last`, read like string.sub's positions
+static int textsub(lua_State* L, LuauObject* text)
+{
+    uint32_t length = textlength(text);
+    int64_t first = relposition(L, 2, 1, length);
+    int64_t last = relposition(L, 3, -1, length);
+    if (first < 1)
+        first = 1;
+    if (last > int64_t(length))
+        last = length;
+    if (first > last)
+    {
+        pushnewtext(L, "", 0, 0);
+        return 1;
+    }
+
+    uint32_t from = byteoffset(text, uint32_t(first - 1));
+    uint32_t to = byteoffset(text, uint32_t(last));
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    // growing the new Text never moves this Text's block
+    pushnewtext(L, data + from, to - from, uint32_t(last - first + 1));
+    return 1;
+}
+
+static int textclone(lua_State* L, LuauObject* text)
+{
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    pushnewtext(L, data, size, textlength(text));
+    return 1;
+}
+
+// `text:at(position)`: the character at `position` as a string, raising when there's none
+static int textat(lua_State* L, LuauObject* text)
+{
+    uint32_t position = checkposition(L, 2, textlength(text));
+    uint32_t from = byteoffset(text, position - 1);
+    uint32_t to = byteoffset(text, position);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    lua_pushlstring(L, data + from, to - from);
+    return 1;
+}
+
+// `text:codepoint(first?, last?)`: the codepoints of the characters from `first` (1) to `last` (`first`)
+static int textcodepoint(lua_State* L, LuauObject* text)
+{
+    uint32_t length = textlength(text);
+    int64_t first = relposition(L, 2, 1, length);
+    int64_t last = lua_isnoneornil(L, 3) ? first : relposition(L, 3, -1, length);
+    if (first < 1 || last > int64_t(length))
+        raiseposition(L, first < 1 ? "first" : "last", double(first < 1 ? first : last), length);
+    if (first > last)
+        return 0;
+
+    int n = int(last - first + 1);
+    luaL_checkstack(L, n, "too many codepoints");
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    size_t at = byteoffset(text, uint32_t(first - 1));
+    for (int i = 0; i < n; i++)
+        lua_pushinteger(L, Luau::Unicode::decodeUtf8(data, size, at));
+    return n;
+}
+
+// The byte offset where the needle at stack `idx` first starts in `text` at or after byte `start`, or -1
+static int64_t findtext(lua_State* L, LuauObject* text, int idx, uint32_t start, size_t* needlesize, uint32_t* needlechars)
+{
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+    const char* needle = checktextarg(L, idx, functionname, "needle", needlesize, needlechars);
+
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    if (*needlesize == 0)
+        return start;
+
+    // a valid UTF-8 needle can only match where a character starts
+    const char* found = findbytes(data + start, size - start, needle, *needlesize);
+    return found ? int64_t(found - data) : -1;
+}
+
+// `text:find(needle, init?)`: the positions of the first and last character of the first match of `needle` at or
+// after the character `init`, or nil. Matches are plain text, not patterns.
+static int textfind(lua_State* L, LuauObject* text)
+{
+    uint32_t length = textlength(text);
+    int64_t init = relposition(L, 3, 1, length);
+    if (init < 1)
+        init = 1;
+    if (init > int64_t(length) + 1)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    size_t needlesize;
+    uint32_t needlechars;
+    int64_t found = findtext(L, text, 2, byteoffset(text, uint32_t(init - 1)), &needlesize, &needlechars);
+    if (found < 0)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    uint32_t first = charindex(text, uint32_t(found)) + 1;
+    lua_pushinteger(L, int(first));
+    lua_pushinteger(L, int(first + needlechars - 1));
+    return 2;
+}
+
+static int textcontains(lua_State* L, LuauObject* text)
+{
+    size_t needlesize;
+    uint32_t needlechars;
+    lua_pushboolean(L, findtext(L, text, 2, 0, &needlesize, &needlechars) >= 0);
+    return 1;
+}
+
+// Whether `text` starts (or ends) with the string or Text at stack 2
+template<bool End>
+static int textaffix(lua_State* L, LuauObject* text)
+{
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+    size_t n;
+    uint32_t chars;
+    const char* affix = checktextarg(L, 2, functionname, End ? "suffix" : "prefix", &n, &chars);
+
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    bool fits = n <= size;
+    lua_pushboolean(L, fits && memcmp(End ? data + size - n : data, affix, n) == 0);
+    return 1;
+}
+
+static int textequals(lua_State* L, LuauObject* text)
+{
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+    size_t n;
+    uint32_t chars;
+    const char* other = checktextarg(L, 2, functionname, "other", &n, &chars);
+
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    lua_pushboolean(L, n == size && memcmp(data, other, n) == 0);
+    return 1;
+}
+
+// `text:replace(old, new, max?)`: replaces matches of `old` with `new`, at most `max` of them, and returns how many it
+// replaced. Matches are plain text and don't overlap.
+static int textreplace(lua_State* L, LuauObject* text)
+{
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+    size_t oldsize;
+    uint32_t oldchars;
+    const char* old = checktextarg(L, 2, functionname, "old", &oldsize, &oldchars);
+    if (oldsize == 0)
+        raiseinvalidargument(L, functionname, "old", "not empty", NULL);
+    size_t newsize;
+    uint32_t newchars;
+    const char* replacement = checktextarg(L, 3, functionname, "new", &newsize, &newchars);
+    double max = luaL_optnumber(L, 4, HUGE_VAL);
+
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    size_t start = 0;
+    int replaced = 0;
+    while (replaced < max)
+    {
+        const char* found = findbytes(data + start, size - start, old, oldsize);
+        if (!found)
+            break;
+        luaL_addlstring(&b, data + start, size_t(found - data) - start);
+        luaL_addlstring(&b, replacement, newsize);
+        start = size_t(found - data) + oldsize;
+        replaced++;
+    }
+    if (replaced == 0)
+    {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+    luaL_addlstring(&b, data + start, size - start);
+    luaL_pushresult(&b);
+    settextfromtop(L, text);
+    lua_pushinteger(L, replaced);
+    return 1;
+}
+
+// `text:split(separator?)`: the pieces between matches of `separator` (",") as strings, like string.split
+static int textsplit(lua_State* L, LuauObject* text)
+{
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+    size_t sepsize = 1;
+    uint32_t sepchars = 1;
+    const char* separator = lua_isnoneornil(L, 2) ? "," : checktextarg(L, 2, functionname, "separator", &sepsize, &sepchars);
+
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    lua_createtable(L, 0, 0);
+    int n = 0;
+    size_t start = 0;
+    while (true)
+    {
+        const char* found = sepsize == 0 ? NULL : findbytes(data + start, size - start, separator, sepsize);
+        size_t end = found ? size_t(found - data) : size;
+        lua_pushlstring(L, data + start, end - start);
+        lua_rawseti(L, -2, ++n);
+        if (!found)
+            break;
+        start = end + sepsize;
+    }
+    return 1;
+}
+
+typedef void (*TextCaseFunction)(std::string& out, const char* data, size_t size, Luau::Unicode::CaseLocale locale);
+
+// `text:uppercase(locale?)` and `text:lowercase(locale?)`: maps the case of `text` with `Map` in place
+template<TextCaseFunction Map>
+static int textcase(lua_State* L, LuauObject* text)
+{
+    Luau::Unicode::CaseLocale locale = luaU_optcaselocale(L, 2);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    std::string mapped;
+    Map(mapped, data, size, locale);
+    luaU_pushstdstring(L, mapped);
+    settextfromtop(L, text);
+    return returnself(L);
+}
+
+// `text:casefold(locale?)`: the text casefolded as a string, for comparing text without case like string.casefold
+static int textcasefold(lua_State* L, LuauObject* text)
+{
+    Luau::Unicode::CaseLocale locale = luaU_optcaselocale(L, 2);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    std::string folded;
+    Luau::Unicode::casefold(folded, data, size, locale);
+    luaU_pushstdstring(L, folded);
+    return 1;
+}
+
+// `text:normalize(form?)`: puts `text` in a Unicode normalization form ("nfc", "nfd", "nfkc" or "nfkd") in place, like
+// utf8.normalize. ASCII text and text already in the form stay as they are.
+static int textnormalize(lua_State* L, LuauObject* text)
+{
+    static const char* const forms[] = {"nfc", "nfd", "nfkc", "nfkd", NULL};
+    Luau::Unicode::NormalizationForm form = Luau::Unicode::NormalizationForm(luaL_checkoption(L, 2, "nfc", forms));
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    if (textlength(text) == size || Luau::Unicode::isNormalized(data, size, form))
+        return returnself(L);
+
+    std::string normalized;
+    Luau::Unicode::normalize(normalized, data, size, form);
+    luaU_pushstdstring(L, normalized);
+    settextfromtop(L, text);
+    return returnself(L);
+}
+
+// `text:reverse()`: reverses the order of the grapheme clusters in place, not of the characters. Accents stay on their
+// letter.
+static int textreverse(lua_State* L, LuauObject* text)
+{
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    luaL_Strbuf b;
+    char* out = luaL_buffinitsize(L, &b, size);
+    size_t start = 0;
+    while (start < size)
+    {
+        size_t end = Luau::Unicode::nextGraphemeBoundary(data, size, start);
+        memcpy(out + (size - end), data + start, end - start);
+        start = end;
+    }
+    luaL_pushresultsize(&b, size);
+    settextfromtop(L, text);
+    return returnself(L);
+}
+
+// The iterators `text:chars()` and `text:graphemes()` return. Their upvalues are the Text, the byte offset of the next
+// step and the position of its first character. A Text changed during the loop ends it at its new end.
+template<bool Graphemes>
+static int textstep(lua_State* L)
+{
+    Closure* cl = curr_func(L);
+    LuauObject* text = objectvalue(&cl->c.upvals[0]);
+    uint32_t start = uint32_t(nvalue(&cl->c.upvals[1]));
+    uint32_t position = uint32_t(nvalue(&cl->c.upvals[2]));
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    if (start >= size)
+        return 0;
+
+    size_t end = start;
+    if (Graphemes)
+    {
+        end = Luau::Unicode::nextGraphemeBoundary(data, size, start);
+    }
+    else
+    {
+        end++;
+        while (end < size && iscontinuation(data[end]))
+            end++;
+    }
+    setnvalue(&cl->c.upvals[1], double(end));
+    setnvalue(&cl->c.upvals[2], double(position + countchars(data + start, end - start)));
+
+    lua_pushinteger(L, int(position));
+    lua_pushlstring(L, data + start, end - start);
+    return 2;
+}
+
+template<bool Graphemes>
+static int textloop(lua_State* L, LuauObject* text)
+{
+    lua_settop(L, 1);
+    lua_pushinteger(L, 0);
+    lua_pushinteger(L, 1);
+    lua_pushcclosure(L, textstep<Graphemes>, Graphemes ? "graphemes" : "chars", 3);
+    return 1;
+}
+
+// `for position, char in text`: the characters and the position of each. The iterator ignores the loop's
+// state, the Text.
+static int textiter(lua_State* L, LuauObject* text)
+{
+    textloop<false>(L, text);
+    lua_pushvalue(L, 1);
+    lua_pushnil(L);
+    return 3;
+}
+
+// `text:bytes()`: a copy of the bytes as a `Vec<u8>`
+static int textbytes(lua_State* L, LuauObject* text)
+{
+    LuauObject* copy = pushnewcontainer(L, builtinclass(L, LUWU_BUILTIN_VEC));
+    LuauStorage* storage = luaR_storage(text);
+    if (!storage || storage->count == 0)
+        return 1;
+
+    LuauStorage* bytes = newstoragelike(L, copy, storage, storage->count);
+    memcpy(bytes->items, storage->items, storage->count);
+    bytes->count = storage->count;
+    return 1;
+}
+
+// `Text.from(bytes)`: a Text of the bytes of a string, a buffer or a `Vec<u8>`, which must be valid UTF-8
+static int textfrom(lua_State* L)
+{
+    size_t size = 0;
+    const char* data = NULL;
+    const TValue* value = L->base;
+    if (lua_type(L, 1) == LUA_TSTRING)
+    {
+        data = lua_tolstring(L, 1, &size);
+    }
+    else if (lua_isbuffer(L, 1))
+    {
+        data = static_cast<const char*>(lua_tobuffer(L, 1, &size));
+    }
+    else if (lua_gettop(L) >= 1 && ttisobject(value) && objectvalue(value)->lclass == builtinclass(L, LUWU_BUILTIN_VEC))
+    {
+        LuauStorage* storage = luaR_storage(objectvalue(value));
+        bool holdsbytes = !storage || (storage->elementtag == LUAR_STORAGE_INTEGER && storage->elementenum == IntegerMode_U8);
+        if (!holdsbytes)
+            raiseunexpectedtype(L, "Text.from", "bytes", value, "string, buffer or Vec of u8 integers");
+        size = storage ? storage->count : 0;
+        data = storage ? reinterpret_cast<const char*>(storage->items) : "";
+    }
+    else
+    {
+        raiseunexpectedtype(L, "Text.from", "bytes", lua_gettop(L) >= 1 ? value : luaO_nilobject, "string, buffer or Vec of u8 integers");
+    }
+
+    checkutf8bytes(L, "Text.from", "bytes", data, size);
+    // the new Text copies the bytes into a separate block
+    pushnewtext(L, data, size, countchars(data, size));
+    return 1;
+}
+
+static const luaR_NativeMember kTextMembers[] = {
+    {"storage", NULL, kPrivateField},
+    {"length", NULL, kPrivateField},
+    {"push", textmethod<textpush>, 0},
+    {"insert", textmethod<textinsert>, 0},
+    {"remove", textmethod<textremove>, 0},
+    {"replace", textmethod<textreplace>, 0},
+    {"clear", textmethod<textclear>, 0},
+    {"len", textmethod<textlen>, 0},
+    {"sub", textmethod<textsub>, 0},
+    {"at", textmethod<textat>, 0},
+    {"codepoint", textmethod<textcodepoint>, 0},
+    {"find", textmethod<textfind>, 0},
+    {"contains", textmethod<textcontains>, 0},
+    {"startswith", textmethod<textaffix<false>>, 0},
+    {"endswith", textmethod<textaffix<true>>, 0},
+    {"equals", textmethod<textequals>, 0},
+    {"split", textmethod<textsplit>, 0},
+    {"uppercase", textmethod<textcase<Luau::Unicode::uppercase>>, 0},
+    {"lowercase", textmethod<textcase<Luau::Unicode::lowercase>>, 0},
+    {"casefold", textmethod<textcasefold>, 0},
+    {"normalize", textmethod<textnormalize>, 0},
+    {"reverse", textmethod<textreverse>, 0},
+    {"chars", textmethod<textloop<false>>, 0},
+    {"graphemes", textmethod<textloop<true>>, 0},
+    {"bytes", textmethod<textbytes>, 0},
+    {"clone", textmethod<textclone>, 0},
+    {"tostring", textmethod<texttostring>, 0},
+    {"__len", textmethod<textlen>, 0},
+    {"__iter", textmethod<textiter>, 0},
+    {"__tostring", textmethod<texttostring>, 0},
+    {"from", textfrom, LBC_CLASSMEMBER_ONVALUE},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
+};
+
 // Builds a class, records it as builtin `kind` and stores it in the library table on top of the stack. An `OrderedMap`
 // passes the field holding its length as `lengthfield`, for `#` to read; `Vec` and `VecDeque` read their storage.
 // `typeofname` is what `typeof` gives an object of the class
@@ -5142,6 +5899,9 @@ int luaopen_collections(lua_State* L)
     addclass(L, LUWU_BUILTIN_VEC, "Vec", "vec", kVecMembers, vecinit);
     addclass(L, LUWU_BUILTIN_VECDEQUE, "VecDeque", "vecdeque", kVecDequeMembers, vecdequeinit);
     addclass(L, LUWU_BUILTIN_GROUPS, "Groups", "groups", kGroupsMembers, groupsinit);
+    // Luwu Text needs `u8` integers for its bytes and the Unicode text functions for its case and grapheme methods
+    if (FFlag::DebugLuwuIntegers && FFlag::LuwuUnicodeText)
+        addclass(L, LUWU_BUILTIN_TEXT, "Text", "text", kTextMembers, textinit, kTextLength);
 
     // `types`, the values `v.type` compares with
     lua_createtable(L, 0, int(sizeof(kPrimitiveTypeNames) / sizeof(kPrimitiveTypeNames[0])));
