@@ -739,6 +739,23 @@ static int luaR_calltraitmethod(lua_State* L, const TValue* fn, int nargs)
     return luaL_callyieldable(L, nargs, LUA_MULTRET);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): names a trait method's wrong receiver for an error: "trait 'Other'", "class 'Cat'",
+// a type name, or "no value"
+static const char* luaR_receivername(lua_State* L, const TValue* receiver, char* buffer, size_t size)
+{
+    if (!receiver)
+        return "no value";
+
+    if (ttisclass(receiver))
+    {
+        const LuauClass* cls = classvalue(receiver);
+        snprintf(buffer, size, "%s '%s'", cls->istrait ? "trait" : "class", getstr(cls->name));
+        return buffer;
+    }
+
+    return luaT_objtypename(L, receiver);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the function `Trait.method` reads as. Its upvalues are the trait, the method's name and the trait's
 // own closure (which luaR_implementtraits copies into implementing classes). It calls the receiver's class's copy of
 // the trait's method, even when the class overrides it: `Trait.method(obj)` is how an override reaches the default.
@@ -755,6 +772,8 @@ static int luaR_traitmethod(lua_State* L)
     bool classmethod = (trait->memberflags[traitoffset] & LBC_CLASSMEMBER_TAKESCLASS) != 0;
     const TValue* receiver = nargs > 0 ? L->base : NULL;
 
+    char receivername[160];
+
     // an `own` class method is the trait value's alone, so the trait is its receiver
     if (classmethod && luaR_istraitonly(trait->memberflags[traitoffset]))
     {
@@ -766,7 +785,7 @@ static int luaR_traitmethod(lua_State* L)
                 getstr(trait->name),
                 getstr(name),
                 getstr(trait->name),
-                receiver ? luaT_objtypename(L, receiver) : "no value"
+                luaR_receivername(L, receiver, receivername, sizeof(receivername))
             );
         return luaR_calltraitmethod(L, &dispatcher->c.upvals[2], nargs);
     }
@@ -784,7 +803,7 @@ static int luaR_traitmethod(lua_State* L)
             getstr(name),
             classmethod ? "a class" : "an object",
             getstr(trait->name),
-            receiver ? luaT_objtypename(L, receiver) : "no value"
+            luaR_receivername(L, receiver, receivername, sizeof(receivername))
         );
 
     // a `own` method isn't the class's: it runs as the trait wrote it
@@ -2485,7 +2504,7 @@ static void luaR_checkownexpectations(lua_State* L, LuaTable* edges, LuauClass* 
             if (!defined)
                 luaG_runerror(
                     L,
-                    "Define 'own %s' in trait '%s': trait '%s', which it needs, expects it",
+                    "Define 'own %s' in trait '%s': every trait that needs '%s' has to",
                     getstr(name),
                     getstr(trait->name),
                     getstr(needed->name)
@@ -2536,7 +2555,7 @@ static void luaR_checkforwardedexpectations(
             if (!copied && !luaR_definesown(listed, name))
                 luaG_runerror(
                     L,
-                    "Define 'own %s' in trait '%s', which class '%s' implements: trait '%s' expects it of the traits that need it",
+                    "Define 'own %s' in trait '%s' for class '%s': every trait that needs '%s' has to",
                     getstr(name),
                     getstr(listed->name),
                     getstr(classdef->name),
@@ -2630,7 +2649,7 @@ static void luaR_checktraitexpectations(lua_State* L, LuauClass* classdef, StkId
             if (luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_TRAIT && !ttisnil(own))
                 luaG_runerror(
                     L,
-                    "class '%s' can't provide '%s': trait '%s' expects a trait that needs it to provide it",
+                    "class '%s' can't provide '%s': only traits that need '%s' can",
                     getstr(classdef->name),
                     getstr(name),
                     getstr(trait->name)
@@ -2639,7 +2658,7 @@ static void luaR_checktraitexpectations(lua_State* L, LuauClass* classdef, StkId
             if (luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_CLASS && ttisnil(own) && ttisclass(provider))
                 luaG_runerror(
                     L,
-                    "trait '%s' can't provide '%s': trait '%s' expects an implementing class to provide it",
+                    "trait '%s' can't provide '%s': only classes implementing '%s' can",
                     getstr(classvalue(provider)->name),
                     getstr(name),
                     getstr(trait->name)
@@ -3024,7 +3043,7 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
             if (implementedhere && luaR_expecttarget(trait, off) == LBC_EXPECTTARGET_TRAIT)
                 luaG_runerror(
                     L,
-                    "class '%s' can't provide '%s.%s': trait '%s' expects a trait that needs it to provide it",
+                    "class '%s' can't provide '%s.%s': only traits that need '%s' can",
                     getstr(classdef->name),
                     getstr(trait->name),
                     getstr(name),
@@ -4465,7 +4484,7 @@ static void luaR_gettraitversion(lua_State* L, StkId ra, const LuauClass* receiv
     const char* qualifier = getstr(classvalue(traitvalue)->name);
     if (classvalue(traitvalue) != receiver)
         luaG_runerror(
-            L, "a trait only has a version of its own scoped members; read '%s.%s' as '%s:Self.%s'", qualifier, getstr(name), qualifier, getstr(name)
+            L, "read '%s.%s' as '%s:Self.%s': a trait only has versions of the scoped members it declares", qualifier, getstr(name), qualifier, getstr(name)
         );
 
     const TValue* offset = luaR_qualifiedoffset(receiver, name);
@@ -4485,7 +4504,7 @@ static void luaR_gettraitversion(lua_State* L, StkId ra, const LuauClass* receiv
         );
 
     if (receiver->memberflags[off] & LBC_CLASSMEMBER_EXPECTED)
-        luaG_runerror(L, "trait '%s' expects '%s' and has no version of it", getstr(receiver->name), getstr(name));
+        luaG_runerror(L, "trait '%s' has no '%s' to read: it only expects one from its classes", getstr(receiver->name), getstr(name));
 
     setobj2s(L, ra, &receiver->staticmembers[off - receiver->numberofinstancemembers]);
 }
