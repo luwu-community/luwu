@@ -481,9 +481,9 @@ class type Vec<T>
     public function drain(self, first: number?, last: number?): Vec<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
     public function groups(self, size: number, fill: boolean?): Groups<T>
-    public function sum(self: Vec<number>, first: number?, last: number?): number
-    public function min(self: Vec<number>, first: number?, last: number?): number
-    public function max(self: Vec<number>, first: number?, last: number?): number
+    public function sum(self: Vec<number> | Vec<vector>, first: number?, last: number?): T
+    public function min(self: Vec<number> | Vec<vector>, first: number?, last: number?): T
+    public function max(self: Vec<number> | Vec<vector>, first: number?, last: number?): T
     public function count(self, value: T | Vec<T>, first: number?, last: number?): number
     public function contains(self, value: T | Vec<T>): boolean
     public function startswith(self, items: Vec<T>): boolean
@@ -531,9 +531,9 @@ class type VecDeque<T>
     public function drain(self, first: number?, last: number?): VecDeque<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
     public function groups(self, size: number, fill: boolean?): Groups<T>
-    public function sum(self: VecDeque<number>, first: number?, last: number?): number
-    public function min(self: VecDeque<number>, first: number?, last: number?): number
-    public function max(self: VecDeque<number>, first: number?, last: number?): number
+    public function sum(self: VecDeque<number> | VecDeque<vector>, first: number?, last: number?): T
+    public function min(self: VecDeque<number> | VecDeque<vector>, first: number?, last: number?): T
+    public function max(self: VecDeque<number> | VecDeque<vector>, first: number?, last: number?): T
     public function count(self, value: T | VecDeque<T>, first: number?, last: number?): number
     public function contains(self, value: T | VecDeque<T>): boolean
     public function startswith(self, items: VecDeque<T>): boolean
