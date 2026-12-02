@@ -729,12 +729,17 @@ const TValue* luaH_get(LuaTable* t, const TValue* key)
         return luaH_getstr(t, tsvalue(key));
     case LUA_TNUMBER:
     {
-        int k;
         double n = nvalue(key);
-        luai_num2int(k, n);
-        if (luai_numeq(cast_num(k), nvalue(key))) // index is int?
-            return luaH_getnum(t, k);             // use specialized version
-        LUAU_FALLTHROUGH;                         // else go through
+        // NaN and anything outside int's range can't be an array index, and converting it with luai_num2int is
+        // undefined behavior
+        if (n >= -2147483648.0 && n < 2147483648.0)
+        {
+            int k;
+            luai_num2int(k, n);
+            if (luai_numeq(cast_num(k), nvalue(key))) // index is int?
+                return luaH_getnum(t, k);             // use specialized version
+        }
+        LUAU_FALLTHROUGH; // else go through
     }
     default:
     {
