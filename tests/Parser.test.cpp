@@ -10528,8 +10528,7 @@ TEST_CASE_FIXTURE(Fixture, "do_expression_mistakes_get_one_error")
     matchOnlyDoExprError(
         *this,
         "local x = a or return",
-        "'or return' with no value must be parenthesized, 'or (return)', or end its statement with ';', so a value on the next "
-        "line isn't read as the value to return"
+        "Write 'or (return)' or end the statement with ';': otherwise the next line is read as the value to return"
     );
     matchOnlyDoExprError(*this, "local x = do if a then give 1, 2 end give 3", "'give' gives exactly one value");
     matchOnlyDoExprError(*this, "local x = do give", "Expected a value after 'give'");
@@ -10877,8 +10876,7 @@ TEST_CASE_FIXTURE(Fixture, "expression_statements_that_dont_leave_get_one_error"
     matchOnlyIfLocalError(
         *this,
         "local x\nx or return\nlocal y = 1",
-        "'or return' with no value must be parenthesized, 'or (return)', or end its statement with ';', so a value on the next line "
-        "isn't read as the value to return"
+        "Write 'or (return)' or end the statement with ';': otherwise the next line is read as the value to return"
     );
 
     // a `;` ends a bare `or return` as a statement or as a declaration's value
@@ -11077,8 +11075,7 @@ TEST_CASE_FIXTURE(Fixture, "if_else_expression_arms_can_leave")
     matchOnlyDoExprError(
         *this,
         "local function f(x) local v = if x then x else return end",
-        "'else return' with no value must be parenthesized, 'else (return)', or end its statement with ';', so a value on the next "
-        "line isn't read as the value to return"
+        "Write 'else (return)' or end the statement with ';': otherwise the next line is read as the value to return"
     );
 }
 

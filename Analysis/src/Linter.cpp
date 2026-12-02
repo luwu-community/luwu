@@ -1872,7 +1872,7 @@ private:
                         *context,
                         LintWarning::Code_UnreachableCode,
                         stat->thenbody->body.data[0]->location,
-                        "Unreachable code (the condition %s before it can be true)",
+                        "Unreachable code (the 'do' in this condition %s)",
                         getReason(ifs)
                     );
             }
@@ -5025,9 +5025,10 @@ private:
                 *context,
                 LintWarning::Code_BindingSwallowsCondition,
                 binary->right->location,
-                "This '%s' is part of '%s''s value, so the '%s' in it isn't the binding; use 'when' to test the binding",
+                "Use 'when' instead of '%s' to test '%s': this '%s' is part of the value, so it reads the outer '%s'",
                 op,
                 local->name.value,
+                op,
                 local->name.value
             );
             return;
@@ -5279,7 +5280,7 @@ private:
                 *context,
                 LintWarning::Code_OneLineGuard,
                 node->location,
-                "Put the '%s' on its own line, so it isn't hidden at the end of this one",
+                "Move this '%s' to a separate line: at the end of this one it's easy to miss",
                 keyword
             );
 
@@ -5355,7 +5356,7 @@ private:
             *context,
             LintWarning::Code_InlineOrLeave,
             right->location,
-            "Move 'or %s' to its own line, indented; it's easy to miss at the end of a line this long",
+            "Move 'or %s' to the next line, indented: it's easy to miss at the end of a line this long",
             keyword
         );
     }
@@ -6171,7 +6172,7 @@ private:
                 *context,
                 LintWarning::Code_MisleadingIndentation,
                 endKeyword,
-                "This 'end' closes the 'match' on line %d; add another 'end' below it at the 'match''s indent, or unindent this one",
+                "This 'end' closes the 'match' on line %d; add another 'end' below it at the indent of the 'match', or unindent this one",
                 matchBegin.line + 1
             );
         }
@@ -6203,7 +6204,7 @@ private:
                     *context,
                     LintWarning::Code_MisleadingIndentation,
                     arm.keywordLocation,
-                    "This '%s' is left of the 'match' on line %d; indent it to the 'match''s column or one level past it",
+                    "This '%s' is left of the 'match' on line %d; indent it to the column of the 'match' or one level past it",
                     armKeyword(arm),
                     matchLine + 1
                 );

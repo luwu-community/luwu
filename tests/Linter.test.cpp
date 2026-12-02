@@ -3605,7 +3605,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "OneLineGuardInALuauFileOnlySuggestsThreeLine
     REQUIRE_EQ(warnings.size(), 1);
     CHECK_EQ(
         warnings[0].text,
-        "Put the 'return' on its own line, so it isn't hidden at the end of this one"
+        "Move this 'return' to a separate line: at the end of this one it's easy to miss"
     );
 }
 
@@ -3656,7 +3656,7 @@ return f
     CHECK_EQ(warnings[0].location.begin.line, 4);
     CHECK_EQ(
         warnings[0].text,
-        "Move 'or return' to its own line, indented; it's easy to miss at the end of a line this long"
+        "Move 'or return' to the next line, indented: it's easy to miss at the end of a line this long"
     );
 }
 
@@ -3833,7 +3833,7 @@ if local grouped = (find(1) and t.flag == 1) then print(grouped) end
     CHECK_EQ(warnings[0].location.begin.line, 9);
     CHECK_EQ(
         warnings[0].text,
-        "This 'and' is part of 'perms''s value, so the 'perms' in it isn't the binding; use 'when' to test the binding"
+        "Use 'when' instead of 'and' to test 'perms': this 'and' is part of the value, so it reads the outer 'perms'"
     );
     CHECK_EQ(warnings[1].location.begin.line, 14);
     CHECK_EQ(warnings[2].location.begin.line, 15);
@@ -4090,7 +4090,7 @@ return f, g
 
     std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_UnreachableCode);
     REQUIRE_EQ(found.size(), 2);
-    CHECK_EQ(found[0].text, "Unreachable code (the condition always returns before it can be true)");
+    CHECK_EQ(found[0].text, "Unreachable code (the 'do' in this condition always returns)");
     CHECK_EQ(found[0].location.begin.line, 3);
     CHECK_EQ(found[1].text, "Unreachable code (previous statement always returns)");
     CHECK_EQ(found[1].location.begin.line, 6);

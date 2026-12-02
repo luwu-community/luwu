@@ -10454,7 +10454,7 @@ AstExpr* Parser::parseMatchExpr()
     }
 
     // An unfinished header or arm has already said what's missing, so it gets no second error
-    std::string missingArm = arms.empty() ? "Expected 'case' after the value 'match' tests" : "Not all cases evaluate to a value.";
+    std::string missingArm = arms.empty() ? "Expected a 'case' arm after the 'match' value" : "Not all cases evaluate to a value.";
     if (!arms.empty())
         appendMatchCatchAllHelp(missingArm, Helpifier{});
     bool endsInCatchAll = !arms.empty() && arms.back().catchAll;
@@ -10532,7 +10532,7 @@ AstStat* Parser::parseMatchStat()
             arms.push_back(arm);
         }
 
-        const char* missingArm = "Expected 'case' after the value 'match' tests";
+        const char* missingArm = "Expected a 'case' arm after the 'match' value";
         bool reportMissingArm = parseErrors.size() == errorsBefore && arms.empty();
         if (skipArmBeingTyped(reportMissingArm, missingArm))
             reportMissingArm = false;
@@ -11186,9 +11186,7 @@ AstExpr* Parser::parseOrLeave(const char* introducer)
             {
                 report(
                     start,
-                    "'%s return' with no value must be parenthesized, '%s (return)', or end its statement with ';', so a value on the "
-                    "next line isn't read as the value to return",
-                    introducer,
+                    "Write '%s (return)' or end the statement with ';': otherwise the next line is read as the value to return",
                     introducer
                 );
             }

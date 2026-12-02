@@ -230,7 +230,7 @@ TEST_CASE_FIXTURE(Fixture, "match_mistakes_get_one_error")
              },
              Case{
                  "local x = 1\nlocal y = match x\n    c\nprint(y)\n",
-                 "Expected 'case' after the value 'match' tests",
+                 "Expected a 'case' arm after the 'match' value",
              },
              // the right side of `is` is a pattern, never an expression
              Case{
