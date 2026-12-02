@@ -2590,7 +2590,7 @@ static TValue* objectfieldslot(lua_State* L, int idx, int slot)
 
     LuauObject* object = objectvalue(o);
     // a builtin container's first member points at its storage, which no field reaches
-    bool storage = (object->storagekind & LUAR_STORAGE_CONTAINER) && slot - 1 == LUAR_STORAGE_MEMBER;
+    bool storage = (object->storagekind & LUAR_STORAGE_BLOCK) && slot - 1 == LUAR_STORAGE_MEMBER;
     if (slot < 1 || uint32_t(slot) > object->lclass->numberofinstancemembers || storage)
         luaG_runerror(L, "class '%s' has no field slot %d", getstr(object->lclass->name), slot);
 

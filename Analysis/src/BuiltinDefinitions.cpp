@@ -39,7 +39,7 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(LuwuUnicodeText)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
-LUAU_FASTFLAG(LuwuBufferBatched)
+LUAU_FASTFLAG(DebugLuwuBufferBatched)
 
 namespace Luau
 {
@@ -1333,7 +1333,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
 
     // Luwu Batched Buffer Read/Write (rfcs/buffer-batched.md): every `unpack*` shares one magic, since the batch
     // size is read off the call site rather than off the element type being unpacked
-    if (FFlag::LuwuBufferBatched)
+    if (FFlag::DebugLuwuBufferBatched)
     {
         if (TableType* btv = getMutable<TableType>(getGlobalBinding(globals, "buffer")))
         {
@@ -1436,6 +1436,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     }
     if (collectionsLibraryEnabled())
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
+
     if (serializationLibraryEnabled(frontend.getLuauSolverMode()))
         registerBuiltinModule(frontend, globals, "serialization", getSerializationDefinitionSource(), typeCheckForAutocomplete);
     // Luwu structured runtime errors: `Error.NotIndexable` and the other variants are types too
@@ -2282,6 +2283,15 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
         stringLib["textsub"] = {makeFunction(*arena, stringType, {}, {}, {numberType, optionalNumber}, {"i", "j"}, {stringType}, /* checked */ true)};
     }
 
+    // Luwu Text: `s:text()` gives a `collections.Text`. The collections library declares that class after this table is
+    // made, so the call reads it from the calling module's scope (MagicStringText).
+    if (collectionsLibraryEnabled() && integerLibraryEnabled() && FFlag::LuwuUnicodeText)
+    {
+        TypeId textFunc = makeFunction(*arena, stringType, {}, {}, {}, {}, {builtinTypes->unknownType}, /* checked */ true);
+        attachMagicFunction(textFunc, std::make_shared<MagicStringText>());
+        stringLib["text"] = {textFunc};
+    }
+
     assignPropDocumentationSymbols(stringLib, "@luau/global/string");
 
     TypeId tableType = arena->addType(TableType{std::move(stringLib), std::nullopt, TypeLevel{}, TableState::Sealed});
@@ -2518,13 +2528,6 @@ static void reportMetamethodsOnIndex(const MagicFunctionTypeCheckContext& contex
     }
 }
 
-bool MagicSetMetatable::typeCheck(const MagicFunctionTypeCheckContext& context)
-{
-    reportMetamethodsOnIndex(context);
-    // the call is still checked as usual
-    return false;
-}
-
 bool MagicSetMetatable::infer(const MagicFunctionCallContext&)
 {
     return false;
@@ -2649,6 +2652,8 @@ static void reportMetamethodsMissingSelf(const MagicFunctionTypeCheckContext& co
 
 bool MagicSetMetatable::typeCheck(const MagicFunctionTypeCheckContext& ctx)
 {
+    // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): metamethods in `__index`, then the classes check
+    reportMetamethodsOnIndex(ctx);
     reportMetamethodsMissingSelf(ctx);
     return reportLuwuNominalFirstArgument(ctx);
 }
@@ -3223,6 +3228,26 @@ std::optional<WithPredicate<TypePackId>> MagicClassMember::handleOldSolver(
     return std::nullopt;
 }
 
+std::optional<WithPredicate<TypePackId>> MagicStringText::handleOldSolver(
+    struct TypeChecker&,
+    const std::shared_ptr<struct Scope>&,
+    const class AstExprCall&,
+    WithPredicate<TypePackId>
+)
+{
+    return std::nullopt;
+}
+
+bool MagicStringText::infer(const MagicFunctionCallContext& context)
+{
+    std::optional<TypeFun> text = context.solver->rootScope->lookupImportedType("collections", "Text");
+    if (!text)
+        return false;
+
+    asMutable(context.result)->ty.emplace<BoundTypePack>(context.solver->arena->addTypePack({text->type}));
+    return true;
+}
+
 bool MagicClassMember::infer(const MagicFunctionCallContext& context)
 {
     const auto& [paramTypes, paramTail] = flatten(context.arguments);
@@ -3483,6 +3508,16 @@ static bool isAnyClassOrTraitValue(NotNull<BuiltinTypes> builtinTypes, TypeId ty
     return false;
 }
 
+// Luwu Integers (rfcs/integers.md): the integers a mode object of type `ty` (`Mode<"u8">`) matches in a pattern
+static std::optional<TypeId> integersOfModeObject(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId ty)
+{
+    const ExternType* mode = get<ExternType>(follow(ty));
+    if (!mode || !isIntegerModeClass(mode))
+        return std::nullopt;
+
+    return integerTypeWithMode(builtinTypes, arena, ty);
+}
+
 bool isPatternIsinstance(const AstExprCall& call)
 {
     const AstExprIndexName* callee = call.func->as<AstExprIndexName>();
@@ -3512,6 +3547,18 @@ void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
         passed = builtinTypes->objectType;
 
     TypeId discriminant = follow(*context.discriminantTypes[0]);
+
+    // Luwu Integers (rfcs/integers.md): a mode in `x is integer.u8` matches the integers of that mode, and a value that
+    // didn't match isn't one
+    std::optional<TypeId> modeIntegers = std::nullopt;
+    if (passed == builtinTypes->errorType && isPatternIsinstance(*context.callSite))
+        modeIntegers = integersOfModeObject(builtinTypes, *context.solver->arena, argTypes[1]);
+    if (modeIntegers)
+    {
+        LUAU_ASSERT(get<BlockedType>(discriminant));
+        emplaceType<BoundType>(asMutable(discriminant), *modeIntegers);
+        return;
+    }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name in `x is LIMIT` that holds something other
     // than a class matches a value equal to it. A matched value has the name's type. A value that didn't match can
