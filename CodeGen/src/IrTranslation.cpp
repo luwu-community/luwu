@@ -1768,8 +1768,7 @@ void translateInstForGLoop(IrBuilder& build, const Instruction* pc, int pcpos)
 
     build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
 
-    if (FFlag::LuauBackedgeHeapCheck)
-        build.inst(IrCmd::CHECK_GC);
+    build.inst(IrCmd::CHECK_GC);
 
     if (!FFlag::LuwuClasses)
     {
