@@ -3052,13 +3052,40 @@ BuiltinImplResult translateCollectionBuiltin(
     if (!operandsFit || nresults > results)
         return {BuiltinImplType::None, -1};
 
+    // Luwu Text: `text:push(s)` compiles to this builtin too. An object that isn't a Vec runs the C builtin, which pushes
+    // to a Text without a call, before the fallback makes the call. The fallback's NAMECALL never tries a fast method.
+    bool tryBuiltin = bfid == LBF_VEC_PUSH && nresults != LUA_MULTRET;
+    IrOp notStorage = tryBuiltin ? build.block(IrBlockKind::Internal) : fallback;
+
     build.loadAndCheckTag(build.vmReg(arg), LUA_TOBJECT, fallback);
     IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
-    build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(info.kind), fallback);
+    build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(info.kind), notStorage);
 
     StorageOperands operands = {args, args, arg3, arg3};
     int stored = nresults == LUA_MULTRET ? results : nresults;
     translateStorageMethod(build, info.method, arg, operands, pcpos, ra, stored, fallback);
+    if (!tryBuiltin)
+        return {BuiltinImplType::UsesFallback, stored};
+
+    IrOp joined = build.block(IrBlockKind::Internal);
+    build.inst(IrCmd::JUMP, joined);
+
+    build.beginBlock(notStorage);
+    build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos));
+    IrOp res = build.inst(
+        IrCmd::INVOKE_FASTCALL,
+        build.constUint(bfid),
+        build.vmReg(ra),
+        build.vmReg(arg),
+        args,
+        build.undef(),
+        build.constInt(2),
+        build.constInt(nresults)
+    );
+    build.inst(IrCmd::CHECK_FASTCALL_RES, res, fallback);
+    build.inst(IrCmd::JUMP, joined);
+
+    build.beginBlock(joined);
     return {BuiltinImplType::UsesFallback, stored};
 }
 
