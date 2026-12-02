@@ -622,11 +622,10 @@ class type Vec<T>
     public function absorb(self, items: {T} | Vec<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): Vec<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
-    public static function from<U>(items: {U} | Vec<U> | VecDeque<U> | string | buffer): Vec<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): Vec<U>
     public function __len(self): number
     public function __iter(self): ((Vec<T>, number?) -> (number?, T), Vec<T>, nil)
     public function __tostring(self): string
-    -- Luwu Integers (rfcs/integers.md): a string or a buffer gives a Vec of its bytes as `u8` integers
     public function tostring(self): string
 end
 
@@ -675,11 +674,10 @@ class type VecDeque<T>
     public function absorb(self, items: {T} | VecDeque<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): VecDeque<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
-    public static function from<U>(items: {U} | Vec<U> | VecDeque<U> | string | buffer): VecDeque<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): VecDeque<U>
     public function __len(self): number
     public function __iter(self): ((VecDeque<T>, number?) -> (number?, T), VecDeque<T>, nil)
     public function __tostring(self): string
-    -- Luwu Integers (rfcs/integers.md): a string or a buffer gives a VecDeque of its bytes as `u8` integers
     public function tostring(self): string
 end
 
@@ -1361,6 +1359,41 @@ std::string getClassDefinitionSource()
     return source + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
 }
 
+// Luwu Text: `collections.Text`, mutable UTF-8 text whose positions count characters
+static const char* const kBuiltinDefinitionTextSrc = R"BUILTIN_SRC(
+class type Text
+    public function __init(self, ...: string | Text | number)
+    public function push(self, ...: string | Text | number)
+    public function insert(self, position: number, ...: string | Text | number)
+    public function remove(self, first: number, last: number?): string
+    public function replace(self, old: string | Text, new: string | Text, max: number?): number
+    public function clear(self)
+    public function len(self): number
+    public function sub(self, first: number?, last: number?): Text
+    public function at(self, position: number): string
+    public function codepoint(self, first: number?, last: number?): ...number
+    public function find(self, needle: string | Text, init: number?): (number?, number?)
+    public function contains(self, needle: string | Text): boolean
+    public function startswith(self, prefix: string | Text): boolean
+    public function endswith(self, suffix: string | Text): boolean
+    public function equals(self, other: string | Text): boolean
+    public function split(self, separator: (string | Text)?): {string}
+    public function upper(self, locale: string?): Text
+    public function lower(self, locale: string?): Text
+    public function reverse(self): Text
+    public function chars(self): () -> (number?, string)
+    public function graphemes(self): () -> (number?, string)
+    public function bytes(self): Vec<integer<"u8">>
+    public function clone(self): Text
+    public function tostring(self): string
+    public function __len(self): number
+    public function __iter(self): ((Text, number?) -> (number?, string), Text, nil)
+    public function __tostring(self): string
+    public static function from(bytes: string | buffer | Vec<integer<"u8">>): Text
+end
+
+)BUILTIN_SRC";
+
 std::string getCollectionsDefinitionSource()
 {
     // `OrderedMap(.(k, v), ...)` takes bundles only when the `bundle` library is there to name their type
@@ -1380,6 +1413,15 @@ std::string getCollectionsDefinitionSource()
     {
         for (const char* container : {"Vec", "VecDeque"})
         {
+            // `from` gives a string's or a buffer's bytes as `u8` integers. Since class declarations can't overload
+            // methods, `from` is a static field whose intersection type holds both signatures.
+            std::string from = std::string("public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): ") + container + "<U>";
+            std::string overloads = std::string("public static from: ((items: string | buffer) -> ") + container +
+                                    "<integer<\"u8\">>) & (<U>(items: {U} | Vec<U> | VecDeque<U>) -> " + container + "<U>)";
+            size_t at = source.find(from);
+            LUAU_ASSERT(at != std::string::npos);
+            source.replace(at, from.size(), overloads);
+
             for (const char* method : {"concat", "buffer", "sum", "min", "max"})
             {
                 bool takesStrings = strcmp(method, "concat") == 0 || strcmp(method, "buffer") == 0;
@@ -1396,6 +1438,16 @@ std::string getCollectionsDefinitionSource()
                 source.replace(at, self.size(), withIntegers);
             }
         }
+    }
+
+    // Luwu Text needs `u8` integers for its bytes and the Unicode text functions for its case and grapheme methods
+    if (integerLibraryEnabled() && FFlag::LuwuUnicodeText)
+    {
+        const std::string library = "declare collections: {\n";
+        size_t at = source.find(library);
+        LUAU_ASSERT(at != std::string::npos);
+        source.insert(at + library.size(), "    Text: class<Text>,\n");
+        source.insert(at, kBuiltinDefinitionTextSrc);
     }
     return source;
 }

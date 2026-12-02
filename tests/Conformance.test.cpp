@@ -5419,6 +5419,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuauIntegerType2, true},
         {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuUnicodeText, true},
     };
 
     Luau::NullFileResolver fileResolver;
@@ -5490,6 +5491,22 @@ TEST_CASE("Collections")
     };
 
     runConformance("collections.luwu");
+}
+
+// Luwu Text: `collections.Text`, UTF-8 text stored as `u8` integers
+TEST_CASE("Text")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuUnicodeText, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    runConformance("text.luwu");
 }
 
 // Luwu Serialization (rfcs/serialization.md): serialization.Json, opened as luaopen_require would

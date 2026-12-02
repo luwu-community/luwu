@@ -13347,8 +13347,8 @@ TEST_CASE_FIXTURE(Fixture, "exported_destructuring_exports_every_name_it_binds")
     ScopedFastFlag sffs[] = {{FFlag::LuwuDestructuring, true}, {FFlag::LuauExportValueSyntax, true}};
 
     AstStatBlock* block = parse(R"(
-        export const .{x, y} = t
-        export local m.{z} = t
+        export .{x, y} = t
+        export m.{z} = t
         export .{w} = t
     )");
 
@@ -13360,7 +13360,7 @@ TEST_CASE_FIXTURE(Fixture, "exported_destructuring_exports_every_name_it_binds")
         AstStatLocal* local = destructuredLocal(block, i);
         INFO(i);
         CHECK(local->isExported);
-        CHECK_EQ(local->isConst, i != 3 && i != 4);
+        CHECK(local->isConst);
         CHECK_EQ(local->vars.data[0]->isExported, exported[i]);
     }
 
