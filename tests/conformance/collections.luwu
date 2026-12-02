@@ -1877,4 +1877,48 @@ do
     assert(Vec.of(types.vector):sum() == vector.create(0, 0, 0))
 end
 
+-- `clear` keeps the type and the memory for refilling, and `shrink` gives back what the entries don't need
+do
+    -- a million numbers take about 7,800 KB, far more than anything else this file leaves for the collector
+    const numbers = collections.Vec.presized(1000000, 1.5)
+    collectgarbage("collect")
+    const full = collectgarbage("count")
+    numbers:clear()
+    collectgarbage("collect")
+    assert(#numbers == 0 and numbers.type == types.number and collectgarbage("count") > full - 4000)
+    numbers:shrink()
+    collectgarbage("collect")
+    assert(collectgarbage("count") < full - 6000)
+
+    numbers:push(1, 2, 3)
+    numbers:shrink()
+    assert(numbers:concat(",") == "1,2,3")
+
+    -- a ring whose entries wrap around its block's end keeps them in order
+    const ring = collections.VecDeque()
+    for i = 1, 40 do
+        ring:pushback(i)
+    end
+    for _ = 1, 35 do
+        ring:popfront()
+    end
+    for i = 41, 43 do
+        ring:pushback(i)
+    end
+    ring:pushfront(0)
+    ring:shrink()
+    assert(ring:concat(",") == "0,36,37,38,39,40,41,42,43")
+    ring:pushback(44)
+    ring:pushfront(-1)
+    assert(ring:concat(",") == "-1,0,36,37,38,39,40,41,42,43,44")
+
+    -- a view keeps the bytes it had when the container shrinks
+    const values = collections.Vec(1, 2, 3, 4, 5, 6, 7, 8, 9)
+    values:remove(4, 9)
+    const view = values:buffer()
+    values:shrink()
+    assert(buffer.readf64(view, 16) == 3 and values:concat(",") == "1,2,3")
+    collections.Vec():shrink()
+end
+
 return "OK"
