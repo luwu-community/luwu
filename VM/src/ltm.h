@@ -50,6 +50,9 @@ typedef enum
     TM_RPOW,
     TM_RCONCAT,
 
+    // Luwu ok operators: whether an object, class value, userdata or table is ok (luaV_isok)
+    TM_OK,
+
     TM_N // number of elements in the enum
 } TMS;
 // clang-format on
