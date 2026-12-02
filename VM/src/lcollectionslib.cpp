@@ -5672,6 +5672,38 @@ static int textcase(lua_State* L, LuauObject* text)
     return 1;
 }
 
+// `text:casefold(locale?)`: the text casefolded as a string, for comparing text without case like string.casefold
+static int textcasefold(lua_State* L, LuauObject* text)
+{
+    Luau::Unicode::CaseLocale locale = luaU_optcaselocale(L, 2);
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    std::string folded;
+    Luau::Unicode::casefold(folded, data, size, locale);
+    luaU_pushstdstring(L, folded);
+    return 1;
+}
+
+// `text:normalize(form?)`: the text in a Unicode normalization form ("nfc", "nfd", "nfkc" or "nfkd") as a string, like
+// utf8.normalize
+static int textnormalize(lua_State* L, LuauObject* text)
+{
+    static const char* const forms[] = {"nfc", "nfd", "nfkc", "nfkd", NULL};
+    Luau::Unicode::NormalizationForm form = Luau::Unicode::NormalizationForm(luaL_checkoption(L, 2, "nfc", forms));
+    uint32_t size;
+    const char* data = textdata(text, &size);
+    if (textlength(text) == size || Luau::Unicode::isNormalized(data, size, form))
+    {
+        lua_pushlstring(L, data, size);
+        return 1;
+    }
+
+    std::string normalized;
+    Luau::Unicode::normalize(normalized, data, size, form);
+    luaU_pushstdstring(L, normalized);
+    return 1;
+}
+
 // `text:reverse()`: a new Text that reverses the order of the grapheme clusters, not the characters. Accents stay on
 // their letter.
 static int textreverse(lua_State* L, LuauObject* text)
@@ -5816,6 +5848,8 @@ static const luaR_NativeMember kTextMembers[] = {
     {"split", textmethod<textsplit>, 0},
     {"upper", textmethod<textcase<Luau::Unicode::uppercase>>, 0},
     {"lower", textmethod<textcase<Luau::Unicode::lowercase>>, 0},
+    {"casefold", textmethod<textcasefold>, 0},
+    {"normalize", textmethod<textnormalize>, 0},
     {"reverse", textmethod<textreverse>, 0},
     {"chars", textmethod<textloop<false>>, 0},
     {"graphemes", textmethod<textloop<true>>, 0},

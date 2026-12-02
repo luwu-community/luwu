@@ -1380,6 +1380,8 @@ class type Text
     public function split(self, separator: (string | Text)?): {string}
     public function upper(self, locale: string?): Text
     public function lower(self, locale: string?): Text
+    public function casefold(self, locale: string?): string
+    public function normalize(self, form: ("nfc" | "nfd" | "nfkc" | "nfkd")?): string
     public function reverse(self): Text
     public function chars(self): () -> (number?, string)
     public function graphemes(self): () -> (number?, string)

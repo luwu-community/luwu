@@ -72,6 +72,11 @@ do
     assert(tostring(word:upper()) == "STRASSE I")
     assert(tostring(Text("İ"):lower("tr")) == "i")
     assert(tostring(Text("ae\u{301}b"):reverse()) == "be\u{301}a")
+    assert(Text("Straße"):casefold() == "strasse")
+    assert(Text("İ"):casefold("tr") == "i")
+    assert(Text("e\u{301}"):normalize() == "é")
+    assert(Text("é"):normalize("nfd") == "e\u{301}")
+    assert(Text("ok"):normalize("nfkc") == "ok")
 
     const parts = Text("a,b,,ç"):split()
     assert(#parts == 4 and parts[3] == "" and parts[4] == "ç")
