@@ -53,7 +53,7 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     // Luwu String Extensions (rfcs/string-extensions.md)
     if (library == "string")
         return member == "trim" || member == "trimstart" || member == "trimend" || member == "startswith" || member == "endswith" ||
-               member == "contains" || member == "replace";
+               member == "contains" || member == "replace" || member == "text";
     // Luwu try expressions
     if (library == "types")
         return member == "raises";

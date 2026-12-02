@@ -6659,6 +6659,36 @@ return a, b, c, d, e
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
 }
 
+// Luwu Text: `s:text()` gives a `collections.Text`, which only Luwu has
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsStringText")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuUnicodeText, true},
+    };
+
+    fileResolver.source["game/a"] = R"(
+local text = ("x"):text()
+return text
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<std::string> names;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            names.push_back(warning.text.substr(0, warning.text.find(' ')));
+
+    CHECK_EQ(names, std::vector<std::string>{"'string.text'"});
+}
+
 // Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions are a lint where nothing type checks them
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuaIntegerUseLintsUncheckedModules")
 {

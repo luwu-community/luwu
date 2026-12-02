@@ -18,6 +18,19 @@ do
     assert(#Text() == 0 and tostring(Text()) == "")
 end
 
+-- `s:text()` makes a Text of a string
+do
+    const greeting = ("naïve 🐱"):text()
+    assert(typeof(greeting) == "text" and #greeting == 7 and greeting:at(7) == "🐱")
+    greeting:push("!")
+    assert(tostring(greeting) == "naïve 🐱!")
+    assert(#(""):text() == 0 and #("a\r\nb"):text() == 3)
+    assert(#string.text("abc") == 3)
+    raises(function()
+        ("\xff"):text()
+    end, "valid UTF-8")
+end
+
 -- reading by character
 do
     const word = Text("naïve café🐱!")

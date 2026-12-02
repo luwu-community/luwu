@@ -1436,6 +1436,19 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     }
     if (collectionsLibraryEnabled())
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
+
+    // Luwu Text: `s:text()` gives a `collections.Text`, which only exists once the collections library is declared
+    if (collectionsLibraryEnabled() && integerLibraryEnabled() && FFlag::LuwuUnicodeText)
+    {
+        const auto& collections = globals.globalScope->importedTypeBindings["collections"];
+        auto text = collections.find("Text");
+        TableType* stringLib = getMutable<TableType>(follow(getGlobalBinding(globals, "string")));
+        if (text != collections.end() && stringLib)
+        {
+            TypeArena& arena = globals.globalTypes;
+            stringLib->props["text"] = {makeFunction(arena, globals.builtinTypes->stringType, {}, {}, {}, {}, {text->second.type}, /* checked */ true)};
+        }
+    }
     if (serializationLibraryEnabled(frontend.getLuauSolverMode()))
         registerBuiltinModule(frontend, globals, "serialization", getSerializationDefinitionSource(), typeCheckForAutocomplete);
     // Luwu structured runtime errors: `Error.NotIndexable` and the other variants are types too

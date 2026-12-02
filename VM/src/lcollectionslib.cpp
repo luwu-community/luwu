@@ -715,7 +715,7 @@ int luaR_fieldsinit(lua_State* L)
 // gives them room for their key.
 static int bundleinit(lua_State* L)
 {
-    luaL_error(L, "build a bundle with .(...) or bundle.pack, not its class");
+    luaL_error(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack");
 }
 
 template<int Class>
@@ -2730,9 +2730,72 @@ static int containerinsert(lua_State* L, LuauObject* container)
     return 0;
 }
 
-// `v:extend(items)`: the entries of `items`, a container of the same class, go after the last entry
+// Luwu Integers (rfcs/integers.md): `v:extend(b)` and `dq:prepend(b)` add the bytes of a buffer `b` to a container of
+// `u8` integers, or to an empty one without an element type, in one copy. Returns false when the argument at stack `idx`
+// isn't a buffer.
+static bool addbufferbytes(lua_State* L, LuauObject* container, int idx, bool front)
+{
+    if (!lua_isbuffer(L, idx))
+        return false;
+
+    LuauStorage* storage = luaR_storage(container);
+    bool holdsbytes = !storage || (storage->elementtag == LUAR_STORAGE_INTEGER && storage->elementenum == IntegerMode_U8);
+    if (!holdsbytes)
+    {
+        luaL_Strbuf b;
+        luaL_buffinit(L, &b);
+        luaL_addstring(&b, runningname(L));
+        luaL_addstring(&b, " takes a buffer only on a ");
+        luaL_addstring(&b, getstr(container->lclass->name));
+        luaL_addstring(&b, " of u8 integers, not one of ");
+        addtypeplural(&b, storage);
+        luaL_pushresult(&b);
+        luaL_error(L, "%s", lua_tostring(L, -1));
+    }
+
+    size_t size = 0;
+    const char* bytes = static_cast<const char*>(lua_tobuffer(L, idx, &size));
+    if (size == 0)
+        return true;
+
+    // The first byte fixes the element type of an empty container to `u8`, whose slots are bytes
+    if (!storage)
+    {
+        TValue first;
+        luaZ_setint(&first, uint8_t(bytes[0]), IntegerMode_U8);
+        newstorage(L, container, &first);
+    }
+    uint32_t count = luaR_storage(container)->count;
+    uint32_t n = size > kMaxEntries ? kMaxEntries + 1 : uint32_t(size);
+    // A buffer from `v:buffer()` shares the block, which reservestorage copies for the container first (ownstorage), so
+    // the buffer's bytes stay where they are
+    storage = reservestorage(L, container, count + n);
+    uint32_t offset = count;
+    if (front)
+    {
+        openentries(container, storage, 0, n);
+        offset = 0;
+    }
+
+    // The bytes go in one run, or in two for a ring that wraps around the block's end
+    uint32_t done = 0;
+    while (done < n)
+    {
+        uint32_t run = std::min(n - done, slotstoend(storage, offset + done));
+        memcpy(luaR_slotaddress(storage, luaR_storageslot(storage, offset + done)), bytes + done, run);
+        done += run;
+    }
+    if (!front)
+        storage->count += n;
+    return true;
+}
+
+// `v:extend(items)`: the entries of `items`, a container of the same class, go after the last entry. A container of
+// `u8` integers also takes a buffer's bytes.
 static int containerextend(lua_State* L, LuauObject* container)
 {
+    if (addbufferbytes(L, container, 2, false))
+        return 0;
     addback(L, container, sameclassentries(L, container, 2));
     return 0;
 }
@@ -4315,9 +4378,13 @@ static int vecdequepushfront(lua_State* L)
     return 0;
 }
 
+// `dq:prepend(items)`: the entries of `items`, a VecDeque, go before the first entry in their order. A VecDeque of `u8`
+// integers also takes a buffer's bytes.
 static int vecdequeprepend(lua_State* L)
 {
     LuauObject* dq = checkdeque(L, "prepend");
+    if (addbufferbytes(L, dq, 2, true))
+        return 0;
     addfront(L, dq, sameclassentries(L, dq, 2));
     return 0;
 }
@@ -6192,6 +6259,30 @@ static int textfrom(lua_State* L)
     return 1;
 }
 
+// `s:text()`: a Text of a string's bytes, which must be valid UTF-8. Strings cache whether they're ASCII or valid UTF-8
+// and whether they hold a carriage return (simplestring), so a string seen before isn't scanned again.
+static int stringtext(lua_State* L)
+{
+    size_t size;
+    luaL_checklstring(L, 1, &size);
+    TString* ts = tsvalue(L->base);
+    uint8_t state = luaU_textstate(ts);
+    if (state == LUAU_TEXT_INVALID)
+        raiseinvalidutf8(L, "string.text", "s", Luau::Unicode::findInvalidUtf8(getstr(ts), size));
+
+    LuauObject* text = pushnewcontainer(L, builtinclass(L, LUWU_BUILTIN_TEXT));
+    if (size > 0)
+    {
+        LuauStorage* storage = textroom(L, text, size);
+        memcpy(storage->items, getstr(ts), size);
+        storage->count = uint32_t(size);
+    }
+    bool simple = simplestring(ts, state);
+    setbvalue(textfield(text, kTextSimple), simple);
+    setclusters(text, simple ? -2 : -1);
+    return 1;
+}
+
 static const luaR_NativeMember kTextMembers[] = {
     {"storage", NULL, kPrivateField},
     {"simple", NULL, kPrivateField},
@@ -6260,7 +6351,18 @@ int luaopen_collections(lua_State* L)
     addclass(L, LUWU_BUILTIN_GROUPS, "Groups", "groups", kGroupsMembers, groupsinit);
     // Luwu Text needs `u8` integers for its bytes and the Unicode text functions for its case and grapheme methods
     if (FFlag::DebugLuwuIntegers && FFlag::LuwuUnicodeText)
+    {
         addclass(L, LUWU_BUILTIN_TEXT, "Text", "text", kTextMembers, textinit);
+
+        // `("foo"):text()`: the string library opens first, and its table is every string's `__index`
+        lua_getglobal(L, LUA_STRLIBNAME);
+        if (lua_istable(L, -1))
+        {
+            lua_pushcfunction(L, stringtext, "text");
+            lua_setfield(L, -2, "text");
+        }
+        lua_pop(L, 1);
+    }
 
     // `types`, the values `v.type` compares with
     lua_createtable(L, 0, int(sizeof(kPrimitiveTypeNames) / sizeof(kPrimitiveTypeNames[0])));
