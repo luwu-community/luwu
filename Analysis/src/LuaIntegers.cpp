@@ -15,11 +15,11 @@ struct LuaIntegerName
 };
 
 const LuaIntegerName kLuaIntegerNames[] = {
-    {"mininteger", "Write 'integer.i64.min' instead of 'math.mininteger', which is Lua 5.3's"},
-    {"maxinteger", "Write 'integer.i64.max' instead of 'math.maxinteger', which is Lua 5.3's"},
-    {"tointeger", "Write 'integer.cast(x, integer.i64)' instead of 'math.tointeger(x)', which is Lua 5.3's; it raises where Lua's gives nil"},
-    {"type", "Use 'typeof' instead of 'math.type', which is Lua 5.3's: it gives an integer's mode ('i64', 'int', ...) or 'number'"},
-    {"ult", "Compare 'u64' integers with '<' instead of calling 'math.ult', which is Lua 5.3's"},
+    {"mininteger", "Write 'integer.i64.min' instead of Lua 5.3's 'math.mininteger'"},
+    {"maxinteger", "Write 'integer.i64.max' instead of Lua 5.3's 'math.maxinteger'"},
+    {"tointeger", "Write 'integer.cast(x, integer.i64)' instead of Lua 5.3's 'math.tointeger(x)'. 'integer.cast' raises an error where 'math.tointeger' gives nil"},
+    {"type", "Use 'typeof' instead of Lua 5.3's 'math.type': 'typeof' gives an integer's mode ('i64', 'int', ...) or 'number'"},
+    {"ult", "Compare 'u64' integers with '<' instead of calling Lua 5.3's 'math.ult'"},
 };
 
 const LuaIntegerName* findLuaIntegerName(const std::string& name)

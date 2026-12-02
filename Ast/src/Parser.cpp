@@ -9574,7 +9574,7 @@ AstExpr* Parser::parseNumber()
             report(
                 start,
                 "Write '%sint' or '%si64' instead of '%s': Luwu sizes integers with 'u8' and 'i8' up to 'u64' and 'i64', or 'int' "
-                "for integers of dynamic size, bigints included",
+                "for integers of dynamic size",
                 digits.c_str(),
                 digits.c_str(),
                 written.c_str()

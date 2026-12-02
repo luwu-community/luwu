@@ -1072,7 +1072,7 @@ TEST_CASE_FIXTURE(Fixture, "integer_literal_upstream_suffix")
     matchParseError(
         "return 0xffi",
         "Write '0xffint' or '0xffi64' instead of '0xffi': Luwu sizes integers with 'u8' and 'i8' up to 'u64' and 'i64', or 'int' for "
-        "integers of dynamic size, bigints included",
+        "integers of dynamic size",
         Location({0, 7}, {0, 12})
     );
 

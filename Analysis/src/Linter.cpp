@@ -8047,12 +8047,9 @@ private:
                 *context,
                 LintWarning::Code_UnprovenInteger,
                 inner->location,
-                "Nothing here proves to the compiler that '%s' is an integer; use '%s' before this so '%s:%s(...)' gives one "
-                "value and '%s' runs as a builtin",
-                name,
+                "Add '%s' above this so the compiler knows '%s' is an integer and runs '%s' as a fast builtin",
                 proof(name).c_str(),
                 name,
-                method,
                 outer.c_str()
             );
         }
@@ -8063,14 +8060,12 @@ private:
                 *context,
                 LintWarning::Code_UnprovenInteger,
                 inner->location,
-                "The compiler doesn't prove anything about upvalues like '%s'; use 'local %s = %s' and '%s' so '%s:%s(...)' "
-                "gives one value and '%s' runs as a builtin",
+                "Copy '%s' into a local with 'local %s = %s' and add '%s' so the compiler runs '%s' as a fast builtin: it "
+                "proves nothing about upvalues",
                 name,
                 name,
                 name,
                 proof(name).c_str(),
-                name,
-                method,
                 outer.c_str()
             );
         }
@@ -8082,11 +8077,11 @@ private:
                 *context,
                 LintWarning::Code_UnprovenInteger,
                 inner->location,
-                "The compiler only proves locals are integers; use 'local %s = ...' and '%s' so '%s(...)' gives one value and "
-                "'%s' runs as a builtin",
+                "Read '%s' into a local with 'local %s = ...' and add '%s' so the compiler runs '%s' as a fast builtin: it only "
+                "proves locals are integers",
+                name,
                 name,
                 proof(name).c_str(),
-                method,
                 outer.c_str()
             );
         }
