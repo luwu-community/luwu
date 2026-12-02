@@ -1065,10 +1065,10 @@ do
 
     raises(function()
         collections.Vec({}):concat()
-    end, "Vec:concat: expected 'self' to be a Vec of strings or numbers, but got a Vec of tables")
+    end, "Vec:concat: expected 'self' to be a Vec of strings, numbers or integers, but got a Vec of tables")
     raises(function()
         collections.VecDeque(true):concat()
-    end, "VecDeque:concat: expected 'self' to be a VecDeque of strings or numbers, but got a VecDeque of booleans")
+    end, "VecDeque:concat: expected 'self' to be a VecDeque of strings, numbers or integers, but got a VecDeque of booleans")
 end
 
 -- `buffer` gives a frozen view of a container's numbers, which the container copies away from before it changes, or a
@@ -1099,7 +1099,7 @@ do
     assert(buffer.len(collections.Vec():buffer()) == 0)
     raises(function()
         collections.Vec({}):buffer()
-    end, "Vec:buffer: expected 'self' to be a Vec of numbers or strings, but got a Vec of tables")
+    end, "Vec:buffer: expected 'self' to be a Vec of numbers, strings or sized integers, but got a Vec of tables")
 end
 
 -- positions out of an integer's range, and NaN, are refused before they're converted
@@ -1137,7 +1137,7 @@ do
     assert(points.type == Point and #points == 1)
     raises(function()
         collections.Vec.of(5)
-    end, "Vec.of: expected 'type' to be a type from 'types', a class or a trait, but got a number")
+    end, "Vec.of: expected 'type' to be a type from 'types', an integer mode, a class or a trait, but got a number")
 end
 
 -- `presized(size, initial, t)` makes room for `size` entries, filled with `initial` when there is one
@@ -1507,7 +1507,7 @@ do
     end, "Vec:max: invalid state: the range is empty")
     raises(function()
         collections.VecDeque("a"):sum()
-    end, "VecDeque:sum: expected 'self' to be a VecDeque of numbers, but got a VecDeque of strings")
+    end, "VecDeque:sum: expected 'self' to be a VecDeque of numbers or sized integers, but got a VecDeque of strings")
 end
 
 class Pair(public x: number, public y: number)

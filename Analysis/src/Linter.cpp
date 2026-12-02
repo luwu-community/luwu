@@ -4,8 +4,11 @@
 #include "Luau/AstQuery.h"
 #include "Luau/AstUtils.h"
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/IntegerBuiltins.h"
+#include "Luau/IntegerModes.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
+#include "Luau/LuaIntegers.h"
 #include "Luau/Module.h"
 #include "Luau/NeverReturns.h"
 #include "Luau/ParseResult.h"
@@ -34,6 +37,7 @@ LUAU_FASTFLAGVARIABLE(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
@@ -2280,6 +2284,10 @@ private:
 
         // Luwu builtin classes: `typeof` names an object of one after what it is ("bundle", "vec"), as it does userdata
         if (isBuiltinClassTypeofName(name))
+            return Kind_Userdata;
+
+        // Luwu Integers (rfcs/integers.md): `typeof` names an integer's mode ("u8"), as it does userdata
+        if (integerLibraryEnabled() && integerModeNamed(name))
             return Kind_Userdata;
 
         if (std::optional<TypeFun> maybeTy = context->scope->lookupType(name))
@@ -4884,6 +4892,7 @@ private:
         {
         case ConstantNumberParseResult::Ok:
         case ConstantNumberParseResult::Malformed:
+        case ConstantNumberParseResult::HeapInteger:
             break;
         case ConstantNumberParseResult::Imprecise:
             emitWarning(
@@ -10058,9 +10067,483 @@ private:
     }
 };
 
+// Luwu Integers (rfcs/integers.md): `UnprovenInteger` reports a bit method call passed as the last argument of another
+// bit function when the compiler can't prove the inner call's receiver is an integer. Then the inner call might return
+// several values, and the outer call can't run as a builtin. Code that calls these functions wants every bit of speed, so
+// the hint asks for locals and asserts even where writing them is tedious. The rules for what's proven follow
+// Compiler.cpp's isIntegerExpr, findIntegerLocals and matchIntegerTypeTest.
+class LintUnprovenInteger : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintUnprovenInteger pass;
+        pass.context = &context;
+        pass.findIntegerLocals();
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    // a write to a local, as Compiler.cpp's IntegerWrite: `value` is null for a write that gives no value to follow
+    struct Write
+    {
+        AstLocal* local = nullptr;
+        AstExpr* value = nullptr;
+        AstExprBinary::Op op = AstExprBinary::Add;
+        bool compound = false;
+    };
+
+    struct WriteCollector : AstVisitor
+    {
+        std::vector<Write> writes;
+        // locals a nested function writes, which no region of the declaring function rules out
+        DenseHashSet<AstLocal*> upvalueWrites{nullptr};
+        DenseHashMap<AstLocal*, AstExpr*> inits{nullptr};
+
+        void add(AstExprLocal* target, AstExpr* value, AstExprBinary::Op op = AstExprBinary::Add, bool compound = false)
+        {
+            writes.push_back({target->local, value, op, compound});
+            if (target->upvalue)
+                upvalueWrites.insert(target->local);
+        }
+
+        bool visit(AstStatLocal* node) override
+        {
+            for (size_t i = 0; i < node->vars.size && i < node->values.size; ++i)
+                inits[node->vars.data[i]] = node->values.data[i];
+            return true;
+        }
+
+        bool visit(AstStatAssign* node) override
+        {
+            for (size_t i = 0; i < node->vars.size; ++i)
+            {
+                if (AstExprLocal* target = node->vars.data[i]->as<AstExprLocal>())
+                    add(target, i < node->values.size ? node->values.data[i] : nullptr);
+            }
+            return true;
+        }
+
+        bool visit(AstStatCompoundAssign* node) override
+        {
+            if (AstExprLocal* target = node->var->as<AstExprLocal>())
+                add(target, node->value, node->op, true);
+            return true;
+        }
+
+        bool visit(AstStatFunction* node) override
+        {
+            if (AstExprLocal* target = node->name->as<AstExprLocal>())
+                add(target, nullptr);
+            return true;
+        }
+    };
+
+    WriteCollector collected;
+    // locals that hold an integer from their declaration on
+    DenseHashMap<AstLocal*, bool> integerLocals{nullptr};
+    // locals an enclosing `if type(x) == "integer"` or a preceding `assert` proves. False means "not proven".
+    DenseHashMap<AstLocal*, bool> provenLocals{nullptr};
+
+    bool isProven(AstLocal* local)
+    {
+        const bool* proven = provenLocals.find(local);
+        return proven && *proven;
+    }
+
+    static bool isIntegerArithmetic(AstExprBinary::Op op)
+    {
+        switch (op)
+        {
+        case AstExprBinary::Add:
+        case AstExprBinary::Sub:
+        case AstExprBinary::Mul:
+        case AstExprBinary::Div:
+        case AstExprBinary::FloorDiv:
+        case AstExprBinary::Mod:
+        case AstExprBinary::Pow:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // the bit function `integer.name(...)` calls, or null
+    static const IntegerBitBuiltin* integerLibraryBits(AstExprCall* call)
+    {
+        AstExprIndexName* function = call->self ? nullptr : call->func->as<AstExprIndexName>();
+        AstExprGlobal* library = function ? function->expr->as<AstExprGlobal>() : nullptr;
+        return library && library->name == "integer" ? findIntegerBitBuiltin(function->index.value) : nullptr;
+    }
+
+    // the bit method `call` names, whatever its receiver, or null
+    static const IntegerBitBuiltin* methodBits(AstExprCall* call)
+    {
+        AstExprIndexName* method = call->self ? call->func->as<AstExprIndexName>() : nullptr;
+        if (!method || method->qualifiedTrait || method->selfQualified)
+            return nullptr;
+
+        return findIntegerBitBuiltin(method->index.value);
+    }
+
+    bool isIntegerExpr(AstExpr* node)
+    {
+        node = unwrapGroup(node);
+
+        if (node->is<AstExprConstantInteger>())
+            return true;
+
+        if (AstExprLocal* le = node->as<AstExprLocal>())
+        {
+            const bool* holds = integerLocals.find(le->local);
+            return (holds && *holds) || (!le->upvalue && isProven(le->local));
+        }
+
+        if (AstExprUnary* unary = node->as<AstExprUnary>())
+            return unary->op == AstExprUnary::Op::Minus && isIntegerExpr(unary->expr);
+
+        if (AstExprBinary* binary = node->as<AstExprBinary>())
+            return isIntegerArithmetic(binary->op) && isIntegerExpr(binary->left) && isIntegerExpr(binary->right);
+
+        AstExprCall* call = node->as<AstExprCall>();
+        if (!call)
+            return false;
+
+        if (const IntegerBitBuiltin* bits = methodBits(call))
+            return bits->bfid != LBF_INTEGER_BTEST && isIntegerExpr(call->func->as<AstExprIndexName>()->expr);
+
+        if (const IntegerBitBuiltin* bits = integerLibraryBits(call))
+            return bits->bfid != LBF_INTEGER_BTEST;
+
+        AstExprIndexName* function = call->func->as<AstExprIndexName>();
+        AstExprGlobal* library = function ? function->expr->as<AstExprGlobal>() : nullptr;
+        return !call->self && library && library->name == "integer" && function->index == "cast";
+    }
+
+    bool isIntegerWrite(const Write& write)
+    {
+        bool arithmetic = !write.compound || isIntegerArithmetic(write.op);
+        return write.value && arithmetic && isIntegerExpr(write.value);
+    }
+
+    void findIntegerLocals()
+    {
+        context->root->visit(&collected);
+
+        for (auto& [local, init] : collected.inits)
+            integerLocals[local] = true;
+
+        for (const Write& write : collected.writes)
+        {
+            if (!write.value)
+                integerLocals[write.local] = false;
+        }
+
+        const int kMaxPasses = 16;
+        bool dropped = true;
+        for (int pass = 0; dropped; ++pass)
+        {
+            if (pass == kMaxPasses)
+            {
+                integerLocals.clear();
+                return;
+            }
+
+            dropped = false;
+            for (auto& [local, holds] : integerLocals)
+            {
+                AstExpr** init = collected.inits.find(local);
+                if (holds && (!init || !isIntegerExpr(*init)))
+                {
+                    holds = false;
+                    dropped = true;
+                }
+            }
+
+            for (const Write& write : collected.writes)
+            {
+                bool* holds = integerLocals.find(write.local);
+                if (holds && *holds && !isIntegerWrite(write))
+                {
+                    *holds = false;
+                    dropped = true;
+                }
+            }
+        }
+    }
+
+    // the value `expr` checks is an integer when it's `type(value) == "integer"`, or null
+    static AstExpr* integerTestedValue(AstExpr* expr)
+    {
+        AstExprBinary* compare = expr->as<AstExprBinary>();
+        if (!compare || compare->op != AstExprBinary::CompareEq)
+            return nullptr;
+
+        AstExprCall* call = compare->left->as<AstExprCall>();
+        AstExprConstantString* name = compare->right->as<AstExprConstantString>();
+        if (!call)
+        {
+            call = compare->right->as<AstExprCall>();
+            name = compare->left->as<AstExprConstantString>();
+        }
+
+        AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
+        if (!callee || callee->name != "type" || call->args.size != 1 || !name)
+            return nullptr;
+
+        if (std::string_view(name->value.data, name->value.size) != "integer")
+            return nullptr;
+
+        return call->args.data[0];
+    }
+
+    // the local `expr` proves holds an integer (integerTestedValue), or null
+    AstLocal* integerTypeTest(AstExpr* expr)
+    {
+        AstExpr* value = integerTestedValue(unwrapGroup(expr));
+        AstExprLocal* le = value ? unwrapGroup(value)->as<AstExprLocal>() : nullptr;
+        if (!le || le->upvalue || collected.upvalueWrites.contains(le->local))
+            return nullptr;
+
+        return le->local;
+    }
+
+    // whether every write to `local` in `statements` gives an integer, given that `local` holds one as they start
+    bool writesKeepInteger(AstStat* const* statements, size_t count, AstLocal* local)
+    {
+        WriteCollector region;
+        for (size_t i = 0; i < count; ++i)
+            statements[i]->visit(&region);
+
+        bool wasProven = isProven(local);
+        provenLocals[local] = true;
+
+        bool keeps = true;
+        for (const Write& write : region.writes)
+        {
+            if (write.local == local && !isIntegerWrite(write))
+            {
+                keeps = false;
+                break;
+            }
+        }
+
+        if (!wasProven)
+            provenLocals[local] = false;
+        return keeps;
+    }
+
+    bool visit(AstStatIf* node) override
+    {
+        node->condition->visit(this);
+
+        AstLocal* local = integerTypeTest(node->condition);
+        AstStat* thenbody = node->thenbody;
+        bool proves = local && !isProven(local) && writesKeepInteger(&thenbody, 1, local);
+        if (proves)
+            provenLocals[local] = true;
+
+        node->thenbody->visit(this);
+
+        if (proves)
+            provenLocals[local] = false;
+
+        if (node->elsebody)
+            node->elsebody->visit(this);
+        return false;
+    }
+
+    bool visit(AstStatBlock* node) override
+    {
+        std::vector<AstLocal*> proofs;
+        for (size_t i = 0; i < node->body.size; ++i)
+        {
+            AstStat* stat = node->body.data[i];
+            stat->visit(this);
+
+            AstStatExpr* statement = stat->as<AstStatExpr>();
+            AstExprCall* call = statement ? statement->expr->as<AstExprCall>() : nullptr;
+            AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
+            if (!callee || callee->name != "assert" || call->args.size == 0)
+                continue;
+
+            AstLocal* local = integerTypeTest(call->args.data[0]);
+            bool proves = local && !isProven(local) &&
+                          writesKeepInteger(node->body.data + i + 1, node->body.size - i - 1, local);
+            if (!proves)
+                continue;
+
+            provenLocals[local] = true;
+            proofs.push_back(local);
+        }
+
+        for (AstLocal* local : proofs)
+            provenLocals[local] = false;
+        return false;
+    }
+
+    // Whether a value of type `ty` could be an integer that `method` is called on. Only a type that's known not to be one
+    // rules it out: another primitive, a function, an object or a table that declares a `method` function. The shape
+    // inferred for an unannotated parameter from its calls declares nothing, so its properties have no source location.
+    static bool mayBeInteger(TypeId ty, const char* method)
+    {
+        ty = follow(ty);
+        if (integerModesOf(ty))
+            return true;
+
+        if (const UnionType* options = get<UnionType>(ty))
+        {
+            for (TypeId option : options)
+            {
+                if (mayBeInteger(option, method))
+                    return true;
+            }
+            return false;
+        }
+
+        if (const TableType* table = get<TableType>(ty))
+        {
+            auto prop = table->props.find(method);
+            bool declared = prop != table->props.end() && (prop->second.location || prop->second.typeLocation);
+            bool hasMethod = declared && prop->second.readTy && get<FunctionType>(follow(*prop->second.readTy));
+            return !hasMethod;
+        }
+
+        bool notInteger = get<PrimitiveType>(ty) || get<SingletonType>(ty) || get<FunctionType>(ty) || get<ExternType>(ty) ||
+                          get<MetatableType>(ty);
+        return !notInteger;
+    }
+
+    // whether `call`, a bit function or method, runs as a builtin when its last argument gives one value
+    static bool canRunAsBuiltin(AstExprCall* call)
+    {
+        const IntegerBitBuiltin* bits = methodBits(call);
+        if (bits)
+            return int(call->args.size) >= bits->minArgs && int(call->args.size) <= bits->maxArgs;
+
+        return integerLibraryBits(call) && call->args.size >= 1 && call->args.size <= 3;
+    }
+
+    bool visit(AstExprCall* node) override
+    {
+        if (node->args.size == 0 || !canRunAsBuiltin(node))
+            return true;
+
+        AstExprCall* inner = node->args.data[node->args.size - 1]->as<AstExprCall>();
+        if (!inner || !methodBits(inner))
+            return true;
+
+        AstExprIndexName* innerMethod = inner->func->as<AstExprIndexName>();
+        AstExpr* receiver = unwrapGroup(innerMethod->expr);
+        const char* method = innerMethod->index.value;
+        std::optional<TypeId> receiverType = context->getType(receiver);
+        if (isIntegerExpr(receiver) || (receiverType && !mayBeInteger(*receiverType, method)))
+            return true;
+
+        AstExprIndexName* outerMethod = node->self ? node->func->as<AstExprIndexName>() : nullptr;
+        std::string outer = outerMethod ? outerMethod->index.value : std::string("integer.") + node->func->as<AstExprIndexName>()->index.value;
+
+        // the assert that proves `name` is an integer
+        auto proof = [](const char* name)
+        {
+            return format("assert(type(%s) == \"integer\")", name);
+        };
+
+        AstExprLocal* le = receiver->as<AstExprLocal>();
+        if (le && !le->upvalue)
+        {
+            const char* name = le->local->name.value;
+            emitWarning(
+                *context,
+                LintWarning::Code_UnprovenInteger,
+                inner->location,
+                "Nothing here proves to the compiler that '%s' is an integer; use '%s' before this so '%s:%s(...)' gives one "
+                "value and '%s' runs as a builtin",
+                name,
+                proof(name).c_str(),
+                name,
+                method,
+                outer.c_str()
+            );
+        }
+        else if (le)
+        {
+            const char* name = le->local->name.value;
+            emitWarning(
+                *context,
+                LintWarning::Code_UnprovenInteger,
+                inner->location,
+                "The compiler doesn't prove anything about upvalues like '%s'; use 'local %s = %s' and '%s' so '%s:%s(...)' "
+                "gives one value and '%s' runs as a builtin",
+                name,
+                name,
+                name,
+                proof(name).c_str(),
+                name,
+                method,
+                outer.c_str()
+            );
+        }
+        else
+        {
+            AstExprIndexName* field = receiver->as<AstExprIndexName>();
+            const char* name = field ? field->index.value : "value";
+            emitWarning(
+                *context,
+                LintWarning::Code_UnprovenInteger,
+                inner->location,
+                "The compiler only proves locals are integers; use 'local %s = ...' and '%s' so '%s(...)' gives one value and "
+                "'%s' runs as a builtin",
+                name,
+                proof(name).c_str(),
+                method,
+                outer.c_str()
+            );
+        }
+
+        return true;
+    }
+};
+
 // Luwu: a Luwu-only library member read in a Luau or Lua module (its config's `language`, from a `.luau` or `.lua`
 // file), as `library.member` or as a method on a value of that library's type (`s:startswith`, a `string` method). Luwu
 // code goes in `.luwu` files. The members are isLuwuOnlyMember's.
+// Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions (`math.tointeger`, ...), which neither Luau nor Luwu has.
+// The type checker reports them in Luau and Luwu modules; this lint is for Lua modules, which are rarely type checked, and
+// for modules nothing type checks.
+class LintLuaIntegerUse : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        if (!context.module)
+            return;
+
+        bool checked = context.module->language != Language::Lua && context.module->mode != Mode::NoCheck;
+        if (checked)
+            return;
+
+        LintLuaIntegerUse pass;
+        pass.context = &context;
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    bool visit(AstExprIndexName* node) override
+    {
+        if (std::optional<std::string> name = luaIntegerName(node))
+        {
+            std::string message = luaIntegerUseMessage(context->module->language, *name);
+            emitWarning(*context, LintWarning::Code_LuaIntegerUse, node->location, "%s", message.c_str());
+        }
+        return true;
+    }
+};
+
 class LintLuwuOnlyApi : AstVisitor
 {
 public:
@@ -12359,6 +12842,7 @@ static LintWarning::Code lintGroupOf(LintWarning::Code code)
     case LintWarning::Code_MethodsNotInlined:
     case LintWarning::Code_FloorDivision:
     case LintWarning::Code_FenvDeoptimization:
+    case LintWarning::Code_UnprovenInteger:
         return LintWarning::Code_OptimizationHint;
     case LintWarning::Code_Pairs:
     case LintWarning::Code_Ipairs:
@@ -12947,6 +13431,12 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_StringOperations))
         LintStringOperations::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_LuaIntegerUse))
+        LintLuaIntegerUse::process(context);
+
+    if (FFlag::DebugLuwuIntegers && context.warningEnabled(LintWarning::Code_UnprovenInteger))
+        LintUnprovenInteger::process(context);
 
     if (context.warningEnabled(LintWarning::Code_Pairs) || context.warningEnabled(LintWarning::Code_Ipairs))
         LintLuaIterators::process(context);
