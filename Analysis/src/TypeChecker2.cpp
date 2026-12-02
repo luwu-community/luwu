@@ -2164,7 +2164,7 @@ void TypeChecker2::checkForwardedExpectations(AstStatClass* stat, const ExternTy
 
                 reportError(
                     GenericError{format(
-                        "Define 'own %s' in trait '%s', which class '%s' implements: trait '%s' expects it of the traits that need it",
+                        "Define 'own %s' in trait '%s' for class '%s': every trait that needs '%s' has to",
                         name.c_str(),
                         listed->name.c_str(),
                         stat->name->name.value,
@@ -4467,7 +4467,7 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
         if (cls != trait)
             reportError(
                 GenericError{format(
-                    "A trait only has a version of its own scoped members; read '%s' as '%s:Self.%s'",
+                    "Read '%s' as '%s:Self.%s': a trait only has versions of the scoped members it declares",
                     member.c_str(),
                     trait->name.c_str(),
                     name.c_str()
@@ -4487,7 +4487,7 @@ void TypeChecker2::checkScopedMemberAccess(AstExprIndexName* indexName, const Ex
                 location
             );
         else if (info.scopedExpectations.count(name))
-            reportError(GenericError{format("Trait '%s' expects '%s' and has no version of it", trait->name.c_str(), name.c_str())}, location);
+            reportError(GenericError{format("Trait '%s' has no '%s' to read: it only expects one from its classes", trait->name.c_str(), name.c_str())}, location);
         return;
     }
 

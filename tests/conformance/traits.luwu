@@ -1590,7 +1590,7 @@ do
         return chunk("trait N expect own function h() end class X implements N end")
     end)
     -- `expect trait to implement own` asks every trait that needs it to define the member
-    fails("Define 'own h' in trait 'M': trait 'N', which it needs, expects it", function()
+    fails("Define 'own h' in trait 'M': every trait that needs 'N' has to", function()
         return chunk("trait N expect trait to implement own function h() end trait M needs N end")
     end)
     -- `expect class to implement own` is the class's to define, not a trait's
@@ -1671,11 +1671,11 @@ do
     fails("trait T expect shared x: number end class C implements T static x = 2 end", "'x' must be shared for 'C' to implement 'T'")
     fails(
         "trait T expect trait to implement function f(self) end class C implements T function f(self) end end",
-        "class 'C' can't provide 'f': trait 'T' expects a trait that needs it to provide it"
+        "class 'C' can't provide 'f': only traits that need 'T' can"
     )
     fails(
         "trait T expect class to implement function f(self) end trait U needs T function f(self) end end class C implements U end",
-        "trait 'U' can't provide 'f': trait 'T' expects an implementing class to provide it"
+        "trait 'U' can't provide 'f': only classes implementing 'T' can"
     )
 
     -- a bare `expect` takes any provider, and a matching redeclaration is fine
@@ -2170,8 +2170,8 @@ do
     raises(function() return Clicker.click() end, "attempt to call class method 'Clicker.click' with 'Self' of type 'nil'; call it on the class: 'Clicker:click()'")
     raises(function() return Clicker.click(Shelf) end, "attempt to call class method 'Clicker.click' with 'Self' of class 'Shelf'")
     raises(function() return Clicker():click() end, "objects of class 'Clicker' can't reach its static function 'click'; use it through the class, or declare it 'shared'")
-    raises(function() return Catalog:register() end, "'Catalog.register' expects a class implementing 'Catalog', got trait")
-    raises(function() return Catalog.register(Clicker) end, "'Catalog.register' expects a class implementing 'Catalog', got class")
+    raises(function() return Catalog:register() end, "'Catalog.register' expects a class implementing 'Catalog', got trait 'Catalog'")
+    raises(function() return Catalog.register(Clicker) end, "'Catalog.register' expects a class implementing 'Catalog', got class 'Clicker'")
     raises(function() return Shelf.register(Drawer) end, "attempt to call class method 'Shelf.register' with 'Self' of class 'Drawer'")
 end
 -- a class value's own `__tostring` takes the class as `Self`, next to its objects' one; a trait value's own is `own`
@@ -2359,10 +2359,10 @@ do
     assert(Move:Self.ceiling == 100)
     assert(Move.base_ceiling() == 100)
 
-    expectfail("another trait's version", "a trait only has a version of its own scoped members", function()
+    expectfail("another trait's version", "a trait only has versions of the scoped members it declares", function()
         return Hover:Move.up
     end)
-    expectfail("an expectation", "trait 'Move' expects 'down' and has no version of it", function()
+    expectfail("an expectation", "trait 'Move' has no 'down' to read: it only expects one from its classes", function()
         return Move:Self.down
     end)
     expectfail("not scoped", "trait 'Move' has no scoped function or field 'wings'", function()
@@ -2486,7 +2486,7 @@ do
         "trait C expect inherit(traits) function encode(Self): string end trait T needs C end class D implements T end"
     )
     local ok, err = pcall(missing)
-    assert(not ok and string.find(err, "Define 'own encode' in trait 'T', which class 'D' implements", 1, true), err)
+    assert(not ok and string.find(err, "Define 'own encode' in trait 'T' for class 'D'", 1, true), err)
 
     assert(OwnMaker:make() == "OwnMaker")
     local called, callerr = pcall(OwnMaker.make, 1)
