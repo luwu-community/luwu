@@ -591,7 +591,7 @@ static LuauObject* checkbundle(lua_State* L, const char* method)
 // gives them room for their key.
 static int bundleinit(lua_State* L)
 {
-    luaL_error(L, "build a bundle with .(...) or bundle.pack, not its class");
+    luaL_error(L, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack");
 }
 
 template<int Class>
@@ -4072,14 +4072,32 @@ static int vecfind(lua_State* L)
 // Vec's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or mistyped
 // value, growing, a missing argument and a position that isn't a number.
 
+// `v:push(...)` without a frame when every value has the Vec's type and fits in the block
 static int vecpushfast(lua_State* L, LuauObject* vec, StkId res, StkId args, int nargs)
 {
-    if (!fitsonemore(L, vec, args, nargs))
-        return -1;
+    if (nargs == 1)
+    {
+        if (!fitsonemore(L, vec, args, nargs))
+            return -1;
+
+        LuauStorage* storage = luaR_storage(vec);
+        storeentry(L, vec, storage, storage->count, args);
+        storage->count++;
+        return 0;
+    }
 
     LuauStorage* storage = luaR_storage(vec);
-    storeentry(L, vec, storage, storage->count, args);
-    storage->count++;
+    if (nargs < 1 || !storage || storage->views != 0 || uint32_t(nargs) > storage->capacity - storage->count)
+        return -1;
+    for (int i = 0; i < nargs; i++)
+    {
+        if (!fitselement(L, storage, args + i))
+            return -1;
+    }
+
+    for (int i = 0; i < nargs; i++)
+        storeentry(L, vec, storage, storage->count + uint32_t(i), args + i);
+    storage->count += uint32_t(nargs);
     return 0;
 }
 
