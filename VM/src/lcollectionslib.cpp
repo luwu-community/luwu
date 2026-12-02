@@ -2850,12 +2850,19 @@ static const T* slotpayloads(LuauStorage* storage, uint32_t slot)
     return reinterpret_cast<const T*>(luaR_slotaddress(storage, slot));
 }
 
+// Luwu Integers (rfcs/integers.md): whether `storage` holds sized integers, one per 1, 2, 4 or 8-byte slot. A
+// dynamically-sized `int` can be a bigint, so its slots are TValues.
+static bool holdssizedintegers(const LuauStorage* storage)
+{
+    return storage && storage->elementtag == LUAR_STORAGE_INTEGER && storage->slotshift <= LUAR_SLOT_PAYLOAD;
+}
+
 // Whether a scan can compare `storage`'s payloads directly, as doubles for numbers and as pointers for strings. Any other
 // element type compares through entryequals, even when its slots are payloads too.
 static bool scansraw(const LuauStorage* storage)
 {
     bool rawtype = storage->elementtag == LUA_TNUMBER || storage->elementtag == LUA_TSTRING;
-    return rawtype && storage->slotshift == LUAR_SLOT_PAYLOAD;
+    return (rawtype && storage->slotshift == LUAR_SLOT_PAYLOAD) || holdssizedintegers(storage);
 }
 
 // The index of the first of the `n` payloads from `payloads` that is `wanted`, or `n`. `==` compares them as
@@ -2921,6 +2928,51 @@ static int countpayloads(LuauStorage* storage, T wanted, int first, int last)
     return found;
 }
 
+// findpayload over a block scansraw reads, for `value`, which has the element type. Luwu Integers (rfcs/integers.md):
+// sized integers compare by the bits of their width, since equal bits are equal integers of one mode.
+static int findraw(LuauStorage* storage, const TValue* value, int first, int last)
+{
+    if (storage->elementtag == LUA_TNUMBER)
+        return findpayload<double>(storage, nvalue(value), first, last);
+    if (storage->elementtag == LUA_TSTRING)
+        return findpayload<TString*>(storage, tsvalue(value), first, last);
+
+    uint64_t bits = luaZ_bits(value);
+    switch (storage->slotshift)
+    {
+    case 0:
+        return findpayload<uint8_t>(storage, uint8_t(bits), first, last);
+    case 1:
+        return findpayload<uint16_t>(storage, uint16_t(bits), first, last);
+    case 2:
+        return findpayload<uint32_t>(storage, uint32_t(bits), first, last);
+    default:
+        return findpayload<uint64_t>(storage, bits, first, last);
+    }
+}
+
+// countpayloads over a block scansraw reads, comparing as findraw does
+static int countraw(LuauStorage* storage, const TValue* value, int first, int last)
+{
+    if (storage->elementtag == LUA_TNUMBER)
+        return countpayloads<double>(storage, nvalue(value), first, last);
+    if (storage->elementtag == LUA_TSTRING)
+        return countpayloads<TString*>(storage, tsvalue(value), first, last);
+
+    uint64_t bits = luaZ_bits(value);
+    switch (storage->slotshift)
+    {
+    case 0:
+        return countpayloads<uint8_t>(storage, uint8_t(bits), first, last);
+    case 1:
+        return countpayloads<uint16_t>(storage, uint16_t(bits), first, last);
+    case 2:
+        return countpayloads<uint32_t>(storage, uint32_t(bits), first, last);
+    default:
+        return countpayloads<uint64_t>(storage, bits, first, last);
+    }
+}
+
 // The first position from `first` to `last` whose entry equals `value`, or 0. A value without the element type
 // equals none of them. Payloads are compared in one pass, since nothing can change the container meanwhile.
 static int findentry(lua_State* L, LuauObject* container, const TValue* value, int first, int last)
@@ -2931,11 +2983,7 @@ static int findentry(lua_State* L, LuauObject* container, const TValue* value, i
         return 0;
 
     if (scansraw(storage))
-    {
-        if (storage->elementtag == LUA_TNUMBER)
-            return findpayload<double>(storage, nvalue(value), first, last);
-        return findpayload<TString*>(storage, tsvalue(value), first, last);
-    }
+        return findraw(storage, value, first, last);
 
     // `__eq` can grow the stack and free the block a stack `value` points into, but the stack slot still anchors it
     TValue copy;
@@ -3009,11 +3057,7 @@ static int findneedle(lua_State* L, LuauObject* container, const NewEntries& nee
         storage = luaR_storage(container);
         if (scansraw(storage))
         {
-            int lastfirst = last - needle.count + 1;
-            if (storage->elementtag == LUA_TNUMBER)
-                position = findpayload<double>(storage, nvalue(&head), position, lastfirst);
-            else
-                position = findpayload<TString*>(storage, tsvalue(&head), position, lastfirst);
+            position = findraw(storage, &head, position, last - needle.count + 1);
             if (position == 0)
                 return 0;
         }
@@ -3108,10 +3152,7 @@ static int containercount(lua_State* L, LuauObject* container)
     bool payloads = storage && scansraw(storage) && hastype(L, storage, value);
     if (payloads)
     {
-        if (storage->elementtag == LUA_TNUMBER)
-            lua_pushnumber(L, countpayloads<double>(storage, nvalue(value), first, last));
-        else
-            lua_pushnumber(L, countpayloads<TString*>(storage, tsvalue(value), first, last));
+        lua_pushnumber(L, countraw(storage, value, first, last));
         return 1;
     }
 
@@ -3287,8 +3328,167 @@ static LuauStorage* numberstorage(lua_State* L, LuauObject* container)
 {
     LuauStorage* storage = luaR_storage(container);
     if (storage && storage->elementtag != LUA_TNUMBER)
-        needselementtype(L, container, storage, runningname(L), "numbers");
+        needselementtype(L, container, storage, runningname(L), "numbers or sized integers");
     return storage;
+}
+
+// Luwu Integers (rfcs/integers.md): the sum of the `T`s from position `first` to `last`, for modes up to 32 bits. It
+// can't overflow: a container holds at most 2^26 entries, so the sum stays under 2^58.
+template<typename T>
+static int64_t sumintegers(LuauStorage* storage, int first, int last)
+{
+    int64_t sum = 0;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const T* values = slotpayloads<T>(storage, start);
+            for (uint32_t i = 0; i < n; i++)
+                sum += values[i];
+        }
+    );
+    return sum;
+}
+
+// Luwu Integers (rfcs/integers.md): the sum of 64-bit `T`s split as `*high` * 2^32 + `*low`, each part a sum of 32-bit
+// halves that can't overflow (see sumintegers). The VM has no 128-bit type on every compiler, so the caller joins them.
+template<typename T>
+static void sumhalves(LuauStorage* storage, int first, int last, int64_t* high, int64_t* low)
+{
+    int64_t highsum = 0;
+    int64_t lowsum = 0;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const T* values = slotpayloads<T>(storage, start);
+            for (uint32_t i = 0; i < n; i++)
+            {
+                // an arithmetic shift for a signed T, so the high half carries the sign
+                lowsum += int64_t(uint64_t(values[i]) & 0xffffffffu);
+                highsum += int64_t(values[i] >> 32);
+            }
+        }
+    );
+    *high = highsum;
+    *low = lowsum;
+}
+
+// Luwu Integers (rfcs/integers.md): pushes the sum of a block of sized integers from `first` to `last` as an exact `int`,
+// a bigint when it doesn't fit 64 bits
+static void pushintegersum(lua_State* L, LuauStorage* storage, int first, int last)
+{
+    TValue sum;
+    IntegerMode mode = IntegerMode(storage->elementenum);
+    switch (mode)
+    {
+    case IntegerMode_I8:
+        luaZ_setint(&sum, sumintegers<int8_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_U8:
+        luaZ_setint(&sum, sumintegers<uint8_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_I16:
+        luaZ_setint(&sum, sumintegers<int16_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_U16:
+        luaZ_setint(&sum, sumintegers<uint16_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_I32:
+        luaZ_setint(&sum, sumintegers<int32_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_U32:
+        luaZ_setint(&sum, sumintegers<uint32_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    default:
+    {
+        LUAU_ASSERT(mode == IntegerMode_I64 || mode == IntegerMode_U64);
+        int64_t high = 0;
+        int64_t low = 0;
+        if (mode == IntegerMode_I64)
+            sumhalves<int64_t>(storage, first, last, &high, &low);
+        else
+            sumhalves<uint64_t>(storage, first, last, &high, &low);
+
+        // high * 2^32 + low, through `int` arithmetic so a sum past 64 bits becomes a bigint
+        TValue highpart, shift, lowpart;
+        luaZ_setint(&highpart, high, IntegerMode_Dynamic);
+        luaZ_setint(&shift, int64_t(1) << 32, IntegerMode_Dynamic);
+        luaZ_setint(&lowpart, low, IntegerMode_Dynamic);
+        lua_pushnil(L);
+        StkId result = L->top - 1;
+        luaZ_arith(L, result, &highpart, &shift, TM_MUL);
+        TValue product;
+        setobj(L, &product, result);
+        luaZ_arith(L, result, &product, &lowpart, TM_ADD);
+        return;
+    }
+    }
+    luaA_pushvalue(L, &sum);
+}
+
+// Luwu Integers (rfcs/integers.md): the smallest (`Max` false) or largest of the `T`s from `first` to `last`
+template<typename T, bool Max>
+static T integerextremum(LuauStorage* storage, int first, int last)
+{
+    T result = slotpayloads<T>(storage, luaR_storageslot(storage, uint32_t(first - 1)))[0];
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const T* values = slotpayloads<T>(storage, start);
+            for (uint32_t i = 0; i < n; i++)
+            {
+                bool better = Max ? values[i] > result : values[i] < result;
+                result = better ? values[i] : result;
+            }
+        }
+    );
+    return result;
+}
+
+// Luwu Integers (rfcs/integers.md): pushes the smallest (`Max` false) or largest of a block of sized integers from
+// `first` to `last`, in the element mode
+template<bool Max>
+static void pushintegerextremum(lua_State* L, LuauStorage* storage, int first, int last)
+{
+    TValue result;
+    IntegerMode mode = IntegerMode(storage->elementenum);
+    switch (mode)
+    {
+    case IntegerMode_I8:
+        luaZ_setint(&result, integerextremum<int8_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_U8:
+        luaZ_setint(&result, integerextremum<uint8_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_I16:
+        luaZ_setint(&result, integerextremum<int16_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_U16:
+        luaZ_setint(&result, integerextremum<uint16_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_I32:
+        luaZ_setint(&result, integerextremum<int32_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_U32:
+        luaZ_setint(&result, integerextremum<uint32_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_I64:
+        luaZ_setint(&result, integerextremum<int64_t, Max>(storage, first, last), mode);
+        break;
+    default:
+        LUAU_ASSERT(mode == IntegerMode_U64);
+        luaZ_setunsigned(L, &result, integerextremum<uint64_t, Max>(storage, first, last), mode);
+        break;
+    }
+    luaA_pushvalue(L, &result);
 }
 
 // `sumnumbers` adds runs up to this long directly, and splits longer ones in half
@@ -3326,6 +3526,14 @@ static double sumnumbers(const double* numbers, uint32_t n)
 // are none. The sum is pairwise rather than left to right, so it can differ from a loop's in the last bits.
 static int containersum(lua_State* L, LuauObject* container)
 {
+    if (holdssizedintegers(luaR_storage(container)))
+    {
+        int first, last;
+        checkrange(L, 2, int(countof(container)), &first, &last);
+        pushintegersum(L, luaR_storage(container), first, last);
+        return 1;
+    }
+
     LuauStorage* storage = numberstorage(L, container);
     int first, last;
     checkrange(L, 2, int(countof(container)), &first, &last);
@@ -3394,7 +3602,8 @@ static double extremumnumbers(const double* numbers, uint32_t n, double result, 
 template<bool Max>
 static int containerextremum(lua_State* L, LuauObject* container)
 {
-    LuauStorage* storage = numberstorage(L, container);
+    bool integers = holdssizedintegers(luaR_storage(container));
+    LuauStorage* storage = integers ? luaR_storage(container) : numberstorage(L, container);
     int first, last;
     checkrange(L, 2, int(countof(container)), &first, &last);
     if (last < first)
@@ -3402,6 +3611,12 @@ static int containerextremum(lua_State* L, LuauObject* container)
         char functionname[96];
         runningfunction(L, functionname, sizeof(functionname));
         raiseinvalidstate(L, functionname, countof(container) == 0 ? "it's empty" : "the range is empty");
+    }
+
+    if (integers)
+    {
+        pushintegerextremum<Max>(L, storage, first, last);
+        return 1;
     }
 
     double result = slotpayloads<double>(storage, luaR_storageslot(storage, uint32_t(first - 1)))[0];

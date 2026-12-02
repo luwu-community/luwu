@@ -1507,7 +1507,7 @@ do
     end, "Vec:max: invalid state: the range is empty")
     raises(function()
         collections.VecDeque("a"):sum()
-    end, "VecDeque:sum: expected 'self' to be a VecDeque of numbers, but got a VecDeque of strings")
+    end, "VecDeque:sum: expected 'self' to be a VecDeque of numbers or sized integers, but got a VecDeque of strings")
 end
 
 class Pair(public x: number, public y: number)

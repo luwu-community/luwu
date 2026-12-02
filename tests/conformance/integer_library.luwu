@@ -815,4 +815,52 @@ do
     assert(not ok)
 end
 
+-- containers of sized integers are unboxed, and sum, min, max, count, find and the needle methods read their slots
+-- directly. A sum is an exact `int`; min and max keep the element mode.
+do
+    local Vec, VecDeque = collections.Vec, collections.VecDeque
+
+    local bytes = Vec.from("fLaC\0\0\0\34" .. string.rep("\255", 300) .. "LYRICS=hi")
+    assert(bytes:startswith(Vec.from("fLaC")) and bytes:find(Vec.from("LYRICS=")) == 309)
+    assert(bytes:count(255u8) == 300 and bytes:contains(34u8) and not bytes:contains(1u8))
+    local total = bytes:sum()
+    assert(typeof(total) == "int" and total == integer.dynamic(102 + 76 + 97 + 67 + 34 + 300 * 255 + 76 + 89 + 82 + 73 + 67 + 83 + 61 + 104 + 105))
+    assert(bytes:max() == 255u8 and integer.mode(bytes:max()) == integer.u8 and bytes:min() == 0u8)
+    assert(bytes:sum(1, 4) == integer.dynamic(102 + 76 + 97 + 67) and bytes:max(1, 4) == 102u8)
+
+    local signed = Vec.of(integer.i16, -300i16, 5i16, 7i16, -300i16)
+    assert(signed:sum() == integer.dynamic(-588) and signed:min() == -300i16 and signed:max() == 7i16 and signed:count(-300i16) == 2)
+    assert(signed:find(Vec.of(integer.i16, 5i16, 7i16)) == 2)
+
+    local wide = Vec.of(integer.u32, 4000000000u32, 4000000000u32)
+    assert(wide:sum() == integer.dynamic(8000000000) and wide:max() == 4000000000u32)
+
+    -- 64-bit sums past 64 bits become bigints, and signed halves carry their sign
+    local huge = Vec.of(integer.u64, 18446744073709551615u64, 18446744073709551615u64, 1u64)
+    assert(huge:sum() == integer.dynamic("36893488147419103231"))
+    assert(huge:max() == 18446744073709551615u64 and huge:min() == 1u64)
+    local mixed = Vec.of(integer.i64, -9223372036854775807i64, -9223372036854775807i64, 5i64)
+    assert(mixed:sum() == integer.dynamic("-18446744073709551609") and mixed:min() == -9223372036854775807i64)
+    assert(Vec.of(integer.i64, -1i64, 2i64):sum() == integer.dynamic(1))
+
+    -- a ring whose entries wrap around its block's end
+    local ring = VecDeque.of(integer.u8)
+    for i = 1, 6 do
+        ring:pushback(integer.u8(i))
+    end
+    for _ = 1, 3 do
+        ring:popfront()
+    end
+    for i = 7, 10 do
+        ring:pushback(integer.u8(i))
+    end
+    assert(ring:sum() == integer.dynamic(4 + 5 + 6 + 7 + 8 + 9 + 10) and ring:max() == 10u8 and ring:find(9u8) == 6)
+    assert(ring:count(Vec.of(integer.u8, 4u8):at(1)) == 1 and ring:find(VecDeque.of(integer.u8, 9u8, 10u8)) == 6)
+
+    assert(Vec.of(integer.u8):sum() == integer.dynamic(0))
+    assert(not pcall(function()
+        return Vec.of(integer.u8):max()
+    end))
+end
+
 return "OK"
