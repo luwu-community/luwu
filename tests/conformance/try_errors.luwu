@@ -1,0 +1,405 @@
+--!nocheck
+-- Luwu structured runtime errors: the VM and the libraries record their errors as variants of `Error`. `try` gets an object
+-- of the variant, and `pcall` and the other protected calls get the message they always got, as a string with the
+-- position in front. Values raised with `error` stay what they were.
+
+-- Locals with a constant value are folded away, and only a register a named local holds can be named, so the cases
+-- below read parameters.
+local function nothing(): any
+    return nil
+end
+
+-- what `pcall` gives for `f`, without the `file:line: ` in front
+local function pcallmessage(f: () -> ()): string
+    local ok, message = pcall(f)
+    assert(not ok and type(message) == "string")
+    local stripped = string.gsub(message, "^[^:]*:%d+: ", "")
+    return stripped
+end
+
+-- the variant `try` gives for `f`, after checking that its message is the one `pcall` gives
+local function caught(f: () -> ())
+    local r = try f()
+    assert(class.isinstance(r, Err))
+    assert(tostring(r.error) == pcallmessage(f))
+    return r.error
+end
+
+-- indexing something that can't be indexed names how it was reached
+do
+    local missing = nothing()
+    local meow = tostring("meow")
+    local function indexlocal()
+        local t = nothing()
+        return t.meow
+    end
+    local function indexupvalue()
+        return missing.meow
+    end
+    local function indexfield()
+        local t = {}
+        return t.inner.meow
+    end
+    local function indexglobal()
+        return undefinedglobal[meow]
+
+    end
+
+    local e = caught(indexlocal)
+    assert(class.isinstance(e, Error.NotIndexable) and e.name == "t" and e.kind == "Local")
+    assert(e.indexed == nil and e.index == "meow")
+    assert(tostring(e) == "attempt to index nil (local 't') with 'meow'")
+
+    e = caught(indexupvalue)
+    assert(e.name == "missing" and e.kind == "Upvalue")
+
+    e = caught(indexfield)
+    assert(e.name == "inner" and e.kind == "Field")
+    assert(tostring(e) == "attempt to index nil (field 'inner') with 'meow'")
+
+    e = caught(indexglobal)
+    assert(e.name == "undefinedglobal" and e.kind == "Global")
+
+    -- the indexed value and the key are the real values
+    local key = {}
+    local five = tonumber("5")
+    local function bykey()
+        local n = five
+        return n[key]
+    end
+    e = caught(bykey)
+    assert(e.indexed == 5 and e.index == key)
+    assert(tostring(e) == "attempt to index number (local 'n') with table")
+end
+
+-- calling something that can't be called names it the same way
+do
+    local five = tonumber("5")
+    local function calllocal()
+        local f = five
+        f()
+    end
+    local function callmethod()
+        local t = { run = 1 }
+        t:run()
+    end
+
+    local e = caught(calllocal)
+    assert(class.isinstance(e, Error.NotCallable) and e.name == "f" and e.kind == "Local" and e.called == 5)
+    assert(tostring(e) == "attempt to call a number value (local 'f')")
+
+    e = caught(callmethod)
+    assert(e.name == "run" and e.kind == "Method")
+    assert(tostring(e) == "attempt to call a number value (method 'run')")
+end
+
+-- operators on operands they don't take
+do
+    local nothing = nil
+    local e = caught(function()
+        return 1 + nothing
+    end)
+    assert(class.isinstance(e, Error.InvalidOperation) and e.operator == "add" and e.left == 1 and e.right == nil)
+    assert(tostring(e) == "attempt to perform arithmetic (add) on number and nil")
+
+    e = caught(function()
+        return #5
+    end)
+    assert(e.operator == "len" and tostring(e) == "attempt to get length of a number value")
+
+    e = caught(function()
+        return {} < {}
+    end)
+    assert(e.operator == "lt" and tostring(e) == "attempt to compare table < table")
+
+    e = caught(function()
+        return "a" .. {}
+    end)
+    assert(e.operator == "concat" and tostring(e) == "attempt to concatenate string with table")
+end
+
+-- keys a table can't hold, readonly tables and stack overflows
+do
+    local t = {}
+    local e = caught(function()
+        t[nil] = 1
+    end)
+    assert(class.isinstance(e, Error.InvalidKey) and e.indexed == t and e.key == nil)
+    assert(tostring(e) == "table index is nil")
+
+    local frozen = table.freeze({})
+    e = caught(function()
+        frozen.x = 1
+    end)
+    assert(class.isinstance(e, Error.ReadOnly) and e.target == frozen)
+    assert(tostring(e) == "attempt to modify a readonly table")
+
+    local function forever(n: number): number
+        return forever(n + 1) + 1
+    end
+    e = caught(function()
+        forever(1)
+    end)
+    assert(class.isinstance(e, Error.StackOverflow))
+end
+
+-- a class's missing members
+class Cat(public name: string)
+end
+
+do
+    local cat = Cat("tom")
+    local e = caught(function()
+        return cat.bark
+    end)
+    assert(class.isinstance(e, Error.MissingMember) and e.object == cat and e.name == "bark")
+    assert(tostring(e) == "objects of class 'Cat' do not have a field or function named 'bark'")
+end
+
+-- a static function read through an object is named, with how to reach it
+class Litter
+    function size()
+        return 3
+    end
+end
+
+do
+    local e = caught(function()
+        return Litter():size()
+    end)
+    assert(class.isinstance(e, Error.MissingMember) and e.name == "size")
+    assert(tostring(e) == "objects of class 'Litter' can't reach its static function 'size'; use it through the class, or declare it 'shared'")
+end
+
+-- the libraries' argument checks and `assert`
+do
+    local e = caught(function()
+        string.rep()
+    end)
+    assert(class.isinstance(e, Error.UnexpectedType) and e.expected == "string" and e.context.value == none)
+    assert(class.isinstance(e.context, Error.Context))
+    assert(e.context.argument == 1 and e.context.functionname == "rep")
+    assert(tostring(e) == "missing argument #1 to 'rep' (string expected)")
+
+    e = caught(function()
+        string.rep("x", {})
+    end)
+    assert(type(e.context.value) == "table" and e.context.argument == 2)
+    assert(tostring(e) == "invalid argument #2 to 'rep' (number expected, got table)")
+
+    e = caught(function()
+        string.char(-1)
+    end)
+    assert(class.isinstance(e, Error.InvalidArgument) and e.context.value == -1 and e.context.argument == 1)
+    assert(e.context.functionname == "char" and e.expected == "invalid value")
+    assert(tostring(e) == "invalid argument #1 to 'char' (invalid value)")
+
+    e = caught(function()
+        assert(false)
+    end)
+    assert(class.isinstance(e, Error.AssertionFailed) and e.message == nil and tostring(e) == "assertion failed!")
+
+    e = caught(function()
+        assert(false, "it broke")
+    end)
+    assert(e.message == "it broke")
+
+    e = caught(function()
+        local _ = string.format("%d", "x")
+    end)
+    assert(class.isinstance(e, Error.UnexpectedType) and e.expected == "number" and e.context.value == "x")
+    assert(e.context.argument == 2)
+end
+
+-- `pcall` keeps the position, and an `xpcall` handler gets the message
+do
+    local ok, message = pcall(function()
+        local t = nothing()
+        return t.x
+    end)
+    assert(not ok and string.find(message, "^[^:]*:%d+: attempt to index nil %(local 't'%) with 'x'$"))
+
+    local handled = nil
+    xpcall(function()
+        return 1 + {}
+    end, function(m)
+        handled = m
+    end)
+    assert(type(handled) == "string" and string.find(handled, "attempt to perform arithmetic", 1, true))
+
+    local co = coroutine.create(function()
+        return #5
+    end)
+    local resumed, raised = coroutine.resume(co)
+    assert(not resumed and type(raised) == "string" and string.find(raised, "get length of", 1, true))
+end
+
+-- coroutine.wrap raises a coroutine's error again: `try` still gets the variant, and `pcall` the message with the
+-- caller's position in front, as for an error that's a string
+do
+    local wrapped = coroutine.wrap(function()
+        local t = nothing()
+        return t.x
+    end)
+    const r = try wrapped()
+    assert(class.isinstance(r.error, Error.NotIndexable) and r.error.name == "t")
+
+    local again = coroutine.wrap(function()
+        local t = nothing()
+        return t.x
+    end)
+    local ok, message = pcall(function()
+        return again()
+    end)
+    assert(not ok and select(2, string.gsub(message, ":%d+: ", "")) == 2)
+end
+
+-- values raised on purpose stay as they were
+do
+    const plain = try error("plain")
+    assert(type(plain.error) == "string" and string.find(plain.error, "plain", 1, true))
+
+    local payload = { code = 7 }
+    const structured = try error(payload)
+    assert(structured.error == payload)
+end
+
+-- `unreachable` and `todo` raise their variants at the caller
+do
+    local function check(n: number)
+        if n > 0 then
+            return n
+        end
+        unreachable("n is checked by the caller", { n = n })
+    end
+    const r = try check(-1)
+    assert(class.isinstance(r.error, Error.Unreachable) and r.error.message == "n is checked by the caller")
+    assert(r.error.invariants.n == -1)
+    assert(tostring(r.error) == "reached code that should be unreachable: n is checked by the caller\ninvariants:\n    \"n\" = -1")
+
+    local ok, message = pcall(check, -1)
+    assert(not ok and string.find(message, "^[^:]*:%d+: reached code that should be unreachable"))
+    assert(r.line == debug.info(check, "l") + 4)
+
+    const later = try todo("parse octal")
+    assert(class.isinstance(later.error, Error.Unimplemented) and tostring(later.error) == "not implemented yet: parse octal")
+end
+
+-- Luwu opaque values: a value whose metatable says `__opaque` never reaches a catcher. The error holds a shared
+-- placeholder instead, and its message still names the value's type.
+do
+    local secret = setmetatable({ password = "hunter2" }, { __opaque = true, __metatable = "locked" })
+
+    local e = caught(function()
+        secret[nil] = 1
+    end)
+    assert(class.isinstance(e, Error.InvalidKey) and e.indexed ~= secret and type(e.indexed) == "table")
+    assert(e.indexed.password == nil and table.isfrozen(e.indexed))
+
+    e = caught(function()
+        return secret + 1
+    end)
+    assert(e.left ~= secret and tostring(e) == "attempt to perform arithmetic (add) on table and number")
+
+    local five = tonumber("5")
+    local other = caught(function()
+        return five[secret]
+    end)
+    assert(other.index ~= secret and other.index == e.left)
+    assert(tostring(other) == "attempt to index number (upvalue 'five') with table")
+
+    -- a value that isn't marked is itself
+    local plain = {}
+    e = caught(function()
+        return plain + 1
+    end)
+    assert(e.left == plain)
+end
+
+-- the variants user code raises
+do
+    local function context(functionname: string?, argument: unknown, value: unknown)
+        return Error.Context { functionname = functionname, argument = argument, value = value }
+    end
+
+    -- variants about an argument say what they expected of it and what they got
+    const count = context("fs.size", "count", -3)
+    assert(tostring(Error.Negative(count)) == "fs.size: expected 'count' to be zero or positive, but got a negative number: -3")
+    assert(tostring(Error.Negative(count, "a count of bytes")) == "fs.size: expected 'count' to be a count of bytes, but got a negative number: -3")
+    assert(tostring(Error.Positive(context(nil, 1, 3))) == "expected argument #1 to be zero or negative, but got a positive number: 3")
+    assert(tostring(Error.Infinite(context("f", bundle.pack("x", 2), math.huge))) == "f: expected 'x' (argument #2) to be finite, but got an infinite number: inf")
+    assert(tostring(Error.NaN(context("f", "x", 0 / 0))) == "f: expected 'x' to be a number, but got NaN")
+    assert(tostring(Error.UnexpectedFloat(context(nil, "n", 1.5))) == "expected 'n' to be a whole number, but got a non-whole number: 1.5")
+    assert(tostring(Error.UnexpectedType(context("f", "name", 5), "string")) == "f: expected 'name' to be a string, but got a number")
+    assert(tostring(Error.OutOfRange(context(nil, "index", 10), 1, 3)) == "expected 'index' to be between 1 and 3, but got 10")
+    assert(tostring(Error.OutOfRange(context(nil, nil, 0), 1)) == "expected the value to be at least 1, but got 0")
+
+    -- a label follows the value, and one context built before the checks serves every error they raise
+    local function checksize(n: number): unknown
+        const size = Error.Context { functionname = "fs.size", argument = "count", value = n, label = "bytes" }
+        if n ~= n then
+            return Error.NaN(size)
+        elseif n < 0 then
+            return Error.Negative(size)
+        elseif n ~= n // 1 then
+            return Error.UnexpectedFloat(size)
+        end
+        return nil
+    end
+    assert(tostring(checksize(-3)) == "fs.size: expected 'count' to be zero or positive, but got a negative number: -3 bytes")
+    assert(tostring(checksize(1.5)) == "fs.size: expected 'count' to be a whole number, but got a non-whole number: 1.5 bytes")
+    assert(tostring(checksize(0 / 0)) == "fs.size: expected 'count' to be a number, but got NaN")
+    assert(checksize(4) == nil)
+    const labeled = Error.Context { value = "a.txt", label = "(a config file)" }
+    assert(tostring(Error.NotFound(labeled)) == "\"a.txt\" (a config file) was not found")
+
+    -- InvalidArgument takes what it got as a reason too
+    const nan = context("fs.size", "count", 0 / 0)
+    assert(tostring(Error.InvalidArgument(nan, "a count of bytes")) == "fs.size: expected 'count' to be a count of bytes, but got nan")
+    assert(tostring(Error.InvalidArgument(nan, "a count of bytes", "NaN")) == "fs.size: expected 'count' to be a count of bytes, but got NaN: nan")
+    assert(tostring(Error.InvalidArgument(context("f", "x"), nil, "nothing useful")) == "f: expected 'x' to be valid, but got nothing useful")
+
+    -- an expected phrase or a reason that brings its own verb isn't joined with a second one
+    const cat = context("Cat.meow", "message", "dogs are cool")
+    assert(tostring(Error.InvalidArgument(cat, "to contain something about cats", "a message about rivals, dogs")) == "Cat.meow: expected 'message' to contain something about cats, but got a message about rivals, dogs: \"dogs are cool\"")
+    assert(tostring(Error.InvalidArgument(cat, "be about cats")) == "Cat.meow: expected 'message' to be about cats, but got \"dogs are cool\"")
+    assert(tostring(Error.InvalidArgument(cat, "about cats", "got dogs instead")) == "Cat.meow: expected 'message' to be about cats, but got dogs instead: \"dogs are cool\"")
+    assert(tostring(Error.Negative(context(nil, "n", -1), "to count up from zero")) == "expected 'n' to count up from zero, but got a negative number: -1")
+
+    -- an expected phrase that starts with the function's name is the whole message
+    assert(tostring(Error.InvalidArgument(count, "fs.size: no negative sizes")) == "fs.size: no negative sizes")
+
+    -- a position alone with a function's name reads like Luau's argument errors
+    assert(tostring(Error.InvalidArgument(context("resize", 2, -3), "invalid size")) == "invalid argument #2 to 'resize' (invalid size)")
+
+    -- the other variants name the function first and are about the context's value
+    assert(tostring(Error.NotFound(context(nil, nil, "a.txt"))) == "\"a.txt\" was not found")
+    assert(tostring(Error.NotFound(context("fs.read", "path", "a.txt"), "deleted")) == "fs.read: \"a.txt\" was not found: deleted")
+    assert(tostring(Error.NotFound()) == "not found")
+    assert(tostring(Error.AlreadyExists(context(nil, nil, "b"))) == "\"b\" already exists")
+    assert(tostring(Error.PermissionDenied(context(nil, nil, "/root"))) == "permission denied for \"/root\"")
+    assert(tostring(Error.DivisionByZero(context("ratio", nil, 5))) == "ratio: attempt to divide 5 by zero")
+    assert(tostring(Error.Overflow(context(nil, nil, 300), "u8")) == "300 is too large for u8")
+    assert(tostring(Error.Unsupported(nil, "on wasm")) == "not supported: on wasm")
+    assert(tostring(Error.InvalidState(context("stream.read"), "closed")) == "stream.read: invalid state: closed")
+    assert(tostring(Error.TimedOut()) == "timed out")
+    assert(tostring(Error.Unimplemented()) == "not implemented yet")
+
+    -- a variant built without the field that names its subject leaves that part out
+    assert(tostring(Error.Runtime()) == "runtime error")
+    assert(tostring(Error.InvalidOperation()) == "invalid operation")
+    assert(tostring(Error.MissingMember()) == "missing member")
+    assert(tostring(Error.UnexpectedType()) == "unexpected type")
+    assert(tostring(Error.CannotBeParsed()) == "couldn't parse")
+    assert(tostring(Error.NaN()) == "expected the value to be a number, but got NaN")
+    assert(tostring(Error.OutOfRange()) == "expected the value to be in range")
+
+    const negative = Error.Negative(count, "a count of bytes")
+    assert(negative.context == count and negative.expected == "a count of bytes")
+    assert(count.functionname == "fs.size" and count.argument == "count" and count.value == -3)
+
+    const raised = try error(Error.NotFound(context(nil, nil, "c")))
+    assert(class.isinstance(raised.error, Error.NotFound) and raised.error.context.value == "c")
+end
+
+return "OK"
