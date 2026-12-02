@@ -5118,21 +5118,15 @@ LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view)
     view->block = NULL;
 }
 
-// Luwu Text: `collections.Text`, mutable UTF-8 text. A private `Vec<u8>` holds the bytes and never escapes. Every
-// change keeps the bytes valid UTF-8. Positions count characters (codepoints) the way `utf8.sub`'s do. The length in
+// Luwu Text: `collections.Text`, mutable UTF-8 text. A Text owns a block of bytes like a `Vec<u8>`'s
+// (LUAR_STORAGE_TEXT). Every change keeps the bytes valid UTF-8. Positions count characters (codepoints) the way `utf8.sub`'s do. The length in
 // characters is a field that `#text` and `text:len()` read without a scan.
 
-static const int kTextVec = 0;
-static const int kTextLength = 1;
+static const int kTextLength = LUAR_STORAGE_MEMBER + 1;
 
 static bool istext(lua_State* L, const TValue* value)
 {
     return ttisobject(value) && objectvalue(value)->lclass == builtinclass(L, LUWU_BUILTIN_TEXT);
-}
-
-static LuauObject* textvec(LuauObject* text)
-{
-    return objectvalue(&luaR_members(text)[kTextVec]);
 }
 
 static uint32_t textlength(LuauObject* text)
@@ -5145,10 +5139,10 @@ static void settextlength(LuauObject* text, uint32_t length)
     setnvalue(&luaR_members(text)[kTextLength], double(length));
 }
 
-// The bytes of `text`. A Vec's entries start at slot 0 and are always one run.
+// The bytes of `text`, which start at slot 0 like a Vec's and are always one run
 static const char* textdata(LuauObject* text, uint32_t* size)
 {
-    LuauStorage* storage = luaR_storage(textvec(text));
+    LuauStorage* storage = luaR_storage(text);
     *size = storage ? storage->count : 0;
     return storage ? reinterpret_cast<const char*>(storage->items) : "";
 }
@@ -5203,14 +5197,15 @@ static void insertbytes(lua_State* L, LuauObject* text, uint32_t at, const char*
     if (n == 0)
         return;
 
-    LuauObject* vec = textvec(text);
-    if (!luaR_storage(vec))
+    if (!luaR_storage(text))
     {
-        TValue first;
-        luaZ_setint(&first, 0, IntegerMode_U8);
-        newstorage(L, vec, &first);
+        LuauStorage* storage = allocstorage(L, text, 0, uint32_t(n));
+        storage->elementtag = LUAR_STORAGE_INTEGER;
+        storage->elementenum = IntegerMode_U8;
+        storage->elementclass = NULL;
+        setstorage(text, storage);
     }
-    LuauStorage* storage = reservestorage(L, vec, luaR_storage(vec)->count + uint32_t(n));
+    LuauStorage* storage = reservestorage(L, text, luaR_storage(text)->count + uint32_t(n));
     char* data = reinterpret_cast<char*>(storage->items);
     memmove(data + at + n, data + at, storage->count - at);
     memcpy(data + at, bytes, n);
@@ -5224,7 +5219,7 @@ static void removebytes(lua_State* L, LuauObject* text, uint32_t first, uint32_t
     if (first == last)
         return;
 
-    LuauStorage* storage = ownstorage(L, textvec(text));
+    LuauStorage* storage = ownstorage(L, text);
     char* data = reinterpret_cast<char*>(storage->items);
     memmove(data + first, data + last, storage->count - last);
     storage->count -= last - first;
@@ -5369,9 +5364,8 @@ static int textmethod(lua_State* L)
 static int textinit(lua_State* L)
 {
     LuauObject* text = objectvalue(L->base);
-    pushnewcontainer(L, builtinclass(L, LUWU_BUILTIN_VEC));
-    setfield(L, text, kTextVec, L->top - 1);
-    lua_pop(L, 1);
+    setnilvalue(&luaR_members(text)[LUAR_STORAGE_MEMBER]);
+    text->storagekind = LUAR_STORAGE_TEXT;
     settextlength(text, 0);
     insertpieces(L, text, 0, 2);
     return 0;
@@ -5416,7 +5410,7 @@ static int textremove(lua_State* L, LuauObject* text)
 
 static int textclear(lua_State* L, LuauObject* text)
 {
-    clearstorage(L, textvec(text));
+    clearstorage(L, text);
     settextlength(text, 0);
     return 0;
 }
@@ -5629,7 +5623,7 @@ static int textreplace(lua_State* L, LuauObject* text)
     size_t n;
     const char* bytes = lua_tolstring(L, -1, &n);
     uint32_t chars = textlength(text) + uint32_t(replaced) * newchars - uint32_t(replaced) * oldchars;
-    clearstorage(L, textvec(text));
+    clearstorage(L, text);
     settextlength(text, 0);
     insertbytes(L, text, 0, bytes, n, chars);
     lua_pushinteger(L, replaced);
@@ -5757,9 +5751,8 @@ static int textiter(lua_State* L, LuauObject* text)
 // `text:bytes()`: a copy of the bytes as a `Vec<u8>`
 static int textbytes(lua_State* L, LuauObject* text)
 {
-    LuauObject* vec = textvec(text);
     LuauObject* copy = pushnewcontainer(L, builtinclass(L, LUWU_BUILTIN_VEC));
-    LuauStorage* storage = luaR_storage(vec);
+    LuauStorage* storage = luaR_storage(text);
     if (!storage || storage->count == 0)
         return 1;
 
@@ -5804,7 +5797,7 @@ static int textfrom(lua_State* L)
 }
 
 static const luaR_NativeMember kTextMembers[] = {
-    {"vec", NULL, kPrivateField},
+    {"storage", NULL, kPrivateField},
     {"length", NULL, kPrivateField},
     {"push", textmethod<textpush>, 0},
     {"insert", textmethod<textinsert>, 0},

@@ -8499,8 +8499,7 @@ bb_fallback_3:
   CHECK_TAG R0, tobject, bb_fallback_2
   %27 = LOAD_POINTER R0
   CHECK_STORAGE %27, 1i, bb_fallback_7
-  %29 = LOAD_POINTER R0
-  %30 = LOAD_STORAGE %29
+  %30 = LOAD_STORAGE %27
   %31 = LOAD_STORAGE_INT %30, 12i
   %32 = BITAND_UINT %31, 255i
   JUMP_CMP_INT %32, 4i, eq, bb_fallback_11, bb_fallback_8
@@ -8793,8 +8792,7 @@ bb_fallback_3:
   CHECK_TAG R0, tobject, bb_fallback_2
   %27 = LOAD_POINTER R0
   CHECK_STORAGE %27, 3i, bb_fallback_8
-  %29 = LOAD_POINTER R0
-  %30 = LOAD_STORAGE %29
+  %30 = LOAD_STORAGE %27
   CHECK_TAG R1, tnumber, bb_fallback_2
   %33 = LOAD_DOUBLE R1
   %34 = TRY_NUM_TO_INDEX %33, bb_fallback_2
