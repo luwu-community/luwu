@@ -318,9 +318,8 @@ l_noret luaG_noreflectederror(lua_State* L, const TValue* p1, const TValue* p2, 
     LUAU_ASSERT((op >= TM_ADD && op <= TM_POW) || op == TM_CONCAT);
     const char* symbol = op == TM_CONCAT ? ".." : symbols[op - TM_ADD];
 
-    const char* t1 = operandname(L, p1);
     const char* t2 = operandname(L, p2);
-    luaG_runerror(L, "%s doesn't support %s %s %s (no __r%s)", t2, t1, symbol, t2, luaT_eventname[op] + 2);
+    luaG_runerror(L, "'%s' needs a '__r%s' method to be on the right of '%s'", t2, luaT_eventname[op] + 2, symbol);
 }
 
 l_noret luaG_ordererror(lua_State* L, const TValue* p1, const TValue* p2, TMS op)

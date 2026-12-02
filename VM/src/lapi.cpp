@@ -2085,7 +2085,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     const int traitflags =
         LUA_CLASSMEMBER_FINAL | LUA_CLASSMEMBER_EXPECTED | LUA_CLASSMEMBER_OPTIONAL | LUA_CLASSMEMBER_SCOPED | LUA_CLASSMEMBER_TRAITS;
     if (!istrait && (flags & traitflags))
-        luaG_runerror(L, "member '%s' of class '%s' uses a flag only traits have", name, classname);
+        luaG_runerror(L, "member '%s' of class '%s' can't use FINAL, EXPECTED, OPTIONAL, SCOPED or TRAITS: only traits have those flags", name, classname);
 
     if ((flags & LUA_CLASSMEMBER_OPTIONAL) && !(flags & LUA_CLASSMEMBER_EXPECTED))
         luaG_runerror(L, "member '%s' of trait '%s' is optional, so it must be expected", name, classname);
@@ -2093,9 +2093,9 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     // a placement's readers pass the first parameter: objects pass `self`, and a class value `Self`
     bool classesonly = (placement & LUA_CLASSMEMBER_CLASSES) && !(placement & LUA_CLASSMEMBER_OBJECTS);
     if ((flags & LUA_CLASSMEMBER_METHOD) && classesonly)
-        luaG_runerror(L, "method '%s' of %s '%s' takes 'self', so CLASSES needs OBJECTS: a class value can't pass 'self'", name, kind, classname);
+        luaG_runerror(L, "method '%s' of %s '%s' takes 'self', so a placement with CLASSES needs OBJECTS too: a class value can't pass 'self'", name, kind, classname);
     if ((flags & LUA_CLASSMEMBER_CLASSMETHOD) && (placement & LUA_CLASSMEMBER_OBJECTS))
-        luaG_runerror(L, "class method '%s' of %s '%s' can't have OBJECTS: an object would arrive as 'Self'", name, kind, classname);
+        luaG_runerror(L, "class method '%s' of %s '%s' can't have OBJECTS: an object calling it would be passed as 'Self'", name, kind, classname);
 
     if (isfunction && (flags & LUA_CLASSMEMBER_CONST))
         luaG_runerror(L, "function '%s' of %s '%s' can't be const", name, kind, classname);
@@ -2135,7 +2135,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
         luaG_runerror(L, "%s '%s' can't define '%s'", kind, classname, name);
 
     if (special->access == Luau::ClassMemberNameAccess::Public && isprivate)
-        luaG_runerror(L, "'%s' of %s '%s' can't be private: operators work wherever the object goes", name, kind, classname);
+        luaG_runerror(L, "'%s' of %s '%s' can't be private: operators run from code outside the class", name, kind, classname);
     if (special->access == Luau::ClassMemberNameAccess::Private && !isprivate)
         luaG_runerror(L, "'%s' of %s '%s' must be private", name, kind, classname);
 }

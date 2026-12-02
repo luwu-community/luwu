@@ -8444,7 +8444,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundle_mismatches_say_sizes_and_positions")
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(7, result);
-    CHECK(toString(result.errors[0]).find("A bundle of 1 value is never a bundle of 2 values") != std::string::npos);
+    CHECK(toString(result.errors[0]).find("A bundle of 1 value can't be a bundle of 2 values") != std::string::npos);
     CHECK(toString(result.errors[1]).find(":sub(1, 2)") != std::string::npos);
     CHECK(toString(result.errors[2]).find("A bundle of 3 values") != std::string::npos);
     CHECK(toString(result.errors[3]).find("p.2") != std::string::npos);
