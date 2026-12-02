@@ -9,6 +9,9 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuwuTableDiscard)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(LuwuDeclareStatements)
 
 namespace Luau
 {
@@ -386,18 +389,176 @@ static const char* kBuiltinDefinitionClassSrcClose = R"CLASS_SRC(
 )CLASS_SRC";
 
 // Luwu Traits (rfcs/classes/traits.md): a trait's value is a `trait`. `class.isinstance` never matches one, so it
-// doesn't take one either.
+// doesn't take one either. The library's closing brace is separate, so that the builtin module (getClassDefinitionSource)
+// can add `Opaque`.
 static const char* kBuiltinDefinitionClassTraitsSrc = R"CLASS_SRC(
 declare class: {
     isinstance: @checked (o: unknown, c: class) -> boolean,
     implements: @checked (o: unknown, t: trait) -> boolean,
     of: @checked (o: unknown) -> class?,
     name: @checked (o: class | object | trait) -> string,
-    fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean)
-}
+    fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean),
 )CLASS_SRC";
 
-std::string getBuiltinDefinitionSource()
+static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
+
+// Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
+static const char* kBuiltinDefinitionOpaqueSrc = R"CLASS_SRC(
+trait type Opaque
+    private final __opaque: true
+end
+)CLASS_SRC";
+
+// Luwu collections: the `collections` library's classes. The VM builds them in C++ (lcollectionslib.cpp); these are
+// their public members, which the Conformance test `CollectionsDeclarationsMatchTheVm` checks against the VM's classes.
+// The types are the library's exports, not globals (registerBuiltinGlobals).
+static const char* kBuiltinDefinitionCollectionsSrc = R"BUILTIN_SRC(
+class type OrderedMap<K, V>
+    public function __init(self, ...: bundle.Bundle2<K, V> | {bundle.Bundle2<K, V>})
+    public function get(self, key: K): V?
+    public function set(self, key: K, value: V)
+    public function has(self, key: K): boolean
+    public function remove(self, key: K): V?
+    public function insert(self, position: number, key: K, value: V)
+    public function move(self, key: K, position: number)
+    public function movebefore(self, key: K, other: K)
+    public function moveafter(self, key: K, other: K)
+    public function swap(self, a: K, b: K)
+    public function sort(self, comesbefore: (K, K) -> boolean)
+    public function index(self, key: K): number?
+    public function at(self, position: number): (K?, V?)
+    public function __len(self): number
+    public function __iter(self): ((OrderedMap<K, V>, K?) -> (K?, V), OrderedMap<K, V>, nil)
+end
+
+class type Groups<T>
+    public function __init(self, container: Vec<T> | VecDeque<T>, size: number, fill: boolean?)
+    public function __iter(self): ((Groups<T>, number?) -> (number?, ...T), Groups<T>, nil)
+end
+
+class type Vec<T>
+    public const type: unknown
+    public function __init(self, ...: T)
+    public function push(self, value: T, ...: T)
+    public function extend(self, items: Vec<T>)
+    public function pop(self): T?
+    public function front(self): T?
+    public function back(self): T?
+    public function at(self, position: number): T
+    public function get(self, position: number): T?
+    public function set(self, position: number, value: T)
+    public function insert(self, position: number, value: T, ...: T)
+    public function remove(self, first: number, last: number?): T
+    public function clear(self)
+    public function concat(self: Vec<string> | Vec<number>, separator: string?, first: number?, last: number?): string
+    public function buffer(self: Vec<string> | Vec<number>, first: number?, last: number?): buffer
+    public function sub(self, first: number, last: number?): Vec<T>
+    public function find(self, value: T | Vec<T>, init: number?): number?
+    public function drain(self, first: number?, last: number?): Vec<T>
+    public function sort(self, comesbefore: ((T, T) -> boolean)?)
+    public function groups(self, size: number, fill: boolean?): Groups<T>
+    public function sum(self: Vec<number> | Vec<vector>, first: number?, last: number?): T
+    public function min(self: Vec<number> | Vec<vector>, first: number?, last: number?): T
+    public function max(self: Vec<number> | Vec<vector>, first: number?, last: number?): T
+    public function count(self, value: T | Vec<T>, first: number?, last: number?): number
+    public function contains(self, value: T | Vec<T>): boolean
+    public function startswith(self, items: Vec<T>): boolean
+    public function endswith(self, items: Vec<T>): boolean
+    public function equals(self, items: Vec<T>): boolean
+    public function fill(self, value: T, first: number?, last: number?)
+    public function resize(self, size: number, fill: T?)
+    public function clone(self): Vec<T>
+    public function table(self): {T}
+    public function unpack(self, first: number?, last: number?): ...T
+    public function dedupe(self)
+    public function swap(self, a: number, b: number)
+    public function swapremove(self, position: number): T
+    public function splice(self, items: Vec<T>, first: number, last: number?)
+    public function absorb(self, items: {T} | Vec<T>, position: number?)
+    public static function of<U>(type: unknown, ...: U): Vec<U>
+    public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): Vec<U>
+    public function __len(self): number
+    public function __iter(self): ((Vec<T>, number?) -> (number?, T), Vec<T>, nil)
+    public function __tostring(self): string
+end
+
+class type VecDeque<T>
+    public const type: unknown
+    public function __init(self, ...: T)
+    public function pushfront(self, value: T, ...: T)
+    public function pushback(self, value: T, ...: T)
+    public function extend(self, items: VecDeque<T>)
+    public function prepend(self, items: VecDeque<T>)
+    public function popfront(self): T?
+    public function popback(self): T?
+    public function front(self): T?
+    public function back(self): T?
+    public function at(self, position: number): T
+    public function get(self, position: number): T?
+    public function set(self, position: number, value: T)
+    public function clear(self)
+    public function concat(self: VecDeque<string> | VecDeque<number>, separator: string?, first: number?, last: number?): string
+    public function buffer(self: VecDeque<string> | VecDeque<number>, first: number?, last: number?): buffer
+    public function sub(self, first: number, last: number?): VecDeque<T>
+    public function find(self, value: T | VecDeque<T>, init: number?): number?
+    public function insert(self, position: number, value: T, ...: T)
+    public function remove(self, first: number, last: number?): T
+    public function drain(self, first: number?, last: number?): VecDeque<T>
+    public function sort(self, comesbefore: ((T, T) -> boolean)?)
+    public function groups(self, size: number, fill: boolean?): Groups<T>
+    public function sum(self: VecDeque<number> | VecDeque<vector>, first: number?, last: number?): T
+    public function min(self: VecDeque<number> | VecDeque<vector>, first: number?, last: number?): T
+    public function max(self: VecDeque<number> | VecDeque<vector>, first: number?, last: number?): T
+    public function count(self, value: T | VecDeque<T>, first: number?, last: number?): number
+    public function contains(self, value: T | VecDeque<T>): boolean
+    public function startswith(self, items: VecDeque<T>): boolean
+    public function endswith(self, items: VecDeque<T>): boolean
+    public function equals(self, items: VecDeque<T>): boolean
+    public function fill(self, value: T, first: number?, last: number?)
+    public function resize(self, size: number, fill: T?)
+    public function clone(self): VecDeque<T>
+    public function table(self): {T}
+    public function unpack(self, first: number?, last: number?): ...T
+    public function dedupe(self)
+    public function swap(self, a: number, b: number)
+    public function swapremove(self, position: number): T
+    public function splice(self, items: VecDeque<T>, first: number, last: number?)
+    public function absorb(self, items: {T} | VecDeque<T>, position: number?)
+    public static function of<U>(type: unknown, ...: U): VecDeque<U>
+    public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): VecDeque<U>
+    public function __len(self): number
+    public function __iter(self): ((VecDeque<T>, number?) -> (number?, T), VecDeque<T>, nil)
+    public function __tostring(self): string
+end
+
+declare collections: {
+    OrderedMap: class<OrderedMap>,
+    Vec: class<Vec>,
+    VecDeque: class<VecDeque>,
+    Groups: class<Groups>,
+}
+
+declare extern type PrimitiveType with
+end
+
+declare types: {
+    read boolean: PrimitiveType,
+    read lightuserdata: PrimitiveType,
+    read number: PrimitiveType,
+    read vector: PrimitiveType,
+    read string: PrimitiveType,
+    read table: PrimitiveType,
+    read ["function"]: PrimitiveType,
+    read userdata: PrimitiveType,
+    read thread: PrimitiveType,
+    read buffer: PrimitiveType,
+    read ["class"]: PrimitiveType,
+}
+)BUILTIN_SRC";
+
+std::string getBuiltinDefinitionSource(bool classLibraryModule)
 {
     std::string result = kBuiltinDefinitionBaseSrc;
 
@@ -434,13 +595,161 @@ std::string getBuiltinDefinitionSource()
 
     if (FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass)
     {
-        result += FFlag::LuwuTraits ? kBuiltinDefinitionClassTraitsSrc : kBuiltinDefinitionClassSrc;
-        if (luauClassCompat())
-            result += kBuiltinDefinitionClassSrcClassof;
-        result += kBuiltinDefinitionClassSrcClose;
+        // with traits, the library is a builtin module (getClassDefinitionSource)
+        if (!classLibraryModule)
+        {
+            result += FFlag::LuwuTraits ? kBuiltinDefinitionClassTraitsSrc : kBuiltinDefinitionClassSrc;
+            if (luauClassCompat())
+                result += kBuiltinDefinitionClassSrcClassof;
+            result += kBuiltinDefinitionClassSrcClose;
+        }
     }
 
     return result;
+}
+
+// Luwu bundles: the `bundle` library's functions, and its classes (lcollectionslib.cpp): one per size up to 6, then
+// `BigBundle`, whose type pack holds the type of each position. The classes are types the library exports, for `.(A, B)`
+// to name; code builds bundles with `.(...)` and `bundle.pack`. A bundle's values aren't fields: they're read by
+// position, typed from the class's type arguments (prepareBundleTypes).
+static const char* kBuiltinDefinitionBundleSrc = R"BUILTIN_SRC(
+class type Bundle0
+    public function sub(self, first: number?, last: number?): unknown
+    public function with(self, position: number, value: unknown): unknown
+    public function __eq(self, other: Bundle0): boolean
+    public function __lt(self, other: Bundle0): boolean
+    public function __le(self, other: Bundle0): boolean
+    public function __len(self): number
+    public function __iter(self): ((Bundle0, number?) -> (number?, never), Bundle0, nil)
+    public function __tostring(self): string
+end
+
+class type Bundle1<A>
+    public function sub(self, first: number?, last: number?): unknown
+    public function with(self, position: number, value: unknown): unknown
+    public function __eq(self, other: Bundle1<A>): boolean
+    public function __lt(self, other: Bundle1<A>): boolean
+    public function __le(self, other: Bundle1<A>): boolean
+    public function __len(self): number
+    public function __iter(self): ((Bundle1<A>, number?) -> (number?, A), Bundle1<A>, nil)
+    public function __tostring(self): string
+end
+
+class type Bundle2<A, B>
+    public function sub(self, first: number?, last: number?): unknown
+    public function with(self, position: number, value: unknown): unknown
+    public function __eq(self, other: Bundle2<A, B>): boolean
+    public function __lt(self, other: Bundle2<A, B>): boolean
+    public function __le(self, other: Bundle2<A, B>): boolean
+    public function __len(self): number
+    public function __iter(self): ((Bundle2<A, B>, number?) -> (number?, A | B), Bundle2<A, B>, nil)
+    public function __tostring(self): string
+end
+
+class type Bundle3<A, B, C>
+    public function sub(self, first: number?, last: number?): unknown
+    public function with(self, position: number, value: unknown): unknown
+    public function __eq(self, other: Bundle3<A, B, C>): boolean
+    public function __lt(self, other: Bundle3<A, B, C>): boolean
+    public function __le(self, other: Bundle3<A, B, C>): boolean
+    public function __len(self): number
+    public function __iter(self): ((Bundle3<A, B, C>, number?) -> (number?, A | B | C), Bundle3<A, B, C>, nil)
+    public function __tostring(self): string
+end
+
+class type Bundle4<A, B, C, D>
+    public function sub(self, first: number?, last: number?): unknown
+    public function with(self, position: number, value: unknown): unknown
+    public function __eq(self, other: Bundle4<A, B, C, D>): boolean
+    public function __lt(self, other: Bundle4<A, B, C, D>): boolean
+    public function __le(self, other: Bundle4<A, B, C, D>): boolean
+    public function __len(self): number
+    public function __iter(self): ((Bundle4<A, B, C, D>, number?) -> (number?, A | B | C | D), Bundle4<A, B, C, D>, nil)
+    public function __tostring(self): string
+end
+
+class type Bundle5<A, B, C, D, E>
+    public function sub(self, first: number?, last: number?): unknown
+    public function with(self, position: number, value: unknown): unknown
+    public function __eq(self, other: Bundle5<A, B, C, D, E>): boolean
+    public function __lt(self, other: Bundle5<A, B, C, D, E>): boolean
+    public function __le(self, other: Bundle5<A, B, C, D, E>): boolean
+    public function __len(self): number
+    public function __iter(self): ((Bundle5<A, B, C, D, E>, number?) -> (number?, A | B | C | D | E), Bundle5<A, B, C, D, E>, nil)
+    public function __tostring(self): string
+end
+
+class type Bundle6<A, B, C, D, E, F>
+    public function sub(self, first: number?, last: number?): unknown
+    public function with(self, position: number, value: unknown): unknown
+    public function __eq(self, other: Bundle6<A, B, C, D, E, F>): boolean
+    public function __lt(self, other: Bundle6<A, B, C, D, E, F>): boolean
+    public function __le(self, other: Bundle6<A, B, C, D, E, F>): boolean
+    public function __len(self): number
+    public function __iter(self): ((Bundle6<A, B, C, D, E, F>, number?) -> (number?, A | B | C | D | E | F), Bundle6<A, B, C, D, E, F>, nil)
+    public function __tostring(self): string
+end
+
+class type BigBundle<T...>
+    public function sub(self, first: number?, last: number?): unknown
+    public function with(self, position: number, value: unknown): unknown
+    public function __eq(self, other: BigBundle<T...>): boolean
+    public function __lt(self, other: BigBundle<T...>): boolean
+    public function __le(self, other: BigBundle<T...>): boolean
+    public function __len(self): number
+    public function __iter(self): ((BigBundle<T...>, number?) -> (number?, unknown), BigBundle<T...>, nil)
+    public function __tostring(self): string
+end
+
+declare bundle: {
+    pack: (...unknown) -> unknown,
+    unpack: (b: unknown, first: number?, last: number?) -> ...unknown,
+    concat: (...unknown) -> unknown,
+    sub: (b: unknown, first: number?, last: number?) -> unknown,
+    with: (b: unknown, position: number, value: unknown) -> unknown,
+}
+)BUILTIN_SRC";
+
+std::string getBundleDefinitionSource()
+{
+    return kBuiltinDefinitionBundleSrc;
+}
+
+bool collectionsLibraryEnabled()
+{
+    return FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::DebugLuwuBuiltinClasses && FFlag::LuwuDeclareStatements;
+}
+
+bool bundleLibraryEnabled()
+{
+    return FFlag::LuwuClasses && FFlag::DebugLuwuBundles && FFlag::LuwuDeclareStatements;
+}
+
+bool classLibraryIsModule(SolverMode solver)
+{
+    bool flags = FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass && FFlag::LuwuTraits && FFlag::LuwuDeclareStatements;
+    return flags && solver == SolverMode::New;
+}
+
+std::string getClassDefinitionSource()
+{
+    return std::string(kBuiltinDefinitionOpaqueSrc) + kBuiltinDefinitionClassTraitsSrc + "    Opaque: trait<Opaque>,\n" +
+           kBuiltinDefinitionClassTraitsEnd;
+}
+
+std::string getCollectionsDefinitionSource()
+{
+    // `OrderedMap(.(k, v), ...)` takes bundles only when the `bundle` library is there to name their type
+    std::string source = kBuiltinDefinitionCollectionsSrc;
+    if (!bundleLibraryEnabled())
+    {
+        const std::string bundleInit = "public function __init(self, ...: bundle.Bundle2<K, V> | {bundle.Bundle2<K, V>})";
+        size_t at = source.find(bundleInit);
+        LUAU_ASSERT(at != std::string::npos);
+        source.replace(at, bundleInit.size(), "public function __init(self)");
+    }
+
+    return source;
 }
 
 // Luwu: the type function API's typedefs. Upstream's `type` is one table with every kind's methods, so calling one on

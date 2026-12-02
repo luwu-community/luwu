@@ -1,0 +1,4469 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+#include "lualib.h"
+
+#include "lapi.h"
+#include "lbuffer.h"
+#include "lclass.h"
+#include "ldebug.h"
+#include "ldo.h"
+#include "lfunc.h"
+#include "lgc.h"
+#include "lnumutils.h"
+#include "lobject.h"
+#include "lstate.h"
+#include "lstring.h"
+#include "ltable.h"
+#include "ltm.h"
+#include "lvm.h"
+
+#include <algorithm>
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+// Luwu collections: the `collections` library, builtin classes written in C++ (luaR_newnativeclass). Each method
+// checks its receiver against the class in global_State::builtinclasses, then reads the object's fields by offset.
+
+static LuauClass* builtinclass(lua_State* L, LuwuBuiltinClass kind)
+{
+    return L->global->builtinclasses[kind];
+}
+
+static void setfield(lua_State* L, LuauObject* object, int field, const TValue* value)
+{
+    setobj(L, &luaR_members(object)[field], value);
+    luaC_barrier(L, object, value);
+}
+
+// How a value reads inside a constructor call or an error: strings quoted, everything else as `tostring` gives it.
+// Only for a buffer nothing sits above on the stack: growing one moves its storage to the top.
+static void addshown(luaL_Strbuf* b, int idx)
+{
+    lua_State* L = b->L;
+    if (lua_type(L, idx) != LUA_TSTRING)
+    {
+        luaL_tolstring(L, idx, NULL);
+        luaL_addvalue(b);
+        return;
+    }
+
+    size_t len = 0;
+    const char* s = lua_tolstring(L, idx, &len);
+    luaL_addchar(b, '"');
+    for (size_t i = 0; i < len; i++)
+    {
+        unsigned char c = s[i];
+        if (c == '"' || c == '\\')
+        {
+            luaL_addchar(b, '\\');
+            luaL_addchar(b, c);
+        }
+        else if (c == '\n')
+        {
+            luaL_addstring(b, "\\n");
+        }
+        else if (c < 32 || c == 127)
+        {
+            char escape[8];
+            snprintf(escape, sizeof(escape), "\\%03d", c);
+            luaL_addstring(b, escape);
+        }
+        else
+        {
+            luaL_addchar(b, c);
+        }
+    }
+    luaL_addchar(b, '"');
+}
+
+// Pushes the value at `idx` as addshown writes it
+static const char* pushshown(lua_State* L, int idx)
+{
+    idx = lua_absindex(L, idx);
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    addshown(&b, idx);
+    luaL_pushresult(&b);
+    return lua_tostring(L, -1);
+}
+
+// Pops the value on top of the stack and adds it to `b` as addshown writes it. The value is turned into its text
+// first, so `b`'s storage is right below what's added.
+void luaR_addshowntop(luaL_Strbuf* b)
+{
+    lua_State* L = b->L;
+    pushshown(L, -1);
+    lua_remove(L, -2);
+    luaL_addvalue(b);
+}
+
+// Whether `position` is a whole number from 1 to `last`. The range is checked first: converting a number out of an
+// integer's range is undefined.
+static bool isposition(double position, uint32_t last)
+{
+    return position >= 1 && position <= double(last) && position == floor(position);
+}
+
+// The collections raise every error through the raise* functions below. Luwu try expressions raise them as error
+// variants (`Error.OutOfRange` and the others) with the same messages, which these build as strings.
+
+// The name of the C function that's running, without its class: "push" for `Vec:push`
+static const char* runningname(lua_State* L)
+{
+    Closure* cl = L->ci > L->base_ci ? curr_func(L) : NULL;
+    const char* name = cl && cl->isC && cl->c.debugname ? cl->c.debugname : "?";
+    if (strcmp(name, "__namecall") == 0 && L->namecall)
+        name = getstr(L->namecall);
+    return name;
+}
+
+// The name an error gives the C function that's running: "Vec:push" for a method of a builtin class, "Vec" for its
+// `__init`, "bundle.sub" for a bundle's, and the function's name otherwise
+static void runningfunction(lua_State* L, char* out, size_t size)
+{
+    const char* name = runningname(L);
+
+    bool method = L->top > L->base && ttisobject(L->base);
+    bool bundle = method && luaR_isbundle(objectvalue(L->base));
+    const char* classname = method ? getstr(objectvalue(L->base)->lclass->name) : NULL;
+    if (bundle)
+        snprintf(out, size, "bundle.%s", name);
+    else if (classname && strcmp(name, "__init") == 0)
+        snprintf(out, size, "%s", classname);
+    else if (classname)
+        snprintf(out, size, "%s:%s", classname, name);
+    else
+        snprintf(out, size, "%s", name);
+}
+
+// Adds "fs.size: expected 'count' to be " for `functionname` and `argument`
+static void addexpectedprefix(luaL_Strbuf* b, const char* functionname, const char* argument)
+{
+    luaL_addstring(b, functionname);
+    luaL_addstring(b, ": expected '");
+    luaL_addstring(b, argument);
+    luaL_addstring(b, "' to be ");
+}
+
+void luaR_addarticle(luaL_Strbuf* b, const char* name)
+{
+    const char* word = name[0] == '\'' ? name + 1 : name;
+    bool vowel = word[0] != '\0' && strchr("aeiouAEIOU", word[0]);
+    luaL_addstring(b, vowel ? "an " : "a ");
+    luaL_addstring(b, name);
+}
+
+// Adds `value` as a constructor call shows it
+static void addshownvalue(luaL_Strbuf* b, const TValue* value)
+{
+    luaA_pushvalue(b->L, value);
+    luaR_addshowntop(b);
+}
+
+// Raises `Error.OutOfRange`: `argument`'s `value` isn't from `low` to `high`, either of which may be absent (NaN).
+// `label`, when there's one, follows the value.
+static l_noret raiseoutofrange(
+    lua_State* L,
+    const char* functionname,
+    const char* argument,
+    double value,
+    double low,
+    double high,
+    const char* label = NULL
+)
+{
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    addexpectedprefix(&b, functionname, argument);
+    TValue bound;
+    bool haslow = low == low;
+    bool hashigh = high == high;
+    if (haslow && hashigh)
+        luaL_addstring(&b, "between ");
+    else
+        luaL_addstring(&b, haslow ? "at least " : "at most ");
+    if (haslow)
+    {
+        setnvalue(&bound, low);
+        addshownvalue(&b, &bound);
+    }
+    if (haslow && hashigh)
+        luaL_addstring(&b, " and ");
+    if (hashigh)
+    {
+        setnvalue(&bound, high);
+        addshownvalue(&b, &bound);
+    }
+    luaL_addstring(&b, ", but got ");
+    setnvalue(&bound, value);
+    addshownvalue(&b, &bound);
+    if (label)
+    {
+        luaL_addchar(&b, ' ');
+        luaL_addstring(&b, label);
+    }
+    luaL_pushresult(&b);
+    luaL_error(L, "%s", lua_tostring(L, -1));
+}
+
+// Raises `Error.UnexpectedType`: `argument` is `value`, which isn't `expected`, a type's name ("string", "'Point'
+// object"). A container is named with what it holds.
+static l_noret raiseunexpectedtype(lua_State* L, const char* functionname, const char* argument, const TValue* value, const char* expected)
+{
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    addexpectedprefix(&b, functionname, argument);
+    luaR_addarticle(&b, expected);
+    luaL_addstring(&b, ", but got ");
+    luaR_addvaluetype(&b, value);
+    luaL_pushresult(&b);
+    luaL_error(L, "%s", lua_tostring(L, -1));
+}
+
+// Raises `Error.InvalidArgument`: `argument` isn't `expected` ("not nil"), for `reason` when there's one ("a nil key")
+static l_noret raiseinvalidargument(lua_State* L, const char* functionname, const char* argument, const char* expected, const char* reason)
+{
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    addexpectedprefix(&b, functionname, argument);
+    luaL_addstring(&b, expected);
+    if (reason)
+    {
+        luaL_addstring(&b, ", but got ");
+        luaL_addstring(&b, reason);
+    }
+    luaL_pushresult(&b);
+    luaL_error(L, "%s", lua_tostring(L, -1));
+}
+
+// Raises `Error.InvalidState` with `detail` saying what's wrong
+static l_noret raiseinvalidstate(lua_State* L, const char* functionname, const char* detail)
+{
+    luaL_error(L, "%s: invalid state: %s", functionname, detail);
+}
+
+// Raises `Error.NotFound` for `value`, a key that isn't there, with `detail` after it when there's one
+static l_noret raisenotfound(lua_State* L, const char* functionname, const TValue* value, const char* detail = NULL)
+{
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    luaL_addstring(&b, functionname);
+    luaL_addstring(&b, ": ");
+    addshownvalue(&b, value);
+    luaL_addstring(&b, " was not found");
+    if (detail)
+    {
+        luaL_addstring(&b, ": ");
+        luaL_addstring(&b, detail);
+    }
+    luaL_pushresult(&b);
+    luaL_error(L, "%s", lua_tostring(L, -1));
+}
+
+// Raises that `position` isn't one of the `last` positions of a container or bundle: `Error.OutOfRange`, or
+// `Error.InvalidState` when there are none. `label` follows the position.
+static l_noret raiseposition(lua_State* L, const char* argument, double position, uint32_t last, const char* label = NULL)
+{
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+    if (last == 0)
+        raiseinvalidstate(L, functionname, "it's empty");
+    raiseoutofrange(L, functionname, argument, position, 1, double(last), label);
+}
+
+// The position at stack `idx`; raises unless it's a whole number from 1 to `last`
+static uint32_t checkposition(lua_State* L, int idx, uint32_t last)
+{
+    double position = luaL_checknumber(L, idx);
+    if (!isposition(position, last))
+        raiseposition(L, "position", position, last);
+    return uint32_t(position);
+}
+
+// Vec and VecDeque hold one type of value: the first value one gets fixes it, and a value of any other type raises.
+// nil never goes in. A type is a primitive type or an object's class.
+
+// Whether `object` has the element class `elementclass`: it's an object of the class, or of a class implementing the
+// trait. A container's element type is a trait only when `Vec.of` or `presized` gave it one.
+static bool isofclass(const LuauObject* object, const LuauClass* elementclass)
+{
+    return object->lclass == elementclass || (elementclass->istrait && luaR_implements(object->lclass, elementclass));
+}
+
+// Fixes the element type of `storage` to the type of `value`: its class, or its type tag
+static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* value)
+{
+    storage->elementtag = uint8_t(ttype(value));
+    storage->elementclass = ttisobject(value) ? objectvalue(value)->lclass : NULL;
+}
+
+// The values the `types` library gives each primitive type, as light userdata pointing at the type's entry. `v.type`
+// gives the same value for a container of that type, so `v.type == types.string` compares two pointers.
+static const char kPrimitiveTypes[LUA_T_COUNT] = {};
+
+// The names `types` gives the primitive types a container can hold. A light userdata is `lightuserdata`, apart from a
+// full userdata, since a container takes only one of the two.
+static const struct
+{
+    const char* name;
+    lua_Type tag;
+} kPrimitiveTypeNames[] = {
+    {"boolean", LUA_TBOOLEAN},
+    {"lightuserdata", LUA_TLIGHTUSERDATA},
+    {"number", LUA_TNUMBER},
+    {"vector", LUA_TVECTOR},
+    {"string", LUA_TSTRING},
+    {"table", LUA_TTABLE},
+    {"function", LUA_TFUNCTION},
+    {"userdata", LUA_TUSERDATA},
+    {"thread", LUA_TTHREAD},
+    {"buffer", LUA_TBUFFER},
+    {"class", LUA_TCLASS},
+};
+
+static void setprimitivetype(TValue* out, lua_Type tag)
+{
+    setpvalue(out, const_cast<char*>(&kPrimitiveTypes[tag]), 0);
+}
+
+// The element type of `storage` as `v.type` gives it: the class of its objects, or the primitive type's value in `types`
+static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
+{
+    switch (storage->elementtag)
+    {
+    case LUA_TOBJECT:
+        setclassvalue(L, out, storage->elementclass);
+        break;
+    default:
+        LUAU_ASSERT(storage->elementtag < LUA_T_COUNT);
+        setprimitivetype(out, lua_Type(storage->elementtag));
+        break;
+    }
+}
+
+// Whether `value` is of the element type of `storage`. It takes one compare unless the type is an object's class.
+static bool hastype(lua_State* L, const LuauStorage* storage, const TValue* value)
+{
+    return ttype(value) == storage->elementtag && (storage->elementtag != LUA_TOBJECT || isofclass(objectvalue(value), storage->elementclass));
+}
+
+// Whether a fast method can put `value` in a container with `storage`: it has the element type. Everything else goes
+// through checkelement in the C method, the first value included.
+static bool fitselement(lua_State* L, const LuauStorage* storage, const TValue* value)
+{
+    return storage && hastype(L, storage, value);
+}
+
+// Luwu bundles: the number of values a bundle of class `cls` holds, LUWU_BUNDLE_FIXED_MAX + 1 for `BigBundle`, or -1 when
+// `cls` isn't a bundle class
+static int bundleclasssize(lua_State* L, const LuauClass* cls)
+{
+    for (int size = 0; size <= LUWU_BUNDLE_FIXED_MAX + 1; size++)
+    {
+        if (builtinclass(L, LuwuBuiltinClass(LUWU_BUILTIN_BUNDLE0 + size)) == cls)
+            return size;
+    }
+    return -1;
+}
+
+// Writes "<count> value" or "<count> values"
+static void addvaluecount(luaL_Strbuf* b, int count)
+{
+    char text[32];
+    snprintf(text, sizeof(text), "%d value%s", count, count == 1 ? "" : "s");
+    luaL_addstring(b, text);
+}
+
+// Writes how an error names the element type of `storage`: "strings", "'Player' objects", "bundles of 3 values", or
+// with `plural` false "string", "'Player' object", "bundle of 3 values". Bundles are named by size: their classes are an
+// implementation detail.
+static void addelementtype(luaL_Strbuf* b, const LuauStorage* storage, bool plural)
+{
+    const char* s = plural ? "s" : "";
+    int bundlesize = storage->elementclass ? bundleclasssize(b->L, storage->elementclass) : -1;
+    if (bundlesize >= 0)
+    {
+        luaL_addstring(b, "bundle");
+        luaL_addstring(b, s);
+        luaL_addstring(b, bundlesize > LUWU_BUNDLE_FIXED_MAX ? " of more than " : " of ");
+        addvaluecount(b, bundlesize > LUWU_BUNDLE_FIXED_MAX ? LUWU_BUNDLE_FIXED_MAX : bundlesize);
+        return;
+    }
+
+    if (storage->elementclass)
+    {
+        bool trait = storage->elementclass->istrait;
+        luaL_addstring(b, trait ? "object" : "'");
+        luaL_addstring(b, trait ? s : "");
+        luaL_addstring(b, trait ? " implementing '" : "");
+        luaL_addstring(b, getstr(storage->elementclass->name));
+        luaL_addstring(b, trait ? "'" : "' object");
+        luaL_addstring(b, trait ? "" : s);
+        return;
+    }
+
+    const char* name = getstr(b->L->global->ttname[storage->elementtag]);
+    luaL_addstring(b, name);
+    if (!plural)
+        return;
+    if (strcmp(name, "userdata") == 0)
+        luaL_addstring(b, " values");
+    else if (name[strlen(name) - 1] == 's')
+        luaL_addstring(b, "es");
+    else
+        luaL_addchar(b, 's');
+}
+
+static void addtypeplural(luaL_Strbuf* b, const LuauStorage* storage)
+{
+    addelementtype(b, storage, true);
+}
+
+void luaR_addvaluetype(luaL_Strbuf* b, const TValue* value)
+{
+    int bundlesize = luaR_bundlesize(value);
+    bool container = ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    if (ttissymnone(value))
+    {
+        luaL_addstring(b, "nothing");
+    }
+    else if (ttisnil(value))
+    {
+        luaL_addstring(b, "nil");
+    }
+    else if (bundlesize >= 0)
+    {
+        luaL_addstring(b, "a bundle of ");
+        addvaluecount(b, bundlesize);
+    }
+    else if (container)
+    {
+        const LuauObject* object = objectvalue(value);
+        luaL_addstring(b, "a ");
+        luaL_addstring(b, getstr(object->lclass->name));
+        if (const LuauStorage* storage = luaR_storage(object))
+        {
+            luaL_addstring(b, " of ");
+            addtypeplural(b, storage);
+        }
+    }
+    else if (ttisobject(value))
+    {
+        char name[128];
+        snprintf(name, sizeof(name), "'%s' object", getstr(objectvalue(value)->lclass->name));
+        luaR_addarticle(b, name);
+    }
+    else
+    {
+        luaR_addarticle(b, luaT_objtypename(b->L, value));
+    }
+}
+
+// Checks `value` can be the first in `container`: anything but nil
+static void checkfirstelement(lua_State* L, LuauObject* container, const TValue* value)
+{
+    if (!ttisnil(value))
+        return;
+
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+    raiseinvalidargument(L, functionname, "value", "not nil", NULL);
+}
+
+// Checks `value`, the argument `argument` of the function `functionname`, has the element type of `storage`
+static void checkelementnamed(lua_State* L, const LuauStorage* storage, const TValue* value, const char* functionname, const char* argument)
+{
+    if (hastype(L, storage, value))
+        return;
+
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    addelementtype(&b, storage, false);
+    luaL_pushresult(&b);
+    raiseunexpectedtype(L, functionname, argument, value, lua_tostring(L, -1));
+}
+
+// Checks `value` can go in `container`, whose block is `storage`
+static void checkelement(lua_State* L, LuauObject* container, const LuauStorage* storage, const TValue* value)
+{
+    if (hastype(L, storage, value))
+        return;
+
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+    checkelementnamed(L, storage, value, functionname, "value");
+}
+
+// `__tostring`: the call that builds an equal container, `Vec(1, 2)`, or `Vec()` when it's empty. `get` reads an
+// entry by position. An entry's `__tostring` can remove the entries after it, which then print as nil.
+static int containertostring(lua_State* L, LuauObject* container, uint32_t count, lua_CFunction get)
+{
+    const char* name = getstr(container->lclass->name);
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    luaL_addstring(&b, name);
+    luaL_addchar(&b, '(');
+    for (uint32_t i = 1; i <= count; i++)
+    {
+        if (i > 1)
+            luaL_addstring(&b, ", ");
+        lua_pushcfunction(L, get, "get");
+        lua_pushvalue(L, 1);
+        lua_pushnumber(L, i);
+        lua_call(L, 2, 1);
+        luaR_addshowntop(&b);
+    }
+    luaL_addchar(&b, ')');
+    luaL_pushresult(&b);
+    return 1;
+}
+
+// Luwu bundles: a fixed number of values, each position with its own type, immutable. One class per size up to
+// LUWU_BUNDLE_FIXED_MAX (`Bundle0` to `Bundle6`), then `BigBundle` for every larger size. Code reaches them through
+// `.(...)` and `bundle.pack` rather than by name. The values are the object's members (luaR_newbundleuninit), read by
+// position: a bundle class has methods and no fields.
+
+static const char* const kBundleClassNames[LUWU_BUNDLE_FIXED_MAX + 2] = {
+    "Bundle0", "Bundle1", "Bundle2", "Bundle3", "Bundle4", "Bundle5", "Bundle6", "BigBundle",
+};
+
+static LuauClass* bundleclass(lua_State* L, int size)
+{
+    return builtinclass(L, LuwuBuiltinClass(LUWU_BUILTIN_BUNDLE0 + size));
+}
+
+// The bundle at stack `idx`; raises unless it's one
+static LuauObject* checkbundlearg(lua_State* L, int idx)
+{
+    if (luaR_bundlesize(luaA_toobject(L, idx)) < 0)
+        luaL_typeerror(L, idx, "bundle");
+    return objectvalue(luaA_toobject(L, idx));
+}
+
+// A new bundle of `size` values, pushed on the stack. Its values are unset: the caller fills all of them before anything
+// can run the collector, then seals it (luaR_sealbundle).
+static LuauObject* pushnewbundle(lua_State* L, int size, const char* what)
+{
+    luaC_threadbarrier(L);
+    luaD_checkstack(L, 1);
+    LuauObject* bundle = luaR_newbundleuninit(L, size, what);
+    setobjectvalue(L, L->top, bundle);
+    L->top++;
+    return bundle;
+}
+
+// The range of positions `first` to `last` (stack `idx` and `idx + 1`, defaulting to the whole bundle) of a bundle of
+// `size` values. It can be empty, from `n + 1` to `n`; raises when it reaches past either end.
+static void checkrange(lua_State* L, int idx, int size, int* first, int* last)
+{
+    double from = luaL_optnumber(L, idx, 1);
+    double to = luaL_optnumber(L, idx + 1, size);
+    // checked before converting, which is undefined for a number out of an int's range
+    bool firstfits = from >= 1 && from <= size + 1 && from == floor(from);
+    if (!firstfits)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseoutofrange(L, functionname, "first", from, 1, double(size + 1));
+    }
+    bool lastfits = to >= from - 1 && to <= size && to == floor(to);
+    if (!lastfits)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseoutofrange(L, functionname, "last", to, from - 1, double(size));
+    }
+    *first = int(from);
+    *last = int(to);
+}
+
+// A bundle method's receiver. Any bundle will do: `Class` is the class the method was read from, which an error names.
+template<int Class>
+static LuauObject* checkbundle(lua_State* L, const char* method)
+{
+    if (L->top > L->base && luaR_bundlesize(L->base) >= 0)
+        return objectvalue(L->base);
+    return luaR_checknativeself(L, builtinclass(L, LuwuBuiltinClass(LUWU_BUILTIN_BUNDLE0 + Class)), method);
+}
+
+// `__init` runs when code calls a bundle class it got from `class.of`. Bundles are only built by the library, which
+// gives them room for their key.
+static int bundleinit(lua_State* L)
+{
+    luaL_error(L, "build a bundle with .(...) or bundle.pack, not its class");
+}
+
+template<int Class>
+static int bundleeq(lua_State* L)
+{
+    LuauObject* bundle = checkbundle<Class>(L, "__eq");
+    // a script can call the metamethod it read from the class with one argument
+    luaL_checkany(L, 2);
+    const TValue* other = L->base + 1;
+
+    // the VM calls `__eq` even for the same object, and a bundle can hold the same nested bundle many times over
+    if (ttisobject(other) && objectvalue(other) == bundle)
+    {
+        lua_pushboolean(L, true);
+        return 1;
+    }
+
+    if (!ttisobject(other) || !luaR_isbundle(objectvalue(other)) || objectvalue(other)->numberofmembers != bundle->numberofmembers)
+    {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+
+    // comparing a bundle past the weight limit could take too long: it's only equal to itself
+    if (luaR_bundletooheavy(bundle) || luaR_bundletooheavy(objectvalue(other)))
+    {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+
+    // `__eq` can grow the stack and free the block `other` points into, but the stack still anchors both bundles
+    const TValue* left = luaR_members(bundle);
+    const TValue* right = luaR_members(objectvalue(other));
+    bool equal = true;
+    for (uint32_t i = 0; equal && i < bundle->numberofmembers; i++)
+        equal = equalobj(L, &left[i], &right[i]);
+    lua_pushboolean(L, equal);
+    return 1;
+}
+
+// `<` and `<=` compare position by position: the first pair of values that differ decides, by their own `<`. Equal
+// bundles are `<=` and not `<`. Bundles of different sizes don't compare, and neither do bundles past the weight limit.
+template<int Class, bool OrEqual>
+static int bundlecompare(lua_State* L)
+{
+    LuauObject* bundle = checkbundle<Class>(L, OrEqual ? "__le" : "__lt");
+    luaL_checkany(L, 2);
+    const TValue* other = L->base + 1;
+    bool comparable = ttisobject(other) && luaR_isbundle(objectvalue(other)) && objectvalue(other)->numberofmembers == bundle->numberofmembers;
+    if (!comparable || luaR_bundletooheavy(bundle) || luaR_bundletooheavy(objectvalue(other)))
+        luaG_ordererror(L, L->base, other, OrEqual ? TM_LE : TM_LT);
+
+    // a bundle is immutable and the stack anchors both, so pointers to their values stay valid while `<` runs Luau code
+    const TValue* left = luaR_members(bundle);
+    const TValue* right = luaR_members(objectvalue(other));
+    for (uint32_t i = 0; i < bundle->numberofmembers; i++)
+    {
+        if (!equalobj(L, &left[i], &right[i]))
+        {
+            lua_pushboolean(L, luaV_lessthan(L, &left[i], &right[i]));
+            return 1;
+        }
+    }
+
+    lua_pushboolean(L, OrEqual);
+    return 1;
+}
+
+template<int Class>
+static int bundlelen(lua_State* L)
+{
+    LuauObject* bundle = checkbundle<Class>(L, "__len");
+    lua_pushinteger(L, int(bundle->numberofmembers));
+    return 1;
+}
+
+template<int Class>
+static int bundletostring(lua_State* L)
+{
+    // the way `.(1, "x")` writes it
+    LuauObject* bundle = checkbundle<Class>(L, "__tostring");
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    luaL_addstring(&b, ".(");
+    for (uint32_t i = 0; i < bundle->numberofmembers; i++)
+    {
+        if (i > 0)
+            luaL_addstring(&b, ", ");
+        luaA_pushvalue(L, &luaR_members(bundle)[i]);
+        luaR_addshowntop(&b);
+    }
+    luaL_addchar(&b, ')');
+    luaL_pushresult(&b);
+    return 1;
+}
+
+// Every slot in order, `nil` included: a bundle's size is fixed. Starting a loop allocates nothing because `__iter` is
+// also the iterator it returns. The VM calls `__iter` with the bundle alone, and the iterator with the bundle and the
+// previous position.
+template<int Class>
+static int bundleiter(lua_State* L)
+{
+    LuauObject* bundle = checkbundle<Class>(L, "__iter");
+    if (lua_gettop(L) == 1)
+    {
+        luaA_pushvalue(L, L->ci->func);
+        lua_pushvalue(L, 1);
+        lua_pushnil(L);
+        return 3;
+    }
+
+    double position = lua_isnil(L, 2) ? 1 : luaL_checknumber(L, 2) + 1;
+    if (!isposition(position, bundle->numberofmembers))
+        return 0;
+
+    int index = int(position);
+
+    lua_pushnumber(L, position);
+    luaA_pushvalue(L, &luaR_members(bundle)[index - 1]);
+    return 2;
+}
+
+// `b:sub(i, j)` and `bundle.sub(b, i, j)`: a new bundle of positions `i` to `j`
+static int subbundle(lua_State* L, const LuauObject* bundle)
+{
+    int first, last;
+    checkrange(L, 2, int(bundle->numberofmembers), &first, &last);
+
+    LuauObject* result = pushnewbundle(L, last - first + 1, "sub");
+    for (int i = first; i <= last; i++)
+        setobj(L, &luaR_members(result)[i - first], &luaR_members(bundle)[i - 1]);
+    luaR_sealbundle(result);
+    luaC_checkGC(L);
+    return 1;
+}
+
+// `b:with(i, v)` and `bundle.with(b, i, v)`: a copy of the bundle with position `i` holding `v`
+static int withbundle(lua_State* L, const LuauObject* bundle)
+{
+    int size = int(bundle->numberofmembers);
+    uint32_t position = checkposition(L, 2, size);
+    luaL_checkany(L, 3);
+
+    LuauObject* result = pushnewbundle(L, size, "with");
+    for (int i = 0; i < size; i++)
+        setobj(L, &luaR_members(result)[i], &luaR_members(bundle)[i]);
+    setobj(L, &luaR_members(result)[position - 1], L->base + 2);
+    luaR_sealbundle(result);
+    luaC_checkGC(L);
+    return 1;
+}
+
+template<int Class>
+static int bundlesub(lua_State* L)
+{
+    return subbundle(L, checkbundle<Class>(L, "sub"));
+}
+
+template<int Class>
+static int bundlewith(lua_State* L)
+{
+    return withbundle(L, checkbundle<Class>(L, "with"));
+}
+
+// The bundle class `Class`: `Bundle0` to `Bundle6`, then `BigBundle`. Only methods: the values aren't named fields.
+template<int Class>
+static void addbundleclass(lua_State* L)
+{
+    const luaR_NativeMember members[] = {
+        {"sub", bundlesub<Class>, 0, NULL},
+        {"with", bundlewith<Class>, 0, NULL},
+        {"__eq", bundleeq<Class>, 0, NULL},
+        {"__lt", bundlecompare<Class, false>, 0, NULL},
+        {"__le", bundlecompare<Class, true>, 0, NULL},
+        {"__len", bundlelen<Class>, 0, NULL},
+        {"__iter", bundleiter<Class>, 0, NULL},
+        {"__tostring", bundletostring<Class>, 0, NULL},
+        {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE, NULL},
+    };
+
+    LuauClass* classdef = luaR_newnativeclass(L, kBundleClassNames[Class], members, int(sizeof(members) / sizeof(members[0])), bundleinit);
+    classdef->typeofname = luaS_new(L, "bundle");
+    L->global->builtinclasses[LUWU_BUILTIN_BUNDLE0 + Class] = classdef;
+    lua_pop(L, 1);
+}
+
+static void addbundleclasses(lua_State* L)
+{
+    static_assert(LUWU_BUNDLE_FIXED_MAX == 6, "add a class for each fixed size");
+    static_assert(LUWU_BUILTIN_BIGBUNDLE == LUWU_BUILTIN_BUNDLE0 + 7, "BigBundle follows the fixed sizes");
+    addbundleclass<0>(L);
+    addbundleclass<1>(L);
+    addbundleclass<2>(L);
+    addbundleclass<3>(L);
+    addbundleclass<4>(L);
+    addbundleclass<5>(L);
+    addbundleclass<6>(L);
+    addbundleclass<7>(L);
+}
+
+// `bundle.pack(...)`: a bundle of every argument, nil included
+static int bundlepack(lua_State* L)
+{
+    int size = lua_gettop(L);
+    LuauObject* bundle = pushnewbundle(L, size, "bundle.pack");
+    for (int i = 0; i < size; i++)
+        setobj(L, &luaR_members(bundle)[i], L->base + i);
+    luaR_sealbundle(bundle);
+    luaC_checkGC(L);
+    return 1;
+}
+
+// `bundle.unpack(b, i, j)`: the values at positions `i` to `j`, the whole bundle by default
+static int bundleunpack(lua_State* L)
+{
+    LuauObject* bundle = checkbundlearg(L, 1);
+    int first, last;
+    checkrange(L, 2, int(bundle->numberofmembers), &first, &last);
+
+    int count = last - first + 1;
+    luaL_checkstack(L, count, "bundle.unpack");
+    for (int i = first; i <= last; i++)
+        luaA_pushvalue(L, &luaR_members(bundle)[i - 1]);
+    return count;
+}
+
+// `bundle.concat(a, b, ...)`: one bundle of every argument's values, in order
+static int bundleconcat(lua_State* L)
+{
+    int nargs = lua_gettop(L);
+    int size = 0;
+    for (int i = 1; i <= nargs; i++)
+    {
+        size += int(checkbundlearg(L, i)->numberofmembers);
+        // checked as it grows, so the sum can't overflow
+        if (size > LUWU_BUNDLE_LIMIT)
+            break;
+    }
+
+    LuauObject* result = pushnewbundle(L, size, "bundle.concat");
+    int position = 0;
+    for (int i = 1; i <= nargs; i++)
+    {
+        const LuauObject* part = objectvalue(luaA_toobject(L, i));
+        for (uint32_t j = 0; j < part->numberofmembers; j++)
+            setobj(L, &luaR_members(result)[position++], &luaR_members(part)[j]);
+    }
+    luaR_sealbundle(result);
+    luaC_checkGC(L);
+    return 1;
+}
+
+static int bundlesubfunction(lua_State* L)
+{
+    return subbundle(L, checkbundlearg(L, 1));
+}
+
+static int bundlewithfunction(lua_State* L)
+{
+    return withbundle(L, checkbundlearg(L, 1));
+}
+
+static const luaL_Reg kBundleFunctions[] = {
+    {"pack", bundlepack},
+    {"unpack", bundleunpack},
+    {"concat", bundleconcat},
+    {"sub", bundlesubfunction},
+    {"with", bundlewithfunction},
+    {NULL, NULL},
+};
+
+static const uint16_t kPrivateField = LBC_CLASSMEMBER_PRIVATE;
+
+// OrderedMap: a map in an order the user decides. Every entry has an id that stays the same while it exists, the
+// index of its key and value. Lookups go key, id, value. The order is an array of ids and each id's position is kept
+// current, so `index` and `at` take constant time and rearranging moves only 4-byte ids.
+
+enum OrderedMapField
+{
+    OM_KEYS,      // table: entry id -> key
+    OM_VALUES,    // table: entry id -> value
+    OM_IDS,       // table: key -> entry id
+    OM_ORDER,     // buffer of uint32: position - 1 -> entry id
+    OM_POSITIONS, // buffer of uint32: entry id - 1 -> position
+    OM_FREE,      // buffer of uint32: entry ids `remove` freed, for new keys to reuse
+    OM_COUNT,     // number of entries
+    OM_FREECOUNT, // number of ids in OM_FREE
+    OM_NEXTID,    // the id a new key gets when none is free
+};
+
+// The order and position buffers start with room for this many ids
+static const uint32_t kInitialIds = 8;
+
+static LuaTable* omtable(LuauObject* map, OrderedMapField field)
+{
+    return hvalue(&luaR_members(map)[field]);
+}
+
+static uint32_t* omids(LuauObject* map, OrderedMapField field)
+{
+    return reinterpret_cast<uint32_t*>(bufvalue(&luaR_members(map)[field])->data);
+}
+
+static uint32_t omnumber(LuauObject* map, OrderedMapField field)
+{
+    return uint32_t(nvalue(&luaR_members(map)[field]));
+}
+
+static void omsetnumber(LuauObject* map, OrderedMapField field, uint32_t value)
+{
+    setnvalue(&luaR_members(map)[field], double(value));
+}
+
+static void omsettable(lua_State* L, LuauObject* map, OrderedMapField field)
+{
+    TValue table;
+    sethvalue(L, &table, luaH_new(L, 0, 0));
+    setfield(L, map, field, &table);
+}
+
+static void omsetbuffer(lua_State* L, LuauObject* map, OrderedMapField field, uint32_t ids)
+{
+    TValue buffer;
+    setbufvalue(L, &buffer, luaB_newbuffer(L, ids * sizeof(uint32_t)));
+    setfield(L, map, field, &buffer);
+}
+
+// The id buffer `field`, grown to hold at least `ids` ids
+static uint32_t* omreserve(lua_State* L, LuauObject* map, OrderedMapField field, uint32_t ids)
+{
+    Buffer* buffer = bufvalue(&luaR_members(map)[field]);
+    uint32_t capacity = buffer->len / sizeof(uint32_t);
+    if (ids <= capacity)
+        return reinterpret_cast<uint32_t*>(buffer->data);
+
+    uint32_t grown = capacity * 2 > ids ? capacity * 2 : ids;
+    if (size_t(grown) * sizeof(uint32_t) > MAX_BUFFER_SIZE)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseoutofrange(L, functionname, "count", double(ids), NAN, double(MAX_BUFFER_SIZE / sizeof(uint32_t)));
+    }
+
+    Buffer* replacement = luaB_newbuffer(L, grown * sizeof(uint32_t));
+    memcpy(replacement->data, buffer->data, buffer->len);
+
+    TValue value;
+    setbufvalue(L, &value, replacement);
+    setfield(L, map, field, &value);
+    return reinterpret_cast<uint32_t*>(replacement->data);
+}
+
+static LuauObject* checkmap(lua_State* L, const char* method)
+{
+    return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_ORDEREDMAP), method);
+}
+
+// The id of `key`, or 0 when the map doesn't have it
+static uint32_t omidof(LuauObject* map, const TValue* key)
+{
+    const TValue* id = luaH_get(omtable(map, OM_IDS), key);
+    return ttisnumber(id) ? uint32_t(nvalue(id)) : 0;
+}
+
+// The id of the key at stack `idx`; raises when the map doesn't have it
+static uint32_t omcheckid(lua_State* L, LuauObject* map, int idx)
+{
+    uint32_t id = omidof(map, L->base + idx - 1);
+    if (id == 0)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raisenotfound(L, functionname, L->base + idx - 1);
+    }
+    return id;
+}
+
+// Rewrites the positions of the entries at positions `first` to `last`
+static void omrenumber(LuauObject* map, uint32_t first, uint32_t last)
+{
+    uint32_t* order = omids(map, OM_ORDER);
+    uint32_t* positions = omids(map, OM_POSITIONS);
+    for (uint32_t position = first; position <= last; position++)
+        positions[order[position - 1] - 1] = position;
+}
+
+// What's wrong with `key` as a map key, or NULL when it can be one
+static const char* omkeyproblem(const TValue* key)
+{
+    if (ttisnil(key))
+        return "key can't be nil";
+    if (ttisnumber(key) && nvalue(key) != nvalue(key))
+        return "key can't be NaN";
+    return NULL;
+}
+
+// Gives the key at stack `idx` an id, reusing a freed one when there is one. The caller places it in the order.
+static uint32_t omnewentry(lua_State* L, LuauObject* map, int idx)
+{
+    const TValue* key = L->base + idx - 1;
+    if (const char* problem = omkeyproblem(key))
+        luaL_argerror(L, idx, problem);
+
+    uint32_t id;
+    uint32_t freecount = omnumber(map, OM_FREECOUNT);
+    if (freecount > 0)
+    {
+        id = omids(map, OM_FREE)[freecount - 1];
+        omsetnumber(map, OM_FREECOUNT, freecount - 1);
+    }
+    else
+    {
+        id = omnumber(map, OM_NEXTID);
+        omreserve(L, map, OM_POSITIONS, id);
+        omsetnumber(map, OM_NEXTID, id + 1);
+    }
+
+    LuaTable* keys = omtable(map, OM_KEYS);
+    setobj2t(L, luaH_setnum(L, keys, int(id)), key);
+    luaC_barriert(L, keys, key);
+
+    setnvalue(luaH_set(L, omtable(map, OM_IDS), key), double(id));
+    return id;
+}
+
+// Puts entry `id` at `position`, moving the entries from there on back by one
+static void omplace(lua_State* L, LuauObject* map, uint32_t id, uint32_t position)
+{
+    uint32_t count = omnumber(map, OM_COUNT);
+    uint32_t* order = omreserve(L, map, OM_ORDER, count + 1);
+    memmove(order + position, order + position - 1, (count - position + 1) * sizeof(uint32_t));
+    order[position - 1] = id;
+    omsetnumber(map, OM_COUNT, count + 1);
+    omrenumber(map, position, count + 1);
+}
+
+// Moves entry `id` to `position`; the entries in between shift by one
+static void ommove(LuauObject* map, uint32_t id, uint32_t position)
+{
+    uint32_t* order = omids(map, OM_ORDER);
+    uint32_t from = omids(map, OM_POSITIONS)[id - 1];
+    if (from < position)
+    {
+        memmove(order + from - 1, order + from, (position - from) * sizeof(uint32_t));
+        order[position - 1] = id;
+        omrenumber(map, from, position);
+    }
+    else if (from > position)
+    {
+        memmove(order + position, order + position - 1, (from - position) * sizeof(uint32_t));
+        order[position - 1] = id;
+        omrenumber(map, position, from);
+    }
+}
+
+static void omsetvalue(lua_State* L, LuauObject* map, uint32_t id, const TValue* value)
+{
+    LuaTable* values = omtable(map, OM_VALUES);
+    setobj2t(L, luaH_setnum(L, values, int(id)), value);
+    luaC_barriert(L, values, value);
+}
+
+// Sets the key at stack `idx` to the value after it. A new key goes at the end.
+static void omset(lua_State* L, LuauObject* map, int idx)
+{
+    uint32_t id = omidof(map, L->base + idx - 1);
+    if (id == 0)
+    {
+        id = omnewentry(L, map, idx);
+        omplace(L, map, id, omnumber(map, OM_COUNT) + 1);
+    }
+    omsetvalue(L, map, id, L->base + idx);
+}
+
+// Sets the entry the `.(key, value)` bundle `entry` holds, as `set` does. `describe` and `n` name where the bundle came
+// from in an error, "argument 1" or "item 1".
+static void omsetbundle(lua_State* L, LuauObject* map, const TValue* entry, const char* describe, int n)
+{
+    char argument[32];
+    snprintf(argument, sizeof(argument), "%s %d", describe, n);
+    if (!ttisobject(entry) || objectvalue(entry)->lclass != bundleclass(L, 2))
+        raiseunexpectedtype(L, "OrderedMap", argument, entry, "bundle of 2 values");
+
+    const TValue* fields = luaR_members(objectvalue(entry));
+    if (const char* problem = omkeyproblem(&fields[0]))
+        raiseinvalidargument(L, "OrderedMap", argument, "a .(key, value) bundle", problem);
+
+    luaA_pushvalue(L, &fields[0]);
+    luaA_pushvalue(L, &fields[1]);
+    omset(L, map, lua_gettop(L) - 1);
+    lua_pop(L, 2);
+}
+
+// `OrderedMap(.(k, v), ...)` and `OrderedMap({ .(k, v), ... })` add the bundles' entries in order
+static int orderedmapinit(lua_State* L)
+{
+    LuauObject* map = objectvalue(L->base);
+    omsettable(L, map, OM_KEYS);
+    omsettable(L, map, OM_VALUES);
+    omsettable(L, map, OM_IDS);
+    omsetbuffer(L, map, OM_ORDER, kInitialIds);
+    omsetbuffer(L, map, OM_POSITIONS, kInitialIds);
+    omsetbuffer(L, map, OM_FREE, 0);
+    omsetnumber(map, OM_COUNT, 0);
+    omsetnumber(map, OM_FREECOUNT, 0);
+    omsetnumber(map, OM_NEXTID, 1);
+
+    int top = lua_gettop(L);
+    if (top == 2 && lua_istable(L, 2))
+    {
+        int count = lua_objlen(L, 2);
+        for (int i = 1; i <= count; i++)
+            omsetbundle(L, map, luaH_getnum(hvalue(L->base + 1), i), "item", i);
+        return 0;
+    }
+
+    for (int idx = 2; idx <= top; idx++)
+        omsetbundle(L, map, L->base + idx - 1, "argument", idx - 1);
+    return 0;
+}
+
+static int orderedmapget(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "get");
+    uint32_t id = omidof(map, L->base + 1);
+    if (id == 0)
+        lua_pushnil(L);
+    else
+        luaA_pushvalue(L, luaH_getnum(omtable(map, OM_VALUES), int(id)));
+    return 1;
+}
+
+static int orderedmapset(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "set");
+    luaL_checkany(L, 3);
+    omset(L, map, 2);
+    return 0;
+}
+
+static int orderedmaphas(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "has");
+    lua_pushboolean(L, omidof(map, L->base + 1) != 0);
+    return 1;
+}
+
+static int orderedmapremove(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "remove");
+    uint32_t id = omidof(map, L->base + 1);
+    if (id == 0)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    LuaTable* values = omtable(map, OM_VALUES);
+    luaA_pushvalue(L, luaH_getnum(values, int(id)));
+
+    uint32_t count = omnumber(map, OM_COUNT);
+    uint32_t position = omids(map, OM_POSITIONS)[id - 1];
+    uint32_t* order = omids(map, OM_ORDER);
+    memmove(order + position - 1, order + position, (count - position) * sizeof(uint32_t));
+    omsetnumber(map, OM_COUNT, count - 1);
+    omrenumber(map, position, count - 1);
+
+    setnilvalue(luaH_setnum(L, omtable(map, OM_KEYS), int(id)));
+    setnilvalue(luaH_setnum(L, values, int(id)));
+    setnilvalue(luaH_set(L, omtable(map, OM_IDS), L->base + 1));
+
+    uint32_t freecount = omnumber(map, OM_FREECOUNT);
+    omreserve(L, map, OM_FREE, freecount + 1)[freecount] = id;
+    omsetnumber(map, OM_FREECOUNT, freecount + 1);
+    return 1;
+}
+
+static int orderedmapinsert(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "insert");
+    luaL_checkany(L, 4);
+    uint32_t id = omidof(map, L->base + 2);
+    if (id == 0)
+    {
+        uint32_t position = checkposition(L, 2, omnumber(map, OM_COUNT) + 1);
+        id = omnewentry(L, map, 3);
+        omplace(L, map, id, position);
+    }
+    else
+    {
+        ommove(map, id, checkposition(L, 2, omnumber(map, OM_COUNT)));
+    }
+    omsetvalue(L, map, id, L->base + 3);
+    return 0;
+}
+
+static int orderedmapmove(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "move");
+    uint32_t id = omcheckid(L, map, 2);
+    ommove(map, id, checkposition(L, 3, omnumber(map, OM_COUNT)));
+    return 0;
+}
+
+// movebefore and moveafter: the key at stack 2 goes right before or right after the one at stack 3
+static int ommovenext(lua_State* L, const char* method, bool after)
+{
+    LuauObject* map = checkmap(L, method);
+    uint32_t id = omcheckid(L, map, 2);
+    uint32_t* positions = omids(map, OM_POSITIONS);
+    uint32_t from = positions[id - 1];
+    uint32_t target = positions[omcheckid(L, map, 3) - 1];
+
+    if (after && from > target)
+        target++;
+    else if (!after && from < target)
+        target--;
+
+    ommove(map, id, target);
+    return 0;
+}
+
+static int orderedmapmovebefore(lua_State* L)
+{
+    return ommovenext(L, "movebefore", false);
+}
+
+static int orderedmapmoveafter(lua_State* L)
+{
+    return ommovenext(L, "moveafter", true);
+}
+
+static int orderedmapswap(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "swap");
+    uint32_t a = omcheckid(L, map, 2);
+    uint32_t b = omcheckid(L, map, 3);
+    uint32_t* positions = omids(map, OM_POSITIONS);
+    uint32_t* order = omids(map, OM_ORDER);
+    uint32_t apos = positions[a - 1];
+    uint32_t bpos = positions[b - 1];
+    order[apos - 1] = b;
+    order[bpos - 1] = a;
+    positions[a - 1] = bpos;
+    positions[b - 1] = apos;
+    return 0;
+}
+
+// Calls the comparator at stack 2 with the keys of entries `a` and `b`
+static bool omcomesbefore(lua_State* L, LuauObject* map, uint32_t a, uint32_t b)
+{
+    LuaTable* keys = omtable(map, OM_KEYS);
+    lua_pushvalue(L, 2);
+    luaA_pushvalue(L, luaH_getnum(keys, int(a)));
+    luaA_pushvalue(L, luaH_getnum(keys, int(b)));
+    lua_call(L, 2, 1);
+    bool result = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    return result;
+}
+
+// A stable bottom-up merge sort of `count` ids through `scratch`, which holds as many. It never reads outside either
+// array, whatever the comparator answers.
+static void omsortids(lua_State* L, LuauObject* map, uint32_t* ids, uint32_t* scratch, uint32_t count)
+{
+    for (uint32_t width = 1; width < count; width *= 2)
+    {
+        for (uint32_t left = 0; left < count; left += 2 * width)
+        {
+            uint32_t middle = left + width < count ? left + width : count;
+            uint32_t right = left + 2 * width < count ? left + 2 * width : count;
+            uint32_t i = left;
+            uint32_t j = middle;
+            uint32_t out = left;
+            while (i < middle && j < right)
+                scratch[out++] = omcomesbefore(L, map, ids[j], ids[i]) ? ids[j++] : ids[i++];
+            while (i < middle)
+                scratch[out++] = ids[i++];
+            while (j < right)
+                scratch[out++] = ids[j++];
+        }
+        memcpy(ids, scratch, count * sizeof(uint32_t));
+    }
+}
+
+static int orderedmapsort(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "sort");
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    uint32_t count = omnumber(map, OM_COUNT);
+
+    // The comparator can change the map, so the ids are sorted in a copy the stack keeps alive, next to the order they
+    // started in
+    Buffer* work = luaB_newbuffer(L, size_t(count) * 3 * sizeof(uint32_t));
+    luaC_threadbarrier(L);
+    setbufvalue(L, L->top, work);
+    incr_top(L);
+
+    uint32_t* ids = reinterpret_cast<uint32_t*>(work->data);
+    uint32_t* original = ids + 2 * size_t(count);
+    memcpy(ids, omids(map, OM_ORDER), count * sizeof(uint32_t));
+    memcpy(original, ids, count * sizeof(uint32_t));
+    omsortids(L, map, ids, ids + count, count);
+
+    // Writing back a permutation of ids the map no longer holds would leave stale positions behind. A comparator that
+    // adds one key and removes another keeps the count the same, so the order itself is compared.
+    bool unchanged = omnumber(map, OM_COUNT) == count && memcmp(omids(map, OM_ORDER), original, count * sizeof(uint32_t)) == 0;
+    if (!unchanged)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseinvalidstate(L, functionname, "the comparator changed the container");
+    }
+
+    memcpy(omids(map, OM_ORDER), ids, count * sizeof(uint32_t));
+    omrenumber(map, 1, count);
+    return 0;
+}
+
+static int orderedmapindex(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "index");
+    uint32_t id = omidof(map, L->base + 1);
+    if (id == 0)
+        lua_pushnil(L);
+    else
+        lua_pushnumber(L, omids(map, OM_POSITIONS)[id - 1]);
+    return 1;
+}
+
+// Pushes the key and value at `position`, or two nils when there's no entry there
+// The id of the entry at `position`, or 0 when there's none
+static uint32_t omidat(LuauObject* map, double position)
+{
+    return isposition(position, omnumber(map, OM_COUNT)) ? omids(map, OM_ORDER)[uint32_t(position) - 1] : 0;
+}
+
+static int ompushentry(lua_State* L, LuauObject* map, double position)
+{
+    uint32_t id = omidat(map, position);
+    if (id == 0)
+    {
+        lua_pushnil(L);
+        lua_pushnil(L);
+        return 2;
+    }
+
+    luaA_pushvalue(L, luaH_getnum(omtable(map, OM_KEYS), int(id)));
+    luaA_pushvalue(L, luaH_getnum(omtable(map, OM_VALUES), int(id)));
+    return 2;
+}
+
+static int orderedmapat(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "at");
+    return ompushentry(L, map, luaL_checknumber(L, 2));
+}
+
+static int orderedmaplen(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "__len");
+    lua_pushnumber(L, omnumber(map, OM_COUNT));
+    return 1;
+}
+
+// The position after the key at stack `idx`, which a loop gave last; raises when the map no longer has it
+static uint32_t omnextposition(lua_State* L, LuauObject* map, int idx)
+{
+    uint32_t id = omidof(map, L->base + idx - 1);
+    if (id == 0)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raisenotfound(L, functionname, L->base + idx - 1, "the loop's last key was removed from the OrderedMap");
+    }
+    return omids(map, OM_POSITIONS)[id - 1] + 1;
+}
+
+// The iterator `__iter` returns: given the previous key, the next key and value in order. A generic for loop doesn't
+// call it: it runs luaR_collectionnext instead.
+static int orderedmapnext(lua_State* L)
+{
+    LuauObject* map = checkmap(L, "__iter");
+    uint32_t position = lua_isnoneornil(L, 2) ? 1 : omnextposition(L, map, 2);
+    return ompushentry(L, map, double(position));
+}
+
+static int orderedmapiter(lua_State* L)
+{
+    checkmap(L, "__iter");
+    lua_pushcfunction(L, orderedmapnext, "next");
+    lua_pushvalue(L, 1);
+    lua_pushnil(L);
+    return 3;
+}
+
+// OrderedMap's fast methods (luaR_FastMethod). `set` leaves a new key to the C method, which may grow the map.
+
+static int orderedmapgetfast(lua_State* L, LuauObject* map, StkId res, StkId args, int nargs)
+{
+    if (nargs < 1)
+        return -1;
+
+    uint32_t id = omidof(map, args);
+    if (id == 0)
+        setnilvalue(res);
+    else
+        setobj2s(L, res, luaH_getnum(omtable(map, OM_VALUES), int(id)));
+    return 1;
+}
+
+static int orderedmaphasfast(lua_State* L, LuauObject* map, StkId res, StkId args, int nargs)
+{
+    if (nargs < 1)
+        return -1;
+
+    setbvalue(res, omidof(map, args) != 0);
+    return 1;
+}
+
+static int orderedmapsetfast(lua_State* L, LuauObject* map, StkId res, StkId args, int nargs)
+{
+    uint32_t id = nargs >= 2 ? omidof(map, args) : 0;
+    if (id == 0)
+        return -1;
+
+    // The key's value slot can only be written in place when the values table already has it
+    LuaTable* values = omtable(map, OM_VALUES);
+    const TValue* slot = luaH_getnum(values, int(id));
+    if (slot == luaO_nilobject)
+        return -1;
+
+    setobj2t(L, const_cast<TValue*>(slot), args + 1);
+    luaC_barriert(L, values, args + 1);
+    return 0;
+}
+
+static const luaR_NativeMember kOrderedMapMembers[] = {
+    {"keys", NULL, kPrivateField},
+    {"values", NULL, kPrivateField},
+    {"ids", NULL, kPrivateField},
+    {"order", NULL, kPrivateField},
+    {"positions", NULL, kPrivateField},
+    {"free", NULL, kPrivateField},
+    {"count", NULL, kPrivateField},
+    {"freecount", NULL, kPrivateField},
+    {"nextid", NULL, kPrivateField},
+    {"get", orderedmapget, 0, orderedmapgetfast},
+    {"set", orderedmapset, 0, orderedmapsetfast},
+    {"has", orderedmaphas, 0, orderedmaphasfast},
+    {"remove", orderedmapremove, 0},
+    {"insert", orderedmapinsert, 0},
+    {"move", orderedmapmove, 0},
+    {"movebefore", orderedmapmovebefore, 0},
+    {"moveafter", orderedmapmoveafter, 0},
+    {"swap", orderedmapswap, 0},
+    {"sort", orderedmapsort, 0},
+    {"index", orderedmapindex, 0},
+    {"at", orderedmapat, 0},
+    {"__len", orderedmaplen, 0},
+    {"__iter", orderedmapiter, 0},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
+};
+
+// Vec and VecDeque store their entries in a storage block (LuauStorage) from the first value on. Its capacity is a power
+// of two. The entry `i` places from the front (from 0) is in slot (head + i) & (capacity - 1) (luaR_storageslot): a
+// VecDeque's entries wrap around the block's end, and a Vec's start at slot 0 with head 0.
+
+// A container holds at most this many entries, as many as a table's array part
+static const uint32_t kMaxEntries = 1u << 26;
+
+// A new or cleared block has this many slots
+static const uint32_t kInitialSlots = 4;
+
+static uint32_t countof(const LuauObject* container)
+{
+    const LuauStorage* storage = luaR_storage(container);
+    return storage ? storage->count : 0;
+}
+
+// The members of a `Groups`: the container it loops over and how many entries each step gives
+static const int kGroupsContainer = 0;
+static const int kGroupsSize = 1;
+static const int kGroupsFill = 2;
+
+// The member of a `Vec` or `VecDeque` that `v.type` reads: nil until the first value fixes the element type
+static const int kTypeMember = LUAR_STORAGE_MEMBER + 1;
+
+static void setstorage(LuauObject* container, LuauStorage* storage)
+{
+    setpvalue(&luaR_members(container)[LUAR_STORAGE_MEMBER], storage, 0);
+}
+
+// `__init`'s first step: a container of `kind` without a block
+static void initstorage(LuauObject* container, LuwuStorageKind kind)
+{
+    setnilvalue(&luaR_members(container)[LUAR_STORAGE_MEMBER]);
+    container->storagekind = uint8_t(kind);
+}
+
+// The number of slots a new block needs for `size` entries: a power of two
+static uint32_t slotsfor(uint32_t size)
+{
+    uint32_t capacity = kInitialSlots;
+    while (capacity < size)
+        capacity *= 2;
+    return capacity;
+}
+
+// The entries `presized` made room for in an empty container without an element type, kept in the storage member as a
+// number until the first value makes the block. 0 for any other container.
+static uint32_t sizehint(const LuauObject* container)
+{
+    const TValue* member = &luaR_members(container)[LUAR_STORAGE_MEMBER];
+    return ttisnumber(member) ? uint32_t(nvalue(member)) : 0;
+}
+
+// An empty block of `container` with room for `size` entries of 1 << `slotshift` bytes, without an element type yet
+static LuauStorage* allocstorage(lua_State* L, LuauObject* container, uint8_t slotshift, uint32_t size)
+{
+    uint32_t capacity = slotsfor(size);
+    LuauStorage* storage = static_cast<LuauStorage*>(luaM_new_(L, luaR_storagesize(capacity, slotshift), container->memcat));
+    storage->count = 0;
+    storage->capacity = capacity;
+    storage->head = 0;
+    storage->slotshift = slotshift;
+    storage->elementenum = 0;
+    storage->padding = 0;
+    storage->views = 0;
+    storage->abandoned = 0;
+    storage->memcat = container->memcat;
+    return storage;
+}
+
+// Gives `container` the block `storage`, whose element type is set, and sets `v.type`
+static LuauStorage* setstoragetyped(lua_State* L, LuauObject* container, LuauStorage* storage)
+{
+    setstorage(container, storage);
+    if (storage->elementclass)
+        luaC_objbarrier(L, container, storage->elementclass);
+
+    TValue type;
+    elementtypeof(L, storage, &type);
+    setfield(L, container, kTypeMember, &type);
+    return storage;
+}
+
+// The block of an empty container, made for its first value, which fixes the element type
+static LuauStorage* newstorage(lua_State* L, LuauObject* container, const TValue* first)
+{
+    checkfirstelement(L, container, first);
+
+    LuauStorage* storage = allocstorage(L, container, luaR_slotshiftfor(first), sizehint(container));
+    setelementtype(L, storage, first);
+    return setstoragetyped(L, container, storage);
+}
+
+// The block of an empty container with the element type of `like`, a container's block, and room for `size` entries
+static LuauStorage* newstoragelike(lua_State* L, LuauObject* container, const LuauStorage* like, uint32_t size)
+{
+    LuauStorage* storage = allocstorage(L, container, like->slotshift, size);
+    storage->elementtag = like->elementtag;
+    storage->elementenum = like->elementenum;
+    storage->elementclass = like->elementclass;
+    return setstoragetyped(L, container, storage);
+}
+
+// Gives the block `capacity` slots, enough for every entry. The entries don't move: when the block grows,
+// the ones that wrapped around its old end move after it.
+static LuauStorage* resizestorage(lua_State* L, LuauObject* container, uint32_t capacity)
+{
+    LuauStorage* storage = luaR_storage(container);
+    uint32_t old = storage->capacity;
+    LUAU_ASSERT(capacity >= storage->count && (capacity & (capacity - 1)) == 0);
+    LUAU_ASSERT(capacity > old || storage->count == 0);
+
+    uint8_t slotshift = storage->slotshift;
+    storage = static_cast<LuauStorage*>(
+        luaM_realloc_(L, storage, luaR_storagesize(old, slotshift), luaR_storagesize(capacity, slotshift), container->memcat)
+    );
+    storage->capacity = capacity;
+    if (storage->count == 0)
+        storage->head = 0;
+    else if (storage->head + storage->count > old)
+        memcpy(luaR_slotaddress(storage, old), storage->items, size_t(storage->head + storage->count - old) << slotshift);
+
+    setstorage(container, storage);
+    return storage;
+}
+
+// The block of `container`, copied first when buffers from `buffer` share it, so the views keep the bytes they had
+// (copy-on-write). The shared block goes to the views, and the last one frees it.
+static LuauStorage* ownstorage(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage || storage->views == 0)
+        return storage;
+
+    size_t size = luaR_storagesize(storage->capacity, storage->slotshift);
+    LuauStorage* copy = static_cast<LuauStorage*>(luaM_new_(L, size, container->memcat));
+    memcpy(copy, storage, size);
+    copy->views = 0;
+    storage->abandoned = 1;
+    setstorage(container, copy);
+    return copy;
+}
+
+// The block of `container`, with room for `size` entries
+static LuauStorage* reservestorage(lua_State* L, LuauObject* container, uint32_t size)
+{
+    LuauStorage* storage = ownstorage(L, container);
+    if (size <= storage->capacity)
+        return storage;
+    if (size > kMaxEntries)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseoutofrange(L, functionname, "count", double(size), NAN, double(kMaxEntries));
+    }
+
+    uint32_t capacity = storage->capacity;
+    while (capacity < size)
+        capacity *= 2;
+    return resizestorage(L, container, capacity);
+}
+
+// Checks the value at stack `idx` can go in `container`, and returns its block with room for one more entry
+static LuauStorage* storageforone(lua_State* L, LuauObject* container, int idx)
+{
+    const TValue* value = L->base + idx - 1;
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+        return newstorage(L, container, value);
+
+    checkelement(L, container, storage, value);
+    return reservestorage(L, container, storage->count + 1);
+}
+
+// Stores `value`, which has the element type, in slot `slot` of the block of `container`
+static void storeentry(lua_State* L, LuauObject* container, LuauStorage* storage, uint32_t slot, const TValue* value)
+{
+    luaR_storagewrite(storage, slot, value);
+    luaC_barrier(L, container, value);
+}
+
+// Pushes the entry `offset` places from the front
+static void pushentry(lua_State* L, LuauStorage* storage, uint32_t offset)
+{
+    TValue entry;
+    luaR_storageread(storage, offset, &entry);
+    luaA_pushvalue(L, &entry);
+}
+
+static LuauObject* pushcopy(lua_State* L, LuauObject* container, uint32_t offset, uint32_t count);
+
+// Where the values one call adds to a container come from: the arguments from stack index `first` on (`v:push(a, b)`),
+// the items of the list at `first` (`v:extend(items)`), or the entries of the container at `first` (`v:extend(other)`)
+enum EntrySource
+{
+    ENTRIES_ARGUMENTS,
+    ENTRIES_LIST,
+    ENTRIES_CONTAINER,
+};
+
+struct NewEntries
+{
+    int first;
+    EntrySource source;
+    int count;
+};
+
+static NewEntries argumententries(lua_State* L, int first)
+{
+    return {first, ENTRIES_ARGUMENTS, lua_gettop(L) - first + 1};
+}
+
+static NewEntries listentries(lua_State* L, LuauObject* container, const char* method, int idx)
+{
+    const TValue* items = L->base + idx - 1;
+    bool fromcontainer = ttisobject(items) && (objectvalue(items)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    if (fromcontainer)
+    {
+        // A container added to itself is read from a copy, since adding moves its entries
+        LuauObject* source = objectvalue(items);
+        if (source == container)
+        {
+            pushcopy(L, source, 0, countof(source));
+            lua_replace(L, idx);
+        }
+        return {idx, ENTRIES_CONTAINER, int(countof(objectvalue(L->base + idx - 1)))};
+    }
+
+    if (!lua_istable(L, idx))
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseunexpectedtype(L, functionname, "items", items, "list or container");
+    }
+    return {idx, ENTRIES_LIST, lua_objlen(L, idx)};
+}
+
+// The entries of the container at stack `idx`, for the methods that compare against or splice in a run of entries. It must
+// be a container of the same class as `container`: a list or a container of the other class raises.
+static NewEntries sameclassentries(lua_State* L, LuauObject* container, int idx)
+{
+    const TValue* value = idx <= lua_gettop(L) ? L->base + idx - 1 : luaO_nilobject;
+    bool sameclass = ttisobject(value) && objectvalue(value)->lclass == container->lclass;
+    if (!sameclass)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseunexpectedtype(L, functionname, "items", value, getstr(container->lclass->name));
+    }
+    return listentries(L, container, runningname(L), idx);
+}
+
+// Copies the `i`th value of `entries`, from 0, to `out`
+static void newentry(lua_State* L, const NewEntries& entries, int i, TValue* out)
+{
+    const TValue* first = L->base + entries.first - 1;
+    switch (entries.source)
+    {
+    case ENTRIES_ARGUMENTS:
+        setobj(L, out, first + i);
+        break;
+    case ENTRIES_LIST:
+    {
+        // a list's items are usually all in its array part, which is read directly
+        LuaTable* list = hvalue(first);
+        const TValue* item = unsigned(i) < unsigned(list->sizearray) ? &list->array[i] : luaH_getnum(list, i + 1);
+        setobj(L, out, item);
+        break;
+    }
+    case ENTRIES_CONTAINER:
+        luaR_storageread(luaR_storage(objectvalue(first)), uint32_t(i), out);
+        break;
+    }
+}
+
+// The items `entries` reads when they're all in a list's array part, or NULL
+static const TValue* arrayitems(lua_State* L, const NewEntries& entries)
+{
+    if (entries.source != ENTRIES_LIST)
+        return NULL;
+
+    LuaTable* list = hvalue(L->base + entries.first - 1);
+    return entries.count <= list->sizearray ? list->array : NULL;
+}
+
+// Checks every value of `entries` can go in `container` before any goes in, and returns its block with room for all of
+// them
+static LuauStorage* storageforall(lua_State* L, LuauObject* container, const NewEntries& entries)
+{
+    TValue entry;
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+    {
+        newentry(L, entries, 0, &entry);
+        storage = newstorage(L, container, &entry);
+    }
+
+    // A list's array part is checked by tag alone, and only an item with another tag goes through checkelement, which
+    // raises unless the element type takes it anyway
+    const TValue* items = arrayitems(L, entries);
+    if (items && storage->elementtag != LUA_TOBJECT)
+    {
+        for (int i = 0; i < entries.count; i++)
+        {
+            if (ttype(&items[i]) != storage->elementtag)
+                checkelement(L, container, storage, &items[i]);
+        }
+    }
+    else
+    {
+        for (int i = 0; i < entries.count; i++)
+        {
+            newentry(L, entries, i, &entry);
+            checkelement(L, container, storage, &entry);
+        }
+    }
+    return reservestorage(L, container, storage->count + uint32_t(entries.count));
+}
+
+// Adds the `n` items of a list's array part after the last entry, in one pass: each is checked and written past the
+// count, which only goes up once all of them are in, so an item that raises leaves the container as it was
+static void addarrayback(lua_State* L, LuauObject* container, const TValue* items, int n)
+{
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+        newstorage(L, container, &items[0]);
+    storage = reservestorage(L, container, luaR_storage(container)->count + uint32_t(n));
+
+    uint32_t count = storage->count;
+    for (int i = 0; i < n; i++)
+    {
+        if (ttype(&items[i]) != storage->elementtag)
+            checkelement(L, container, storage, &items[i]);
+        storeentry(L, container, storage, luaR_storageslot(storage, count + uint32_t(i)), &items[i]);
+    }
+    storage->count = count + uint32_t(n);
+}
+
+// Whether every entry of a block of `source`'s element type has `storage`'s, so copying needs no checks
+static bool sameelementtype(const LuauStorage* storage, const LuauStorage* source)
+{
+    bool sametype = storage->elementtag == source->elementtag && storage->elementenum == source->elementenum;
+    return sametype && storage->elementclass == source->elementclass && storage->slotshift == source->slotshift;
+}
+
+// Adds the `n` entries of `source`, a block with the element type of `container`'s or of an empty container without one,
+// after the last entry
+static void addsametypeback(lua_State* L, LuauObject* container, LuauStorage* source, int n)
+{
+    if (!luaR_storage(container))
+        newstoragelike(L, container, source, uint32_t(n));
+    LuauStorage* storage = reservestorage(L, container, luaR_storage(container)->count + uint32_t(n));
+
+    uint32_t count = storage->count;
+    for (int i = 0; i < n; i++)
+    {
+        TValue entry;
+        luaR_storageread(source, uint32_t(i), &entry);
+        storeentry(L, container, storage, luaR_storageslot(storage, count + uint32_t(i)), &entry);
+    }
+    storage->count = count + uint32_t(n);
+}
+
+// Adds `entries` after the last entry, in order
+static void addback(lua_State* L, LuauObject* container, const NewEntries& entries)
+{
+    if (entries.count == 0)
+        return;
+
+    LuauStorage* source = entries.source == ENTRIES_CONTAINER ? luaR_storage(objectvalue(L->base + entries.first - 1)) : NULL;
+    bool copyable = source && (!luaR_storage(container) || sameelementtype(luaR_storage(container), source));
+    if (copyable)
+    {
+        addsametypeback(L, container, source, entries.count);
+        return;
+    }
+
+    const TValue* items = arrayitems(L, entries);
+    bool primitive = !luaR_storage(container) || luaR_storage(container)->elementtag != LUA_TOBJECT;
+    if (items && primitive && ttype(&items[0]) != LUA_TOBJECT)
+    {
+        addarrayback(L, container, items, entries.count);
+        return;
+    }
+
+    LuauStorage* storage = storageforall(L, container, entries);
+
+    for (int i = 0; i < entries.count; i++)
+    {
+        TValue entry;
+        newentry(L, entries, i, &entry);
+        storeentry(L, container, storage, luaR_storageslot(storage, storage->count), &entry);
+        storage->count++;
+    }
+}
+
+// Adds `entries` before the first entry, in order: the first of them becomes the front
+static void addfront(lua_State* L, LuauObject* container, const NewEntries& entries)
+{
+    if (entries.count == 0)
+        return;
+
+    LuauStorage* storage = storageforall(L, container, entries);
+    for (int i = entries.count - 1; i >= 0; i--)
+    {
+        TValue entry;
+        newentry(L, entries, i, &entry);
+        storage->head = (storage->head - 1) & (storage->capacity - 1);
+        storeentry(L, container, storage, luaR_storageslot(storage, 0), &entry);
+        storage->count++;
+    }
+}
+
+// Empties `container` without changing its element type, and shrinks a grown block back
+static void clearstorage(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = ownstorage(L, container);
+    if (!storage)
+        return;
+
+    storage->count = 0;
+    storage->head = 0;
+    if (storage->capacity > kInitialSlots)
+        resizestorage(L, container, kInitialSlots);
+}
+
+// Pushes the entry at `position` (from 1 at the front), or nil when there's none
+static int pushentryat(lua_State* L, LuauObject* container, double position)
+{
+    if (isposition(position, countof(container)))
+        pushentry(L, luaR_storage(container), uint32_t(position) - 1);
+    else
+        lua_pushnil(L);
+    return 1;
+}
+
+// `at` of a Vec or VecDeque: pushes the entry at the position at stack 2, and raises when there's none
+static int pushentryorraise(lua_State* L, LuauObject* container)
+{
+    double position = luaL_checknumber(L, 2);
+    uint32_t count = countof(container);
+    if (!isposition(position, count))
+        raiseposition(L, "position", position, count, "(get gives nil instead of raising)");
+    return pushentryat(L, container, position);
+}
+
+// `popback` of a Vec or VecDeque: takes the last entry, or nil when there's none
+static int popback(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage || storage->count == 0)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    pushentry(L, storage, storage->count - 1);
+    storage->count--;
+    return 1;
+}
+
+// The iterator `__iter` returns: given the previous position, the next position and its entry. A generic for loop
+// doesn't call it: it steps with luaR_storagenext instead.
+static int containernext(lua_State* L, LuauObject* container)
+{
+    double position = lua_isnoneornil(L, 2) ? 1 : luaL_checknumber(L, 2) + 1;
+    if (!isposition(position, countof(container)))
+        return 0;
+
+    lua_pushnumber(L, position);
+    return 1 + pushentryat(L, container, position);
+}
+
+// Writes the entry at `position` (from 1 at the front) to `res`, or nil when there's none, for a fast method
+static int entryatfast(lua_State* L, LuauObject* container, double position, StkId res)
+{
+    if (!isposition(position, countof(container)))
+    {
+        setnilvalue(res);
+        return 1;
+    }
+
+    luaR_storageread(luaR_storage(container), uint32_t(position) - 1, res);
+    return 1;
+}
+
+// Whether a fast method can add the one value in `args` to `container`: it has the element type, and there's room without
+// growing. Pushing several values goes through the C method.
+static bool fitsonemore(lua_State* L, LuauObject* container, StkId args, int nargs)
+{
+    const LuauStorage* storage = luaR_storage(container);
+    return nargs == 1 && fitselement(L, storage, args) && storage->count < storage->capacity && storage->views == 0;
+}
+
+// Whether a fast method can store `args + 1` at the position `args`
+static bool fitsset(lua_State* L, LuauObject* container, StkId args, int nargs)
+{
+    return nargs >= 2 && ttisnumber(args) && isposition(nvalue(args), countof(container)) &&
+           fitselement(L, luaR_storage(container), args + 1) && luaR_storage(container)->views == 0;
+}
+
+// Raises that `method` needs a container of `wanted` ("strings or numbers") and not of the element type of `storage`
+static l_noret needselementtype(
+    lua_State* L,
+    LuauObject* container,
+    const LuauStorage* storage,
+    const char* method,
+    const char* wanted
+)
+{
+    char functionname[96];
+    snprintf(functionname, sizeof(functionname), "%s:%s", getstr(container->lclass->name), method);
+    char expected[128];
+    snprintf(expected, sizeof(expected), "%s of %s", getstr(container->lclass->name), wanted);
+    TValue self;
+    setobjectvalue(L, &self, container);
+    raiseunexpectedtype(L, functionname, "self", &self, expected);
+}
+
+// Raises unless `position`, the argument `argument`, is a whole number from 1 to `count`
+static void checkconcatposition(lua_State* L, const char* argument, double position, uint32_t count)
+{
+    if (!isposition(position, count))
+        raiseposition(L, argument, position, count);
+}
+
+// Calls `visit(slot, n)` with each run of `n` slots from `slot` that holds the entries from position `first` to `last`
+// (from 1): one run, or two when the ring wraps around the block's end
+template<typename Visit>
+static void eachrun(const LuauStorage* storage, uint32_t first, uint32_t last, Visit visit)
+{
+    uint32_t count = last - first + 1;
+    if (count == 0)
+        return;
+
+    uint32_t start = luaR_storageslot(storage, first - 1);
+    uint32_t run = count < storage->capacity - start ? count : storage->capacity - start;
+    visit(start, run);
+    if (count > run)
+        visit(0u, count - run);
+}
+
+// Calls `visit` with each string from position `first` to `last` (from 1) of a block of strings
+template<typename Visit>
+static void eachstring(LuauStorage* storage, uint32_t first, uint32_t last, Visit visit)
+{
+    eachrun(
+        storage,
+        first,
+        last,
+        [&](uint32_t start, uint32_t n)
+        {
+            for (uint32_t slot = start; slot < start + n; slot++)
+                visit(luaR_slotstring(storage, slot));
+        }
+    );
+}
+
+// The size of the strings from position `first` to `last` of a block of strings joined with `seplen` bytes between them
+static size_t joinedsize(LuauStorage* storage, uint32_t first, uint32_t last, size_t seplen)
+{
+    size_t size = seplen * (last - first);
+    eachstring(
+        storage,
+        first,
+        last,
+        [&](TString* entry)
+        {
+            size += entry->len;
+        }
+    );
+    return size;
+}
+
+// Writes the strings from position `first` to `last` of a block of strings to `out`, with `sep` between them. `out`
+// has joinedsize bytes, and nothing may allocate while this runs, so the strings stay where they are.
+static void joinstrings(
+    LuauStorage* storage,
+    uint32_t first,
+    uint32_t last,
+    const char* sep,
+    size_t seplen,
+    char* out
+)
+{
+    bool separate = false;
+    eachstring(
+        storage,
+        first,
+        last,
+        [&](TString* entry)
+        {
+            if (separate)
+            {
+                memcpy(out, sep, seplen);
+                out += seplen;
+            }
+            separate = seplen > 0;
+            memcpy(out, getstr(entry), entry->len);
+            out += entry->len;
+        }
+    );
+}
+
+// `v:concat(sep, i, j)`, like `table.concat`: the entries from position `i` (1) to `j` (the last) as one string, with
+// `sep` ("") between them. Strings are measured first and copied into one allocation of the exact size. Numbers are
+// formatted as `tostring` formats them.
+static int containerconcat(lua_State* L, LuauObject* container)
+{
+    size_t seplen = 0;
+    const char* sep = luaL_optlstring(L, 2, "", &seplen);
+    LuauStorage* storage = luaR_storage(container);
+    uint32_t count = storage ? storage->count : 0;
+    double i = luaL_optnumber(L, 3, 1);
+    double j = luaL_optnumber(L, 4, count);
+    if (i > j)
+    {
+        lua_pushliteral(L, "");
+        return 1;
+    }
+
+    checkconcatposition(L, "first", i, count);
+    checkconcatposition(L, "last", j, count);
+    uint32_t first = uint32_t(i);
+    uint32_t last = uint32_t(j);
+
+    const bool payloads = storage->slotshift == LUAR_SLOT_PAYLOAD;
+    if (!payloads)
+        needselementtype(L, container, storage, "concat", "strings or numbers");
+
+    luaL_Strbuf b;
+    if (storage->elementtag == LUA_TNUMBER)
+    {
+        luaL_buffinit(L, &b);
+        for (uint32_t position = first; position <= last; position++)
+        {
+            if (position > first)
+                luaL_addlstring(&b, sep, seplen);
+
+            TValue entry;
+            luaR_storageread(storage, position - 1, &entry);
+            char text[LUAI_MAXNUM2STR];
+            char* end = luai_num2str(text, nvalue(&entry));
+            luaL_addlstring(&b, text, end - text);
+        }
+        luaL_pushresult(&b);
+        return 1;
+    }
+
+    size_t size = joinedsize(storage, first, last, seplen);
+    joinstrings(storage, first, last, sep, seplen, luaL_buffinitsize(L, &b, size));
+    luaL_pushresultsize(&b, size);
+    return 1;
+}
+
+// Lets go of a buffer's share of the block `buffer` made it a view of
+static void releaseview(lua_State* L, void* data, size_t size, void* userdata)
+{
+    LuauStorage* storage = static_cast<LuauStorage*>(userdata);
+    LUAU_ASSERT(storage->views > 0);
+    storage->views--;
+    if (storage->views == 0 && storage->abandoned)
+        luaM_free_(L, storage, luaR_storagesize(storage->capacity, storage->slotshift), storage->memcat);
+}
+
+// Pushes a frozen buffer over `size` bytes at `data` that it doesn't own, with `release` run when it's collected. The
+// embedder API (lua_newexternalbuffer) has its own flag, which this doesn't need.
+static void pushview(lua_State* L, size_t size, void* data, void* userdata, lua_BufferFree release)
+{
+    luaC_threadbarrier(L);
+    Buffer* view = luaB_newexternalbuffer(L, size, data, userdata, release, LUA_BHOST_IMMUTABLE);
+    setbufvalue(L, L->top, view);
+    incr_top(L);
+}
+
+// `v:buffer(i, j)`: the bytes of the entries from position `i` (1) to `j` (the last), with `sub`'s rules for the range.
+// A container of numbers gives a frozen view of their 8-byte doubles without copying them, and copies its block on its
+// next change instead (ownstorage). A container of strings gives a new buffer holding their bytes one after another.
+static int containerbuffer(lua_State* L, LuauObject* container)
+{
+    int first, last;
+    checkrange(L, 2, int(countof(container)), &first, &last);
+
+    // before the view count goes up, so nothing can raise between that and the view taking its share
+    luaC_checkGC(L);
+
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+    {
+        // a buffer's data is never NULL: lua_tobuffer reads NULL as "not a buffer"
+        static char empty[1];
+        pushview(L, 0, empty, NULL, NULL);
+        return 1;
+    }
+
+    if (storage->slotshift != LUAR_SLOT_PAYLOAD)
+        needselementtype(L, container, storage, "buffer", "numbers or strings");
+
+    // The buffer is allocated before the strings are copied into it, so nothing moves them
+    if (storage->elementtag == LUA_TSTRING)
+    {
+        size_t size = joinedsize(storage, uint32_t(first), uint32_t(last), 0);
+        char* out = static_cast<char*>(lua_newbuffer(L, size));
+        joinstrings(storage, uint32_t(first), uint32_t(last), "", 0, out);
+        return 1;
+    }
+
+    // A ring that wraps around the block's end is turned so its entries are one run
+    if (storage->head + storage->count > storage->capacity)
+    {
+        storage = ownstorage(L, container);
+        char* items = reinterpret_cast<char*>(storage->items);
+        std::rotate(items, luaR_slotaddress(storage, storage->head), luaR_slotaddress(storage, storage->capacity));
+        storage->head = 0;
+    }
+
+    // a failed allocation releases the share through releaseview
+    // the entries are one run from the head now, so the range's bytes are too
+    storage->views++;
+    char* data = luaR_slotaddress(storage, storage->head) + (size_t(first - 1) << storage->slotshift);
+    size_t size = size_t(last - first + 1) << storage->slotshift;
+    pushview(L, size, data, storage, releaseview);
+    return 1;
+}
+
+// An element type given as a value (`Vec.of(types.string)`): a primitive's tag, or LUA_TOBJECT and a class or trait
+struct GivenType
+{
+    uint8_t tag;
+    LuauClass* elementclass;
+};
+
+// The element type the value at stack `idx` names: a value of `types`, a class or a trait. `method` names the function
+// taking it in the error.
+static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass, const char* method)
+{
+    const TValue* value = L->base + idx - 1;
+    if (ttisclass(value))
+        return {LUA_TOBJECT, classvalue(value)};
+
+    for (const auto& type : kPrimitiveTypeNames)
+    {
+        bool named = ttislightuserdata(value) && pvalue(value) == &kPrimitiveTypes[type.tag];
+        if (named)
+            return {uint8_t(type.tag), NULL};
+    }
+
+    char functionname[96];
+    snprintf(functionname, sizeof(functionname), "%s.%s", getstr(containerclass->name), method);
+    raiseunexpectedtype(L, functionname, "type", value, "type from 'types', a class or a trait");
+}
+
+// The block of an empty container with the element type `type` and room for `size` entries
+static LuauStorage* newtypedstorage(lua_State* L, LuauObject* container, GivenType type, uint32_t size)
+{
+    LuauStorage* storage = allocstorage(L, container, luaR_slotshiftfortag(type.tag), size);
+    storage->elementtag = type.tag;
+    storage->elementclass = type.elementclass;
+    return setstoragetyped(L, container, storage);
+}
+
+// Pushes a new empty object of the container class `containerclass`
+static LuauObject* pushnewcontainer(lua_State* L, LuauClass* containerclass)
+{
+    setclassvalue(L, L->top, containerclass);
+    incr_top(L);
+    lua_call(L, 0, 1);
+    return objectvalue(L->top - 1);
+}
+
+// Pushes a new container of the class and element type of `container`, holding its `count` entries from `offset` places
+// from the front
+static LuauObject* pushcopy(lua_State* L, LuauObject* container, uint32_t offset, uint32_t count)
+{
+    LuauObject* result = pushnewcontainer(L, container->lclass);
+    const LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+        return result;
+
+    LuauStorage* copy = newstoragelike(L, result, storage, count);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        TValue entry;
+        luaR_storageread(luaR_storage(container), offset + i, &entry);
+        storeentry(L, result, copy, i, &entry);
+    }
+    copy->count = count;
+    return result;
+}
+
+// The size at stack `idx` for `presized` and `resize`, which `functionname` names: a whole number from 0 to kMaxEntries
+static uint32_t checksize(lua_State* L, int idx, const char* functionname)
+{
+    double size = luaL_checknumber(L, idx);
+    if (size != floor(size) || size < 0 || size > double(kMaxEntries))
+        raiseoutofrange(L, functionname, "size", size, 0, double(kMaxEntries));
+    return uint32_t(size);
+}
+
+// `Vec.of(t, ...)` and `VecDeque.of(t, ...)`: a container whose element type is `t`, a value of `types`, a class or a
+// trait, holding the values after it. A trait takes objects of every class implementing it.
+template<LuwuBuiltinClass Kind>
+static int containerof(lua_State* L)
+{
+    LuauClass* containerclass = builtinclass(L, Kind);
+    GivenType type = checkgiventype(L, 1, containerclass, "of");
+    int count = lua_gettop(L) - 1;
+    LuauObject* container = pushnewcontainer(L, containerclass);
+    newtypedstorage(L, container, type, uint32_t(count));
+    addback(L, container, {2, ENTRIES_ARGUMENTS, count});
+    return 1;
+}
+
+// `Vec.presized(size, initial, t)` and `VecDeque.presized(...)`: a container with room for `size` entries. With
+// `initial`, it holds `size` copies of it, as `table.create` does. With `t`, its element type is `t` (see `of`). With
+// neither, the first value fixes the element type as usual.
+template<LuwuBuiltinClass Kind>
+static int containerpresized(lua_State* L)
+{
+    LuauClass* containerclass = builtinclass(L, Kind);
+    char functionname[96];
+    snprintf(functionname, sizeof(functionname), "%s.presized", getstr(containerclass->name));
+    uint32_t size = checksize(L, 1, functionname);
+    bool filled = !lua_isnoneornil(L, 2);
+    bool typed = !lua_isnoneornil(L, 3);
+    lua_settop(L, 3);
+    LuauObject* container = pushnewcontainer(L, containerclass);
+
+    if (!filled && !typed)
+    {
+        setnvalue(&luaR_members(container)[LUAR_STORAGE_MEMBER], double(size));
+        return 1;
+    }
+
+    LuauStorage* storage = NULL;
+    if (typed)
+    {
+        storage = newtypedstorage(L, container, checkgiventype(L, 3, containerclass, "presized"), size);
+        if (filled)
+            checkelementnamed(L, storage, L->base + 1, functionname, "initial");
+    }
+    else
+    {
+        setnvalue(&luaR_members(container)[LUAR_STORAGE_MEMBER], double(size));
+        storage = newstorage(L, container, L->base + 1);
+    }
+
+    if (!filled)
+        return 1;
+
+    for (uint32_t i = 0; i < size; i++)
+        storeentry(L, container, storage, i, L->base + 1);
+    storage->count = size;
+    return 1;
+}
+
+// `v:sub(i, j)`: a new container of the same class and element type holding the entries from position `i` to `j` (the
+// last). `j` may be `i - 1` for an empty one, as with bundles. `i` is required: `clone` copies the whole container.
+static int containersub(lua_State* L, LuauObject* container)
+{
+    lua_settop(L, 3);
+    if (lua_isnil(L, 2))
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseunexpectedtype(L, functionname, "first", L->base + 1, "number");
+    }
+
+    LuauStorage* storage = luaR_storage(container);
+    int first, last;
+    checkrange(L, 2, int(storage ? storage->count : 0), &first, &last);
+    lua_settop(L, 1);
+    pushcopy(L, container, uint32_t(first - 1), uint32_t(last - first + 1));
+    return 1;
+}
+
+// The number of slots from the one holding the entry `offset` places from the front to the block's end
+static uint32_t slotstoend(const LuauStorage* storage, uint32_t offset)
+{
+    return storage->capacity - luaR_storageslot(storage, offset);
+}
+
+// Moves `count` entries from `from` places from the front to `to` places from the front. Each step moves the longest run
+// that wraps around the block's end on neither side, so a Vec moves in one memmove and a ring in at most three. The
+// runs go front to back when moving toward the front and back to front otherwise, so overlapping entries are read before
+// they're overwritten.
+static void moveentries(LuauStorage* storage, uint32_t from, uint32_t to, uint32_t count)
+{
+    bool forward = to < from;
+    uint32_t done = 0;
+    while (done < count)
+    {
+        uint32_t left = count - done;
+        uint32_t run = left;
+        if (forward)
+        {
+            run = std::min(run, std::min(slotstoend(storage, from + done), slotstoend(storage, to + done)));
+            memmove(
+                luaR_slotaddress(storage, luaR_storageslot(storage, to + done)),
+                luaR_slotaddress(storage, luaR_storageslot(storage, from + done)),
+                size_t(run) << storage->slotshift
+            );
+        }
+        else
+        {
+            // the run ends at the last entry not yet moved, and starts no earlier than the slot 0 either side wraps to
+            uint32_t lastfrom = luaR_storageslot(storage, from + left - 1);
+            uint32_t lastto = luaR_storageslot(storage, to + left - 1);
+            run = std::min(run, std::min(lastfrom, lastto) + 1);
+            memmove(
+                luaR_slotaddress(storage, lastto + 1 - run),
+                luaR_slotaddress(storage, lastfrom + 1 - run),
+                size_t(run) << storage->slotshift
+            );
+        }
+        done += run;
+    }
+}
+
+// Removes the `n` entries `start` places from the front. A `VecDeque` moves whichever side of them is shorter; a `Vec`
+// keeps its head at slot 0, so it moves the entries after them.
+static void removeentries(LuauObject* container, LuauStorage* storage, uint32_t start, uint32_t n)
+{
+    uint32_t after = storage->count - start - n;
+    bool movefront = container->storagekind == LUAR_STORAGE_RING && start < after;
+    if (movefront)
+    {
+        moveentries(storage, 0, n, start);
+        storage->head = (storage->head + n) & (storage->capacity - 1);
+    }
+    else
+    {
+        moveentries(storage, start + n, start, after);
+    }
+    storage->count -= n;
+}
+
+// Makes room for `n` entries `start` places from the front, which the caller then stores, moving the shorter side as
+// removeentries does. The block must have room for them.
+static void openentries(LuauObject* container, LuauStorage* storage, uint32_t start, uint32_t n)
+{
+    LUAU_ASSERT(storage->count + n <= storage->capacity);
+    uint32_t after = storage->count - start;
+    bool movefront = container->storagekind == LUAR_STORAGE_RING && start < after;
+    if (movefront)
+    {
+        storage->head = (storage->head - n) & (storage->capacity - 1);
+        moveentries(storage, n, 0, start);
+    }
+    else
+    {
+        moveentries(storage, start, start + n, after);
+    }
+    storage->count += n;
+}
+
+// Stores `entries` from `offset` places from the front on, over slots the caller opened or is replacing. `storage` has
+// the element type and room for them (storageforall).
+static void storeentries(lua_State* L, LuauObject* container, LuauStorage* storage, uint32_t offset, const NewEntries& entries)
+{
+    for (int i = 0; i < entries.count; i++)
+    {
+        TValue entry;
+        newentry(L, entries, i, &entry);
+        storeentry(L, container, storage, luaR_storageslot(storage, offset + uint32_t(i)), &entry);
+    }
+}
+
+// Adds `entries` at `position`, from 1 to one past the last entry, in order
+static void insertentries(lua_State* L, LuauObject* container, uint32_t position, const NewEntries& entries)
+{
+    if (entries.count == 0)
+        return;
+
+    LuauStorage* storage = storageforall(L, container, entries);
+    openentries(container, storage, position - 1, uint32_t(entries.count));
+    storeentries(L, container, storage, position - 1, entries);
+}
+
+// `v:insert(position, ...)`: the values go in at `position`, from 1 to one past the last entry, in order. The position is
+// required: there is no `table.insert(t, value)` form.
+static int containerinsert(lua_State* L, LuauObject* container)
+{
+    luaL_checkany(L, 3);
+    uint32_t position = checkposition(L, 2, countof(container) + 1);
+    insertentries(L, container, position, argumententries(L, 3));
+    return 0;
+}
+
+// `v:extend(items)`: the entries of `items`, a container of the same class, go after the last entry
+static int containerextend(lua_State* L, LuauObject* container)
+{
+    addback(L, container, sameclassentries(L, container, 2));
+    return 0;
+}
+
+// `v:remove(i, j)`: removes the entries from position `i` to `j` in one move, with `sub`'s rules for the range. Without
+// `j`, removes and returns the entry at `i`, which must be one of the entries. A range gives nothing back: `drain` gives
+// the removed entries. There is no `table.remove(t)` form that takes the last entry; that's `pop`.
+static int containerremove(lua_State* L, LuauObject* container)
+{
+    if (lua_isnoneornil(L, 3))
+    {
+        uint32_t position = checkposition(L, 2, countof(container));
+        LuauStorage* storage = ownstorage(L, container);
+        pushentry(L, storage, position - 1);
+        removeentries(container, storage, position - 1, 1);
+        return 1;
+    }
+
+    luaL_checknumber(L, 2);
+    int first, last;
+    checkrange(L, 2, int(countof(container)), &first, &last);
+    if (last >= first)
+        removeentries(container, ownstorage(L, container), uint32_t(first - 1), uint32_t(last - first + 1));
+    return 0;
+}
+
+// `v:absorb(items, position)`: moves the items of `items`, a table's list or a container of the same class, after the
+// last entry, or in before `position` (from 1 to one past the last entry), and then empties `items`. Nothing moves when
+// an item has the wrong type or `items` is a frozen table. A container can't absorb itself.
+static int containerabsorb(lua_State* L, LuauObject* container)
+{
+    lua_settop(L, 3);
+    const TValue* items = L->base + 1;
+    bool istable = lua_istable(L, 2);
+    bool sameclass = ttisobject(items) && objectvalue(items)->lclass == container->lclass;
+    if (!istable && !sameclass)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        char expected[64];
+        snprintf(expected, sizeof(expected), "table or %s", getstr(container->lclass->name));
+        raiseunexpectedtype(L, functionname, "items", items, expected);
+    }
+    if (sameclass && objectvalue(items) == container)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        const char* name = getstr(container->lclass->name);
+        char expected[160];
+        snprintf(expected, sizeof(expected), "a different %s, but found Nyla chasing her own tail: a %s cannot absorb itself", name, name);
+        raiseinvalidargument(L, functionname, "items", expected, NULL);
+    }
+    if (istable && hvalue(items)->readonly)
+        luaG_readonlyerror(L);
+
+    NewEntries entries = listentries(L, container, "absorb", 2);
+    if (lua_isnoneornil(L, 3))
+        addback(L, container, entries);
+    else
+        insertentries(L, container, checkposition(L, 3, countof(container) + 1), entries);
+
+    if (istable)
+        luaH_clear(hvalue(L->base + 1));
+    else
+        clearstorage(L, objectvalue(L->base + 1));
+    return 0;
+}
+
+// `v:splice(items, i, j)`: replaces the entries from position `i` to `j` with the entries of `items`, a container of
+// the same class, moving the entries after them once, with `sub`'s rules for the range. Without `j`, the entries go in before
+// position `i` (from 1 to one past the last entry) and none are replaced.
+static int containersplice(lua_State* L, LuauObject* container)
+{
+    luaL_checknumber(L, 3);
+    int first, last;
+    if (lua_isnoneornil(L, 4))
+    {
+        first = int(checkposition(L, 3, countof(container) + 1));
+        last = first - 1;
+    }
+    else
+    {
+        checkrange(L, 3, int(countof(container)), &first, &last);
+    }
+    NewEntries entries = sameclassentries(L, container, 2);
+
+    uint32_t start = uint32_t(first - 1);
+    uint32_t removed = uint32_t(last - first + 1);
+    uint32_t added = uint32_t(entries.count);
+    LuauStorage* storage = added > 0 ? storageforall(L, container, entries) : ownstorage(L, container);
+    if (!storage)
+        return 0;
+
+    // only the difference moves: the replaced entries' slots are reused
+    if (added > removed)
+        openentries(container, storage, start + removed, added - removed);
+    else if (removed > added)
+        removeentries(container, storage, start + added, removed - added);
+    storeentries(L, container, storage, start, entries);
+    return 0;
+}
+
+// `v:drain(i, j)`: removes the entries from position `i` (1) to `j` (the last) and returns them in a new container of the
+// same class and element type, with `sub`'s rules for the range
+static int containerdrain(lua_State* L, LuauObject* container)
+{
+    int first, last;
+    checkrange(L, 2, int(countof(container)), &first, &last);
+    lua_settop(L, 1);
+    uint32_t count = uint32_t(last - first + 1);
+    pushcopy(L, container, uint32_t(first - 1), count);
+    if (count > 0)
+        removeentries(container, ownstorage(L, container), uint32_t(first - 1), count);
+    return 1;
+}
+
+// Whether payload `slot` of `storage`, a block of numbers or strings, holds `value`, which has the element type. Strings
+// are interned, so equal ones are the same object. Numbers compare as numbers: NaN is never found, and 0 finds -0.
+static bool payloadequals(LuauStorage* storage, uint32_t slot, const TValue* value)
+{
+    TValue entry;
+    memcpy(&entry.value, luaR_slotaddress(storage, slot), sizeof(entry.value.gc));
+    return storage->elementtag == LUA_TNUMBER ? entry.value.n == nvalue(value) : entry.value.gc == gcvalue(value);
+}
+
+// Whether the entry at `position` equals `value`. Entries of a boxed block compare with `__eq`, which may change the
+// container, so callers read its block and count again after each compare.
+static bool entryequals(lua_State* L, LuauObject* container, int position, const TValue* value)
+{
+    LuauStorage* storage = luaR_storage(container);
+    if (storage->slotshift == LUAR_SLOT_PAYLOAD)
+        return payloadequals(storage, luaR_storageslot(storage, uint32_t(position - 1)), value);
+
+    TValue entry;
+    luaR_storageread(storage, uint32_t(position - 1), &entry);
+    return equalobj(L, value, &entry);
+}
+
+// Loops over payloads work on this many at a time, which the compiler can keep in vector registers
+static const uint32_t kLanes = 8;
+
+// The payload slots from `slot` on of a block of numbers (`T` is double) or strings (`T` is TString*)
+template<typename T>
+static const T* slotpayloads(LuauStorage* storage, uint32_t slot)
+{
+    return reinterpret_cast<const T*>(luaR_slotaddress(storage, slot));
+}
+
+// Whether a scan can compare `storage`'s payloads directly, as doubles for numbers and as pointers for strings. Any other
+// element type compares through entryequals, even when its slots are payloads too.
+static bool scansraw(const LuauStorage* storage)
+{
+    bool rawtype = storage->elementtag == LUA_TNUMBER || storage->elementtag == LUA_TSTRING;
+    return rawtype && storage->slotshift == LUAR_SLOT_PAYLOAD;
+}
+
+// The index of the first of the `n` payloads from `payloads` that is `wanted`, or `n`. `==` compares them as
+// payloadequals does. It tests kLanes at a time, which the compiler can do in vector registers.
+template<typename T>
+static uint32_t findinrun(const T* payloads, uint32_t n, T wanted)
+{
+    uint32_t i = 0;
+    for (; i + kLanes <= n; i += kLanes)
+    {
+        bool any = false;
+        for (uint32_t lane = 0; lane < kLanes; lane++)
+            any |= payloads[i + lane] == wanted;
+        if (any)
+            break;
+    }
+
+    for (; i < n; i++)
+    {
+        if (payloads[i] == wanted)
+            return i;
+    }
+    return n;
+}
+
+// The first position from `first` to `last` of a block of payloads whose payload is `wanted`, or 0
+template<typename T>
+static int findpayload(LuauStorage* storage, T wanted, int first, int last)
+{
+    int found = 0;
+    int position = first;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            uint32_t index = found == 0 ? findinrun(slotpayloads<T>(storage, start), n, wanted) : n;
+            if (index < n)
+                found = position + int(index);
+            position += int(n);
+        }
+    );
+    return found;
+}
+
+// How many payloads from position `first` to `last` of a block of payloads are `wanted`
+template<typename T>
+static int countpayloads(LuauStorage* storage, T wanted, int first, int last)
+{
+    int found = 0;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const T* payloads = slotpayloads<T>(storage, start);
+            for (uint32_t i = 0; i < n; i++)
+                found += payloads[i] == wanted;
+        }
+    );
+    return found;
+}
+
+// The first position from `first` to `last` whose entry equals `value`, or 0. A value without the element type
+// equals none of them. Payloads are compared in one pass, since nothing can change the container meanwhile.
+// Whether `storage` holds vectors. A vector is inline in its TValue slot, or with LUA_VECTOR_DOUBLE a pointer to its
+// components; vvalue reads either.
+static bool holdsvectors(const LuauStorage* storage)
+{
+    return storage && storage->elementtag == LUA_TVECTOR;
+}
+
+// The components of the vector in slot `slot` of a block of vectors
+static const LUA_VECTOR_TYPE* slotvector(LuauStorage* storage, uint32_t slot)
+{
+    return vvalue(reinterpret_cast<const TValue*>(luaR_slotaddress(storage, slot)));
+}
+
+// Whether two vectors' components are equal, as `==` compares vectors: NaN equals nothing, and 0 equals -0
+static bool vectorsequal(const LUA_VECTOR_TYPE* a, const LUA_VECTOR_TYPE* b)
+{
+    bool equal = true;
+    for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+        equal &= a[c] == b[c];
+    return equal;
+}
+
+// The index of the first of the `n` vector slots from `slots` equal to `wanted`, or `n`
+static uint32_t findvectorinrun(const TValue* slots, uint32_t n, const LUA_VECTOR_TYPE* wanted)
+{
+    for (uint32_t i = 0; i < n; i++)
+    {
+        if (vectorsequal(vvalue(&slots[i]), wanted))
+            return i;
+    }
+    return n;
+}
+
+// The first position from `first` to `last` of a block of vectors whose entry equals `wanted`, or 0; with `all`, how
+// many do
+static int scanvectors(LuauStorage* storage, const LUA_VECTOR_TYPE* wanted, int first, int last, bool all)
+{
+    int found = 0;
+    int position = first;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const TValue* slots = reinterpret_cast<const TValue*>(luaR_slotaddress(storage, start));
+            if (all)
+            {
+                for (uint32_t i = 0; i < n; i++)
+                    found += vectorsequal(vvalue(&slots[i]), wanted);
+            }
+            else if (found == 0)
+            {
+                uint32_t index = findvectorinrun(slots, n, wanted);
+                if (index < n)
+                    found = position + int(index);
+            }
+            position += int(n);
+        }
+    );
+    return found;
+}
+
+static int findentry(lua_State* L, LuauObject* container, const TValue* value, int first, int last)
+{
+    LuauStorage* storage = luaR_storage(container);
+    bool comparable = storage && first <= last && hastype(L, storage, value);
+    if (!comparable)
+        return 0;
+
+    if (scansraw(storage))
+    {
+        if (storage->elementtag == LUA_TNUMBER)
+            return findpayload<double>(storage, nvalue(value), first, last);
+        return findpayload<TString*>(storage, tsvalue(value), first, last);
+    }
+    if (holdsvectors(storage))
+        return scanvectors(storage, vvalue(value), first, last, false);
+
+    // `__eq` can grow the stack and free the block a stack `value` points into, but the stack slot still anchors it
+    TValue copy;
+    setobj(L, &copy, value);
+    for (int position = first; position <= last && position <= int(countof(container)); position++)
+    {
+        if (entryequals(L, container, position, &copy))
+            return position;
+    }
+    return 0;
+}
+
+// Whether `value` is a needle of several entries rather than one entry: a container of the same class as `container`
+// that isn't of its element type, which a container of containers can have
+static bool isneedle(lua_State* L, LuauObject* container, const TValue* value)
+{
+    const LuauStorage* storage = luaR_storage(container);
+    if (storage && hastype(L, storage, value))
+        return false;
+
+    return ttisobject(value) && objectvalue(value)->lclass == container->lclass;
+}
+
+// Copies the `i`th entry of `needle`, from 0, to `out`. Returns false when a `__eq` call shrank a needle container below
+// it.
+static bool needleentry(lua_State* L, const NewEntries& needle, int i, TValue* out)
+{
+    bool gone = needle.source == ENTRIES_CONTAINER && uint32_t(i) >= countof(objectvalue(L->base + needle.first - 1));
+    if (gone)
+        return false;
+
+    newentry(L, needle, i, out);
+    return true;
+}
+
+// Whether the entries of `needle` equal the entries from `offset` places from the front on, as `find` compares them.
+// `__eq` may change either side, so counts are checked again after each compare.
+static bool needleat(lua_State* L, LuauObject* container, uint32_t offset, const NewEntries& needle)
+{
+    for (int i = 0; i < needle.count; i++)
+    {
+        TValue wanted;
+        bool inside = offset + uint32_t(i) < countof(container) && needleentry(L, needle, i, &wanted);
+        if (!inside || !hastype(L, luaR_storage(container), &wanted))
+            return false;
+        if (!entryequals(L, container, int(offset) + i + 1, &wanted))
+            return false;
+    }
+    return true;
+}
+
+// The first position from `first` whose entries, ending by `last`, equal the entries of `needle` in order, or 0. An empty
+// needle is found at `first`, as `string.find` finds "".
+static int findneedle(lua_State* L, LuauObject* container, const NewEntries& needle, int first, int last)
+{
+    if (needle.count == 0)
+        return first <= last + 1 ? first : 0;
+
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+        return 0;
+
+    // A payload block jumps to each entry equal to the needle's first with findpayload before comparing the rest
+    TValue head;
+    newentry(L, needle, 0, &head);
+    if (!hastype(L, storage, &head))
+        return 0;
+
+    for (int position = first; position + needle.count - 1 <= last && position <= int(countof(container)); position++)
+    {
+        storage = luaR_storage(container);
+        if (scansraw(storage))
+        {
+            int lastfirst = last - needle.count + 1;
+            if (storage->elementtag == LUA_TNUMBER)
+                position = findpayload<double>(storage, nvalue(&head), position, lastfirst);
+            else
+                position = findpayload<TString*>(storage, tsvalue(&head), position, lastfirst);
+            if (position == 0)
+                return 0;
+        }
+        else if (holdsvectors(storage))
+        {
+            position = scanvectors(storage, vvalue(&head), position, last - needle.count + 1, false);
+            if (position == 0)
+                return 0;
+        }
+
+        if (needleat(L, container, uint32_t(position - 1), needle))
+            return position;
+    }
+    return 0;
+}
+
+// `v:find(value, init)`, like `table.find`: the first position from `init` (1) whose entry equals `value`, or nil. A
+// negative `init` counts from the end, as with `string.find`. A container of the same class that isn't of the element type is a
+// needle instead, like a substring for `string.find`: the result is the first position where its entries start, in
+// order.
+static int containerfind(lua_State* L, LuauObject* container)
+{
+    luaL_checkany(L, 2);
+    lua_settop(L, 3);
+    int count = int(countof(container));
+    int init = luaL_optinteger(L, 3, 1);
+    if (init < 0)
+        init = count + init + 1 > 1 ? count + init + 1 : 1;
+    else if (init == 0)
+        init = 1;
+
+    int position = 0;
+    if (isneedle(L, container, L->base + 1))
+        position = findneedle(L, container, sameclassentries(L, container, 2), init, count);
+    else
+        position = findentry(L, container, L->base + 1, init, count);
+
+    if (position == 0)
+        lua_pushnil(L);
+    else
+        lua_pushnumber(L, position);
+    return 1;
+}
+
+// `v:contains(value)`: whether an entry equals `value`, or the entries of a needle appear in order, as `find` compares
+// them
+static int containercontains(lua_State* L, LuauObject* container)
+{
+    luaL_checkany(L, 2);
+    lua_settop(L, 2);
+    int count = int(countof(container));
+    bool found = false;
+    if (isneedle(L, container, L->base + 1))
+        found = findneedle(L, container, sameclassentries(L, container, 2), 1, count) != 0;
+    else
+        found = findentry(L, container, L->base + 1, 1, count) != 0;
+
+    lua_pushboolean(L, found);
+    return 1;
+}
+
+// `v:count(value, i, j)`: how many entries from position `i` (1) to `j` (the last) equal `value`, as `find` compares them.
+// For a needle, how many times its entries appear in order without overlapping; an empty needle appears once before
+// each entry and once after the last, as Python's `str.count` counts "".
+static int containercount(lua_State* L, LuauObject* container)
+{
+    luaL_checkany(L, 2);
+    int first, last;
+    checkrange(L, 3, int(countof(container)), &first, &last);
+    lua_settop(L, 2);
+
+    // a copy, since each findentry below can grow the stack with `__eq`; the stack slot still anchors the value
+    TValue copy;
+    setobj(L, &copy, L->base + 1);
+    const TValue* value = &copy;
+    if (isneedle(L, container, value))
+    {
+        NewEntries needle = sameclassentries(L, container, 2);
+        int found = 0;
+        if (needle.count == 0)
+        {
+            found = last - first + 2;
+        }
+        else
+        {
+            int position = findneedle(L, container, needle, first, last);
+            while (position != 0)
+            {
+                found++;
+                position = findneedle(L, container, needle, position + needle.count, last);
+            }
+        }
+        lua_pushnumber(L, found);
+        return 1;
+    }
+
+    LuauStorage* storage = luaR_storage(container);
+    bool payloads = storage && scansraw(storage) && hastype(L, storage, value);
+    if (payloads)
+    {
+        if (storage->elementtag == LUA_TNUMBER)
+            lua_pushnumber(L, countpayloads<double>(storage, nvalue(value), first, last));
+        else
+            lua_pushnumber(L, countpayloads<TString*>(storage, tsvalue(value), first, last));
+        return 1;
+    }
+    if (holdsvectors(storage) && hastype(L, storage, value))
+    {
+        lua_pushnumber(L, scanvectors(storage, vvalue(value), first, last, true));
+        return 1;
+    }
+
+    int found = 0;
+    int position = findentry(L, container, value, first, last);
+    while (position != 0)
+    {
+        found++;
+        position = findentry(L, container, value, position + 1, last);
+    }
+
+    lua_pushnumber(L, found);
+    return 1;
+}
+
+// `v:startswith(items)`: whether the container's first entries equal the entries of `items`, a container of the same
+// class, in order, as `find` compares them
+static int containerstartswith(lua_State* L, LuauObject* container)
+{
+    NewEntries needle = sameclassentries(L, container, 2);
+    lua_pushboolean(L, uint32_t(needle.count) <= countof(container) && needleat(L, container, 0, needle));
+    return 1;
+}
+
+// `v:endswith(items)`: whether the container's last entries equal the entries of `items`, a container of the same class,
+// in order
+static int containerendswith(lua_State* L, LuauObject* container)
+{
+    NewEntries needle = sameclassentries(L, container, 2);
+    uint32_t count = countof(container);
+    lua_pushboolean(L, uint32_t(needle.count) <= count && needleat(L, container, count - uint32_t(needle.count), needle));
+    return 1;
+}
+
+// `v:equals(items)`: whether `items`, a container of the same class, holds as many entries as the container and each
+// equals the container's at the same position, as `find` compares them
+static int containerequals(lua_State* L, LuauObject* container)
+{
+    NewEntries needle = sameclassentries(L, container, 2);
+    lua_pushboolean(L, uint32_t(needle.count) == countof(container) && needleat(L, container, 0, needle));
+    return 1;
+}
+
+// A block with its entries in one run from slot 0: a ring that wraps around the block's end is turned first
+static LuauStorage* contiguousstorage(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = ownstorage(L, container);
+    if (storage->head + storage->count > storage->capacity)
+    {
+        char* items = reinterpret_cast<char*>(storage->items);
+        std::rotate(items, luaR_slotaddress(storage, storage->head), luaR_slotaddress(storage, storage->capacity));
+        storage->head = 0;
+    }
+    return storage;
+}
+
+// Numbers in ascending order, NaN after every other number so the order stays a strict weak ordering
+static bool numberbefore(double a, double b)
+{
+    return a < b || (a == a && b != b);
+}
+
+static bool stringbefore(const TString* a, const TString* b)
+{
+    return luaV_strcmp(a, b) < 0;
+}
+
+// Sorts a block of payloads in place: numbers ascending, strings by their bytes as `<` compares them
+static void sortpayloads(LuauStorage* storage)
+{
+    char* first = luaR_slotaddress(storage, storage->head);
+    if (storage->elementtag == LUA_TNUMBER)
+    {
+        double* numbers = reinterpret_cast<double*>(first);
+        std::sort(numbers, numbers + storage->count, numberbefore);
+    }
+    else
+    {
+        TString** strings = reinterpret_cast<TString**>(first);
+        std::sort(strings, strings + storage->count, stringbefore);
+    }
+}
+
+// Whether `comesbefore`, at stack index 2, says the entry at `a` comes before the one at `b`, both indices of the table
+// at stack index 3
+static bool callcomesbefore(lua_State* L, int a, int b)
+{
+    lua_pushvalue(L, 2);
+    lua_rawgeti(L, 3, a);
+    lua_rawgeti(L, 3, b);
+    lua_call(L, 2, 1);
+    bool before = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    return before;
+}
+
+// `v:sort(comesbefore)`. Without `comesbefore`, numbers sort ascending and strings by their bytes, in C. With it, a stable
+// merge sort calls `comesbefore(a, b)`, which says whether `a` goes first. The entries are sorted as a copy that the
+// stack holds, so a comparator that isn't consistent or that changes the container can't break the sort; changing it
+// raises when the sorted entries are put back.
+static int containersort(lua_State* L, LuauObject* container)
+{
+    bool hascomparator = !lua_isnoneornil(L, 2);
+    if (hascomparator)
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+    uint32_t count = countof(container);
+    if (count < 2)
+        return 0;
+
+    if (!hascomparator)
+    {
+        LuauStorage* storage = luaR_storage(container);
+        if (storage->slotshift != LUAR_SLOT_PAYLOAD)
+            needselementtype(L, container, storage, "sort", "numbers or strings");
+        sortpayloads(contiguousstorage(L, container));
+        return 0;
+    }
+
+    // The entries at 3, and two runs of positions into them at 4 and 5, merged back and forth
+    lua_settop(L, 2);
+    lua_createtable(L, int(count), 0);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        pushentry(L, luaR_storage(container), i);
+        lua_rawseti(L, 3, int(i + 1));
+    }
+    int* from = static_cast<int*>(lua_newbuffer(L, sizeof(int) * count));
+    int* to = static_cast<int*>(lua_newbuffer(L, sizeof(int) * count));
+    for (uint32_t i = 0; i < count; i++)
+        from[i] = int(i + 1);
+
+    for (uint32_t width = 1; width < count; width *= 2)
+    {
+        for (uint32_t low = 0; low < count; low += 2 * width)
+        {
+            uint32_t middle = low + width < count ? low + width : count;
+            uint32_t high = low + 2 * width < count ? low + 2 * width : count;
+            uint32_t left = low;
+            uint32_t right = middle;
+            for (uint32_t out = low; out < high; out++)
+            {
+                // the right run's entry goes first only when it comes strictly before, which keeps the sort stable
+                bool takeright = right < high && (left >= middle || callcomesbefore(L, from[right], from[left]));
+                to[out] = takeright ? from[right++] : from[left++];
+            }
+        }
+        std::swap(from, to);
+    }
+
+    if (countof(container) != count)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseinvalidstate(L, functionname, "the comparator changed the container");
+    }
+
+    LuauStorage* storage = ownstorage(L, container);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        lua_rawgeti(L, 3, from[i]);
+        checkelement(L, container, storage, L->top - 1);
+        storeentry(L, container, storage, luaR_storageslot(storage, i), L->top - 1);
+        lua_pop(L, 1);
+    }
+    return 0;
+}
+
+// The block of a container of numbers, or NULL for an empty container without an element type. Raises for a container
+// of anything else.
+static LuauStorage* numberstorage(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = luaR_storage(container);
+    if (storage && storage->elementtag != LUA_TNUMBER && storage->elementtag != LUA_TVECTOR)
+        needselementtype(L, container, storage, runningname(L), "numbers or vectors");
+    return storage;
+}
+
+// Pushes a vector of the `components`
+static void pushvectorof(lua_State* L, const double* components)
+{
+#if LUA_VECTOR_SIZE == 4
+    lua_pushvector(L, LUA_VECTOR_TYPE(components[0]), LUA_VECTOR_TYPE(components[1]), LUA_VECTOR_TYPE(components[2]), LUA_VECTOR_TYPE(components[3]));
+#else
+    lua_pushvector(L, LUA_VECTOR_TYPE(components[0]), LUA_VECTOR_TYPE(components[1]), LUA_VECTOR_TYPE(components[2]));
+#endif
+}
+
+// Pushes the componentwise sum of the vectors from `first` to `last`, added up in doubles
+static void pushvectorsum(lua_State* L, LuauStorage* storage, int first, int last)
+{
+    double sum[LUA_VECTOR_SIZE] = {};
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const TValue* slots = reinterpret_cast<const TValue*>(luaR_slotaddress(storage, start));
+            for (uint32_t i = 0; i < n; i++)
+            {
+                const LUA_VECTOR_TYPE* v = vvalue(&slots[i]);
+                for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+                    sum[c] += v[c];
+            }
+        }
+    );
+    pushvectorof(L, sum);
+}
+
+// `sumnumbers` adds runs up to this long directly, and splits longer ones in half
+static const uint32_t kSumBlock = 128;
+
+// The `n` numbers from `numbers` added up by pairwise summation, as NumPy does. Its rounding error grows with the log of
+// `n` rather than with `n`.
+static double sumnumbers(const double* numbers, uint32_t n)
+{
+    if (n > kSumBlock)
+    {
+        uint32_t half = (n / 2) & ~(kLanes - 1);
+        return sumnumbers(numbers, half) + sumnumbers(numbers + half, n - half);
+    }
+
+    double lanes[kLanes] = {};
+    uint32_t i = 0;
+    for (; i + kLanes <= n; i += kLanes)
+    {
+        for (uint32_t lane = 0; lane < kLanes; lane++)
+            lanes[lane] += numbers[i + lane];
+    }
+
+    double rest = 0;
+    for (; i < n; i++)
+        rest += numbers[i];
+
+    static_assert(kLanes == 8, "the lanes are added pairwise below");
+    double front = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
+    double back = (lanes[4] + lanes[5]) + (lanes[6] + lanes[7]);
+    return (front + back) + rest;
+}
+
+// `v:sum(i, j)`: the entries from position `i` (1) to `j` (the last) of a container of numbers added up, or 0 when there
+// are none. The sum is pairwise rather than left to right, so it can differ from a loop's in the last bits.
+static int containersum(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = numberstorage(L, container);
+    int first, last;
+    checkrange(L, 2, int(countof(container)), &first, &last);
+    if (holdsvectors(storage))
+    {
+        pushvectorsum(L, storage, first, last);
+        return 1;
+    }
+
+    double sum = 0;
+    if (storage)
+    {
+        eachrun(
+            storage,
+            uint32_t(first),
+            uint32_t(last),
+            [&](uint32_t start, uint32_t n)
+            {
+                sum += sumnumbers(slotpayloads<double>(storage, start), n);
+            }
+        );
+    }
+    lua_pushnumber(L, sum);
+    return 1;
+}
+
+// Whether `number` should replace `best` as the smallest (`Max` false) or largest number so far
+template<bool Max>
+static bool better(double number, double best)
+{
+    return Max ? number > best : number < best;
+}
+
+// The smallest (`Max` false) or largest of `result` and the `n` numbers from `numbers`, setting `*sawnan` when one is
+// NaN. It keeps kLanes running results so the compiler can use vector registers.
+template<bool Max>
+static double extremumnumbers(const double* numbers, uint32_t n, double result, bool* sawnan)
+{
+    double lanes[kLanes];
+    bool nans[kLanes] = {};
+    for (uint32_t lane = 0; lane < kLanes; lane++)
+        lanes[lane] = result;
+
+    uint32_t i = 0;
+    for (; i + kLanes <= n; i += kLanes)
+    {
+        for (uint32_t lane = 0; lane < kLanes; lane++)
+        {
+            double number = numbers[i + lane];
+            nans[lane] |= number != number;
+            lanes[lane] = better<Max>(number, lanes[lane]) ? number : lanes[lane];
+        }
+    }
+
+    for (; i < n; i++)
+    {
+        *sawnan |= numbers[i] != numbers[i];
+        result = better<Max>(numbers[i], result) ? numbers[i] : result;
+    }
+
+    for (uint32_t lane = 0; lane < kLanes; lane++)
+    {
+        *sawnan |= nans[lane];
+        result = better<Max>(lanes[lane], result) ? lanes[lane] : result;
+    }
+    return result;
+}
+
+// Pushes the componentwise smallest (`Max` false) or largest of the vectors from `first` to `last`, which aren't empty.
+// A component is NaN when any vector's is, as for numbers.
+template<bool Max>
+static void pushvectorextremum(lua_State* L, LuauStorage* storage, int first, int last)
+{
+    const LUA_VECTOR_TYPE* start = slotvector(storage, luaR_storageslot(storage, uint32_t(first - 1)));
+    LUA_VECTOR_TYPE result[LUA_VECTOR_SIZE];
+    bool sawnan[LUA_VECTOR_SIZE] = {};
+    for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+        result[c] = start[c];
+
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t run, uint32_t n)
+        {
+            const TValue* slots = reinterpret_cast<const TValue*>(luaR_slotaddress(storage, run));
+            for (uint32_t i = 0; i < n; i++)
+            {
+                const LUA_VECTOR_TYPE* v = vvalue(&slots[i]);
+                for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+                {
+                    LUA_VECTOR_TYPE component = v[c];
+                    sawnan[c] |= component != component;
+                    bool replaces = Max ? component > result[c] : component < result[c];
+                    result[c] = replaces ? component : result[c];
+                }
+            }
+        }
+    );
+
+    double components[LUA_VECTOR_SIZE];
+    for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+        components[c] = sawnan[c] ? NAN : double(result[c]);
+    pushvectorof(L, components);
+}
+
+// `v:min(i, j)` with `Max` false, `v:max(i, j)` with it true: the smallest or largest entry from position `i` (1) to `j`
+// (the last) of a container of numbers. Any NaN among them makes the result NaN. Raises when there are none.
+template<bool Max>
+static int containerextremum(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = numberstorage(L, container);
+    int first, last;
+    checkrange(L, 2, int(countof(container)), &first, &last);
+    if (last < first)
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseinvalidstate(L, functionname, countof(container) == 0 ? "it's empty" : "the range is empty");
+    }
+    if (holdsvectors(storage))
+    {
+        pushvectorextremum<Max>(L, storage, first, last);
+        return 1;
+    }
+
+    double result = slotpayloads<double>(storage, luaR_storageslot(storage, uint32_t(first - 1)))[0];
+    bool sawnan = false;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            result = extremumnumbers<Max>(slotpayloads<double>(storage, start), n, result, &sawnan);
+        }
+    );
+    lua_pushnumber(L, sawnan ? NAN : result);
+    return 1;
+}
+
+// `v:fill(value, i, j)`: sets the entries from position `i` (1) to `j` (the last) to `value`
+static int containerfill(lua_State* L, LuauObject* container)
+{
+    luaL_checkany(L, 2);
+    int first, last;
+    checkrange(L, 3, int(countof(container)), &first, &last);
+    if (last < first)
+        return 0;
+
+    checkelement(L, container, luaR_storage(container), L->base + 1);
+    LuauStorage* storage = ownstorage(L, container);
+    for (uint32_t offset = uint32_t(first - 1); offset < uint32_t(last); offset++)
+        storeentry(L, container, storage, luaR_storageslot(storage, offset), L->base + 1);
+    return 0;
+}
+
+// `v:resize(size, fill)`: drops the entries past `size`, or adds copies of `fill` after the last entry until there are
+// `size` of them. Growing needs `fill`, since nil can't be an entry.
+static int containerresize(lua_State* L, LuauObject* container)
+{
+    char functionname[96];
+    runningfunction(L, functionname, sizeof(functionname));
+    uint32_t size = checksize(L, 2, functionname);
+    uint32_t count = countof(container);
+    if (size <= count)
+    {
+        if (size < count)
+            ownstorage(L, container)->count = size;
+        return 0;
+    }
+
+    if (lua_isnoneornil(L, 3))
+        raiseinvalidargument(L, functionname, "fill", "a value when growing", "nil");
+
+    storageforone(L, container, 3);
+    LuauStorage* storage = reservestorage(L, container, size);
+    for (uint32_t offset = storage->count; offset < size; offset++)
+        storeentry(L, container, storage, luaR_storageslot(storage, offset), L->base + 2);
+    storage->count = size;
+    return 0;
+}
+
+// `v:clone()`: a new container of the same class and element type holding the same entries
+static int containerclone(lua_State* L, LuauObject* container)
+{
+    lua_settop(L, 1);
+    pushcopy(L, container, 0, countof(container));
+    return 1;
+}
+
+// `v:table()`: a new table holding the entries in order
+static int containertable(lua_State* L, LuauObject* container)
+{
+    uint32_t count = countof(container);
+    lua_createtable(L, int(count), 0);
+    LuauStorage* storage = luaR_storage(container);
+    for (uint32_t offset = 0; offset < count; offset++)
+    {
+        pushentry(L, storage, offset);
+        lua_rawseti(L, -2, int(offset + 1));
+    }
+    return 1;
+}
+
+// `v:unpack(i, j)`, like `table.unpack`: the entries from position `i` (1) to `j` (the last) as separate values
+static int containerunpack(lua_State* L, LuauObject* container)
+{
+    int first, last;
+    checkrange(L, 2, int(countof(container)), &first, &last);
+    int n = last - first + 1;
+    if (n <= 0)
+        return 0;
+    if (!lua_checkstack(L, n))
+        luaL_error(L, "too many results to unpack");
+
+    LuauStorage* storage = luaR_storage(container);
+    for (int position = first; position <= last; position++)
+        pushentry(L, storage, uint32_t(position - 1));
+    return n;
+}
+
+// `v:dedupe()`: removes every entry equal to an earlier one and keeps the order of the rest. Entries compare as table
+// keys do, without `__eq`, so every NaN stays.
+static int containerdedupe(lua_State* L, LuauObject* container)
+{
+    uint32_t count = countof(container);
+    if (count < 2)
+        return 0;
+
+    LuauStorage* storage = ownstorage(L, container);
+    lua_createtable(L, 0, int(count));
+    uint32_t kept = 0;
+    for (uint32_t offset = 0; offset < count; offset++)
+    {
+        TValue entry;
+        luaR_storageread(storage, offset, &entry);
+        bool isnan = ttisnumber(&entry) && nvalue(&entry) != nvalue(&entry);
+        if (!isnan)
+        {
+            luaA_pushvalue(L, &entry);
+            lua_pushvalue(L, -1);
+            lua_rawget(L, -3);
+            bool seen = !lua_isnil(L, -1);
+            lua_pop(L, 1);
+            if (seen)
+            {
+                lua_pop(L, 1);
+                continue;
+            }
+            lua_pushboolean(L, 1);
+            lua_rawset(L, -3);
+        }
+
+        moveentries(storage, offset, kept, 1);
+        kept++;
+    }
+    storage->count = kept;
+    lua_pop(L, 1);
+    return 0;
+}
+
+// `v:swap(a, b)`: exchanges the entries at positions `a` and `b`
+static int containerswap(lua_State* L, LuauObject* container)
+{
+    uint32_t count = countof(container);
+    uint32_t a = checkposition(L, 2, count);
+    uint32_t b = checkposition(L, 3, count);
+    LuauStorage* storage = ownstorage(L, container);
+    TValue first, second;
+    luaR_storageread(storage, a - 1, &first);
+    luaR_storageread(storage, b - 1, &second);
+    luaR_storagewrite(storage, luaR_storageslot(storage, a - 1), &second);
+    luaR_storagewrite(storage, luaR_storageslot(storage, b - 1), &first);
+    return 0;
+}
+
+// `v:swapremove(position)`: removes and returns the entry at `position` and moves the last entry into its place. Unlike
+// `remove`, it takes the same time at any position, but it doesn't keep the order.
+static int containerswapremove(lua_State* L, LuauObject* container)
+{
+    uint32_t position = checkposition(L, 2, countof(container));
+    LuauStorage* storage = ownstorage(L, container);
+    pushentry(L, storage, position - 1);
+    moveentries(storage, storage->count - 1, position - 1, 1);
+    storage->count--;
+    return 1;
+}
+
+static int containerfront(lua_State* L, LuauObject* container)
+{
+    return pushentryat(L, container, 1);
+}
+
+static int containerback(lua_State* L, LuauObject* container)
+{
+    return pushentryat(L, container, countof(container));
+}
+
+// `Vec.from(items)` and `VecDeque.from(items)`: a new container holding the values of a list or the entries of a
+// container
+template<LuwuBuiltinClass Kind>
+static int containerfrom(lua_State* L)
+{
+    LuauObject* container = pushnewcontainer(L, builtinclass(L, Kind));
+    addback(L, container, listentries(L, container, "from", 1));
+    return 1;
+}
+
+// A method of a `Kind` container that `Method` implements for both: checks `self` and runs it
+template<LuwuBuiltinClass Kind, int (*Method)(lua_State*, LuauObject*)>
+static int containermethod(lua_State* L)
+{
+    return Method(L, luaR_checknativeself(L, builtinclass(L, Kind), runningname(L)));
+}
+
+// Groups: what `v:groups(n)` gives, a loop over a container's entries `n` at a time. Each step gives the position of the
+// group's first entry and then its entries. A container that doesn't split into whole groups raises when the loop
+// starts, unless `v:groups(n, true)` asked for the last group to be filled with nil. luaR_collectionprep loops over it
+// without a call.
+
+static LuauObject* checkgroups(lua_State* L, const char* method)
+{
+    return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_GROUPS), method);
+}
+
+// `Groups(container, n, fill)`, which `v:groups(n, fill)` calls: `container` is a `Vec` or `VecDeque`, and `n` a whole
+// number from 1 on. With `fill`, a last group the container can't fill gets nil for its missing entries; without it, the
+// loop raises.
+static int groupsinit(lua_State* L)
+{
+    LuauObject* groups = objectvalue(L->base);
+    const TValue* container = L->base + 1;
+    bool iscontainer = lua_gettop(L) >= 2 && ttisobject(container) && (objectvalue(container)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    if (!iscontainer)
+        raiseunexpectedtype(L, "Groups", "container", lua_gettop(L) >= 2 ? container : luaO_nilobject, "Vec or VecDeque");
+
+    double size = luaL_checknumber(L, 3);
+    if (size != floor(size) || size < 1 || size > double(kMaxEntries))
+        raiseoutofrange(L, "Groups", "size", size, 1, double(kMaxEntries));
+
+    setfield(L, groups, kGroupsContainer, container);
+    setfield(L, groups, kGroupsSize, L->base + 2);
+    TValue fill;
+    setbvalue(&fill, lua_toboolean(L, 4));
+    setfield(L, groups, kGroupsFill, &fill);
+    return 0;
+}
+
+// `v:groups(n, fill)`
+static int containergroups(lua_State* L, LuauObject* container)
+{
+    double size = luaL_checknumber(L, 2);
+    if (size != floor(size) || size < 1 || size > double(kMaxEntries))
+    {
+        char functionname[96];
+        runningfunction(L, functionname, sizeof(functionname));
+        raiseoutofrange(L, functionname, "size", size, 1, double(kMaxEntries));
+    }
+    lua_settop(L, 3);
+    setclassvalue(L, L->top, builtinclass(L, LUWU_BUILTIN_GROUPS));
+    incr_top(L);
+    lua_insert(L, 1);
+    lua_call(L, 3, 1);
+    return 1;
+}
+
+// The iterator `__iter` returns: given the position of the last group's first entry, the next group. It raises or fills
+// a last group the container can't fill as a loop does (groupsnextstep).
+static int groupsnext(lua_State* L)
+{
+    LuauObject* groups = checkgroups(L, "next");
+    const TValue* fields = luaR_members(groups);
+    LuauObject* container = objectvalue(&fields[kGroupsContainer]);
+    uint32_t size = uint32_t(nvalue(&fields[kGroupsSize]));
+    bool fill = !l_isfalse(&fields[kGroupsFill]);
+    uint32_t count = countof(container);
+    double position = lua_isnoneornil(L, 2) ? 0 : luaL_checknumber(L, 2);
+
+    // the loop passes back a whole position from 1 to the count, and any other number ends it
+    bool known = position == 0 || (position == floor(position) && position >= 1 && position <= double(count));
+    if (!known)
+        return 0;
+
+    uint32_t visited = position == 0 ? 0 : uint32_t(position) - 1 + size;
+    if (visited >= count)
+        return 0;
+
+    uint32_t left = count - visited;
+    if (left < size && !fill)
+    {
+        char functionname[96];
+        snprintf(functionname, sizeof(functionname), "%s:groups", getstr(container->lclass->name));
+        raiseinvalidstate(L, functionname, "the container's last group can't be filled");
+    }
+
+    lua_settop(L, 2);
+    luaL_checkstack(L, int(size) + 1, "groups");
+    lua_pushnumber(L, double(visited + 1));
+    for (uint32_t i = 0; i < size; i++)
+    {
+        if (i < left)
+            pushentry(L, luaR_storage(container), visited + i);
+        else
+            lua_pushnil(L);
+    }
+    return int(size) + 1;
+}
+
+static int groupsiter(lua_State* L)
+{
+    checkgroups(L, "__iter");
+    lua_pushcfunction(L, groupsnext, "next");
+    lua_pushvalue(L, 1);
+    lua_pushnil(L);
+    return 3;
+}
+
+static const luaR_NativeMember kGroupsMembers[] = {
+    {"container", NULL, kPrivateField},
+    {"size", NULL, kPrivateField},
+    {"fill", NULL, kPrivateField},
+    {"__iter", groupsiter, 0},
+};
+
+// VecDeque: a double-ended queue on a ring. Pushing at the front moves the head back one slot.
+
+static LuauObject* checkdeque(lua_State* L, const char* method)
+{
+    return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_VECDEQUE), method);
+}
+
+static int vecdequepushback(lua_State* L)
+{
+    LuauObject* dq = checkdeque(L, "pushback");
+    luaL_checkany(L, 2);
+    addback(L, dq, argumententries(L, 2));
+    return 0;
+}
+
+static int vecdequepushfront(lua_State* L)
+{
+    LuauObject* dq = checkdeque(L, "pushfront");
+    luaL_checkany(L, 2);
+    addfront(L, dq, argumententries(L, 2));
+    return 0;
+}
+
+static int vecdequeprepend(lua_State* L)
+{
+    LuauObject* dq = checkdeque(L, "prepend");
+    addfront(L, dq, sameclassentries(L, dq, 2));
+    return 0;
+}
+
+static int vecdequepopback(lua_State* L)
+{
+    return popback(L, checkdeque(L, "popback"));
+}
+
+static int vecdequepopfront(lua_State* L)
+{
+    LuauObject* dq = checkdeque(L, "popfront");
+    LuauStorage* storage = luaR_storage(dq);
+    if (!storage || storage->count == 0)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    pushentry(L, storage, 0);
+    storage->head = (storage->head + 1) & (storage->capacity - 1);
+    storage->count--;
+    return 1;
+}
+
+static int vecdequeat(lua_State* L)
+{
+    return pushentryorraise(L, checkdeque(L, "at"));
+}
+
+static int vecdequeget(lua_State* L)
+{
+    LuauObject* dq = checkdeque(L, "get");
+    return pushentryat(L, dq, luaL_checknumber(L, 2));
+}
+
+static int vecdequeset(lua_State* L)
+{
+    LuauObject* dq = checkdeque(L, "set");
+    luaL_checkany(L, 3);
+    uint32_t position = checkposition(L, 2, countof(dq));
+    checkelement(L, dq, luaR_storage(dq), L->base + 2);
+    LuauStorage* storage = ownstorage(L, dq);
+    storeentry(L, dq, storage, luaR_storageslot(storage, position - 1), L->base + 2);
+    return 0;
+}
+
+static int vecdequeclear(lua_State* L)
+{
+    clearstorage(L, checkdeque(L, "clear"));
+    return 0;
+}
+
+static int vecdequelen(lua_State* L)
+{
+    lua_pushnumber(L, countof(checkdeque(L, "__len")));
+    return 1;
+}
+
+static int vecdequenext(lua_State* L)
+{
+    return containernext(L, checkdeque(L, "__iter"));
+}
+
+static int vecdequeiter(lua_State* L)
+{
+    checkdeque(L, "__iter");
+    lua_pushcfunction(L, vecdequenext, "next");
+    lua_pushvalue(L, 1);
+    lua_pushnil(L);
+    return 3;
+}
+
+static int vecdequeinit(lua_State* L)
+{
+    LuauObject* dq = objectvalue(L->base);
+    initstorage(dq, LUAR_STORAGE_RING);
+    addback(L, dq, argumententries(L, 2));
+    return 0;
+}
+
+static int vecdequetostring(lua_State* L)
+{
+    LuauObject* dq = checkdeque(L, "__tostring");
+    return containertostring(L, dq, countof(dq), vecdequeget);
+}
+
+static int vecdequeconcat(lua_State* L)
+{
+    return containerconcat(L, checkdeque(L, "concat"));
+}
+
+static int vecdequebuffer(lua_State* L)
+{
+    return containerbuffer(L, checkdeque(L, "buffer"));
+}
+
+static int vecdequesub(lua_State* L)
+{
+    return containersub(L, checkdeque(L, "sub"));
+}
+
+static int vecdequegroups(lua_State* L)
+{
+    return containergroups(L, checkdeque(L, "groups"));
+}
+
+static int vecdequeinsert(lua_State* L)
+{
+    return containerinsert(L, checkdeque(L, "insert"));
+}
+
+static int vecdequeremove(lua_State* L)
+{
+    return containerremove(L, checkdeque(L, "remove"));
+}
+
+static int vecdequedrain(lua_State* L)
+{
+    return containerdrain(L, checkdeque(L, "drain"));
+}
+
+static int vecdequesort(lua_State* L)
+{
+    return containersort(L, checkdeque(L, "sort"));
+}
+
+static int vecdequefind(lua_State* L)
+{
+    return containerfind(L, checkdeque(L, "find"));
+}
+
+// VecDeque's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or
+// mistyped value, growing, a missing argument and a position that isn't a number.
+
+static int vecdequepushbackfast(lua_State* L, LuauObject* dq, StkId res, StkId args, int nargs)
+{
+    if (!fitsonemore(L, dq, args, nargs))
+        return -1;
+
+    LuauStorage* storage = luaR_storage(dq);
+    storeentry(L, dq, storage, luaR_storageslot(storage, storage->count), args);
+    storage->count++;
+    return 0;
+}
+
+static int vecdequepushfrontfast(lua_State* L, LuauObject* dq, StkId res, StkId args, int nargs)
+{
+    if (!fitsonemore(L, dq, args, nargs))
+        return -1;
+
+    LuauStorage* storage = luaR_storage(dq);
+    storage->head = (storage->head - 1) & (storage->capacity - 1);
+    storeentry(L, dq, storage, luaR_storageslot(storage, 0), args);
+    storage->count++;
+    return 0;
+}
+
+// `popback` of a Vec or VecDeque
+static int popbackfast(lua_State* L, LuauObject* container, StkId res, StkId args, int nargs)
+{
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage || storage->count == 0)
+    {
+        setnilvalue(res);
+        return 1;
+    }
+
+    luaR_storageread(storage, storage->count - 1, res);
+    storage->count--;
+    return 1;
+}
+
+static int vecdequepopfrontfast(lua_State* L, LuauObject* dq, StkId res, StkId args, int nargs)
+{
+    LuauStorage* storage = luaR_storage(dq);
+    if (!storage || storage->count == 0)
+    {
+        setnilvalue(res);
+        return 1;
+    }
+
+    luaR_storageread(storage, 0, res);
+    storage->head = (storage->head + 1) & (storage->capacity - 1);
+    storage->count--;
+    return 1;
+}
+
+static int containerfrontfast(lua_State* L, LuauObject* container, StkId res, StkId args, int nargs)
+{
+    return entryatfast(L, container, 1, res);
+}
+
+static int containerbackfast(lua_State* L, LuauObject* container, StkId res, StkId args, int nargs)
+{
+    return entryatfast(L, container, countof(container), res);
+}
+
+// `at` leaves a position out of range to the C method, which raises
+static int containeratfast(lua_State* L, LuauObject* container, StkId res, StkId args, int nargs)
+{
+    bool inrange = nargs >= 1 && ttisnumber(args) && isposition(nvalue(args), countof(container));
+    if (!inrange)
+        return -1;
+    return entryatfast(L, container, nvalue(args), res);
+}
+
+static int containergetfast(lua_State* L, LuauObject* container, StkId res, StkId args, int nargs)
+{
+    if (nargs < 1 || !ttisnumber(args))
+        return -1;
+    return entryatfast(L, container, nvalue(args), res);
+}
+
+static int containersetfast(lua_State* L, LuauObject* container, StkId res, StkId args, int nargs)
+{
+    if (!fitsset(L, container, args, nargs))
+        return -1;
+
+    LuauStorage* storage = luaR_storage(container);
+    storeentry(L, container, storage, luaR_storageslot(storage, uint32_t(nvalue(args)) - 1), args + 1);
+    return 0;
+}
+
+static const luaR_NativeMember kVecDequeMembers[] = {
+    {"storage", NULL, kPrivateField},
+    {"type", NULL, LBC_CLASSMEMBER_CONST},
+    {"pushfront", vecdequepushfront, 0, vecdequepushfrontfast},
+    {"pushback", vecdequepushback, 0, vecdequepushbackfast},
+    {"extend", containermethod<LUWU_BUILTIN_VECDEQUE, containerextend>, 0},
+    {"prepend", vecdequeprepend, 0},
+    {"popfront", vecdequepopfront, 0, vecdequepopfrontfast},
+    {"popback", vecdequepopback, 0, popbackfast},
+    {"at", vecdequeat, 0, containeratfast},
+    {"get", vecdequeget, 0, containergetfast},
+    {"set", vecdequeset, 0, containersetfast},
+    {"clear", vecdequeclear, 0},
+    {"__len", vecdequelen, 0},
+    {"__iter", vecdequeiter, 0},
+    {"__tostring", vecdequetostring, 0},
+    {"concat", vecdequeconcat, 0},
+    {"buffer", vecdequebuffer, 0},
+    {"sub", vecdequesub, 0},
+    {"find", vecdequefind, 0},
+    {"insert", vecdequeinsert, 0},
+    {"remove", vecdequeremove, 0},
+    {"groups", vecdequegroups, 0},
+    {"drain", vecdequedrain, 0},
+    {"sort", vecdequesort, 0},
+    {"front", containermethod<LUWU_BUILTIN_VECDEQUE, containerfront>, 0, containerfrontfast},
+    {"back", containermethod<LUWU_BUILTIN_VECDEQUE, containerback>, 0, containerbackfast},
+    {"sum", containermethod<LUWU_BUILTIN_VECDEQUE, containersum>, 0},
+    {"min", containermethod<LUWU_BUILTIN_VECDEQUE, containerextremum<false>>, 0},
+    {"max", containermethod<LUWU_BUILTIN_VECDEQUE, containerextremum<true>>, 0},
+    {"count", containermethod<LUWU_BUILTIN_VECDEQUE, containercount>, 0},
+    {"contains", containermethod<LUWU_BUILTIN_VECDEQUE, containercontains>, 0},
+    {"fill", containermethod<LUWU_BUILTIN_VECDEQUE, containerfill>, 0},
+    {"resize", containermethod<LUWU_BUILTIN_VECDEQUE, containerresize>, 0},
+    {"clone", containermethod<LUWU_BUILTIN_VECDEQUE, containerclone>, 0},
+    {"table", containermethod<LUWU_BUILTIN_VECDEQUE, containertable>, 0},
+    {"unpack", containermethod<LUWU_BUILTIN_VECDEQUE, containerunpack>, 0},
+    {"dedupe", containermethod<LUWU_BUILTIN_VECDEQUE, containerdedupe>, 0},
+    {"swap", containermethod<LUWU_BUILTIN_VECDEQUE, containerswap>, 0},
+    {"swapremove", containermethod<LUWU_BUILTIN_VECDEQUE, containerswapremove>, 0},
+    {"splice", containermethod<LUWU_BUILTIN_VECDEQUE, containersplice>, 0},
+    {"absorb", containermethod<LUWU_BUILTIN_VECDEQUE, containerabsorb>, 0},
+    {"startswith", containermethod<LUWU_BUILTIN_VECDEQUE, containerstartswith>, 0},
+    {"endswith", containermethod<LUWU_BUILTIN_VECDEQUE, containerendswith>, 0},
+    {"equals", containermethod<LUWU_BUILTIN_VECDEQUE, containerequals>, 0},
+    {"of", containerof<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
+    {"presized", containerpresized<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
+    {"from", containerfrom<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
+};
+
+// Vec: a growable array. Its head stays 0, so position `p` is slot `p - 1`.
+
+static LuauObject* checkvec(lua_State* L, const char* method)
+{
+    return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_VEC), method);
+}
+
+static int vecpush(lua_State* L)
+{
+    LuauObject* vec = checkvec(L, "push");
+    luaL_checkany(L, 2);
+    addback(L, vec, argumententries(L, 2));
+    return 0;
+}
+
+static int vecpop(lua_State* L)
+{
+    return popback(L, checkvec(L, "pop"));
+}
+
+static int vecat(lua_State* L)
+{
+    return pushentryorraise(L, checkvec(L, "at"));
+}
+
+static int vecget(lua_State* L)
+{
+    LuauObject* vec = checkvec(L, "get");
+    return pushentryat(L, vec, luaL_checknumber(L, 2));
+}
+
+static int vecset(lua_State* L)
+{
+    LuauObject* vec = checkvec(L, "set");
+    luaL_checkany(L, 3);
+    uint32_t position = checkposition(L, 2, countof(vec));
+    checkelement(L, vec, luaR_storage(vec), L->base + 2);
+    LuauStorage* storage = ownstorage(L, vec);
+    storeentry(L, vec, storage, position - 1, L->base + 2);
+    return 0;
+}
+
+static int vecinsert(lua_State* L)
+{
+    return containerinsert(L, checkvec(L, "insert"));
+}
+
+static int vecremove(lua_State* L)
+{
+    return containerremove(L, checkvec(L, "remove"));
+}
+
+static int vecdrain(lua_State* L)
+{
+    return containerdrain(L, checkvec(L, "drain"));
+}
+
+static int vecsort(lua_State* L)
+{
+    return containersort(L, checkvec(L, "sort"));
+}
+
+static int vecclear(lua_State* L)
+{
+    clearstorage(L, checkvec(L, "clear"));
+    return 0;
+}
+
+static int veclen(lua_State* L)
+{
+    lua_pushnumber(L, countof(checkvec(L, "__len")));
+    return 1;
+}
+
+static int vecnext(lua_State* L)
+{
+    return containernext(L, checkvec(L, "__iter"));
+}
+
+static int veciter(lua_State* L)
+{
+    checkvec(L, "__iter");
+    lua_pushcfunction(L, vecnext, "next");
+    lua_pushvalue(L, 1);
+    lua_pushnil(L);
+    return 3;
+}
+
+static int vecinit(lua_State* L)
+{
+    LuauObject* vec = objectvalue(L->base);
+    initstorage(vec, LUAR_STORAGE_VEC);
+    addback(L, vec, argumententries(L, 2));
+    return 0;
+}
+
+static int vectostring(lua_State* L)
+{
+    LuauObject* vec = checkvec(L, "__tostring");
+    return containertostring(L, vec, countof(vec), vecget);
+}
+
+static int vecconcat(lua_State* L)
+{
+    return containerconcat(L, checkvec(L, "concat"));
+}
+
+static int vecbuffer(lua_State* L)
+{
+    return containerbuffer(L, checkvec(L, "buffer"));
+}
+
+static int vecsub(lua_State* L)
+{
+    return containersub(L, checkvec(L, "sub"));
+}
+
+static int vecgroups(lua_State* L)
+{
+    return containergroups(L, checkvec(L, "groups"));
+}
+
+static int vecfind(lua_State* L)
+{
+    return containerfind(L, checkvec(L, "find"));
+}
+
+// Vec's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or mistyped
+// value, growing, a missing argument and a position that isn't a number.
+
+static int vecpushfast(lua_State* L, LuauObject* vec, StkId res, StkId args, int nargs)
+{
+    if (!fitsonemore(L, vec, args, nargs))
+        return -1;
+
+    LuauStorage* storage = luaR_storage(vec);
+    storeentry(L, vec, storage, storage->count, args);
+    storage->count++;
+    return 0;
+}
+
+static const luaR_NativeMember kVecMembers[] = {
+    {"storage", NULL, kPrivateField},
+    {"type", NULL, LBC_CLASSMEMBER_CONST},
+    {"push", vecpush, 0, vecpushfast},
+    {"extend", containermethod<LUWU_BUILTIN_VEC, containerextend>, 0},
+    {"pop", vecpop, 0, popbackfast},
+    {"at", vecat, 0, containeratfast},
+    {"get", vecget, 0, containergetfast},
+    {"set", vecset, 0, containersetfast},
+    {"insert", vecinsert, 0},
+    {"remove", vecremove, 0},
+    {"clear", vecclear, 0},
+    {"__len", veclen, 0},
+    {"__iter", veciter, 0},
+    {"__tostring", vectostring, 0},
+    {"concat", vecconcat, 0},
+    {"buffer", vecbuffer, 0},
+    {"sub", vecsub, 0},
+    {"find", vecfind, 0},
+    {"drain", vecdrain, 0},
+    {"sort", vecsort, 0},
+    {"groups", vecgroups, 0},
+    {"front", containermethod<LUWU_BUILTIN_VEC, containerfront>, 0, containerfrontfast},
+    {"back", containermethod<LUWU_BUILTIN_VEC, containerback>, 0, containerbackfast},
+    {"sum", containermethod<LUWU_BUILTIN_VEC, containersum>, 0},
+    {"min", containermethod<LUWU_BUILTIN_VEC, containerextremum<false>>, 0},
+    {"max", containermethod<LUWU_BUILTIN_VEC, containerextremum<true>>, 0},
+    {"count", containermethod<LUWU_BUILTIN_VEC, containercount>, 0},
+    {"contains", containermethod<LUWU_BUILTIN_VEC, containercontains>, 0},
+    {"fill", containermethod<LUWU_BUILTIN_VEC, containerfill>, 0},
+    {"resize", containermethod<LUWU_BUILTIN_VEC, containerresize>, 0},
+    {"clone", containermethod<LUWU_BUILTIN_VEC, containerclone>, 0},
+    {"table", containermethod<LUWU_BUILTIN_VEC, containertable>, 0},
+    {"unpack", containermethod<LUWU_BUILTIN_VEC, containerunpack>, 0},
+    {"dedupe", containermethod<LUWU_BUILTIN_VEC, containerdedupe>, 0},
+    {"swap", containermethod<LUWU_BUILTIN_VEC, containerswap>, 0},
+    {"swapremove", containermethod<LUWU_BUILTIN_VEC, containerswapremove>, 0},
+    {"splice", containermethod<LUWU_BUILTIN_VEC, containersplice>, 0},
+    {"absorb", containermethod<LUWU_BUILTIN_VEC, containerabsorb>, 0},
+    {"startswith", containermethod<LUWU_BUILTIN_VEC, containerstartswith>, 0},
+    {"endswith", containermethod<LUWU_BUILTIN_VEC, containerendswith>, 0},
+    {"equals", containermethod<LUWU_BUILTIN_VEC, containerequals>, 0},
+    {"of", containerof<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
+    {"presized", containerpresized<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
+    {"from", containerfrom<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
+    {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
+};
+
+int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    luaR_FastMethod method = NULL;
+    uint8_t kind = LUAR_STORAGE_CONTAINER;
+    int results = 1;
+    switch (bfid)
+    {
+    case LBF_VEC_PUSH:
+        method = vecpushfast;
+        kind = LUAR_STORAGE_VEC;
+        results = 0;
+        break;
+    case LBF_VEC_POP:
+        method = popbackfast;
+        kind = LUAR_STORAGE_VEC;
+        break;
+    case LBF_COLLECTION_AT:
+        method = containeratfast;
+        break;
+    case LBF_COLLECTION_GET:
+        method = containergetfast;
+        break;
+    case LBF_COLLECTION_SET:
+        method = containersetfast;
+        results = 0;
+        break;
+    case LBF_VECDEQUE_PUSHBACK:
+        method = vecdequepushbackfast;
+        kind = LUAR_STORAGE_RING;
+        results = 0;
+        break;
+    case LBF_VECDEQUE_PUSHFRONT:
+        method = vecdequepushfrontfast;
+        kind = LUAR_STORAGE_RING;
+        results = 0;
+        break;
+    case LBF_VECDEQUE_POPBACK:
+        method = popbackfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    case LBF_VECDEQUE_POPFRONT:
+        method = vecdequepopfrontfast;
+        kind = LUAR_STORAGE_RING;
+        break;
+    case LBF_COLLECTION_FRONT:
+        method = containerfrontfast;
+        break;
+    case LBF_COLLECTION_BACK:
+        method = containerbackfast;
+        break;
+    default:
+        LUAU_ASSERT(!"not a collection method builtin");
+        return -1;
+    }
+
+    // Only a builtin container's `__init` sets a storage kind, so it proves the receiver's class. A call that wants
+    // more results than the method gives goes through the call, which fills them with nil.
+    bool hasmethod = ttisobject(arg0) && (objectvalue(arg0)->storagekind & kind) != 0;
+    if (!hasmethod || nresults > results)
+        return -1;
+    return method(L, objectvalue(arg0), res, args, nparams - 1);
+}
+
+bool luaR_collectionprep(lua_State* L, StkId ra)
+{
+    LuauObject* object = objectvalue(ra);
+    LuauClass** builtins = L->global->builtinclasses;
+    if (object->lclass == builtins[LUWU_BUILTIN_ORDEREDMAP])
+    {
+        setobj2s(L, ra + 1, ra);
+        setnilvalue(ra + 2);
+        setbvalue(ra, false);
+        ra->extra[0] = 0;
+        return true;
+    }
+
+    // `v:groups(n)` loops over its container `n` entries at a time, and raises now unless they split into whole groups
+    // or the last one is filled with nil
+    int group = 1;
+    if (object->lclass == builtins[LUWU_BUILTIN_GROUPS])
+    {
+        const TValue* fields = luaR_members(object);
+        group = int(nvalue(&fields[kGroupsSize]));
+        bool fill = !l_isfalse(&fields[kGroupsFill]);
+        LuauObject* container = objectvalue(&fields[kGroupsContainer]);
+        uint32_t count = countof(container);
+        if (!fill && count % uint32_t(group) != 0)
+        {
+            char functionname[96];
+            snprintf(functionname, sizeof(functionname), "%s:groups", getstr(container->lclass->name));
+            char detail[160];
+            snprintf(detail, sizeof(detail), "%u entries don't split into groups of %d; groups(%d, true) fills the last one with nil", count, group, group);
+            raiseinvalidstate(L, functionname, detail);
+        }
+        setobjectvalue(L, ra, container);
+        object = container;
+        group = fill ? -group : group;
+    }
+
+    if (object->lclass != builtins[LUWU_BUILTIN_VEC] && object->lclass != builtins[LUWU_BUILTIN_VECDEQUE])
+        return false;
+
+    setobj2s(L, ra + 1, ra);
+    setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(0)), LU_TAG_ITERATOR);
+    setbvalue(ra, true);
+    ra->extra[0] = group;
+    return true;
+}
+
+// Raises the error a loop's step gets when the map lost the key it gave last. The step runs in the loop's Lua frame,
+// where nothing can be pushed, so the C iterator raises it from a frame of its own, as when a loop called it.
+static l_noret omlostkey(lua_State* L, StkId ra)
+{
+    Closure* iterator = luaF_newCclosure(L, 0, L->gt);
+    iterator->c.f = orderedmapnext;
+    iterator->c.debugname = "next";
+
+    // note: like FORGLOOP's call, this writes past top, which the stack always has room for
+    setclvalue(L, ra + 3, iterator);
+    setobj2s(L, ra + 4, ra + 1);
+    setobj2s(L, ra + 5, ra + 2);
+    L->top = ra + 6;
+    luaD_call(L, ra + 3, 0);
+    LUAU_ASSERT(!"orderedmapnext raises for a lost key");
+    LUAU_UNREACHABLE();
+}
+
+// One step of a `v:groups(n)` loop (`ra`'s extra field is `n`, or `-n` for `v:groups(n, true)`): the position of the
+// group's first entry, then its entries. A container that changed during the loop so its last group can't be filled
+// raises, unless the loop fills it with nil.
+static bool groupsnextstep(lua_State* L, StkId ra, int aux)
+{
+    LuauObject* container = objectvalue(ra + 1);
+    LuauStorage* storage = luaR_storage(container);
+    uint32_t visited = uint32_t(reinterpret_cast<uintptr_t>(pvalue(ra + 2)));
+    bool fill = ra->extra[0] < 0;
+    uint32_t group = uint32_t(fill ? -ra->extra[0] : ra->extra[0]);
+    uint32_t count = storage ? storage->count : 0;
+    if (visited >= count)
+        return false;
+
+    uint32_t left = count - visited;
+    if (left < group && !fill)
+    {
+        char functionname[96];
+        snprintf(functionname, sizeof(functionname), "%s:groups", getstr(container->lclass->name));
+        raiseinvalidstate(L, functionname, "the container changed during the loop and its last group can't be filled");
+    }
+
+    setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(visited + group)), LU_TAG_ITERATOR);
+    setnvalue(ra + 3, double(visited + 1));
+    int values = aux > 2 ? aux - 1 : 1;
+    for (int i = 0; i < values; i++)
+    {
+        if (uint32_t(i) < group && uint32_t(i) < left)
+            luaR_storageread(storage, visited + uint32_t(i), ra + 4 + i);
+        else
+            setnilvalue(ra + 4 + i);
+    }
+    return true;
+}
+
+bool luaR_collectionnext(lua_State* L, StkId ra, int aux)
+{
+    if (bvalue(ra))
+        return ra->extra[0] == 1 ? luaR_storagenext(L, objectvalue(ra + 1), ra, aux) : groupsnextstep(L, ra, aux);
+
+    LuauObject* map = objectvalue(ra + 1);
+    LUAU_ASSERT(map->lclass == builtinclass(L, LUWU_BUILTIN_ORDEREDMAP));
+
+    // The previous key's position, which the last step kept in the loop marker's extra field. When the entry there is
+    // still that key, nothing moved it and the hash lookup isn't needed.
+    uint32_t previous = 0;
+    if (!ttisnil(ra + 2))
+    {
+        previous = uint32_t(ra->extra[0]);
+        uint32_t id = omidat(map, double(previous));
+        if (id == 0 || !luaO_rawequalObj(luaH_getnum(omtable(map, OM_KEYS), int(id)), ra + 2))
+        {
+            id = omidof(map, ra + 2);
+            if (id == 0)
+                omlostkey(L, ra);
+            previous = omids(map, OM_POSITIONS)[id - 1];
+        }
+    }
+
+    uint32_t position = previous + 1;
+    uint32_t id = omidat(map, double(position));
+    if (id == 0)
+        return false;
+
+    setobj2s(L, ra + 3, luaH_getnum(omtable(map, OM_KEYS), int(id)));
+    setobj2s(L, ra + 4, luaH_getnum(omtable(map, OM_VALUES), int(id)));
+    setobj2s(L, ra + 2, ra + 3);
+    ra->extra[0] = int(position);
+    for (int i = 2; i < aux; ++i)
+        setnilvalue(ra + 3 + i);
+    return true;
+}
+
+// The element tag of the host element type `kind` (LUA_VEC*), or -1 for no such type
+static int hostkindtag(int kind)
+{
+    return kind == LUA_VECNUMBER ? LUA_TNUMBER : -1;
+}
+
+// The container at stack `idx`, or NULL when the value there isn't a `Vec` or `VecDeque`
+static LuauObject* hostcontainer(lua_State* L, int idx)
+{
+    const TValue* value = luaA_toobject(L, idx);
+    bool iscontainer = value && ttisobject(value) && (objectvalue(value)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    return iscontainer ? objectvalue(value) : NULL;
+}
+
+// The block of `container` with room for `capacity` entries in one run from slot 0, for the host to write, or NULL when
+// the container holds values of another type than `kind` or `capacity` is more than it can hold. An empty container
+// without an element type gets `kind`.
+static LuauStorage* hostwritable(lua_State* L, LuauObject* container, int kind, int capacity)
+{
+    int tag = hostkindtag(kind);
+    bool fits = tag >= 0 && capacity >= 0 && uint32_t(capacity) <= kMaxEntries;
+    if (!fits)
+        return NULL;
+
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+    {
+        GivenType type = {uint8_t(tag), NULL};
+        return newtypedstorage(L, container, type, uint32_t(capacity));
+    }
+    if (storage->elementtag != tag)
+        return NULL;
+
+    storage = contiguousstorage(L, container);
+    if (storage->head != 0)
+    {
+        memmove(storage->items, luaR_slotaddress(storage, storage->head), size_t(storage->count) << storage->slotshift);
+        storage->head = 0;
+    }
+    return reservestorage(L, container, uint32_t(capacity));
+}
+
+LUA_API void* lua_newvec(lua_State* L, int kind, int capacity)
+{
+    LuauClass* vecclass = builtinclass(L, LUWU_BUILTIN_VEC);
+    bool valid = vecclass && hostkindtag(kind) >= 0 && capacity >= 0 && uint32_t(capacity) <= kMaxEntries;
+    if (!valid)
+        return NULL;
+
+    LuauObject* vec = pushnewcontainer(L, vecclass);
+    return luaR_slotaddress(hostwritable(L, vec, kind, capacity), 0);
+}
+
+LUA_API void* lua_vecdata(lua_State* L, int idx, int kind, int capacity, int* count)
+{
+    LuauObject* container = hostcontainer(L, idx);
+    LuauStorage* storage = container ? hostwritable(L, container, kind, capacity) : NULL;
+    if (!storage)
+        return NULL;
+
+    if (count)
+        *count = int(storage->count);
+    return luaR_slotaddress(storage, 0);
+}
+
+LUA_API void lua_setveccount(lua_State* L, int idx, int count)
+{
+    LuauObject* container = hostcontainer(L, idx);
+    api_check(L, container && count >= 0);
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+    {
+        api_check(L, count == 0);
+        return;
+    }
+
+    // the host wrote a run from slot 0 that lua_newvec or lua_vecdata gave it, with nothing moving the head since
+    api_check(L, uint32_t(count) <= storage->capacity && (storage->head == 0 || uint32_t(count) <= storage->count));
+    api_check(L, storage->views == 0);
+    storage->count = uint32_t(count);
+}
+
+LUA_API int lua_vecview(lua_State* L, int idx, int kind, lua_VecView* view)
+{
+    view->data = NULL;
+    view->count = 0;
+    view->block = NULL;
+
+    LuauObject* container = hostcontainer(L, idx);
+    int tag = hostkindtag(kind);
+    if (!container || tag < 0)
+        return 0;
+
+    LuauStorage* storage = luaR_storage(container);
+    if (!storage)
+        return 1;
+    if (storage->elementtag != tag)
+        return 0;
+
+    // A view is one run of entries. Turning a ring that wraps moves its entries, so it happens before the view shares them.
+    if (storage->head + storage->count > storage->capacity)
+        storage = contiguousstorage(L, container);
+    storage->views++;
+    view->data = luaR_slotaddress(storage, storage->head);
+    view->count = int(storage->count);
+    view->block = storage;
+    return 1;
+}
+
+LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view)
+{
+    if (view->block)
+        releaseview(L, NULL, 0, view->block);
+    view->data = NULL;
+    view->count = 0;
+    view->block = NULL;
+}
+
+// Builds a class, records it as builtin `kind` and stores it in the library table on top of the stack. An `OrderedMap`
+// passes the field holding its length as `lengthfield`, for `#` to read; `Vec` and `VecDeque` read their storage.
+// `typeofname` is what `typeof` gives an object of the class
+template<size_t N>
+static void addclass(
+    lua_State* L,
+    LuwuBuiltinClass kind,
+    const char* name,
+    const char* typeofname,
+    const luaR_NativeMember (&members)[N],
+    lua_CFunction init,
+    uint32_t lengthfield = LUAR_NO_LENGTH_FIELD
+)
+{
+    LuauClass* classdef = luaR_newnativeclass(L, name, members, int(N), init);
+    classdef->lengthfield = lengthfield;
+    classdef->typeofname = luaS_new(L, typeofname);
+    L->global->builtinclasses[kind] = classdef;
+    lua_setfield(L, -2, name);
+}
+
+int luaopen_collections(lua_State* L)
+{
+    lua_createtable(L, 0, 3);
+    addclass(L, LUWU_BUILTIN_ORDEREDMAP, "OrderedMap", "orderedmap", kOrderedMapMembers, orderedmapinit, OM_COUNT);
+    addclass(L, LUWU_BUILTIN_VEC, "Vec", "vec", kVecMembers, vecinit);
+    addclass(L, LUWU_BUILTIN_VECDEQUE, "VecDeque", "vecdeque", kVecDequeMembers, vecdequeinit);
+    addclass(L, LUWU_BUILTIN_GROUPS, "Groups", "groups", kGroupsMembers, groupsinit);
+
+    // `types`, the values `v.type` compares with
+    lua_createtable(L, 0, int(sizeof(kPrimitiveTypeNames) / sizeof(kPrimitiveTypeNames[0])));
+    for (const auto& type : kPrimitiveTypeNames)
+    {
+        setprimitivetype(L->top, type.tag);
+        incr_top(L);
+        lua_setfield(L, -2, type.name);
+    }
+    lua_setreadonly(L, -1, true);
+    lua_setglobal(L, LUA_TYPESLIBNAME);
+
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, LUA_COLLECTIONSLIBNAME);
+    return 1;
+}
+
+int luaopen_bundle(lua_State* L)
+{
+    addbundleclasses(L);
+
+    lua_createtable(L, 0, 5);
+    luaL_register(L, NULL, kBundleFunctions);
+
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, LUA_BUNDLELIBNAME);
+    return 1;
+}
