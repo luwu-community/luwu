@@ -685,7 +685,7 @@ LuwonWriteResult editLuwon(std::string_view source, const LuwonValue& value)
     if (!document.errors.empty())
     {
         const LuwonError& error = document.errors.front();
-        return {"", format("the source to edit doesn't read: line %d: %s", error.location.begin.line + 1, error.message.c_str())};
+        return {"", format("can't edit the source: it has an error on line %d: %s", error.location.begin.line + 1, error.message.c_str())};
     }
 
     // Changing a const where it's declared leaves its name in place everywhere it's used, but also changes every value built from it.

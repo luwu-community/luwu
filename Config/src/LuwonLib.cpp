@@ -562,7 +562,7 @@ private:
 
         lua_getfield(L, LUA_REGISTRYINDEX, kTaggedClassKey);
         if (lua_type(L, -1) != LUA_TCLASS)
-            return fail(format("'%s' isn't a class this file may construct; read it with a luwon.reader that has it", object.bytes.c_str()));
+            return fail(format("'%s' isn't a class this file may construct; read it with a luwon.reader that lists '%s'", object.bytes.c_str(), object.bytes.c_str()));
 
         lua_pushlstring(L, object.bytes.data(), object.bytes.size());
         lua_createtable(L, int(object.args.size()), 0);
@@ -836,7 +836,7 @@ private:
         lua_pop(L, 1);
 
         if (!ok)
-            return fail(format("the comments luwon keeps for %s aren't { above = { string }, after = string? }", path.c_str()));
+            return fail(format("the comments stored for %s must be { above = { string }, after = string? }", path.c_str()));
 
         return true;
     }
@@ -933,7 +933,7 @@ private:
     {
         int type = lua_type(L, idx);
         if (type != LUA_TSTRING && type != LUA_TNUMBER && type != LUA_TBOOLEAN)
-            return fail(format("a table key in a data file is a string, number or boolean, not a %s, at %s", luaL_typename(L, idx), path.c_str()));
+            return fail(format("a table key in a data file must be a string, number or boolean, not a %s, at %s", luaL_typename(L, idx), path.c_str()));
 
         // A string key converts in place; lua_tolstring on a number key would turn it into a string and break lua_next
         lua_pushvalue(L, idx);
@@ -1077,8 +1077,8 @@ private:
         {
             lua_settop(L, top);
             return fail(format(
-                "'%s' has a constructor that takes something other than its fields; give it a '__todata' that says what its "
-                "call holds, at %s",
+                "'%s' has a constructor that takes something other than its fields; give it a '__todata' that returns its "
+                "constructor's arguments, at %s",
                 className,
                 path.c_str()
             ));
@@ -1207,7 +1207,7 @@ bool readAndPush(lua_State* L, std::string_view source, int classes, std::option
     // Each nested table holds a table, its metatable, a key and a value on the stack while it's built
     if (!lua_checkstack(L, int(kLuwonMaxDepth * 6 + 16)))
     {
-        error = "stack overflow loading a data file";
+        error = "not enough Lua stack space to load a data file";
         return false;
     }
 
@@ -1495,13 +1495,13 @@ int luwonSetComments(lua_State* L)
     int keyType = lua_type(L, 2);
     bool validKey = keyType == LUA_TSTRING || keyType == LUA_TBOOLEAN || (keyType == LUA_TNUMBER && lua_tonumber(L, 2) == lua_tonumber(L, 2));
     if (!validKey)
-        luaL_argerror(L, 2, "a key in a data file is a string, a number other than NaN, or a boolean");
+        luaL_argerror(L, 2, "a key in a data file must be a string, a number other than NaN, or a boolean");
 
     bool foreign = false;
     if (!pushLuwonMetatable(L, 1, foreign))
     {
         if (foreign)
-            luaL_error(L, "luwon.setcomments: this table has a metatable of its own, so it can't carry luwon's comments");
+            luaL_error(L, "luwon.setcomments: can't store comments on a table that has a metatable");
 
         lua_createtable(L, 0, 2);
         lua_pushboolean(L, true);
@@ -1526,7 +1526,7 @@ int luwonSetComments(lua_State* L)
     int old = lua_istable(L, -1) ? lua_gettop(L) : 0;
 
     if (!pushNewInfo(L, 3, old))
-        luaL_argerror(L, 3, "comments are { above = { string }?, after = string? }, and the one after fits on one line");
+        luaL_argerror(L, 3, "comments must be { above = { string }?, after = string? } with no line break in 'after'");
 
     lua_pushvalue(L, 2);
     lua_insert(L, -2);

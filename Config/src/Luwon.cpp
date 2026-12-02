@@ -622,7 +622,7 @@ private:
             if (key.kind == LuwonValue::Kind::Number)
                 fail(site.key, "A table key can't be NaN");
 
-            fail(site.key, format("A table key in a data file is a string, number or boolean, not a %s", luwonKindName(key.kind)));
+            fail(site.key, format("A table key in a data file must be a string, number or boolean, not a %s", luwonKindName(key.kind)));
         }
 
         if (key.kind == LuwonValue::Kind::Number)
