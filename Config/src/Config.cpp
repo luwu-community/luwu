@@ -390,7 +390,7 @@ static Error parseJson(const std::string& contents, Action action)
     int line = 0;
     int column = 0;
     reader.problemPosition(line, column);
-    return format("%s at line %d, column %d", reader.problem, line, column);
+    return format("line %d, column %d: %s", line, column, reader.problem);
 }
 
 Error parseConfig(const std::string& contents, Config& config, const ConfigOptions& options)
