@@ -2763,6 +2763,69 @@ static int countpayloads(LuauStorage* storage, T wanted, int first, int last)
 
 // The first position from `first` to `last` whose entry equals `value`, or 0. A value without the element type
 // equals none of them. Payloads are compared in one pass, since nothing can change the container meanwhile.
+// Whether `storage` holds vectors. A vector is inline in its TValue slot, or with LUA_VECTOR_DOUBLE a pointer to its
+// components; vvalue reads either.
+static bool holdsvectors(const LuauStorage* storage)
+{
+    return storage && storage->elementtag == LUA_TVECTOR;
+}
+
+// The components of the vector in slot `slot` of a block of vectors
+static const LUA_VECTOR_TYPE* slotvector(LuauStorage* storage, uint32_t slot)
+{
+    return vvalue(reinterpret_cast<const TValue*>(luaR_slotaddress(storage, slot)));
+}
+
+// Whether two vectors' components are equal, as `==` compares vectors: NaN equals nothing, and 0 equals -0
+static bool vectorsequal(const LUA_VECTOR_TYPE* a, const LUA_VECTOR_TYPE* b)
+{
+    bool equal = true;
+    for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+        equal &= a[c] == b[c];
+    return equal;
+}
+
+// The index of the first of the `n` vector slots from `slots` equal to `wanted`, or `n`
+static uint32_t findvectorinrun(const TValue* slots, uint32_t n, const LUA_VECTOR_TYPE* wanted)
+{
+    for (uint32_t i = 0; i < n; i++)
+    {
+        if (vectorsequal(vvalue(&slots[i]), wanted))
+            return i;
+    }
+    return n;
+}
+
+// The first position from `first` to `last` of a block of vectors whose entry equals `wanted`, or 0; with `all`, how
+// many do
+static int scanvectors(LuauStorage* storage, const LUA_VECTOR_TYPE* wanted, int first, int last, bool all)
+{
+    int found = 0;
+    int position = first;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const TValue* slots = reinterpret_cast<const TValue*>(luaR_slotaddress(storage, start));
+            if (all)
+            {
+                for (uint32_t i = 0; i < n; i++)
+                    found += vectorsequal(vvalue(&slots[i]), wanted);
+            }
+            else if (found == 0)
+            {
+                uint32_t index = findvectorinrun(slots, n, wanted);
+                if (index < n)
+                    found = position + int(index);
+            }
+            position += int(n);
+        }
+    );
+    return found;
+}
+
 static int findentry(lua_State* L, LuauObject* container, const TValue* value, int first, int last)
 {
     LuauStorage* storage = luaR_storage(container);
@@ -2776,6 +2839,8 @@ static int findentry(lua_State* L, LuauObject* container, const TValue* value, i
             return findpayload<double>(storage, nvalue(value), first, last);
         return findpayload<TString*>(storage, tsvalue(value), first, last);
     }
+    if (holdsvectors(storage))
+        return scanvectors(storage, vvalue(value), first, last, false);
 
     // `__eq` can grow the stack and free the block a stack `value` points into, but the stack slot still anchors it
     TValue copy;
@@ -2854,6 +2919,12 @@ static int findneedle(lua_State* L, LuauObject* container, const NewEntries& nee
                 position = findpayload<double>(storage, nvalue(&head), position, lastfirst);
             else
                 position = findpayload<TString*>(storage, tsvalue(&head), position, lastfirst);
+            if (position == 0)
+                return 0;
+        }
+        else if (holdsvectors(storage))
+        {
+            position = scanvectors(storage, vvalue(&head), position, last - needle.count + 1, false);
             if (position == 0)
                 return 0;
         }
@@ -2952,6 +3023,11 @@ static int containercount(lua_State* L, LuauObject* container)
             lua_pushnumber(L, countpayloads<double>(storage, nvalue(value), first, last));
         else
             lua_pushnumber(L, countpayloads<TString*>(storage, tsvalue(value), first, last));
+        return 1;
+    }
+    if (holdsvectors(storage) && hastype(L, storage, value))
+    {
+        lua_pushnumber(L, scanvectors(storage, vvalue(value), first, last, true));
         return 1;
     }
 
@@ -3124,9 +3200,41 @@ static int containersort(lua_State* L, LuauObject* container)
 static LuauStorage* numberstorage(lua_State* L, LuauObject* container)
 {
     LuauStorage* storage = luaR_storage(container);
-    if (storage && storage->elementtag != LUA_TNUMBER)
-        needselementtype(L, container, storage, runningname(L), "numbers");
+    if (storage && storage->elementtag != LUA_TNUMBER && storage->elementtag != LUA_TVECTOR)
+        needselementtype(L, container, storage, runningname(L), "numbers or vectors");
     return storage;
+}
+
+// Pushes a vector of the `components`
+static void pushvectorof(lua_State* L, const double* components)
+{
+#if LUA_VECTOR_SIZE == 4
+    lua_pushvector(L, LUA_VECTOR_TYPE(components[0]), LUA_VECTOR_TYPE(components[1]), LUA_VECTOR_TYPE(components[2]), LUA_VECTOR_TYPE(components[3]));
+#else
+    lua_pushvector(L, LUA_VECTOR_TYPE(components[0]), LUA_VECTOR_TYPE(components[1]), LUA_VECTOR_TYPE(components[2]));
+#endif
+}
+
+// Pushes the componentwise sum of the vectors from `first` to `last`, added up in doubles
+static void pushvectorsum(lua_State* L, LuauStorage* storage, int first, int last)
+{
+    double sum[LUA_VECTOR_SIZE] = {};
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const TValue* slots = reinterpret_cast<const TValue*>(luaR_slotaddress(storage, start));
+            for (uint32_t i = 0; i < n; i++)
+            {
+                const LUA_VECTOR_TYPE* v = vvalue(&slots[i]);
+                for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+                    sum[c] += v[c];
+            }
+        }
+    );
+    pushvectorof(L, sum);
 }
 
 // `sumnumbers` adds runs up to this long directly, and splits longer ones in half
@@ -3167,6 +3275,11 @@ static int containersum(lua_State* L, LuauObject* container)
     LuauStorage* storage = numberstorage(L, container);
     int first, last;
     checkrange(L, 2, int(countof(container)), &first, &last);
+    if (holdsvectors(storage))
+    {
+        pushvectorsum(L, storage, first, last);
+        return 1;
+    }
 
     double sum = 0;
     if (storage)
@@ -3227,6 +3340,44 @@ static double extremumnumbers(const double* numbers, uint32_t n, double result, 
     return result;
 }
 
+// Pushes the componentwise smallest (`Max` false) or largest of the vectors from `first` to `last`, which aren't empty.
+// A component is NaN when any vector's is, as for numbers.
+template<bool Max>
+static void pushvectorextremum(lua_State* L, LuauStorage* storage, int first, int last)
+{
+    const LUA_VECTOR_TYPE* start = slotvector(storage, luaR_storageslot(storage, uint32_t(first - 1)));
+    LUA_VECTOR_TYPE result[LUA_VECTOR_SIZE];
+    bool sawnan[LUA_VECTOR_SIZE] = {};
+    for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+        result[c] = start[c];
+
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t run, uint32_t n)
+        {
+            const TValue* slots = reinterpret_cast<const TValue*>(luaR_slotaddress(storage, run));
+            for (uint32_t i = 0; i < n; i++)
+            {
+                const LUA_VECTOR_TYPE* v = vvalue(&slots[i]);
+                for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+                {
+                    LUA_VECTOR_TYPE component = v[c];
+                    sawnan[c] |= component != component;
+                    bool replaces = Max ? component > result[c] : component < result[c];
+                    result[c] = replaces ? component : result[c];
+                }
+            }
+        }
+    );
+
+    double components[LUA_VECTOR_SIZE];
+    for (int c = 0; c < LUA_VECTOR_SIZE; c++)
+        components[c] = sawnan[c] ? NAN : double(result[c]);
+    pushvectorof(L, components);
+}
+
 // `v:min(i, j)` with `Max` false, `v:max(i, j)` with it true: the smallest or largest entry from position `i` (1) to `j`
 // (the last) of a container of numbers. Any NaN among them makes the result NaN. Raises when there are none.
 template<bool Max>
@@ -3240,6 +3391,11 @@ static int containerextremum(lua_State* L, LuauObject* container)
         char functionname[96];
         runningfunction(L, functionname, sizeof(functionname));
         raiseinvalidstate(L, functionname, countof(container) == 0 ? "it's empty" : "the range is empty");
+    }
+    if (holdsvectors(storage))
+    {
+        pushvectorextremum<Max>(L, storage, first, last);
+        return 1;
     }
 
     double result = slotpayloads<double>(storage, luaR_storageslot(storage, uint32_t(first - 1)))[0];
