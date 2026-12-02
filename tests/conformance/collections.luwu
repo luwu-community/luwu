@@ -1778,6 +1778,25 @@ do
     assert(left ~= right)
 end
 
+-- an `__eq` that empties the needle as it completes a match ends count's search there
+do
+    local needle
+    local compares = 0
+    const empties = {
+        __eq = function(a, b)
+            compares += 1
+            if compares == 2 then
+                needle:clear()
+                collectgarbage()
+            end
+            return true
+        end,
+    }
+    const items = collections.Vec(setmetatable({}, empties), setmetatable({}, empties), setmetatable({}, empties), setmetatable({}, empties))
+    needle = collections.Vec(setmetatable({}, empties), setmetatable({}, empties))
+    assert(items:count(needle) == 1 and #needle == 0)
+end
+
 -- a groups iterator called by hand with a position the loop never gives ends the loop
 do
     const next_group, groups = collections.Vec(1, 2, 3):groups(2, true):__iter()
