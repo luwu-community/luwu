@@ -9,6 +9,8 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
@@ -5915,6 +5917,37 @@ return good, bad, hit, empty, shadowed
     CHECK_EQ(names, std::vector<std::string>{"'Ok'", "'Err'", "'Some'", "'None'"});
 }
 
+// Luwu Integers (rfcs/integers.md): the `integer` members upstream Luau 0.730 didn't have, and `Error`
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsIntegerLibraryInLuauFiles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    fileResolver.source["game/a"] = R"(
+local cast = integer.cast
+local mode = integer.u8
+local power = integer.pow
+local band = integer.band
+local overflow = Error.Overflow
+return cast, mode, power, band, overflow
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<std::string> names;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            names.push_back(warning.text.substr(0, warning.text.find(' ')));
+
+    CHECK_EQ(names, std::vector<std::string>{"'integer.cast'", "'integer.u8'", "'integer.pow'", "'Error'"});
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsErrorGlobalsInLuauFiles")
 {
     ScopedFastFlag sffs[] = {
@@ -6215,6 +6248,40 @@ return a, b, c, d, e
 
     CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 3);
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
+}
+
+// Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions are a lint where nothing type checks them
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuaIntegerUseLintsUncheckedModules")
+{
+    auto luaIntegers = [&](const ModuleName& name, Language language, const std::string& source)
+    {
+        fileResolver.source[name] = source;
+        configResolver.configFiles[name].language = language;
+        std::vector<LintWarning> found;
+        for (const LintWarning& warning : lintModule(name).warnings)
+            if (warning.code == LintWarning::Code_LuaIntegerUse)
+                found.push_back(warning);
+        return found;
+    };
+
+    const std::string strict = "--!strict\nlocal a = math.tointeger(3)\nlocal b = math.ult(1, 2)\n";
+    std::vector<LintWarning> inLua = luaIntegers("game/a", Language::Lua, strict);
+    REQUIRE_EQ(inLua.size(), 2);
+    CHECK_EQ(inLua[0].location, Location({1, 10}, {1, 24}));
+
+    CHECK(luaIntegers("game/b", Language::Lua, "--!nolint LuaIntegerUse\nlocal a = math.tointeger(3)\n").empty());
+
+    // A checked Luau or Luwu module gets a type error instead
+    CHECK(luaIntegers("game/c", Language::Luau, strict).empty());
+
+    const std::string nocheck = "--!nocheck\nlocal a = math.maxinteger\n";
+    std::vector<LintWarning> inLuau = luaIntegers("game/d", Language::Luau, nocheck);
+    REQUIRE_EQ(inLuau.size(), 1);
+    CHECK(inLuau[0].text.find("Lua 5.1") != std::string::npos);
+
+    std::vector<LintWarning> inLuwu = luaIntegers("game/e", Language::Luwu, nocheck);
+    REQUIRE_EQ(inLuwu.size(), 1);
+    CHECK(inLuwu[0].text.find("integer.i64.max") != std::string::npos);
 }
 
 // Luwu try expressions: `types.raises` in a type function
@@ -8083,3 +8150,98 @@ return foo1
 }
 
 TEST_SUITE_END();
+
+// Luwu Integers (rfcs/integers.md): a bit method call passed last to another bit function gets a hint when the compiler
+// can't prove its receiver is an integer
+TEST_CASE_FIXTURE(BuiltinsFixture, "UnprovenIntegerHintsNestedBitMethods")
+{
+    ScopedFastFlag sff[] = {
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    LintResult result = lint(R"(
+local function always(n)
+    local x = 2463534242u32
+    for _ = 1, n do
+        x = x:bxor(x:lshift(13u8))
+    end
+    return x
+end
+
+local function asserted(x, n)
+    assert(type(x) == "integer")
+    return x:bxor(x:lshift(13u8))
+end
+
+local function guarded(x)
+    if type(x) == "integer" then
+        return x:bxor(x:lshift(13u8))
+    end
+    return x
+end
+
+local function split(x)
+    local shifted = x:lshift(13u8)
+    return x:bxor(shifted), x:bxor((x:lshift(1u8)))
+end
+
+local up = 1u32
+local function upvalue()
+    return up:bxor(up:lshift(1u8))
+end
+
+local box = {}
+function box.lshift(_, n: number)
+    return n, n
+end
+
+local function boxed()
+    return integer.bxor(1u32, box:lshift(1))
+end
+
+local function unproven(x)
+    return x:bxor(x:lshift(13u8))
+end
+
+local function rewritten(x, id: (unknown) -> unknown)
+    assert(type(x) == "integer")
+    x = id(x)
+    return x:bxor(x:lshift(13u8))
+end
+
+local state = { seed = 7u32 }
+local function field()
+    return integer.bxor(state.seed, state.seed:lshift(13u8))
+end
+
+local changed = 1u32
+changed = nil
+local function captured()
+    return changed:bxor(changed:lshift(1u8))
+end
+
+return always, asserted, guarded, split, upvalue, boxed, unproven, rewritten, field, captured
+)");
+
+    std::vector<LintWarning> hints;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code == LintWarning::Code_UnprovenInteger)
+            hints.push_back(warning);
+    }
+
+    REQUIRE_EQ(hints.size(), 4);
+    CHECK_EQ(hints[0].location.begin.line, 41);
+    CHECK(hints[0].text.find("assert(type(x) == \"integer\")") != std::string::npos);
+    CHECK_EQ(hints[1].location.begin.line, 47);
+    CHECK_EQ(hints[2].location.begin.line, 52);
+    CHECK(hints[2].text.find("local seed = ...") != std::string::npos);
+    CHECK_EQ(hints[3].location.begin.line, 58);
+    CHECK(hints[3].text.find("local changed = changed") != std::string::npos);
+
+    // it's part of OptimizationHint
+    LintResult off = lint("--!nolint OptimizationHint\nlocal function f(x)\n    return x:bxor(x:lshift(1u8))\nend\nreturn f\n");
+    for (const LintWarning& warning : off.warnings)
+        CHECK(warning.code != LintWarning::Code_UnprovenInteger);
+}
