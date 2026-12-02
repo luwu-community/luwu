@@ -2536,7 +2536,7 @@ private:
         static const LuwuStringDeprecation deprecations[] = {
             {"lower", "Consider 'lowercase': 'lower' only changes the letters A to Z"},
             {"upper", "Consider 'uppercase': 'upper' only changes the letters a to z"},
-            {"reverse", "Consider 'utf8.reverse': 'string.reverse' reverses bytes, which breaks every character longer than one"},
+            {"reverse", "Consider 'utf8.reverse': 'string.reverse' reverses bytes and breaks characters longer than one byte"},
         };
         for (const LuwuStringDeprecation& deprecation : deprecations)
         {
