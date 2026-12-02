@@ -899,4 +899,48 @@ do
     assert(ring:endswith(VecDeque.of(integer.u8, 9u8, 10u8)) and ring:sum() == integer.dynamic(49))
 end
 
+-- extend and a VecDeque's prepend take a buffer's bytes on a container of u8 integers, or on an empty one
+do
+    const Vec = collections.Vec
+    const VecDeque = collections.VecDeque
+
+    const bytes = Vec.from("ab")
+    bytes:extend(buffer.fromstring("cdé"))
+    assert(bytes:tostring() == "abcdé" and #bytes == 6)
+    bytes:extend(buffer.create(0))
+    assert(#bytes == 6)
+
+    const fresh = Vec()
+    fresh:extend(buffer.fromstring("xy"))
+    assert(fresh:tostring() == "xy" and fresh:at(1) == 120u8)
+    const typed = Vec.of(integer.u8)
+    typed:extend(buffer.fromstring("z"))
+    assert(typed:tostring() == "z")
+
+    -- a buffer viewing the Vec's own bytes reads them as they were
+    const twice = Vec.from("hey")
+    twice:extend(twice:buffer())
+    assert(twice:tostring() == "heyhey")
+
+    -- a ring takes the bytes at either end, wrapping around its block
+    const ring = VecDeque.presized(8, nil, integer.u8)
+    ring:pushback(1u8, 2u8, 3u8, 4u8, 5u8, 6u8)
+    for _ = 1, 5 do
+        ring:popfront()
+    end
+    ring:extend(buffer.fromstring("abcdef"))
+    ring:prepend(buffer.fromstring("XYZ"))
+    assert(ring:tostring() == "XYZ\6abcdef" and #ring == 10)
+    ring:prepend(buffer.fromstring("1234567890"))
+    assert(ring:tostring() == "1234567890XYZ\6abcdef")
+
+    const numbers = Vec(1, 2)
+    const ok, err = pcall(function()
+        numbers:extend(buffer.fromstring("a"))
+        return true
+    end)
+    assert(not ok and string.find(tostring(err), "extend takes a buffer only on a Vec of u8 integers, not one of numbers", 1, true))
+    assert(#numbers == 2)
+end
+
 return "OK"

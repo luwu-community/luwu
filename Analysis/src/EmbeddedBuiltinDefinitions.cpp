@@ -1065,6 +1065,16 @@ std::string getCollectionsDefinitionSource()
             LUAU_ASSERT(at != std::string::npos);
             source.replace(at, from.size(), overloads);
 
+            // `extend` and a VecDeque's `prepend` take a buffer's bytes too, on a container of `u8` integers
+            for (const char* method : {"extend", "prepend"})
+            {
+                std::string takes = std::string("public function ") + method + "(self, items: " + container + "<T>)";
+                size_t found = source.find(takes);
+                if (found == std::string::npos)
+                    continue;
+                source.replace(found, takes.size(), std::string("public function ") + method + "(self, items: " + container + "<T> | buffer)");
+            }
+
             for (const char* method : {"concat", "buffer", "sum", "min", "max"})
             {
                 bool takesStrings = strcmp(method, "concat") == 0 || strcmp(method, "buffer") == 0;

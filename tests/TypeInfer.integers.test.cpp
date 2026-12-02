@@ -505,7 +505,8 @@ TEST_CASE_FIXTURE(IntegersFixture, "typing_integer_code")
     checkTypewriting(*this, before, "local h: Small = integer.u8(255) - a", after);
 }
 
-// `Vec.from` gives a string's or a buffer's bytes as `u8` integers and copies a list's or a container's values
+// `Vec.from` gives a string's or a buffer's bytes as `u8` integers and copies a list's or a container's values, and
+// `extend` and `prepend` take a buffer's bytes
 TEST_CASE_FIXTURE(IntegersFixture, "collections_from_bytes_give_u8_containers")
 {
     ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
@@ -517,6 +518,11 @@ local queued: collections.VecDeque<integer.u8> = collections.VecDeque.from(buffe
 local numbers: collections.Vec<number> = collections.Vec.from({ 1, 2 })
 local copied: collections.VecDeque<number> = collections.VecDeque.from(numbers)
 local wrong: collections.Vec<string> = collections.Vec.from("hi")
+local more = collections.Vec.from("a")
+more:extend(buffer.create(2))
+local ring = collections.VecDeque.from("b")
+ring:prepend(buffer.create(1))
+ring:extend(ring)
 )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
