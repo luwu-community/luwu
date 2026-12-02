@@ -9,6 +9,7 @@
 #include "lfunc.h"
 #include "lgc.h"
 #include "lnumutils.h"
+#include "linteger.h"
 #include "lobject.h"
 #include "lstate.h"
 #include "lstring.h"
@@ -18,6 +19,7 @@
 
 #include <algorithm>
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -140,7 +142,9 @@ static void runningfunction(lua_State* L, char* out, size_t size)
 void luaR_addarticle(luaL_Strbuf* b, const char* name)
 {
     const char* word = name[0] == '\'' ? name + 1 : name;
-    bool vowel = word[0] != '\0' && strchr("aeiouAEIOU", word[0]);
+    // Luwu Integers (rfcs/integers.md): "a u8 integer", since "u8" is read "you-eight"
+    bool unsignedmode = word[0] == 'u' && isdigit((unsigned char)word[1]);
+    bool vowel = word[0] != '\0' && strchr("aeiouAEIOU", word[0]) && !unsignedmode;
     luaL_addstring(b, vowel ? "an " : "a ");
     luaL_addstring(b, name);
 }
@@ -332,9 +336,19 @@ static bool isofclass(const LuauObject* object, const LuauClass* elementclass)
     return object->lclass == elementclass || (elementclass->istrait && luaR_implements(object->lclass, elementclass));
 }
 
-// Fixes the element type of `storage` to the type of `value`: its builtin enum, its class, or its type tag
+// Fixes the element type of `storage` to the type of `value`: its builtin enum, its class, or its type tag. Luwu
+// Integers (rfcs/integers.md): an integer's type is its mode, kept in `elementenum`, so an inline integer and a bigint
+// are one type.
 static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* value)
 {
+    if (ttisinteger(value))
+    {
+        storage->elementtag = LUAR_STORAGE_INTEGER;
+        storage->elementenum = uint8_t(integermode(value));
+        storage->elementclass = NULL;
+        return;
+    }
+
     BuiltinEnum builtinenum = enumof(L, value);
     storage->elementtag = builtinenum != NOT_AN_ENUM ? LUAR_STORAGE_ENUM : uint8_t(ttype(value));
     storage->elementenum = uint8_t(builtinenum);
@@ -390,6 +404,17 @@ static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
     case LUAR_STORAGE_ENUM:
         setenumtype(out, BuiltinEnum(storage->elementenum));
         break;
+    case LUAR_STORAGE_INTEGER:
+        // Luwu Integers (rfcs/integers.md): the element mode's `integer.Mode` object, which needs the library open
+        if (LuauObject* mode = L->global->integermodes[storage->elementenum])
+        {
+            setobjectvalue(L, out, mode);
+        }
+        else
+        {
+            setnilvalue(out);
+        }
+        break;
     default:
         LUAU_ASSERT(storage->elementtag < LUA_T_COUNT);
         setprimitivetype(out, lua_Type(storage->elementtag));
@@ -404,6 +429,8 @@ static bool hastype(lua_State* L, const LuauStorage* storage, const TValue* valu
 {
     if (storage->elementtag == LUAR_STORAGE_ENUM)
         return enumof(L, value) == BuiltinEnum(storage->elementenum);
+    if (storage->elementtag == LUAR_STORAGE_INTEGER)
+        return ttisinteger(value) && integermode(value) == storage->elementenum;
     return ttype(value) == storage->elementtag && (storage->elementtag != LUA_TOBJECT || isofclass(objectvalue(value), storage->elementclass));
 }
 
@@ -469,6 +496,15 @@ static void addelementtype(luaL_Strbuf* b, const LuauStorage* storage, bool plur
         return;
     }
 
+    // Luwu Integers (rfcs/integers.md): "u8 integer" or "u8 integers"
+    if (storage->elementtag == LUAR_STORAGE_INTEGER)
+    {
+        luaL_addstring(b, luaZ_modename(IntegerMode(storage->elementenum)));
+        luaL_addstring(b, " integer");
+        luaL_addstring(b, s);
+        return;
+    }
+
     const char* name = getstr(b->L->global->ttname[storage->elementtag]);
     luaL_addstring(b, name);
     if (!plural)
@@ -513,6 +549,13 @@ void luaR_addvaluetype(luaL_Strbuf* b, const TValue* value)
             luaL_addstring(b, " of ");
             addtypeplural(b, storage);
         }
+    }
+    else if (ttisinteger(value))
+    {
+        // Luwu Integers (rfcs/integers.md): "a u8 integer"
+        char name[32];
+        snprintf(name, sizeof(name), "%s integer", luaZ_modename(integermode(value)));
+        luaR_addarticle(b, name);
     }
     else if (ttisobject(value))
     {
@@ -2072,6 +2115,80 @@ static bool fitsset(lua_State* L, LuauObject* container, StkId args, int nargs)
            fitselement(L, luaR_storage(container), args + 1) && luaR_storage(container)->views == 0;
 }
 
+// `Vec.from(items)` and `VecDeque.from(items)`: a new container holding the values of a list or the entries of a
+// container. Luwu Integers (rfcs/integers.md): a string or a buffer gives a container of its bytes as `u8` integers, in
+// one pass.
+template<LuwuBuiltinClass Kind>
+static int containerfrom(lua_State* L)
+{
+    setclassvalue(L, L->top, builtinclass(L, Kind));
+    incr_top(L);
+    lua_call(L, 0, 1);
+    LuauObject* container = objectvalue(L->top - 1);
+
+    const TValue* items = L->base;
+    bool iscontainer = ttisobject(items) && (objectvalue(items)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    if (lua_istable(L, 1) || iscontainer)
+    {
+        addback(L, container, listentries(L, container, "from", 1));
+        return 1;
+    }
+
+    size_t len = 0;
+    const char* bytes = NULL;
+    if (lua_type(L, 1) == LUA_TSTRING)
+        bytes = lua_tolstring(L, 1, &len);
+    else if (lua_isbuffer(L, 1))
+        bytes = (const char*)lua_tobuffer(L, 1, &len);
+    else
+        luaL_typeerrorL(L, 1, "table, container, string or buffer");
+
+    if (len == 0)
+        return 1;
+
+    // The first byte fixes the element type to `u8`, whose slots are bytes. A new block's entries start at slot 0.
+    TValue first;
+    luaZ_setint(&first, uint8_t(bytes[0]), IntegerMode_U8);
+    newstorage(L, container, &first);
+    LuauStorage* storage = reservestorage(L, container, uint32_t(len));
+    LUAU_ASSERT(storage->slotshift == 0 && storage->head == 0);
+    memcpy(storage->items, bytes, len);
+    storage->count = uint32_t(len);
+    return 1;
+}
+
+// Luwu Integers (rfcs/integers.md): `v:tostring()`, the bytes of a container of `u8` integers as a string
+static int bytestostring(lua_State* L, LuauObject* container)
+{
+    LuauStorage* storage = luaR_storage(container);
+    uint32_t count = storage ? storage->count : 0;
+    bool holdsbytes = !storage || (storage->elementtag == LUAR_STORAGE_INTEGER && storage->elementenum == IntegerMode_U8);
+    if (!holdsbytes)
+    {
+        luaL_Strbuf b;
+        luaL_buffinit(L, &b);
+        luaL_addstring(&b, "tostring needs a ");
+        luaL_addstring(&b, getstr(container->lclass->name));
+        luaL_addstring(&b, " of u8 integers, not one of ");
+        addtypeplural(&b, storage);
+        luaL_pushresult(&b);
+        luaL_error(L, "%s", lua_tostring(L, -1));
+    }
+
+    // The slots are bytes, in one run or, for a ring that wraps around the block's end, two
+    luaL_Strbuf b;
+    char* out = luaL_buffinitsize(L, &b, count);
+    if (storage)
+    {
+        LUAU_ASSERT(storage->slotshift == 0);
+        uint32_t first = count < storage->capacity - storage->head ? count : storage->capacity - storage->head;
+        memcpy(out, luaR_slotaddress(storage, storage->head), first);
+        memcpy(out + first, storage->items, count - first);
+    }
+    luaL_pushresultsize(&b, count);
+    return 1;
+}
+
 // Raises that `method` needs a container of `wanted` ("strings or numbers") and not of the element type of `storage`
 static l_noret needselementtype(
     lua_State* L,
@@ -2197,11 +2314,39 @@ static int containerconcat(lua_State* L, LuauObject* container)
     uint32_t first = uint32_t(i);
     uint32_t last = uint32_t(j);
 
+    const bool integers = storage->elementtag == LUAR_STORAGE_INTEGER;
     const bool payloads = storage->slotshift == LUAR_SLOT_PAYLOAD;
-    if (!payloads)
-        needselementtype(L, container, storage, "concat", "strings or numbers");
+    if (!payloads && !integers)
+        needselementtype(L, container, storage, "concat", "strings, numbers or integers");
 
     luaL_Strbuf b;
+    // Luwu Integers (rfcs/integers.md): an integer is written in decimal like `tostring`, a bigint through a string
+    if (integers)
+    {
+        luaL_buffinit(L, &b);
+        for (uint32_t position = first; position <= last; position++)
+        {
+            if (position > first)
+                luaL_addlstring(&b, sep, seplen);
+
+            TValue entry;
+            luaR_storageread(storage, position - 1, &entry);
+            if (ttype(&entry) == LUA_TINTEGER)
+            {
+                char text[LUAI_MAXINT2STR];
+                char* end = luaZ_formatinline(&entry, text);
+                luaL_addlstring(&b, text, end - text);
+            }
+            else
+            {
+                luaZ_pushstring(L, &entry);
+                luaL_addvalue(&b);
+            }
+        }
+        luaL_pushresult(&b);
+        return 1;
+    }
+
     if (storage->elementtag == LUA_TNUMBER)
     {
         luaL_buffinit(L, &b);
@@ -2249,6 +2394,8 @@ static void pushview(lua_State* L, size_t size, void* data, void* userdata, lua_
 // `v:buffer(i, j)`: the bytes of the entries from position `i` (1) to `j` (the last), with `sub`'s rules for the range.
 // A container of numbers gives a frozen view of their 8-byte doubles without copying them, and copies its block on its
 // next change instead (ownstorage). A container of strings gives a new buffer holding their bytes one after another.
+// Luwu Integers (rfcs/integers.md): a container of sized integers gives a frozen view like numbers do, of its integers'
+// little-endian bytes.
 static int containerbuffer(lua_State* L, LuauObject* container)
 {
     int first, last;
@@ -2266,8 +2413,10 @@ static int containerbuffer(lua_State* L, LuauObject* container)
         return 1;
     }
 
-    if (storage->slotshift != LUAR_SLOT_PAYLOAD)
-        needselementtype(L, container, storage, "buffer", "numbers or strings");
+    // `int` slots are TValues, since an `int` can be a bigint
+    bool viewable = storage->slotshift != LUAR_SLOT_TVALUE;
+    if (!viewable)
+        needselementtype(L, container, storage, "buffer", "numbers, strings or sized integers");
 
     // The buffer is allocated before the strings are copied into it, so nothing moves them
     if (storage->elementtag == LUA_TSTRING)
@@ -2297,7 +2446,8 @@ static int containerbuffer(lua_State* L, LuauObject* container)
 }
 
 // An element type given as a value (`Vec.of(types.string)`): a primitive's tag, or LUA_TOBJECT and a class or trait.
-// Luwu try expressions: or LUAR_STORAGE_ENUM and a builtin enum (`types.option`).
+// Luwu try expressions: or LUAR_STORAGE_ENUM and a builtin enum (`types.option`). Luwu Integers (rfcs/integers.md): or
+// LUAR_STORAGE_INTEGER and an IntegerMode (`integer.u8`).
 struct GivenType
 {
     uint8_t tag;
@@ -2305,13 +2455,18 @@ struct GivenType
     uint8_t elementenum;
 };
 
-// The element type the value at stack `idx` names: a value of `types`, a class or a trait. `method` names the function
-// taking it in the error.
+// The element type the value at stack `idx` names: a value of `types`, an integer mode, a class or a trait. `method`
+// names the function taking it in the error.
 static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass, const char* method)
 {
     const TValue* value = L->base + idx - 1;
     if (ttisclass(value))
         return {LUA_TOBJECT, classvalue(value), 0};
+
+    // Luwu Integers (rfcs/integers.md): an `integer.Mode` object
+    int mode = luaZ_modeof(L, value);
+    if (mode >= 0)
+        return {LUAR_STORAGE_INTEGER, NULL, uint8_t(mode)};
 
     for (const auto& type : kPrimitiveTypeNames)
     {
@@ -2328,13 +2483,15 @@ static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass
 
     char functionname[96];
     snprintf(functionname, sizeof(functionname), "%s.%s", getstr(containerclass->name), method);
-    raiseunexpectedtype(L, functionname, "type", value, "type from 'types', a class or a trait");
+    raiseunexpectedtype(L, functionname, "type", value, "type from 'types', an integer mode, a class or a trait");
 }
 
 // The block of an empty container with the element type `type` and room for `size` entries
 static LuauStorage* newtypedstorage(lua_State* L, LuauObject* container, GivenType type, uint32_t size)
 {
-    LuauStorage* storage = allocstorage(L, container, luaR_slotshiftfortag(type.tag), size);
+    // Luwu Integers (rfcs/integers.md): integers are stored at their mode's width
+    uint8_t slotshift = type.tag == LUAR_STORAGE_INTEGER ? luaR_slotshiftof(IntegerMode(type.elementenum)) : luaR_slotshiftfortag(type.tag);
+    LuauStorage* storage = allocstorage(L, container, slotshift, size);
     storage->elementtag = type.tag;
     storage->elementclass = type.elementclass;
     storage->elementenum = type.elementenum;
@@ -2569,9 +2726,72 @@ static int containerinsert(lua_State* L, LuauObject* container)
     return 0;
 }
 
-// `v:extend(items)`: the entries of `items`, a container of the same class, go after the last entry
+// Luwu Integers (rfcs/integers.md): `v:extend(b)` and `dq:prepend(b)` add the bytes of a buffer `b` to a container of
+// `u8` integers, or to an empty one without an element type, in one copy. Returns false when the argument at stack `idx`
+// isn't a buffer.
+static bool addbufferbytes(lua_State* L, LuauObject* container, int idx, bool front)
+{
+    if (!lua_isbuffer(L, idx))
+        return false;
+
+    LuauStorage* storage = luaR_storage(container);
+    bool holdsbytes = !storage || (storage->elementtag == LUAR_STORAGE_INTEGER && storage->elementenum == IntegerMode_U8);
+    if (!holdsbytes)
+    {
+        luaL_Strbuf b;
+        luaL_buffinit(L, &b);
+        luaL_addstring(&b, runningname(L));
+        luaL_addstring(&b, " takes a buffer only on a ");
+        luaL_addstring(&b, getstr(container->lclass->name));
+        luaL_addstring(&b, " of u8 integers, not one of ");
+        addtypeplural(&b, storage);
+        luaL_pushresult(&b);
+        luaL_error(L, "%s", lua_tostring(L, -1));
+    }
+
+    size_t size = 0;
+    const char* bytes = static_cast<const char*>(lua_tobuffer(L, idx, &size));
+    if (size == 0)
+        return true;
+
+    // The first byte fixes the element type of an empty container to `u8`, whose slots are bytes
+    if (!storage)
+    {
+        TValue first;
+        luaZ_setint(&first, uint8_t(bytes[0]), IntegerMode_U8);
+        newstorage(L, container, &first);
+    }
+    uint32_t count = luaR_storage(container)->count;
+    uint32_t n = size > kMaxEntries ? kMaxEntries + 1 : uint32_t(size);
+    // A buffer from `v:buffer()` shares the block, which reservestorage copies for the container first (ownstorage), so
+    // the buffer's bytes stay where they are
+    storage = reservestorage(L, container, count + n);
+    uint32_t offset = count;
+    if (front)
+    {
+        openentries(container, storage, 0, n);
+        offset = 0;
+    }
+
+    // The bytes go in one run, or in two for a ring that wraps around the block's end
+    uint32_t done = 0;
+    while (done < n)
+    {
+        uint32_t run = std::min(n - done, slotstoend(storage, offset + done));
+        memcpy(luaR_slotaddress(storage, luaR_storageslot(storage, offset + done)), bytes + done, run);
+        done += run;
+    }
+    if (!front)
+        storage->count += n;
+    return true;
+}
+
+// `v:extend(items)`: the entries of `items`, a container of the same class, go after the last entry. A container of
+// `u8` integers also takes a buffer's bytes.
 static int containerextend(lua_State* L, LuauObject* container)
 {
+    if (addbufferbytes(L, container, 2, false))
+        return 0;
     addback(L, container, sameclassentries(L, container, 2));
     return 0;
 }
@@ -2689,11 +2909,14 @@ static int containerdrain(lua_State* L, LuauObject* container)
 }
 
 // Whether payload `slot` of `storage`, a block of numbers or strings, holds `value`, which has the element type. Strings
-// are interned, so equal ones are the same object. Numbers compare as numbers: NaN is never found, and 0 finds -0.
+// are interned, so equal ones are the same object. Numbers compare as numbers: NaN is never found, and 0 finds -0. Luwu
+// Integers (rfcs/integers.md): an i64 or u64 is 8 bytes too, and equal integers of one mode have the same bits.
 static bool payloadequals(LuauStorage* storage, uint32_t slot, const TValue* value)
 {
     TValue entry;
     memcpy(&entry.value, luaR_slotaddress(storage, slot), sizeof(entry.value.gc));
+    if (storage->elementtag == LUAR_STORAGE_INTEGER)
+        return entry.value.l == value->value.l;
     return storage->elementtag == LUA_TNUMBER ? entry.value.n == nvalue(value) : entry.value.gc == gcvalue(value);
 }
 
@@ -2720,12 +2943,19 @@ static const T* slotpayloads(LuauStorage* storage, uint32_t slot)
     return reinterpret_cast<const T*>(luaR_slotaddress(storage, slot));
 }
 
+// Luwu Integers (rfcs/integers.md): whether `storage` holds sized integers, one per 1, 2, 4 or 8-byte slot. A
+// dynamically-sized `int` can be a bigint, so its slots are TValues.
+static bool holdssizedintegers(const LuauStorage* storage)
+{
+    return storage && storage->elementtag == LUAR_STORAGE_INTEGER && storage->slotshift <= LUAR_SLOT_PAYLOAD;
+}
+
 // Whether a scan can compare `storage`'s payloads directly, as doubles for numbers and as pointers for strings. Any other
 // element type compares through entryequals, even when its slots are payloads too.
 static bool scansraw(const LuauStorage* storage)
 {
     bool rawtype = storage->elementtag == LUA_TNUMBER || storage->elementtag == LUA_TSTRING;
-    return rawtype && storage->slotshift == LUAR_SLOT_PAYLOAD;
+    return (rawtype && storage->slotshift == LUAR_SLOT_PAYLOAD) || holdssizedintegers(storage);
 }
 
 // The index of the first of the `n` payloads from `payloads` that is `wanted`, or `n`. `==` compares them as
@@ -2789,6 +3019,73 @@ static int countpayloads(LuauStorage* storage, T wanted, int first, int last)
         }
     );
     return found;
+}
+
+// Luwu Integers (rfcs/integers.md): the first position from `first` to `last` of a block of 1-byte integers holding
+// `byte`, or 0. memchr is vectorized by the C library, which beats findinrun's lanes.
+static int findbyte(LuauStorage* storage, uint8_t byte, int first, int last)
+{
+    int found = 0;
+    int position = first;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const char* run = luaR_slotaddress(storage, start);
+            const char* hit = found == 0 ? static_cast<const char*>(memchr(run, byte, n)) : NULL;
+            if (hit)
+                found = position + int(hit - run);
+            position += int(n);
+        }
+    );
+    return found;
+}
+
+// findpayload over a block scansraw reads, for `value`, which has the element type. Luwu Integers (rfcs/integers.md):
+// sized integers compare by the bits of their width, since equal bits are equal integers of one mode.
+static int findraw(LuauStorage* storage, const TValue* value, int first, int last)
+{
+    if (storage->elementtag == LUA_TNUMBER)
+        return findpayload<double>(storage, nvalue(value), first, last);
+    if (storage->elementtag == LUA_TSTRING)
+        return findpayload<TString*>(storage, tsvalue(value), first, last);
+
+    uint64_t bits = luaZ_bits(value);
+    switch (storage->slotshift)
+    {
+    case 0:
+        return findbyte(storage, uint8_t(bits), first, last);
+    case 1:
+        return findpayload<uint16_t>(storage, uint16_t(bits), first, last);
+    case 2:
+        return findpayload<uint32_t>(storage, uint32_t(bits), first, last);
+    default:
+        return findpayload<uint64_t>(storage, bits, first, last);
+    }
+}
+
+// countpayloads over a block scansraw reads, comparing as findraw does
+static int countraw(LuauStorage* storage, const TValue* value, int first, int last)
+{
+    if (storage->elementtag == LUA_TNUMBER)
+        return countpayloads<double>(storage, nvalue(value), first, last);
+    if (storage->elementtag == LUA_TSTRING)
+        return countpayloads<TString*>(storage, tsvalue(value), first, last);
+
+    uint64_t bits = luaZ_bits(value);
+    switch (storage->slotshift)
+    {
+    case 0:
+        return countpayloads<uint8_t>(storage, uint8_t(bits), first, last);
+    case 1:
+        return countpayloads<uint16_t>(storage, uint16_t(bits), first, last);
+    case 2:
+        return countpayloads<uint32_t>(storage, uint32_t(bits), first, last);
+    default:
+        return countpayloads<uint64_t>(storage, bits, first, last);
+    }
 }
 
 // The first position from `first` to `last` whose entry equals `value`, or 0. A value without the element type
@@ -2864,11 +3161,7 @@ static int findentry(lua_State* L, LuauObject* container, const TValue* value, i
         return 0;
 
     if (scansraw(storage))
-    {
-        if (storage->elementtag == LUA_TNUMBER)
-            return findpayload<double>(storage, nvalue(value), first, last);
-        return findpayload<TString*>(storage, tsvalue(value), first, last);
-    }
+        return findraw(storage, value, first, last);
     if (holdsvectors(storage))
         return scanvectors(storage, vvalue(value), first, last, false);
 
@@ -2908,6 +3201,163 @@ static bool needleentry(lua_State* L, const NewEntries& needle, int i, TValue* o
 
 // Whether the entries of `needle` equal the entries from `offset` places from the front on, as `find` compares them.
 // `__eq` may change either side, so counts are checked again after each compare.
+static LuauStorage* contiguousstorage(lua_State* L, LuauObject* container);
+
+// Luwu Integers (rfcs/integers.md): whether a block's entries are equal exactly when their slots' bytes are: interned
+// strings, whose slots are pointers, and sized integers. Numbers aren't, since 0 equals -0 and NaN equals nothing.
+static bool comparesbytes(const LuauStorage* storage)
+{
+    bool strings = storage->elementtag == LUA_TSTRING && storage->slotshift == LUAR_SLOT_PAYLOAD;
+    return strings || holdssizedintegers(storage);
+}
+
+// When `container` and the container `needle` reads have one element type that comparesbytes, sets `*haystack` and
+// `*pins` to their blocks with each one's entries in one run, and returns true
+static bool bytewiseblocks(lua_State* L, LuauObject* container, const NewEntries& needle, LuauStorage** haystack, LuauStorage** pins)
+{
+    if (needle.source != ENTRIES_CONTAINER)
+        return false;
+
+    LuauObject* other = objectvalue(L->base + needle.first - 1);
+    LuauStorage* storage = luaR_storage(container);
+    LuauStorage* source = luaR_storage(other);
+    bool bytewise = storage && source && comparesbytes(storage) && sameelementtype(storage, source);
+    if (!bytewise)
+        return false;
+
+    *haystack = contiguousstorage(L, container);
+    *pins = contiguousstorage(L, other);
+    return true;
+}
+
+// How common byte `b` is in typical data, higher for more common: zeros, spaces, text and 0xFF rank high, and control
+// and high bytes low. findbytes scans for a needle's least common byte, as Rust's memchr crate does.
+static int byterank(uint8_t b)
+{
+    if (b == 0)
+        return 255;
+    if (b == ' ')
+        return 250;
+    if (b == 0xff)
+        return 220;
+    if (b == '\n' || b == '\r' || b == '\t')
+        return 210;
+    if (b >= 'a' && b <= 'z')
+        return strchr("etaoinsrhl", b) ? 240 : 200;
+    if (b >= '0' && b <= '9')
+        return 190;
+    if (b >= 'A' && b <= 'Z')
+        return 170;
+    if (b < 0x80)
+        return b < 0x20 ? 60 : 150;
+    return 80;
+}
+
+// The first match of `n` bytes at `needle` searched with the general algorithm, for findbytes to fall back on
+static const char* searchbytes(const char* haystack, size_t size, const char* needle, size_t n)
+{
+#if defined(_WIN32)
+    // MSVC's C library has no memmem: find each candidate's first byte with memchr and compare the rest
+    const char* end = haystack + size;
+    for (const char* at = haystack; size_t(end - at) >= n; at++)
+    {
+        at = static_cast<const char*>(memchr(at, needle[0], size_t(end - at) - n + 1));
+        if (!at)
+            return NULL;
+        if (memcmp(at, needle, n) == 0)
+            return at;
+    }
+    return NULL;
+#else
+    return static_cast<const char*>(memmem(haystack, size, needle, n));
+#endif
+}
+
+// findbytes verifies this many candidates before it checks whether scanning for the rare byte pays
+static const size_t kRareByteGrace = 64;
+
+// The first `n` bytes at `needle` inside the `size` bytes at `haystack`, or NULL. It scans for the needle's least
+// common byte with memchr, which the C library vectorizes, and compares each candidate with memcmp. When candidates keep
+// failing (more than one per 16 bytes scanned), the rest goes to searchbytes, so the worst case stays linear.
+static const char* findbytes(const char* haystack, size_t size, const char* needle, size_t n)
+{
+    if (n > size)
+        return NULL;
+    if (n == 1)
+        return static_cast<const char*>(memchr(haystack, needle[0], size));
+
+    size_t rare = 0;
+    for (size_t k = 1; k < n; k++)
+    {
+        if (byterank(uint8_t(needle[k])) < byterank(uint8_t(needle[rare])))
+            rare = k;
+    }
+
+    // the rare byte of a match starting at `at` is at `at + rare`, and a match starts no later than `size - n`
+    const char* scan = haystack + rare;
+    const char* lastscan = haystack + (size - n) + rare;
+    size_t candidates = 0;
+    while (scan <= lastscan)
+    {
+        const char* hit = static_cast<const char*>(memchr(scan, needle[rare], size_t(lastscan - scan) + 1));
+        if (!hit)
+            return NULL;
+
+        const char* candidate = hit - rare;
+        if (memcmp(candidate, needle, n) == 0)
+            return candidate;
+
+        candidates++;
+        bool noisy = candidates > kRareByteGrace && candidates * 16 > size_t(hit - haystack);
+        if (noisy)
+            return searchbytes(candidate + 1, size - size_t(candidate + 1 - haystack), needle, n);
+        scan = hit + 1;
+    }
+    return NULL;
+}
+
+// The first position from `first` to `last` where the entries of `pins` start in `storage`, or 0. Both blocks have one
+// run of entries and compare them by their bytes (bytewiseblocks). A match of the bytes that doesn't start at an entry
+// is skipped.
+static int findbytewise(LuauStorage* storage, LuauStorage* pins, int first, int last)
+{
+    const size_t width = size_t(1) << storage->slotshift;
+    const size_t n = size_t(pins->count) << storage->slotshift;
+    const char* start = luaR_slotaddress(storage, storage->head);
+    const char* from = start + (size_t(first - 1) << storage->slotshift);
+    const char* end = start + (size_t(last) << storage->slotshift);
+    const char* wanted = luaR_slotaddress(pins, pins->head);
+    while (from < end && size_t(end - from) >= n)
+    {
+        const char* hit = findbytes(from, size_t(end - from), wanted, n);
+        if (!hit)
+            return 0;
+
+        size_t offset = size_t(hit - start);
+        if (offset % width == 0)
+            return int(offset / width) + 1;
+        from = start + (offset / width + 1) * width;
+    }
+    return 0;
+}
+
+static bool needleat(lua_State* L, LuauObject* container, uint32_t offset, const NewEntries& needle);
+
+// Whether the needle's entries equal `container`'s from `offset` places from the front: one memcmp for blocks that
+// compare by bytes, and needleat otherwise
+static bool needlematchesat(lua_State* L, LuauObject* container, uint32_t offset, const NewEntries& needle)
+{
+    LuauStorage* storage = NULL;
+    LuauStorage* pins = NULL;
+    bool fits = needle.count > 0 && offset + uint32_t(needle.count) <= countof(container);
+    if (fits && bytewiseblocks(L, container, needle, &storage, &pins))
+    {
+        const char* at = luaR_slotaddress(storage, storage->head) + (size_t(offset) << storage->slotshift);
+        return memcmp(at, luaR_slotaddress(pins, pins->head), size_t(pins->count) << storage->slotshift) == 0;
+    }
+    return needleat(L, container, offset, needle);
+}
+
 static bool needleat(lua_State* L, LuauObject* container, uint32_t offset, const NewEntries& needle)
 {
     for (int i = 0; i < needle.count; i++)
@@ -2929,6 +3379,14 @@ static int findneedle(lua_State* L, LuauObject* container, const NewEntries& nee
     if (needle.count == 0)
         return first <= last + 1 ? first : 0;
 
+    if (last - first + 1 < needle.count)
+        return 0;
+
+    LuauStorage* haystack = NULL;
+    LuauStorage* pins = NULL;
+    if (bytewiseblocks(L, container, needle, &haystack, &pins))
+        return findbytewise(haystack, pins, first, last);
+
     LuauStorage* storage = luaR_storage(container);
     if (!storage)
         return 0;
@@ -2946,11 +3404,7 @@ static int findneedle(lua_State* L, LuauObject* container, const NewEntries& nee
         storage = luaR_storage(container);
         if (scansraw(storage))
         {
-            int lastfirst = last - needle.count + 1;
-            if (storage->elementtag == LUA_TNUMBER)
-                position = findpayload<double>(storage, nvalue(&head), position, lastfirst);
-            else
-                position = findpayload<TString*>(storage, tsvalue(&head), position, lastfirst);
+            position = findraw(storage, &head, position, last - needle.count + 1);
             if (position == 0)
                 return 0;
         }
@@ -3051,10 +3505,7 @@ static int containercount(lua_State* L, LuauObject* container)
     bool payloads = storage && scansraw(storage) && hastype(L, storage, value);
     if (payloads)
     {
-        if (storage->elementtag == LUA_TNUMBER)
-            lua_pushnumber(L, countpayloads<double>(storage, nvalue(value), first, last));
-        else
-            lua_pushnumber(L, countpayloads<TString*>(storage, tsvalue(value), first, last));
+        lua_pushnumber(L, countraw(storage, value, first, last));
         return 1;
     }
     if (holdsvectors(storage) && hastype(L, storage, value))
@@ -3080,7 +3531,7 @@ static int containercount(lua_State* L, LuauObject* container)
 static int containerstartswith(lua_State* L, LuauObject* container)
 {
     NewEntries needle = sameclassentries(L, container, 2);
-    lua_pushboolean(L, uint32_t(needle.count) <= countof(container) && needleat(L, container, 0, needle));
+    lua_pushboolean(L, uint32_t(needle.count) <= countof(container) && needlematchesat(L, container, 0, needle));
     return 1;
 }
 
@@ -3090,7 +3541,7 @@ static int containerendswith(lua_State* L, LuauObject* container)
 {
     NewEntries needle = sameclassentries(L, container, 2);
     uint32_t count = countof(container);
-    lua_pushboolean(L, uint32_t(needle.count) <= count && needleat(L, container, count - uint32_t(needle.count), needle));
+    lua_pushboolean(L, uint32_t(needle.count) <= count && needlematchesat(L, container, count - uint32_t(needle.count), needle));
     return 1;
 }
 
@@ -3099,7 +3550,7 @@ static int containerendswith(lua_State* L, LuauObject* container)
 static int containerequals(lua_State* L, LuauObject* container)
 {
     NewEntries needle = sameclassentries(L, container, 2);
-    lua_pushboolean(L, uint32_t(needle.count) == countof(container) && needleat(L, container, 0, needle));
+    lua_pushboolean(L, uint32_t(needle.count) == countof(container) && needlematchesat(L, container, 0, needle));
     return 1;
 }
 
@@ -3171,8 +3622,10 @@ static int containersort(lua_State* L, LuauObject* container)
 
     if (!hascomparator)
     {
+        // Luwu Integers (rfcs/integers.md): 64-bit integers have payload slots too, which sortpayloads would read as strings
         LuauStorage* storage = luaR_storage(container);
-        if (storage->slotshift != LUAR_SLOT_PAYLOAD)
+        bool sortable = storage->slotshift == LUAR_SLOT_PAYLOAD && storage->elementtag != LUAR_STORAGE_INTEGER;
+        if (!sortable)
             needselementtype(L, container, storage, "sort", "numbers or strings");
         sortpayloads(contiguousstorage(L, container));
         return 0;
@@ -3233,8 +3686,167 @@ static LuauStorage* numberstorage(lua_State* L, LuauObject* container)
 {
     LuauStorage* storage = luaR_storage(container);
     if (storage && storage->elementtag != LUA_TNUMBER && storage->elementtag != LUA_TVECTOR)
-        needselementtype(L, container, storage, runningname(L), "numbers or vectors");
+        needselementtype(L, container, storage, runningname(L), "numbers, vectors or sized integers");
     return storage;
+}
+
+// Luwu Integers (rfcs/integers.md): the sum of the `T`s from position `first` to `last`, for modes up to 32 bits. It
+// can't overflow: a container holds at most 2^26 entries, so the sum stays under 2^58.
+template<typename T>
+static int64_t sumintegers(LuauStorage* storage, int first, int last)
+{
+    int64_t sum = 0;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const T* values = slotpayloads<T>(storage, start);
+            for (uint32_t i = 0; i < n; i++)
+                sum += values[i];
+        }
+    );
+    return sum;
+}
+
+// Luwu Integers (rfcs/integers.md): the sum of 64-bit `T`s split as `*high` * 2^32 + `*low`, each part a sum of 32-bit
+// halves that can't overflow (see sumintegers). The VM has no 128-bit type on every compiler, so the caller joins them.
+template<typename T>
+static void sumhalves(LuauStorage* storage, int first, int last, int64_t* high, int64_t* low)
+{
+    int64_t highsum = 0;
+    int64_t lowsum = 0;
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const T* values = slotpayloads<T>(storage, start);
+            for (uint32_t i = 0; i < n; i++)
+            {
+                // an arithmetic shift for a signed T, so the high half carries the sign
+                lowsum += int64_t(uint64_t(values[i]) & 0xffffffffu);
+                highsum += int64_t(values[i] >> 32);
+            }
+        }
+    );
+    *high = highsum;
+    *low = lowsum;
+}
+
+// Luwu Integers (rfcs/integers.md): pushes the sum of a block of sized integers from `first` to `last` as an exact `int`,
+// a bigint when it doesn't fit 64 bits
+static void pushintegersum(lua_State* L, LuauStorage* storage, int first, int last)
+{
+    TValue sum;
+    IntegerMode mode = IntegerMode(storage->elementenum);
+    switch (mode)
+    {
+    case IntegerMode_I8:
+        luaZ_setint(&sum, sumintegers<int8_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_U8:
+        luaZ_setint(&sum, sumintegers<uint8_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_I16:
+        luaZ_setint(&sum, sumintegers<int16_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_U16:
+        luaZ_setint(&sum, sumintegers<uint16_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_I32:
+        luaZ_setint(&sum, sumintegers<int32_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    case IntegerMode_U32:
+        luaZ_setint(&sum, sumintegers<uint32_t>(storage, first, last), IntegerMode_Dynamic);
+        break;
+    default:
+    {
+        LUAU_ASSERT(mode == IntegerMode_I64 || mode == IntegerMode_U64);
+        int64_t high = 0;
+        int64_t low = 0;
+        if (mode == IntegerMode_I64)
+            sumhalves<int64_t>(storage, first, last, &high, &low);
+        else
+            sumhalves<uint64_t>(storage, first, last, &high, &low);
+
+        // high * 2^32 + low, through `int` arithmetic so a sum past 64 bits becomes a bigint
+        TValue highpart, shift, lowpart;
+        luaZ_setint(&highpart, high, IntegerMode_Dynamic);
+        luaZ_setint(&shift, int64_t(1) << 32, IntegerMode_Dynamic);
+        luaZ_setint(&lowpart, low, IntegerMode_Dynamic);
+        lua_pushnil(L);
+        StkId result = L->top - 1;
+        luaZ_arith(L, result, &highpart, &shift, TM_MUL);
+        TValue product;
+        setobj(L, &product, result);
+        luaZ_arith(L, result, &product, &lowpart, TM_ADD);
+        return;
+    }
+    }
+    luaA_pushvalue(L, &sum);
+}
+
+// Luwu Integers (rfcs/integers.md): the smallest (`Max` false) or largest of the `T`s from `first` to `last`
+template<typename T, bool Max>
+static T integerextremum(LuauStorage* storage, int first, int last)
+{
+    T result = slotpayloads<T>(storage, luaR_storageslot(storage, uint32_t(first - 1)))[0];
+    eachrun(
+        storage,
+        uint32_t(first),
+        uint32_t(last),
+        [&](uint32_t start, uint32_t n)
+        {
+            const T* values = slotpayloads<T>(storage, start);
+            for (uint32_t i = 0; i < n; i++)
+            {
+                bool better = Max ? values[i] > result : values[i] < result;
+                result = better ? values[i] : result;
+            }
+        }
+    );
+    return result;
+}
+
+// Luwu Integers (rfcs/integers.md): pushes the smallest (`Max` false) or largest of a block of sized integers from
+// `first` to `last`, in the element mode
+template<bool Max>
+static void pushintegerextremum(lua_State* L, LuauStorage* storage, int first, int last)
+{
+    TValue result;
+    IntegerMode mode = IntegerMode(storage->elementenum);
+    switch (mode)
+    {
+    case IntegerMode_I8:
+        luaZ_setint(&result, integerextremum<int8_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_U8:
+        luaZ_setint(&result, integerextremum<uint8_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_I16:
+        luaZ_setint(&result, integerextremum<int16_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_U16:
+        luaZ_setint(&result, integerextremum<uint16_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_I32:
+        luaZ_setint(&result, integerextremum<int32_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_U32:
+        luaZ_setint(&result, integerextremum<uint32_t, Max>(storage, first, last), mode);
+        break;
+    case IntegerMode_I64:
+        luaZ_setint(&result, integerextremum<int64_t, Max>(storage, first, last), mode);
+        break;
+    default:
+        LUAU_ASSERT(mode == IntegerMode_U64);
+        luaZ_setunsigned(L, &result, integerextremum<uint64_t, Max>(storage, first, last), mode);
+        break;
+    }
+    luaA_pushvalue(L, &result);
 }
 
 // Pushes a vector of the `components`
@@ -3304,6 +3916,14 @@ static double sumnumbers(const double* numbers, uint32_t n)
 // are none. The sum is pairwise rather than left to right, so it can differ from a loop's in the last bits.
 static int containersum(lua_State* L, LuauObject* container)
 {
+    if (holdssizedintegers(luaR_storage(container)))
+    {
+        int first, last;
+        checkrange(L, 2, int(countof(container)), &first, &last);
+        pushintegersum(L, luaR_storage(container), first, last);
+        return 1;
+    }
+
     LuauStorage* storage = numberstorage(L, container);
     int first, last;
     checkrange(L, 2, int(countof(container)), &first, &last);
@@ -3415,7 +4035,8 @@ static void pushvectorextremum(lua_State* L, LuauStorage* storage, int first, in
 template<bool Max>
 static int containerextremum(lua_State* L, LuauObject* container)
 {
-    LuauStorage* storage = numberstorage(L, container);
+    bool integers = holdssizedintegers(luaR_storage(container));
+    LuauStorage* storage = integers ? luaR_storage(container) : numberstorage(L, container);
     int first, last;
     checkrange(L, 2, int(countof(container)), &first, &last);
     if (last < first)
@@ -3427,6 +4048,12 @@ static int containerextremum(lua_State* L, LuauObject* container)
     if (holdsvectors(storage))
     {
         pushvectorextremum<Max>(L, storage, first, last);
+        return 1;
+    }
+
+    if (integers)
+    {
+        pushintegerextremum<Max>(L, storage, first, last);
         return 1;
     }
 
@@ -3610,16 +4237,6 @@ static int containerback(lua_State* L, LuauObject* container)
     return pushentryat(L, container, countof(container));
 }
 
-// `Vec.from(items)` and `VecDeque.from(items)`: a new container holding the values of a list or the entries of a
-// container
-template<LuwuBuiltinClass Kind>
-static int containerfrom(lua_State* L)
-{
-    LuauObject* container = pushnewcontainer(L, builtinclass(L, Kind));
-    addback(L, container, listentries(L, container, "from", 1));
-    return 1;
-}
-
 // A method of a `Kind` container that `Method` implements for both: checks `self` and runs it
 template<LuwuBuiltinClass Kind, int (*Method)(lua_State*, LuauObject*)>
 static int containermethod(lua_State* L)
@@ -3759,9 +4376,13 @@ static int vecdequepushfront(lua_State* L)
     return 0;
 }
 
+// `dq:prepend(items)`: the entries of `items`, a VecDeque, go before the first entry in their order. A VecDeque of `u8`
+// integers also takes a buffer's bytes.
 static int vecdequeprepend(lua_State* L)
 {
     LuauObject* dq = checkdeque(L, "prepend");
+    if (addbufferbytes(L, dq, 2, true))
+        return 0;
     addfront(L, dq, sameclassentries(L, dq, 2));
     return 0;
 }
@@ -3894,6 +4515,11 @@ static int vecdequefind(lua_State* L)
     return containerfind(L, checkdeque(L, "find"));
 }
 
+static int vecdequebytes(lua_State* L)
+{
+    return bytestostring(L, checkdeque(L, "tostring"));
+}
+
 // VecDeque's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or
 // mistyped value, growing, a missing argument and a position that isn't a number.
 
@@ -4011,6 +4637,8 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"groups", vecdequegroups, 0},
     {"drain", vecdequedrain, 0},
     {"sort", vecdequesort, 0},
+    // Luwu Integers (rfcs/integers.md)
+    {"tostring", vecdequebytes, 0},
     {"front", containermethod<LUWU_BUILTIN_VECDEQUE, containerfront>, 0, containerfrontfast},
     {"back", containermethod<LUWU_BUILTIN_VECDEQUE, containerback>, 0, containerbackfast},
     {"sum", containermethod<LUWU_BUILTIN_VECDEQUE, containersum>, 0},
@@ -4034,6 +4662,7 @@ static const luaR_NativeMember kVecDequeMembers[] = {
     {"equals", containermethod<LUWU_BUILTIN_VECDEQUE, containerequals>, 0},
     {"of", containerof<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
     {"presized", containerpresized<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
+    // Luwu Integers (rfcs/integers.md)
     {"from", containerfrom<LUWU_BUILTIN_VECDEQUE>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };
@@ -4165,6 +4794,11 @@ static int vecfind(lua_State* L)
     return containerfind(L, checkvec(L, "find"));
 }
 
+static int vecbytes(lua_State* L)
+{
+    return bytestostring(L, checkvec(L, "tostring"));
+}
+
 // Vec's fast methods (luaR_FastMethod) handle the common case and leave the rest to the C methods: a first or mistyped
 // value, growing, a missing argument and a position that isn't a number.
 
@@ -4219,6 +4853,8 @@ static const luaR_NativeMember kVecMembers[] = {
     {"drain", vecdrain, 0},
     {"sort", vecsort, 0},
     {"groups", vecgroups, 0},
+    // Luwu Integers (rfcs/integers.md)
+    {"tostring", vecbytes, 0},
     {"front", containermethod<LUWU_BUILTIN_VEC, containerfront>, 0, containerfrontfast},
     {"back", containermethod<LUWU_BUILTIN_VEC, containerback>, 0, containerbackfast},
     {"sum", containermethod<LUWU_BUILTIN_VEC, containersum>, 0},
@@ -4242,6 +4878,7 @@ static const luaR_NativeMember kVecMembers[] = {
     {"equals", containermethod<LUWU_BUILTIN_VEC, containerequals>, 0},
     {"of", containerof<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"presized", containerpresized<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
+    // Luwu Integers (rfcs/integers.md)
     {"from", containerfrom<LUWU_BUILTIN_VEC>, LBC_CLASSMEMBER_ONVALUE},
     {"__tostring", luaR_builtinclasstostring, LBC_CLASSMEMBER_ONVALUE},
 };

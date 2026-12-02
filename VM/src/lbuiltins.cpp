@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lbuiltins.h"
+#include "linteger.h"
 
 #include "lstate.h"
 #include "lstring.h"
@@ -1146,6 +1147,250 @@ static int luauF_class_isinstance(lua_State* L, StkId res, TValue* arg0, int nre
 }
 
 // Luwu Traits (rfcs/classes/traits.md): class.of(value) -> the class of an object, and nil for any other value
+// Luwu Integers (rfcs/integers.md): integer.mode(i), the Mode object of an integer
+static int luauF_integermode(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
+    {
+        if (LuauObject* mode = L->global->integermodes[integermode(arg0)])
+        {
+            setobjectvalue(L, res, mode);
+            return 1;
+        }
+    }
+
+    return -1;
+}
+
+// Luwu Integers (rfcs/integers.md): bit counts of a 64-bit value; `countlz64` and `countrz64` of 0 are 64
+static int countlz64(uint64_t bits)
+{
+#ifdef _MSC_VER
+    unsigned long index;
+    return _BitScanReverse64(&index, bits) ? 63 - int(index) : 64;
+#else
+    return bits == 0 ? 64 : __builtin_clzll(bits);
+#endif
+}
+
+static int countrz64(uint64_t bits)
+{
+#ifdef _MSC_VER
+    unsigned long index;
+    return _BitScanForward64(&index, bits) ? int(index) : 64;
+#else
+    return bits == 0 ? 64 : __builtin_ctzll(bits);
+#endif
+}
+
+static int popcount64(uint64_t bits)
+{
+    int count = 0;
+    for (; bits != 0; bits &= bits - 1)
+        count++;
+    return count;
+}
+
+// Luwu Integers (rfcs/integers.md): the count an inline integer gives a shift, rotation or field, or -1 when it's negative
+// or not an inline integer, which the library function raises for. A u64 count past INT64_MAX is still a count.
+static int64_t integercount(const TValue* o)
+{
+    if (ttype(o) != LUA_TINTEGER)
+        return -1;
+    if (integermode(o) == IntegerMode_U64 && o->value.l < 0)
+        return INT64_MAX;
+    return o->value.l;
+}
+
+/**
+ * Luwu Integers (rfcs/integers.md): `integer.band(a, b)` and the other bit functions, and the same methods of integers
+ * (`a:band(b)`). This handles inline integers; a bigint, an error, or an `int` that grows past 64 bits takes the call.
+ * A sized integer's bits within its width are `bits`; its value is them sign- or zero-extended (wrapIntegerToMode).
+ */
+template<int Bfid>
+static int luauF_integerbits(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    if (nparams < 1 || nresults > 1 || ttype(arg0) != LUA_TINTEGER)
+        return -1;
+
+    IntegerMode mode = integermode(arg0);
+    int64_t value = arg0->value.l;
+    int width = luaZ_modewidth(mode);
+    bool sized = mode != IntegerMode_Dynamic;
+    uint64_t mask = width == 64 || !sized ? UINT64_MAX : (uint64_t(1) << width) - 1;
+    uint64_t bits = uint64_t(value) & mask;
+    int64_t count = nparams >= 2 ? integercount(args) : 0;
+
+    int64_t result = 0;
+    switch (Bfid)
+    {
+    case LBF_INTEGER_BAND:
+    case LBF_INTEGER_BOR:
+    case LBF_INTEGER_BXOR:
+    case LBF_INTEGER_BTEST:
+    {
+        // the extended values combine into the extended result
+        result = value;
+        for (int i = 1; i < nparams; i++)
+        {
+            const TValue* o = args + (i - 1);
+            if (ttype(o) != LUA_TINTEGER || integermode(o) != mode)
+                return -1;
+            if (Bfid == LBF_INTEGER_BOR)
+                result |= o->value.l;
+            else if (Bfid == LBF_INTEGER_BXOR)
+                result ^= o->value.l;
+            else
+                result &= o->value.l;
+        }
+
+        if (Bfid == LBF_INTEGER_BTEST)
+        {
+            setbvalue(res, result != 0);
+            return 1;
+        }
+        break;
+    }
+    case LBF_INTEGER_BNOT:
+        // with infinitely many sign bits, an `int`'s ~ is the int64 one
+        result = wrapIntegerToMode(~value, mode);
+        break;
+    case LBF_INTEGER_LSHIFT:
+        if (nparams < 2 || count < 0)
+            return -1;
+        if (sized)
+        {
+            result = count >= width ? 0 : wrapIntegerToMode(int64_t(uint64_t(value) << count), mode);
+            break;
+        }
+
+        // an `int` that would grow past 64 bits takes the call, which makes a bigint
+        result = count >= 63 ? 0 : int64_t(uint64_t(value) << count);
+        if (count >= 63 || (result >> count) != value)
+            return -1;
+        break;
+    case LBF_INTEGER_RSHIFT:
+        if (nparams < 2 || count < 0)
+            return -1;
+        // a signed or dynamically-sized integer shifts arithmetically, and an unsigned one logically
+        if (isUnsignedIntegerMode(mode))
+            result = count >= width ? 0 : int64_t(bits >> count);
+        else
+            result = count >= (sized ? width : 64) ? (value < 0 ? -1 : 0) : value >> count;
+        break;
+    case LBF_INTEGER_LROTATE:
+    case LBF_INTEGER_RROTATE:
+    {
+        if (!sized || nparams < 2 || count < 0)
+            return -1;
+        // the count's bits, since integercount caps a u64 count past INT64_MAX, which changes the remainder
+        int left = int(uint64_t(args->value.l) % uint64_t(width));
+        if (Bfid == LBF_INTEGER_RROTATE)
+            left = (width - left) % width;
+        uint64_t rotated = left == 0 ? bits : ((bits << left) | (bits >> (width - left))) & mask;
+        result = wrapIntegerToMode(int64_t(rotated), mode);
+        break;
+    }
+    case LBF_INTEGER_EXTRACT:
+    {
+        int64_t fieldwidth = nparams >= 3 ? integercount(args + 1) : 1;
+        bool fits = nparams >= 2 && count >= 0 && fieldwidth >= 1 && count < width && fieldwidth <= width - count;
+        if (!sized || !fits)
+            return -1;
+        uint64_t fieldmask = fieldwidth >= 64 ? UINT64_MAX : (uint64_t(1) << fieldwidth) - 1;
+        result = wrapIntegerToMode(int64_t((bits >> count) & fieldmask), mode);
+        break;
+    }
+    case LBF_INTEGER_COUNTLZ:
+        if (!sized)
+            return -1;
+        result = countlz64(bits) - (64 - width);
+        break;
+    case LBF_INTEGER_COUNTRZ:
+        // a sized zero counts its width, and a dynamically-sized one raises; a negative `int` counts like its absolute value
+        if (bits == 0 && !sized)
+            return -1;
+        result = bits == 0 ? width : countrz64(bits);
+        break;
+    case LBF_INTEGER_POPCOUNT:
+        if (!sized && value < 0)
+            return -1;
+        result = popcount64(bits);
+        break;
+    case LBF_INTEGER_BSWAP:
+    {
+        if (!sized)
+            return -1;
+        uint64_t swapped = 0;
+        for (int byte = 0; byte < width / 8; byte++)
+            swapped = (swapped << 8) | ((bits >> (byte * 8)) & 0xff);
+        result = wrapIntegerToMode(int64_t(swapped), mode);
+        break;
+    }
+    default:
+        LUAU_ASSERT(!"not an integer bit builtin");
+        return -1;
+    }
+
+    setintegersmi(res, result, mode);
+    return 1;
+}
+
+// Luwu Integers (rfcs/integers.md): whether `value` is in the range of `mode`
+static bool fitsintegermode(int64_t value, IntegerMode mode)
+{
+    bool negativeUnsigned = isUnsignedIntegerMode(mode) && value < 0;
+    return wrapIntegerToMode(value, mode) == value && !negativeUnsigned;
+}
+
+// Luwu Integers (rfcs/integers.md): integer.cast(from, mode) for a whole number or an inline integer that fits the mode.
+// Anything else (a string, a fraction, a bigint, a cast that raises) takes the call.
+static int luauF_integercast(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
+{
+    if (nparams < 1 || nresults > 1)
+        return -1;
+
+    int mode = nparams >= 2 ? luaZ_modeof(L, args) : int(IntegerMode_Dynamic);
+    if (mode < 0)
+        return -1;
+
+    if (ttisinteger(arg0) && integermode(arg0) == mode)
+    {
+        setobj2s(L, res, arg0);
+        return 1;
+    }
+
+    // a u64 past INT64_MAX holds its bits, which read as a negative int64_t
+    if (ttype(arg0) == LUA_TINTEGER)
+    {
+        int64_t value = arg0->value.l;
+        bool pastInt64 = integermode(arg0) == IntegerMode_U64 && value < 0;
+        if (pastInt64 || !fitsintegermode(value, IntegerMode(mode)))
+            return -1;
+
+        luaZ_setint(res, value, IntegerMode(mode));
+        return 1;
+    }
+
+    if (!ttisnumber(arg0))
+        return -1;
+
+    // 2^63: a number inside it converts to int64_t exactly when it's whole, and NaN and the infinities never pass. A u64
+    // past INT64_MAX takes the call.
+    const double kTwoTo63 = 9223372036854775808.0;
+    double n = nvalue(arg0);
+    if (!(n >= -kTwoTo63 && n < kTwoTo63))
+        return -1;
+
+    int64_t value = int64_t(n);
+    bool whole = double(value) == n;
+    if (!whole || !fitsintegermode(value, IntegerMode(mode)))
+        return -1;
+
+    luaZ_setint(res, value, IntegerMode(mode));
+    return 1;
+}
+
 static int luauF_class_of(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
     if (nparams >= 1 && nresults <= 1)
@@ -1559,6 +1804,12 @@ static int luauF_tonumber(lua_State* L, StkId res, TValue* arg0, int nresults, S
             setnvalue(res, num);
             return 1;
         }
+        // Luwu Integers (rfcs/integers.md): an integer converts only when a number holds it exactly
+        else if (ttisinteger(arg0) && luaZ_tonumber(arg0, &num))
+        {
+            setnvalue(res, num);
+            return 1;
+        }
         else
         {
             setnilvalue(res);
@@ -1613,8 +1864,9 @@ static int luauF_tostring(lua_State* L, StkId res, TValue* arg0, int nresults, S
             if (luaC_needsGC(L))
                 return -1; // we can't call luaC_checkGC so fall back to C implementation
 
+            // Luwu Integers (rfcs/integers.md): an inline integer of any mode; a bigint takes the C implementation
             char s[LUAI_MAXINT2STR];
-            char* e = luai_int2str(s, lvalue(arg0));
+            char* e = luaZ_formatinline(arg0, s);
             setsvalue(L, res, luaS_newlstr(L, s, e - s));
             return 1;
         }
@@ -2076,711 +2328,6 @@ static int luauF_isfinite(lua_State* L, StkId res, TValue* arg0, int nresults, S
     return -1;
 }
 
-static int luauF_integertonumber(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        setnvalue(res, cast_num(lvalue(arg0)));
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integeradd(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a1 = lvalue(arg0);
-        int64_t a2 = lvalue(args);
-        setlvalue(res, (int64_t)((uint64_t)a1 + (uint64_t)a2));
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integersub(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a1 = lvalue(arg0);
-        int64_t a2 = lvalue(args);
-        setlvalue(res, (int64_t)((uint64_t)a1 - (uint64_t)a2));
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerneg(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        setlvalue(res, (int64_t)(~(uint64_t)lvalue(arg0) + 1));
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerdiv(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a = lvalue(arg0);
-        int64_t b = lvalue(args);
-
-        if ((b == 0) || ((a == LLONG_MIN) && (b == -1)))
-            return -1;
-
-        setlvalue(res, a / b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerudiv(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t a = (uint64_t)lvalue(arg0);
-        uint64_t b = (uint64_t)lvalue(args);
-
-        if (b == 0)
-            return -1;
-
-        setlvalue(res, a / b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerband(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        uint64_t r = (uint64_t)lvalue(arg0);
-
-        for (int i = 2; i <= nparams; ++i)
-        {
-            if (!ttisinteger(args + (i - 2)))
-                return -1;
-
-            r &= (uint64_t)lvalue(args + (i - 2));
-        }
-
-        setlvalue(res, r);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerbor(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        uint64_t r = (uint64_t)lvalue(arg0);
-
-        for (int i = 2; i <= nparams; ++i)
-        {
-            if (!ttisinteger(args + (i - 2)))
-                return -1;
-
-            r |= (uint64_t)lvalue(args + (i - 2));
-        }
-
-        setlvalue(res, r);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerbxor(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        uint64_t r = (uint64_t)lvalue(arg0);
-
-        for (int i = 2; i <= nparams; ++i)
-        {
-            if (!ttisinteger(args + (i - 2)))
-                return -1;
-
-            r ^= (uint64_t)lvalue(args + (i - 2));
-        }
-
-        setlvalue(res, r);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerbnot(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        setlvalue(res, ~(uint64_t)lvalue(arg0));
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerbswap(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        uint64_t a = (uint64_t)lvalue(arg0);
-
-        setlvalue(
-            res,
-            (a >> 56) | ((a & 0xFF000000000000) >> 40) | ((a & 0xFF0000000000) >> 24) | ((a & 0xFF00000000) >> 8) | ((a & 0xFF000000) << 8) |
-                ((a & 0xFF0000) << 24) | ((a & 0xFF00) << 40) | ((a & 0xFF) << 56)
-        );
-
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerbtest(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        uint64_t r = (uint64_t)lvalue(arg0);
-
-        for (int i = 2; i <= nparams; ++i)
-        {
-            if (!ttisinteger(args + (i - 2)))
-                return -1;
-
-            r &= (uint64_t)lvalue(args + (i - 2));
-        }
-
-        setbvalue(res, (r != 0));
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerlt(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a = lvalue(arg0);
-        int64_t b = lvalue(args);
-
-        setbvalue(res, a < b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerle(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a = lvalue(arg0);
-        int64_t b = lvalue(args);
-
-        setbvalue(res, a <= b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integergt(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a = lvalue(arg0);
-        int64_t b = lvalue(args);
-
-        setbvalue(res, a > b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerge(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a = lvalue(arg0);
-        int64_t b = lvalue(args);
-
-        setbvalue(res, a >= b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerult(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t a = (uint64_t)lvalue(arg0);
-        uint64_t b = (uint64_t)lvalue(args);
-
-        setbvalue(res, a < b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerule(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t a = (uint64_t)lvalue(arg0);
-        uint64_t b = (uint64_t)lvalue(args);
-
-        setbvalue(res, a <= b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerugt(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t a = (uint64_t)lvalue(arg0);
-        uint64_t b = (uint64_t)lvalue(args);
-
-        setbvalue(res, a > b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integeruge(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t a = (uint64_t)lvalue(arg0);
-        uint64_t b = (uint64_t)lvalue(args);
-
-        setbvalue(res, a >= b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerurem(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t a = (uint64_t)lvalue(arg0);
-        uint64_t b = (uint64_t)lvalue(args);
-
-        if (b == 0)
-            return -1;
-
-        setlvalue(res, a % b);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerrem(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a = lvalue(arg0);
-        int64_t b = lvalue(args);
-
-        if (b == 0)
-            return -1;
-
-        setlvalue(res, ((a == LLONG_MIN) && (b == -1)) ? 0 : (a % b));
-
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integercountlz(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        uint64_t n = (uint64_t)lvalue(arg0);
-        int result;
-#ifdef _MSC_VER
-#ifdef _WIN64
-        unsigned long rl;
-        result = _BitScanReverse64(&rl, n) ? 63 - int(rl) : 64;
-#else
-        unsigned long rl;
-        if (_BitScanReverse(&rl, uint32_t(n >> 32)))
-            result = 31 - int(rl);
-        else
-            result = _BitScanReverse(&rl, uint32_t(n)) ? 63 - int(rl) : 64;
-#endif
-#else
-        result = (n == 0) ? 64 : __builtin_clzll(n);
-#endif
-
-        setlvalue(res, result);
-
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integercountrz(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisinteger(arg0))
-    {
-        uint64_t n = (uint64_t)lvalue(arg0);
-        int result;
-#ifdef _MSC_VER
-#ifdef _WIN64
-        unsigned long rl;
-        result = _BitScanForward64(&rl, n) ? int(rl) : 64;
-#else
-        unsigned long rl;
-        if (_BitScanForward(&rl, uint32_t(n)))
-            result = int(rl);
-        else
-            result = _BitScanForward(&rl, uint32_t(n >> 32)) ? int(rl) + 32 : 64;
-#endif
-#else
-        result = (n == 0) ? 64 : __builtin_ctzll(n);
-#endif
-
-        setlvalue(res, result);
-
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerextract(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if ((nparams >= 3) && !ttisinteger(args + 1))
-        return -1;
-
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t n = lvalue(arg0);
-        int64_t f = lvalue(args);
-        int64_t w = (nparams >= 3) ? lvalue(args + 1) : 1;
-
-        if ((f < 0) || (f > 63) || (w < 1) || (w > 64) || ((f + w) > 64))
-            return -1;
-
-        setlvalue(res, (((uint64_t)n) >> f) & ((0xFFFFFFFFFFFFFFFFULL) >> (64 - w)));
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerclamp(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 3 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args) && ttisinteger(args + 1))
-    {
-        int64_t a = lvalue(arg0);
-        int64_t rmin = lvalue(args);
-        int64_t rmax = lvalue(args + 1);
-
-        if (rmin > rmax)
-            return -1;
-
-        setlvalue(res, (a < rmin) ? rmin : ((a > rmax) ? rmax : a));
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerlrotate(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t n = (uint64_t)lvalue(arg0);
-        unsigned s = (unsigned)((uint64_t)lvalue(args) % 64);
-
-        setlvalue(res, s != 0 ? (n << s) | (n >> (64 - s)) : n);
-
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerrrotate(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t n = (uint64_t)lvalue(arg0);
-        unsigned s = (unsigned)((uint64_t)lvalue(args) % 64);
-
-        setlvalue(res, s != 0 ? (n >> s) | (n << (64 - s)) : n);
-
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerlshift(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t n = (uint64_t)lvalue(arg0);
-        int64_t i = lvalue(args);
-
-        setlvalue(res, ((i >= -63) && (i <= 63)) ? ((i < 0) ? (n >> (-i)) : (n << i)) : 0);
-
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerarshift(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t n = lvalue(arg0);
-        int64_t i = lvalue(args);
-
-        if ((i >= -63) && (i <= 63))
-        {
-            setlvalue(res, (i < 0) ? (int64_t)((uint64_t)n << (-i)) : (n >> i));
-        }
-        else if (i < -63)
-        {
-            setlvalue(res, 0);
-        }
-        else
-        {
-            setlvalue(res, (n < 0) ? -1 : 0);
-        }
-
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integerrshift(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        uint64_t n = (uint64_t)lvalue(arg0);
-        int64_t i = lvalue(args);
-
-        setlvalue(res, ((i >= -63) && (i <= 63)) ? ((i < 0) ? (n << (-i)) : (n >> i)) : 0);
-
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integermin(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a1 = lvalue(arg0);
-        int64_t a2 = lvalue(args);
-
-        int64_t r = (a2 < a1) ? a2 : a1;
-
-        for (int i = 3; i <= nparams; ++i)
-        {
-            if (!ttisinteger(args + (i - 2)))
-                return -1;
-
-            int64_t a = lvalue(args + (i - 2));
-
-            r = (a < r) ? a : r;
-        }
-
-        setlvalue(res, r);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integermax(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a1 = lvalue(arg0);
-        int64_t a2 = lvalue(args);
-
-        int64_t r = (a2 < a1) ? a1 : a2;
-
-        for (int i = 3; i <= nparams; ++i)
-        {
-            if (!ttisinteger(args + (i - 2)))
-                return -1;
-
-            int64_t a = lvalue(args + (i - 2));
-
-            r = (a > r) ? a : r;
-        }
-
-        setlvalue(res, r);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integermul(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a1 = lvalue(arg0);
-        int64_t a2 = lvalue(args);
-        setlvalue(res, (int64_t)((uint64_t)a1 * (uint64_t)a2));
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integermod(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a1 = lvalue(arg0);
-        int64_t a2 = lvalue(args);
-
-        if (a2 == 0)
-            return -1;
-
-        if ((a1 == LLONG_MIN) && (a2 == -1))
-        {
-            setlvalue(res, 0);
-            return 1;
-        }
-
-        int64_t remainder = a1 % a2;
-        if (remainder && ((a1 < 0) != (a2 < 0)))
-            remainder += a2;
-
-        setlvalue(res, remainder);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integeridiv(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 2 && nresults <= 1 && ttisinteger(arg0) && ttisinteger(args))
-    {
-        int64_t a1 = lvalue(arg0);
-        int64_t a2 = lvalue(args);
-        if (a2 == 0)
-            return -1;
-        if ((a1 == LLONG_MIN) && (a2 == -1))
-            return -1;
-
-        int64_t result = a1 / a2;
-        if ((result < 0) && (a1 % a2))
-        {
-            setlvalue(res, result - 1);
-        }
-        else
-        {
-            setlvalue(res, result);
-        }
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_integercreate(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-    if (nparams >= 1 && nresults <= 1 && ttisnumber(arg0))
-    {
-        double a1 = nvalue(arg0);
-
-        if (a1 >= -9223372036854775808.0 && a1 < 9223372036854775808.0)
-        {
-            int64_t x = (int64_t)a1;
-            if ((double)x == a1)
-            {
-                setlvalue(res, x);
-                return 1;
-            }
-        }
-
-        setnilvalue(res);
-        return 1;
-    }
-
-    return -1;
-}
-
-static int luauF_bufferreadlong(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-#if !defined(LUAU_BIG_ENDIAN)
-    if (nparams >= 2 && nresults <= 1 && ttisbuffer(arg0) && ttisnumber(args))
-    {
-        int offset;
-        luai_num2int(offset, nvalue(args));
-        if (checkoutofbounds(offset, bufvalue(arg0)->len, sizeof(int64_t)))
-            return -1;
-
-        int64_t val;
-        memcpy(&val, (char*)bufvalue(arg0)->data + unsigned(offset), sizeof(int64_t));
-        setlvalue(res, val);
-        return 1;
-    }
-#endif
-
-    return -1;
-}
-
-static int luauF_bufferwritelong(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
-{
-#if !defined(LUAU_BIG_ENDIAN)
-    if (nparams >= 3 && nresults <= 0 && ttisbuffer(arg0) && ttisnumber(args) && ttisinteger(args + 1) && bufvalue(arg0)->mode != LUA_BHOST_IMMUTABLE)
-    {
-        int offset;
-        luai_num2int(offset, nvalue(args));
-        if (checkoutofbounds(offset, bufvalue(arg0)->len, sizeof(int64_t)))
-            return -1;
-
-        int64_t val = lvalue(args + 1);
-        memcpy((char*)bufvalue(arg0)->data + unsigned(offset), &val, sizeof(int64_t));
-        return 0;
-    }
-#endif
-
-    return -1;
-}
-
 static int luauF_bufferisfrozen(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
     if (nparams >= 1 && nresults <= 1 && ttisbuffer(arg0))
@@ -3053,46 +2600,12 @@ const luau_FastFunction luauF_table[256] = {
     luauF_isinf,
     luauF_isfinite,
 
-    luauF_integercreate,
-    luauF_integertonumber,
-    luauF_integerneg,
-    luauF_integeradd,
-    luauF_integersub,
-    luauF_integermul,
-    luauF_integerdiv,
-    luauF_integermin,
-    luauF_integermax,
-    luauF_integerrem,
-    luauF_integeridiv,
-    luauF_integerudiv,
-    luauF_integerurem,
-    luauF_integermod,
-    luauF_integerclamp,
-    luauF_integerband,
-    luauF_integerbor,
-    luauF_integerbnot,
-    luauF_integerbxor,
-    luauF_integerlt,
-    luauF_integerle,
-    luauF_integerult,
-    luauF_integerule,
-    luauF_integergt,
-    luauF_integerge,
-    luauF_integerugt,
-    luauF_integeruge,
-    luauF_integerlshift,
-    luauF_integerrshift,
-    luauF_integerarshift,
-    luauF_integerlrotate,
-    luauF_integerrrotate,
-    luauF_integerextract,
-    luauF_integerbtest,
-    luauF_integercountrz,
-    luauF_integercountlz,
-    luauF_integerbswap,
-
-    luauF_bufferreadlong,
-    luauF_bufferwritelong,
+    // Luwu Integers (rfcs/integers.md): upstream's integer builtins, never emitted (see LBF_BUFFER_ISFROZEN)
+    luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing,
+    luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing,
+    luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing,
+    luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing,
+    luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing, luauF_missing,
 
     luauF_bufferisfrozen,
 
@@ -3125,6 +2638,24 @@ const luau_FastFunction luauF_table[256] = {
     luauF_collectionmethod<LBF_VECDEQUE_POPFRONT>,
     luauF_collectionmethod<LBF_COLLECTION_FRONT>,
     luauF_collectionmethod<LBF_COLLECTION_BACK>,
+
+    luauF_integermode,
+    luauF_integercast,
+
+    luauF_integerbits<LBF_INTEGER_BAND>,
+    luauF_integerbits<LBF_INTEGER_BOR>,
+    luauF_integerbits<LBF_INTEGER_BXOR>,
+    luauF_integerbits<LBF_INTEGER_BNOT>,
+    luauF_integerbits<LBF_INTEGER_LSHIFT>,
+    luauF_integerbits<LBF_INTEGER_RSHIFT>,
+    luauF_integerbits<LBF_INTEGER_LROTATE>,
+    luauF_integerbits<LBF_INTEGER_RROTATE>,
+    luauF_integerbits<LBF_INTEGER_BTEST>,
+    luauF_integerbits<LBF_INTEGER_EXTRACT>,
+    luauF_integerbits<LBF_INTEGER_COUNTLZ>,
+    luauF_integerbits<LBF_INTEGER_COUNTRZ>,
+    luauF_integerbits<LBF_INTEGER_POPCOUNT>,
+    luauF_integerbits<LBF_INTEGER_BSWAP>,
 
 // When adding builtins, add them above this line; what follows is 64 "dummy" entries with luauF_missing fallback.
 // This is important so that older versions of the runtime that don't support newer builtins automatically fall back via luauF_missing.
