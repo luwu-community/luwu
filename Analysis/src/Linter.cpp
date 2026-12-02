@@ -5348,8 +5348,7 @@ private:
                 *context,
                 LintWarning::Code_MethodsNotInlined,
                 call->location,
-                "Wrap this call in parentheses so it gets inlined by the compiler: 'return (%s(...))' proves the call "
-                "evaluates to exactly one value at runtime",
+                "Write 'return (%s(...))' so the compiler can inline this call: the parentheses keep only its first value",
                 callee.c_str()
             );
             break;
@@ -5358,8 +5357,8 @@ private:
                 *context,
                 LintWarning::Code_MethodsNotInlined,
                 call->location,
-                "Wrap this call in parentheses or pass another argument after it so it gets inlined by the compiler: "
-                "'(%s(...))' proves the call evaluates to exactly one value at runtime",
+                "Write '(%s(...))' or pass another argument after it so the compiler can inline this call: the parentheses "
+                "keep only its first value",
                 callee.c_str()
             );
             break;
@@ -5368,8 +5367,7 @@ private:
                 *context,
                 LintWarning::Code_MethodsNotInlined,
                 call->location,
-                "Wrap this call in parentheses so it gets inlined by the compiler: '(%s(...))' proves the call evaluates to "
-                "exactly one value at runtime",
+                "Write '(%s(...))' so the compiler can inline this call: the parentheses keep only its first value",
                 callee.c_str()
             );
             break;
@@ -7494,7 +7492,7 @@ private:
             *context,
             LintWarning::Code_AnyAnnotation,
             annotation->location,
-            "Annotate '%s' with 'unknown' instead of 'any', which turns off type checking for it",
+            "'any' turns off type checking for '%s'; annotate it with 'unknown' instead",
             name
         );
     }
@@ -8079,8 +8077,8 @@ private:
                 "  - In Luau and Luwu you can directly iterate over tables (generalized iteration)\n"
                 "  - Unlike 'pairs', generalized iteration uses the '__iter' metamethod of a table, object or extern type when it "
                 "has one\n"
-                "  - To read a table's own entries on purpose (a pretty printer, a serializer), add '--@[nolint(Pairs)]' above "
-                "it or '--!nolint LuaIterators'",
+                "  - To skip '__iter' on purpose (in a pretty printer or a serializer), add '--@[nolint(Pairs)]' above it or "
+                "'--!nolint LuaIterators'",
                 name.c_str()
             );
         else if (node->name == "ipairs")
@@ -8108,7 +8106,7 @@ private:
             "'%s' skips the '__iter' of '%s'; iterate it with 'for %s, value in %s do'.\n"
             "\n"
             "Help (%s):\n"
-            "  - To read its own entries on purpose (a pretty printer, a serializer), add '--@[nolint(%s)]' above it or "
+            "  - To skip '__iter' on purpose (in a pretty printer or a serializer), add '--@[nolint(%s)]' above it or "
             "'--!nolint LuaIterators'",
             node->name.value,
             name.c_str(),
