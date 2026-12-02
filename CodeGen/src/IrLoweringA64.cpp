@@ -544,13 +544,6 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.ldr(inst.regA64, addr);
         break;
     }
-    case IrCmd::LOAD_EXTRA:
-    {
-        inst.regA64 = regs.allocReg(KindA64::w, index);
-        AddressA64 addr = tempAddr(OP_A(inst), offsetof(TValue, extra));
-        build.ldr(inst.regA64, addr);
-        break;
-    }
     case IrCmd::LOAD_INT64:
     {
         inst.regA64 = regs.allocReg(KindA64::x, index);

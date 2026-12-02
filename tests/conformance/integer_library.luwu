@@ -497,8 +497,8 @@ do
         assert(dq:popfront() == low and dq:popback() == high and #dq == 18)
         dq:set(1, high)
         assert(dq:at(1) == high and dq:get(18) == high)
-        dq:prepend({ low, low })
-        dq:extend({ high })
+        dq:prepend(VecDeque(low, low))
+        dq:extend(VecDeque(high))
         assert(#dq == 21 and dq:at(1) == low and dq:at(21) == high)
         local count = 0
         for _, value in dq do

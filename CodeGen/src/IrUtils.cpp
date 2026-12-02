@@ -169,7 +169,6 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::LOAD_DOUBLE:
         return IrValueKind::Double;
     case IrCmd::LOAD_INT:
-    case IrCmd::LOAD_EXTRA:
     case IrCmd::LOAD_STORAGE_INT:
         return IrValueKind::Int;
     case IrCmd::LOAD_FLOAT:

@@ -280,11 +280,6 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         build.mov(inst.regX64, luauRegValueInt(vmRegOp(OP_A(inst))));
         break;
-    case IrCmd::LOAD_EXTRA:
-        inst.regX64 = regs.allocReg(SizeX64::dword, index);
-
-        build.mov(inst.regX64, luauRegExtra(vmRegOp(OP_A(inst))));
-        break;
     case IrCmd::LOAD_INT64:
         inst.regX64 = regs.allocReg(SizeX64::qword, index);
 
