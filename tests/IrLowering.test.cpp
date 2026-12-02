@@ -5622,7 +5622,7 @@ end
     CHECK_EQ(
         "\n" + getCodegenAssembly(source),
         R"(
-; function foo($arg0, $arg1, $arg2) line 2
+; function foo(zero, b1, b2) line 2
 bb_0:
   CHECK_TAG R0, tnumber, exit(entry)
   CHECK_TAG R1, tbuffer, exit(entry)
@@ -8498,20 +8498,19 @@ bb_4:
 bb_fallback_3:
   CHECK_TAG R0, tobject, bb_fallback_2
   %27 = LOAD_POINTER R0
-  CHECK_STORAGE %27, 1i, bb_fallback_7
-  %29 = LOAD_POINTER R0
-  %30 = LOAD_STORAGE %29
+  CHECK_STORAGE %27, 1i, bb_fallback_8
+  %30 = LOAD_STORAGE %27
   %31 = LOAD_STORAGE_INT %30, 12i
   %32 = BITAND_UINT %31, 255i
-  JUMP_CMP_INT %32, 4i, eq, bb_fallback_11, bb_fallback_8
-bb_fallback_8:
+  JUMP_CMP_INT %32, 4i, eq, bb_fallback_12, bb_fallback_9
+bb_fallback_9:
   %34 = LOAD_POINTER R0
   %35 = LOAD_STORAGE %34
   %36 = LOAD_STORAGE_INT %35, 12i
   %37 = BITRSHIFT_UINT %36, 8i
   %38 = BITAND_UINT %37, 255i
-  JUMP_CMP_INT %38, 254i, eq, bb_fallback_9, bb_fallback_10
-bb_fallback_9:
+  JUMP_CMP_INT %38, 254i, eq, bb_fallback_10, bb_fallback_11
+bb_fallback_10:
   %40 = LOAD_POINTER R0
   %41 = LOAD_STORAGE %40
   CHECK_TAG R1, tinteger, bb_fallback_2
@@ -8528,8 +8527,8 @@ bb_fallback_9:
   STORE_STORAGE_INTEGER %41, %50, %53
   %55 = ADD_INT %50, 1i
   STORE_STORAGE_INT %41, 0i, %55
-  JUMP bb_fallback_12
-bb_fallback_10:
+  JUMP bb_fallback_13
+bb_fallback_11:
   %58 = LOAD_POINTER R0
   %59 = LOAD_STORAGE %58
   %60 = LOAD_TAG R1
@@ -8544,8 +8543,8 @@ bb_fallback_10:
   STORE_STORAGE_PAYLOAD %59, %65, %68
   %70 = ADD_INT %65, 1i
   STORE_STORAGE_INT %59, 0i, %70
-  JUMP bb_fallback_12
-bb_fallback_11:
+  JUMP bb_fallback_13
+bb_fallback_12:
   %73 = LOAD_POINTER R0
   %74 = LOAD_STORAGE %73
   %75 = LOAD_TAG R1
@@ -8559,18 +8558,23 @@ bb_fallback_11:
   STORE_TVALUE %81, %82
   %84 = ADD_INT %78, 1i
   STORE_STORAGE_INT %74, 0i, %84
-  JUMP bb_fallback_12
-bb_fallback_12:
+  JUMP bb_fallback_13
+bb_fallback_13:
   %87 = LOAD_POINTER R0
   BARRIER_OBJ %87, R1, undef
   JUMP bb_4
-bb_fallback_7:
+bb_fallback_8:
   %90 = LOAD_POINTER R0
-  %91 = TRY_OBJECT_NAMECALL_ADDR %90, 1u, K0 ('push'), bb_fallback_2
-  STORE_POINTER R3, %90
+  %91 = INVOKE_FAST_METHOD %90, 1u, R2, 1i, 0i
+  CHECK_CMP_INT %91, 0i, ge, bb_fallback_7
+  JUMP bb_4
+bb_fallback_7:
+  %94 = LOAD_POINTER R0
+  %95 = TRY_OBJECT_NAMECALL_ADDR %94, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %94
   STORE_TAG R3, tobject
-  %94 = LOAD_TVALUE %91
-  STORE_TVALUE R2, %94
+  %98 = LOAD_TVALUE %95
+  STORE_TVALUE R2, %98
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
@@ -8583,7 +8587,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "CollectionLoopStepsInline")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
     ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
 
     // Luwu collections: a generic `for` over a `Vec` or `VecDeque` steps in the IR, a plain loop one entry at a time and
     // `v:groups(2)` two at a time when the loop has a variable for each. A table steps with FORGLOOP, and anything else
@@ -8794,8 +8797,7 @@ bb_fallback_3:
   CHECK_TAG R0, tobject, bb_fallback_2
   %27 = LOAD_POINTER R0
   CHECK_STORAGE %27, 3i, bb_fallback_8
-  %29 = LOAD_POINTER R0
-  %30 = LOAD_STORAGE %29
+  %30 = LOAD_STORAGE %27
   CHECK_TAG R1, tnumber, bb_fallback_2
   %33 = LOAD_DOUBLE R1
   %34 = TRY_NUM_TO_INDEX %33, bb_fallback_2

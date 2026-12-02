@@ -1,0 +1,220 @@
+--!nocheck
+-- Luwu Text: `collections.Text`, mutable UTF-8 text whose positions count grapheme clusters
+
+const .{ Text, Vec } = collections
+
+local function raises(f: () -> (), message: string)
+    local ok, err = pcall(f)
+    assert(not ok, `expected an error containing '{message}'`)
+    assert(string.find(tostring(err), message, 1, true), `expected '{message}' in '{err}'`)
+end
+
+-- the constructor joins strings, Texts and codepoints, and the length counts characters
+do
+    const greeting = Text("naïve ", Text("café"), 0x1F431)
+    assert(tostring(greeting) == "naïve café🐱")
+    assert(#greeting == 11 and greeting:len() == 11)
+    assert(typeof(greeting) == "text")
+    assert(#Text() == 0 and tostring(Text()) == "")
+end
+
+-- reading by character
+do
+    const word = Text("naïve café🐱!")
+    assert(tostring(word:sub(1, 5)) == "naïve")
+    assert(tostring(word:sub(-2)) == "🐱!")
+    assert(tostring(word:sub(5, 2)) == "")
+    assert(word:at(3) == "ï")
+    assert(word:codepoint(3) == 0xEF)
+    assert(select("#", word:codepoint(1, 3)) == 3)
+
+    const first, last = word:find("café")
+    assert(first == 7 and last == 10)
+    assert(word:find("é") == 10)
+    assert(word:find("é", 11) == nil)
+    assert(word:find("") == 1)
+    assert(word:find("x") == nil)
+    assert(word:contains("ï") and not word:contains("i"))
+    assert(word:startswith("naïve") and word:endswith(Text("!")))
+    assert(word:equals("naïve café🐱!") and word:equals(word:clone()))
+    raises(function()
+        word:at(13)
+    end, "between 1 and 12")
+end
+
+-- editing by character keeps every character whole
+do
+    const line = Text("café")
+    line:push("!", 0x2764)
+    assert(tostring(line) == "café!❤" and #line == 6)
+    line:insert(1, "a ")
+    line:insert(#line + 1, "?")
+    assert(tostring(line) == "a café!❤?")
+    assert(line:remove(1, 2) == "a " and tostring(line) == "café!❤?")
+    assert(line:remove(4) == "é" and tostring(line) == "caf!❤?" and #line == 6)
+    line:push(line)
+    assert(tostring(line) == "caf!❤?caf!❤?" and #line == 12)
+
+    const replaced = Text("é-é-é")
+    assert(replaced:replace("é", "ee") == 3 and tostring(replaced) == "ee-ee-ee" and #replaced == 8)
+    assert(replaced:replace("ee", "é", 1) == 1 and tostring(replaced) == "é-ee-ee")
+    assert(replaced:replace("x", "y") == 0)
+
+    assert(rawequal(line:shrink(), line) and tostring(line) == "caf!❤?caf!❤?")
+    line:clear()
+    assert(#line == 0 and tostring(line) == "")
+    line:push("again")
+    assert(tostring(line) == "again")
+end
+
+-- case, normalization and reversal change the Text in place and return it, and clone() gives a new one first
+do
+    const word = Text("Straße ı")
+    assert(rawequal(word:uppercase(), word) and tostring(word) == "STRASSE I" and #word == 9)
+    assert(tostring(Text("İ"):lowercase("tr")) == "i")
+    assert(tostring(Text("ae\u{301}b"):reverse()) == "be\u{301}a")
+    assert(Text("Straße"):casefold() == "strasse")
+    assert(Text("İ"):casefold("tr") == "i")
+
+    const accented = Text("e\u{301}")
+    assert(rawequal(accented:normalize(), accented) and tostring(accented) == "é" and #accented == 1)
+    assert(tostring(accented:normalize("nfd")) == "e\u{301}" and #accented == 1)
+    assert(tostring(Text("ok"):normalize("nfkc")) == "ok")
+
+    const original = Text("abc")
+    const shouted = original:clone():uppercase()
+    assert(tostring(original) == "abc" and tostring(shouted) == "ABC")
+    assert(tostring(Text():push("a", "b"):insert(1, "x"):push("!")) == "xab!")
+    assert(#Text("abc"):clear() == 0)
+
+    const parts = Text("a,b,,ç"):split()
+    assert(#parts == 4 and parts[3] == "" and parts[4] == "ç")
+    assert(#Text("x y"):split(" ") == 2)
+end
+
+-- loops give each grapheme cluster and its position
+do
+    local chars = ""
+    for position, char in Text("aé🐱") do
+        chars ..= `{position}{char}`
+    end
+    assert(chars == "1a2é3🐱")
+
+    local clusters = ""
+    for position, cluster in Text("e\u{301}a🇫🇷"):graphemes() do
+        clusters ..= `{position}:{cluster} `
+    end
+    assert(clusters == "1:e\u{301} 2:a 3:🇫🇷 ")
+end
+
+-- positions count grapheme clusters: a letter with a combining accent, a flag and a family emoji are one each
+do
+    const family = "👨‍👩‍👧"
+    const word = Text("cafe\u{301} ", "🇫🇷", " ", family, "\r\n")
+    assert(#word == 9 and word:len() == 9)
+    assert(word:at(4) == "e\u{301}" and word:at(6) == "🇫🇷" and word:at(8) == family and word:at(9) == "\r\n")
+    assert(tostring(word:sub(4, 6)) == "e\u{301} 🇫🇷")
+    assert(tostring(word:sub(-2)) == family .. "\r\n")
+    assert(select("#", word:codepoint(4)) == 2)
+
+    -- a match must start and end at cluster boundaries
+    assert(word:find("e") == nil and not word:contains("e"))
+    const first, last = word:find("e\u{301} 🇫🇷")
+    assert(first == 4 and last == 6)
+    assert(not Text("e\u{301}"):startswith("e") and Text("ae\u{301}"):endswith("e\u{301}"))
+    assert(Text("ae\u{301}"):replace("e", "x") == 0)
+    assert(#Text("a\u{301}b,c"):split() == 2)
+
+    -- edits keep clusters whole, and an accent added later joins the cluster before it
+    word:insert(5, "!")
+    assert(word:at(4) == "e\u{301}" and word:at(5) == "!" and #word == 10)
+    assert(word:remove(4) == "e\u{301}" and #word == 9)
+    const joined = Text("cafe")
+    joined:push("\u{301}")
+    assert(#joined == 4 and joined:at(4) == "e\u{301}")
+    joined:push("s")
+    assert(#joined == 5 and joined:at(5) == "s")
+    const flags = Text("🇫🇷")
+    flags:insert(2, "🇩🇪")
+    assert(#flags == 2 and flags:at(2) == "🇩🇪")
+    assert(tostring(Text("ae\u{301}🇫🇷"):reverse()) == "🇫🇷e\u{301}a")
+
+    -- ASCII with a carriage return isn't one byte per cluster
+    const lines = Text("a\r\nb")
+    assert(#lines == 3 and lines:at(2) == "\r\n")
+    lines:push("c\r")
+    lines:push("\n")
+    assert(#lines == 5 and lines:at(5) == "\r\n")
+end
+
+-- a long text keeps its cluster index while text is added at the end
+do
+    const log = Text()
+    for i = 1, 2000 do
+        log:push("é", tostring(i % 10))
+    end
+    assert(#log == 4000 and log:at(3999) == "é" and log:at(4000) == "0")
+    log:insert(2, "x")
+    assert(log:at(2) == "x" and log:at(3) == "1" and #log == 4001)
+end
+
+-- bytes come out as a copy and go in only as valid UTF-8
+do
+    const word = Text("ok✓")
+    const bytes = word:bytes()
+    assert(#bytes == 5 and bytes:at(1) == 111u8)
+    bytes:set(1, 0xFFu8)
+    assert(tostring(word) == "ok✓")
+    assert(tostring(Text.from(word:bytes())) == "ok✓")
+    assert(tostring(Text.from(buffer.fromstring("hé"))) == "hé")
+
+    raises(function()
+        Text("\xff")
+    end, "valid UTF-8")
+    raises(function()
+        Text.from(bytes)
+    end, "valid UTF-8")
+    raises(function()
+        Text(0xD800)
+    end, "(a surrogate)")
+    raises(function()
+        Text.from(Vec(1, 2))
+    end, "Vec of u8 integers")
+    raises(function()
+        word:push({})
+    end, "string or Text")
+end
+
+-- random edits keep every position in step with string.textsub, which segments the whole string each time
+do
+    const pieces = { "a", "e", "\u{301}", "\u{308}", "🇫🇷", "🇩", "\u{200D}", "👩", "\r", "\n", "日", " ", "ab", "x\u{301}y" }
+    local seed = 12345
+    const function random(n: number): number
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        return seed % n + 1
+    end
+
+    const text = Text()
+    for step = 1, 3000 do
+        const length = #text
+        const roll = random(10)
+        if roll <= 4 then
+            text:push(pieces[random(#pieces)])
+        elseif roll <= 7 then
+            text:insert(random(length + 1), pieces[random(#pieces)], pieces[random(#pieces)])
+        elseif length > 0 then
+            const first = random(length)
+            text:remove(first, math.min(length, first + random(3) - 1))
+        end
+
+        const s = tostring(text)
+        assert(#text == string.textlen(s), `step {step}: length {#text} vs {string.textlen(s)}`)
+        if #text > 0 then
+            const k = random(#text)
+            assert(text:at(k) == string.textsub(s, k, k), `step {step}: position {k}`)
+            assert(tostring(text:sub(k)) == string.textsub(s, k), `step {step}: sub from {k}`)
+        end
+    end
+end
+
+return "OK"

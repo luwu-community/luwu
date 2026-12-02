@@ -1768,8 +1768,7 @@ void translateInstForGLoop(IrBuilder& build, const Instruction* pc, int pcpos)
 
     build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
 
-    if (FFlag::LuauBackedgeHeapCheck)
-        build.inst(IrCmd::CHECK_GC);
+    build.inst(IrCmd::CHECK_GC);
 
     if (!FFlag::LuwuClasses)
     {
@@ -2673,10 +2672,11 @@ static StorageMethodInfo storageMethodOf(const TString* name)
 }
 
 // Luwu collections: whether a builtin class has a fast method (luaR_FastMethod) named `name` that isn't translated to IR,
-// which INVOKE_FAST_METHOD runs
+// which INVOKE_FAST_METHOD runs. `push` is translated for a Vec's one value, and Text's `push` of several strings takes
+// the fast method.
 static bool isFastMethodName(const TString* name)
 {
-    static const char* const kNames[] = {"get", "has", "set", "expect", "ok", "err"};
+    static const char* const kNames[] = {"get", "has", "set", "expect", "ok", "err", "push"};
     for (const char* fastName : kNames)
     {
         if (strcmp(getstr(name), fastName) == 0)
@@ -3052,13 +3052,40 @@ BuiltinImplResult translateCollectionBuiltin(
     if (!operandsFit || nresults > results)
         return {BuiltinImplType::None, -1};
 
+    // Luwu Text: `text:push(s)` compiles to this builtin too. An object that isn't a Vec runs the C builtin, which pushes
+    // to a Text without a call, before the fallback makes the call. The fallback's NAMECALL never tries a fast method.
+    bool tryBuiltin = bfid == LBF_VEC_PUSH && nresults != LUA_MULTRET;
+    IrOp notStorage = tryBuiltin ? build.block(IrBlockKind::Internal) : fallback;
+
     build.loadAndCheckTag(build.vmReg(arg), LUA_TOBJECT, fallback);
     IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
-    build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(info.kind), fallback);
+    build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(info.kind), notStorage);
 
     StorageOperands operands = {args, args, arg3, arg3};
     int stored = nresults == LUA_MULTRET ? results : nresults;
     translateStorageMethod(build, info.method, arg, operands, pcpos, ra, stored, fallback);
+    if (!tryBuiltin)
+        return {BuiltinImplType::UsesFallback, stored};
+
+    IrOp joined = build.block(IrBlockKind::Internal);
+    build.inst(IrCmd::JUMP, joined);
+
+    build.beginBlock(notStorage);
+    build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos));
+    IrOp res = build.inst(
+        IrCmd::INVOKE_FASTCALL,
+        build.constUint(bfid),
+        build.vmReg(ra),
+        build.vmReg(arg),
+        args,
+        build.undef(),
+        build.constInt(2),
+        build.constInt(nresults)
+    );
+    build.inst(IrCmd::CHECK_FASTCALL_RES, res, fallback);
+    build.inst(IrCmd::JUMP, joined);
+
+    build.beginBlock(joined);
     return {BuiltinImplType::UsesFallback, stored};
 }
 
@@ -3473,12 +3500,23 @@ void translateInstJumpXMatch(IrBuilder& build, const Instruction* pc, int pcpos)
     IrOp isInstance = build.inst(IrCmd::CLASS_ISINSTANCE, valueTag, valuePtr, classPtr);
     build.inst(IrCmd::JUMP_CMP_INT, isInstance, build.constInt(1), build.cond(IrCondition::Equal), matched, unmatched);
 
-    // values of different types are never equal
+    // values of different types are never equal, except an integer and its mode (below)
     build.beginBlock(compare);
     IrOp sameType = build.block(IrBlockKind::Internal);
+    IrOp differentTypes = build.block(IrBlockKind::Internal);
     IrOp tagA = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
     IrOp tagB = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
-    build.inst(IrCmd::JUMP_EQ_TAG, tagA, tagB, sameType, unmatched);
+    build.inst(IrCmd::JUMP_EQ_TAG, tagA, tagB, sameType, differentTypes);
+
+    // Luwu Integers (rfcs/integers.md): an object can be a mode (`integer.u8`), which matches its integers. The compiler
+    // tests the modes it can resolve with `typeof`, so the interpreter handles the rest.
+    build.beginBlock(differentTypes);
+    IrOp objectOperand = build.block(IrBlockKind::Internal);
+    IrOp operandTagAgain = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+    build.inst(IrCmd::JUMP_EQ_TAG, operandTagAgain, build.constTag(LUA_TOBJECT), objectOperand, unmatched);
+
+    build.beginBlock(objectOperand);
+    build.inst(IrCmd::JUMP, build.vmExit(pcpos));
 
     build.beginBlock(sameType);
     IrOp numbers = build.block(IrBlockKind::Internal);
