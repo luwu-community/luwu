@@ -62,7 +62,7 @@ do
     end, "first")
     raises(function()
         class.of(range)(1, "x")
-    end, "build a bundle with .(...) or bundle.pack, not its class")
+    end, "a bundle's class can't be called; build a bundle with .(...) or bundle.pack")
 end
 
 -- `bundle.pack` holds every value it gets, nil included. Sizes 0 to 6 have a class each, and larger ones are `BigBundle`s.
@@ -740,6 +740,14 @@ do
         list:extend({ 5 })
     end, "Vec:extend: expected 'items' to be a Vec, but got a table")
     assert(#list == 4)
+
+    -- with room in the block, several values go in without a call, and a wrong one still adds none
+    const roomy = collections.Vec.presized(8, nil, types.number)
+    roomy:push(1, 2, 3)
+    raises(function()
+        roomy:push(4, "five")
+    end, "Vec:push: expected 'value' to be a number, but got a string")
+    assert(tostring(roomy) == "Vec(1, 2, 3)")
 
     const queue = collections.VecDeque(3)
     queue:pushfront(1, 2)

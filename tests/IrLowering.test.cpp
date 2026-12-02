@@ -8714,13 +8714,13 @@ bb_4:
 bb_fallback_3:
   CHECK_TAG R0, tobject, bb_fallback_2
   %27 = LOAD_POINTER R0
-  CHECK_STORAGE %27, 1i, bb_fallback_7
+  CHECK_STORAGE %27, 1i, bb_fallback_8
   %29 = LOAD_POINTER R0
   %30 = LOAD_STORAGE %29
   %31 = LOAD_STORAGE_INT %30, 12i
   %32 = BITAND_UINT %31, 255i
-  JUMP_CMP_INT %32, 4i, eq, bb_fallback_9, bb_fallback_8
-bb_fallback_8:
+  JUMP_CMP_INT %32, 4i, eq, bb_fallback_10, bb_fallback_9
+bb_fallback_9:
   %34 = LOAD_POINTER R0
   %35 = LOAD_STORAGE %34
   %36 = LOAD_TAG R1
@@ -8735,8 +8735,8 @@ bb_fallback_8:
   STORE_STORAGE_PAYLOAD %35, %41, %44
   %46 = ADD_INT %41, 1i
   STORE_STORAGE_INT %35, 0i, %46
-  JUMP bb_fallback_10
-bb_fallback_9:
+  JUMP bb_fallback_11
+bb_fallback_10:
   %49 = LOAD_POINTER R0
   %50 = LOAD_STORAGE %49
   %51 = LOAD_TAG R1
@@ -8750,18 +8750,23 @@ bb_fallback_9:
   STORE_TVALUE %57, %58
   %60 = ADD_INT %54, 1i
   STORE_STORAGE_INT %50, 0i, %60
-  JUMP bb_fallback_10
-bb_fallback_10:
+  JUMP bb_fallback_11
+bb_fallback_11:
   %63 = LOAD_POINTER R0
   BARRIER_OBJ %63, R1, undef
   JUMP bb_4
-bb_fallback_7:
+bb_fallback_8:
   %66 = LOAD_POINTER R0
-  %67 = TRY_OBJECT_NAMECALL_ADDR %66, 1u, K0 ('push'), bb_fallback_2
-  STORE_POINTER R3, %66
+  %67 = INVOKE_FAST_METHOD %66, 1u, R2, 1i, 0i
+  CHECK_CMP_INT %67, 0i, ge, bb_fallback_7
+  JUMP bb_4
+bb_fallback_7:
+  %70 = LOAD_POINTER R0
+  %71 = TRY_OBJECT_NAMECALL_ADDR %70, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %70
   STORE_TAG R3, tobject
-  %70 = LOAD_TVALUE %67
-  STORE_TVALUE R2, %70
+  %74 = LOAD_TVALUE %71
+  STORE_TVALUE R2, %74
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
@@ -8795,7 +8800,7 @@ end
                    /* optimizationLevel= */ 2
                ),
         R"(
-; function pairsum($arg0) line 2
+; function pairsum(v) line 2
 bb_bytecode_0:
   STORE_DOUBLE R1, 0
   STORE_TAG R1, tnumber

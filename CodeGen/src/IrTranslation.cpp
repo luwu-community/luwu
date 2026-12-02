@@ -2490,10 +2490,10 @@ static StorageMethodInfo storageMethodOf(const TString* name)
 }
 
 // Luwu collections: whether a builtin class has a fast method (luaR_FastMethod) named `name` that isn't translated to IR,
-// which INVOKE_FAST_METHOD runs
+// which INVOKE_FAST_METHOD runs. `push` is translated only for one value, so `v:push(a, b)` takes the fast method.
 static bool isFastMethodName(const TString* name)
 {
-    static const char* const kNames[] = {"get", "has", "set", "expect", "ok", "err"};
+    static const char* const kNames[] = {"get", "has", "set", "expect", "ok", "err", "push"};
     for (const char* fastName : kNames)
     {
         if (strcmp(getstr(name), fastName) == 0)
