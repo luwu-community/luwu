@@ -1765,15 +1765,16 @@ static const TValue* findclassmember(lua_State* L, int idx, const char* memberna
 
 void lua_newobject(lua_State* L, int idx)
 {
+    // a GC step can shrink the stack, so it runs before `cls` points into it
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+
     StkId cls = index2addr(L, idx);
     if (!ttisclass(cls))
         luaG_runerror(L, "attempt to construct a %s value", luaT_objtypename(L, cls));
 
     int nargs = cast_int(L->top - (cls + 1));
     api_check(L, nargs >= 0);
-
-    luaC_checkGC(L);
-    luaC_threadbarrier(L);
 
     LuauClass* classdef = classvalue(cls);
 
