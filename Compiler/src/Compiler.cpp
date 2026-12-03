@@ -5938,6 +5938,13 @@ struct Compiler
 
         Constant cv = getConstant(expr->index);
 
+        // Luwu Destructuring (rfcs/destructuring.md): -O0 leaves the number the parser wrote unfolded: read the position from it
+        if (AstExprConstantNumber* number = expr->index->as<AstExprConstantNumber>(); number && expr->positional)
+        {
+            cv.type = Constant::Type_Number;
+            cv.valueNumber = number->value;
+        }
+
         if (expr->positional)
         {
             // Luwu Destructuring (rfcs/destructuring.md): the parser writes the position as a constant, and a pattern has
