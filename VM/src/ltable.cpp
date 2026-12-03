@@ -197,6 +197,11 @@ static LuaNode* mainposition(const LuaTable* t, const TValue* key)
 */
 static int arrayindex(double key)
 {
+    // NaN and anything outside int's range can't be an array index, and converting it with luai_num2int is
+    // undefined behavior
+    if (!(key >= -2147483648.0 && key < 2147483648.0))
+        return -1;
+
     int i;
     luai_num2int(i, key);
 
@@ -405,11 +410,17 @@ static TValue* arrayornewkey(lua_State* L, LuaTable* t, const TValue* key)
 {
     if (ttisnumber(key))
     {
-        int k;
         double n = nvalue(key);
-        luai_num2int(k, n);
-        if (luai_numeq(cast_num(k), n) && unsigned(k) - 1 < unsigned(t->sizearray))
-            return &t->array[k - 1];
+
+        // NaN and anything outside int's range can't be an array index, and converting it with luai_num2int is
+        // undefined behavior
+        if (n >= -2147483648.0 && n < 2147483648.0)
+        {
+            int k;
+            luai_num2int(k, n);
+            if (luai_numeq(cast_num(k), n) && unsigned(k) - 1 < unsigned(t->sizearray))
+                return &t->array[k - 1];
+        }
     }
 
     return newkey(L, t, key);

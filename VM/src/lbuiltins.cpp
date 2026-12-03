@@ -1906,8 +1906,14 @@ static int luauF_readinteger(lua_State* L, StkId res, TValue* arg0, int nresults
 #if !defined(LUAU_BIG_ENDIAN)
     if (nparams >= 2 && nresults <= 1 && ttisbuffer(arg0) && ttisnumber(args))
     {
+        // NaN and anything outside int's range can't be a valid offset, and converting it with luai_num2int is
+        // undefined behavior; such an offset is never in-bounds anyway
+        double offsetd = nvalue(args);
+        if (!(offsetd >= -2147483648.0 && offsetd < 2147483648.0))
+            return -1;
+
         int offset;
-        luai_num2int(offset, nvalue(args));
+        luai_num2int(offset, offsetd);
         if (checkoutofbounds(offset, bufvalue(arg0)->len, sizeof(T)))
             return -1;
 
@@ -1927,8 +1933,14 @@ static int luauF_writeinteger(lua_State* L, StkId res, TValue* arg0, int nresult
 #if !defined(LUAU_BIG_ENDIAN)
     if (nparams >= 3 && nresults <= 0 && ttisbuffer(arg0) && ttisnumber(args) && ttisnumber(args + 1) && bufvalue(arg0)->mode != LUA_BHOST_IMMUTABLE)
     {
+        // NaN and anything outside int's range can't be a valid offset, and converting it with luai_num2int is
+        // undefined behavior; such an offset is never in-bounds anyway
+        double offsetd = nvalue(args);
+        if (!(offsetd >= -2147483648.0 && offsetd < 2147483648.0))
+            return -1;
+
         int offset;
-        luai_num2int(offset, nvalue(args));
+        luai_num2int(offset, offsetd);
         if (checkoutofbounds(offset, bufvalue(arg0)->len, sizeof(T)))
             return -1;
 
@@ -1951,8 +1963,14 @@ static int luauF_readfp(lua_State* L, StkId res, TValue* arg0, int nresults, Stk
 #if !defined(LUAU_BIG_ENDIAN)
     if (nparams >= 2 && nresults <= 1 && ttisbuffer(arg0) && ttisnumber(args))
     {
+        // NaN and anything outside int's range can't be a valid offset, and converting it with luai_num2int is
+        // undefined behavior; such an offset is never in-bounds anyway
+        double offsetd = nvalue(args);
+        if (!(offsetd >= -2147483648.0 && offsetd < 2147483648.0))
+            return -1;
+
         int offset;
-        luai_num2int(offset, nvalue(args));
+        luai_num2int(offset, offsetd);
         if (checkoutofbounds(offset, bufvalue(arg0)->len, sizeof(T)))
             return -1;
 
@@ -1977,8 +1995,14 @@ static int luauF_writefp(lua_State* L, StkId res, TValue* arg0, int nresults, St
 #if !defined(LUAU_BIG_ENDIAN)
     if (nparams >= 3 && nresults <= 0 && ttisbuffer(arg0) && ttisnumber(args) && ttisnumber(args + 1) && bufvalue(arg0)->mode != LUA_BHOST_IMMUTABLE)
     {
+        // NaN and anything outside int's range can't be a valid offset, and converting it with luai_num2int is
+        // undefined behavior; such an offset is never in-bounds anyway
+        double offsetd = nvalue(args);
+        if (!(offsetd >= -2147483648.0 && offsetd < 2147483648.0))
+            return -1;
+
         int offset;
-        luai_num2int(offset, nvalue(args));
+        luai_num2int(offset, offsetd);
         if (checkoutofbounds(offset, bufvalue(arg0)->len, sizeof(T)))
             return -1;
 
