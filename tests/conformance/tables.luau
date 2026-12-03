@@ -1058,9 +1058,21 @@ do
   t[huge] = "far"
   assert(t[huge] == "far")
 
-  -- string.sub, string.byte and friends convert their index arguments the same unchecked way
-  assert(string.sub("hello", huge) == "")
+  -- string.sub, string.byte and friends convert their index arguments the same unchecked way, in their fastcalls and in
+  -- lua_tointegerx. An out-of-range index becomes INT_MIN, so string.sub starts at the first character.
+  assert(string.sub("hello", huge) == "hello")
   assert(string.byte("hello", huge) == nil)
+  assert(string.byte("hello", 1, huge) == nil)
+  assert(string.sub("hello", 1, huge) == "")
+  assert(not pcall(function() local c = string.char(huge) return c end))
+  assert(not pcall(function() local c = string.char(65, 0/0) return c end))
+  assert(select("#", table.unpack({1, 2}, 1, -huge)) == 0)
+
+  local function pick(...)
+    local v = select(-2^31, ...)
+    return v
+  end
+  assert(not pcall(pick, 1, 2))
 end
 
 return "OK"
