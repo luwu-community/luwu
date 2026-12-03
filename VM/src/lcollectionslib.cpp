@@ -477,11 +477,15 @@ static void checkelementnamed(lua_State* L, const LuauStorage* storage, const TV
     if (hastype(L, storage, value))
         return;
 
+    // `value` can be on the stack, which building the type's name can move
+    TValue given;
+    setobj(L, &given, value);
+
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
     addelementtype(&b, storage, false);
     luaL_pushresult(&b);
-    raiseunexpectedtype(L, functionname, argument, value, lua_tostring(L, -1));
+    raiseunexpectedtype(L, functionname, argument, &given, lua_tostring(L, -1));
 }
 
 // Checks `value` can go in `container`, whose block is `storage`
