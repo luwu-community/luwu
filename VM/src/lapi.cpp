@@ -451,11 +451,12 @@ int lua_tointegerx(lua_State* L, int idx, int* isnum)
         double num = nvalue(o);
 
         // NaN and anything outside int's range has no defined integer value, and converting it with luai_num2int is
-        // undefined behavior
+        // undefined behavior. INT_MIN is what the UB conversion actually produced on every platform this ran on
+        // before, so callers that compare the result against a buffer or string length keep rejecting it.
         if (num >= -2147483648.0 && num < 2147483648.0)
             luai_num2int(res, num);
         else
-            res = 0;
+            res = INT_MIN;
 
         if (isnum)
             *isnum = 1;
