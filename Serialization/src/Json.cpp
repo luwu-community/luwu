@@ -852,7 +852,8 @@ private:
         }
 
         char buffer[32];
-        bool exact = value == double(int64_t(value)) && fabs(value) < 9007199254740992.0 && !(value == 0.0 && signbit(value));
+        // the range check runs first: converting a double past int64_t's range is undefined behavior
+        bool exact = fabs(value) < 9007199254740992.0 && value == double(int64_t(value)) && !(value == 0.0 && signbit(value));
         std::to_chars_result result = exact ? std::to_chars(buffer, buffer + sizeof(buffer), int64_t(value))
                                             : std::to_chars(buffer, buffer + sizeof(buffer), value);
         out.append(buffer, result.ptr);
