@@ -1063,9 +1063,11 @@ static void addformattedinteger(lua_State* L, luaL_Strbuf* b, int arg, const cha
 static void addquotedinteger(lua_State* L, luaL_Strbuf* b, int arg)
 {
     const TValue* value = luaA_toobject(L, arg);
+    // pushing the digits can move the stack `value` is on, so the suffix is read first
+    const char* suffix = luaZ_modename(integermode(value));
     luaZ_pushstring(L, value);
     luaL_addvalue(b);
-    luaL_addstring(b, luaZ_modename(integermode(value)));
+    luaL_addstring(b, suffix);
 }
 
 static int str_format(lua_State* L)
