@@ -449,7 +449,14 @@ int lua_tointegerx(lua_State* L, int idx, int* isnum)
     {
         int res;
         double num = nvalue(o);
-        luai_num2int(res, num);
+
+        // NaN and anything outside int's range has no defined integer value, and converting it with luai_num2int is
+        // undefined behavior
+        if (num >= -2147483648.0 && num < 2147483648.0)
+            luai_num2int(res, num);
+        else
+            res = 0;
+
         if (isnum)
             *isnum = 1;
         return res;
