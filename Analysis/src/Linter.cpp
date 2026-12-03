@@ -280,6 +280,8 @@ static bool similar(AstExpr* lhs, AstExpr* rhs)
     CASE(AstExprMatch) return false;
     // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): each pop takes a different element
     CASE(AstExprPop) return false;
+    // Luwu try expressions: `try` runs its expression to catch what it raises, so two are never the same check
+    CASE(AstExprTry) return false;
     else
     {
         LUAU_ASSERT(!"Unknown expression type");
@@ -1161,6 +1163,13 @@ private:
     }
 };
 
+// Luwu: a call to the global `name`, not to a local that shadows it
+static bool isGlobalCall(AstExprCall* call, const char* name)
+{
+    AstExprGlobal* global = call->func->as<AstExprGlobal>();
+    return global && strcmp(global->name.value, name) == 0;
+}
+
 class LintLocalHygiene : AstVisitor
 {
 public:
@@ -1175,6 +1184,7 @@ public:
     {
         LintLocalHygiene pass;
         pass.context = &context;
+        pass.functions.push_back(context.root->location);
 
         for (auto& global : context.builtinGlobals)
             pass.globals[global.first].builtin = true;
@@ -1222,6 +1232,31 @@ private:
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `none` in a pattern, which is the primitive whatever a
     // local named `none` holds
     std::vector<AstExprGlobal*> nonePatterns;
+
+    // Luwu structured runtime errors: a `todo()` call stands for code still to write, which may read the bindings in
+    // scope there. A binding the call can see isn't reported as unused.
+    struct TodoCall
+    {
+        Position position;
+        // the body of the function the call is in, or the module's root
+        Location function;
+    };
+
+    // Luwu structured runtime errors: where a binding can be read, for the `todo()` calls that can see it
+    struct BindingScope
+    {
+        Location scope;
+        // the body of the function the binding is declared in, or the module's root
+        Location function;
+    };
+
+    std::vector<TodoCall> todoCalls;
+    DenseHashMap<AstLocal*, BindingScope> bindingScopes{nullptr};
+
+    // The blocks and function bodies around the node being visited, innermost last. The visitor has no exit hook, so
+    // each visit pops the ones that ended before its node.
+    std::vector<Location> blocks;
+    std::vector<Location> functions;
 
     LintLocalHygiene()
         : locals(NULL)
@@ -1476,10 +1511,49 @@ private:
         }
     }
 
+    // Pops the scopes that don't enclose `node`, keeping the module's root
+    static void leaveScopesBefore(std::vector<Location>& scopes, const Location& node)
+    {
+        while (scopes.size() > 1 && !scopes.back().encloses(node))
+            scopes.pop_back();
+    }
+
+    // The innermost block around `node` and the function it's in
+    BindingScope scopeAround(const Location& node)
+    {
+        leaveScopesBefore(blocks, node);
+        leaveScopesBefore(functions, node);
+        LUAU_ASSERT(!blocks.empty() && !functions.empty());
+
+        return BindingScope{blocks.back(), functions.back()};
+    }
+
+    // A `todo()` call after `local`, in its scope and in the same function. A call inside a nested function doesn't
+    // count: that function is the unfinished one.
+    bool seenByTodo(AstLocal* local) const
+    {
+        const BindingScope* binding = bindingScopes.find(local);
+        if (!binding)
+            return false;
+
+        for (const TodoCall& call : todoCalls)
+        {
+            bool sameFunction = call.function == binding->function;
+            bool inScope = binding->scope.contains(call.position) && local->location.end <= call.position;
+            if (sameFunction && inScope)
+                return true;
+        }
+
+        return false;
+    }
+
     void reportUnusedLocal(AstLocal* local, const Local& info)
     {
         // Luwu: a name in parentheses is one the parser made, like an unnamed `match` subject's, which code can't use
         if (local->name.value[0] == '_' || local->name.value[0] == '(')
+            return;
+
+        if (seenByTodo(local))
             return;
 
         // Luwu: an exported local is used by the modules that require it. Upstream reports it as unused.
@@ -1554,8 +1628,31 @@ private:
         return true;
     }
 
+    bool visit(AstStatBlock* node) override
+    {
+        leaveScopesBefore(blocks, node->location);
+        blocks.push_back(node->location);
+
+        return true;
+    }
+
+    bool visit(AstExprCall* node) override
+    {
+        if (isGlobalCall(node, "todo"))
+        {
+            leaveScopesBefore(functions, node->location);
+            todoCalls.push_back(TodoCall{node->location.begin, functions.back()});
+        }
+
+        return true;
+    }
+
     bool visit(AstStatLocal* node) override
     {
+        BindingScope scope = scopeAround(node->location);
+        for (AstLocal* var : node->vars)
+            bindingScopes[var] = scope;
+
         if (node->vars.size == 1 && node->values.size == 1)
         {
             Local& l = locals[node->vars.data[0]];
@@ -1583,6 +1680,8 @@ private:
 
     bool visit(AstStatLocalFunction* node) override
     {
+        bindingScopes[node->name] = scopeAround(node->location);
+
         Local& l = locals[node->name];
 
         l.defined = node;
@@ -1703,6 +1802,9 @@ private:
 
     bool visit(AstExprFunction* node) override
     {
+        leaveScopesBefore(functions, node->location);
+        functions.push_back(node->body->location);
+
         if (node->self)
             locals[node->self].arg = true;
 
@@ -9604,6 +9706,96 @@ private:
     }
 };
 
+// Luwu try expressions: calls outside a `try` to a function whose error hints say it can raise. Off by default: a
+// scope that should handle every error it can expect turns it on with `@[lint(UncaughtErrors)]`. weakunknown, which any
+// call can raise, doesn't count.
+class LintUncaughtErrors : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        if (!context.module)
+            return;
+
+        LintUncaughtErrors pass;
+        pass.context = &context;
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+    // `try` expressions around the code being visited, within the innermost function
+    int tryDepth = 0;
+
+    bool visit(AstExprTry* node) override
+    {
+        tryDepth++;
+        node->expr->visit(this);
+        tryDepth--;
+        return false;
+    }
+
+    // A function's body runs when it's called, not where it's written, so a `try` around it doesn't cover it
+    bool visit(AstExprFunction* node) override
+    {
+        int outer = tryDepth;
+        tryDepth = 0;
+        node->body->visit(this);
+        tryDepth = outer;
+        return false;
+    }
+
+    bool visit(AstExprCall* node) override
+    {
+        if (tryDepth > 0)
+            return true;
+
+        std::optional<std::string> hints = hintedErrors(node);
+        if (!hints)
+            return true;
+
+        std::string callee = describe(node->func, "This call");
+        emitWarning(
+            *context,
+            LintWarning::Code_UncaughtErrors,
+            node->location,
+            "%s can raise %s; write 'try' before the call to handle it",
+            callee.c_str(),
+            hints->c_str()
+        );
+        return true;
+    }
+
+    // The callee's error hints without weakunknown, or nullopt when it has none
+    std::optional<std::string> hintedErrors(AstExprCall* call)
+    {
+        const TypeId* callee = context->module->astOriginalCallTypes.find(call->func);
+        const FunctionType* function = callee ? get<FunctionType>(follow(*callee)) : nullptr;
+        if (!function || !function->errorHint)
+            return std::nullopt;
+
+        std::vector<TypeId> hints;
+        TypeId hint = follow(*function->errorHint);
+        if (const UnionType* options = get<UnionType>(hint))
+            hints.assign(options->options.begin(), options->options.end());
+        else
+            hints.push_back(hint);
+
+        std::string names;
+        for (TypeId option : hints)
+        {
+            if (get<UnknownType>(follow(option)))
+                continue;
+            if (!names.empty())
+                names += " | ";
+            names += toString(option);
+        }
+        if (names.empty())
+            return std::nullopt;
+        return names;
+    }
+};
+
 // Luwu: `xs[#xs / 2]`. `/` always gives a float, so an index computed with it reads `nil` whenever the result isn't
 // whole, which for `#xs / 2` is every odd length.
 class LintFloatIndex : AstVisitor
@@ -10447,6 +10639,163 @@ private:
             node->name.value,
             isPairs ? "Pairs" : "Ipairs"
         );
+    }
+};
+
+// Luwu structured runtime errors: a string error that says "unreachable" or "TODO", which the `unreachable` and `todo`
+// globals raise as `Error.Unreachable` and `Error.Unimplemented`. Only in Luwu modules, where those globals exist.
+class LintErrorStrings : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        if (!context.module || context.module->language != Language::Luwu || !resultLibraryEnabled())
+            return;
+
+        LintErrorStrings pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    // The global the error points at, and what goes in its call
+    struct Replacement
+    {
+        const char* global;
+        // the text after the keyword, empty for none
+        std::string message;
+    };
+
+    // `text` is `keyword` alone or `keyword: message`, ignoring case and the spaces around them
+    static std::optional<std::string> matchKeyword(std::string_view text, std::string_view keyword)
+    {
+        auto trimmed = [](std::string_view s)
+        {
+            size_t first = s.find_first_not_of(" \t");
+            if (first == std::string_view::npos)
+                return std::string_view();
+            size_t last = s.find_last_not_of(" \t");
+            return s.substr(first, last - first + 1);
+        };
+
+        std::string_view body = trimmed(text);
+        if (body.size() < keyword.size())
+            return std::nullopt;
+        for (size_t i = 0; i < keyword.size(); ++i)
+        {
+            if (tolower((unsigned char)body[i]) != keyword[i])
+                return std::nullopt;
+        }
+
+        std::string_view rest = trimmed(body.substr(keyword.size()));
+        if (rest.empty())
+            return std::string();
+        if (rest[0] != ':')
+            return std::nullopt;
+        return std::string(trimmed(rest.substr(1)));
+    }
+
+    static std::optional<Replacement> replacementFor(std::string_view text)
+    {
+        if (std::optional<std::string> message = matchKeyword(text, "unreachable"))
+            return Replacement{"unreachable", *message};
+        for (std::string_view keyword : {"todo", "not implemented", "unimplemented"})
+        {
+            if (std::optional<std::string> message = matchKeyword(text, keyword))
+                return Replacement{"todo", *message};
+        }
+        return std::nullopt;
+    }
+
+    // `s` as a double-quoted string literal
+    static std::string quoted(const std::string& s)
+    {
+        std::string result = "\"";
+        for (char c : s)
+        {
+            if (c == '"' || c == '\\')
+                result += '\\';
+            result += c;
+        }
+        return result + "\"";
+    }
+
+    bool visit(AstExprCall* node) override
+    {
+        // `error("unreachable")`; a level argument changes where the error points, which the globals don't take
+        AstExprConstantString* text = nullptr;
+        if (isGlobalCall(node, "error") && node->args.size == 1)
+            text = node->args.data[0]->as<AstExprConstantString>();
+
+        // `assert(false, "unreachable")`
+        bool assertsFalse = isGlobalCall(node, "assert") && node->args.size == 2 && node->args.data[0]->is<AstExprConstantBool>() &&
+                            !node->args.data[0]->as<AstExprConstantBool>()->value;
+        if (assertsFalse)
+            text = node->args.data[1]->as<AstExprConstantString>();
+
+        if (!text)
+            return true;
+
+        std::optional<Replacement> replacement = replacementFor(std::string_view(text->value.data, text->value.size));
+        if (!replacement)
+            return true;
+
+        bool needsReason = strcmp(replacement->global, "unreachable") == 0 && replacement->message.empty();
+        if (needsReason)
+        {
+            emitWarning(
+                *context,
+                LintWarning::Code_ErrorStrings,
+                node->location,
+                "Use 'unreachable(\"...\")' here, with a reason this can't happen; it raises an Error.Unreachable that 'try' can match"
+            );
+            return true;
+        }
+
+        std::string call = std::string(replacement->global) + "(" + (replacement->message.empty() ? "" : quoted(replacement->message)) + ")";
+        const char* variant = strcmp(replacement->global, "unreachable") == 0 ? "Error.Unreachable" : "Error.Unimplemented";
+        emitWarning(
+            *context,
+            LintWarning::Code_ErrorStrings,
+            node->location,
+            "Use '%s' here; it raises an %s that 'try' can match",
+            call.c_str(),
+            variant
+        );
+        return true;
+    }
+};
+
+// Luwu structured runtime errors: every `todo()` call, so `--!lint Todo` lists the code a module still needs
+class LintTodo : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintTodo pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    bool visit(AstExprCall* node) override
+    {
+        if (!isGlobalCall(node, "todo"))
+            return true;
+
+        AstExprConstantString* message = node->args.size == 1 ? node->args.data[0]->as<AstExprConstantString>() : nullptr;
+        if (message)
+            emitWarning(*context, LintWarning::Code_Todo, node->location, "TODO: %.*s", int(message->value.size), message->value.data);
+        else
+            emitWarning(*context, LintWarning::Code_Todo, node->location, "TODO: this code isn't written yet");
+
+        return true;
     }
 };
 
@@ -12576,6 +12925,9 @@ std::vector<LintWarning> lint(
     if (context.warningEnabled(LintWarning::Code_ConstLocal))
         LintConstLocal::process(context);
 
+    if (context.warningEnabled(LintWarning::Code_UncaughtErrors))
+        LintUncaughtErrors::process(context);
+
     if (context.warningEnabled(LintWarning::Code_FloatIndex))
         LintFloatIndex::process(context);
 
@@ -12600,6 +12952,12 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_SelfAssignment))
         LintSelfAssignment::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_ErrorStrings))
+        LintErrorStrings::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_Todo))
+        LintTodo::process(context);
 
     if (context.warningEnabled(LintWarning::Code_DeadStore))
         LintDeadStore::process(context);
