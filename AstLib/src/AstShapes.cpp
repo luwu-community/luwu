@@ -1215,29 +1215,19 @@ struct ExitCollector : AstVisitor
     }
 };
 
-// The C++ node `self`, a node of class `id`, was built from, pushing its Document, or NULL for a node Luwu code made
-static const void* methodorigin(lua_State* L, ClassId id, const char* method)
-{
-    LuauObject* self = checknodeself(L, id, method);
-    const TValue* origin = &luaR_members(self)[kOriginSlot];
-    const TValue* document = &luaR_members(self)[kDocumentSlot];
-    if (!ttislightuserdata(origin) || !ttisobject(document))
-        return nullptr;
-
-    pushtvalue(L, document);
-    return pvalue(origin);
-}
-
 int doexpr_exits(lua_State* L)
 {
-    const void* origin = methodorigin(L, kClass_DoExpr, "DoExpr:exits");
+    const void* origin = trustedorigin(L, kClass_DoExpr, "DoExpr:exits");
     lua_newtable(L);
     if (!origin)
         return 1;
 
     Builder b(L, -2);
     ExitCollector collector;
-    static_cast<AstExprDo*>(const_cast<void*>(origin))->body->visit(&collector);
+    AstNode* node = trustednode(b.state, origin);
+    AstExprDo* expr = node ? node->as<AstExprDo>() : nullptr;
+    if (expr)
+        expr->body->visit(&collector);
     for (size_t i = 0; i < collector.exits.size(); ++i)
     {
         pushValue(b, static_cast<AstNode*>(collector.exits[i]));

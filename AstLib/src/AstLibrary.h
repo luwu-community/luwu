@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Luwu ast library: the internals the generated node tables (AstNodes.gen.cpp) and the hand-written library
@@ -85,8 +86,17 @@ struct DocumentState
     std::unordered_map<const void*, Attached> comments;
     // NodeLists waiting to be built point into this; it lives as long as the parse
     std::vector<std::unique_ptr<PendingList>> pending;
-    // where each built node's source is, by the key Builder::begin got
-    std::unordered_map<const void*, Location> locations;
+    // What the library built from each C++ node or struct, by its address: where it is in the source, and the class of
+    // the object built from it (-1 for a comment or a syntax error). Methods read a C++ origin only when this says they
+    // built it for the object's class, so a node Luwu code made with its private fields written reads nothing.
+    struct Origin
+    {
+        Location location;
+        int id = -1;
+    };
+    std::unordered_map<const void*, Origin> origins;
+    // The origins that are syntax tree nodes, the only ones methods may turn back into an AstNode
+    std::unordered_set<const void*> nodes;
 
     void retain();
     void release();
@@ -232,6 +242,18 @@ void Builder::list(const AstArray<T>& array, ClassId element, bool optional)
 // The `self` of the node method `method`: an object of the library's node class `id`, or of one of its node classes that
 // implements trait `id`. Raises for anything else, because the methods read the C++ node from the private slots.
 LuauObject* checknodeself(lua_State* L, ClassId id, const char* method);
+
+// The C++ origin of the node method `method`'s `self`, a node of class or trait `id`, when its Document built `self`
+// from it. Pushes that Document for a Builder. NULL, pushing nothing, for a node Luwu code made, whatever its private
+// fields hold.
+const void* trustedorigin(lua_State* L, ClassId id, const char* method);
+
+// The syntax tree node `origin` is, when `state` built a node from it, or NULL. Callers narrow it with AstNode::as.
+AstNode* trustednode(const DocumentState* state, const void* origin);
+
+// The AstLocal the Binding object `binding` was built from, when its Document built it from one, or NULL for anything
+// else, a Binding Luwu code made included
+const AstLocal* trustedlocal(lua_State* L, const TValue* binding);
 
 // Helpers a schema field names with `@`
 void builtinglobal(Builder& b, AstExprGlobal* node);

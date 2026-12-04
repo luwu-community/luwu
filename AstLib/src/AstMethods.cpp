@@ -25,37 +25,6 @@ namespace AstLib
 // How many bindings `Expr:constant` follows before it gives up: `const a = b` chains, never a cycle
 static const int kConstantDepth = 32;
 
-static void pushtvalue(lua_State* L, const TValue* value)
-{
-    luaD_checkstack(L, 1);
-    setobj2s(L, L->top, value);
-    incr_top(L);
-}
-
-// The C++ node `self`, a node of class or trait `id`, was built from and its Document, which this pushes, or NULL for a
-// node Luwu code made, which pushes nothing
-static const void* selforigin(lua_State* L, ClassId id, const char* method)
-{
-    LuauObject* self = checknodeself(L, id, method);
-    const TValue* origin = &luaR_members(self)[kOriginSlot];
-    const TValue* document = &luaR_members(self)[kDocumentSlot];
-    if (!ttislightuserdata(origin) || !ttisobject(document))
-        return nullptr;
-
-    pushtvalue(L, document);
-    return pvalue(origin);
-}
-
-// The AstLocal of a Binding object, from its origin, or NULL for a Binding Luwu code made
-static const AstLocal* bindinglocal(const TValue* binding)
-{
-    if (!ttisobject(binding))
-        return nullptr;
-
-    const TValue* origin = &luaR_members(objectvalue(binding))[kOriginSlot];
-    return ttislightuserdata(origin) ? static_cast<const AstLocal*>(pvalue(origin)) : nullptr;
-}
-
 // Whether `self` is an Identifier. A helper builds some Identifiers (`module` in `module.Type`) with no C++ expression
 // of their own, so Identifier methods read its fields, never its origin.
 static bool isidentifier(Builder& b, LuauObject* self)
@@ -236,7 +205,7 @@ static std::vector<AstExpr*> assignmentsof(AstStatBlock* root, const AstLocal* l
 
 int binding_initializer(lua_State* L)
 {
-    const void* origin = selforigin(L, kClass_Binding, "Binding:initializer");
+    const void* origin = trustedorigin(L, kClass_Binding, "Binding:initializer");
     if (!origin)
     {
         lua_pushnil(L);
@@ -250,7 +219,7 @@ int binding_initializer(lua_State* L)
 
 int binding_uses(lua_State* L)
 {
-    const void* origin = selforigin(L, kClass_Binding, "Binding:uses");
+    const void* origin = trustedorigin(L, kClass_Binding, "Binding:uses");
     if (!origin)
     {
         lua_newtable(L);
@@ -276,7 +245,7 @@ int binding_uses(lua_State* L)
 // local or global it reads
 int node_assignments(lua_State* L)
 {
-    const void* origin = selforigin(L, kTrait_Node, "assignments");
+    const void* origin = trustedorigin(L, kTrait_Node, "assignments");
     if (!origin)
     {
         lua_newtable(L);
@@ -293,7 +262,7 @@ int node_assignments(lua_State* L)
     }
     else if (isidentifier(b, self))
     {
-        local = bindinglocal(&luaR_members(self)[kSlot_Identifier_binding]);
+        local = trustedlocal(L, &luaR_members(self)[kSlot_Identifier_binding]);
         const TValue* written = &luaR_members(self)[kSlot_Identifier_name];
         name = !local && ttisstring(written) ? svalue(written) : nullptr;
     }
@@ -315,7 +284,7 @@ static bool iskey(const AstExpr* key, const char* name)
 int table_field(lua_State* L)
 {
     const char* name = luaL_checkstring(L, 2);
-    const void* origin = selforigin(L, kClass_Table, "Table:field");
+    const void* origin = trustedorigin(L, kClass_Table, "Table:field");
     if (!origin)
     {
         lua_pushnil(L);
@@ -323,7 +292,13 @@ int table_field(lua_State* L)
     }
 
     Builder b(L, -1);
-    const AstExprTable* table = static_cast<const AstExprTable*>(origin);
+    AstNode* node = trustednode(b.state, origin);
+    const AstExprTable* table = node ? node->as<AstExprTable>() : nullptr;
+    if (!table)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
     for (const AstExprTable::Item& item : table->items)
     {
         if (item.kind == AstExprTable::Item::Kind::List || !iskey(item.key, name))
@@ -387,7 +362,7 @@ static bool pushconstant(lua_State* L, AstStatBlock* root, const AstExpr* expr, 
 
 int expr_constant(lua_State* L)
 {
-    const void* origin = selforigin(L, kTrait_Expr, "Expr:constant");
+    const void* origin = trustedorigin(L, kTrait_Expr, "Expr:constant");
     if (!origin)
     {
         lua_pushnil(L);
@@ -399,12 +374,13 @@ int expr_constant(lua_State* L)
     bool known = false;
     if (isidentifier(b, self))
     {
-        const AstLocal* local = bindinglocal(&luaR_members(self)[kSlot_Identifier_binding]);
+        const AstLocal* local = trustedlocal(L, &luaR_members(self)[kSlot_Identifier_binding]);
         known = local && local->isConst && pushconstant(L, rootof(b), initializerof(rootof(b), local), 1);
     }
     else
     {
-        known = pushconstant(L, rootof(b), static_cast<const AstExpr*>(origin), 0);
+        AstNode* node = trustednode(b.state, origin);
+        known = node && pushconstant(L, rootof(b), node->asExpr(), 0);
     }
     if (!known)
         lua_pushnil(L);
@@ -430,7 +406,7 @@ static const AstExprConstantString* modulepath(AstStatBlock* root, const AstLoca
 
 int expr_module(lua_State* L)
 {
-    const void* origin = selforigin(L, kTrait_Expr, "Expr:module");
+    const void* origin = trustedorigin(L, kTrait_Expr, "Expr:module");
     if (!origin)
     {
         lua_pushnil(L);
@@ -441,7 +417,7 @@ int expr_module(lua_State* L)
     LuauObject* self = objectvalue(L->base);
     const AstExprConstantString* path = nullptr;
     if (isidentifier(b, self))
-        path = modulepath(rootof(b), bindinglocal(&luaR_members(self)[kSlot_Identifier_binding]), 0);
+        path = modulepath(rootof(b), trustedlocal(L, &luaR_members(self)[kSlot_Identifier_binding]), 0);
     if (path)
         lua_pushlstring(L, path->value.data, path->value.size);
     else
@@ -611,7 +587,7 @@ static void findbindingpattern(Builder& b)
 
 int binding_declaration(lua_State* L)
 {
-    const void* origin = selforigin(L, kClass_Binding, "Binding:declaration");
+    const void* origin = trustedorigin(L, kClass_Binding, "Binding:declaration");
     if (!origin)
     {
         lua_pushnil(L);

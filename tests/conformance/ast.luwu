@@ -208,4 +208,28 @@ for _ = 1, 5000 do
 end
 assert(not pcall(chain.query, chain, ast.Node))
 
+-- a node constructed with its private fields written never reads them as C++ pointers: methods trust an origin only
+-- when the node's Document built the node from it
+do
+    const target = ast.parse("local x = do give 1\nlocal t = { a = 1 }"):expect("parses")
+    const fake = types.string
+    const forgedexits = ast.DoExpr { origin = fake, document = target } :: any
+    assert(#forgedexits:exits() == 0)
+    assert(#(ast.DoExpr { origin = fake, document = ast.NodeList() } :: any):exits() == 0)
+    assert((ast.Table { origin = fake, document = target } :: any):field("a") == nil)
+
+    const forgedbinding = ast.Binding { origin = fake, document = target } :: any
+    assert(#forgedbinding:uses() == 0 and forgedbinding:declaration() == nil)
+    const forgedidentifier = ast.Identifier { name = "x", binding = forgedbinding, origin = fake, document = target } :: any
+    assert(forgedidentifier:constant() == nil and forgedidentifier:module() == nil)
+    assert((ast.Number { value = 1, origin = fake, document = target } :: any):constant() == nil)
+
+    assert(not pcall(function()
+        return (ast.Number { value = 1, origin = fake, document = target } :: any):location()
+    end))
+    assert(not pcall(function()
+        return (ast.Document {} :: any):source()
+    end))
+end
+
 return "OK"

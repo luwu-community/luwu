@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "AstLibrary.h"
+#include "AstNodes.gen.h"
 #include "AstShapes.h"
 
 #include "luaast.h"
@@ -168,10 +169,14 @@ static bool isreference(LibraryState* library, const LuauClass* classdef, uint32
     return false;
 }
 
-static DocumentState* documentstate(LuauObject* object, int slot)
+// The parse behind the Document object in `object`'s field `slot`, or NULL when that field holds anything but a
+// Document this library made from a parse. Luwu code can write a node's private fields while constructing it, so the
+// field is checked before its native data is read.
+static DocumentState* documentstate(LibraryState* library, LuauObject* object, int slot)
 {
     const TValue* document = member(object, slot);
-    if (!ttisobject(document))
+    bool isdocument = ttisobject(document) && objectvalue(document)->lclass == classof(library, extraclass(kExtraDocument));
+    if (!isdocument)
         return NULL;
     DocumentState** data = static_cast<DocumentState**>(luaR_objectdata(objectvalue(document)));
     return data ? *data : NULL;
@@ -477,7 +482,7 @@ void Builder::begin(ClassId id, const void* key, const Location& location)
     setmember(L, object, kOriginSlot, &origin);
 
     remember(key);
-    state->locations[key] = location;
+    state->origins[key] = {location, id};
 
     auto attached = state->comments.find(key);
     if (attached == state->comments.end())
@@ -603,6 +608,8 @@ static void readylist(lua_State* L, LuauObject* object)
 
 void pushValue(Builder& b, AstNode* node)
 {
+    if (node)
+        b.state->nodes.insert(node);
     buildNode(b, node);
 }
 
@@ -746,7 +753,7 @@ static void pushcomment(Builder& b, size_t index, const TValue* owner)
     setpvalue(&origin, const_cast<Comment*>(&comment), 0);
     setmember(L, object, kCommentOriginSlot, &origin);
 
-    b.state->locations[&comment] = comment.location;
+    b.state->origins[&comment] = {comment.location};
     b.remember(&comment);
 }
 
@@ -780,14 +787,14 @@ static int pushlocation(lua_State* L, LibraryState* library, const Location& loc
 }
 
 // The location recorded for the C++ node or struct in `object`'s origin slot, or NULL for an object Luwu code made
-static const Location* locationof(LuauObject* object, int documentslot, int originslot)
+static const Location* locationof(LibraryState* library, LuauObject* object, int documentslot, int originslot)
 {
-    DocumentState* state = documentstate(object, documentslot);
+    DocumentState* state = documentstate(library, object, documentslot);
     const void* origin = originof(object, originslot);
     if (!state || !origin)
         return NULL;
-    auto found = state->locations.find(origin);
-    return found == state->locations.end() ? NULL : &found->second;
+    auto found = state->origins.find(origin);
+    return found == state->origins.end() ? NULL : &found->second.location;
 }
 
 /*
@@ -812,11 +819,53 @@ LuauObject* checknodeself(lua_State* L, ClassId id, const char* method)
     return self;
 }
 
+// Whether `object`'s Document built it from `origin`: the parse recorded `origin` for `object`'s class
+static bool builtfrom(const DocumentState* state, LibraryState* library, const LuauObject* object, const void* origin)
+{
+    if (!state || !origin)
+        return false;
+    auto found = state->origins.find(origin);
+    return found != state->origins.end() && found->second.id >= 0 && classof(library, found->second.id) == object->lclass;
+}
+
+const void* trustedorigin(lua_State* L, ClassId id, const char* method)
+{
+    LuauObject* self = checknodeself(L, id, method);
+    LibraryState* library = librarystate(L);
+    DocumentState* state = documentstate(library, self, kDocumentSlot);
+    const void* origin = originof(self, kOriginSlot);
+    if (!builtfrom(state, library, self, origin))
+        return NULL;
+
+    luaD_checkstack(L, 1);
+    setobj2s(L, L->top, member(self, kDocumentSlot));
+    incr_top(L);
+    return origin;
+}
+
+AstNode* trustednode(const DocumentState* state, const void* origin)
+{
+    if (!state || !origin || state->nodes.count(origin) == 0)
+        return NULL;
+    return static_cast<AstNode*>(const_cast<void*>(origin));
+}
+
+const AstLocal* trustedlocal(lua_State* L, const TValue* binding)
+{
+    LibraryState* library = librarystate(L);
+    if (!ttisobject(binding) || objectvalue(binding)->lclass != classof(library, kClass_Binding))
+        return NULL;
+
+    LuauObject* object = objectvalue(binding);
+    const void* origin = originof(object, kOriginSlot);
+    bool built = builtfrom(documentstate(library, object, kDocumentSlot), library, object, origin);
+    return built ? static_cast<const AstLocal*>(origin) : NULL;
+}
 static int node_location(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* node = checknode(L, library, "location");
-    const Location* location = locationof(node, kDocumentSlot, kOriginSlot);
+    const Location* location = locationof(library, node, kDocumentSlot, kOriginSlot);
     if (!location)
         luaL_error(L, "Node:location: this %s wasn't parsed from source, so it has no location", getstr(node->lclass->name));
     return pushlocation(L, library, *location);
@@ -899,7 +948,7 @@ static bool descend(lua_State* L, LibraryState* library, LuauObject* from, LuauO
                     continue;
                 if (objectvalue(&entry) == target)
                     return true;
-                const Location* location = locationof(objectvalue(&entry), kDocumentSlot, kOriginSlot);
+                const Location* location = locationof(library, objectvalue(&entry), kDocumentSlot, kOriginSlot);
                 bool enters = !where || !location || contains(*location, *where);
                 if (enters && descend(L, library, objectvalue(&entry), target, where))
                     return true;
@@ -912,7 +961,7 @@ static bool descend(lua_State* L, LibraryState* library, LuauObject* from, LuauO
         LuauObject* child = objectvalue(&field);
         if (child == target)
             return true;
-        const Location* location = locationof(child, kDocumentSlot, kOriginSlot);
+        const Location* location = locationof(library, child, kDocumentSlot, kOriginSlot);
         bool enters = !where || !location || contains(*location, *where);
         if (enters && descend(L, library, child, target, where))
             return true;
@@ -937,7 +986,7 @@ static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* nod
         return NULL;
 
     luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
-    const Location* where = locationof(node, kDocumentSlot, kOriginSlot);
+    const Location* where = locationof(library, node, kDocumentSlot, kOriginSlot);
     Location target = where ? *where : Location();
     if (where && descend(L, library, objectvalue(root), node, &target))
         return confirmedparent(L, library, node);
@@ -994,8 +1043,8 @@ static int node_source(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* node = checknode(L, library, "source");
-    const Location* location = locationof(node, kDocumentSlot, kOriginSlot);
-    DocumentState* state = documentstate(node, kDocumentSlot);
+    const Location* location = locationof(library, node, kDocumentSlot, kOriginSlot);
+    DocumentState* state = documentstate(library, node, kDocumentSlot);
     if (!location || !state)
         luaL_error(L, "Node:source: this %s wasn't parsed from source, and printing new nodes isn't supported yet", getstr(node->lclass->name));
 
@@ -1009,8 +1058,8 @@ static int node_tostring(lua_State* L)
     LibraryState* library = librarystate(L);
     LuauObject* node = checknode(L, library, "__tostring");
     const char* name = getstr(node->lclass->name);
-    const Location* location = locationof(node, kDocumentSlot, kOriginSlot);
-    DocumentState* state = documentstate(node, kDocumentSlot);
+    const Location* location = locationof(library, node, kDocumentSlot, kOriginSlot);
+    DocumentState* state = documentstate(library, node, kDocumentSlot);
     if (!location || !state)
     {
         lua_pushfstring(L, "%s (not from source)", name);
@@ -1452,7 +1501,7 @@ static int node_query(lua_State* L)
     lua_newtable(L);
     Query query{L, library, kind, kind == classof(library, extraclass(kExtraComment)), lua_gettop(L)};
     if (!query.comments)
-        preparepruning(library, documentstate(node, kDocumentSlot), query);
+        preparepruning(library, documentstate(library, node, kDocumentSlot), query);
     query.seen.insert(node);
     query.children(node, 0);
     return 1;
@@ -1557,7 +1606,7 @@ static int comment_location(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* comment = luaR_checknativeself(L, classof(library, extraclass(kExtraComment)), "location");
-    const Location* location = locationof(comment, kCommentDocumentSlot, kCommentOriginSlot);
+    const Location* location = locationof(library, comment, kCommentDocumentSlot, kCommentOriginSlot);
     if (!location)
         luaL_error(L, "Comment:location: this comment wasn't parsed from source, so it has no location");
     return pushlocation(L, library, *location);
@@ -1618,7 +1667,7 @@ static int syntaxerror_location(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* error = luaR_checknativeself(L, classof(library, extraclass(kExtraSyntaxError)), "location");
-    const Location* location = locationof(error, kErrorDocumentSlot, kErrorOriginSlot);
+    const Location* location = locationof(library, error, kErrorDocumentSlot, kErrorOriginSlot);
     if (!location)
         luaL_error(L, "SyntaxError:location: this error has no location");
     return pushlocation(L, library, *location);
@@ -1952,7 +2001,7 @@ static void pusherrors(lua_State* L, LibraryState* library, int documentindex)
         TValue origin;
         setpvalue(&origin, const_cast<ParseError*>(&errors[i]), 0);
         setmember(L, error, kErrorOriginSlot, &origin);
-        state->locations[&errors[i]] = errors[i].getLocation();
+        state->origins[&errors[i]] = {errors[i].getLocation()};
         lua_rawseti(L, -2, int(i + 1));
     }
 }
