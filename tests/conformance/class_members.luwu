@@ -58,6 +58,15 @@ assert(tostring(class.member(p, "x")) == "public const x = 1")
 assert(tostring(class.member(p, "label")) == 'public label = "p"')
 assert(tostring(class.member(Point, "norm")) == "public function norm")
 
+-- a member's text longer than the string buffer's stack space, in its name and its value
+do
+    const long_name = string.rep("n", 600)
+    const Long = loadstring(`class Long\n    {long_name}: string\nend\nreturn Long`)()
+    const long = Long { [long_name] = string.rep("v", 2000) }
+    const text = tostring(class.member(long, long_name))
+    assert(text == `public {long_name} = "{string.rep("v", 2000)}"`)
+end
+
 -- a function has its value either way
 assert(class.member(Point, "norm").value:get()(p) == 3)
 
