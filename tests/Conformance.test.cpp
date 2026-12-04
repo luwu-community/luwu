@@ -4864,6 +4864,13 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         std::string name = getstr(classdef->name);
         INFO(name);
 
+        // an internal class (`Groups`, what `v:groups(n)` gives) is opaque, and the library doesn't export it
+        if (classdef->isopaque)
+        {
+            CHECK_FALSE(declaredClassValue(library, name));
+            continue;
+        }
+
         if (kind <= LUWU_BUILTIN_BIGBUNDLE)
         {
             auto declaredBundle = bundleTypes.find(name);
