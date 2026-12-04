@@ -19,7 +19,6 @@ const FlagPresetEntry kEntries[] = {
     {"LuauBidirectionalInferenceVariadics", FlagPreset::Fixes},
     {"LuauIndexingIntoErrorGivesError", FlagPreset::Fixes},
     {"LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier", FlagPreset::Fixes},
-    {"LuauTrackPrefixLocal", FlagPreset::Fixes},
     {"LuauTypeFunctionSerializeArgNames", FlagPreset::Fixes},
     {"LuauTypeFunctionSupportsFrozen", FlagPreset::Fixes},
     {"LuauUdataMetatablePinned", FlagPreset::Fixes},

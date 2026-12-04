@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 196 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 195 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -217,7 +217,7 @@ upstream hasn't taken.
 | `LuauUnifierRecursionLimit` | FInt = 100 | Analysis | Limit | 0.710 |  | master | Recursion limit for the new solver's `Unifier2` (default 100). |
 | `LuauVisitRecursionLimit` | FInt = 500 | Analysis | Limit | 0.535 |  | master | Recursion limit for the generic type visitor (default 500). |
 
-## Upstream flags upstream has removed (28)
+## Upstream flags upstream has removed (27)
 
 Upstream removed each of these flags in a later release. Luwu can remove them too:
 
@@ -250,7 +250,6 @@ Upstream removed each of these flags in a later release. Luwu can remove them to
 | `LuauRelaxConstraintOrderingForFunctionCheck` | FFlag | Analysis | Perf | 0.732 | 0.740 | Permanent | Recommended | `upstream-perf` | Lets bidirectional table literal checking run on any checkable expression without first waiting for every blocked type in the literal, mainly to skip an expensive pre-scan. |
 | `LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier` | FFlag | Analysis | Fix | 0.727 | 0.739 | Permanent | Fixes | master | Drops the primitive type constraint and instead binds free types from literals to their primitive or singleton type during generalization. |
 | `LuauSubtypingMissingPropertiesAsNil` | FFlag | Analysis | Analysis | 0.710 | 0.743 | Permanent | Recommended | master | Treats a property missing from a subtype table as `nil`, so it can satisfy an optional property in the supertype. |
-| `LuauTrackPrefixLocal` | FFlag | Parser | Fix | 0.729 | 0.738 | Permanent | Fixes | master | Records the local that a type reference's module prefix (`mod.Type`) resolves to, so tools can find it. |
 | `LuauTypeFunctionSerializeArgNames` | FFlag | Analysis | Fix | 0.721 | 0.744 | Permanent | Fixes | master | Keeps function parameter names when types are serialized into or out of user type functions. |
 | `LuauTypeFunctionStructuredErrors` | FFlag | Analysis | Other | 0.715 | 0.743 | Permanent | Recommended | master | Makes the type function runtime builder collect structured serialization errors instead of plain strings (an internal refactor). |
 | `LuauTypeFunctionSupportsFrozen` | FFlag | Analysis | Fix | 0.710 | 0.743 | Permanent | Fixes | master | Freezes types passed into user type functions, so `setproperty` and other mutators raise an error that tells you to use `types.copy`. |

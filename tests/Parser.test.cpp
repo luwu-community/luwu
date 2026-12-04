@@ -41,7 +41,6 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
-LUAU_FASTFLAG(LuauTrackPrefixLocal)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
@@ -578,8 +577,6 @@ TEST_CASE_FIXTURE(Fixture, "type_alias_span_is_correct")
 
 TEST_CASE_FIXTURE(Fixture, "prefixed_type_reference_links_to_local")
 {
-    ScopedFastFlag sff{FFlag::LuauTrackPrefixLocal, true};
-
     AstStatBlock* block = parse(R"(
         local Types = nil
         type Foo = Types.Bar
@@ -606,8 +603,6 @@ TEST_CASE_FIXTURE(Fixture, "prefixed_type_reference_links_to_local")
 
 TEST_CASE_FIXTURE(Fixture, "unknown_prefixed_type_reference_has_no_local")
 {
-    ScopedFastFlag sff{FFlag::LuauTrackPrefixLocal, true};
-
     AstStatBlock* block = parse(R"(
         type Foo = Unknown.Bar
     )");
@@ -627,8 +622,6 @@ TEST_CASE_FIXTURE(Fixture, "unknown_prefixed_type_reference_has_no_local")
 
 TEST_CASE_FIXTURE(Fixture, "prefixed_type_reference_shadowing")
 {
-    ScopedFastFlag sff{FFlag::LuauTrackPrefixLocal, true};
-
     AstStatBlock* block = parse(R"(
         local Types = nil
         do

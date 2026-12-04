@@ -71,7 +71,6 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAGVARIABLE(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAGVARIABLE(LuauCstAttr)
-LUAU_FASTFLAGVARIABLE(LuauTrackPrefixLocal)
 LUAU_FASTFLAGVARIABLE(LuwuDefaultArguments)
 LUAU_FASTFLAGVARIABLE(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAGVARIABLE(LuwuGenericNominals)
@@ -4491,12 +4490,8 @@ AstStat* Parser::parseTypeDestructuring(const Location& start, bool exported, co
     checkLuwuFeature(location, kDestructuringFeature, FFlag::LuwuDestructuring);
 
     // A module path (`hub.t`) is no local's name, so it finds none
-    AstLocal* moduleLocal = nullptr;
-    if (FFlag::LuauTrackPrefixLocal)
-    {
-        AstLocal* const* found = localMap.find(module.name);
-        moduleLocal = (found && *found) ? *found : nullptr;
-    }
+    AstLocal* const* found = localMap.find(module.name);
+    AstLocal* moduleLocal = (found && *found) ? *found : nullptr;
 
     std::vector<AstStatTypeAlias*> aliases;
     TempVector<AstTypeDestructureField> fields(scratchTypeDestructureField);
@@ -9467,11 +9462,8 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
             prefix = name.name;
             prefixLocation = name.location;
 
-            if (FFlag::LuauTrackPrefixLocal)
-            {
-                AstLocal* const* prefixLocalValue = localMap.find(name.name);
-                prefixLocal = (prefixLocalValue && *prefixLocalValue) ? *prefixLocalValue : nullptr;
-            }
+            AstLocal* const* prefixLocalValue = localMap.find(name.name);
+            prefixLocal = (prefixLocalValue && *prefixLocalValue) ? *prefixLocalValue : nullptr;
 
             name = parseIndexName("field name", prefixPointPosition);
         }
