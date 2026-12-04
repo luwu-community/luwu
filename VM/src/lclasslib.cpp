@@ -194,6 +194,22 @@ static int classmember_tostring(lua_State* L)
     LuauObject* member = luaR_checknativeself(L, classmemberclass(L), "__tostring");
     const TValue* fields = luaR_members(member);
     bool isfield = memberisfield(member);
+    lua_settop(L, 1);
+
+    // A field read through an object has a value; `none` is the empty option. Its text goes at index 2 before the buffer
+    // starts, because a buffer that grows keeps its storage on top of the stack.
+    bool hasvalue = isfield && !ttissymnone(&fields[kMemberValue]);
+    bool quoted = false;
+    if (hasvalue)
+    {
+        luaA_pushvalue(L, &fields[kMemberValue]);
+        lua_getpayload(L, -1);
+        quoted = lua_type(L, -1) == LUA_TSTRING;
+        if (!quoted)
+            luaL_tolstring(L, -1, nullptr);
+        lua_replace(L, 2);
+        lua_settop(L, 2);
+    }
 
     luaL_Strbuf buffer;
     luaL_buffinit(L, &buffer);
@@ -207,28 +223,16 @@ static int classmember_tostring(lua_State* L)
         luaL_addstring(&buffer, "function ");
     luaL_addstring(&buffer, svalue(&fields[kMemberName]));
 
-    // a field read through an object has a value; `none` is the empty option
-    if (isfield && !ttissymnone(&fields[kMemberValue]))
+    if (hasvalue)
     {
+        size_t length = 0;
+        const char* text = lua_tolstring(L, 2, &length);
         luaL_addstring(&buffer, " = ");
-        luaA_pushvalue(L, &fields[kMemberValue]);
-        lua_getpayload(L, -1);
-        if (lua_type(L, -1) == LUA_TSTRING)
-        {
-            size_t length = 0;
-            const char* text = lua_tolstring(L, -1, &length);
+        if (quoted)
             luaL_addchar(&buffer, '"');
-            luaL_addlstring(&buffer, text, length);
+        luaL_addlstring(&buffer, text, length);
+        if (quoted)
             luaL_addchar(&buffer, '"');
-            lua_pop(L, 1);
-        }
-        else
-        {
-            luaL_tolstring(L, -1, nullptr);
-            lua_remove(L, -2);
-            luaL_addvalue(&buffer);
-        }
-        lua_pop(L, 2);
     }
 
     luaL_pushresult(&buffer);
