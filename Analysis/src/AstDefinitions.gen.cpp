@@ -282,7 +282,8 @@ class type Binding implements Node
     --- several values.
     public function initializer(self): Expr?
     --- The node that declares the binding: its LocalDeclaration (an `if const` link's included),
-    --- FunctionDeclaration, ForStat, Class or Trait, or the Function whose parameter or receiver it is
+    --- FunctionDeclaration, ForStat, Class or Trait, the Function whose parameter or receiver it is,
+    --- or the Pattern that binds it in an `is` pattern or a `case` arm
     public function declaration(self): Node?
     --- every Identifier in the document that reads the binding
     public function uses(self): { Identifier }

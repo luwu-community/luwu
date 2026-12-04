@@ -427,4 +427,37 @@ class Point(x: number) end
     assert(point is ast.Class and point.binding:declaration() == point)
 end
 
+-- names `is` patterns and `case` arms bind lead back to the Pattern that binds them, and their uses find them
+do
+    const doc = ast.parse([[
+local v
+if v is Pod { a, b.{ c } } then print(a, c) end
+if v is Box(inner is string) then print(inner) end
+const m = match v
+    case n is number then n
+    case is .(first, .. as others) then first
+    else 0
+]]):expect("parses")
+
+    const found: { [string]: ast.Binding } = {}
+    for _, binding in doc:query(ast.Binding) do
+        found[binding.name] = binding
+    end
+
+    for _, name in { "a", "c", "inner", "n", "first", "others" } do
+        const binding = found[name]
+        assert(binding, name)
+        const declaration = binding:declaration()
+        assert(declaration is ast.Pattern, name)
+        assert(declaration.binding == binding or declaration.restbinding == binding, name)
+    end
+
+    assert(#found.a:uses() == 1 and #found.c:uses() == 1 and #found.inner:uses() == 1)
+    assert(#found.n:uses() == 1 and #found.first:uses() == 1)
+
+    -- the arm holding `case n` is the binding's pattern's parent
+    const arm = found.n:declaration():parent()
+    assert(arm is ast.MatchExprArm and arm.pattern == found.n:declaration())
+end
+
 return "OK"

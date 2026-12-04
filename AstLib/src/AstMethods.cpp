@@ -452,14 +452,7 @@ int expr_module(lua_State* L)
     return 1;
 }
 
-// The value of the field `name` of `self`, or NULL when its class has no such field
-static const TValue* fieldnamed(lua_State* L, LuauObject* self, const char* name)
-{
-    const TValue* offset = luaH_getstr(self->lclass->memberstooffset, luaS_new(L, name));
-    if (ttisnil(offset) || uint32_t(nvalue(offset)) >= self->lclass->numberofinstancemembers)
-        return nullptr;
-    return &luaR_members(self)[int(nvalue(offset))];
-}
+static bool alternativesdeclare(const AstArray<AstPatternAlternative>& alternatives, const AstLocal* local);
 
 // Whether `pattern`, or a pattern nested in it, binds `local`
 static bool patterndeclares(const AstDestructurePattern* pattern, const AstLocal* local)
@@ -468,10 +461,39 @@ static bool patterndeclares(const AstDestructurePattern* pattern, const AstLocal
         return false;
     if (pattern->local == local)
         return true;
+    if (pattern->test && alternativesdeclare(pattern->test->alternatives, local))
+        return true;
 
     for (const AstDestructureField& field : pattern->fields)
     {
         if (patterndeclares(&field.target, local))
+            return true;
+    }
+    return false;
+}
+
+// Whether an `is` pattern's alternatives bind `local`: in their parts, or as `.. as rest`
+static bool alternativesdeclare(const AstArray<AstPatternAlternative>& alternatives, const AstLocal* local)
+{
+    for (const AstPatternAlternative& alternative : alternatives)
+    {
+        if (alternative.rest == local || patterndeclares(alternative.fields, local))
+            return true;
+    }
+    return false;
+}
+
+// Whether a `match`'s arms bind `local`: as `case name`, or in an arm's pattern
+static bool armsdeclare(const AstArray<AstMatchArm>& arms, const AstLocal* local)
+{
+    for (const AstMatchArm& arm : arms)
+    {
+        if (arm.binding == local)
+            return true;
+
+        bool hastest = arm.kind == AstMatchArm::Case && arm.pattern();
+        const AstExprMatchPattern* test = hastest ? arm.pattern()->as<AstExprMatchPattern>() : nullptr;
+        if (test && alternativesdeclare(test->alternatives, local))
             return true;
     }
     return false;
@@ -539,7 +561,56 @@ struct OwnerFinder : AstVisitor
     {
         return claim(node, node->name == local);
     }
+
+    // A pattern's names belong to the `Pattern` under these, which binding_declaration finds
+    bool visit(AstExprMatch* node) override
+    {
+        return claim(node, armsdeclare(node->arms, local));
+    }
+
+    bool visit(AstStatMatch* node) override
+    {
+        return claim(node, armsdeclare(node->arms, local));
+    }
+
+    bool visit(AstExprMatchPattern* node) override
+    {
+        return claim(node, alternativesdeclare(node->alternatives, local));
+    }
 };
+
+// Replaces the node on top of the stack with the Pattern under it whose `binding` or `restbinding` is the Binding at
+// stack index 1, or with nil when none is
+static void findbindingpattern(Builder& b)
+{
+    lua_State* L = b.L;
+    lua_getfield(L, -1, "query");
+    lua_insert(L, -2);
+    setclassvalue(L, L->top, b.classof(kClass_Pattern));
+    incr_top(L);
+    lua_call(L, 2, 1);
+
+    int patterns = lua_gettop(L);
+    int count = int(lua_objlen(L, patterns));
+    for (int i = 1; i <= count; ++i)
+    {
+        lua_rawgeti(L, patterns, i);
+        lua_getfield(L, -1, "binding");
+        bool binds = lua_rawequal(L, -1, 1);
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "restbinding");
+        binds = binds || lua_rawequal(L, -1, 1);
+        lua_pop(L, 1);
+        if (binds)
+        {
+            lua_replace(L, patterns);
+            return;
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    lua_pushnil(L);
+}
 
 int binding_declaration(lua_State* L)
 {
@@ -556,6 +627,11 @@ int binding_declaration(lua_State* L)
     if (rootof(b))
         rootof(b)->visit(&finder);
     pushValue(b, finder.found);
+
+    AstNode* found = finder.found;
+    bool inpattern = found && (found->is<AstExprMatch>() || found->is<AstStatMatch>() || found->is<AstExprMatchPattern>());
+    if (inpattern)
+        findbindingpattern(b);
     return 1;
 }
 
