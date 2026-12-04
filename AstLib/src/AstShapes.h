@@ -96,6 +96,8 @@ void uniontypes(Builder& b, AstTypeUnion* node, const AstArray<AstType*>& types)
 bool hasoptional(const AstArray<AstType*>& types);
 // `T?`: a union of one type and the `?`
 bool isoptionaltype(AstTypeUnion* node);
+// The Identifier for the `module` of `module.Type`, or nil
+void moduleidentifier(Builder& b, AstTypeReference* node, const std::optional<AstName>& prefix, AstLocal* local, const std::optional<Location>& location);
 
 // Destructuring
 void patternbinding(Builder& b, AstLocal* local, const std::optional<Location>& placeholder);
@@ -121,6 +123,17 @@ void members(Builder& b, AstStatClass* node, const AstArray<AstClassMember>& mem
 // Node methods the shapes need: `DoExpr:exits()` and `Placement:has(word)`
 int doexpr_exits(lua_State* L);
 int placement_has(lua_State* L);
+
+// Node methods that read the tree around a node (AstMethods.cpp)
+int binding_initializer(lua_State* L);
+int binding_uses(lua_State* L);
+int node_assignments(lua_State* L);
+int table_field(lua_State* L);
+int expr_constant(lua_State* L);
+int expr_module(lua_State* L);
+int declaration_declared(lua_State* L);
+// Pushes a table of the never-reassigned locals declared as `require(path)` in the document `b` reads
+void pushrequires(Builder& b, const char* path);
 
 } // namespace AstLib
 } // namespace Luau

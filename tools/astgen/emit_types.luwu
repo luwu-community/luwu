@@ -33,6 +33,9 @@ const function nodelist(): string
         when not DEQUE_STATICS[line:match("^%s*public static function ([%w_]+)") or ""]
         give line:replace("VecDeque", "NodeList"):replace("Groups<", "collections.Groups<")
     }
+    -- NodeList's own methods go before VecDeque's closing `end`
+    table.insert(lines, #lines - 1, "    --- every node in the list or under its nodes that is an object of `kind` or implements it")
+    table.insert(lines, #lines - 1, "    public function query<K>(self, kind: K): { object<K> }")
     const text = table.concat(lines, "\n")
     return `--- A list of nodes: a VecDeque whose entries are built the first time the list is read\n{text}`
 end

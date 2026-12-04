@@ -440,8 +440,26 @@ class Checker(
         end
     end
 
+    --- The names of the methods of the traits `names` and the traits they need
+    private function trait_methods(self, names: { string }): { [string]: true? }
+        const found: { [string]: true? } = {}
+        for _, name in names do
+            const trait = self.schema:trait(name) or continue
+            for _, method in trait:methods() do
+                found[method] = true
+            end
+            for method in self:trait_methods(trait.needs) do
+                found[method] = true
+            end
+        end
+        return found
+    end
+
     private function check_field(self, node_class: NodeClass, field: Field)
         const name = `{node_class.name}.{field.name}`
+        if self:trait_methods(node_class.implemented)[field.name] then
+            self:report(`field {name} has the name of a method of a trait the class implements`)
+        end
         if KEYWORDS[field.name] then
             self:report(`field {name} is named after a keyword; name it after what it holds instead`)
         end

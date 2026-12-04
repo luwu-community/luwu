@@ -280,7 +280,7 @@ enum : int
     kSlot_DeclareExternType_indexer = kFirstFieldSlot + 4,
     kSlot_DeclareExternType_isexported = kFirstFieldSlot + 5,
     kSlot_TypeReference_name = kFirstFieldSlot + 0,
-    kSlot_TypeReference_prefix = kFirstFieldSlot + 1,
+    kSlot_TypeReference_module = kFirstFieldSlot + 1,
     kSlot_TypeReference_generics = kFirstFieldSlot + 2,
     kSlot_TableType_props = kFirstFieldSlot + 0,
     kSlot_TableType_indexer = kFirstFieldSlot + 1,
@@ -472,7 +472,7 @@ enum : int
     kSlot_ExpectedSelfMethod_returns = kFirstFieldSlot + 10,
     kSlot_ExpectedSelfMethod_attributes = kFirstFieldSlot + 11,
     kSlot_ExpectedSelfMethod_self = kFirstFieldSlot + 12,
-    kSlot_DeclareClass_declared = kFirstFieldSlot + 0,
+    kSlot_DeclareClass_declaration = kFirstFieldSlot + 0,
     kSlot_DeclareClass_hasvalue = kFirstFieldSlot + 1,
     kSlot_Try_expr = kFirstFieldSlot + 0,
 };

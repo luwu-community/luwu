@@ -16,6 +16,9 @@ class type Document
     public function source(self): string
     --- every node in the document that is an object of `kind` or implements it
     public function query<K>(self, kind: K): { object<K> }
+    --- The never-reassigned locals declared as `require(path)`, for finding a module's alias for a library
+    --- (`const fs = require("@std/fs")`)
+    public function requires(self, path: string): { Binding }
 end
 
 --- What `ast.expr` gives back when the source has errors
@@ -103,6 +106,8 @@ class type NodeList<T>
     public function __iter(self): ((NodeList<T>, number?) -> (number?, T), NodeList<T>, nil)
     public function __tostring(self): string
     public function tostring(self): string
+    --- every node in the list or under its nodes that is an object of `kind` or implements it
+    public function query<K>(self, kind: K): { object<K> }
 end
 
 
@@ -152,6 +157,12 @@ end
 trait type Expr needs Node
     --- `"string.sub"` for an Identifier or a chain of Properties on one, nil for anything else
     public function dotted(self): string?
+    --- The value a literal gives (`"text"`, `42`, `true`, `-1`), following a `const` binding to what it was
+    --- declared with. Nil when the value isn't known without running the code; a `nil` literal gives nil too.
+    public function constant(self): (string | number | boolean)?
+    --- The path of the `require` an Identifier's binding was declared with (`"@std/fs"` for a use of
+    --- `const fs = require("@std/fs")`), following `const` bindings; nil for anything else
+    public function module(self): string?
 end
 
 --- A statement.
@@ -190,6 +201,9 @@ end
 
 --- A statement that declares names.
 trait type Declaration needs Stat
+    --- The bindings it declares: every name of a `local` or `const` (those a destructuring pattern
+    --- declares included), a function's or a class's name. Empty for type declarations and `declare`.
+    public function declared(self): { Binding }
 end
 
 --- `f(x)` and `obj:m(x)`. A call is written the same way as a statement and as an expression, so it's one class that implements both.
@@ -266,6 +280,14 @@ class type Binding implements Node
     public isexported: boolean
     --- the binding with the same name this one hides
     public const shadows: Binding?
+    --- The value the binding was declared with: the expression at its position in `local a, b = x, y`, or a
+    --- local function's function. Nil when there is none, or when it comes from a call or `...` that gives
+    --- several values.
+    public function initializer(self): Expr?
+    --- every Identifier in the document that reads the binding
+    public function uses(self): { Identifier }
+    --- the uses that assign to the binding after its declaration; empty for a binding that's never reassigned
+    public function assignments(self): { Identifier }
 end
 
 --- A name read in an expression. `binding` is nil for a global.
@@ -274,6 +296,8 @@ class type Identifier implements Expr
     public const binding: Binding?
     --- a global built into the language (`print`, `Ok`, `string`), never an embedder's
     public const builtin: boolean
+    --- every place in the document that assigns to the name this reads, local or global
+    public function assignments(self): { Identifier }
 end
 
 --- `@native`, `@deprecated("use g")`
@@ -541,6 +565,8 @@ end
 --- `{ 1, 2, x = 3, [k] = v }`
 class type Table implements Expr
     public items: NodeList<TableItem>
+    --- the value of the `name = v` or `["name"] = v` item, or nil
+    public function field(self, name: string): Expr?
 end
 
 --- One item of a table constructor.
@@ -634,8 +660,8 @@ end
 --- `number`, `Map<string, T>`, `module.Type`
 class type TypeReference implements Type
     public name: string
-    --- the module in `module.Type`
-    public prefix: string?
+    --- the `module` of `module.Type`, bound like any other name, so its binding's `uses()` include it
+    public module: Identifier?
     --- the type arguments, types and type packs
     public generics: NodeList<Node>?
 end
@@ -984,7 +1010,7 @@ end
 
 --- `declare class Name ... end` or `class type Name ... end`: a class's shape without its implementation
 class type DeclareClass implements Declaration
-    public declared: Class | Trait
+    public declaration: Class | Trait
     --- `declare class`, which declares a global holding the class too
     public hasvalue: boolean
 end

@@ -297,4 +297,97 @@ type .{ A, B as C } = module
     assert(types is ast.TypeDestructure and #types.aliases == 2 and types.aliases:at(2).name == "C")
 end
 
+-- reading around a node: requires, initializers, uses, assignments, table fields and constants
+do
+    const doc = ast.parse([[
+const thread = require("@std/thread")
+local other = require("@std/thread")
+other = nil
+const name = "worker"
+const path = name
+thread.spawn { path = path, ["mode"] = "fast", 3 }
+local count = -1
+count += 1
+]]):expect("parses")
+
+    const threads = doc:requires("@std/thread")
+    assert(#threads == 1 and threads[1].name == "thread")
+    const threadlib = threads[1]
+    assert(threadlib:initializer() is ast.Call)
+    assert(#threadlib:uses() == 1)
+
+    -- the lint from the user's thread.spawn example
+    const paths = {}
+    -- a loop's own `when` can't bind the names of an `is` pattern, so the chain is an `if`
+    for _, call in doc:query(ast.Call) do
+        if
+            call.callee is ast.Property { name is "spawn", object is ast.Identifier { binding } }
+            when binding == threadlib
+            when const options = call.args:get(1)
+            when options is ast.Table
+            when const pathvalue = options:field("path")
+            when const text = pathvalue:constant()
+        then
+            table.insert(paths, text)
+        end
+    end
+    assert(#paths == 1 and paths[1] == "worker")
+
+    const spawn = doc.root.body:at(6)
+    assert(spawn is ast.Call)
+    const options = spawn.args:at(1)
+    assert(options is ast.Table)
+    const mode = options:field("mode")
+    assert(mode and mode:constant() == "fast")
+    assert(options:field("missing") == nil)
+
+    const countdecl = doc.root.body:at(7)
+    assert(countdecl is ast.LocalDeclaration)
+    const countbinding = countdecl.bindings:at(1)
+    assert(#countbinding:assignments() == 1 and countbinding:initializer():constant() == -1)
+
+    const otherdecl = doc.root.body:at(2)
+    assert(otherdecl is ast.LocalDeclaration and #otherdecl.bindings:at(1):assignments() == 1)
+
+    const strings = doc.root.body:query(ast.String)
+    assert(#strings == 6)
+    assert(ast.expr("nil"):expect("parses"):constant() == nil)
+    assert(ast.expr("true"):expect("parses"):constant() == true)
+end
+
+-- modules: `module()`, `module.Type` and what a destructuring declaration declares
+do
+    const doc = ast.parse([[
+const fs = require("@std/fs")
+const files = fs
+const .{ readfile, writefile } = require("@std/fs")
+local text: fs.Text = files.readfile("a")
+]]):expect("parses")
+    const body = doc.root.body
+
+    const fsdecl = body:at(1)
+    assert(fsdecl is ast.LocalDeclaration)
+    const fsbinding = fsdecl.bindings:at(1)
+    -- `files = fs`, and `fs` in `fs.Text`
+    assert(#fsbinding:uses() == 2)
+
+    const textdecl = body:at(4)
+    assert(textdecl is ast.LocalDeclaration)
+    const annotation = textdecl.bindings:at(1).annotation
+    assert(annotation is ast.TypeReference and annotation.name == "Text")
+    assert(annotation.module and annotation.module.binding == fsbinding)
+
+    const call = textdecl.values:at(1)
+    assert(call is ast.Call)
+    const callee = call.callee
+    assert(callee is ast.Property and callee.object:module() == "@std/fs")
+    assert(callee:module() == nil)
+
+    const destructured = body:at(3)
+    assert(destructured is ast.LocalDeclaration)
+    const declared = destructured:declared()
+    assert(#declared == 2 and declared[1].name == "readfile" and declared[2].name == "writefile")
+    assert(#fsdecl:declared() == 1)
+end
+
 return "OK"

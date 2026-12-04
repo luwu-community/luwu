@@ -770,7 +770,8 @@ if(TARGET Luwu.AstLib)
     AstLib/src/AstNodes.gen.h
     AstLib/src/AstNodes.gen.cpp
     AstLib/src/AstShapes.h
-    AstLib/src/AstShapes.cpp)
+    AstLib/src/AstShapes.cpp
+    AstLib/src/AstMethods.cpp)
 endif()
 
 if(TARGET Luwu.Serialization)

@@ -308,11 +308,11 @@ return {
             implements = { "Declaration" },
             doc = "`declare class Name ... end` or `class type Name ... end`: a class's shape without its implementation",
             fields = {
-                { name = "declared", type = "Class | Trait" },
+                { name = "declaration", type = "Class | Trait" },
                 { name = "hasvalue", type = "boolean", doc = "`declare class`, which declares a global holding the class too" },
             },
             sources = {
-                { cpp = "AstStatDeclareClass", set = { declared = "node->shape", hasvalue = "node->declareLocation.has_value()" } },
+                { cpp = "AstStatDeclareClass", set = { declaration = "node->shape", hasvalue = "node->declareLocation.has_value()" } },
             },
         },
     },

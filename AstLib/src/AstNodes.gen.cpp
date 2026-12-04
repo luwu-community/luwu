@@ -30,12 +30,14 @@ static const luaR_NativeMember kBindingFields[] = {
     {"shadows", NULL, LBC_CLASSMEMBER_CONST},
 };
 static const ClassId kBindingTraits[] = {kTrait_Node};
+static const char* const kBindingMethods[] = {"initializer", "uses", "assignments"};
 static const luaR_NativeMember kIdentifierFields[] = {
     {"name", NULL, 0},
     {"binding", NULL, LBC_CLASSMEMBER_CONST},
     {"builtin", NULL, LBC_CLASSMEMBER_CONST},
 };
 static const ClassId kIdentifierTraits[] = {kTrait_Expr};
+static const char* const kIdentifierMethods[] = {"assignments"};
 static const luaR_NativeMember kAttributeFields[] = {
     {"name", NULL, 0},
     {"args", NULL, 0},
@@ -253,6 +255,7 @@ static const luaR_NativeMember kTableFields[] = {
     {"items", NULL, 0},
 };
 static const ClassId kTableTraits[] = {kTrait_Expr};
+static const char* const kTableMethods[] = {"field"};
 static const luaR_NativeMember kTableItemFields[] = {
     {"key", NULL, 0},
     {"value", NULL, 0},
@@ -319,7 +322,7 @@ static const luaR_NativeMember kDeclareExternTypeFields[] = {
 static const ClassId kDeclareExternTypeTraits[] = {kTrait_Declaration};
 static const luaR_NativeMember kTypeReferenceFields[] = {
     {"name", NULL, 0},
-    {"prefix", NULL, 0},
+    {"module", NULL, 0},
     {"generics", NULL, 0},
 };
 static const ClassId kTypeReferenceTraits[] = {kTrait_Type};
@@ -654,7 +657,7 @@ static const luaR_NativeMember kExpectedSelfMethodFields[] = {
 };
 static const ClassId kExpectedSelfMethodTraits[] = {kTrait_Signature};
 static const luaR_NativeMember kDeclareClassFields[] = {
-    {"declared", NULL, 0},
+    {"declaration", NULL, 0},
     {"hasvalue", NULL, 0},
 };
 static const ClassId kDeclareClassTraits[] = {kTrait_Declaration};
@@ -666,8 +669,8 @@ static const ClassId kTryTraits[] = {kTrait_Expr};
 const NodeClassInfo kNodeClasses[] = {
     {"Block", kBlockFields, 1, kBlockTraits, 1, NULL, 0},
     {"DoStat", kDoStatFields, 1, kDoStatTraits, 1, NULL, 0},
-    {"Binding", kBindingFields, 6, kBindingTraits, 1, NULL, 0},
-    {"Identifier", kIdentifierFields, 3, kIdentifierTraits, 1, NULL, 0},
+    {"Binding", kBindingFields, 6, kBindingTraits, 1, kBindingMethods, 3},
+    {"Identifier", kIdentifierFields, 3, kIdentifierTraits, 1, kIdentifierMethods, 1},
     {"Attribute", kAttributeFields, 2, kAttributeTraits, 1, NULL, 0},
     {"LocalDeclaration", kLocalDeclarationFields, 6, kLocalDeclarationTraits, 1, NULL, 0},
     {"Assignment", kAssignmentFields, 3, kAssignmentTraits, 1, NULL, 0},
@@ -706,7 +709,7 @@ const NodeClassInfo kNodeClasses[] = {
     {"Break", NULL, 0, kBreakTraits, 1, NULL, 0},
     {"Continue", NULL, 0, kContinueTraits, 1, NULL, 0},
     {"ExprStat", kExprStatFields, 1, kExprStatTraits, 1, NULL, 0},
-    {"Table", kTableFields, 1, kTableTraits, 1, NULL, 0},
+    {"Table", kTableFields, 1, kTableTraits, 1, kTableMethods, 1},
     {"TableItem", kTableItemFields, 3, kTableItemTraits, 1, NULL, 0},
     {"String", kStringFields, 2, kStringTraits, 1, NULL, 0},
     {"InterpString", kInterpStringFields, 2, kInterpStringTraits, 1, NULL, 0},
@@ -775,7 +778,7 @@ const int kNodeClassCount = 106;
 
 static const char* const kNodeMethods[] = {"location", "parent", "siblings", "source", "inspect", "query", "__tostring"};
 static const ClassId kExprNeeds[] = {kTrait_Node};
-static const char* const kExprMethods[] = {"dotted"};
+static const char* const kExprMethods[] = {"dotted", "constant", "module"};
 static const ClassId kStatNeeds[] = {kTrait_Node};
 static const char* const kStatMethods[] = {"next", "previous"};
 static const ClassId kTypeNeeds[] = {kTrait_Node};
@@ -785,6 +788,7 @@ static const ClassId kBranchingNeeds[] = {kTrait_ControlFlow};
 static const ClassId kLoopNeeds[] = {kTrait_ControlFlow};
 static const ClassId kGuardedNeeds[] = {kTrait_Node};
 static const ClassId kDeclarationNeeds[] = {kTrait_Stat};
+static const char* const kDeclarationMethods[] = {"declared"};
 static const ClassId kInvocationNeeds[] = {kTrait_Stat, kTrait_Expr};
 static const ClassId kLiteralNeeds[] = {kTrait_Expr};
 static const ClassId kExitNeeds[] = {kTrait_Stat, kTrait_Expr};
@@ -795,7 +799,7 @@ static const ClassId kSignatureNeeds[] = {kTrait_Expectation};
 
 const NodeTraitInfo kNodeTraits[] = {
     {"Node", NULL, 0, kNodeMethods, 7},
-    {"Expr", kExprNeeds, 1, kExprMethods, 1},
+    {"Expr", kExprNeeds, 1, kExprMethods, 3},
     {"Stat", kStatNeeds, 1, kStatMethods, 2},
     {"Type", kTypeNeeds, 1, NULL, 0},
     {"TypePack", kTypePackNeeds, 1, NULL, 0},
@@ -803,7 +807,7 @@ const NodeTraitInfo kNodeTraits[] = {
     {"Branching", kBranchingNeeds, 1, NULL, 0},
     {"Loop", kLoopNeeds, 1, NULL, 0},
     {"Guarded", kGuardedNeeds, 1, NULL, 0},
-    {"Declaration", kDeclarationNeeds, 1, NULL, 0},
+    {"Declaration", kDeclarationNeeds, 1, kDeclarationMethods, 1},
     {"Invocation", kInvocationNeeds, 2, NULL, 0},
     {"Literal", kLiteralNeeds, 1, NULL, 0},
     {"Exit", kExitNeeds, 2, NULL, 0},
@@ -1454,7 +1458,7 @@ void build_TypeReference_AstTypeReference(Builder& b, AstTypeReference* node, co
     b.begin(kClass_TypeReference, key, node->location);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
-    pushValue(b, node->prefix);
+    moduleidentifier(b, node, node->prefix, node->prefixLocal, node->prefixLocation);
     b.set(kFirstFieldSlot + 1);
     b.list(node->parameters, kTrait_Node, true);
     b.set(kFirstFieldSlot + 2);

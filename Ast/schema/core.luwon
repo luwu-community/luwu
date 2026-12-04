@@ -45,6 +45,12 @@ return {
             methods = {
                 "--- `\"string.sub\"` for an Identifier or a chain of Properties on one, nil for anything else",
                 "dotted(self): string?",
+                "--- The value a literal gives (`\"text\"`, `42`, `true`, `-1`), following a `const` binding to what it was",
+                "--- declared with. Nil when the value isn't known without running the code; a `nil` literal gives nil too.",
+                "constant(self): (string | number | boolean)?",
+                "--- The path of the `require` an Identifier's binding was declared with (`\"@std/fs\"` for a use of",
+                "--- `const fs = require(\"@std/fs\")`), following `const` bindings; nil for anything else",
+                "module(self): string?",
             },
         },
         {
@@ -99,6 +105,11 @@ return {
             name = "Declaration",
             needs = { "Stat" },
             doc = "A statement that declares names.",
+            methods = {
+                "--- The bindings it declares: every name of a `local` or `const` (those a destructuring pattern",
+                "--- declares included), a function's or a class's name. Empty for type declarations and `declare`.",
+                "declared(self): { Binding }",
+            },
         },
         {
             name = "Invocation",
@@ -154,6 +165,16 @@ return {
                 { name = "isexported", type = "boolean", doc = "declared by `export name = value`" },
                 { name = "shadows", type = "Binding?", const = true, doc = "the binding with the same name this one hides" },
             },
+            methods = {
+                "--- The value the binding was declared with: the expression at its position in `local a, b = x, y`, or a",
+                "--- local function's function. Nil when there is none, or when it comes from a call or `...` that gives",
+                "--- several values.",
+                "initializer(self): Expr?",
+                "--- every Identifier in the document that reads the binding",
+                "uses(self): { Identifier }",
+                "--- the uses that assign to the binding after its declaration; empty for a binding that's never reassigned",
+                "assignments(self): { Identifier }",
+            },
             sources = {
                 {
                     cpp = "AstLocal",
@@ -181,6 +202,10 @@ return {
                     const = true,
                     doc = "a global built into the language (`print`, `Ok`, `string`), never an embedder's",
                 },
+            },
+            methods = {
+                "--- every place in the document that assigns to the name this reads, local or global",
+                "assignments(self): { Identifier }",
             },
             sources = {
                 { cpp = "AstExprLocal", set = { name = "node->local->name", binding = "node->local" } },
@@ -796,6 +821,10 @@ return {
             fields = {
                 { name = "items", type = "NodeList<TableItem>" },
             },
+            methods = {
+                "--- the value of the `name = v` or `[\"name\"] = v` item, or nil",
+                "field(self, name: string): Expr?",
+            },
             sources = {
                 { cpp = "AstExprTable", set = { items = "node->items" } },
             },
@@ -1004,13 +1033,21 @@ return {
             doc = "`number`, `Map<string, T>`, `module.Type`",
             fields = {
                 { name = "name", type = "string" },
-                { name = "prefix", type = "string?", doc = "the module in `module.Type`" },
+                {
+                    name = "module",
+                    type = "Identifier?",
+                    doc = "the `module` of `module.Type`, bound like any other name, so its binding's `uses()` include it",
+                },
                 { name = "generics", type = "NodeList<Node>?", doc = "the type arguments, types and type packs" },
             },
             sources = {
                 {
                     cpp = "AstTypeReference",
-                    set = { name = "node->name", prefix = "node->prefix", generics = "node->parameters" },
+                    set = {
+                        name = "node->name",
+                        module = "@moduleidentifier(node, node->prefix, node->prefixLocal, node->prefixLocation)",
+                        generics = "node->parameters",
+                    },
                 },
             },
         },
@@ -1318,8 +1355,7 @@ return {
             "nameLocation",
             "superNameLocation",
         },
-        -- `prefixLocal` is the local a destructured type prefix reads, which the checker resolves
-        AstTypeReference = { "hasParameterList", "prefixLocation", "prefixLocal", "nameLocation", "fromDotPositional" },
+        AstTypeReference = { "hasParameterList", "nameLocation", "fromDotPositional" },
         AstTableProp = { "location", "accessLocation" },
         -- a `?` in a union, which makes it an OptionalType or a UnionType's `isoptional`
         AstTypeOptional = { "*" },

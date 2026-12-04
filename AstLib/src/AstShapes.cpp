@@ -786,6 +786,23 @@ void uniontypes(Builder& b, AstTypeUnion*, const AstArray<AstType*>& types)
     b.lazy(&types, types.size, fillunion, kTrait_Type, false);
 }
 
+void moduleidentifier(Builder& b, AstTypeReference* node, const std::optional<AstName>& prefix, AstLocal* local, const std::optional<Location>& location)
+{
+    if (!prefix)
+    {
+        lua_pushnil(b.L);
+        return;
+    }
+    if (b.reuse(sidekey(node, 1)))
+        return;
+
+    b.begin(kClass_Identifier, sidekey(node, 1), location.value_or(node->location));
+    setfield(b, kSlot_Identifier_name, *prefix);
+    pushbinding(b, local);
+    b.set(kSlot_Identifier_binding);
+    setbool(b, kSlot_Identifier_builtin, false);
+}
+
 /*
 ** Destructuring
 */

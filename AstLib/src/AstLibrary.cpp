@@ -1226,6 +1226,13 @@ static lua_CFunction nodemethod(const char* name)
         {"previous", stat_previous},
         {"exits", doexpr_exits},
         {"has", placement_has},
+        {"initializer", binding_initializer},
+        {"uses", binding_uses},
+        {"assignments", node_assignments},
+        {"field", table_field},
+        {"constant", expr_constant},
+        {"module", expr_module},
+        {"declared", declaration_declared},
     };
     for (const luaL_Reg& method : kMethods)
     {
@@ -1297,6 +1304,37 @@ static int document_source(lua_State* L)
     LuauObject* document = checkdocument(L, library, "source");
     DocumentState* state = *static_cast<DocumentState**>(luaR_objectdata(document));
     lua_pushlstring(L, state->source.data(), state->source.size());
+    return 1;
+}
+
+// `NodeList:query(kind)`: Node:query over the list's entries, the entries included
+static int nodelist_query(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    if (lua_gettop(L) < 1 || !isnodelist(library, L->base))
+        luaL_error(L, "NodeList:query: expected a NodeList as 'self'");
+    LuauClass* kind = checkkind(L, 2, "NodeList:query");
+    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
+
+    lua_newtable(L);
+    Query query{L, library, kind, kind == classof(library, extraclass(kExtraComment)), lua_gettop(L)};
+    TValue list;
+    setobj(L, &list, L->base);
+    query.visit(&list);
+    return 1;
+}
+
+// `Document:requires(path)`: the never-reassigned locals holding `require(path)`
+static int document_requires(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* document = checkdocument(L, library, "requires");
+    const char* path = luaL_checkstring(L, 2);
+    TValue documentvalue;
+    setobjectvalue(L, &documentvalue, document);
+    pushtvalue(L, &documentvalue);
+    Builder b(L, -1);
+    pushrequires(b, path);
     return 1;
 }
 
@@ -1445,14 +1483,22 @@ static void addnodeclasses(lua_State* L, LibraryState* library)
     }
 }
 
+// The number of members in a member table
+template<size_t N>
+static int membercount(const luaR_NativeMember (&)[N])
+{
+    return int(N);
+}
+
 static void addextraclasses(lua_State* L, LibraryState* library)
 {
     static const luaR_NativeMember kNodeListMembers[] = {
         {"document", NULL, kPrivate, NULL, false},
         {"owner", NULL, kPrivate, NULL, false},
         {"pending", NULL, kPrivate, NULL, false},
+        {"query", nodelist_query, 0, NULL, false},
     };
-    LuauClass* nodelist = luaR_newdequeclass(L, "NodeList", "nodelist", kNodeListMembers, 3, nodelist_init, fillnodelist);
+    LuauClass* nodelist = luaR_newdequeclass(L, "NodeList", "nodelist", kNodeListMembers, membercount(kNodeListMembers), nodelist_init, fillnodelist);
     addclass(L, library, extraclass(kExtraNodeList), nodelist);
 
     static const luaR_NativeMember kDocumentMembers[] = {
@@ -1461,8 +1507,9 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"nodes", NULL, kPrivate, NULL, false},
         {"source", document_source, 0, NULL, false},
         {"query", document_query, 0, NULL, false},
+        {"requires", document_requires, 0, NULL, false},
     };
-    LuauClass* document = luaR_newnativeclass(L, "Document", kDocumentMembers, 5, refuseconstruction);
+    LuauClass* document = luaR_newnativeclass(L, "Document", kDocumentMembers, membercount(kDocumentMembers), refuseconstruction);
     luaR_setclassnativedata(document, sizeof(DocumentState*), releasedocument);
     addclass(L, library, extraclass(kExtraDocument), document);
 
@@ -1470,7 +1517,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"above", NULL, 0, NULL, false},
         {"after", NULL, 0, NULL, false},
     };
-    addclass(L, library, extraclass(kExtraComments), luaR_newnativeclass(L, "Comments", kCommentsMembers, 2, NULL));
+    addclass(L, library, extraclass(kExtraComments), luaR_newnativeclass(L, "Comments", kCommentsMembers, membercount(kCommentsMembers), NULL));
 
     static const luaR_NativeMember kCommentMembers[] = {
         {"text", NULL, kConst, NULL, false},
@@ -1481,13 +1528,13 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"origin", NULL, kPrivate, NULL, false},
         {"location", comment_location, 0, NULL, false},
     };
-    addclass(L, library, extraclass(kExtraComment), luaR_newnativeclass(L, "Comment", kCommentMembers, 7, NULL));
+    addclass(L, library, extraclass(kExtraComment), luaR_newnativeclass(L, "Comment", kCommentMembers, membercount(kCommentMembers), NULL));
 
     static const luaR_NativeMember kLocationMembers[] = {
         {"line", NULL, kConst, NULL, false},
         {"column", NULL, kConst, NULL, false},
     };
-    addclass(L, library, extraclass(kExtraLocation), luaR_newnativeclass(L, "Location", kLocationMembers, 2, luaR_fieldsinit));
+    addclass(L, library, extraclass(kExtraLocation), luaR_newnativeclass(L, "Location", kLocationMembers, membercount(kLocationMembers), luaR_fieldsinit));
 
     static const luaR_NativeMember kSyntaxErrorMembers[] = {
         {"message", NULL, kConst, NULL, false},
@@ -1495,13 +1542,13 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"origin", NULL, kPrivate, NULL, false},
         {"location", syntaxerror_location, 0, NULL, false},
     };
-    addclass(L, library, extraclass(kExtraSyntaxError), luaR_newnativeclass(L, "SyntaxError", kSyntaxErrorMembers, 4, refuseconstruction));
+    addclass(L, library, extraclass(kExtraSyntaxError), luaR_newnativeclass(L, "SyntaxError", kSyntaxErrorMembers, membercount(kSyntaxErrorMembers), refuseconstruction));
 
     static const luaR_NativeMember kFragmentMembers[] = {
         {"node", NULL, kConst, NULL, false},
         {"errors", NULL, kConst, NULL, false},
     };
-    addclass(L, library, extraclass(kExtraFragment), luaR_newnativeclass(L, "Fragment", kFragmentMembers, 2, refuseconstruction));
+    addclass(L, library, extraclass(kExtraFragment), luaR_newnativeclass(L, "Fragment", kFragmentMembers, membercount(kFragmentMembers), refuseconstruction));
 }
 
 /*

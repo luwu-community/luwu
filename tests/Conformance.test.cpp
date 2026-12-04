@@ -119,6 +119,7 @@ LUAU_FASTFLAG(DebugLuwuSerialization)
 LUAU_FASTFLAG(DebugLuwuAstLibrary)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
+LUAU_FASTFLAG(LuauTrackPrefixLocal)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
@@ -5628,6 +5629,8 @@ TEST_CASE("AstLibrarySyntax")
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuAttributesEverywhere, true},
         {FFlag::LuwuTableFunctionFields, true},
+        // `module.Type` reads its module's local only with this
+        {FFlag::LuauTrackPrefixLocal, true},
         {FFlag::DebugLuwuAstLibrary, true},
     };
 
