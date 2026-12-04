@@ -1469,6 +1469,28 @@ do
     assert(position == 1 and first == "a" and second == "b")
 end
 
+-- What `groups(n)` gives is a loop with no public class: the library doesn't export the class, `typeof` doesn't name it,
+-- and the class can't be constructed or have its fields listed
+do
+    const numbers = collections.Vec(1, 2, 3, 4)
+    const grouped = numbers:groups(2)
+    assert(collections.Groups == nil)
+    assert(typeof(grouped) == "object" and type(grouped) == "object")
+    raises(function()
+        class.of(grouped)(numbers, 2)
+    end, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed")
+    raises(function()
+        class.fields(grouped)
+    end, "it's opaque")
+
+    -- a value made before the loop steps like one made in the `for` header
+    local total = 0
+    for _, a, b in grouped do
+        total += a * b
+    end
+    assert(total == 14)
+end
+
 -- a VecDeque whose entries wrap around the end of its block: 0.5, then 4 to 10
 local function wrapped(): any
     const ring = collections.VecDeque()
