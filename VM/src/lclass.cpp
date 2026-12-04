@@ -4184,7 +4184,11 @@ static bool luaR_isvalidnativemember(const luaR_NativeMember& member, bool istra
     if (special->kind == Luau::ClassMemberNameKind::Internal)
         return istrait && strcmp(member.name, "__needs") == 0 && (member.flags & LBC_CLASSMEMBER_PLACEMENT) == LBC_CLASSMEMBER_OWN;
 
+    // Luwu ok operators: `__ok` can be a method of objects
     bool placed = luaR_isclassonly(member.flags);
+    if (special->kind == Luau::ClassMemberNameKind::Field)
+        return !placed;
+
     return special->kind == Luau::ClassMemberNameKind::Metamethod && (!placed || special->onValues);
 }
 #endif
@@ -4221,6 +4225,13 @@ static void luaR_addnativemethod(lua_State* L, LuauClass* classdef, const char* 
     TValue value;
     setclvalue(L, &value, luaR_newnativemethod(L, name, method));
     luaR_addclassmember(L, classdef, luaS_new(L, name), &value, /* scoped= */ false);
+}
+
+int luaR_falsemember(lua_State* L)
+{
+    // never called: luaR_newnativeclass stores `false` in the member instead
+    LUAU_ASSERT(false);
+    return 0;
 }
 
 int luaR_builtinclasstostring(lua_State* L)
@@ -4327,6 +4338,13 @@ static LuauClass* luaR_newnative(
         // a field on the class value stays nil until lua_setmemberdefault gives it a value
         if (luaR_isnativeexpected(member) || luaR_isnativefieldmember(member))
             continue;
+
+        if (member.method == luaR_falsemember)
+        {
+            uint32_t offset = uint32_t(nvalue(luaR_classvalueoffset(classdef, luaS_new(L, member.name))));
+            setbvalue(&classdef->staticmembers[offset - classdef->numberofinstancemembers], false);
+            continue;
+        }
 
         luaD_checkstack(L, 1);
         if (member.method)
