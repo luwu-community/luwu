@@ -123,6 +123,7 @@ template<LuwuBuiltinClass Kind>
 static int payloadeq(lua_State* L)
 {
     LuauObject* holder = checkpayload<Kind>(L, "__eq");
+    luaL_checkany(L, 2);
     const TValue* other = L->base + 1;
     bool equal = ttisobject(other) && objectvalue(other)->lclass == holder->lclass &&
                  equalobj(L, &luaR_members(holder)[kPayload], &luaR_members(objectvalue(other))[kPayload]);
@@ -154,7 +155,7 @@ static int payloadtostring(lua_State* L)
             if (ttisnumber(&members[kErrLine]))
             {
                 char line[32];
-                snprintf(line, sizeof(line), ":%d", int(nvalue(&members[kErrLine])));
+                snprintf(line, sizeof(line), ":%.14g", nvalue(&members[kErrLine]));
                 luaL_addstring(&b, line);
             }
         }
@@ -278,6 +279,7 @@ static int noneexpect(lua_State* L)
 // `none`'s `__index`: `get` and `expect`, kept as its upvalues, and the usual index error for anything else
 static int noneindex(lua_State* L)
 {
+    lua_settop(L, 2);
     const char* key = lua_isstring(L, 2) ? lua_tostring(L, 2) : NULL;
     if (key && strcmp(key, "get") == 0)
     {
@@ -432,7 +434,7 @@ static bool addargumentposition(
         return false;
 
     char text[64];
-    snprintf(text, sizeof(text), "%s argument #%d", missing ? "missing" : "invalid", int(nvalue(position)));
+    snprintf(text, sizeof(text), "%s argument #%.14g", missing ? "missing" : "invalid", nvalue(position));
     luaL_addstring(b, text);
     if (ttisstring(functionname))
     {
@@ -561,13 +563,30 @@ static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
     luaL_addstring(b, text);
 }
 
-// Adds one of an `Error.Unreachable`'s invariants on a line of its own
+// Adds one of an `Error.Unreachable`'s invariants on a line of its own. Showing the key can run a `__tostring` that
+// removes the value from the table, so both stay on the stack until the line is built. The line gets a separate buffer
+// because `b` needs its storage right under the value it adds.
 static void addinvariant(luaL_Strbuf* b, const TValue* key, const TValue* value)
 {
-    luaL_addstring(b, "\n    ");
-    addvariantvalue(b, key);
-    luaL_addstring(b, " = ");
-    addvariantvalue(b, value);
+    lua_State* L = b->L;
+    luaL_checkstack(L, 4, "invariants");
+    luaA_pushvalue(L, key);
+    luaA_pushvalue(L, value);
+    int keyidx = lua_gettop(L) - 1;
+
+    luaL_Strbuf line;
+    luaL_buffinit(L, &line);
+    luaL_addstring(&line, "\n    ");
+    lua_pushvalue(L, keyidx);
+    luaR_addshowntop(&line);
+    luaL_addstring(&line, " = ");
+    lua_pushvalue(L, keyidx + 1);
+    luaR_addshowntop(&line);
+    luaL_pushresult(&line);
+
+    lua_replace(L, keyidx);
+    lua_pop(L, 1);
+    luaL_addvalue(b);
 }
 
 // Adds an `Error.Unreachable`'s invariants, a table of what held when it was raised. Showing a value can run its
@@ -711,8 +730,8 @@ static void addcontextargument(luaL_Strbuf* b, const TValue* argument)
     }
     if (positioned)
     {
-        char text[32];
-        snprintf(text, sizeof(text), named ? " (argument #%d)" : "argument #%d", int(nvalue(position)));
+        char text[64];
+        snprintf(text, sizeof(text), named ? " (argument #%.14g)" : "argument #%.14g", nvalue(position));
         luaL_addstring(b, text);
     }
     if (!named && !positioned)
