@@ -4608,6 +4608,10 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
         LuauObject* object = objectvalue(receiver);
         uint32_t slot = uint32_t(nvalue(entry));
 
+        // `value` can be on the stack, which pushing the name below can move
+        TValue written;
+        setobj(L, &written, value);
+
         // a const field is written in `__init` like any of the object's
         if (cls->memberflags[slot] & LBC_CLASSMEMBER_CONST)
         {
@@ -4617,8 +4621,8 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
             L->top--;
         }
 
-        setobj(L, &luaR_members(object)[slot], value);
-        luaC_barrier(L, object, value);
+        setobj(L, &luaR_members(object)[slot], &written);
+        luaC_barrier(L, object, &written);
         return;
     }
 
