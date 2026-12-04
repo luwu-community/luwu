@@ -678,6 +678,10 @@ typedef struct LuaTable
 // every error still comes from the C method.
 typedef int (*luaR_FastMethod)(lua_State* L, struct LuauObject* self, StkId res, StkId args, int nargs);
 
+// Luwu collections: builds the entries of a container whose class builds them on first use (LuauClass::fill). It runs
+// with the container's storage kind still LUAR_STORAGE_NONE and gives it its storage (luaR_dequeinit).
+typedef void (*luaR_ContainerFill)(lua_State* L, struct LuauObject* container);
+
 typedef struct LuauClass
 {
     CommonHeader;
@@ -912,6 +916,11 @@ typedef struct LuauClass
     // Luwu opaque values: the class and its objects are opaque (luaR_isopaque). `class.fields` raises on them, and a
     // private member read from outside raises the error a missing member gives.
     bool isopaque;
+
+    // Luwu collections: set for a class luaR_newdequeclass built, whose objects are VecDeques that can be built empty
+    // with their entries left for later. Such a container's storage kind is LUAR_STORAGE_NONE until a method, a loop or
+    // `#` first reads it, which calls this to build the entries. NULL for every other class.
+    luaR_ContainerFill fill;
 
 } LuauClass;
 

@@ -472,6 +472,29 @@ LUAI_FUNC LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const l
 // Classes implement it like a trait written in Luwu.
 LUAI_FUNC LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count);
 
+/**
+ * Luwu collections: builds a class whose objects are VecDeques with every VecDeque method, plus the `extra` members, and
+ * leaves it on the stack. `init` is its `__init`, VecDeque's when NULL. An object can be made without entries and with its
+ * storage kind left LUAR_STORAGE_NONE: the first method call, loop or `#` on it then calls `fill` to build them, and the
+ * fast paths, which only take containers that have a storage kind, leave it to the C methods until then.
+ */
+LUAI_FUNC LuauClass* luaR_newdequeclass(
+    lua_State* L,
+    const char* name,
+    const char* typeofname,
+    const luaR_NativeMember* extra,
+    int extracount,
+    lua_CFunction init,
+    luaR_ContainerFill fill
+);
+
+// Luwu collections: makes `dq`, an object of a class luaR_newdequeclass built, an empty VecDeque. With `elementclass`, a
+// class or trait, only its objects go in, and it has room for `size` of them.
+LUAI_FUNC void luaR_dequeinit(lua_State* L, LuauObject* dq, LuauClass* elementclass, uint32_t size);
+
+// Luwu collections: adds `value` at the back of `dq`, raising when it doesn't have the element type
+LUAI_FUNC void luaR_dequepushback(lua_State* L, LuauObject* dq, const TValue* value);
+
 // Luwu Native Classes (rfcs/native-classes.md): luaR_newnativeclass or luaR_newnativetrait for lua_newclass and lua_newtrait.
 // Each function member without a `method` that isn't expected takes the next function on the stack from `functions` up.
 LUAI_FUNC LuauClass* luaR_newnativewith(
