@@ -457,6 +457,12 @@ struct LocalAssignmentFinder : AstVisitor
         return !assigned;
     }
 
+    bool visit(AstStatOkAssign* node) override
+    {
+        check(node->var);
+        return !assigned;
+    }
+
     bool visit(AstStatFunction* node) override
     {
         check(node->name);
@@ -4191,6 +4197,8 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStat* stat)
         return visit(scope, a);
     else if (auto p = stat->as<AstStatPush>())
         return visit(scope, p);
+    else if (auto a = stat->as<AstStatOkAssign>())
+        return visit(scope, a);
     else if (auto f = stat->as<AstStatFunction>())
         return visit(scope, f);
     else if (auto f = stat->as<AstStatLocalFunction>())
@@ -5294,6 +5302,17 @@ RefinementId ConstraintGenerator::checkIfClauses(const ScopePtr& chainScope, con
     }
 
     return binds ? nullptr : conditions;
+}
+
+// Luwu ok operators: after `x ?= v`, x holds its old value's ok part or v
+ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatOkAssign* assign)
+{
+    TypeId oldTy = check(scope, assign->read).ty;
+    TypeId valueTy = check(scope, assign->value).ty;
+
+    TypeId resultTy = makeUnion({refineOk(scope, assign->location, oldTy, /* ok= */ true), valueTy});
+    visitLValue(scope, assign->var, resultTy);
+    return ControlFlow::None;
 }
 
 ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatIf* ifStatement)
@@ -7346,6 +7365,14 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExpr* expr, std::
         result = check(scope, selfClass->classOf, std::nullopt, forceSingleton);
     else if (auto tryExpr = expr->as<AstExprTry>())
         result = check(scope, tryExpr);
+    else if (auto step = expr->as<AstExprOkStep>())
+        result = check(scope, step);
+    else if (auto test = expr->as<AstExprOkTest>())
+        result = check(scope, test);
+    else if (auto chain = expr->as<AstExprOkChain>())
+        result = check(scope, chain);
+    else if (auto coalesce = expr->as<AstExprOkCoalesce>())
+        result = check(scope, coalesce, expectedType);
     else if (auto err = expr->as<AstExprError>())
     {
         // Open question: Should we traverse into this?
@@ -8230,6 +8257,75 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTry* tryExpr)
     TypeId resultTy = arena->addType(PendingExpansionType{std::nullopt, result, {valueTy, errorTy}, {}});
     addConstraint(globalScope, tryExpr->location, TypeAliasExpansionConstraint{/* target */ resultTy});
     return Inference{resultTy};
+}
+
+TypeId ConstraintGenerator::refineOk(const ScopePtr& scope, const Location& location, TypeId ty, bool ok)
+{
+    const BuiltinTypeFunctions& functions = *builtinTypes->typeFunctions;
+    if (ok)
+    {
+        TypeId notNone = arena->addType(NegationType{builtinTypes->noneType});
+        TypeId something = createTypeFunctionInstance(functions.refineFunc, {ty, builtinTypes->notNilType, notNone}, {}, scope, location);
+        return createTypeFunctionInstance(functions.okpartFunc, {something}, {}, scope, location);
+    }
+
+    TypeId nothing = arena->addType(UnionType{{builtinTypes->nilType, builtinTypes->noneType}});
+    TypeId empty = createTypeFunctionInstance(functions.refineFunc, {ty, nothing}, {}, scope, location);
+    TypeId notOk = createTypeFunctionInstance(functions.notokpartFunc, {ty}, {}, scope, location);
+    return makeUnion({empty, notOk});
+}
+
+// Luwu ok operators: `x?` is x's ok part, and the chain around it can give the rest
+Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkStep* step)
+{
+    TypeId ty = check(scope, step->expr).ty;
+
+    if (!okChainFallbacks.empty())
+        okChainFallbacks.back().push_back(refineOk(scope, step->location, ty, /* ok= */ false));
+
+    return Inference{refineOk(scope, step->location, ty, /* ok= */ true)};
+}
+
+// Luwu ok operators: `x?` is a boolean. When it's true, x is its ok part, and otherwise the part that isn't ok.
+Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkTest* test)
+{
+    TypeId ty = check(scope, test->expr).ty;
+
+    TypeId okTy = refineOk(scope, test->location, ty, /* ok= */ true);
+    TypeId notOkTy = refineOk(scope, test->location, ty, /* ok= */ false);
+    RefinementId refinement = refinementArena.proposition(dfg->getRefinementKey(test->expr), okTy, notOkTy);
+    return Inference{builtinTypes->booleanType, refinement};
+}
+
+// Luwu ok operators: a chain is the type of its last step, or what any failed step gives
+Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkChain* chain)
+{
+    struct PopFallbacks
+    {
+        std::vector<std::vector<TypeId>>& stack;
+        ~PopFallbacks()
+        {
+            stack.pop_back();
+        }
+    };
+
+    okChainFallbacks.emplace_back();
+    PopFallbacks pop{okChainFallbacks};
+
+    TypeId ty = check(scope, chain->expr).ty;
+
+    std::vector<TypeId> options = std::move(okChainFallbacks.back());
+    options.insert(options.begin(), ty);
+    return Inference{makeUnion(std::move(options))};
+}
+
+// Luwu ok operators: `a ? b` is a's ok part, or b
+Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprOkCoalesce* coalesce, std::optional<TypeId> expectedType)
+{
+    TypeId leftTy = check(scope, coalesce->left).ty;
+    TypeId rightTy = check(scope, coalesce->right, expectedType).ty;
+
+    return Inference{makeUnion({refineOk(scope, coalesce->location, leftTy, /* ok= */ true), rightTy})};
 }
 
 Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprInstantiate* explicitTypeInstantiation)
