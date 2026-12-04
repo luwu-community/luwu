@@ -5,6 +5,7 @@
 #include "luaast.h"
 
 #include "Luau/Common.h"
+#include "Luau/Cst.h"
 #include "Luau/Parser.h"
 
 #include "lualib.h"
@@ -210,9 +211,10 @@ static void computelineoffsets(DocumentState& state)
 }
 
 /*
-** Attaching comments: a whole-line comment goes above the next statement or table item when nothing but whitespace and
-** other comments sits between them. Otherwise a comment trails the statement or item that ends before it on its line,
-** and one that does neither is attached to nothing.
+** Attaching comments: a whole-line comment goes above the next statement, table item, class member, table type property
+** or union member when nothing but whitespace and other comments sits between them. Otherwise a comment trails the one
+** that ends before it on its line, and one that does neither is attached to nothing. Type properties and union members
+** are targets because type definitions document each field and each stringleton there.
 */
 
 struct CommentTarget
@@ -221,10 +223,16 @@ struct CommentTarget
     Location location;
 };
 
-// Collects every statement in a block and every table item, keyed the way the builders key the objects for them
+// Collects every comment target (see above), keyed the way the builders key the objects for them
 struct TargetCollector : AstVisitor
 {
+    const CstNodeMap& cst;
     std::vector<CommentTarget> targets;
+
+    explicit TargetCollector(const CstNodeMap& cst)
+        : cst(cst)
+    {
+    }
 
     bool visit(AstStatBlock* block) override
     {
@@ -255,6 +263,40 @@ struct TargetCollector : AstVisitor
         {
             Location location = item.key ? Location(item.key->location, item.value->location) : item.value->location;
             targets.push_back({&item, location});
+        }
+        return true;
+    }
+
+    bool visit(AstTypeTable* table) override
+    {
+        for (const AstTableProp& prop : table->props)
+            targets.push_back({&prop, Location(prop.location, prop.type->location)});
+        if (table->indexer)
+            targets.push_back({table->indexer, table->indexer->location});
+        return true;
+    }
+
+    bool visit(AstStatDeclareExternType* declaration) override
+    {
+        for (const AstDeclaredExternTypeProperty& prop : declaration->props)
+            targets.push_back({&prop, prop.location});
+        return true;
+    }
+
+    // A member starts at the `|` written before it, so a comment above `| "Read"` goes above "Read"
+    bool visit(AstTypeUnion* type) override
+    {
+        CstNode* const* found = cst.find(type);
+        const CstTypeUnion* separators = found ? (*found)->as<CstTypeUnion>() : nullptr;
+        for (size_t i = 0; i < type->types.size; ++i)
+        {
+            AstType* member = type->types.data[i];
+            Location location = member->location;
+            if (separators && i == 0 && separators->leadingPosition.hasValue())
+                location.begin = separators->leadingPosition;
+            else if (separators && i > 0 && i - 1 < separators->separatorPositions.size)
+                location.begin = separators->separatorPositions.data[i - 1];
+            targets.push_back({member, location});
         }
         return true;
     }
@@ -300,7 +342,7 @@ static void attachcomments(DocumentState& state)
     if (comments.empty() || !state.result.root)
         return;
 
-    TargetCollector collector;
+    TargetCollector collector(state.result.cstNodeMap);
     state.result.root->visit(&collector);
 
     std::vector<CommentTarget> bybegin = collector.targets;
@@ -663,7 +705,6 @@ static void pushcomment(Builder& b, size_t index, const TValue* owner)
         size_t closing = prefixlength - 2;
         body = body.substr(0, body.size() >= closing ? body.size() - closing : 0);
     }
-
 
     lua_pushlstring(L, body.data(), body.size());
     setmember(L, object, kCommentTextSlot, L->top - 1);
