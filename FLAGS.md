@@ -104,7 +104,6 @@ upstream hasn't taken.
 | `LuwuTraits` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-09-29 | New | `traits` | Enables `trait` declarations with `implements` and `needs`, `expect` and `final` members, and member placement modifiers (needs `LuwuClasses`). |
 | `LuwuTypeFunctionMemoryLimitMb` | FInt = 256 | Analysis | Limit | Dev Chrysalis Dalal | 2026-10-19 |  | `helpful-type-functions` | Most memory, in MiB, that the user type function Lua state may allocate, with 0 meaning no limit (default 256). |
 | `LuwuTypeFunctionTimeLimitMs` | FInt = 2000 | Analysis | Limit | Dev Chrysalis Dalal | 2026-10-19 |  | `helpful-type-functions` | Longest time, in milliseconds, one user type function evaluation may run before it errors, with 0 meaning no limit (default 2000). |
-| `OptLuwuReflectUseAtoms` | FFlag | VM | Perf | cheesycod | 2026-08-27 |  | `ast` | Makes the `reflect` library install a `useratom` callback, so AST node field names resolve as atoms instead of by string comparison. |
 
 ## Upstream flags upstream still has (106)
 
