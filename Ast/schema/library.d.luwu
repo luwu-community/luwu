@@ -46,4 +46,7 @@ class type Comment
     --- the node the comment is attached to; nil when it sits between nodes
     public const owner: Node?
     public function location(self): (Location, Location)
+    --- The text's lines without the blank lines around them and without the indentation the other lines share, so
+    --- `--- read only` gives `{ "read only" }` and a `--[=[` block gives its lines as written inside it
+    public function lines(self): { string }
 end

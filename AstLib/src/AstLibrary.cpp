@@ -1297,6 +1297,57 @@ static int comment_location(lua_State* L)
     return pushlocation(L, library, *location);
 }
 
+static bool isblankline(const std::string& line)
+{
+    return line.find_first_not_of(" \t\r") == std::string::npos;
+}
+
+// `Comment:lines()`: the comment's text as lines, without the blank lines before and after them and without the
+// indentation the lines that aren't blank share. A blank line inside stays as "".
+static int comment_lines(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* comment = luaR_checknativeself(L, classof(library, extraclass(kExtraComment)), "lines");
+    const TValue* textvalue = &luaR_members(comment)[kCommentTextSlot];
+    std::string text = ttisstring(textvalue) ? std::string(svalue(textvalue), tsvalue(textvalue)->len) : std::string();
+
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (start <= text.size())
+    {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos)
+            end = text.size();
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+
+    size_t first = 0;
+    while (first < lines.size() && isblankline(lines[first]))
+        first++;
+    size_t last = lines.size();
+    while (last > first && isblankline(lines[last - 1]))
+        last--;
+
+    size_t indent = std::string::npos;
+    for (size_t i = first; i < last; ++i)
+    {
+        if (!isblankline(lines[i]))
+            indent = std::min(indent, lines[i].find_first_not_of(" \t"));
+    }
+
+    lua_createtable(L, int(last - first), 0);
+    for (size_t i = first; i < last; ++i)
+    {
+        if (isblankline(lines[i]))
+            lua_pushliteral(L, "");
+        else
+            lua_pushlstring(L, lines[i].data() + indent, lines[i].size() - indent);
+        lua_rawseti(L, -2, int(i - first + 1));
+    }
+    return 1;
+}
+
 static int syntaxerror_location(lua_State* L)
 {
     LibraryState* library = librarystate(L);
@@ -1568,6 +1619,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"document", NULL, kPrivate, NULL, false},
         {"origin", NULL, kPrivate, NULL, false},
         {"location", comment_location, 0, NULL, false},
+        {"lines", comment_lines, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraComment), luaR_newnativeclass(L, "Comment", kCommentMembers, membercount(kCommentMembers), NULL));
 

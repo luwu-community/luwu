@@ -488,20 +488,21 @@ export type Mode =
 
     const alias = doc.root.body:at(1)
     assert(alias is ast.TypeAlias)
-    const table = alias.value
-    assert(table is ast.TableType)
-    const readfile = table.props:at(1)
+    const fields = alias.value
+    assert(fields is ast.TableType)
+    const readfile = fields.props:at(1)
     assert(readfile.annotation:source() == "(path: string) -> string")
     const above = readfile.comments.above
     assert(#above == 2)
     assert(above[1].prefix == "--" and not above[1].isdoc)
     assert(above[2].prefix == "--[=[" and above[2].isdoc and above[2].text:contains("## Errors"))
     assert(above[2].owner == readfile)
+    assert(table.concat(above[2]:lines(), "|") == "Reads the file at `path`.||## Errors|- when it doesn't exist")
 
-    const writefile = table.props:at(2).comments
+    const writefile = fields.props:at(2).comments
     assert(#writefile.above == 2 and writefile.above[2].text == " Replaces what's there.")
-    assert(table.props:at(3).comments.after.text == " whether `path` exists")
-    assert(table.props:at(4).comments == nil)
+    assert(fields.props:at(3).comments.after.text == " whether `path` exists")
+    assert(fields.props:at(4).comments == nil)
 
     const mode = doc.root.body:at(2)
     assert(mode is ast.TypeAlias)
@@ -509,6 +510,8 @@ export type Mode =
     assert(union is ast.UnionType)
     const read = union.types:at(1).comments.above[1]
     assert(read.prefix == "---" and read.text == " read only")
+    const readlines = read:lines()
+    assert(#readlines == 1 and readlines[1] == "read only")
     const write = union.types:at(2).comments.above[1]
     assert(write.prefix == "--" and not write.isdoc)
 end
