@@ -5,6 +5,7 @@
 #include "Luau/BytecodeBuilder.h"
 #include "Luau/BytecodeUtils.h"
 #include "Luau/CollectionMethods.h"
+#include "Luau/IntegerBuiltins.h"
 #include "Luau/Common.h"
 #include "Luau/Parser.h"
 #include "Luau/InsertionOrderedMap.h"
@@ -60,7 +61,7 @@ LUAU_FASTINTVARIABLE(LuwuCompileEncouragedInlineLimit, 256)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
-LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAGVARIABLE(LuauCompileStringInterpTargetTop)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
@@ -183,14 +184,25 @@ static BytecodeBuilder::StringRef sref(AstArray<const char> data)
 // on each construction (a `= {}` default must hand out a *fresh* table), and keeps the closure.
 // Deliberately syntactic: this runs in ClassInitDefaultsVisitor, before constant folding, and only
 // needs to be a subset of what folding will later recognize (see getConstantIndex).
+// Luwu Integers (rfcs/integers.md): whether an integer literal, negated or not, is a constant that fits inline. A
+// bigint literal is built at load time, and negating an unsigned one raises.
+static bool isInlineIntegerConstant(AstExprConstantInteger* literal, bool negated)
+{
+    bool negatedUnsigned = negated && isUnsignedIntegerMode(IntegerMode(literal->mode));
+    return literal->parseResult != ConstantNumberParseResult::HeapInteger && !negatedUnsigned;
+}
+
 static bool isConstantClassDefault(AstExpr* expr)
 {
     while (AstExprGroup* group = expr->as<AstExprGroup>())
         expr = group->expr;
 
     if (expr->is<AstExprConstantNil>() || expr->is<AstExprConstantBool>() || expr->is<AstExprConstantNumber>() ||
-        expr->is<AstExprConstantInteger>() || expr->is<AstExprConstantString>())
+        expr->is<AstExprConstantString>())
         return true;
+
+    if (AstExprConstantInteger* literal = expr->as<AstExprConstantInteger>())
+        return isInlineIntegerConstant(literal, /* negated= */ false);
 
     // `-1` parses as a unary op over a literal. Numeric literals only: `-"5"` is a runtime string
     // coercion, and `-true` is a runtime error -- neither is a constant we can bake into the class.
@@ -201,7 +213,8 @@ static bool isConstantClassDefault(AstExpr* expr)
         while (AstExprGroup* group = operand->as<AstExprGroup>())
             operand = group->expr;
 
-        return operand->is<AstExprConstantNumber>() || operand->is<AstExprConstantInteger>();
+        AstExprConstantInteger* literal = operand->as<AstExprConstantInteger>();
+        return operand->is<AstExprConstantNumber>() || (literal && isInlineIntegerConstant(literal, /* negated= */ true));
     }
 
     return false;
@@ -963,6 +976,10 @@ struct Compiler
         if (FFlag::LuwuClasses && !expr->self && isKnownClassExpr(expr->func))
             return false;
 
+        // Luwu Integers (rfcs/integers.md): a bit method of an integer returns one value
+        if (FFlag::DebugLuwuIntegers && integerBitMethod(expr))
+            return false;
+
         // handles builtin calls that can't be constant-folded but are known to return one value
         // note: optimizationLevel check is technically redundant but it's important that we never optimize based on builtins in O1
         if (options.optimizationLevel >= 2)
@@ -1193,6 +1210,10 @@ struct Compiler
 
         for (size_t i = 0; i < expr->args.size; ++i)
         {
+            // Luwu Integers (rfcs/integers.md): a cast's mode is loaded by the import native code reads it from
+            bool castMode = bfid == LBF_INTEGER_CAST && i == 1 && opc != LOP_FASTCALL2K;
+            bool modeImported = castMode && compileIntegerModeImport(expr->args.data[i], uint8_t(regs + 1 + i));
+
             if (i > 0 && opc == LOP_FASTCALL2K)
             {
                 int32_t cid = getConstantIndex(expr->args.data[i]);
@@ -1200,6 +1221,10 @@ struct Compiler
                     CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
 
                 args[i] = cid;
+            }
+            else if (modeImported)
+            {
+                args[i] = uint8_t(regs + 1 + i);
             }
             else if (int reg = getExprLocalReg(expr->args.data[i]); reg >= 0)
             {
@@ -4731,6 +4756,20 @@ struct Compiler
         return argsFit ? collectionMethod->bfid : -1;
     }
 
+    // Luwu Integers (rfcs/integers.md): the builtin to try first for `i:name(...)` when `name` is a bit method of integers
+    // taking the call's argument count (Luau/IntegerBuiltins.h), or -1
+    int integerMethodBuiltin(AstExprCall* expr)
+    {
+        AstExprIndexName* method = expr->func->as<AstExprIndexName>();
+        if (!FFlag::DebugLuwuIntegers || !method || method->qualifiedTrait || method->selfQualified)
+            return -1;
+
+        const IntegerBitBuiltin* bits = findIntegerBitBuiltin(method->index.value);
+        bool argsFit = bits && int(expr->args.size) >= bits->minArgs && int(expr->args.size) <= bits->maxArgs &&
+                       (expr->args.size == 0 || !isExprMultRet(expr->args.data[expr->args.size - 1]));
+        return argsFit ? bits->bfid : -1;
+    }
+
     // `x:name(...)` as the fastcall of the builtin `bfid`, with the method call as its fallback. The builtin runs only for
     // the receivers it was made for, so anything else reaches the NAMECALL and runs its own `name`. The fastcall reads its
     // operands from the registers it names, since the receiver isn't in the call's first argument register until NAMECALL
@@ -4982,6 +5021,8 @@ struct Compiler
         if (options.optimizationLevel >= 1 && expr->self)
         {
             if (int methodBfid = collectionMethodBuiltin(expr); methodBfid >= 0)
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+            if (int methodBfid = integerMethodBuiltin(expr); methodBfid >= 0)
                 return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
         }
 
@@ -7422,6 +7463,9 @@ struct Compiler
         // one, and whether the local was proven a string before it
         bool stringProof = false;
         bool previousString = false;
+        // Luwu Integers (rfcs/integers.md): an `assert(type(x) == "integer")` proof, which displaced `previousInteger`
+        bool integer = false;
+        bool previousInteger = false;
     };
 
     void noteAssertProof(AstStat* stat, const AstArray<AstStat*>& body, size_t index, std::vector<AssertProof>& proofs)
@@ -7439,6 +7483,15 @@ struct Compiler
             proofs.push_back({stringLocal, nullptr, /* stringProof= */ true, isStringProvenLocal(stringLocal)});
             stringProvenLocals[stringLocal] = true;
         }
+        else if (matchAssertIntegerProof(stat, body, index, local))
+        {
+            AssertProof proof;
+            proof.local = local;
+            proof.integer = true;
+            proof.previousInteger = isIntegerProvenLocal(local);
+            proofs.push_back(proof);
+            integerProvenLocals[local] = true;
+        }
     }
 
     void restoreAssertProofs(std::vector<AssertProof>& proofs)
@@ -7450,6 +7503,8 @@ struct Compiler
 
             if (proof.stringProof)
                 stringProvenLocals[proof.local] = proof.previousString;
+            else if (proof.integer)
+                integerProvenLocals[proof.local] = proof.previousInteger;
             else
                 isinstanceProvenLocals[proof.local] = proof.previous;
         }
@@ -7692,6 +7747,327 @@ struct Compiler
         return decl;
     }
 
+    bool isIntegerProvenLocal(AstLocal* local)
+    {
+        const bool* proven = integerProvenLocals.find(local);
+        return proven && *proven;
+    }
+
+    static bool isIntegerArithmetic(AstExprBinary::Op op)
+    {
+        switch (op)
+        {
+        case AstExprBinary::Add:
+        case AstExprBinary::Sub:
+        case AstExprBinary::Mul:
+        case AstExprBinary::Div:
+        case AstExprBinary::FloorDiv:
+        case AstExprBinary::Mod:
+        case AstExprBinary::Pow:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // Luwu Integers (rfcs/integers.md): whether `node` gives one integer whenever it gives a value. Integer constants do,
+    // and so do locals that hold integers, arithmetic on two integers, `integer.cast` and every bit function of `integer`
+    // but `btest`. Arithmetic that mixes an integer with anything else raises. Like builtin folding, this assumes the
+    // libraries aren't replaced, so only O2 uses it.
+    bool isIntegerExpr(AstExpr* node)
+    {
+        while (AstExprGroup* group = node->as<AstExprGroup>())
+            node = group->expr;
+
+        if (isConstantInteger(node))
+            return true;
+
+        if (AstExprLocal* le = node->as<AstExprLocal>())
+        {
+            const bool* holds = integerLocals.find(le->local);
+            return (holds && *holds) || (!le->upvalue && isIntegerProvenLocal(le->local));
+        }
+
+        if (AstExprUnary* unary = node->as<AstExprUnary>())
+            return unary->op == AstExprUnary::Op::Minus && isIntegerExpr(unary->expr);
+
+        if (AstExprBinary* binary = node->as<AstExprBinary>())
+            return isIntegerArithmetic(binary->op) && isIntegerExpr(binary->left) && isIntegerExpr(binary->right);
+
+        AstExprCall* call = node->as<AstExprCall>();
+        if (!call)
+            return false;
+
+        if (call->self)
+        {
+            const IntegerBitBuiltin* bits = integerBitMethod(call);
+            return bits && bits->bfid != LBF_INTEGER_BTEST;
+        }
+
+        const int* bfid = builtins.find(call);
+        if (!bfid)
+            return false;
+
+        bool bitFunction = *bfid >= LBF_INTEGER_BAND && *bfid <= LBF_INTEGER_BSWAP && *bfid != LBF_INTEGER_BTEST;
+        return bitFunction || *bfid == LBF_INTEGER_CAST;
+    }
+
+    // Luwu Integers (rfcs/integers.md): the bit method `call` runs when its receiver is an integer, or null. An integer's
+    // methods are the `integer` library's functions, which return one value.
+    const IntegerBitBuiltin* integerBitMethod(AstExprCall* call)
+    {
+        AstExprIndexName* method = call->func->as<AstExprIndexName>();
+        if (!call->self || !method || method->qualifiedTrait || method->selfQualified)
+            return nullptr;
+
+        const IntegerBitBuiltin* bits = findIntegerBitBuiltin(method->index.value);
+        return bits && isIntegerExpr(method->expr) ? bits : nullptr;
+    }
+
+    // Luwu Integers (rfcs/integers.md): a write to a local. `value` is null for a write this analysis can't follow: a target
+    // past the last value, `function x() end`, or a local inside a target that isn't a plain local or an index.
+    struct IntegerWrite
+    {
+        AstLocal* local = nullptr;
+        AstExpr* value = nullptr;
+        // the operator of `x op= value`
+        AstExprBinary::Op op = AstExprBinary::Add;
+        bool compound = false;
+    };
+
+    struct IntegerWriteVisitor : AssignmentVisitor
+    {
+        std::vector<IntegerWrite>& writes;
+
+        explicit IntegerWriteVisitor(std::vector<IntegerWrite>& writes)
+            : writes(writes)
+        {
+        }
+
+        struct TargetLocals : AstVisitor
+        {
+            std::vector<IntegerWrite>& writes;
+
+            explicit TargetLocals(std::vector<IntegerWrite>& writes)
+                : writes(writes)
+            {
+            }
+
+            bool visit(AstExprLocal* node) override
+            {
+                writes.push_back({node->local});
+                return false;
+            }
+        };
+
+        void assign(AstExpr* var) override
+        {
+            if (AstExprLocal* le = var->as<AstExprLocal>())
+            {
+                writes.push_back({le->local});
+                return;
+            }
+
+            if (!var->is<AstExprIndexName>() && !var->is<AstExprIndexExpr>() && !var->is<AstExprGlobal>())
+            {
+                TargetLocals targetLocals(writes);
+                var->visit(&targetLocals);
+            }
+
+            var->visit(this);
+        }
+
+        bool visit(AstStatAssign* node) override
+        {
+            for (size_t i = 0; i < node->vars.size; ++i)
+            {
+                AstExprLocal* le = node->vars.data[i]->as<AstExprLocal>();
+                if (le && i < node->values.size)
+                    writes.push_back({le->local, node->values.data[i]});
+                else
+                    assign(node->vars.data[i]);
+            }
+
+            for (AstExpr* value : node->values)
+                value->visit(this);
+
+            return false;
+        }
+
+        bool visit(AstStatCompoundAssign* node) override
+        {
+            if (AstExprLocal* le = node->var->as<AstExprLocal>())
+                writes.push_back({le->local, node->value, node->op, true});
+            else
+                assign(node->var);
+
+            node->value->visit(this);
+            return false;
+        }
+    };
+
+    bool isIntegerWrite(const IntegerWrite& write)
+    {
+        bool arithmetic = !write.compound || isIntegerArithmetic(write.op);
+        return write.value && arithmetic && isIntegerExpr(write.value);
+    }
+
+    // Luwu Integers (rfcs/integers.md): finds the locals that hold an integer from their declaration on. Every local
+    // declared with a value starts out as one. Then a local drops out when its initial value or a write to it might not
+    // be an integer, until a pass drops none. Each local left only ever gets integers computed from integers.
+    void findIntegerLocals(AstNode* root)
+    {
+        std::vector<IntegerWrite> writes;
+        IntegerWriteVisitor visitor(writes);
+        root->visit(&visitor);
+
+        for (auto& [local, variable] : variables)
+        {
+            if (variable.init)
+                integerLocals[local] = true;
+        }
+
+        for (const IntegerWrite& write : writes)
+        {
+            if (!write.value)
+                integerLocals[write.local] = false;
+        }
+
+        // A chain of locals each set from the previous one takes a pass per link, so a long one gives up instead
+        const int kMaxPasses = 16;
+        bool dropped = true;
+        for (int pass = 0; dropped; ++pass)
+        {
+            if (pass == kMaxPasses)
+            {
+                integerLocals.clear();
+                return;
+            }
+
+            dropped = false;
+            for (auto& [local, holds] : integerLocals)
+            {
+                if (holds && !isIntegerExpr(variables.find(local)->init))
+                {
+                    holds = false;
+                    dropped = true;
+                }
+            }
+
+            for (const IntegerWrite& write : writes)
+            {
+                bool* holds = integerLocals.find(write.local);
+                if (holds && *holds && !isIntegerWrite(write))
+                {
+                    *holds = false;
+                    dropped = true;
+                }
+            }
+        }
+    }
+
+    // Luwu Integers (rfcs/integers.md): the value `expr` checks is an integer when `expr` is `type(value) == "integer"` with
+    // the builtin `type`, or null
+    AstExpr* integerTestedValue(AstExpr* expr)
+    {
+        AstExprBinary* compare = expr->as<AstExprBinary>();
+        if (!compare || compare->op != AstExprBinary::CompareEq)
+            return nullptr;
+
+        AstExprCall* call = compare->left->as<AstExprCall>();
+        AstExprConstantString* name = compare->right->as<AstExprConstantString>();
+        if (!call)
+        {
+            call = compare->right->as<AstExprCall>();
+            name = compare->left->as<AstExprConstantString>();
+        }
+
+        const int* bfid = call ? builtins.find(call) : nullptr;
+        if (!bfid || *bfid != LBF_TYPE || call->args.size != 1 || !name)
+            return nullptr;
+
+        if (std::string_view(name->value.data, name->value.size) != "integer")
+            return nullptr;
+
+        return call->args.data[0];
+    }
+
+    // Luwu Integers (rfcs/integers.md): the local `expr` proves holds an integer (integerTestedValue) when it's a local of
+    // this frame, or null
+    AstLocal* matchIntegerTypeTest(AstExpr* expr)
+    {
+        if (!FFlag::DebugLuwuIntegers || options.optimizationLevel < 2 || !currentFunction)
+            return nullptr;
+
+        while (AstExprGroup* group = expr->as<AstExprGroup>())
+            expr = group->expr;
+
+        AstExpr* value = integerTestedValue(expr);
+        if (!value)
+            return nullptr;
+
+        while (AstExprGroup* group = value->as<AstExprGroup>())
+            value = group->expr;
+
+        // a write from a nested function can run at any point, so no region proves anything about the local
+        AstExprLocal* le = value->as<AstExprLocal>();
+        if (!isFrameLocal(le))
+            return nullptr;
+
+        if (Variable* v = variables.find(le->local); v && v->writtenByNestedFunction)
+            return nullptr;
+
+        return le->local;
+    }
+
+    // Luwu Integers (rfcs/integers.md): whether every write to `local` in `statements` gives an integer when `local` holds
+    // one as they start. Unlike a class proof, a write that keeps the local an integer leaves the proof standing, so
+    // `x = x:bxor(x:lshift(13))` in a loop doesn't end it.
+    bool writesKeepInteger(AstStat* const* statements, size_t count, AstLocal* local)
+    {
+        std::vector<IntegerWrite> writes;
+        IntegerWriteVisitor visitor(writes);
+        for (size_t i = 0; i < count; ++i)
+            statements[i]->visit(&visitor);
+
+        bool previous = isIntegerProvenLocal(local);
+        integerProvenLocals[local] = true;
+
+        bool keeps = true;
+        for (const IntegerWrite& write : writes)
+        {
+            if (write.local == local && !isIntegerWrite(write))
+            {
+                keeps = false;
+                break;
+            }
+        }
+
+        integerProvenLocals[local] = previous;
+        return keeps;
+    }
+
+    // Luwu Integers (rfcs/integers.md): `if type(x) == "integer" then` proves `x` for its then-branch
+    AstLocal* matchIntegerProvenLocal(AstExpr* condition, AstStat* thenBody)
+    {
+        AstLocal* local = matchIntegerTypeTest(condition);
+        return local && writesKeepInteger(&thenBody, 1, local) ? local : nullptr;
+    }
+
+    // Luwu Integers (rfcs/integers.md): `assert(type(x) == "integer")` with the builtin `assert` proves `x` for the rest of
+    // the block
+    bool matchAssertIntegerProof(AstStat* stat, const AstArray<AstStat*>& body, size_t index, AstLocal*& local)
+    {
+        AstStatExpr* statExpr = stat->as<AstStatExpr>();
+        AstExprCall* call = statExpr ? statExpr->expr->as<AstExprCall>() : nullptr;
+        const int* bfid = call ? builtins.find(call) : nullptr;
+        if (!bfid || *bfid != LBF_ASSERT || call->args.size == 0)
+            return false;
+
+        local = matchIntegerTypeTest(call->args.data[0]);
+        return local && writesKeepInteger(body.data + index + 1, body.size - index - 1, local);
+    }
+
     size_t compileCompareJump(AstExprBinary* expr, bool not_ = false)
     {
         RegScope rs(this);
@@ -7709,7 +8085,7 @@ struct Compiler
         }
 
         // disable fast path for vectors and integers because supporting it would require a new opcode
-        if (operandIsConstant && (isConstantVector(right) || (FFlag::LuauIntegerType2 && isConstantInteger(right))))
+        if (operandIsConstant && (isConstantVector(right) || (FFlag::DebugLuwuIntegers && isConstantInteger(right))))
             operandIsConstant = false;
 
         uint8_t rl = compileExprAuto(left, rs);
@@ -7789,7 +8165,10 @@ struct Compiler
             return bytecode.addConstantNumber(negate ? -n->value : n->value);
 
         if (AstExprConstantInteger* i = expr->as<AstExprConstantInteger>())
-            return bytecode.addConstantInteger(negate ? int64_t(~uint64_t(i->value) + 1) : i->value);
+        {
+            IntegerMode mode = IntegerMode(i->mode);
+            return bytecode.addConstantInteger(negate ? wrapIntegerToMode(int64_t(0 - uint64_t(i->value)), mode) : i->value, mode);
+        }
 
         if (AstExprConstantString* str = expr->as<AstExprConstantString>())
             return bytecode.addConstantString(sref(str->value));
@@ -7822,7 +8201,7 @@ struct Compiler
             break;
 
         case Constant::Type_Integer:
-            cid = bytecode.addConstantInteger(c->valueInteger64);
+            cid = bytecode.addConstantInteger(c->valueInteger64, c->mode);
             break;
 
         case Constant::Type_Vectorf:
@@ -8094,11 +8473,14 @@ struct Compiler
     {
         RegScope rs(this);
 
-        // Special case for integer constants, like -1000000000i
+        // Special case for integer constants, like -1000000000int. Luwu Integers (rfcs/integers.md): a bigint literal and
+        // an unsigned one are negated at runtime, which grows or raises.
         AstExprConstantInteger* cint = expr->expr->as<AstExprConstantInteger>();
-        if (FFlag::LuauIntegerType2 && (expr->op == AstExprUnary::Op::Minus) && (cint != nullptr))
+        bool negatedInteger = expr->op == AstExprUnary::Op::Minus && cint && isInlineIntegerConstant(cint, /* negated= */ true);
+        if (negatedInteger)
         {
-            int32_t cid = bytecode.addConstantInteger((int64_t)(~(uint64_t)cint->value + 1));
+            IntegerMode mode = IntegerMode(cint->mode);
+            int32_t cid = bytecode.addConstantInteger(wrapIntegerToMode(int64_t(0 - uint64_t(cint->value)), mode), mode);
             if (cid < 0)
                 CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
 
@@ -9707,6 +10089,67 @@ struct Compiler
         return options.optimizationLevel >= 1 && getGlobalState(globals, expr->name) != Global::Written;
     }
 
+    // Luwu Integers (rfcs/integers.md): the mode `expr` names when it's one of the `integer` library's modes: `integer.u8`,
+    // or an unwritten local holding it (`const .{u8} = integer`)
+    std::optional<IntegerMode> integerModeNamedBy(AstExpr* expr)
+    {
+        if (!FFlag::DebugLuwuIntegers)
+            return std::nullopt;
+
+        AstExprIndexName* field = initialValueOf(expr)->as<AstExprIndexName>();
+        if (!field)
+            return std::nullopt;
+
+        AstExprGlobal* library = initialValueOf(field->expr)->as<AstExprGlobal>();
+        if (!library || library->name != "integer" || !canImportChain(library))
+            return std::nullopt;
+
+        if (field->index == "dynamic")
+            return IntegerMode_Dynamic;
+
+        for (int mode = IntegerMode_I8; mode <= IntegerMode_U64; mode++)
+        {
+            if (field->index == integerModeSuffix(IntegerMode(mode)))
+                return IntegerMode(mode);
+        }
+        return std::nullopt;
+    }
+
+    // Luwu Integers (rfcs/integers.md): what `expr` holds when it's a local nothing writes, followed through such locals
+    AstExpr* initialValueOf(AstExpr* expr)
+    {
+        // a local's initializer can't name the local itself, but a bound keeps a malformed chain from looping
+        constexpr int kMaxLocals = 16;
+        for (int i = 0; i < kMaxLocals; ++i)
+        {
+            while (AstExprGroup* group = expr->as<AstExprGroup>())
+                expr = group->expr;
+
+            AstExprLocal* local = expr->as<AstExprLocal>();
+            const Variable* variable = local ? variables.find(local->local) : nullptr;
+            if (!variable || variable->written || !variable->init)
+                return expr;
+
+            expr = variable->init;
+        }
+        return expr;
+    }
+
+    // Luwu Integers (rfcs/integers.md): compiles the mode `expr` names as `integer.<mode>` into `target` and returns true,
+    // when it names one. Native code reads the mode from that import (translateBuiltinIntegerCast).
+    bool compileIntegerModeImport(AstExpr* expr, uint8_t target)
+    {
+        std::optional<IntegerMode> mode = integerModeNamedBy(expr);
+        if (!mode)
+            return false;
+
+        const char* field = *mode == IntegerMode_Dynamic ? "dynamic" : integerModeSuffix(*mode);
+        AstExprGlobal library(expr->location, names.getOrAdd("integer"));
+        AstExprIndexName import(expr->location, &library, names.getOrAdd(field), expr->location, expr->location.begin, '.');
+        compileExprTempTop(&import, target);
+        return true;
+    }
+
     bool canImportChain(AstExprGlobal* expr)
     {
         return options.optimizationLevel >= 1 && getGlobalState(globals, expr->name) == Global::Default;
@@ -10035,7 +10478,7 @@ struct Compiler
         {
             int64_t l = cv->valueInteger64;
 
-            int32_t cid = bytecode.addConstantInteger(l);
+            int32_t cid = bytecode.addConstantInteger(l, cv->mode);
             if (cid < 0)
                 CompileError::raise(node->location, "Exceeded constant limit; simplify the code to compile");
 
@@ -10116,11 +10559,21 @@ struct Compiler
         }
         else if (AstExprConstantInteger* expr = node->as<AstExprConstantInteger>())
         {
-            int32_t cid = bytecode.addConstantInteger(expr->value);
-            if (cid < 0)
-                CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+            if (expr->parseResult == ConstantNumberParseResult::HeapInteger)
+            {
+                int32_t cid = bytecode.addConstantIntegerHeap({expr->stringValue, strlen(expr->stringValue)}, expr->mode);
+                if (cid < 0)
+                    CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
+                emitLoadK(target, cid);
+            }
+            else
+            {
+                int32_t cid = bytecode.addConstantInteger(expr->value, expr->mode);
+                if (cid < 0)
+                    CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
 
-            emitLoadK(target, cid);
+                emitLoadK(target, cid);
+            }
         }
         else if (AstExprConstantString* expr = node->as<AstExprConstantString>())
         {
@@ -10851,6 +11304,13 @@ struct Compiler
             stringProvenLocals[stringLocal] = true;
         }
 
+        // Luwu Integers (rfcs/integers.md): the then-branch of `if type(x) == "integer"` knows `x` holds an integer, so
+        // bit methods called on it return one value (isExprMultRet)
+        AstLocal* integerLocal = matchIntegerProvenLocal(stat->condition, stat->thenbody);
+        bool previousInteger = integerLocal && isIntegerProvenLocal(integerLocal);
+        if (integerLocal)
+            integerProvenLocals[integerLocal] = true;
+
         compileProvenBranch(
             stat->condition,
             stat->thenbody,
@@ -10862,6 +11322,9 @@ struct Compiler
 
         if (stringLocal)
             stringProvenLocals[stringLocal] = previousString;
+
+        if (integerLocal)
+            integerProvenLocals[integerLocal] = previousInteger;
 
         if (stat->elsebody && elseJump.size() > 0)
         {
@@ -14049,6 +14512,11 @@ struct Compiler
     // (see stringMethodAsFunctionCall), and the arena those calls are built in
     DenseHashMap<AstExprCall*, AstExprCall*> stringMethodCalls{nullptr};
     Allocator synthesizedNodes;
+    // Luwu Integers (rfcs/integers.md): locals that the enclosing `if type(x) == "integer"` branch or a preceding `assert`
+    // proves to hold integers (see matchIntegerTypeTest). False means "not proven".
+    DenseHashMap<AstLocal*, bool> integerProvenLocals{nullptr};
+    // Luwu Integers (rfcs/integers.md): locals that hold an integer from their declaration on (findIntegerLocals)
+    DenseHashMap<AstLocal*, bool> integerLocals{nullptr};
     // Classes that declare at least one private member. Their methods inline into outside code only when
     // classInlinedBodyKeepsPrivateAccess holds (see tryResolveMethodCall).
     DenseHashSet<AstStatClass*> classesWithPrivateMembers{nullptr};
@@ -14389,6 +14857,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     {
         Compiler::CallSiteVisitor callSiteVisitor(&compiler);
         root->visit(&callSiteVisitor);
+
+        // Luwu Integers (rfcs/integers.md): needs `variables`, `builtins` and `constants`
+        if (FFlag::DebugLuwuIntegers)
+            compiler.findIntegerLocals(root);
     }
 
     if (const char* const* ptr = options.userdataTypes)
