@@ -423,7 +423,6 @@ class type OrderedMap<K, V>
 end
 
 class type Groups<T>
-    public function __init(self, container: Vec<T> | VecDeque<T>, size: number, fill: boolean?)
     public function __iter(self): ((Groups<T>, number?) -> (number?, ...T), Groups<T>, nil)
 end
 
@@ -530,7 +529,6 @@ declare collections: {
     OrderedMap: class<OrderedMap>,
     Vec: class<Vec>,
     VecDeque: class<VecDeque>,
-    Groups: class<Groups>,
 }
 
 declare extern type PrimitiveType with

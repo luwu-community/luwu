@@ -658,7 +658,6 @@ static const std::pair<const char*, const char*> kCollectionsTypeofNames[] = {
     {"orderedmap", "OrderedMap"},
     {"vec", "Vec"},
     {"vecdeque", "VecDeque"},
-    {"groups", "Groups"},
 };
 
 bool isBuiltinClassTypeofName(const std::string& name)
@@ -938,7 +937,12 @@ static void registerBuiltinModule(
         frontend.loadDefinitionFile(globals, library, source, "@luau", /* captureComments */ false, typeCheckForAutocomplete);
     LUAU_ASSERT(result.success);
 
-    globals.globalScope->importedTypeBindings[name] = library->exportedTypeBindings;
+    // Luwu collections: `Groups` is what `v:groups(n)` gives, and it stays unnameable until loops are values (`loop`)
+    std::unordered_map<Name, TypeFun> exported = library->exportedTypeBindings;
+    if (name == "collections")
+        exported.erase("Groups");
+
+    globals.globalScope->importedTypeBindings[name] = std::move(exported);
     globals.globalScope->importedModules[name] = "@luau/" + name;
     for (const auto& [symbol, binding] : library->bindings)
         globals.globalScope->bindings[symbol] = binding;

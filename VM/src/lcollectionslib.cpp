@@ -3541,36 +3541,23 @@ static int containermethod(lua_State* L)
 // group's first entry and then its entries. A container that doesn't split into whole groups raises when the loop
 // starts, unless `v:groups(n, true)` asked for the last group to be filled with nil. luaR_collectionprep loops over it
 // without a call.
+//
+// The class is an implementation detail of `groups()` until loops are values (`loop`): the collections library doesn't
+// export it, nothing can construct it, `typeof` gives "object" for it and it's opaque (class.fields raises).
 
 static LuauObject* checkgroups(lua_State* L, const char* method)
 {
     return luaR_checknativeself(L, builtinclass(L, LUWU_BUILTIN_GROUPS), method);
 }
 
-// `Groups(container, n, fill)`, which `v:groups(n, fill)` calls: `container` is a `Vec` or `VecDeque`, and `n` a whole
-// number from 1 on. With `fill`, a last group the container can't fill gets nil for its missing entries; without it, the
-// loop raises.
+// Calling the class (which `class.of(v:groups(2))` gives) raises: only `groups()` makes a Groups
 static int groupsinit(lua_State* L)
 {
-    LuauObject* groups = objectvalue(L->base);
-    const TValue* container = L->base + 1;
-    bool iscontainer = lua_gettop(L) >= 2 && ttisobject(container) && (objectvalue(container)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
-    if (!iscontainer)
-        raiseunexpectedtype(L, "Groups", "container", lua_gettop(L) >= 2 ? container : luaO_nilobject, "Vec or VecDeque");
-
-    double size = luaL_checknumber(L, 3);
-    if (size != floor(size) || size < 1 || size > double(kMaxEntries))
-        raiseoutofrange(L, "Groups", "size", size, 1, double(kMaxEntries));
-
-    setfield(L, groups, kGroupsContainer, container);
-    setfield(L, groups, kGroupsSize, L->base + 2);
-    TValue fill;
-    setbvalue(&fill, lua_toboolean(L, 4));
-    setfield(L, groups, kGroupsFill, &fill);
-    return 0;
+    luaL_error(L, "Use 'v:groups(n)' to loop over a Vec or VecDeque n entries at a time; this class can't be constructed");
 }
 
-// `v:groups(n, fill)`
+// `v:groups(n, fill)`: `n` is a whole number from 1 on. With `fill`, a last group the container can't fill gets nil for
+// its missing entries; without it, the loop raises.
 static int containergroups(lua_State* L, LuauObject* container)
 {
     double size = luaL_checknumber(L, 2);
@@ -3580,11 +3567,19 @@ static int containergroups(lua_State* L, LuauObject* container)
         runningfunction(L, functionname, sizeof(functionname));
         raiseoutofrange(L, functionname, "size", size, 1, double(kMaxEntries));
     }
-    lua_settop(L, 3);
-    setclassvalue(L, L->top, builtinclass(L, LUWU_BUILTIN_GROUPS));
-    incr_top(L);
-    lua_insert(L, 1);
-    lua_call(L, 3, 1);
+    TValue fill;
+    setbvalue(&fill, lua_toboolean(L, 3));
+
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    luaD_checkstack(L, 1);
+    LuauObject* groups = luaR_newobject(L, builtinclass(L, LUWU_BUILTIN_GROUPS));
+    setobjectvalue(L, L->top, groups);
+    L->top++;
+
+    setfield(L, groups, kGroupsContainer, L->base);
+    setfield(L, groups, kGroupsSize, L->base + 1);
+    setfield(L, groups, kGroupsFill, &fill);
     return 1;
 }
 
@@ -4495,13 +4490,24 @@ static void addclass(
     lua_setfield(L, -2, name);
 }
 
+// Builds a builtin class the library uses without exporting it. `typeof` gives "object" for its objects, and it's
+// opaque.
+template<size_t N>
+static void addinternalclass(lua_State* L, LuwuBuiltinClass kind, const char* name, const luaR_NativeMember (&members)[N], lua_CFunction init)
+{
+    LuauClass* classdef = luaR_newnativeclass(L, name, members, int(N), init);
+    classdef->isopaque = true;
+    L->global->builtinclasses[kind] = classdef;
+    lua_pop(L, 1);
+}
+
 int luaopen_collections(lua_State* L)
 {
     lua_createtable(L, 0, 3);
     addclass(L, LUWU_BUILTIN_ORDEREDMAP, "OrderedMap", "orderedmap", kOrderedMapMembers, orderedmapinit, OM_COUNT);
     addclass(L, LUWU_BUILTIN_VEC, "Vec", "vec", kVecMembers, vecinit);
     addclass(L, LUWU_BUILTIN_VECDEQUE, "VecDeque", "vecdeque", kVecDequeMembers, vecdequeinit);
-    addclass(L, LUWU_BUILTIN_GROUPS, "Groups", "groups", kGroupsMembers, groupsinit);
+    addinternalclass(L, LUWU_BUILTIN_GROUPS, "Groups", kGroupsMembers, groupsinit);
 
     // `types`, the values `v.type` compares with
     lua_createtable(L, 0, int(sizeof(kPrimitiveTypeNames) / sizeof(kPrimitiveTypeNames[0])));
