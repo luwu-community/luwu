@@ -114,9 +114,9 @@ class type NodeList<T>
 end
 
 
-export type BinaryOp = "add" | "sub" | "mul" | "div" | "floordiv" | "mod" | "pow" | "concat" | "ne" | "eq" | "lt" | "le" | "gt" | "ge" | "and" | "or"
+export type BinaryOp = "add" | "sub" | "mul" | "div" | "idiv" | "mod" | "pow" | "concat" | "ne" | "eq" | "lt" | "le" | "gt" | "ge" | "and" | "or"
 
-export type UnaryOp = "not" | "minus" | "len"
+export type UnaryOp = "not" | "unm" | "len"
 
 export type PropertyAccess = "read" | "write" | "readwrite"
 
@@ -334,6 +334,8 @@ class type CompoundAssignment implements Stat
     public op: BinaryOp
     public target: Expr
     public value: Expr
+    --- whether `name` is one of the operators `op` can be: `isop("add")`
+    public static function isop(name: string): boolean
 end
 
 --- `local function f() end`, `const function f() end`
@@ -459,12 +461,16 @@ class type Binary implements Expr
     public op: BinaryOp
     public left: Expr
     public right: Expr
+    --- whether `name` is one of the operators `op` can be: `isop("add")`
+    public static function isop(name: string): boolean
 end
 
 --- `not a`, `-a`, `#a`
 class type Unary implements Expr
     public op: UnaryOp
     public operand: Expr
+    --- whether `name` is one of the operators `op` can be: `isop("add")`
+    public static function isop(name: string): boolean
 end
 
 --- `(expr)`
@@ -603,6 +609,8 @@ end
 class type Integer implements Literal
     --- the literal as written, which keeps every bit of a 64-bit value
     public text: string
+    --- the suffix as written: `i` in upstream's `7i`, `int`, `u8`, `i64`
+    public suffix: string
     --- the value as a number, which loses precision past 2^53
     public value: number
     public mode: IntegerMode
@@ -796,6 +804,8 @@ class type Give implements Exit
     public key: Expr?
     --- the operator of `give [k] += v`
     public op: BinaryOp?
+    --- whether `name` is one of the operators `op` can be: `isop("add")`
+    public static function isop(name: string): boolean
 end
 
 --- `match` as a statement: its arms run blocks
@@ -896,6 +906,8 @@ class type ComprehensionItem implements Node
     public value: Expr
     --- the operator of `give [k] += v`
     public op: BinaryOp?
+    --- whether `name` is one of the operators `op` can be: `isop("add")`
+    public static function isop(name: string): boolean
 end
 
 --- `x?`: true when `x` is ok, or a step of a chain, `a?.b`, that skips the rest of the chain when it isn't

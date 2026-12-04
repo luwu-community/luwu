@@ -116,6 +116,10 @@ const function class_declaration(model: schema.Schema, node_class: schema.NodeCl
         give line
     }
     const methods = method_lines(node_class.signatures)
+    if model:openum(node_class) then
+        table.insert(methods, "    --- whether `name` is one of the operators `op` can be: `isop(\"add\")`")
+        table.insert(methods, "    public static function isop(name: string): boolean")
+    end
     -- appends the field and method lines after the header
     table.move(declared, 1, #declared, #lines + 1, lines)
     table.move(methods, 1, #methods, #lines + 1, lines)

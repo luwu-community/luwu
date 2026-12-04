@@ -73,6 +73,7 @@ void loopbody(Builder& b, AstStatBlock* body, AstStatIf* whenGuard);
 // Literals and errors
 void quotestyle(Builder& b, AstExprConstantString* node, AstExprConstantString::QuoteStyle style);
 void integertext(Builder& b, AstExprConstantInteger* node, const char* text);
+void integersuffix(Builder& b, AstExprConstantInteger* node, const char* text);
 void integervalue(Builder& b, int64_t value);
 void integermode(Builder& b, uint8_t mode);
 void errorparts(Builder& b, AstStatError* node, const AstArray<AstExpr*>& expressions, const AstArray<AstStat*>& statements);

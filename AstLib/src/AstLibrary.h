@@ -107,6 +107,9 @@ struct NodeClassInfo
     // the class's own methods, which the library implements (AstLibrary.cpp: nodemethod)
     const char* const* methods;
     int methodcount;
+    // the functions on the class value, which the generated code defines (`ast.Binary.isop`)
+    const luaR_NativeMember* statics;
+    int staticcount;
 };
 
 struct NodeTraitInfo

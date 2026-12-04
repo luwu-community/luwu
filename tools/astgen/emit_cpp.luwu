@@ -74,6 +74,42 @@ const function emit_slots(out: Text, model: schema.Schema)
     out:line()
 end
 
+--[=[
+    Each class with an enum-typed `op` gets a static `isop(name)`, generated from the enum so a new operator can't be
+    left out: `ast.Binary.isop("add")` is true. One C function per enum, shared by the classes that use it.
+]=]
+const function emit_isops(out: Text, model: schema.Schema)
+    const emitted: { [string]: true? } = {}
+    for _, node_class in model.classes do
+        const enum = model:openum(node_class)
+        continue if not enum
+
+        if not emitted[enum.luwu] then
+            emitted[enum.luwu] = true
+            const values = {
+                for _, value in enum.values
+                give quoted(value.luwu)
+            }
+            out:line(`// \`isop(name)\` for {enum.luwu}: whether \`name\` is one of its values`)
+            out:line(`static int isop_{enum.luwu}(lua_State* L)`)
+            out:line("{")
+            out:line(`    static const char* const kValues[] = \{{table.concat(values, ", ")}};`)
+            out:line("    const char* name = lua_type(L, 1) == LUA_TSTRING ? lua_tostring(L, 1) : NULL;")
+            out:line("    bool found = false;")
+            out:line("    for (const char* value : kValues)")
+            out:line("        found = found || (name && strcmp(name, value) == 0);")
+            out:line("    lua_pushboolean(L, found);")
+            out:line("    return 1;")
+            out:line("}")
+            out:line()
+        end
+        out:line(`static const luaR_NativeMember k{node_class.name}Statics[] = \{`)
+        out:line(`    \{"isop", isop_{enum.luwu}, LBC_CLASSMEMBER_ONVALUE, NULL, false},`)
+        out:line("};")
+        out:line()
+    end
+end
+
 const function emit_tables(out: Text, model: schema.Schema, names: { [string]: string? })
     for _, node_class in model.classes do
         if #node_class.fields > 0 then
@@ -99,13 +135,16 @@ const function emit_tables(out: Text, model: schema.Schema, names: { [string]: s
     end
     out:line()
 
+    emit_isops(out, model)
+
     out:line("const NodeClassInfo kNodeClasses[] = {")
     for _, node_class in model.classes do
         const fields = if #node_class.fields > 0 then `k{node_class.name}Fields` else "NULL"
         const methods = if #node_class:methods() > 0 then `k{node_class.name}Methods` else "NULL"
+        const statics = if model:openum(node_class) then `k{node_class.name}Statics, 1` else "NULL, 0"
         const traits = `k{node_class.name}Traits, {#node_class.implemented}`
         out:line(
-            `    \{{quoted(node_class.name)}, {fields}, {#node_class.fields}, {traits}, {methods}, {#node_class:methods()}},`
+            `    \{{quoted(node_class.name)}, {fields}, {#node_class.fields}, {traits}, {methods}, {#node_class:methods()}, {statics}},`
         )
     end
     out:line("};")
@@ -403,6 +442,7 @@ export function generate(model: schema.Schema, tree: clang.CppTree): string
     out:line()
     out:line("#include \"Luau/Cst.h\"")
     out:line()
+    out:line("#include <string.h>")
     out:line("#include <vector>")
     out:line()
     out:line("namespace Luau")

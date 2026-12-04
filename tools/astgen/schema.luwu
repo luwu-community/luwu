@@ -231,6 +231,13 @@ export class Schema(
         return nil
     end
 
+    --- The enum of `node_class`'s `op` field, when it has one: the class then gets a static `isop(name)` that tests
+    --- whether a string is one of its values
+    public function openum(self, node_class: NodeClass): Enum?
+        const field = node_class:field("op") or return nil
+        return self:enum(field:basetype())
+    end
+
     --- Every source of every class
     public function all_sources(self): { Source }
         return {

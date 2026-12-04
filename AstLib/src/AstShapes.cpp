@@ -10,6 +10,7 @@
 #include "lgc.h"
 #include "lstate.h"
 
+#include <algorithm>
 #include <string.h>
 
 // Luwu ast library: the builders of reshaped nodes (AstShapes.h). A node built here has no C++ node of its own, so it's
@@ -641,6 +642,22 @@ void integertext(Builder& b, AstExprConstantInteger* node, const char* text)
         lua_pushstring(b.L, text);
     else
         lua_pushstring(b.L, std::to_string(node->value).c_str());
+}
+
+// The suffix of an integer literal as written: `i` in upstream's `7i`, `int`, `u8`, `i64`. Every suffix starts with `i`
+// or `u`, which no digit of any base is, so it's the text from the first of those on, underscores left out (`7_u8`).
+void integersuffix(Builder& b, AstExprConstantInteger* node, const char* text)
+{
+    std::string written;
+    if (const CstExprConstantInteger* cst = cstof<CstExprConstantInteger>(b, node))
+        written.assign(cst->value.data, cst->value.size);
+    else if (text)
+        written = text;
+
+    written.erase(std::remove(written.begin(), written.end(), '_'), written.end());
+    size_t start = written.find_first_of("iu");
+    std::string suffix = start == std::string::npos ? std::string() : written.substr(start);
+    lua_pushlstring(b.L, suffix.data(), suffix.size());
 }
 
 void integervalue(Builder& b, int64_t value)

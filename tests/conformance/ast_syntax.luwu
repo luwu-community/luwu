@@ -566,4 +566,37 @@ local v = t:method<<string, number>>()
     assert(full.TypeReference == 2)
 end
 
+-- operators with a metamethod are named after it, and `isop` tests a name against a class's operators
+do
+    const floored = ast.expr("7 // 2"):expect("parses")
+    assert(floored is ast.Binary and floored.op == "idiv")
+    const negated = ast.expr("-x"):expect("parses")
+    assert(negated is ast.Unary and negated.op == "unm")
+
+    assert(ast.Binary.isop("idiv") and ast.Binary.isop("concat") and ast.Binary.isop("and"))
+    assert(not ast.Binary.isop("floordiv") and not ast.Binary.isop("unm"))
+    assert(ast.Unary.isop("unm") and ast.Unary.isop("len") and not ast.Unary.isop("minus"))
+    assert(ast.CompoundAssignment.isop("add"))
+end
+
+-- an integer literal keeps the suffix it was written with
+do
+    const function suffixof(source: string): string
+        const parsed = ast.parse(`local n = {source}`)
+        const doc = if parsed is Ok(ok) then ok elseif parsed is Err(broken) then broken else error("unreachable")
+        const declaration = doc.root.body:at(1)
+        assert(declaration is ast.LocalDeclaration)
+        const literal = declaration.values:at(1)
+        assert(literal is ast.Integer)
+        return literal.suffix
+    end
+
+    assert(suffixof("7int") == "int")
+    assert(suffixof("255u8") == "u8")
+    assert(suffixof("0xFF_i64") == "i64")
+    assert(suffixof("1_000u32") == "u32")
+    -- upstream Luau's integers are an error in a Luwu module, recovered as `int`, and keep their `i`
+    assert(suffixof("7i") == "i")
+end
+
 return "OK"

@@ -888,6 +888,7 @@ return {
             doc = "An integer literal: `7int`, `255u8`",
             fields = {
                 { name = "text", type = "string", doc = "the literal as written, which keeps every bit of a 64-bit value" },
+                { name = "suffix", type = "string", doc = "the suffix as written: `i` in upstream's `7i`, `int`, `u8`, `i64`" },
                 { name = "value", type = "number", doc = "the value as a number, which loses precision past 2^53" },
                 { name = "mode", type = "IntegerMode" },
             },
@@ -896,6 +897,7 @@ return {
                     cpp = "AstExprConstantInteger",
                     set = {
                         text = "@integertext(node, node->stringValue)",
+                        suffix = "@integersuffix(node, node->stringValue)",
                         value = "@integervalue(node->value)",
                         mode = "@integermode(node->mode)",
                     },
@@ -1266,7 +1268,7 @@ return {
                 Sub = "sub",
                 Mul = "mul",
                 Div = "div",
-                FloorDiv = "floordiv",
+                FloorDiv = "idiv",
                 Mod = "mod",
                 Pow = "pow",
                 Concat = "concat",
@@ -1285,7 +1287,7 @@ return {
             luwu = "UnaryOp",
             values = {
                 Not = "not",
-                Minus = "minus",
+                Minus = "unm",
                 Len = "len",
             },
         },

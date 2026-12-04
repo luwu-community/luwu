@@ -1810,6 +1810,8 @@ static void addnodeclasses(lua_State* L, LibraryState* library)
                 luaL_error(L, "the ast library has no method '%s' for class '%s'", info.methods[m], info.name);
             members.push_back({info.methods[m], method, 0, NULL, false});
         }
+        // statics go last (luaR_newnativeclass)
+        members.insert(members.end(), info.statics, info.statics + info.staticcount);
         LuauClass* classdef = luaR_newnativeclass(L, info.name, members.data(), int(members.size()), NULL);
         implementtraits(L, library, classdef, info.traits, info.traitcount);
         addclass(L, library, i, classdef);

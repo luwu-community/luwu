@@ -6,6 +6,7 @@
 
 #include "Luau/Cst.h"
 
+#include <string.h>
 #include <vector>
 
 namespace Luau
@@ -278,6 +279,7 @@ static const luaR_NativeMember kNumberFields[] = {
 static const ClassId kNumberTraits[] = {kTrait_Literal};
 static const luaR_NativeMember kIntegerFields[] = {
     {"text", NULL, 0},
+    {"suffix", NULL, 0},
     {"value", NULL, 0},
     {"mode", NULL, 0},
 };
@@ -666,113 +668,157 @@ static const luaR_NativeMember kTryFields[] = {
 };
 static const ClassId kTryTraits[] = {kTrait_Expr};
 
+// `isop(name)` for BinaryOp: whether `name` is one of its values
+static int isop_BinaryOp(lua_State* L)
+{
+    static const char* const kValues[] = {"add", "sub", "mul", "div", "idiv", "mod", "pow", "concat", "ne", "eq", "lt", "le", "gt", "ge", "and", "or"};
+    const char* name = lua_type(L, 1) == LUA_TSTRING ? lua_tostring(L, 1) : NULL;
+    bool found = false;
+    for (const char* value : kValues)
+        found = found || (name && strcmp(name, value) == 0);
+    lua_pushboolean(L, found);
+    return 1;
+}
+
+static const luaR_NativeMember kCompoundAssignmentStatics[] = {
+    {"isop", isop_BinaryOp, LBC_CLASSMEMBER_ONVALUE, NULL, false},
+};
+
+static const luaR_NativeMember kBinaryStatics[] = {
+    {"isop", isop_BinaryOp, LBC_CLASSMEMBER_ONVALUE, NULL, false},
+};
+
+// `isop(name)` for UnaryOp: whether `name` is one of its values
+static int isop_UnaryOp(lua_State* L)
+{
+    static const char* const kValues[] = {"not", "unm", "len"};
+    const char* name = lua_type(L, 1) == LUA_TSTRING ? lua_tostring(L, 1) : NULL;
+    bool found = false;
+    for (const char* value : kValues)
+        found = found || (name && strcmp(name, value) == 0);
+    lua_pushboolean(L, found);
+    return 1;
+}
+
+static const luaR_NativeMember kUnaryStatics[] = {
+    {"isop", isop_UnaryOp, LBC_CLASSMEMBER_ONVALUE, NULL, false},
+};
+
+static const luaR_NativeMember kGiveStatics[] = {
+    {"isop", isop_BinaryOp, LBC_CLASSMEMBER_ONVALUE, NULL, false},
+};
+
+static const luaR_NativeMember kComprehensionItemStatics[] = {
+    {"isop", isop_BinaryOp, LBC_CLASSMEMBER_ONVALUE, NULL, false},
+};
+
 const NodeClassInfo kNodeClasses[] = {
-    {"Block", kBlockFields, 1, kBlockTraits, 1, NULL, 0},
-    {"DoStat", kDoStatFields, 1, kDoStatTraits, 1, NULL, 0},
-    {"Binding", kBindingFields, 6, kBindingTraits, 1, kBindingMethods, 4},
-    {"Identifier", kIdentifierFields, 3, kIdentifierTraits, 1, kIdentifierMethods, 1},
-    {"Attribute", kAttributeFields, 2, kAttributeTraits, 1, NULL, 0},
-    {"LocalDeclaration", kLocalDeclarationFields, 6, kLocalDeclarationTraits, 1, NULL, 0},
-    {"Assignment", kAssignmentFields, 3, kAssignmentTraits, 1, NULL, 0},
-    {"CompoundAssignment", kCompoundAssignmentFields, 3, kCompoundAssignmentTraits, 1, NULL, 0},
-    {"FunctionDeclaration", kFunctionDeclarationFields, 3, kFunctionDeclarationTraits, 1, NULL, 0},
-    {"FunctionAssignment", kFunctionAssignmentFields, 2, kFunctionAssignmentTraits, 1, NULL, 0},
-    {"TypeAlias", kTypeAliasFields, 5, kTypeAliasTraits, 1, NULL, 0},
-    {"TypeDestructure", kTypeDestructureFields, 3, kTypeDestructureTraits, 1, NULL, 0},
-    {"TypeFunction", kTypeFunctionFields, 3, kTypeFunctionTraits, 1, NULL, 0},
-    {"Function", kFunctionFields, 8, kFunctionTraits, 1, NULL, 0},
-    {"Param", kParamFields, 4, kParamTraits, 1, NULL, 0},
-    {"Vararg", kVarargFields, 1, kVarargTraits, 1, NULL, 0},
-    {"Returns", kReturnsFields, 2, kReturnsTraits, 1, NULL, 0},
-    {"Generic", kGenericFields, 3, kGenericTraits, 1, NULL, 0},
-    {"Call", kCallFields, 3, kCallTraits, 1, NULL, 0},
-    {"MethodCall", kMethodCallFields, 4, kMethodCallTraits, 1, NULL, 0},
-    {"Property", kPropertyFields, 4, kPropertyTraits, 1, NULL, 0},
-    {"Index", kIndexFields, 2, kIndexTraits, 1, NULL, 0},
-    {"Instantiate", kInstantiateFields, 2, kInstantiateTraits, 1, NULL, 0},
-    {"Binary", kBinaryFields, 3, kBinaryTraits, 1, NULL, 0},
-    {"Unary", kUnaryFields, 2, kUnaryTraits, 1, NULL, 0},
-    {"Group", kGroupFields, 1, kGroupTraits, 1, NULL, 0},
-    {"Cast", kCastFields, 2, kCastTraits, 1, NULL, 0},
-    {"Condition", kConditionFields, 2, kConditionTraits, 1, NULL, 0},
-    {"IfStat", kIfStatFields, 4, kIfStatTraits, 3, NULL, 0},
-    {"ElseIfStat", kElseIfStatFields, 2, kElseIfStatTraits, 1, NULL, 0},
-    {"Guard", kGuardFields, 2, kGuardTraits, 3, NULL, 0},
-    {"IfExpr", kIfExprFields, 4, kIfExprTraits, 3, NULL, 0},
-    {"ElseIfExpr", kElseIfExprFields, 2, kElseIfExprTraits, 1, NULL, 0},
-    {"WhileStat", kWhileStatFields, 2, kWhileStatTraits, 3, NULL, 0},
-    {"RepeatStat", kRepeatStatFields, 2, kRepeatStatTraits, 2, NULL, 0},
-    {"ForStat", kForStatFields, 3, kForStatTraits, 3, NULL, 0},
-    {"ForIn", kForInFields, 3, kForInTraits, 1, NULL, 0},
-    {"ForRange", kForRangeFields, 4, kForRangeTraits, 1, NULL, 0},
-    {"Return", kReturnFields, 1, kReturnTraits, 1, NULL, 0},
-    {"Break", NULL, 0, kBreakTraits, 1, NULL, 0},
-    {"Continue", NULL, 0, kContinueTraits, 1, NULL, 0},
-    {"ExprStat", kExprStatFields, 1, kExprStatTraits, 1, NULL, 0},
-    {"Table", kTableFields, 1, kTableTraits, 1, kTableMethods, 1},
-    {"TableItem", kTableItemFields, 3, kTableItemTraits, 1, NULL, 0},
-    {"String", kStringFields, 2, kStringTraits, 1, NULL, 0},
-    {"InterpString", kInterpStringFields, 2, kInterpStringTraits, 1, NULL, 0},
-    {"Number", kNumberFields, 1, kNumberTraits, 1, NULL, 0},
-    {"Integer", kIntegerFields, 3, kIntegerTraits, 1, NULL, 0},
-    {"Boolean", kBooleanFields, 1, kBooleanTraits, 1, NULL, 0},
-    {"Nil", NULL, 0, kNilTraits, 1, NULL, 0},
-    {"Varargs", NULL, 0, kVarargsTraits, 1, NULL, 0},
-    {"ErrorStat", kErrorStatFields, 1, kErrorStatTraits, 1, NULL, 0},
-    {"ErrorExpr", kErrorExprFields, 1, kErrorExprTraits, 1, NULL, 0},
-    {"ErrorType", kErrorTypeFields, 2, kErrorTypeTraits, 1, NULL, 0},
-    {"DeclareGlobal", kDeclareGlobalFields, 2, kDeclareGlobalTraits, 1, NULL, 0},
-    {"DeclareFunction", kDeclareFunctionFields, 2, kDeclareFunctionTraits, 1, NULL, 0},
-    {"DeclareExternType", kDeclareExternTypeFields, 6, kDeclareExternTypeTraits, 1, NULL, 0},
-    {"TypeReference", kTypeReferenceFields, 3, kTypeReferenceTraits, 1, NULL, 0},
-    {"TableType", kTableTypeFields, 3, kTableTypeTraits, 1, NULL, 0},
-    {"TypeProperty", kTypePropertyFields, 5, kTypePropertyTraits, 1, NULL, 0},
-    {"TypeIndexer", kTypeIndexerFields, 4, kTypeIndexerTraits, 1, NULL, 0},
-    {"FunctionType", kFunctionTypeFields, 6, kFunctionTypeTraits, 1, NULL, 0},
-    {"TypeParam", kTypeParamFields, 2, kTypeParamTraits, 1, NULL, 0},
-    {"UnionType", kUnionTypeFields, 2, kUnionTypeTraits, 1, NULL, 0},
-    {"OptionalType", kOptionalTypeFields, 1, kOptionalTypeTraits, 1, NULL, 0},
-    {"IntersectionType", kIntersectionTypeFields, 1, kIntersectionTypeTraits, 1, NULL, 0},
-    {"TypeofType", kTypeofTypeFields, 1, kTypeofTypeTraits, 1, NULL, 0},
-    {"SingletonType", kSingletonTypeFields, 1, kSingletonTypeTraits, 1, NULL, 0},
-    {"GroupType", kGroupTypeFields, 1, kGroupTypeTraits, 1, NULL, 0},
-    {"TypeList", kTypeListFields, 2, kTypeListTraits, 1, NULL, 0},
-    {"VariadicType", kVariadicTypeFields, 1, kVariadicTypeTraits, 1, NULL, 0},
-    {"GenericPack", kGenericPackFields, 1, kGenericPackTraits, 1, NULL, 0},
-    {"Destructure", kDestructureFields, 3, kDestructureTraits, 1, NULL, 0},
-    {"DestructureEntry", kDestructureEntryFields, 4, kDestructureEntryTraits, 1, NULL, 0},
-    {"DoExpr", kDoExprFields, 1, kDoExprTraits, 1, kDoExprMethods, 1},
-    {"Give", kGiveFields, 3, kGiveTraits, 1, NULL, 0},
-    {"MatchStat", kMatchStatFields, 2, kMatchStatTraits, 2, NULL, 0},
-    {"MatchExpr", kMatchExprFields, 3, kMatchExprTraits, 2, NULL, 0},
-    {"MatchStatArm", kMatchStatArmFields, 4, kMatchStatArmTraits, 1, NULL, 0},
-    {"MatchExprArm", kMatchExprArmFields, 4, kMatchExprArmTraits, 1, NULL, 0},
-    {"Is", kIsFields, 3, kIsTraits, 1, NULL, 0},
-    {"Implements", kImplementsFields, 3, kImplementsTraits, 1, NULL, 0},
-    {"Pattern", kPatternFields, 10, kPatternTraits, 1, NULL, 0},
-    {"FieldPattern", kFieldPatternFields, 3, kFieldPatternTraits, 1, NULL, 0},
-    {"Comprehension", kComprehensionFields, 2, kComprehensionTraits, 1, NULL, 0},
-    {"ForClause", kForClauseFields, 2, kForClauseTraits, 1, NULL, 0},
-    {"ComprehensionItem", kComprehensionItemFields, 3, kComprehensionItemTraits, 1, NULL, 0},
-    {"OkTest", kOkTestFields, 2, kOkTestTraits, 1, NULL, 0},
-    {"OkCoalesce", kOkCoalesceFields, 2, kOkCoalesceTraits, 1, NULL, 0},
-    {"OkAssignment", kOkAssignmentFields, 2, kOkAssignmentTraits, 1, NULL, 0},
-    {"Push", kPushFields, 2, kPushTraits, 1, NULL, 0},
-    {"Pop", kPopFields, 1, kPopTraits, 1, NULL, 0},
-    {"Class", kClassFields, 10, kClassTraits, 1, NULL, 0},
-    {"Trait", kTraitFields, 8, kTraitTraits, 1, NULL, 0},
-    {"TraitRef", kTraitRefFields, 3, kTraitRefTraits, 1, NULL, 0},
-    {"Placement", kPlacementFields, 2, kPlacementTraits, 1, kPlacementMethods, 1},
-    {"Field", kFieldFields, 10, kFieldTraits, 1, NULL, 0},
-    {"ClassFunction", kClassFunctionFields, 7, kClassFunctionTraits, 1, NULL, 0},
-    {"Method", kMethodFields, 7, kMethodTraits, 1, NULL, 0},
-    {"SelfMethod", kSelfMethodFields, 7, kSelfMethodTraits, 1, NULL, 0},
-    {"ExpectedField", kExpectedFieldFields, 8, kExpectedFieldTraits, 1, NULL, 0},
-    {"ExpectedClassFunction", kExpectedClassFunctionFields, 12, kExpectedClassFunctionTraits, 1, NULL, 0},
-    {"ExpectedMethod", kExpectedMethodFields, 13, kExpectedMethodTraits, 1, NULL, 0},
-    {"ExpectedSelfMethod", kExpectedSelfMethodFields, 13, kExpectedSelfMethodTraits, 1, NULL, 0},
-    {"DeclareClass", kDeclareClassFields, 2, kDeclareClassTraits, 1, NULL, 0},
-    {"Try", kTryFields, 1, kTryTraits, 1, NULL, 0},
+    {"Block", kBlockFields, 1, kBlockTraits, 1, NULL, 0, NULL, 0},
+    {"DoStat", kDoStatFields, 1, kDoStatTraits, 1, NULL, 0, NULL, 0},
+    {"Binding", kBindingFields, 6, kBindingTraits, 1, kBindingMethods, 4, NULL, 0},
+    {"Identifier", kIdentifierFields, 3, kIdentifierTraits, 1, kIdentifierMethods, 1, NULL, 0},
+    {"Attribute", kAttributeFields, 2, kAttributeTraits, 1, NULL, 0, NULL, 0},
+    {"LocalDeclaration", kLocalDeclarationFields, 6, kLocalDeclarationTraits, 1, NULL, 0, NULL, 0},
+    {"Assignment", kAssignmentFields, 3, kAssignmentTraits, 1, NULL, 0, NULL, 0},
+    {"CompoundAssignment", kCompoundAssignmentFields, 3, kCompoundAssignmentTraits, 1, NULL, 0, kCompoundAssignmentStatics, 1},
+    {"FunctionDeclaration", kFunctionDeclarationFields, 3, kFunctionDeclarationTraits, 1, NULL, 0, NULL, 0},
+    {"FunctionAssignment", kFunctionAssignmentFields, 2, kFunctionAssignmentTraits, 1, NULL, 0, NULL, 0},
+    {"TypeAlias", kTypeAliasFields, 5, kTypeAliasTraits, 1, NULL, 0, NULL, 0},
+    {"TypeDestructure", kTypeDestructureFields, 3, kTypeDestructureTraits, 1, NULL, 0, NULL, 0},
+    {"TypeFunction", kTypeFunctionFields, 3, kTypeFunctionTraits, 1, NULL, 0, NULL, 0},
+    {"Function", kFunctionFields, 8, kFunctionTraits, 1, NULL, 0, NULL, 0},
+    {"Param", kParamFields, 4, kParamTraits, 1, NULL, 0, NULL, 0},
+    {"Vararg", kVarargFields, 1, kVarargTraits, 1, NULL, 0, NULL, 0},
+    {"Returns", kReturnsFields, 2, kReturnsTraits, 1, NULL, 0, NULL, 0},
+    {"Generic", kGenericFields, 3, kGenericTraits, 1, NULL, 0, NULL, 0},
+    {"Call", kCallFields, 3, kCallTraits, 1, NULL, 0, NULL, 0},
+    {"MethodCall", kMethodCallFields, 4, kMethodCallTraits, 1, NULL, 0, NULL, 0},
+    {"Property", kPropertyFields, 4, kPropertyTraits, 1, NULL, 0, NULL, 0},
+    {"Index", kIndexFields, 2, kIndexTraits, 1, NULL, 0, NULL, 0},
+    {"Instantiate", kInstantiateFields, 2, kInstantiateTraits, 1, NULL, 0, NULL, 0},
+    {"Binary", kBinaryFields, 3, kBinaryTraits, 1, NULL, 0, kBinaryStatics, 1},
+    {"Unary", kUnaryFields, 2, kUnaryTraits, 1, NULL, 0, kUnaryStatics, 1},
+    {"Group", kGroupFields, 1, kGroupTraits, 1, NULL, 0, NULL, 0},
+    {"Cast", kCastFields, 2, kCastTraits, 1, NULL, 0, NULL, 0},
+    {"Condition", kConditionFields, 2, kConditionTraits, 1, NULL, 0, NULL, 0},
+    {"IfStat", kIfStatFields, 4, kIfStatTraits, 3, NULL, 0, NULL, 0},
+    {"ElseIfStat", kElseIfStatFields, 2, kElseIfStatTraits, 1, NULL, 0, NULL, 0},
+    {"Guard", kGuardFields, 2, kGuardTraits, 3, NULL, 0, NULL, 0},
+    {"IfExpr", kIfExprFields, 4, kIfExprTraits, 3, NULL, 0, NULL, 0},
+    {"ElseIfExpr", kElseIfExprFields, 2, kElseIfExprTraits, 1, NULL, 0, NULL, 0},
+    {"WhileStat", kWhileStatFields, 2, kWhileStatTraits, 3, NULL, 0, NULL, 0},
+    {"RepeatStat", kRepeatStatFields, 2, kRepeatStatTraits, 2, NULL, 0, NULL, 0},
+    {"ForStat", kForStatFields, 3, kForStatTraits, 3, NULL, 0, NULL, 0},
+    {"ForIn", kForInFields, 3, kForInTraits, 1, NULL, 0, NULL, 0},
+    {"ForRange", kForRangeFields, 4, kForRangeTraits, 1, NULL, 0, NULL, 0},
+    {"Return", kReturnFields, 1, kReturnTraits, 1, NULL, 0, NULL, 0},
+    {"Break", NULL, 0, kBreakTraits, 1, NULL, 0, NULL, 0},
+    {"Continue", NULL, 0, kContinueTraits, 1, NULL, 0, NULL, 0},
+    {"ExprStat", kExprStatFields, 1, kExprStatTraits, 1, NULL, 0, NULL, 0},
+    {"Table", kTableFields, 1, kTableTraits, 1, kTableMethods, 1, NULL, 0},
+    {"TableItem", kTableItemFields, 3, kTableItemTraits, 1, NULL, 0, NULL, 0},
+    {"String", kStringFields, 2, kStringTraits, 1, NULL, 0, NULL, 0},
+    {"InterpString", kInterpStringFields, 2, kInterpStringTraits, 1, NULL, 0, NULL, 0},
+    {"Number", kNumberFields, 1, kNumberTraits, 1, NULL, 0, NULL, 0},
+    {"Integer", kIntegerFields, 4, kIntegerTraits, 1, NULL, 0, NULL, 0},
+    {"Boolean", kBooleanFields, 1, kBooleanTraits, 1, NULL, 0, NULL, 0},
+    {"Nil", NULL, 0, kNilTraits, 1, NULL, 0, NULL, 0},
+    {"Varargs", NULL, 0, kVarargsTraits, 1, NULL, 0, NULL, 0},
+    {"ErrorStat", kErrorStatFields, 1, kErrorStatTraits, 1, NULL, 0, NULL, 0},
+    {"ErrorExpr", kErrorExprFields, 1, kErrorExprTraits, 1, NULL, 0, NULL, 0},
+    {"ErrorType", kErrorTypeFields, 2, kErrorTypeTraits, 1, NULL, 0, NULL, 0},
+    {"DeclareGlobal", kDeclareGlobalFields, 2, kDeclareGlobalTraits, 1, NULL, 0, NULL, 0},
+    {"DeclareFunction", kDeclareFunctionFields, 2, kDeclareFunctionTraits, 1, NULL, 0, NULL, 0},
+    {"DeclareExternType", kDeclareExternTypeFields, 6, kDeclareExternTypeTraits, 1, NULL, 0, NULL, 0},
+    {"TypeReference", kTypeReferenceFields, 3, kTypeReferenceTraits, 1, NULL, 0, NULL, 0},
+    {"TableType", kTableTypeFields, 3, kTableTypeTraits, 1, NULL, 0, NULL, 0},
+    {"TypeProperty", kTypePropertyFields, 5, kTypePropertyTraits, 1, NULL, 0, NULL, 0},
+    {"TypeIndexer", kTypeIndexerFields, 4, kTypeIndexerTraits, 1, NULL, 0, NULL, 0},
+    {"FunctionType", kFunctionTypeFields, 6, kFunctionTypeTraits, 1, NULL, 0, NULL, 0},
+    {"TypeParam", kTypeParamFields, 2, kTypeParamTraits, 1, NULL, 0, NULL, 0},
+    {"UnionType", kUnionTypeFields, 2, kUnionTypeTraits, 1, NULL, 0, NULL, 0},
+    {"OptionalType", kOptionalTypeFields, 1, kOptionalTypeTraits, 1, NULL, 0, NULL, 0},
+    {"IntersectionType", kIntersectionTypeFields, 1, kIntersectionTypeTraits, 1, NULL, 0, NULL, 0},
+    {"TypeofType", kTypeofTypeFields, 1, kTypeofTypeTraits, 1, NULL, 0, NULL, 0},
+    {"SingletonType", kSingletonTypeFields, 1, kSingletonTypeTraits, 1, NULL, 0, NULL, 0},
+    {"GroupType", kGroupTypeFields, 1, kGroupTypeTraits, 1, NULL, 0, NULL, 0},
+    {"TypeList", kTypeListFields, 2, kTypeListTraits, 1, NULL, 0, NULL, 0},
+    {"VariadicType", kVariadicTypeFields, 1, kVariadicTypeTraits, 1, NULL, 0, NULL, 0},
+    {"GenericPack", kGenericPackFields, 1, kGenericPackTraits, 1, NULL, 0, NULL, 0},
+    {"Destructure", kDestructureFields, 3, kDestructureTraits, 1, NULL, 0, NULL, 0},
+    {"DestructureEntry", kDestructureEntryFields, 4, kDestructureEntryTraits, 1, NULL, 0, NULL, 0},
+    {"DoExpr", kDoExprFields, 1, kDoExprTraits, 1, kDoExprMethods, 1, NULL, 0},
+    {"Give", kGiveFields, 3, kGiveTraits, 1, NULL, 0, kGiveStatics, 1},
+    {"MatchStat", kMatchStatFields, 2, kMatchStatTraits, 2, NULL, 0, NULL, 0},
+    {"MatchExpr", kMatchExprFields, 3, kMatchExprTraits, 2, NULL, 0, NULL, 0},
+    {"MatchStatArm", kMatchStatArmFields, 4, kMatchStatArmTraits, 1, NULL, 0, NULL, 0},
+    {"MatchExprArm", kMatchExprArmFields, 4, kMatchExprArmTraits, 1, NULL, 0, NULL, 0},
+    {"Is", kIsFields, 3, kIsTraits, 1, NULL, 0, NULL, 0},
+    {"Implements", kImplementsFields, 3, kImplementsTraits, 1, NULL, 0, NULL, 0},
+    {"Pattern", kPatternFields, 10, kPatternTraits, 1, NULL, 0, NULL, 0},
+    {"FieldPattern", kFieldPatternFields, 3, kFieldPatternTraits, 1, NULL, 0, NULL, 0},
+    {"Comprehension", kComprehensionFields, 2, kComprehensionTraits, 1, NULL, 0, NULL, 0},
+    {"ForClause", kForClauseFields, 2, kForClauseTraits, 1, NULL, 0, NULL, 0},
+    {"ComprehensionItem", kComprehensionItemFields, 3, kComprehensionItemTraits, 1, NULL, 0, kComprehensionItemStatics, 1},
+    {"OkTest", kOkTestFields, 2, kOkTestTraits, 1, NULL, 0, NULL, 0},
+    {"OkCoalesce", kOkCoalesceFields, 2, kOkCoalesceTraits, 1, NULL, 0, NULL, 0},
+    {"OkAssignment", kOkAssignmentFields, 2, kOkAssignmentTraits, 1, NULL, 0, NULL, 0},
+    {"Push", kPushFields, 2, kPushTraits, 1, NULL, 0, NULL, 0},
+    {"Pop", kPopFields, 1, kPopTraits, 1, NULL, 0, NULL, 0},
+    {"Class", kClassFields, 10, kClassTraits, 1, NULL, 0, NULL, 0},
+    {"Trait", kTraitFields, 8, kTraitTraits, 1, NULL, 0, NULL, 0},
+    {"TraitRef", kTraitRefFields, 3, kTraitRefTraits, 1, NULL, 0, NULL, 0},
+    {"Placement", kPlacementFields, 2, kPlacementTraits, 1, kPlacementMethods, 1, NULL, 0},
+    {"Field", kFieldFields, 10, kFieldTraits, 1, NULL, 0, NULL, 0},
+    {"ClassFunction", kClassFunctionFields, 7, kClassFunctionTraits, 1, NULL, 0, NULL, 0},
+    {"Method", kMethodFields, 7, kMethodTraits, 1, NULL, 0, NULL, 0},
+    {"SelfMethod", kSelfMethodFields, 7, kSelfMethodTraits, 1, NULL, 0, NULL, 0},
+    {"ExpectedField", kExpectedFieldFields, 8, kExpectedFieldTraits, 1, NULL, 0, NULL, 0},
+    {"ExpectedClassFunction", kExpectedClassFunctionFields, 12, kExpectedClassFunctionTraits, 1, NULL, 0, NULL, 0},
+    {"ExpectedMethod", kExpectedMethodFields, 13, kExpectedMethodTraits, 1, NULL, 0, NULL, 0},
+    {"ExpectedSelfMethod", kExpectedSelfMethodFields, 13, kExpectedSelfMethodTraits, 1, NULL, 0, NULL, 0},
+    {"DeclareClass", kDeclareClassFields, 2, kDeclareClassTraits, 1, NULL, 0, NULL, 0},
+    {"Try", kTryFields, 1, kTryTraits, 1, NULL, 0, NULL, 0},
 };
 const int kNodeClassCount = 106;
 
@@ -834,7 +880,7 @@ void pushValue(Builder& b, AstExprBinary::Op value)
         lua_pushliteral(b.L, "div");
         return;
     case AstExprBinary::Op::FloorDiv:
-        lua_pushliteral(b.L, "floordiv");
+        lua_pushliteral(b.L, "idiv");
         return;
     case AstExprBinary::Op::Mod:
         lua_pushliteral(b.L, "mod");
@@ -883,7 +929,7 @@ void pushValue(Builder& b, AstExprUnary::Op value)
         lua_pushliteral(b.L, "not");
         return;
     case AstExprUnary::Op::Minus:
-        lua_pushliteral(b.L, "minus");
+        lua_pushliteral(b.L, "unm");
         return;
     case AstExprUnary::Op::Len:
         lua_pushliteral(b.L, "len");
@@ -1371,10 +1417,12 @@ void build_Integer_AstExprConstantInteger(Builder& b, AstExprConstantInteger* no
     b.begin(kClass_Integer, key, node->location);
     integertext(b, node, node->stringValue);
     b.set(kFirstFieldSlot + 0);
-    integervalue(b, node->value);
+    integersuffix(b, node, node->stringValue);
     b.set(kFirstFieldSlot + 1);
-    integermode(b, node->mode);
+    integervalue(b, node->value);
     b.set(kFirstFieldSlot + 2);
+    integermode(b, node->mode);
+    b.set(kFirstFieldSlot + 3);
 }
 
 void build_Boolean_AstExprConstantBool(Builder& b, AstExprConstantBool* node, const void* key)
