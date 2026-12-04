@@ -95,4 +95,24 @@ do
     assert((count() ? case e then 5) == 5 and calls == 1)
 end
 
+-- a subject the compiler folds to a constant, an inlined one and an upvalue are read from where they are
+do
+    local v = (7 ? case e then "not ok")
+    assert(v == 7)
+
+    local function inlined(r: number?): number | string
+        return r ? case e then "not ok"
+    end
+    assert(inlined(5) == 5)
+    assert(inlined(nil) == "not ok")
+
+    local up: number? = 9
+    local function reads_upvalue(): number | string
+        return up ? case e then "not ok"
+    end
+    assert(reads_upvalue() == 9)
+    up = nil
+    assert(reads_upvalue() == "not ok")
+end
+
 return "OK"

@@ -387,5 +387,25 @@ do
         end
     end
 end
+-- `is text` tests what `typeof` gives, like `is vec`, and a local named `text` doesn't change it
+do
+    const values: { unknown } = { Text("héllo"), "hi", Vec.from({ 1 }) }
+    local text = "text"
+    assert(values[1] is text and not (values[2] is text) and not (values[3] is text))
+    assert(values[3] is vec and not (values[1] is vec))
+    assert(text == "text")
+
+    local tags = {}
+    for _, value in values do
+        table.insert(
+            tags,
+            match value
+                case is text then "Text"
+                case is vec then "Vec"
+                else typeof(value)
+        )
+    end
+    assert(table.concat(tags, " ") == "Text string Vec")
+end
 
 return "OK"

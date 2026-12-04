@@ -35,6 +35,7 @@ LUAU_FASTFLAGVARIABLE(LuauIntegerType2)
 LUAU_FASTFLAGVARIABLE(LuauExportValueSyntax)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FLAGVERSION(LuauExportValueSyntax, 3)
 
 // Luwu @noinline (rfcs/noinline-attribute.md): gates parsing `@noinline`, and the compiler honoring it (no
@@ -1993,10 +1994,10 @@ AstArray<AstIfClause> Parser::parseLoopWhenChain(Location& whenLocation, bool in
         }
         else
         {
-            AstIfClause plain;
-            plain.expr = parseExpr();
-            plain.whenLocation = clauseWhen;
-            chain.push_back(plain);
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a `when` binds a pattern's names here as it
+            // does after `if`, so `for _, item in items when item is Pod { x, y } do` has `x` and `y` in its body
+            PatternBindingsFrame outer = allowPatternBindings();
+            appendConditionClauses(chain, parseExpr(), clauseWhen, std::move(outer));
         }
     }
 
@@ -10876,6 +10877,10 @@ AstExpr* Parser::parseSimpleExpr()
         report(before, "Expected a value; the next line starts a new statement");
         return allocator.alloc<AstExprError>(Location(before.end, before.end), copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
     }
+    else if (const char* leave = leaveInValueFollows())
+    {
+        return parseLeaveInValue(leave);
+    }
     else
     {
         return parsePrimaryExpr(/* asStatement= */ false);
@@ -12003,6 +12008,11 @@ static std::optional<std::string> builtinClassTagAt(const Lexeme& lexeme)
         if (FFlag::DebugLuwuBuiltinClasses && strcmp(lexeme.name, tag) == 0)
             return tag;
     }
+
+    // Luwu Text: the collections library has `Text` only with the `u8` integers and Unicode text it's built on
+    bool textClass = FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuIntegers && FFlag::DebugLuwuUnicodeText;
+    if (textClass && strcmp(lexeme.name, "text") == 0)
+        return "text";
 
     return std::nullopt;
 }
@@ -13303,47 +13313,54 @@ static std::string describeTestOperand(AstExpr* expr)
 // and can't bind. The fix is parentheses around the `try`.
 void Parser::reportTryAroundPattern(AstExprTry* tryExpr, const PatternBindings& bindings)
 {
-    // A tested value that isn't a local was read into a hidden local, whose declaration holds the code as written
-    AstExpr* tested = nullptr;
+    // the names the pattern binds, in order, and where the first one is written
     std::string names;
+    std::optional<Location> firstName;
     for (const AstIfClause& clause : bindings.clauses)
     {
-        if (!clause.declaration || !clause.local)
+        // a hidden local holds the tested value or a field that a pattern only tests (`_`)
+        bool bindsName = clause.declaration && clause.local && clause.local->name != nameDestructured;
+        if (!bindsName)
             continue;
-        // the first hidden local holds the tested value; later ones hold fields that a pattern only tests (`_`)
-        if (clause.local->name == nameDestructured)
-        {
-            tested = tested ? tested : clause.expr;
-            continue;
-        }
-        if (!tested && !clause.declaration->destructuredFrom)
-            tested = clause.expr;
+
         names += (names.empty() ? "" : ", ") + std::string(clause.local->name.value);
+        firstName = firstName ? firstName : clause.local->location;
     }
 
-    // the pattern as written, with its names in order (`Ok(content)`, `Err {kind, path}`, `.(a, b)`)
+    // the fields as written (`(content)`, `{kind, path}`, `.(a, b)`)
     std::string_view form = bindings.form;
     bool named = form == "{...}";
-    std::string pattern = std::string(named ? " {" : "(") + names + (named ? "}" : ")");
+    std::string fields = std::string(named ? "{" : "(") + names + (named ? "}" : ")");
     if (form == ".(...)")
-        pattern = "." + pattern;
+        fields = "." + fields;
 
-    // A class test is `class.isinstance(value, Class)`, and a bundle test starts with `typeof(value) == "bundle"`
-    AstExprCall* test = bindings.test->as<AstExprCall>();
-    AstExprBinary* bundleTest = bindings.test->as<AstExprBinary>();
-    AstExprBinary* isBundle = bundleTest ? bundleTest->left->as<AstExprBinary>() : nullptr;
-    if (isBundle)
-        test = isBundle->left->as<AstExprCall>();
-
-    if (test && test->args.size >= 1)
+    // The pattern as written (`Ok(content)`, `Err {kind, path}`, `Error.NotFound(path)`, `.(a, b)`). Every alternative
+    // but the one that binds is shown as `...`.
+    AstExprMatchPattern* match = bindings.test->as<AstExprMatchPattern>();
+    std::string pattern;
+    bool bound = false;
+    for (const AstPatternAlternative& alternative : match ? match->alternatives : AstArray<AstPatternAlternative>{nullptr, 0})
     {
-        AstExprLocal* local = test->args.data[0]->as<AstExprLocal>();
-        if (local && local->local->name != nameDestructured)
-            tested = local;
+        pattern += pattern.empty() ? "" : " | ";
+        bool binds = !bound && firstName && alternative.location.encloses(*firstName);
+        if (!binds)
+        {
+            pattern += "...";
+            continue;
+        }
+
+        bound = true;
+        std::string head;
+        if (alternative.kind == AstPatternAlternative::Tag)
+            head = alternative.tag.value;
+        else if (alternative.operand)
+            head = describeTestOperand(alternative.operand);
+        pattern += head + (named && !head.empty() ? " " : "") + fields;
     }
-    if (test && test->args.size == 2)
-        pattern = describeTestOperand(test->args.data[1]) + pattern;
-    std::string value = tested ? describeTestOperand(tested) : "...";
+    if (!bound)
+        pattern = fields;
+
+    std::string value = match && match->value ? describeTestOperand(match->value) : "...";
 
     report(
         tryExpr->location,
@@ -14552,6 +14569,74 @@ AstExpr* Parser::parseOrLeave(const char* introducer)
         cstNodeMap[group] = allocator.alloc<CstExprGroup>(closeParenFound ? lexer.previousLocation().begin : Position::missing());
 
     return group;
+}
+
+// Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the keyword of a `return`, `break`, `continue` or `give`
+// written where a value goes, outside the places parseOrLeave reads one, or null. A leave there always leaves before
+// the expression around it can finish. A keyword on a later line is the next statement after a missing value
+// (`local x =` above `return x`), and the missing value is reported as usual. A `break` or `continue` outside a loop
+// can't leave anything and gets the usual errors too.
+const char* Parser::leaveInValueFollows()
+{
+    if (options.language != Language::Luwu || !FFlag::LuwuDoExpr)
+        return nullptr;
+
+    const Lexeme& current = lexer.current();
+    if (current.location.begin.line != lexer.previousLocation().end.line)
+        return nullptr;
+
+    if (current.type == Lexeme::ReservedReturn)
+        return "return";
+    bool inLoop = functionStack.back().loopDepth > 0;
+    if (current.type == Lexeme::ReservedBreak)
+        return inLoop ? "break" : nullptr;
+
+    // `give` and `continue` are keywords only inside a `do` expression (see checkDoExprKeywordAsName)
+    bool inDoExpr = functionStack.back().doExprDepth > 0;
+    if (!inDoExpr || current.type != Lexeme::Name)
+        return nullptr;
+
+    AstName name(current.name);
+    if (name == "give")
+        return "give";
+    if (name == "continue" && inLoop)
+        return "continue";
+    return nullptr;
+}
+
+// Luwu Do Expressions (rfcs/control-flow/do-expressions.md): reports the leave leaveInValueFollows found and reads the
+// leave and its values into an error node. The code after it then parses as usual.
+AstExpr* Parser::parseLeaveInValue(const char* keyword)
+{
+    Location start = lexer.current().location;
+    bool isReturn = strcmp(keyword, "return") == 0;
+    bool isGive = strcmp(keyword, "give") == 0;
+
+    std::string where = format("A '%s' can be a value after 'or' or 'and' and in if and match arms", keyword);
+    // `do give v` would give from the new `do` expression, not leave the one the `give` is in
+    std::string escape = isGive ? "" : format("; elsewhere write 'do %s%s'", keyword, isReturn ? " ..." : "");
+    report(
+        start,
+        "'%s' can't be a value here: it would always leave before the expression around it finishes. %s%s",
+        keyword,
+        where.c_str(),
+        escape.c_str()
+    );
+    unsigned errorIndex = unsigned(parseErrors.size() - 1);
+
+    nextLexeme();
+
+    TempVector<AstExpr*> values(scratchExpr);
+    const Lexeme& next = lexer.current();
+    bool valueFollows = (isReturn || isGive) && next.location.begin.line == start.end.line && !valueEnds(next) &&
+                        !closesOpenBracket(next) && next.type != ',' && next.type != Lexeme::ReservedThen;
+    if (valueFollows && isReturn)
+        parseExprList(values);
+    else if (valueFollows)
+        values.push_back(parseExpr());
+
+    Location location(start, lexer.previousLocation());
+    return allocator.alloc<AstExprError>(location, copy(values), errorIndex);
 }
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): no statement starts with `l`, only a value: a unary operator or a literal

@@ -402,4 +402,33 @@ do
     assert(class.isinstance(raised.error, Error.NotFound) and raised.error.context.value == "c")
 end
 
+-- an invariant's key can drop the value from the table while its line is built
+do
+    local invariants = {}
+    local value = setmetatable({}, { __tostring = function() return "value" end })
+    local key = setmetatable({}, {
+        __tostring = function()
+            invariants[next(invariants)] = nil
+            value = nil
+            collectgarbage("collect")
+            return "key"
+        end,
+    })
+    invariants[key] = value
+    value = nil
+    assert(string.find(tostring(Error.Unreachable("boom", invariants)), "\n    key = value", 1, true))
+end
+
+-- a missing argument is an error, not whatever the stack held past the last one
+do
+    assert(not pcall(Some(1).__eq))
+    assert(not pcall(getmetatable(none).__index, none))
+end
+
+-- numbers past an int's range print as numbers
+do
+    assert(string.find(tostring(Err("x", "m", 1e300)), ":1e+300", 1, true))
+    assert(string.find(tostring(Error.InvalidArgument(Error.Context { argument = 0 / 0 }, "string")), "argument #"))
+    assert(string.find(tostring(Error.Negative(Error.Context { argument = 1e300 })), "argument #1e+300", 1, true))
+end
 return "OK"

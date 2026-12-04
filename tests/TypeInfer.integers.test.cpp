@@ -611,6 +611,35 @@ local empty: string = text:front()
     CHECK_EQ(result.errors[2].location.begin.line, 24);
 }
 
+// Luwu Text: `x is text` narrows to `collections.Text` without importing it, like `x is vec`
+TEST_CASE_FIXTURE(IntegersFixture, "is_text_narrows_to_text")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag unicode{FFlag::DebugLuwuUnicodeText, true};
+    ScopedFastFlag match{FFlag::DebugLuwuMatchExpressions, true};
+
+    CheckResult result = check(R"(
+--!strict
+local function f(x: unknown, y: collections.Text | string)
+    if x is text then
+        local t: collections.Text = x
+    end
+    local text = 1
+    if y is text then
+        local t: collections.Text = y
+    else
+        local s: string = y
+    end
+    return text
+end
+local same = typeof(collections.Text()) == "text"
+return f, same
+)");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 // `concat` takes a Vec or VecDeque of integers of any mode, and `buffer` one of sized integers: an `int` can be a bigint
 TEST_CASE_FIXTURE(IntegersFixture, "collections_of_integers_concat_and_give_buffers")
 {

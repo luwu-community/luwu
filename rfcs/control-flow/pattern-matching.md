@@ -52,7 +52,7 @@ spot. A pattern is made of alternatives joined by `|`, and each alternative is o
 
 - a primitive tag: `string`, `number`, `integer`, `boolean`, `buffer`, `vector`, `table`, `function`, `thread`, `userdata`, and Luwu's `object`
   and `class`. A tag is never looked up as a name: a local named `string` doesn't change what `is string` means;
-- a builtin class's tag, which `typeof` gives its objects: `bundle`, `vec`, `vecdeque` and `orderedmap`, while their libraries are on;
+- a builtin class's tag, which `typeof` gives its objects: `bundle`, `vec`, `vecdeque`, `orderedmap` and `text`, while their libraries are on;
 - `nil` or `none`, compared with `==`;
 - a literal string, number or boolean, compared with `==`;
 - a class, given as a name or a dotted path such as `geometry.Point` (`class.isinstance`);

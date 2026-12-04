@@ -817,7 +817,7 @@ static const std::pair<const char*, const char*> kCollectionsTypeofNames[] = {
     {"orderedmap", "OrderedMap"},
     {"vec", "Vec"},
     {"vecdeque", "VecDeque"},
-    {"groups", "Groups"},
+    {"text", "Text"},
 };
 
 // Luwu builtin classes: what `typeof` gives an object of each global result class (luaopen_result)
@@ -831,6 +831,9 @@ bool isBuiltinClassTypeofName(const std::string& name)
 {
     if (name == "bundle")
         return bundleLibraryEnabled();
+    // Luwu Text: the collections library has `Text` only with the `u8` integers and Unicode text it's built on
+    if (name == "text")
+        return collectionsLibraryEnabled() && integerLibraryEnabled() && FFlag::DebugLuwuUnicodeText;
     for (const auto& [typeofName, className] : kCollectionsTypeofNames)
     {
         if (name == typeofName)
@@ -1137,7 +1140,12 @@ static void registerBuiltinModule(
         frontend.loadDefinitionFile(globals, library, source, "@luau", /* captureComments */ false, typeCheckForAutocomplete);
     LUAU_ASSERT(result.success);
 
-    globals.globalScope->importedTypeBindings[name] = library->exportedTypeBindings;
+    // Luwu collections: `Groups` is what `v:groups(n)` gives, and it stays unnameable until loops are values (`loop`)
+    std::unordered_map<Name, TypeFun> exported = library->exportedTypeBindings;
+    if (name == "collections")
+        exported.erase("Groups");
+
+    globals.globalScope->importedTypeBindings[name] = std::move(exported);
     globals.globalScope->importedModules[name] = "@luau/" + name;
     for (const auto& [symbol, binding] : library->bindings)
         globals.globalScope->bindings[symbol] = binding;

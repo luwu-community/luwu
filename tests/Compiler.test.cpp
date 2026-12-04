@@ -13055,6 +13055,33 @@ end
     CHECK(compileFunction(source, 0, 1).find("FIELDS") != std::string::npos);
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): -O0 folds no constants, and positions still come from the source
+TEST_CASE("PositionalReadsWithoutOptimization")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuDestructuring, true}};
+
+    const char* source = R"(
+local function f(x)
+    local .(a, b) = x
+    return a, b, x.3
+end
+return f
+)";
+
+    CHECK_EQ(
+        "\n" + compileFunction(source, 0, 0),
+        R"(
+MOVE R1 R0
+GETPOSITIONAL R2 R1 0 [1]
+GETPOSITIONAL R3 R1 1 [2]
+MOVE R4 R2
+MOVE R5 R3
+GETPOSITIONAL R6 R0 2 [3]
+RETURN R4 3
+)"
+    );
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): an element of a positional pattern is GETPOSITIONAL, unless the value's class
 // is proven, when it's the field the class's primary constructor takes at that position
 TEST_CASE("PositionalDestructuringReadsProvenClassesByField")

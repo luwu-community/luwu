@@ -148,6 +148,18 @@ local function flag_state(v: unknown): string
 end
 assert(flag_state(Flag(false)) == "flag:false")
 assert(flag_state(Flag(true)) == "flag:true")
+
+-- a loop's `when` binds a pattern's names as an `if` does
+local flagged = {}
+for _, v in { Flag(true), "x", Flag(false) } when v is Flag {on} do
+    table.insert(flagged, tostring(on))
+end
+assert(table.concat(flagged, ",") == "true,false")
+local ons = 0
+for _, v in { Flag(true), Flag(false), 3 } when v is Flag {on} when on do
+    ons += 1
+end
+assert(ons == 1)
 assert(flag_state(p) == "not a flag")
 
 -- renames, guards and nested patterns in match arms

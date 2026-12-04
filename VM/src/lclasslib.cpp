@@ -171,8 +171,10 @@ static int classmember_get(lua_State* L)
     // a member of BigBundle can be given a smaller bundle, which raises here
     if (!ttisnumber(&fields[kMemberOffset]))
     {
+        // growing the stack moves `object`, so the bundle is read from it first
+        LuauObject* bundle = objectvalue(object);
         lua_checkstack(L, 1);
-        luaR_getbundleposition(L, objectvalue(object), &fields[kMemberPosition], L->top);
+        luaR_getbundleposition(L, bundle, &fields[kMemberPosition], L->top);
         incr_top(L);
         return 1;
     }

@@ -9274,8 +9274,16 @@ struct Compiler
             uint8_t subject = subjectReg >= 0 ? uint8_t(subjectReg) : allocReg(expr, 1u);
             if (subjectReg < 0)
             {
-                AstExprLocal read(expr->subject.value->location, expr->subject.local, /* upvalue= */ false);
-                compileExprTemp(&read, subject);
+                const Constant* cv = locstants.find(expr->subject.local);
+                if (cv && cv->type != Constant::Type_Unknown)
+                {
+                    compileExprConstant(expr, cv, subject);
+                }
+                else
+                {
+                    AstExprLocal read(expr->subject.value->location, expr->subject.local, /* upvalue= */ true);
+                    compileExprTemp(&read, subject);
+                }
             }
 
             size_t notOkLabel = compileOkTestJump(expr, subject, /* jumpWhenOk= */ false);
@@ -10748,6 +10756,13 @@ struct Compiler
         RegScope rs(this);
 
         Constant cv = getConstant(expr->index);
+
+        // Luwu Destructuring (rfcs/destructuring.md): -O0 leaves the number the parser wrote unfolded: read the position from it
+        if (AstExprConstantNumber* number = expr->index->as<AstExprConstantNumber>(); number && expr->positional)
+        {
+            cv.type = Constant::Type_Number;
+            cv.valueNumber = number->value;
+        }
 
         if (expr->positional)
         {

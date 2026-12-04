@@ -40,6 +40,17 @@ LUAU_FASTFLAG(LuwuStringExtensions)
 // Because of this, and the fact that "extra" returned values will be ignored, implementations below typically check that nresults is <= expected
 // number, which covers the LUA_MULTRET case.
 
+// Luwu: converting NaN or a double outside int's range to int is undefined behavior, and an optimizing compiler may use it to
+// drop the range checks that follow. Upstream casts with int(). Fastcalls fall back to the C implementation instead.
+static bool numtoint(double n, int& result)
+{
+    if (!(n >= -2147483648.0 && n < 2147483648.0))
+        return false;
+
+    result = int(n);
+    return true;
+}
+
 static int luauF_assert(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
     if (nparams >= 1 && nresults == 0 && !l_isfalse(arg0))
@@ -814,8 +825,18 @@ static int luauF_byte(lua_State* L, StkId res, TValue* arg0, int nresults, StkId
     if (nparams >= 2 && ttisstring(arg0) && ttisnumber(args))
     {
         TString* ts = tsvalue(arg0);
-        int i = int(nvalue(args));
-        int j = (nparams >= 3) ? (ttisnumber(args + 1) ? int(nvalue(args + 1)) : 0) : i;
+        int i;
+        if (!numtoint(nvalue(args), i))
+            return -1;
+
+        int j = i;
+        if (nparams >= 3)
+        {
+            if (!ttisnumber(args + 1))
+                j = 0;
+            else if (!numtoint(nvalue(args + 1), j))
+                return -1;
+        }
 
         if (i >= 1 && j >= i && j <= int(ts->len))
         {
@@ -853,9 +874,8 @@ static int luauF_char(lua_State* L, StkId res, TValue* arg0, int nresults, StkId
             if (!ttisnumber(arg0))
                 return -1;
 
-            int ch = int(nvalue(arg0));
-
-            if ((unsigned char)(ch) != ch)
+            int ch;
+            if (!numtoint(nvalue(arg0), ch) || (unsigned char)(ch) != ch)
                 return -1;
 
             buffer[0] = ch;
@@ -866,9 +886,8 @@ static int luauF_char(lua_State* L, StkId res, TValue* arg0, int nresults, StkId
             if (!ttisnumber(args + (i - 2)))
                 return -1;
 
-            int ch = int(nvalue(args + (i - 2)));
-
-            if ((unsigned char)(ch) != ch)
+            int ch;
+            if (!numtoint(nvalue(args + (i - 2)), ch) || (unsigned char)(ch) != ch)
                 return -1;
 
             buffer[i - 1] = ch;
@@ -914,8 +933,9 @@ static int luauF_sub(lua_State* L, StkId res, TValue* arg0, int nresults, StkId 
     if (nparams >= 3 && nresults <= 1 && ttisstring(arg0) && ttisnumber(args) && ttisnumber(args + 1))
     {
         TString* ts = tsvalue(arg0);
-        int i = int(nvalue(args));
-        int j = int(nvalue(args + 1));
+        int i, j;
+        if (!numtoint(nvalue(args), i) || !numtoint(nvalue(args + 1), j))
+            return -1;
 
         if (luaC_needsGC(L))
             return -1; // we can't call luaC_checkGC so fall back to C implementation
@@ -1564,7 +1584,10 @@ static int luauF_tunpack(lua_State* L, StkId res, TValue* arg0, int nresults, St
         if (nparams == 1)
             n = luaH_getn(t);
         else if (nparams == 3 && ttisnumber(args) && ttisnumber(args + 1) && nvalue(args) == 1.0)
-            n = int(nvalue(args + 1));
+        {
+            if (!numtoint(nvalue(args + 1), n))
+                return -1;
+        }
 
         if (n >= 0 && n <= t->sizearray && cast_int(L->stack_last - res) >= n && n + nparams <= LUAI_MAXCSTACK)
         {
@@ -1667,10 +1690,12 @@ static int luauF_select(lua_State* L, StkId res, TValue* arg0, int nresults, Stk
 
         if (ttisnumber(arg0))
         {
-            int i = int(nvalue(arg0));
+            int i;
+            if (!numtoint(nvalue(arg0), i))
+                return -1;
 
             // i >= 1 && i <= n
-            if (unsigned(i - 1) < unsigned(n))
+            if (unsigned(i) - 1 < unsigned(n))
             {
                 setobj2s(L, res, L->base - n + (i - 1));
                 return 1;

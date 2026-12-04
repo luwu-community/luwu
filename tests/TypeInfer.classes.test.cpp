@@ -8008,6 +8008,40 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_of_presized_sub_and_find_are_typ
     checkTypewriting(*this, "", "local letters = collections.Vec.of(types.string, \"a\")\nprint(letters:sub(1, 1):find(\"a\"))", after);
 }
 
+// Luwu collections: what `groups(n)` gives loops like it always has, but user code can't name its class, as a type or as
+// a value
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_groups_class_is_not_nameable")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local names = collections.VecDeque.of(types.string, "a", "b")
+        const grouped = names:groups(2, true)
+        for position, first, second in grouped do
+            local p: number = position
+            local f: string = first
+            local s: string = second
+        end
+        local named: collections.Groups<string> = names:groups(2)
+        local made = collections.Groups
+    )");
+
+    // the type annotation and the read of the library's member
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 9);
+    CHECK(get<UnknownSymbol>(result.errors[0]));
+    CHECK_EQ(result.errors[1].location.begin.line, 10);
+}
+
 // Luwu collections: `sum`, `min` and `max` take a container of numbers, `sub` needs its first position, and the other
 // methods keep the element type
 TEST_CASE_FIXTURE(BuiltinsFixture, "collections_number_methods_and_element_typed_methods")
