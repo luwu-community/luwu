@@ -131,7 +131,7 @@ int node_assignments(lua_State* L);
 int table_field(lua_State* L);
 int expr_constant(lua_State* L);
 int expr_module(lua_State* L);
-int declaration_declared(lua_State* L);
+int binding_declaration(lua_State* L);
 // Pushes a table of the never-reassigned locals declared as `require(path)` in the document `b` reads
 void pushrequires(Builder& b, const char* path);
 

@@ -461,33 +461,101 @@ static const TValue* fieldnamed(lua_State* L, LuauObject* self, const char* name
     return &luaR_members(self)[int(nvalue(offset))];
 }
 
-int declaration_declared(lua_State* L)
+// Whether `pattern`, or a pattern nested in it, binds `local`
+static bool patterndeclares(const AstDestructurePattern* pattern, const AstLocal* local)
 {
-    if (lua_gettop(L) < 1 || !ttisobject(L->base))
-        luaL_error(L, "Declaration:declared: expected a node as 'self'");
+    if (!pattern)
+        return false;
+    if (pattern->local == local)
+        return true;
 
-    LuauObject* self = objectvalue(L->base);
-    lua_settop(L, 1);
-    lua_newtable(L);
-
-    // a class declared with `declare class` declares the class's name
-    if (const TValue* declaration = fieldnamed(L, self, "declaration"); declaration && ttisobject(declaration))
-        self = objectvalue(declaration);
-
-    if (const TValue* bindings = fieldnamed(L, self, "bindings"))
+    for (const AstDestructureField& field : pattern->fields)
     {
-        // the list's own methods build its entries
-        pushtvalue(L, bindings);
-        lua_getfield(L, -1, "table");
-        lua_insert(L, -2);
-        lua_call(L, 1, 1);
+        if (patterndeclares(&field.target, local))
+            return true;
+    }
+    return false;
+}
+
+static bool contains(const AstArray<AstLocal*>& locals, const AstLocal* local)
+{
+    for (AstLocal* candidate : locals)
+    {
+        if (candidate == local)
+            return true;
+    }
+    return false;
+}
+
+// Finds the node that declares a local: its statement, or its function for a parameter or `self`. A destructuring
+// statement is visited before the statements it expands into, so its pattern claims the names first.
+struct OwnerFinder : AstVisitor
+{
+    const AstLocal* local;
+    AstNode* found = nullptr;
+
+    // Records `node` when it declares the local, and says whether to keep looking under it
+    bool claim(AstNode* node, bool declares)
+    {
+        if (declares && !found)
+            found = node;
+        return !found;
+    }
+
+    bool visit(AstNode* node) override
+    {
+        return !found;
+    }
+
+    bool visit(AstStatLocal* node) override
+    {
+        return claim(node, patterndeclares(node->destructure, local) || contains(node->vars, local));
+    }
+
+    bool visit(AstStatLocalFunction* node) override
+    {
+        return claim(node, node->name == local);
+    }
+
+    bool visit(AstExprFunction* node) override
+    {
+        return claim(node, node->self == local || contains(node->args, local));
+    }
+
+    bool visit(AstStatFor* node) override
+    {
+        return claim(node, node->var == local);
+    }
+
+    bool visit(AstStatForIn* node) override
+    {
+        bool declares = contains(node->vars, local);
+        for (const AstDestructurePattern* pattern : node->destructure)
+            declares = declares || patterndeclares(pattern, local);
+        return claim(node, declares);
+    }
+
+    bool visit(AstStatClass* node) override
+    {
+        return claim(node, node->name == local);
+    }
+};
+
+int binding_declaration(lua_State* L)
+{
+    const void* origin = selforigin(L, "Binding:declaration");
+    if (!origin)
+    {
+        lua_pushnil(L);
         return 1;
     }
-    if (const TValue* binding = fieldnamed(L, self, "binding"); binding && ttisobject(binding))
-    {
-        pushtvalue(L, binding);
-        lua_rawseti(L, 2, 1);
-    }
+
+    Builder b(L, -1);
+    OwnerFinder finder;
+    finder.local = static_cast<const AstLocal*>(origin);
+    if (rootof(b))
+        rootof(b)->visit(&finder);
+    pushValue(b, finder.found);
     return 1;
 }
 

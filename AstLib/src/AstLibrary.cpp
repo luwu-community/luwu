@@ -1232,7 +1232,7 @@ static lua_CFunction nodemethod(const char* name)
         {"field", table_field},
         {"constant", expr_constant},
         {"module", expr_module},
-        {"declared", declaration_declared},
+        {"declaration", binding_declaration},
     };
     for (const luaL_Reg& method : kMethods)
     {

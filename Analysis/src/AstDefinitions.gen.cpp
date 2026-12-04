@@ -201,9 +201,6 @@ end
 
 --- A statement that declares names.
 trait type Declaration needs Stat
-    --- The bindings it declares: every name of a `local` or `const` (those a destructuring pattern
-    --- declares included), a function's or a class's name. Empty for type declarations and `declare`.
-    public function declared(self): { Binding }
 end
 
 --- `f(x)` and `obj:m(x)`. A call is written the same way as a statement and as an expression, so it's one class that implements both.
@@ -284,6 +281,9 @@ class type Binding implements Node
     --- local function's function. Nil when there is none, or when it comes from a call or `...` that gives
     --- several values.
     public function initializer(self): Expr?
+    --- The node that declares the binding: its LocalDeclaration (an `if const` link's included),
+    --- FunctionDeclaration, ForStat, Class or Trait, or the Function whose parameter or receiver it is
+    public function declaration(self): Node?
     --- every Identifier in the document that reads the binding
     public function uses(self): { Identifier }
     --- the uses that assign to the binding after its declaration; empty for a binding that's never reassigned

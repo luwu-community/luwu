@@ -105,11 +105,6 @@ return {
             name = "Declaration",
             needs = { "Stat" },
             doc = "A statement that declares names.",
-            methods = {
-                "--- The bindings it declares: every name of a `local` or `const` (those a destructuring pattern",
-                "--- declares included), a function's or a class's name. Empty for type declarations and `declare`.",
-                "declared(self): { Binding }",
-            },
         },
         {
             name = "Invocation",
@@ -170,6 +165,9 @@ return {
                 "--- local function's function. Nil when there is none, or when it comes from a call or `...` that gives",
                 "--- several values.",
                 "initializer(self): Expr?",
+                "--- The node that declares the binding: its LocalDeclaration (an `if const` link's included),",
+                "--- FunctionDeclaration, ForStat, Class or Trait, or the Function whose parameter or receiver it is",
+                "declaration(self): Node?",
                 "--- every Identifier in the document that reads the binding",
                 "uses(self): { Identifier }",
                 "--- the uses that assign to the binding after its declaration; empty for a binding that's never reassigned",

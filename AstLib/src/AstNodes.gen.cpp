@@ -30,7 +30,7 @@ static const luaR_NativeMember kBindingFields[] = {
     {"shadows", NULL, LBC_CLASSMEMBER_CONST},
 };
 static const ClassId kBindingTraits[] = {kTrait_Node};
-static const char* const kBindingMethods[] = {"initializer", "uses", "assignments"};
+static const char* const kBindingMethods[] = {"initializer", "declaration", "uses", "assignments"};
 static const luaR_NativeMember kIdentifierFields[] = {
     {"name", NULL, 0},
     {"binding", NULL, LBC_CLASSMEMBER_CONST},
@@ -669,7 +669,7 @@ static const ClassId kTryTraits[] = {kTrait_Expr};
 const NodeClassInfo kNodeClasses[] = {
     {"Block", kBlockFields, 1, kBlockTraits, 1, NULL, 0},
     {"DoStat", kDoStatFields, 1, kDoStatTraits, 1, NULL, 0},
-    {"Binding", kBindingFields, 6, kBindingTraits, 1, kBindingMethods, 3},
+    {"Binding", kBindingFields, 6, kBindingTraits, 1, kBindingMethods, 4},
     {"Identifier", kIdentifierFields, 3, kIdentifierTraits, 1, kIdentifierMethods, 1},
     {"Attribute", kAttributeFields, 2, kAttributeTraits, 1, NULL, 0},
     {"LocalDeclaration", kLocalDeclarationFields, 6, kLocalDeclarationTraits, 1, NULL, 0},
@@ -788,7 +788,6 @@ static const ClassId kBranchingNeeds[] = {kTrait_ControlFlow};
 static const ClassId kLoopNeeds[] = {kTrait_ControlFlow};
 static const ClassId kGuardedNeeds[] = {kTrait_Node};
 static const ClassId kDeclarationNeeds[] = {kTrait_Stat};
-static const char* const kDeclarationMethods[] = {"declared"};
 static const ClassId kInvocationNeeds[] = {kTrait_Stat, kTrait_Expr};
 static const ClassId kLiteralNeeds[] = {kTrait_Expr};
 static const ClassId kExitNeeds[] = {kTrait_Stat, kTrait_Expr};
@@ -807,7 +806,7 @@ const NodeTraitInfo kNodeTraits[] = {
     {"Branching", kBranchingNeeds, 1, NULL, 0},
     {"Loop", kLoopNeeds, 1, NULL, 0},
     {"Guarded", kGuardedNeeds, 1, NULL, 0},
-    {"Declaration", kDeclarationNeeds, 1, kDeclarationMethods, 1},
+    {"Declaration", kDeclarationNeeds, 1, NULL, 0},
     {"Invocation", kInvocationNeeds, 2, NULL, 0},
     {"Literal", kLiteralNeeds, 1, NULL, 0},
     {"Exit", kExitNeeds, 2, NULL, 0},
