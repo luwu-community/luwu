@@ -10925,6 +10925,86 @@ TEST_CASE_FIXTURE(Fixture, "or_return_and_or_break_are_do_expressions")
     CHECK(e->body->body.data[0]->is<AstStatBreak>());
 }
 
+// A leave where no other path gives the value always leaves before the expression around it can finish
+TEST_CASE_FIXTURE(Fixture, "leave_where_a_value_goes_is_an_error")
+{
+    ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};
+    ScopedFastFlag ifLocal{FFlag::LuwuIfLocal, true};
+    ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+
+    const std::string returnError =
+        "'return' can't be a value here: it would always leave before the expression around it finishes. A 'return' can be a "
+        "value after 'or' or 'and' and in if and match arms; elsewhere write 'do return ...'";
+
+    auto checkOneError = [&](const std::string& source, const std::string& message)
+    {
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), message);
+    };
+
+    // the code after the leave parses as usual
+    checkOneError("local function f()\n    local y = (return 5)\n    print(y)\nend", returnError);
+    checkOneError("local function f()\n    local y = return 5\n    print(y)\nend", returnError);
+    checkOneError("local function f()\n    local y = not (return 5)\n    print(y)\nend", returnError);
+    checkOneError("local function f()\n    local y = (return 1, 2)\n    print(y)\nend", returnError);
+    checkOneError("local function f()\n    local y = 1 + (return)\n    print(y)\nend", returnError);
+    checkOneError("local function f()\n    print(return 1, 2)\nend", returnError);
+    checkOneError("local function f(r)\n    if const value = r when (return value) then end\nend", returnError);
+    checkOneError("local function f(r)\n    if r is Ok when return r then end\nend", returnError);
+    checkOneError("local function f(r)\n    if r is Ok when return then end\nend", returnError);
+
+    checkOneError(
+        "for i = 1, 2 do\n    local y = not (break)\nend",
+        "'break' can't be a value here: it would always leave before the expression around it finishes. A 'break' can be a value "
+        "after 'or' or 'and' and in if and match arms; elsewhere write 'do break'"
+    );
+    checkOneError(
+        "for i = 1, 2 do\n    local r = do\n        local y = (continue)\n        give y\nend",
+        "'continue' can't be a value here: it would always leave before the expression around it finishes. A 'continue' can be a "
+        "value after 'or' or 'and' and in if and match arms; elsewhere write 'do continue'"
+    );
+    // The message can't suggest `do give`: it gives from a new `do` expression
+    checkOneError(
+        "local r = do\n    local y = not (give 1)\n    give y",
+        "'give' can't be a value here: it would always leave before the expression around it finishes. A 'give' can be a value "
+        "after 'or' or 'and' and in if and match arms"
+    );
+
+    // where another path gives the value, a leave is one
+    const char* allowed[] = {
+        "local function f(x)\n    local y = x or return 5\n    local z = x and return 5\n    return y, z\nend",
+        "local function f(x)\n    local y = x or (return 1, 2)\n    local z = x or (return)\n    return y, z\nend",
+        "local function f(x)\n    local y = if x then x else return 5\n    local z = if x then return 5 else x\n    return y, z\nend",
+        "local function f(x)\n    local y = match x\n        case is 1 then 'one'\n        else return 'other'\n    return y\nend",
+        "local function f(x)\n    local y = (do return 5)\n    local z = not do return 5\n    return y, z\nend",
+        "for i = 1, 2 do\n    local y = i or break\n    local z = if i then i else continue\nend",
+        "local r = do\n    local y = x or give 1\n    give y",
+        // outside a `do` expression, `give` and `continue` are names
+        "local y = (give)\nlocal z = not continue",
+    };
+    for (const char* source : allowed)
+    {
+        INFO(source);
+        CHECK(tryParse(source).errors.empty());
+    }
+
+    // `return` on the next line starts the next statement after a missing value
+    checkOneError("local function f()\n    local y =\n    return 5\nend", "Expected identifier when parsing expression, got 'return'");
+    // outside a loop, a `break` has nothing to leave
+    ParseResult outsideLoop = tryParse("local y = (break)");
+    REQUIRE_FALSE(outsideLoop.errors.empty());
+    CHECK_EQ(outsideLoop.errors[0].getMessage(), "Expected identifier when parsing expression, got 'break'");
+
+    // a Luau module keeps Luau's error
+    ParseOptions luau;
+    luau.language = Language::Luau;
+    ParseResult inLuau = tryParse("local function f()\n    local y = (return 5)\nend", luau);
+    REQUIRE_FALSE(inLuau.errors.empty());
+    CHECK_EQ(inLuau.errors[0].getMessage(), "Expected identifier when parsing expression, got 'return'");
+}
+
 TEST_CASE_FIXTURE(Fixture, "or_give_and_and_give_give_from_the_enclosing_do_expression")
 {
     ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};

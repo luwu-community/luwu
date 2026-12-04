@@ -648,6 +648,8 @@ private:
     bool orContinueFollows();
     void resolveOrContinues();
     AstExpr* parseOrLeave(const char* introducer = "or");
+    const char* leaveInValueFollows();
+    AstExpr* parseLeaveInValue(const char* keyword);
     bool closesOpenBracket(const Lexeme& l);
     bool doExprBodyFollow(const Lexeme& l);
     bool valueEnds(const Lexeme& l);

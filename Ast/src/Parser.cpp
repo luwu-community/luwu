@@ -9016,6 +9016,10 @@ AstExpr* Parser::parseSimpleExpr()
         report(before, "Expected a value; the next line starts a new statement");
         return allocator.alloc<AstExprError>(Location(before.end, before.end), copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
     }
+    else if (const char* leave = leaveInValueFollows())
+    {
+        return parseLeaveInValue(leave);
+    }
     else
     {
         return parsePrimaryExpr(/* asStatement= */ false);
@@ -11225,6 +11229,74 @@ AstExpr* Parser::parseOrLeave(const char* introducer)
         cstNodeMap[group] = allocator.alloc<CstExprGroup>(closeParenFound ? lexer.previousLocation().begin : Position::missing());
 
     return group;
+}
+
+// Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the keyword of a `return`, `break`, `continue` or `give`
+// written where a value goes, outside the places parseOrLeave reads one, or null. A leave there always leaves before
+// the expression around it can finish. A keyword on a later line is the next statement after a missing value
+// (`local x =` above `return x`), and the missing value is reported as usual. A `break` or `continue` outside a loop
+// can't leave anything and gets the usual errors too.
+const char* Parser::leaveInValueFollows()
+{
+    if (options.language != Language::Luwu || !FFlag::LuwuDoExpr)
+        return nullptr;
+
+    const Lexeme& current = lexer.current();
+    if (current.location.begin.line != lexer.previousLocation().end.line)
+        return nullptr;
+
+    if (current.type == Lexeme::ReservedReturn)
+        return "return";
+    bool inLoop = functionStack.back().loopDepth > 0;
+    if (current.type == Lexeme::ReservedBreak)
+        return inLoop ? "break" : nullptr;
+
+    // `give` and `continue` are keywords only inside a `do` expression (see checkDoExprKeywordAsName)
+    bool inDoExpr = functionStack.back().doExprDepth > 0;
+    if (!inDoExpr || current.type != Lexeme::Name)
+        return nullptr;
+
+    AstName name(current.name);
+    if (name == "give")
+        return "give";
+    if (name == "continue" && inLoop)
+        return "continue";
+    return nullptr;
+}
+
+// Luwu Do Expressions (rfcs/control-flow/do-expressions.md): reports the leave leaveInValueFollows found and reads the
+// leave and its values into an error node. The code after it then parses as usual.
+AstExpr* Parser::parseLeaveInValue(const char* keyword)
+{
+    Location start = lexer.current().location;
+    bool isReturn = strcmp(keyword, "return") == 0;
+    bool isGive = strcmp(keyword, "give") == 0;
+
+    std::string where = format("A '%s' can be a value after 'or' or 'and' and in if and match arms", keyword);
+    // `do give v` would give from the new `do` expression, not leave the one the `give` is in
+    std::string escape = isGive ? "" : format("; elsewhere write 'do %s%s'", keyword, isReturn ? " ..." : "");
+    report(
+        start,
+        "'%s' can't be a value here: it would always leave before the expression around it finishes. %s%s",
+        keyword,
+        where.c_str(),
+        escape.c_str()
+    );
+    unsigned errorIndex = unsigned(parseErrors.size() - 1);
+
+    nextLexeme();
+
+    TempVector<AstExpr*> values(scratchExpr);
+    const Lexeme& next = lexer.current();
+    bool valueFollows = (isReturn || isGive) && next.location.begin.line == start.end.line && !valueEnds(next) &&
+                        !closesOpenBracket(next) && next.type != ',' && next.type != Lexeme::ReservedThen;
+    if (valueFollows && isReturn)
+        parseExprList(values);
+    else if (valueFollows)
+        values.push_back(parseExpr());
+
+    Location location(start, lexer.previousLocation());
+    return allocator.alloc<AstExprError>(location, copy(values), errorIndex);
 }
 
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): no statement starts with `l`, only a value: a unary operator or a literal
