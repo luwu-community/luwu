@@ -86,7 +86,6 @@ class type NodeList<T>
     public function remove(self, first: number, last: number?): T
     public function drain(self, first: number?, last: number?): NodeList<T>
     public function sort(self, comesbefore: ((T, T) -> boolean)?)
-    public function groups(self, size: number, fill: boolean?): collections.Groups<T>
     public function sum(self: NodeList<number> | NodeList<vector>, first: number?, last: number?): T
     public function min(self: NodeList<number> | NodeList<vector>, first: number?, last: number?): T
     public function max(self: NodeList<number> | NodeList<vector>, first: number?, last: number?): T
@@ -110,7 +109,7 @@ class type NodeList<T>
     public function __tostring(self): string
     public function tostring(self): string
     --- every node in the list or under its nodes that is an object of `kind` or implements it
-    public function query<K>(self, kind: K): { object<K> }
+    public function query(self, kind: unknown): { unknown }
 end
 
 

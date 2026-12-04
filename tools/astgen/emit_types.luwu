@@ -20,6 +20,12 @@ const DEQUE_STATICS: { [string]: true? } = {
     from = true,
 }
 
+--- VecDeque methods whose declaration names a type `collections` doesn't export, so the `ast` module can't name it
+--- either: `groups` gives the internal `Groups` class. NodeLists still have them at runtime.
+const UNNAMEABLE_RESULTS: { [string]: true? } = {
+    groups = true,
+}
+
 --- `NodeList<T>`'s declaration: `VecDeque<T>`'s methods with the class renamed
 const function nodelist(): string
     const source = host.read(COLLECTIONS)
@@ -31,11 +37,14 @@ const function nodelist(): string
     const lines = {
         for _, line in source:sub(first, last):split("\n")
         when not DEQUE_STATICS[line:match("^%s*public static function ([%w_]+)") or ""]
-        give line:replace("VecDeque", "NodeList"):replace("Groups<", "collections.Groups<")
+        when not UNNAMEABLE_RESULTS[line:match("^%s*public function ([%w_]+)") or ""]
+        give line:replace("VecDeque", "NodeList")
     }
     -- NodeList's own methods go before VecDeque's closing `end`
+    -- `{ object<K> }` like Node:query once the checker handles it: in a generic class, a type function over a method's
+    -- own generic leaves every NodeList read from a field blocked
     table.insert(lines, #lines - 1, "    --- every node in the list or under its nodes that is an object of `kind` or implements it")
-    table.insert(lines, #lines - 1, "    public function query<K>(self, kind: K): { object<K> }")
+    table.insert(lines, #lines - 1, "    public function query(self, kind: unknown): { unknown }")
     const text = table.concat(lines, "\n")
     return `--- A list of nodes: a VecDeque whose entries are built the first time the list is read\n{text}`
 end
