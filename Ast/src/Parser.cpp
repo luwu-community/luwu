@@ -3739,12 +3739,8 @@ AstStat* Parser::parseTypeDestructuring(const Location& start, bool exported, co
     checkLuwuFeature(location, kDestructuringFeature, FFlag::LuwuDestructuring);
 
     // A module path (`hub.t`) is no local's name, so it finds none
-    AstLocal* moduleLocal = nullptr;
-    if (FFlag::LuauTrackPrefixLocal)
-    {
-        AstLocal* const* found = localMap.find(module.name);
-        moduleLocal = (found && *found) ? *found : nullptr;
-    }
+    AstLocal* const* found = localMap.find(module.name);
+    AstLocal* moduleLocal = (found && *found) ? *found : nullptr;
 
     std::vector<AstStatTypeAlias*> aliases;
     TempVector<AstTypeDestructureField> fields(scratchTypeDestructureField);
