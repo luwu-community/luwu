@@ -193,6 +193,10 @@ int serializationArray(lua_State* L)
     {
         luaL_checktype(L, 1, LUA_TTABLE);
         lua_settop(L, 1);
+
+        // the same rule as setmetatable
+        if (luaL_getmetafield(L, 1, "__metatable"))
+            luaL_error(L, "cannot change a protected metatable");
     }
 
     lua_pushvalue(L, lua_upvalueindex(1));
