@@ -689,6 +689,29 @@ void builtinglobal(Builder& b, AstExprGlobal* node)
     lua_pushboolean(b.L, isbuiltinglobal(node->name.value));
 }
 
+// How many `__index` tables rawglobal follows: a sandboxed thread's globals are one proxy deep
+static const int kGlobalsDepth = 4;
+
+// The global `name` as the host opened it, read raw: from the main thread's globals, then through the `__index` tables
+// of their metatables, which is where a sandboxed thread's globals keep the libraries (luaL_sandboxthread). This runs
+// while a list fills, where a global read that called a script's `__index` could free the nodes a walk is reading.
+static const TValue* rawglobal(lua_State* L, const char* name)
+{
+    TString* key = luaS_new(L, name);
+    LuaTable* globals = L->global->mainthread->gt;
+    for (int depth = 0; globals && depth < kGlobalsDepth; ++depth)
+    {
+        const TValue* value = luaH_getstr(globals, key);
+        if (!ttisnil(value))
+            return value;
+
+        LuaTable* metatable = globals->metatable;
+        const TValue* index = metatable ? luaH_getstr(metatable, L->global->tmname[TM_INDEX]) : luaO_nilobject;
+        globals = ttistable(index) ? hvalue(index) : NULL;
+    }
+    return luaO_nilobject;
+}
+
 void builtinproperty(Builder& b, AstExprIndexName* node)
 {
     AstExprGlobal* library = node->expr->as<AstExprGlobal>();
@@ -699,10 +722,8 @@ void builtinproperty(Builder& b, AstExprIndexName* node)
         return;
     }
 
-    // The library as the host opened it, read raw from the main thread's globals. This runs while a list fills, where a
-    // global read through a script's `__index` could free the nodes a walk is reading.
     lua_State* L = b.L;
-    const TValue* table = luaH_getstr(L->global->mainthread->gt, luaS_new(L, library->name.value));
+    const TValue* table = rawglobal(L, library->name.value);
     bool hasmember = ttistable(table) && !ttisnil(luaH_getstr(hvalue(table), luaS_new(L, node->index.value)));
     lua_pushboolean(L, hasmember);
 }
