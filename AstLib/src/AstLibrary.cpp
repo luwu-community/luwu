@@ -185,16 +185,23 @@ static bool isreference(LibraryState* library, const LuauClass* classdef, uint32
     return false;
 }
 
-// The parse behind the Document object in `object`'s field `slot`, or NULL when that field holds anything but a
-// Document this library made from a parse. Luwu code can write a node's private fields while constructing it, so the
-// field is checked before its native data is read.
-static DocumentState* documentstate(LibraryState* library, LuauObject* object, int slot)
+// The Document in `object`'s field `slot`, or NULL when the field holds anything else. Luwu code can write a node's
+// private fields while constructing it, so the field's class is checked before anything reads the Document's slots or
+// native data.
+static LuauObject* documentobject(LibraryState* library, LuauObject* object, int slot)
 {
     const TValue* document = member(object, slot);
     bool isdocument = ttisobject(document) && objectvalue(document)->lclass == classof(library, extraclass(kExtraDocument));
-    if (!isdocument)
+    return isdocument ? objectvalue(document) : NULL;
+}
+
+// The parse behind the Document in `object`'s field `slot`, or NULL for a node Luwu code made
+static DocumentState* documentstate(LibraryState* library, LuauObject* object, int slot)
+{
+    LuauObject* document = documentobject(library, object, slot);
+    if (!document)
         return NULL;
-    DocumentState** data = static_cast<DocumentState**>(luaR_objectdata(objectvalue(document)));
+    DocumentState** data = static_cast<DocumentState**>(luaR_objectdata(document));
     return data ? *data : NULL;
 }
 
@@ -1040,11 +1047,11 @@ static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* nod
     if (LuauObject* parent = confirmedparent(L, library, node))
         return parent;
 
-    const TValue* documentvalue = member(node, kDocumentSlot);
-    if (!ttisobject(documentvalue))
+    LuauObject* document = documentobject(library, node, kDocumentSlot);
+    if (!document)
         return NULL;
 
-    const TValue* root = member(objectvalue(documentvalue), kDocRootSlot);
+    const TValue* root = member(document, kDocRootSlot);
     if (!ttisobject(root) || objectvalue(root) == node)
         return NULL;
 

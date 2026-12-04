@@ -273,6 +273,10 @@ do
     assert(not pcall(function()
         return (ast.Document {} :: any):source()
     end))
+
+    -- parent() reads the Document's root only when the field holds a Document
+    const smallobject = target.root.body:at(1):location()
+    assert((ast.Number { value = 1, document = smallobject } :: any):parent() == nil)
 end
 
 return "OK"
