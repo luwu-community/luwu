@@ -32,14 +32,11 @@ static void pushtvalue(lua_State* L, const TValue* value)
     incr_top(L);
 }
 
-// The C++ node `self` was built from and its Document, which this pushes, or NULL for a node Luwu code made, which
-// pushes nothing
-static const void* selforigin(lua_State* L, const char* method)
+// The C++ node `self`, a node of class or trait `id`, was built from and its Document, which this pushes, or NULL for a
+// node Luwu code made, which pushes nothing
+static const void* selforigin(lua_State* L, ClassId id, const char* method)
 {
-    if (lua_gettop(L) < 1 || !ttisobject(L->base))
-        luaL_error(L, "%s: expected a node as 'self'", method);
-
-    LuauObject* self = objectvalue(L->base);
+    LuauObject* self = checknodeself(L, id, method);
     const TValue* origin = &luaR_members(self)[kOriginSlot];
     const TValue* document = &luaR_members(self)[kDocumentSlot];
     if (!ttislightuserdata(origin) || !ttisobject(document))
@@ -239,7 +236,7 @@ static std::vector<AstExpr*> assignmentsof(AstStatBlock* root, const AstLocal* l
 
 int binding_initializer(lua_State* L)
 {
-    const void* origin = selforigin(L, "Binding:initializer");
+    const void* origin = selforigin(L, kClass_Binding, "Binding:initializer");
     if (!origin)
     {
         lua_pushnil(L);
@@ -253,7 +250,7 @@ int binding_initializer(lua_State* L)
 
 int binding_uses(lua_State* L)
 {
-    const void* origin = selforigin(L, "Binding:uses");
+    const void* origin = selforigin(L, kClass_Binding, "Binding:uses");
     if (!origin)
     {
         lua_newtable(L);
@@ -279,7 +276,7 @@ int binding_uses(lua_State* L)
 // local or global it reads
 int node_assignments(lua_State* L)
 {
-    const void* origin = selforigin(L, "assignments");
+    const void* origin = selforigin(L, kTrait_Node, "assignments");
     if (!origin)
     {
         lua_newtable(L);
@@ -318,7 +315,7 @@ static bool iskey(const AstExpr* key, const char* name)
 int table_field(lua_State* L)
 {
     const char* name = luaL_checkstring(L, 2);
-    const void* origin = selforigin(L, "Table:field");
+    const void* origin = selforigin(L, kClass_Table, "Table:field");
     if (!origin)
     {
         lua_pushnil(L);
@@ -390,7 +387,7 @@ static bool pushconstant(lua_State* L, AstStatBlock* root, const AstExpr* expr, 
 
 int expr_constant(lua_State* L)
 {
-    const void* origin = selforigin(L, "Expr:constant");
+    const void* origin = selforigin(L, kTrait_Expr, "Expr:constant");
     if (!origin)
     {
         lua_pushnil(L);
@@ -433,7 +430,7 @@ static const AstExprConstantString* modulepath(AstStatBlock* root, const AstLoca
 
 int expr_module(lua_State* L)
 {
-    const void* origin = selforigin(L, "Expr:module");
+    const void* origin = selforigin(L, kTrait_Expr, "Expr:module");
     if (!origin)
     {
         lua_pushnil(L);
@@ -614,7 +611,7 @@ static void findbindingpattern(Builder& b)
 
 int binding_declaration(lua_State* L)
 {
-    const void* origin = selforigin(L, "Binding:declaration");
+    const void* origin = selforigin(L, kClass_Binding, "Binding:declaration");
     if (!origin)
     {
         lua_pushnil(L);

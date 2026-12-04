@@ -1215,13 +1215,10 @@ struct ExitCollector : AstVisitor
     }
 };
 
-// The object of a method's `self` when it was built from the C++ node, pushing its Document, or NULL
-static const void* methodorigin(lua_State* L)
+// The C++ node `self`, a node of class `id`, was built from, pushing its Document, or NULL for a node Luwu code made
+static const void* methodorigin(lua_State* L, ClassId id, const char* method)
 {
-    if (lua_gettop(L) < 1 || !ttisobject(L->base))
-        luaL_error(L, "expected a node as 'self'");
-
-    LuauObject* self = objectvalue(L->base);
+    LuauObject* self = checknodeself(L, id, method);
     const TValue* origin = &luaR_members(self)[kOriginSlot];
     const TValue* document = &luaR_members(self)[kDocumentSlot];
     if (!ttislightuserdata(origin) || !ttisobject(document))
@@ -1233,7 +1230,7 @@ static const void* methodorigin(lua_State* L)
 
 int doexpr_exits(lua_State* L)
 {
-    const void* origin = methodorigin(L);
+    const void* origin = methodorigin(L, kClass_DoExpr, "DoExpr:exits");
     lua_newtable(L);
     if (!origin)
         return 1;
@@ -1251,11 +1248,9 @@ int doexpr_exits(lua_State* L)
 
 int placement_has(lua_State* L)
 {
-    if (lua_gettop(L) < 1 || !ttisobject(L->base))
-        luaL_error(L, "expected a Placement as 'self'");
-
+    LuauObject* self = checknodeself(L, kClass_Placement, "Placement:has");
     const char* word = luaL_checkstring(L, 2);
-    const TValue* words = &luaR_members(objectvalue(L->base))[kSlot_Placement_words];
+    const TValue* words = &luaR_members(self)[kSlot_Placement_words];
     bool found = false;
     if (ttistable(words))
     {

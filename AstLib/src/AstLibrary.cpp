@@ -74,6 +74,10 @@ static const char* const kClassesKey = "luwu.ast.classes";
 // The longest source a node's `__tostring` shows before cutting it off
 static const size_t kLabelSourceLength = 40;
 
+// How deep `inspect` and `query` follow fields and lists. A parse stays far below it, but nodes Luwu code made can nest
+// without a limit or form a cycle, which would overflow the C stack.
+static const int kWalkDepth = 4000;
+
 // What every Builder and method reaches: the library's classes, by ClassId
 struct LibraryState
 {
@@ -83,6 +87,8 @@ struct LibraryState
     std::vector<std::pair<const LuauClass*, uint64_t>> references;
     // for each class, the RTTI indices of the C++ node classes that can give objects of it (listProducers)
     std::vector<std::vector<int>> producers;
+    // the generated node classes. A Luwu class can implement the Node trait, but only these have the NodeSlot members.
+    std::unordered_set<LuauClass*> nodeclasses;
     // the generated classes the methods name, or -1 when the schema has none by that name
     ClassId identifier = -1;
     ClassId property = -1;
@@ -141,7 +147,7 @@ static LuauObject* pushnewobject(lua_State* L, LuauClass* classdef)
 
 static bool isnode(LibraryState* library, const TValue* value)
 {
-    return ttisobject(value) && luaR_implements(objectvalue(value)->lclass, classof(library, library->nodetrait));
+    return ttisobject(value) && library->nodeclasses.count(objectvalue(value)->lclass) != 0;
 }
 
 static bool isnodelist(LibraryState* library, const TValue* value)
@@ -795,6 +801,17 @@ static LuauObject* checknode(lua_State* L, LibraryState* library, const char* me
     return objectvalue(L->base);
 }
 
+LuauObject* checknodeself(lua_State* L, ClassId id, const char* method)
+{
+    LibraryState* library = librarystate(L);
+    LuauClass* expected = classof(library, id);
+    LuauObject* self = lua_gettop(L) >= 1 && isnode(library, L->base) ? objectvalue(L->base) : NULL;
+    bool matches = self && (self->lclass == expected || (expected->istrait && luaR_implements(self->lclass, expected)));
+    if (!matches)
+        luaL_error(L, "%s: expected %s as 'self', got %s", method, getstr(expected->name), luaL_typename(L, 1));
+    return self;
+}
+
 static int node_location(lua_State* L)
 {
     LibraryState* library = librarystate(L);
@@ -1073,6 +1090,8 @@ struct Inspector
 
     void value(const TValue* value, int depth, bool reference)
     {
+        if (depth > kWalkDepth)
+            luaL_error(L, "Node:inspect: the tree is nested too deeply or holds itself");
         if (ttisnil(value))
             out += "nil";
         else if (ttisboolean(value))
@@ -1234,8 +1253,10 @@ struct Query
             add(member(holder, 1));
     }
 
-    void visit(const TValue* value)
+    void visit(const TValue* value, int depth)
     {
+        if (depth > kWalkDepth)
+            luaL_error(L, "query: the tree is nested too deeply");
         if (isnodelist(library, value))
         {
             LuauObject* list = objectvalue(value);
@@ -1245,7 +1266,7 @@ struct Query
             {
                 TValue entry;
                 luaR_storageread(storage, i, &entry);
-                visit(&entry);
+                visit(&entry, depth + 1);
                 storage = luaR_storage(list);
             }
             return;
@@ -1260,11 +1281,11 @@ struct Query
             addcomments(node);
         else if (matches(node))
             add(value);
-        children(node);
+        children(node, depth);
     }
 
     // Reference fields point to nodes declared elsewhere (an Identifier's `binding`), so the walk doesn't follow them
-    void children(LuauObject* node)
+    void children(LuauObject* node, int depth)
     {
         if (prune && !mayhold(node))
             return;
@@ -1275,7 +1296,7 @@ struct Query
                 continue;
             TValue field;
             setobj(L, &field, member(node, int(slot)));
-            visit(&field);
+            visit(&field, depth + 1);
         }
     }
 };
@@ -1433,7 +1454,7 @@ static int node_query(lua_State* L)
     if (!query.comments)
         preparepruning(library, documentstate(node, kDocumentSlot), query);
     query.seen.insert(node);
-    query.children(node);
+    query.children(node, 0);
     return 1;
 }
 
@@ -1657,7 +1678,7 @@ static int nodelist_query(lua_State* L)
     Query query{L, library, kind, kind == classof(library, extraclass(kExtraComment)), lua_gettop(L)};
     TValue list;
     setobj(L, &list, L->base);
-    query.visit(&list);
+    query.visit(&list, 0);
     return 1;
 }
 
@@ -1690,13 +1711,13 @@ static int document_query(lua_State* L)
     if (!comments)
     {
         preparepruning(library, *static_cast<DocumentState**>(luaR_objectdata(document)), query);
-        query.visit(&root);
+        query.visit(&root, 0);
         return 1;
     }
 
     // Every comment in source order: building the whole tree first gives the attached ones their owners
     query.kind = classof(library, library->nodetrait);
-    query.visit(&root);
+    query.visit(&root, 0);
     lua_settop(L, 1);
     lua_newtable(L);
     TValue documentvalue;
@@ -1815,6 +1836,7 @@ static void addnodeclasses(lua_State* L, LibraryState* library)
         LuauClass* classdef = luaR_newnativeclass(L, info.name, members.data(), int(members.size()), NULL);
         implementtraits(L, library, classdef, info.traits, info.traitcount);
         addclass(L, library, i, classdef);
+        library->nodeclasses.insert(classdef);
 
         if (strcmp(info.name, "Identifier") == 0)
             library->identifier = i;

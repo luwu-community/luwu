@@ -180,4 +180,32 @@ copy:extend(deepcall.args)
 assert(#copy == 3)
 assert(copy:at(3) is ast.Number)
 
+-- a node method reads the C++ node of its own class only
+const shapes = ast.parse("local d = do give 1\nlocal s = 'text'"):expect("parses")
+const doexpr = shapes.root:query(ast.DoExpr)[1]
+const text = shapes.root:query(ast.String)[1]
+assert(not pcall(doexpr.exits, text))
+assert(not pcall(text.constant, doexpr.exits))
+
+-- a Luwu class can implement Node, but the node methods refuse its objects
+class FakeNode implements ast.Node
+end
+assert(not pcall(function()
+    return FakeNode():source()
+end))
+
+-- inspect and query refuse a cycle or a chain too deep to walk
+const looped = ast.parse("local x = f(1)"):expect("parses")
+const looping = looped.root.body:at(1)
+looping.values = ast.NodeList(looping)
+assert(not pcall(looping.inspect, looping))
+
+local chain = ast.LocalDeclaration()
+for _ = 1, 5000 do
+    const next = ast.LocalDeclaration()
+    next.values = ast.NodeList(chain)
+    chain = next
+end
+assert(not pcall(chain.query, chain, ast.Node))
+
 return "OK"

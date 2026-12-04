@@ -229,6 +229,10 @@ void Builder::list(const AstArray<T>& array, ClassId element, bool optional)
     lazy(array.data, array.size, &fillArray<T>, element, optional);
 }
 
+// The `self` of the node method `method`: an object of the library's node class `id`, or of one of its node classes that
+// implements trait `id`. Raises for anything else, because the methods read the C++ node from the private slots.
+LuauObject* checknodeself(lua_State* L, ClassId id, const char* method);
+
 // Helpers a schema field names with `@`
 void builtinglobal(Builder& b, AstExprGlobal* node);
 void builtinproperty(Builder& b, AstExprIndexName* node);
