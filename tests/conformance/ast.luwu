@@ -208,6 +208,49 @@ for _ = 1, 5000 do
 end
 assert(not pcall(chain.query, chain, ast.Node))
 
+-- parent() and inspect refuse a node or a table that holds itself
+do
+    const cyclic = ast.parse("local x = 1 + 2"):expect("parses")
+    const sum = cyclic.root.body:at(1).values:at(1)
+    const right = sum.right
+    sum.right = sum
+    assert(not pcall(right.parent, right))
+
+    const looped_table = {}
+    looped_table[1] = looped_table
+    sum.op = looped_table
+    assert(not pcall(sum.inspect, sum))
+end
+
+-- a query reads comments only from the object the parser attached
+class NotComments
+end
+do
+    const commented = ast.parse("local x = 1\nprint(x)"):expect("parses")
+    commented.root.body:at(1).comments = NotComments()
+    assert(#commented.root:query(ast.Comment) == 0)
+end
+
+-- filling a list runs no Lua code, so a global `__index` can't change the tree a walk is reading
+do
+    const filled = ast.parse("print(string.upper('a'))\nprint(1)"):expect("parses")
+    const globals = getfenv(0)
+    local fired = false
+    setfenv(0, setmetatable({}, {
+        __index = function(_, key)
+            if key == "string" then
+                fired = true
+                filled.root.body = ast.NodeList()
+                collectgarbage("collect")
+            end
+            return globals[key]
+        end,
+    }))
+    const calls = #filled:query(ast.Call)
+    setfenv(0, globals)
+    assert(calls == 3 and not fired)
+end
+
 -- a node constructed with its private fields written never reads them as C++ pointers: methods trust an origin only
 -- when the node's Document built the node from it
 do

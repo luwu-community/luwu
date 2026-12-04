@@ -136,6 +136,22 @@ static void pushtvalue(lua_State* L, const TValue* value)
     incr_top(L);
 }
 
+// Holds `value` on the stack while a walk reads it, until the walk pops it with lua_pop. Filling a list on the way runs
+// GC steps, which could otherwise free a node, list or table that no field holds anymore.
+static void anchor(lua_State* L, const TValue* value)
+{
+    luaL_checkstack(L, 1, "the syntax tree is nested too deeply");
+    luaC_threadbarrier(L);
+    pushtvalue(L, value);
+}
+
+static void anchorobject(lua_State* L, LuauObject* object)
+{
+    TValue value;
+    setobjectvalue(L, &value, object);
+    anchor(L, &value);
+}
+
 // Pushes a new object of `classdef` with every member nil
 static LuauObject* pushnewobject(lua_State* L, LuauClass* classdef)
 {
@@ -676,16 +692,12 @@ void builtinproperty(Builder& b, AstExprIndexName* node)
         return;
     }
 
-    lua_getglobal(b.L, library->name.value);
-    bool hasmember = false;
-    if (lua_istable(b.L, -1))
-    {
-        lua_rawgetfield(b.L, -1, node->index.value);
-        hasmember = !lua_isnil(b.L, -1);
-        lua_pop(b.L, 1);
-    }
-    lua_pop(b.L, 1);
-    lua_pushboolean(b.L, hasmember);
+    // The library as the host opened it, read raw from the main thread's globals. This runs while a list fills, where a
+    // global read through a script's `__index` could free the nodes a walk is reading.
+    lua_State* L = b.L;
+    const TValue* table = luaH_getstr(L->global->mainthread->gt, luaS_new(L, library->name.value));
+    bool hasmember = ttistable(table) && !ttisnil(luaH_getstr(hvalue(table), luaS_new(L, node->index.value)));
+    lua_pushboolean(L, hasmember);
 }
 
 /*
@@ -924,7 +936,23 @@ static bool contains(const Location& outer, const Location& inner)
 // Walks down from `from` to `target`, building the objects on the way, and gives whether it reached it. With `where`,
 // it only enters children whose location holds it. Building a child records what holds it (Builder::set,
 // Builder::append), so once this reaches the target, the target's holder is set.
-static bool descend(lua_State* L, LibraryState* library, LuauObject* from, LuauObject* target, const Location* where)
+static bool descend(
+    lua_State* L,
+    LibraryState* library,
+    LuauObject* from,
+    LuauObject* target,
+    const Location* where,
+    int depth
+);
+
+static bool descendfields(
+    lua_State* L,
+    LibraryState* library,
+    LuauObject* from,
+    LuauObject* target,
+    const Location* where,
+    int depth
+)
 {
     for (uint32_t slot = kFirstFieldSlot; slot < from->lclass->numberofinstancemembers; ++slot)
     {
@@ -935,24 +963,8 @@ static bool descend(lua_State* L, LibraryState* library, LuauObject* from, LuauO
         setobj(L, &field, member(from, int(slot)));
         if (isnodelist(library, &field))
         {
-            LuauObject* list = objectvalue(&field);
-            readylist(L, list);
-            for (uint32_t i = 0;; ++i)
-            {
-                LuauStorage* storage = luaR_storage(list);
-                if (!storage || i >= storage->count)
-                    break;
-                TValue entry;
-                luaR_storageread(storage, i, &entry);
-                if (!isnode(library, &entry))
-                    continue;
-                if (objectvalue(&entry) == target)
-                    return true;
-                const Location* location = locationof(library, objectvalue(&entry), kDocumentSlot, kOriginSlot);
-                bool enters = !where || !location || contains(*location, *where);
-                if (enters && descend(L, library, objectvalue(&entry), target, where))
-                    return true;
-            }
+            if (descend(L, library, objectvalue(&field), target, where, depth))
+                return true;
             continue;
         }
         if (!isnode(library, &field))
@@ -963,10 +975,61 @@ static bool descend(lua_State* L, LibraryState* library, LuauObject* from, LuauO
             return true;
         const Location* location = locationof(library, child, kDocumentSlot, kOriginSlot);
         bool enters = !where || !location || contains(*location, *where);
-        if (enters && descend(L, library, child, target, where))
+        if (enters && descend(L, library, child, target, where, depth + 1))
             return true;
     }
     return false;
+}
+
+static bool descendlist(
+    lua_State* L,
+    LibraryState* library,
+    LuauObject* list,
+    LuauObject* target,
+    const Location* where,
+    int depth
+)
+{
+    readylist(L, list);
+    for (uint32_t i = 0;; ++i)
+    {
+        LuauStorage* storage = luaR_storage(list);
+        if (!storage || i >= storage->count)
+            break;
+        TValue entry;
+        luaR_storageread(storage, i, &entry);
+        if (!isnode(library, &entry))
+            continue;
+        if (objectvalue(&entry) == target)
+            return true;
+        const Location* location = locationof(library, objectvalue(&entry), kDocumentSlot, kOriginSlot);
+        bool enters = !where || !location || contains(*location, *where);
+        if (enters && descend(L, library, objectvalue(&entry), target, where, depth + 1))
+            return true;
+    }
+    return false;
+}
+
+// descendfields or descendlist for `from`, which stays on the stack while they read it
+static bool descend(
+    lua_State* L,
+    LibraryState* library,
+    LuauObject* from,
+    LuauObject* target,
+    const Location* where,
+    int depth
+)
+{
+    if (depth > kWalkDepth)
+        luaL_error(L, "the syntax tree is nested too deeply or holds itself");
+
+    TValue value;
+    setobjectvalue(L, &value, from);
+    anchor(L, &value);
+    bool list = isnodelist(library, &value);
+    bool reached = list ? descendlist(L, library, from, target, where, depth) : descendfields(L, library, from, target, where, depth);
+    lua_pop(L, 1);
+    return reached;
 }
 
 // The node that holds `node`. When nothing holds it yet, because it was reached some other way than through its parent
@@ -988,10 +1051,10 @@ static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* nod
     luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
     const Location* where = locationof(library, node, kDocumentSlot, kOriginSlot);
     Location target = where ? *where : Location();
-    if (where && descend(L, library, objectvalue(root), node, &target))
+    if (where && descend(L, library, objectvalue(root), node, &target, 0))
         return confirmedparent(L, library, node);
 
-    descend(L, library, objectvalue(root), node, NULL);
+    descend(L, library, objectvalue(root), node, NULL, 0);
     return confirmedparent(L, library, node);
 }
 
@@ -1165,11 +1228,15 @@ struct Inspector
 
     void list(LuauObject* list, int depth)
     {
+        anchorobject(L, list);
         readylist(L, list);
-        LuauStorage* storage = luaR_storage(list);
         out += "{\n";
-        for (uint32_t i = 0; storage && i < storage->count; ++i)
+        // showing an entry can fill other lists, which can change this one
+        for (uint32_t i = 0;; ++i)
         {
+            LuauStorage* storage = luaR_storage(list);
+            if (!storage || i >= storage->count)
+                break;
             TValue entry;
             luaR_storageread(storage, i, &entry);
             indent(depth + 1);
@@ -1178,21 +1245,27 @@ struct Inspector
         }
         indent(depth);
         out += "}";
+        lua_pop(L, 1);
     }
 
     void table(LuaTable* table, int depth)
     {
+        TValue held;
+        sethvalue(L, &held, table);
+        anchor(L, &held);
         out += "{ ";
         for (int i = 1;; ++i)
         {
-            const TValue* item = luaH_getnum(table, i);
-            if (ttisnil(item))
+            TValue item;
+            setobj(L, &item, luaH_getnum(table, i));
+            if (ttisnil(&item))
                 break;
             if (i > 1)
                 out += ", ";
-            value(item, depth, false);
+            value(&item, depth + 1, false);
         }
         out += " }";
+        lua_pop(L, 1);
     }
 
     void node(LuauObject* node, int depth, bool reference)
@@ -1209,6 +1282,7 @@ struct Inspector
         if (isbinding(node))
             printedbindings.insert(node);
 
+        anchorobject(L, node);
         out += getstr(node->lclass->name);
         std::string fields;
         bool any = false;
@@ -1236,6 +1310,7 @@ struct Inspector
             indent(depth);
         }
         out += "}";
+        lua_pop(L, 1);
     }
 };
 
@@ -1290,6 +1365,8 @@ struct Query
             return;
 
         LuauObject* holder = objectvalue(attached);
+        if (holder->lclass != classof(library, extraclass(kExtraComments)))
+            return;
         const TValue* above = member(holder, 0);
         for (int i = 1; ttistable(above); ++i)
         {
@@ -1309,6 +1386,7 @@ struct Query
         if (isnodelist(library, value))
         {
             LuauObject* list = objectvalue(value);
+            anchorobject(L, list);
             readylist(L, list);
             LuauStorage* storage = luaR_storage(list);
             for (uint32_t i = 0; storage && i < storage->count; ++i)
@@ -1318,6 +1396,7 @@ struct Query
                 visit(&entry, depth + 1);
                 storage = luaR_storage(list);
             }
+            lua_pop(L, 1);
             return;
         }
         if (!isnode(library, value))
@@ -1326,11 +1405,13 @@ struct Query
         LuauObject* node = objectvalue(value);
         if (!seen.insert(node).second)
             return;
+        anchorobject(L, node);
         if (comments)
             addcomments(node);
         else if (matches(node))
             add(value);
         children(node, depth);
+        lua_pop(L, 1);
     }
 
     // Reference fields point to nodes declared elsewhere (an Identifier's `binding`), so the walk doesn't follow them
