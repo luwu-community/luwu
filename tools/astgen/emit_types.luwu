@@ -1,0 +1,149 @@
+--[=[
+    Writes `Analysis/src/AstDefinitions.gen.cpp`: the type definitions of the `ast` library, which Analysis loads as a
+    builtin module. They're the hand-written declarations in `Ast/schema/library.d.luwu`, `NodeList<T>` copied from
+    `VecDeque<T>`'s declaration, and a declaration for each trait and class in the schema.
+]=]
+
+const host = require("./host")
+const schema = require("./schema")
+
+--- Where the generated file goes, relative to the repository root
+export OUTPUT = "Analysis/src/AstDefinitions.gen.cpp"
+
+const LIBRARY = "Ast/schema/library.d.luwu"
+const COLLECTIONS = "Analysis/src/EmbeddedBuiltinDefinitions.cpp"
+
+--- The statics of VecDeque's declaration that build VecDeques, which NodeList doesn't have
+const DEQUE_STATICS: { [string]: true? } = {
+    of = true,
+    presized = true,
+    from = true,
+}
+
+--- `NodeList<T>`'s declaration: `VecDeque<T>`'s methods with the class renamed
+const function nodelist(): string
+    const source = host.read(COLLECTIONS)
+    const first, last = source:find("class type VecDeque<T>\n.-\nend\n")
+    if not first or not last then
+        error(`can't find VecDeque's declaration in {COLLECTIONS}`, 0)
+    end
+
+    const lines = {
+        for _, line in source:sub(first, last):split("\n")
+        when not DEQUE_STATICS[line:match("^%s*public static function ([%w_]+)") or ""]
+        give line:replace("VecDeque", "NodeList"):replace("Groups<", "collections.Groups<")
+    }
+    const text = table.concat(lines, "\n")
+    return `--- A list of nodes: a VecDeque whose entries are built the first time the list is read\n{text}`
+end
+
+--- A doc comment's lines for `doc`, indented by `indent`
+const function doc_lines(doc: string?, indent: string): { string }
+    return {} if not doc or doc == ""
+
+    return {
+        for _, line in doc:split("\n")
+        give `{indent}--- {line}`
+    }
+end
+
+const function trait_declaration(trait: schema.NodeTrait): string
+    const needs = if #trait.needs > 0 then ` needs {table.concat(trait.needs, ", ")}` else ""
+    const lines = doc_lines(trait.doc, "")
+    table.insert(lines, `trait type {trait.name}{needs}`)
+    -- every node class has `comments` first (AstLibrary.h, NodeSlot), so the trait all nodes implement declares it
+    if #trait.needs == 0 then
+        table.insert(lines, "    --- nil when nothing is written above the node or after it on its last line")
+        table.insert(lines, "    public comments: Comments?")
+    end
+    for _, signature in trait.signatures do
+        if signature:startswith("---") then
+            table.insert(lines, `    {signature}`)
+        else
+            table.insert(lines, `    public function {signature}`)
+        end
+    end
+    table.insert(lines, "end")
+    return table.concat(lines, "\n")
+end
+
+const function class_declaration(node_class: schema.NodeClass): string
+    const implemented = if #node_class.implemented > 0 then ` implements {table.concat(node_class.implemented, ", ")}` else ""
+    const lines = doc_lines(node_class.doc, "")
+    table.insert(lines, `class type {node_class.name}{implemented}`)
+    for _, field in node_class.fields do
+        for _, line in doc_lines(field.doc, "    ") do
+            table.insert(lines, line)
+        end
+        const const_word = if field.isconst then "const " else ""
+        table.insert(lines, `    public {const_word}{field.name}: {field.type}`)
+    end
+    table.insert(lines, "end")
+    return table.concat(lines, "\n")
+end
+
+const function enum_declaration(enum: schema.Enum): string
+    const values = {
+        for _, value in enum.values
+        give `"{value.luwu}"`
+    }
+    return `export type {enum.luwu} = {table.concat(values, " | ")}`
+end
+
+--- The `ast` global's type: the parse functions and every class and trait
+const function library_value(model: schema.Schema): string
+    const lines = {
+        "declare ast: {",
+        "    --- `Ok(doc)` when the source parsed cleanly; `Err(doc)` with the partial tree and its errors otherwise",
+        "    parse: (source: string) -> Result<Document, Document>,",
+        "    --- one expression: `Err` holds what could be read and the errors",
+        "    expr: (source: string) -> Result<Expr, Fragment<Expr>>,",
+        "    NodeList: class<NodeList>,",
+        "    Document: class<Document>,",
+        "    Comment: class<Comment>,",
+    }
+    for _, trait in model.traits do
+        table.insert(lines, `    {trait.name}: trait<{trait.name}>,`)
+    end
+    for _, node_class in model.classes do
+        table.insert(lines, `    {node_class.name}: class<{node_class.name}>,`)
+    end
+    table.insert(lines, "}")
+    return table.concat(lines, "\n")
+end
+
+--- The generated file's text
+export function generate(model: schema.Schema): string
+    const parts = {
+        host.read(LIBRARY),
+        nodelist(),
+    }
+    for _, enum in model.enums do
+        table.insert(parts, enum_declaration(enum))
+    end
+    for _, trait in model.traits do
+        table.insert(parts, trait_declaration(trait))
+    end
+    for _, node_class in model.classes do
+        table.insert(parts, class_declaration(node_class))
+    end
+    table.insert(parts, library_value(model))
+    const definitions = table.concat(parts, "\n\n")
+
+    return table.concat({
+        "// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details",
+        "// Generated by tools/astgen from Ast/schema. Don't edit it: change the schema and run `seal tools/astgen/main.luwu`.",
+        "",
+        "namespace Luau",
+        "{",
+        "",
+        "// Luwu ast library: the `ast` builtin module's type definitions (BuiltinDefinitions.cpp, getAstDefinitionSource)",
+        "extern const char* const kBuiltinDefinitionAstSrc;",
+        `const char* const kBuiltinDefinitionAstSrc = R"BUILTIN_SRC(`,
+        definitions,
+        `)BUILTIN_SRC";`,
+        "",
+        "} // namespace Luau",
+        "",
+    }, "\n")
+end

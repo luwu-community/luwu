@@ -1,0 +1,87 @@
+--[=[
+    What the schema leaves out of the C++ syntax tree: node classes no Luwu class reads, and fields of the classes it
+    reads that no source mentions and `hidden` doesn't list. A field counts as read when a source's `set`, `when` or
+    `location` mentions `node->field`.
+]=]
+
+const clang = require("./clang")
+const schema = require("./schema")
+
+export class Gap(
+    public const cpp: string,
+    --- nil when the whole class is missing
+    public const field: string?
+)
+    public function describe(self): string
+        return if self.field then `{self.cpp}::{self.field} is neither read nor hidden` else `{self.cpp} has no Luwu class`
+    end
+end
+
+--- Every `node->name` in the C++ expressions that read `cpp`
+const function mentioned(model: schema.Schema, cpp: string): { [string]: true? }
+    const expressions = {
+        for _, source in model:sources_reading(cpp)
+        for _, expression in source:expressions()
+        give expression
+    }
+    for _, forward in model.forwards when forward.cpp == cpp do
+        table.insert(expressions, forward.to)
+        table.insert(expressions, forward.when or "")
+    end
+
+    return {
+        for _, expression in expressions
+        for name in expression:gmatch("node%->([%w_]+)")
+        give [name] = true
+    }
+end
+
+--- Whether `field` of `cpp` or of one of its bases is listed in `hidden`
+const function ishidden(model: schema.Schema, tree: clang.CppTree, cpp: string, field: string): boolean
+    for name, fields in model.hidden when tree:derives(cpp, name) and table.find(fields or {}, field) do
+        return true
+    end
+    return false
+end
+
+--- The fields of `cpp`, which the schema reads, that no source mentions and `hidden` doesn't list
+const function field_gaps(model: schema.Schema, tree: clang.CppTree, cpp: string): { Gap }
+    const names = mentioned(model, cpp)
+    return {
+        for _, field in tree:fields_of(cpp)
+        when not names[field.name]
+        when field.name ~= "classIndex"
+        when not ishidden(model, tree, cpp, field.name)
+        give Gap(cpp, field.name)
+    }
+end
+
+--- The gaps between the schema and the C++ headers, sorted
+export function gaps(model: schema.Schema, tree: clang.CppTree): { Gap }
+    const read: { [string]: true? } = {
+        for _, source in model:all_sources()
+        give [source.cpp] = true
+    }
+    for _, forward in model.forwards do
+        read[forward.cpp] = true
+    end
+
+    const found = {}
+    for name, record in tree.records do
+        if read[name] then
+            for _, gap in field_gaps(model, tree, name) do
+                table.insert(found, gap)
+            end
+            continue
+        end
+
+        const isconcrete = name:startswith("Ast") and tree:derives(name, "AstNode") and #record.fields > 0
+        if isconcrete then
+            table.insert(found, Gap(name, nil))
+        end
+    end
+    table.sort(found, function(a: Gap, b: Gap)
+        return a:describe() < b:describe()
+    end)
+    return found
+end

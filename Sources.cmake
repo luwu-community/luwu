@@ -356,6 +356,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/DcrLogger.cpp
     Analysis/src/Def.cpp
     Analysis/src/EmbeddedBuiltinDefinitions.cpp
+    Analysis/src/AstDefinitions.gen.cpp
     Analysis/src/Error.cpp
     Analysis/src/ExpectedTypeVisitor.cpp
     Analysis/src/FileResolver.cpp
@@ -758,6 +759,15 @@ if(TARGET Luwu.Require)
     Require/src/Require.cpp
     Require/src/RequireImpl.cpp
     Require/src/RequireNavigator.cpp)
+endif()
+
+if(TARGET Luwu.AstLib)
+    # Luwu.AstLib Sources
+    target_sources(Luwu.AstLib PRIVATE
+    AstLib/include/luaast.h
+    AstLib/src/AstLibrary.h
+    AstLib/src/AstLibrary.cpp
+    AstLib/src/AstNodes.gen.cpp)
 endif()
 
 if(TARGET Luwu.Serialization)

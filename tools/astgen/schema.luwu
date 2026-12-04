@@ -1,0 +1,448 @@
+--[=[
+    Loads the schema fragments in `Ast/schema/` and checks them: names are unique and aren't keywords, field types name
+    something the schema declares, and sources name C++ classes that exist.
+]=]
+
+const clang = require("./clang")
+const host = require("./host")
+
+--- The folder holding the fragments, relative to the repository root
+export SCHEMA_DIR = "Ast/schema"
+
+--- Luwu's keywords, contextual ones included: no class, field or trait may be named after one
+const KEYWORDS: { [string]: true? } = {
+    ["and"] = true,
+    ["break"] = true,
+    ["class"] = true,
+    ["const"] = true,
+    ["continue"] = true,
+    ["do"] = true,
+    ["else"] = true,
+    ["elseif"] = true,
+    ["end"] = true,
+    ["export"] = true,
+    ["false"] = true,
+    ["for"] = true,
+    ["function"] = true,
+    ["give"] = true,
+    ["if"] = true,
+    ["implements"] = true,
+    ["in"] = true,
+    ["is"] = true,
+    ["local"] = true,
+    ["match"] = true,
+    ["needs"] = true,
+    ["nil"] = true,
+    ["not"] = true,
+    ["or"] = true,
+    ["private"] = true,
+    ["public"] = true,
+    ["repeat"] = true,
+    ["return"] = true,
+    ["then"] = true,
+    ["trait"] = true,
+    ["true"] = true,
+    ["try"] = true,
+    ["type"] = true,
+    ["until"] = true,
+    ["when"] = true,
+    ["while"] = true,
+}
+
+--- The names every node class has before its schema fields (AstLibrary.h, NodeSlot)
+const RESERVED_FIELDS: { [string]: true? } = {
+    comments = true,
+    document = true,
+    origin = true,
+    parent = true,
+}
+
+--[=[
+    What a field's Luwu type says about building it:
+
+    - `Node`: a node or a node list, built through the library's classes
+    - `Strings`: a table of strings
+    - `Value`: a string, number or boolean, or an enum's string
+]=]
+export type FieldShape = "Node" | "List" | "Strings" | "Value"
+
+export class Field(
+    public const name: string,
+    --- as written in the schema: `NodeList<Expr>?`
+    public const type: string,
+    public const isconst: boolean,
+    public const doc: string?
+)
+    --- Whether nil is allowed
+    public function isoptional(self): boolean
+        return self.type:endswith("?")
+    end
+
+    --- The type without its `?`
+    public function basetype(self): string
+        return if self:isoptional() then self.type:sub(1, -2) else self.type
+    end
+
+    --- The class or trait a NodeList holds, or nil for any other field
+    public function element(self): string?
+        return self:basetype():match("^NodeList<(%w+)>$")
+    end
+end
+
+export class Source(
+    --- the C++ class or struct, qualified inside `Luau`
+    public const cpp: string,
+    --- a C++ condition on `node`, or nil to always match
+    public const when: string?,
+    --- each field's C++ expression over `node`, or `@helper`
+    public const set: { [string]: string? },
+    --- a C++ expression for the node's Location, for a struct without a `location` field
+    public const location: string?
+)
+    --- Every C++ expression the source gives: its condition, its location and its fields' values
+    public function expressions(self): { string }
+        const found = {
+            for _, value in self.set
+            give value
+        }
+        if self.when then
+            table.insert(found, self.when)
+        end
+        if self.location then
+            table.insert(found, self.location)
+        end
+        return found
+    end
+
+    --- The C++ expression for where the node is in the source
+    public function locationof(self, tree: clang.CppTree): string
+        return self.location if self.location
+
+        for _, field in tree:fields_of(self.cpp) when field.name == "location" do
+            return "node->location"
+        end
+        return "Location()"
+    end
+end
+
+export class NodeClass(
+    public const name: string,
+    public const implemented: { string },
+    public const doc: string,
+    public const fields: { Field },
+    public const sources: { Source }
+)
+    --- The field named `name`, or nil
+    public function field(self, name: string): Field?
+        for _, field in self.fields when field.name == name do
+            return field
+        end
+        return nil
+    end
+end
+
+export class NodeTrait(
+    public const name: string,
+    public const needs: { string },
+    public const doc: string,
+    --- each method's signature (`parent(self): Node?`), after its `---` doc comment lines
+    public const signatures: { string }
+)
+    --- The names of the methods, in order
+    public function methods(self): { string }
+        return {
+            for _, line in self.signatures
+            when const name = line:match("^([%w_]+)[<(]")
+            give name
+        }
+    end
+end
+
+export class Forward(
+    public const cpp: string,
+    public const when: string?,
+    public const to: string
+)
+end
+
+export class Enum(
+    public const cpp: string,
+    public const luwu: string,
+    --- the C++ value names in the enum's order, each with its Luwu string
+    public const values: { EnumValue }
+)
+end
+
+export class EnumValue(
+    public const cpp: string,
+    public const luwu: string
+)
+end
+
+export class Schema(
+    public const traits: { NodeTrait },
+    public const classes: { NodeClass },
+    public const forwards: { Forward },
+    public const enums: { Enum },
+    --- C++ fields no Luwu field reads, by C++ class
+    public const hidden: { [string]: { string }? }
+)
+    --- The class or trait named `name`
+    public function kind(self, name: string): NodeClass | NodeTrait | nil
+        for _, node_class in self.classes when node_class.name == name do
+            return node_class
+        end
+        for _, trait in self.traits when trait.name == name do
+            return trait
+        end
+        return nil
+    end
+
+    --- Every source of every class
+    public function all_sources(self): { Source }
+        return {
+            for _, node_class in self.classes
+            for _, source in node_class.sources
+            give source
+        }
+    end
+
+    --- Every source that reads the C++ class `cpp`
+    public function sources_reading(self, cpp: string): { Source }
+        return {
+            for _, node_class in self.classes
+            for _, source in node_class.sources when source.cpp == cpp
+            give source
+        }
+    end
+
+    --- The enum whose Luwu name is `name`
+    public function enum(self, name: string): Enum?
+        for _, enum in self.enums when enum.luwu == name do
+            return enum
+        end
+        return nil
+    end
+
+    --- How a field of type `type` is built, or nil when the type names nothing the schema knows
+    public function shape(self, field: Field): FieldShape?
+        const base = field:basetype()
+        return "List" if field:element()
+        return "Strings" if base == "{ string }"
+        return "Value" if base == "string" or base == "number" or base == "boolean"
+        return "Value" if self:enum(base)
+
+        -- a union of node classes or traits: `Block | ForExpr`
+        for _, part in base:split("|") do
+            return nil if not self:kind(part:trim())
+        end
+        return "Node"
+    end
+end
+
+--- A fragment as `require` gives it. Only the parts the loader reads are typed.
+type RawFragment = {
+    traits: { RawTrait }?,
+    classes: { RawClass }?,
+    forwards: { RawForward }?,
+    enums: { RawEnum }?,
+    hidden: { [string]: { string }? }?,
+}
+
+type RawTrait = {
+    name: string,
+    needs: { string }?,
+    doc: string?,
+    methods: { string }?,
+}
+
+type RawField = {
+    name: string,
+    type: string,
+    const: boolean?,
+    doc: string?,
+}
+
+type RawSource = {
+    cpp: string,
+    when: string?,
+    set: { [string]: string? }?,
+    location: string?,
+}
+
+type RawClass = {
+    name: string,
+    implements: { string }?,
+    doc: string?,
+    fields: { RawField }?,
+    sources: { RawSource }?,
+}
+
+type RawForward = {
+    cpp: string,
+    when: string?,
+    to: string,
+}
+
+type RawEnum = {
+    cpp: string,
+    luwu: string,
+    values: { [string]: string? },
+}
+
+--- Collects what's wrong with a schema while it loads
+class Problems(
+    public list: { string } = {}
+)
+    public function add(self, message: string)
+        table.insert(self.list, message)
+    end
+end
+
+const function load_field(raw: RawField): Field
+    return Field(raw.name, raw.type, raw.const == true, raw.doc)
+end
+
+const function load_source(raw: RawSource): Source
+    return Source(raw.cpp, raw.when, raw.set or {}, raw.location)
+end
+
+const function load_class(raw: RawClass): NodeClass
+    const fields = {
+        for _, field in raw.fields or {}
+        give load_field(field)
+    }
+    const sources = {
+        for _, source in raw.sources or {}
+        give load_source(source)
+    }
+    return NodeClass(raw.name, raw.implements or {}, raw.doc or "", fields, sources)
+end
+
+--- The enum's values in the C++ enum's order, so generated switches follow the header
+const function load_enum(raw: RawEnum, tree: clang.CppTree, problems: Problems): Enum
+    const cpp = tree.enums[raw.cpp]
+    if not cpp then
+        problems:add(`enum {raw.cpp} isn't in the C++ headers`)
+        return Enum(raw.cpp, raw.luwu, {})
+    end
+
+    const values = {
+        for _, name in cpp.values
+        when const luwu = raw.values[name]
+        give EnumValue(name, luwu)
+    }
+    return Enum(raw.cpp, raw.luwu, values)
+end
+
+--- Checks a loaded schema against itself and the C++ headers, one declaration at a time
+class Checker(
+    private const schema: Schema,
+    private const tree: clang.CppTree,
+    private const problems: Problems,
+    private seen: { [string]: true? } = {}
+)
+    public function run(self)
+        for _, trait in self.schema.traits do
+            self:check_trait(trait)
+        end
+        for _, node_class in self.schema.classes do
+            self:check_class(node_class)
+        end
+    end
+
+    private function report(self, message: string)
+        self.problems:add(message)
+    end
+
+    --- Reports a name that's declared twice or is a keyword
+    private function check_name(self, kind: string, name: string)
+        if self.seen[name] then
+            self:report(`{kind} '{name}' is declared twice`)
+        end
+        self.seen[name] = true
+
+        if KEYWORDS[name] then
+            self:report(`{kind} '{name}' is a keyword; name it after what it holds instead`)
+        end
+    end
+
+    private function check_trait(self, trait: NodeTrait)
+        self:check_name("trait", trait.name)
+        for _, needed in trait.needs when not self.schema:kind(needed) do
+            self:report(`trait {trait.name} needs '{needed}', which the schema doesn't declare`)
+        end
+    end
+
+    private function check_class(self, node_class: NodeClass)
+        self:check_name("class", node_class.name)
+        for _, implemented in node_class.implemented when not self.schema:kind(implemented) do
+            self:report(`class {node_class.name} implements '{implemented}', which the schema doesn't declare`)
+        end
+        for _, field in node_class.fields do
+            self:check_field(node_class, field)
+        end
+        for _, source in node_class.sources do
+            self:check_source(node_class, source)
+        end
+    end
+
+    private function check_field(self, node_class: NodeClass, field: Field)
+        const name = `{node_class.name}.{field.name}`
+        if KEYWORDS[field.name] then
+            self:report(`field {name} is named after a keyword; name it after what it holds instead`)
+        end
+        if RESERVED_FIELDS[field.name] then
+            self:report(`field {name} has a name every node already uses`)
+        end
+        if not self.schema:shape(field) then
+            self:report(`field {name} has type '{field.type}', which names nothing the schema declares`)
+        end
+    end
+
+    private function check_source(self, node_class: NodeClass, source: Source)
+        if not self.tree.records[source.cpp] then
+            self:report(`class {node_class.name} reads C++ '{source.cpp}', which isn't in the headers`)
+        end
+        for name in source.set when not node_class:field(name) do
+            self:report(`class {node_class.name} sets '{name}' from {source.cpp}, but declares no such field`)
+        end
+    end
+end
+
+--- Loads every fragment in the schema folder and checks it against `tree`. Gives the schema and the problems found.
+export function load(tree: clang.CppTree): (Schema, { string })
+    const problems = Problems()
+    const traits = {}
+    const classes = {}
+    const forwards = {}
+    const enums = {}
+    const hidden: { [string]: { string }? } = {}
+
+    for _, file in host.files(SCHEMA_DIR, ".luwon") do
+        const raw = host.load(`../../{SCHEMA_DIR}/{file}`) :: RawFragment
+        for _, trait in raw.traits or {} do
+            table.insert(traits, NodeTrait(trait.name, trait.needs or {}, trait.doc or "", trait.methods or {}))
+        end
+        for _, node_class in raw.classes or {} do
+            table.insert(classes, load_class(node_class))
+        end
+        for _, forward in raw.forwards or {} do
+            table.insert(forwards, Forward(forward.cpp, forward.when, forward.to))
+        end
+        for _, enum in raw.enums or {} do
+            table.insert(enums, load_enum(enum, tree, problems))
+        end
+        for cpp, fields in raw.hidden or {} do
+            const list = hidden[cpp] or {}
+            for _, field in fields or {} do
+                table.insert(list, field)
+            end
+            hidden[cpp] = list
+        end
+    end
+
+    const schema = Schema(traits, classes, forwards, enums, hidden)
+    Checker(schema, tree, problems):run()
+    return schema, problems.list
+end

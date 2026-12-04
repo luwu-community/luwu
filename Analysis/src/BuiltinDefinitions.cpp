@@ -1436,6 +1436,9 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     }
     if (collectionsLibraryEnabled())
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
+    // Luwu ast library: after `collections`, whose `Groups` NodeList's declaration names
+    if (astLibraryEnabled())
+        registerBuiltinModule(frontend, globals, "ast", getAstDefinitionSource(), typeCheckForAutocomplete);
 
     if (serializationLibraryEnabled(frontend.getLuauSolverMode()))
         registerBuiltinModule(frontend, globals, "serialization", getSerializationDefinitionSource(), typeCheckForAutocomplete);

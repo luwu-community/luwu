@@ -1,0 +1,1641 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+#include "AstLibrary.h"
+
+#include "luaast.h"
+
+#include "Luau/Common.h"
+#include "Luau/Parser.h"
+
+#include "lualib.h"
+
+#include "lapi.h"
+#include "ldo.h"
+#include "lgc.h"
+#include "lstate.h"
+#include "lstring.h"
+#include "ltable.h"
+
+#include <algorithm>
+#include <string.h>
+#include <unordered_set>
+
+LUAU_FASTFLAG(DebugLuwuAstLibrary)
+
+namespace Luau
+{
+namespace AstLib
+{
+
+// Luwu ast library: the classes that follow the generated node classes and traits, in ClassId order
+enum ExtraClass
+{
+    kExtraNodeList,
+    kExtraDocument,
+    kExtraComments,
+    kExtraComment,
+    kExtraLocation,
+    kExtraSyntaxError,
+    kExtraFragment,
+    kExtraCount,
+};
+
+// A Document's members
+enum DocumentSlot
+{
+    kDocRootSlot,
+    kDocErrorsSlot,
+    // private: the table from a C++ node's address to the object built for it
+    kDocNodesSlot,
+};
+
+// A Comment's and a SyntaxError's private members, after their public ones, which say where they are
+enum PlacedSlot
+{
+    kCommentTextSlot,
+    kCommentPrefixSlot,
+    kCommentIsDocSlot,
+    kCommentOwnerSlot,
+    kCommentDocumentSlot,
+    kCommentOriginSlot,
+};
+
+enum SyntaxErrorSlot
+{
+    kErrorMessageSlot,
+    kErrorDocumentSlot,
+    kErrorOriginSlot,
+};
+
+static const char* const kStateKey = "luwu.ast";
+static const char* const kClassesKey = "luwu.ast.classes";
+
+// The longest source a node's `__tostring` shows before cutting it off
+static const size_t kLabelSourceLength = 40;
+
+// What every Builder and method reaches: the library's classes, by ClassId
+struct LibraryState
+{
+    std::vector<LuauClass*> classes;
+    // the generated classes the methods name, or -1 when the schema has none by that name
+    ClassId identifier = -1;
+    ClassId property = -1;
+    ClassId nodetrait = -1;
+};
+
+static ClassId extraclass(ExtraClass extra)
+{
+    return kNodeClassCount + kNodeTraitCount + extra;
+}
+
+static LibraryState* librarystate(lua_State* L)
+{
+    lua_getfield(L, LUA_REGISTRYINDEX, kStateKey);
+    LibraryState* library = static_cast<LibraryState*>(lua_touserdata(L, -1));
+    lua_pop(L, 1);
+    if (!library)
+        luaL_error(L, "the ast library isn't open");
+    return library;
+}
+
+static LuauClass* classof(LibraryState* library, ClassId id)
+{
+    LUAU_ASSERT(id >= 0 && size_t(id) < library->classes.size());
+    return library->classes[id];
+}
+
+static TValue* member(LuauObject* object, int slot)
+{
+    LUAU_ASSERT(uint32_t(slot) < object->numberofmembers);
+    return &luaR_members(object)[slot];
+}
+
+static void setmember(lua_State* L, LuauObject* object, int slot, const TValue* value)
+{
+    setobj(L, member(object, slot), value);
+    luaC_barrier(L, object, value);
+}
+
+static void pushtvalue(lua_State* L, const TValue* value)
+{
+    luaD_checkstack(L, 1);
+    setobj2s(L, L->top, value);
+    incr_top(L);
+}
+
+// Pushes a new object of `classdef` with every member nil
+static LuauObject* pushnewobject(lua_State* L, LuauClass* classdef)
+{
+    luaD_checkstack(L, 1);
+    LuauObject* object = luaR_newobject(L, classdef);
+    setobjectvalue(L, L->top, object);
+    incr_top(L);
+    return object;
+}
+
+static bool isnode(LibraryState* library, const TValue* value)
+{
+    return ttisobject(value) && luaR_implements(objectvalue(value)->lclass, classof(library, library->nodetrait));
+}
+
+static bool isnodelist(LibraryState* library, const TValue* value)
+{
+    return ttisobject(value) && objectvalue(value)->lclass == classof(library, extraclass(kExtraNodeList));
+}
+
+// The parse a node, NodeList, Comment or SyntaxError came from, through the Document object in its `slot`, or NULL for
+// one Luwu code made
+static DocumentState* documentstate(LuauObject* object, int slot)
+{
+    const TValue* document = member(object, slot);
+    if (!ttisobject(document))
+        return NULL;
+    DocumentState** data = static_cast<DocumentState**>(luaR_objectdata(objectvalue(document)));
+    return data ? *data : NULL;
+}
+
+static const void* originof(LuauObject* object, int slot)
+{
+    const TValue* origin = member(object, slot);
+    return ttislightuserdata(origin) ? pvalue(origin) : NULL;
+}
+
+// The slot of the field `name` of `classdef`, or -1
+static int fieldslot(lua_State* L, LuauClass* classdef, const char* name)
+{
+    const TValue* offset = luaH_getstr(classdef->memberstooffset, luaS_new(L, name));
+    if (ttisnil(offset))
+        return -1;
+    int slot = int(nvalue(offset));
+    return uint32_t(slot) < classdef->numberofinstancemembers ? slot : -1;
+}
+
+/*
+** DocumentState
+*/
+
+void DocumentState::retain()
+{
+    refs.fetch_add(1);
+}
+
+void DocumentState::release()
+{
+    if (refs.fetch_sub(1) == 1)
+        delete this;
+}
+
+static size_t byteoffset(const DocumentState& state, const Position& position)
+{
+    if (position.line >= state.lineoffsets.size())
+        return state.source.size();
+    return std::min(state.lineoffsets[position.line] + position.column, state.source.size());
+}
+
+static std::string sourceof(const DocumentState& state, const Location& location)
+{
+    size_t begin = byteoffset(state, location.begin);
+    size_t end = std::max(begin, byteoffset(state, location.end));
+    return state.source.substr(begin, end - begin);
+}
+
+static void computelineoffsets(DocumentState& state)
+{
+    state.lineoffsets.push_back(0);
+    for (size_t i = 0; i < state.source.size(); ++i)
+    {
+        if (state.source[i] == '\n')
+            state.lineoffsets.push_back(i + 1);
+    }
+}
+
+/*
+** Attaching comments: a whole-line comment goes above the next statement or table item when nothing but whitespace and
+** other comments sits between them. Otherwise a comment trails the statement or item that ends before it on its line,
+** and one that does neither is attached to nothing.
+*/
+
+struct CommentTarget
+{
+    const void* key;
+    Location location;
+};
+
+// Collects every statement in a block and every table item, keyed the way the builders key the objects for them
+struct TargetCollector : AstVisitor
+{
+    std::vector<CommentTarget> targets;
+
+    bool visit(AstStatBlock* block) override
+    {
+        for (AstStat* stat : block->body)
+        {
+            // A statement that's only a call is the call (the schema's `forwards`)
+            const void* key = stat;
+            if (AstStatExpr* expr = stat->as<AstStatExpr>(); expr && expr->expr->is<AstExprCall>())
+                key = expr->expr;
+            targets.push_back({key, stat->location});
+        }
+        return true;
+    }
+
+    bool visit(AstExprTable* table) override
+    {
+        for (const AstExprTable::Item& item : table->items)
+        {
+            Location location = item.key ? Location(item.key->location, item.value->location) : item.value->location;
+            targets.push_back({&item, location});
+        }
+        return true;
+    }
+};
+
+static bool isblank(const DocumentState& state, size_t from, size_t to)
+{
+    for (size_t i = from; i < to && i < state.source.size(); ++i)
+    {
+        if (!isspace(static_cast<unsigned char>(state.source[i])))
+            return false;
+    }
+    return true;
+}
+
+// Whether only whitespace comes before `position` on its line
+static bool startsline(const DocumentState& state, const Position& position)
+{
+    if (position.line >= state.lineoffsets.size())
+        return false;
+    return isblank(state, state.lineoffsets[position.line], byteoffset(state, position));
+}
+
+// Whether only whitespace and the comments after `index` sit between comment `index` and `target`
+static bool directlyabove(const DocumentState& state, size_t index, const CommentTarget& target)
+{
+    const std::vector<Comment>& comments = state.result.commentLocations;
+    size_t from = byteoffset(state, comments[index].location.end);
+    size_t to = byteoffset(state, target.location.begin);
+    for (size_t next = index + 1; next < comments.size() && comments[next].location.begin < target.location.begin; ++next)
+    {
+        size_t commentbegin = byteoffset(state, comments[next].location.begin);
+        if (!isblank(state, from, commentbegin))
+            return false;
+        from = byteoffset(state, comments[next].location.end);
+    }
+    return isblank(state, from, to);
+}
+
+static void attachcomments(DocumentState& state)
+{
+    const std::vector<Comment>& comments = state.result.commentLocations;
+    if (comments.empty() || !state.result.root)
+        return;
+
+    TargetCollector collector;
+    state.result.root->visit(&collector);
+
+    std::vector<CommentTarget> bybegin = collector.targets;
+    std::sort(
+        bybegin.begin(),
+        bybegin.end(),
+        [](const CommentTarget& a, const CommentTarget& b)
+        {
+            return a.location.begin < b.location.begin;
+        }
+    );
+    // by end, and among targets ending together, the outermost (earliest begin) last
+    std::vector<CommentTarget> byend = collector.targets;
+    std::sort(
+        byend.begin(),
+        byend.end(),
+        [](const CommentTarget& a, const CommentTarget& b)
+        {
+            if (a.location.end != b.location.end)
+                return a.location.end < b.location.end;
+            return b.location.begin < a.location.begin;
+        }
+    );
+
+    for (size_t index = 0; index < comments.size(); ++index)
+    {
+        const Location& location = comments[index].location;
+
+        auto next = std::lower_bound(
+            bybegin.begin(),
+            bybegin.end(),
+            location.end,
+            [](const CommentTarget& target, const Position& position)
+            {
+                return target.location.begin < position;
+            }
+        );
+        bool above = next != bybegin.end() && startsline(state, location.begin) && directlyabove(state, index, *next);
+        if (above)
+        {
+            state.comments[next->key].above.push_back(index);
+            continue;
+        }
+
+        auto before = std::upper_bound(
+            byend.begin(),
+            byend.end(),
+            location.begin,
+            [](const Position& position, const CommentTarget& target)
+            {
+                return position < target.location.end;
+            }
+        );
+        if (before == byend.begin())
+            continue;
+        --before;
+
+        bool trails = before->location.end.line == location.begin.line;
+        DocumentState::Attached& attached = state.comments[before->key];
+        if (trails && attached.after < 0)
+            attached.after = int(index);
+    }
+}
+
+/*
+** Builder
+*/
+
+Builder::Builder(lua_State* L, int documentindex)
+    : L(L)
+    , state(NULL)
+    , library(librarystate(L))
+    , documentindex(lua_absindex(L, documentindex))
+{
+    LuauObject* document = objectvalue(luaA_toobject(L, this->documentindex));
+    state = *static_cast<DocumentState**>(luaR_objectdata(document));
+}
+
+LuauClass* Builder::classof(ClassId id)
+{
+    return AstLib::classof(library, id);
+}
+
+static LuaTable* identitytable(lua_State* L, int documentindex)
+{
+    LuauObject* document = objectvalue(luaA_toobject(L, documentindex));
+    return hvalue(member(document, kDocNodesSlot));
+}
+
+bool Builder::reuse(const void* key)
+{
+    const TValue* existing = luaH_getp(identitytable(L, documentindex), const_cast<void*>(key), 0);
+    if (ttisnil(existing))
+        return false;
+
+    pushtvalue(L, existing);
+    return true;
+}
+
+static void pushcomment(Builder& b, size_t index, const TValue* owner);
+
+void Builder::begin(ClassId id, const void* key, const Location& location)
+{
+    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
+    LuauObject* object = pushnewobject(L, classof(id));
+
+    setmember(L, object, kDocumentSlot, luaA_toobject(L, documentindex));
+    TValue origin;
+    setpvalue(&origin, const_cast<void*>(key), 0);
+    setmember(L, object, kOriginSlot, &origin);
+
+    remember(key);
+    state->locations[key] = location;
+
+    auto attached = state->comments.find(key);
+    if (attached == state->comments.end())
+        return;
+
+    LuauObject* comments = pushnewobject(L, classof(extraclass(kExtraComments)));
+    lua_createtable(L, int(attached->second.above.size()), 0);
+    for (size_t i = 0; i < attached->second.above.size(); ++i)
+    {
+        pushcomment(*this, attached->second.above[i], L->top - 3);
+        lua_rawseti(L, -2, int(i + 1));
+    }
+    setmember(L, comments, 0, L->top - 1);
+    lua_pop(L, 1);
+    if (attached->second.after >= 0)
+    {
+        pushcomment(*this, size_t(attached->second.after), L->top - 2);
+        setmember(L, comments, 1, L->top - 1);
+        lua_pop(L, 1);
+    }
+    setmember(L, object, kCommentsSlot, L->top - 1);
+    lua_pop(L, 1);
+}
+
+// Records `parent` as what holds `value` when it's a node or a NodeList
+static void setparent(lua_State* L, LibraryState* library, const TValue* value, LuauObject* parent)
+{
+    TValue holder;
+    setobjectvalue(L, &holder, parent);
+    if (isnode(library, value))
+        setmember(L, objectvalue(value), kParentSlot, &holder);
+    else if (isnodelist(library, value))
+        setmember(L, objectvalue(value), kListOwnerSlot, &holder);
+}
+
+void Builder::set(int slot)
+{
+    LuauObject* object = objectvalue(L->top - 2);
+    setparent(L, library, L->top - 1, object);
+    setmember(L, object, slot, L->top - 1);
+    lua_pop(L, 1);
+}
+
+void Builder::lazy(const void* data, size_t count, FillEntries fill, ClassId element, bool optional)
+{
+    if (count == 0 && optional)
+    {
+        lua_pushnil(L);
+        return;
+    }
+
+    LuauObject* list = pushnewobject(L, classof(extraclass(kExtraNodeList)));
+    setmember(L, list, kListDocumentSlot, luaA_toobject(L, documentindex));
+    if (count == 0)
+    {
+        luaR_dequeinit(L, list, classof(element), 0);
+        return;
+    }
+
+    state->pending.push_back(std::make_unique<PendingList>(PendingList{data, count, fill, element}));
+    TValue pending;
+    setpvalue(&pending, state->pending.back().get(), 0);
+    setmember(L, list, kListPendingSlot, &pending);
+}
+
+void Builder::strings(const AstArray<AstArray<char>>& strings)
+{
+    lua_createtable(L, int(strings.size), 0);
+    for (size_t i = 0; i < strings.size; ++i)
+    {
+        lua_pushlstring(L, strings.data[i].data, strings.data[i].size);
+        lua_rawseti(L, -2, int(i + 1));
+    }
+}
+
+void Builder::append()
+{
+    LuauObject* list = objectvalue(L->top - 2);
+    const TValue* owner = member(list, kListOwnerSlot);
+    if (ttisobject(owner) && isnode(library, L->top - 1))
+        setmember(L, objectvalue(L->top - 1), kParentSlot, owner);
+    luaR_dequepushback(L, list, L->top - 1);
+    lua_pop(L, 1);
+}
+
+// The NodeList class's fill hook: builds the entries its PendingList describes
+static void fillnodelist(lua_State* L, LuauObject* list)
+{
+    TValue* pendingslot = member(list, kListPendingSlot);
+    LibraryState* library = librarystate(L);
+    if (!ttislightuserdata(pendingslot))
+    {
+        luaR_dequeinit(L, list, classof(library, library->nodetrait), 0);
+        return;
+    }
+
+    PendingList* pending = static_cast<PendingList*>(pvalue(pendingslot));
+    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
+    pushtvalue(L, member(list, kListDocumentSlot));
+    Builder b(L, -1);
+
+    luaR_dequeinit(L, list, b.classof(pending->element), uint32_t(pending->count));
+    setnilvalue(pendingslot);
+
+    TValue listvalue;
+    setobjectvalue(L, &listvalue, list);
+    pushtvalue(L, &listvalue);
+    pending->fill(b, pending->data, pending->count);
+    lua_pop(L, 2);
+}
+
+// Builds the entries of `object` now when it's a NodeList whose entries aren't built yet
+static void readylist(lua_State* L, LuauObject* object)
+{
+    if (object->storagekind == LUAR_STORAGE_NONE && object->lclass->fill)
+        object->lclass->fill(L, object);
+}
+
+/*
+** Value pushers
+*/
+
+void pushValue(Builder& b, AstNode* node)
+{
+    buildNode(b, node);
+}
+
+void pushValue(Builder& b, AstName name)
+{
+    if (name.value)
+        lua_pushstring(b.L, name.value);
+    else
+        lua_pushnil(b.L);
+}
+
+void pushValue(Builder& b, const std::optional<AstName>& name)
+{
+    if (name)
+        pushValue(b, *name);
+    else
+        lua_pushnil(b.L);
+}
+
+void pushValue(Builder& b, const AstArray<char>& text)
+{
+    lua_pushlstring(b.L, text.data, text.size);
+}
+
+void pushValue(Builder& b, bool value)
+{
+    lua_pushboolean(b.L, value);
+}
+
+void pushValue(Builder& b, double value)
+{
+    lua_pushnumber(b.L, value);
+}
+
+// The globals built into the language. An embedder's globals, like seal's, aren't in it.
+static bool isbuiltinglobal(const char* name)
+{
+    static const std::unordered_set<std::string> kBuiltinGlobals = {
+        // Luau's base library
+        "assert", "error", "gcinfo", "getfenv", "getmetatable", "next", "newproxy", "print", "rawequal", "rawget", "rawset",
+        "rawlen", "select", "setfenv", "setmetatable", "tonumber", "tostring", "type", "typeof", "ipairs", "pairs", "pcall",
+        "xpcall", "unpack", "require", "_G", "_VERSION",
+        // Luau's libraries
+        "coroutine", "table", "os", "string", "bit32", "buffer", "math", "debug", "utf8", "vector",
+        // Luwu's
+        "none", "class", "integer", "collections", "types", "bundle", "serialization", "ast", "Ok", "Err", "Some", "None",
+        "Error", "unreachable", "todo",
+    };
+    return name && kBuiltinGlobals.count(name) != 0;
+}
+
+void builtinglobal(Builder& b, AstExprGlobal* node)
+{
+    lua_pushboolean(b.L, isbuiltinglobal(node->name.value));
+}
+
+void builtinproperty(Builder& b, AstExprIndexName* node)
+{
+    AstExprGlobal* library = node->expr->as<AstExprGlobal>();
+    bool islibrary = library && isbuiltinglobal(library->name.value) && node->index.value;
+    if (!islibrary)
+    {
+        lua_pushboolean(b.L, false);
+        return;
+    }
+
+    lua_getglobal(b.L, library->name.value);
+    bool hasmember = false;
+    if (lua_istable(b.L, -1))
+    {
+        lua_rawgetfield(b.L, -1, node->index.value);
+        hasmember = !lua_isnil(b.L, -1);
+        lua_pop(b.L, 1);
+    }
+    lua_pop(b.L, 1);
+    lua_pushboolean(b.L, hasmember);
+}
+
+/*
+** Comments, locations and syntax errors
+*/
+
+static const char* commentprefix(const DocumentState& state, const Comment& comment, std::string& storage)
+{
+    size_t begin = byteoffset(state, comment.location.begin);
+    const std::string& source = state.source;
+    bool block = comment.type == Lexeme::BlockComment || comment.type == Lexeme::BrokenComment;
+    if (!block)
+    {
+        bool triple = source.compare(begin, 3, "---") == 0 && source.compare(begin, 4, "----") != 0;
+        return triple ? "---" : "--";
+    }
+
+    // `--[`, any number of `=`, `[`
+    size_t end = begin + 3;
+    while (end < source.size() && source[end] == '=')
+        end++;
+    storage = source.substr(begin, end + 1 - begin);
+    return storage.c_str();
+}
+
+// Pushes the Comment object for comment `index` of the parse, owned by `owner` (nil when it's attached to nothing)
+static void pushcomment(Builder& b, size_t index, const TValue* owner)
+{
+    lua_State* L = b.L;
+    const Comment& comment = b.state->result.commentLocations[index];
+    if (b.reuse(&comment))
+        return;
+
+    TValue ownervalue;
+    setobj(L, &ownervalue, owner);
+
+    LuauObject* object = pushnewobject(L, b.classof(extraclass(kExtraComment)));
+    std::string prefixstorage;
+    const char* prefix = commentprefix(*b.state, comment, prefixstorage);
+    std::string text = sourceof(*b.state, comment.location);
+    size_t prefixlength = strlen(prefix);
+    std::string body = text.substr(std::min(prefixlength, text.size()));
+    bool block = prefix[2] == '[';
+    if (block && comment.type == Lexeme::BlockComment)
+    {
+        // the closing `]`, the `=`s and `]`
+        size_t closing = prefixlength - 2;
+        body = body.substr(0, body.size() >= closing ? body.size() - closing : 0);
+    }
+
+
+    lua_pushlstring(L, body.data(), body.size());
+    setmember(L, object, kCommentTextSlot, L->top - 1);
+    lua_pop(L, 1);
+    lua_pushstring(L, prefix);
+    setmember(L, object, kCommentPrefixSlot, L->top - 1);
+    lua_pop(L, 1);
+
+    bool isdoc = strcmp(prefix, "---") == 0 || (block && prefix[3] == '=');
+    TValue flag;
+    setbvalue(&flag, isdoc);
+    setmember(L, object, kCommentIsDocSlot, &flag);
+    setmember(L, object, kCommentOwnerSlot, &ownervalue);
+    setmember(L, object, kCommentDocumentSlot, b.document());
+    TValue origin;
+    setpvalue(&origin, const_cast<Comment*>(&comment), 0);
+    setmember(L, object, kCommentOriginSlot, &origin);
+
+    b.state->locations[&comment] = comment.location;
+    b.remember(&comment);
+}
+
+void Builder::remember(const void* key)
+{
+    LuaTable* nodes = identitytable(L, documentindex);
+    TValue* slot = luaH_setp(L, nodes, const_cast<void*>(key), 0);
+    setobj2t(L, slot, L->top - 1);
+    luaC_barriert(L, nodes, L->top - 1);
+}
+
+const TValue* Builder::document()
+{
+    return luaA_toobject(L, documentindex);
+}
+
+// Pushes `location` as two Location objects, its begin and its end, 1-based
+static int pushlocation(lua_State* L, LibraryState* library, const Location& location)
+{
+    const Position* positions[] = {&location.begin, &location.end};
+    for (const Position* position : positions)
+    {
+        LuauObject* object = pushnewobject(L, classof(library, extraclass(kExtraLocation)));
+        TValue number;
+        setnvalue(&number, double(position->line + 1));
+        setmember(L, object, 0, &number);
+        setnvalue(&number, double(position->column + 1));
+        setmember(L, object, 1, &number);
+    }
+    return 2;
+}
+
+// The location recorded for the C++ node or struct in `object`'s origin slot, or NULL for an object Luwu code made
+static const Location* locationof(LuauObject* object, int documentslot, int originslot)
+{
+    DocumentState* state = documentstate(object, documentslot);
+    const void* origin = originof(object, originslot);
+    if (!state || !origin)
+        return NULL;
+    auto found = state->locations.find(origin);
+    return found == state->locations.end() ? NULL : &found->second;
+}
+
+/*
+** Node methods, shared by every node class through the traits
+*/
+
+static LuauObject* checknode(lua_State* L, LibraryState* library, const char* method)
+{
+    if (lua_gettop(L) < 1 || !isnode(library, L->base))
+        luaL_error(L, "Node:%s: expected a syntax tree node as 'self', got %s", method, luaL_typename(L, 1));
+    return objectvalue(L->base);
+}
+
+static int node_location(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* node = checknode(L, library, "location");
+    const Location* location = locationof(node, kDocumentSlot, kOriginSlot);
+    if (!location)
+        luaL_error(L, "Node:location: this %s wasn't parsed from source, so it has no location", getstr(node->lclass->name));
+    return pushlocation(L, library, *location);
+}
+
+// Whether `holder` holds `value` in one of its fields, directly or in a NodeList whose entries are built. Gives the list
+// and the position in it through `list` and `position` when it's in one.
+static bool holds(LibraryState* library, LuauObject* holder, const TValue* value, LuauObject** list, uint32_t* position)
+{
+    for (uint32_t slot = kFirstFieldSlot; slot < holder->numberofmembers; ++slot)
+    {
+        const TValue* field = member(holder, int(slot));
+        if (luaO_rawequalObj(field, value))
+            return true;
+        if (!isnodelist(library, field))
+            continue;
+
+        LuauObject* candidate = objectvalue(field);
+        LuauStorage* storage = luaR_storage(candidate);
+        for (uint32_t i = 0; storage && i < storage->count; ++i)
+        {
+            TValue entry;
+            luaR_storageread(storage, i, &entry);
+            if (!luaO_rawequalObj(&entry, value))
+                continue;
+            if (list)
+                *list = candidate;
+            if (position)
+                *position = i + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The node that holds `node`: the one it was built under, when that one still holds it. Luwu ast library: a node moved
+// by an edit gives nil until the library can search the tree for its new place.
+static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* node)
+{
+    const TValue* parent = member(node, kParentSlot);
+    if (!ttisobject(parent))
+        return NULL;
+
+    TValue self;
+    setobjectvalue(L, &self, node);
+    return holds(library, objectvalue(parent), &self, NULL, NULL) ? objectvalue(parent) : NULL;
+}
+
+static int node_parent(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* node = checknode(L, library, "parent");
+    LuauObject* parent = parentof(L, library, node);
+    if (!parent)
+        return 0;
+
+    lua_settop(L, 0);
+    TValue value;
+    setobjectvalue(L, &value, parent);
+    pushtvalue(L, &value);
+    return 1;
+}
+
+// Pushes the NodeList holding `node` and its position there, or two nils
+static int pushsiblings(lua_State* L, LibraryState* library, LuauObject* node)
+{
+    LuauObject* parent = parentof(L, library, node);
+    LuauObject* list = NULL;
+    uint32_t position = 0;
+    TValue self;
+    setobjectvalue(L, &self, node);
+    if (!parent || !holds(library, parent, &self, &list, &position) || !list)
+    {
+        lua_pushnil(L);
+        lua_pushnil(L);
+        return 2;
+    }
+
+    TValue value;
+    setobjectvalue(L, &value, list);
+    pushtvalue(L, &value);
+    lua_pushnumber(L, double(position));
+    return 2;
+}
+
+static int node_siblings(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    return pushsiblings(L, library, checknode(L, library, "siblings"));
+}
+
+// Luwu ast library: a node's source is the text it was parsed from. Edited and new nodes can't be printed yet.
+static int node_source(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* node = checknode(L, library, "source");
+    const Location* location = locationof(node, kDocumentSlot, kOriginSlot);
+    DocumentState* state = documentstate(node, kDocumentSlot);
+    if (!location || !state)
+        luaL_error(L, "Node:source: this %s wasn't parsed from source, and printing new nodes isn't supported yet", getstr(node->lclass->name));
+
+    std::string text = sourceof(*state, *location);
+    lua_pushlstring(L, text.data(), text.size());
+    return 1;
+}
+
+static int node_tostring(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* node = checknode(L, library, "__tostring");
+    const char* name = getstr(node->lclass->name);
+    const Location* location = locationof(node, kDocumentSlot, kOriginSlot);
+    DocumentState* state = documentstate(node, kDocumentSlot);
+    if (!location || !state)
+    {
+        lua_pushfstring(L, "%s (not from source)", name);
+        return 1;
+    }
+
+    std::string text = sourceof(*state, *location);
+    std::string firstline = text.substr(0, text.find('\n'));
+    bool cut = firstline.size() > kLabelSourceLength || firstline.size() < text.size();
+    if (firstline.size() > kLabelSourceLength)
+        firstline.resize(kLabelSourceLength);
+    lua_pushfstring(
+        L, "%s at %d:%d: %s%s", name, int(location->begin.line + 1), int(location->begin.column + 1), firstline.c_str(), cut ? "..." : ""
+    );
+    return 1;
+}
+
+/*
+** inspect: the tree in constructor form
+*/
+
+struct Inspector
+{
+    lua_State* L;
+    LibraryState* library;
+    std::string out;
+    std::unordered_set<LuauObject*> printedbindings;
+
+    void indent(int depth)
+    {
+        out.append(size_t(depth) * 4, ' ');
+    }
+
+    void string(const TValue* value)
+    {
+        out += '"';
+        for (const char* c = svalue(value); *c; ++c)
+        {
+            if (*c == '"' || *c == '\\')
+                out += '\\';
+            if (*c == '\n')
+            {
+                out += "\\n";
+                continue;
+            }
+            out += *c;
+        }
+        out += '"';
+    }
+
+    bool isbinding(LuauObject* object)
+    {
+        return strcmp(getstr(object->lclass->name), "Binding") == 0;
+    }
+
+    bool isidentifier(LuauObject* object)
+    {
+        return library->identifier >= 0 && object->lclass == classof(library, library->identifier);
+    }
+
+    // Whether a field shows: nil, false and empty lists are left out, except an Identifier's `binding` and `builtin`
+    bool shows(LuauObject* holder, const char* name, const TValue* value)
+    {
+        bool identityfield = isidentifier(holder) && (strcmp(name, "binding") == 0 || strcmp(name, "builtin") == 0);
+        if (identityfield)
+            return true;
+        if (ttisnil(value) || (ttisboolean(value) && !bvalue(value)))
+            return false;
+        if (isnodelist(library, value))
+        {
+            readylist(L, objectvalue(value));
+            LuauStorage* storage = luaR_storage(objectvalue(value));
+            return storage && storage->count > 0;
+        }
+        return true;
+    }
+
+    void value(const TValue* value, int depth, bool reference)
+    {
+        if (ttisnil(value))
+            out += "nil";
+        else if (ttisboolean(value))
+            out += bvalue(value) ? "true" : "false";
+        else if (ttisnumber(value))
+        {
+            char buffer[64];
+            snprintf(buffer, sizeof(buffer), "%.14g", nvalue(value));
+            out += buffer;
+        }
+        else if (ttisstring(value))
+            string(value);
+        else if (isnodelist(library, value))
+            list(objectvalue(value), depth);
+        else if (isnode(library, value))
+            node(objectvalue(value), depth, reference);
+        else if (ttistable(value))
+            table(hvalue(value), depth);
+        else
+            out += luaT_objtypename(L, value);
+    }
+
+    void list(LuauObject* list, int depth)
+    {
+        readylist(L, list);
+        LuauStorage* storage = luaR_storage(list);
+        out += "{\n";
+        for (uint32_t i = 0; storage && i < storage->count; ++i)
+        {
+            TValue entry;
+            luaR_storageread(storage, i, &entry);
+            indent(depth + 1);
+            value(&entry, depth + 1, false);
+            out += ",\n";
+        }
+        indent(depth);
+        out += "}";
+    }
+
+    void table(LuaTable* table, int depth)
+    {
+        out += "{ ";
+        for (int i = 1;; ++i)
+        {
+            const TValue* item = luaH_getnum(table, i);
+            if (ttisnil(item))
+                break;
+            if (i > 1)
+                out += ", ";
+            value(item, depth, false);
+        }
+        out += " }";
+    }
+
+    void node(LuauObject* node, int depth, bool reference)
+    {
+        bool printed = isbinding(node) && printedbindings.count(node);
+        if (reference || printed)
+        {
+            int nameslot = fieldslot(L, node->lclass, "name");
+            out += '@';
+            if (nameslot >= 0 && ttisstring(member(node, nameslot)))
+                out += svalue(member(node, nameslot));
+            return;
+        }
+        if (isbinding(node))
+            printedbindings.insert(node);
+
+        out += getstr(node->lclass->name);
+        std::string fields;
+        bool any = false;
+        out += " {";
+        for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
+        {
+            const char* name = getstr(node->lclass->offsettomember[slot]);
+            const TValue* field = member(node, int(slot));
+            if (!shows(node, name, field))
+                continue;
+
+            // a const field that holds a Binding points to a declaration elsewhere
+            bool isreference = (node->lclass->memberflags[slot] & LBC_CLASSMEMBER_CONST) && isnode(library, field) && !ttisnil(field);
+            out += any ? "\n" : "\n";
+            indent(depth + 1);
+            out += name;
+            out += " = ";
+            value(field, depth + 1, isreference);
+            out += ",";
+            any = true;
+        }
+        if (any)
+        {
+            out += "\n";
+            indent(depth);
+        }
+        out += "}";
+    }
+};
+
+static int node_inspect(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* node = checknode(L, library, "inspect");
+    Inspector inspector{L, library, {}, {}};
+    inspector.node(node, 0, false);
+    lua_pushlstring(L, inspector.out.data(), inspector.out.size());
+    return 1;
+}
+
+/*
+** query: the nodes of a class, or of the classes implementing a trait, in a subtree
+*/
+
+struct Query
+{
+    lua_State* L;
+    LibraryState* library;
+    LuauClass* kind;
+    bool comments;
+    int result;
+    int count = 0;
+    std::unordered_set<LuauObject*> seen;
+
+    void add(const TValue* value)
+    {
+        pushtvalue(L, value);
+        lua_rawseti(L, result, ++count);
+    }
+
+    bool matches(LuauObject* object)
+    {
+        return object->lclass == kind || (kind->istrait && luaR_implements(object->lclass, kind));
+    }
+
+    void addcomments(LuauObject* node)
+    {
+        const TValue* attached = member(node, kCommentsSlot);
+        if (!ttisobject(attached))
+            return;
+
+        LuauObject* holder = objectvalue(attached);
+        const TValue* above = member(holder, 0);
+        for (int i = 1; ttistable(above); ++i)
+        {
+            const TValue* comment = luaH_getnum(hvalue(above), i);
+            if (ttisnil(comment))
+                break;
+            add(comment);
+        }
+        if (ttisobject(member(holder, 1)))
+            add(member(holder, 1));
+    }
+
+    void visit(const TValue* value)
+    {
+        if (isnodelist(library, value))
+        {
+            LuauObject* list = objectvalue(value);
+            readylist(L, list);
+            LuauStorage* storage = luaR_storage(list);
+            for (uint32_t i = 0; storage && i < storage->count; ++i)
+            {
+                TValue entry;
+                luaR_storageread(storage, i, &entry);
+                visit(&entry);
+                storage = luaR_storage(list);
+            }
+            return;
+        }
+        if (!isnode(library, value))
+            return;
+
+        LuauObject* node = objectvalue(value);
+        if (!seen.insert(node).second)
+            return;
+        if (comments)
+            addcomments(node);
+        else if (matches(node))
+            add(value);
+        children(node);
+    }
+
+    // Const fields point to nodes declared elsewhere (an Identifier's `binding`), so the walk doesn't follow them
+    void children(LuauObject* node)
+    {
+        for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
+        {
+            if (node->lclass->memberflags[slot] & LBC_CLASSMEMBER_CONST)
+                continue;
+            TValue field;
+            setobj(L, &field, member(node, int(slot)));
+            visit(&field);
+        }
+    }
+};
+
+static LuauClass* checkkind(lua_State* L, int idx, const char* method)
+{
+    const TValue* kind = luaA_toobject(L, idx);
+    if (!kind || !ttisclass(kind))
+        luaL_error(L, "%s: expected a node class or trait from the ast library, got %s", method, luaL_typename(L, idx));
+    return classvalue(kind);
+}
+
+static int node_query(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* node = checknode(L, library, "query");
+    LuauClass* kind = checkkind(L, 2, "Node:query");
+    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
+
+    lua_newtable(L);
+    Query query{L, library, kind, kind == classof(library, extraclass(kExtraComment)), lua_gettop(L)};
+    query.seen.insert(node);
+    query.children(node);
+    return 1;
+}
+
+static int expr_dotted(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* node = checknode(L, library, "dotted");
+    std::string dotted;
+    for (;;)
+    {
+        bool isidentifier = library->identifier >= 0 && node->lclass == classof(library, library->identifier);
+        bool isproperty = library->property >= 0 && node->lclass == classof(library, library->property);
+        int nameslot = fieldslot(L, node->lclass, "name");
+        bool named = nameslot >= 0 && ttisstring(member(node, nameslot));
+        if (!named || (!isidentifier && !isproperty))
+            return 0;
+
+        std::string name = svalue(member(node, nameslot));
+        dotted = dotted.empty() ? name : name + "." + dotted;
+        if (isidentifier)
+            break;
+
+        const TValue* object = member(node, fieldslot(L, node->lclass, "object"));
+        if (!isnode(library, object))
+            return 0;
+        node = objectvalue(object);
+    }
+    lua_pushlstring(L, dotted.data(), dotted.size());
+    return 1;
+}
+
+// The statement `offset` places from this one in its block, or nil
+static int stepsibling(lua_State* L, const char* method, int offset)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* node = checknode(L, library, method);
+    pushsiblings(L, library, node);
+    if (lua_isnil(L, -2))
+        return 0;
+
+    LuauObject* list = objectvalue(luaA_toobject(L, -2));
+    double position = lua_tonumber(L, -1) + offset;
+    LuauStorage* storage = luaR_storage(list);
+    if (!storage || position < 1 || position > storage->count)
+        return 0;
+
+    TValue entry;
+    luaR_storageread(storage, uint32_t(position) - 1, &entry);
+    pushtvalue(L, &entry);
+    return 1;
+}
+
+static int stat_next(lua_State* L)
+{
+    return stepsibling(L, "next", 1);
+}
+
+static int stat_previous(lua_State* L)
+{
+    return stepsibling(L, "previous", -1);
+}
+
+// The trait methods the schema can name, by name
+static lua_CFunction traitmethod(const char* name)
+{
+    static const luaL_Reg kMethods[] = {
+        {"location", node_location},
+        {"parent", node_parent},
+        {"siblings", node_siblings},
+        {"source", node_source},
+        {"inspect", node_inspect},
+        {"query", node_query},
+        {"__tostring", node_tostring},
+        {"dotted", expr_dotted},
+        {"next", stat_next},
+        {"previous", stat_previous},
+    };
+    for (const luaL_Reg& method : kMethods)
+    {
+        if (strcmp(method.name, name) == 0)
+            return method.func;
+    }
+    return NULL;
+}
+
+/*
+** Comment, SyntaxError, NodeList and Document methods
+*/
+
+static int comment_location(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* comment = luaR_checknativeself(L, classof(library, extraclass(kExtraComment)), "location");
+    const Location* location = locationof(comment, kCommentDocumentSlot, kCommentOriginSlot);
+    if (!location)
+        luaL_error(L, "Comment:location: this comment wasn't parsed from source, so it has no location");
+    return pushlocation(L, library, *location);
+}
+
+static int syntaxerror_location(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* error = luaR_checknativeself(L, classof(library, extraclass(kExtraSyntaxError)), "location");
+    const Location* location = locationof(error, kErrorDocumentSlot, kErrorOriginSlot);
+    if (!location)
+        luaL_error(L, "SyntaxError:location: this error has no location");
+    return pushlocation(L, library, *location);
+}
+
+// `ast.NodeList(a, b, c)`: a list Luwu code makes, which takes any node
+static int nodelist_init(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* list = objectvalue(L->base);
+    int count = lua_gettop(L) - 1;
+    luaR_dequeinit(L, list, classof(library, library->nodetrait), uint32_t(count));
+    for (int i = 2; i <= count + 1; ++i)
+        luaR_dequepushback(L, list, luaA_toobject(L, i));
+    return 0;
+}
+
+static void releasedocument(lua_State* L, void* data)
+{
+    DocumentState* state = *static_cast<DocumentState**>(data);
+    if (state)
+        state->release();
+}
+
+static int refuseconstruction(lua_State* L)
+{
+    luaL_error(L, "%s can't be made directly: ast.parse and ast.expr make them", luaL_typename(L, 1));
+}
+
+static LuauObject* checkdocument(lua_State* L, LibraryState* library, const char* method)
+{
+    LuauObject* document = luaR_checknativeself(L, classof(library, extraclass(kExtraDocument)), method);
+    if (!*static_cast<DocumentState**>(luaR_objectdata(document)))
+        luaL_error(L, "Document:%s: this document has no source", method);
+    return document;
+}
+
+static int document_source(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* document = checkdocument(L, library, "source");
+    DocumentState* state = *static_cast<DocumentState**>(luaR_objectdata(document));
+    lua_pushlstring(L, state->source.data(), state->source.size());
+    return 1;
+}
+
+static int document_query(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* document = checkdocument(L, library, "query");
+    LuauClass* kind = checkkind(L, 2, "Document:query");
+    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
+
+    bool comments = kind == classof(library, extraclass(kExtraComment));
+    lua_newtable(L);
+    Query query{L, library, kind, false, lua_gettop(L)};
+    TValue root;
+    setobj(L, &root, member(document, kDocRootSlot));
+    if (!comments)
+    {
+        query.visit(&root);
+        return 1;
+    }
+
+    // Every comment in source order: building the whole tree first gives the attached ones their owners
+    query.kind = classof(library, library->nodetrait);
+    query.visit(&root);
+    lua_settop(L, 1);
+    lua_newtable(L);
+    TValue documentvalue;
+    setobjectvalue(L, &documentvalue, document);
+    pushtvalue(L, &documentvalue);
+    Builder b(L, -1);
+    TValue nothing;
+    setnilvalue(&nothing);
+    const std::vector<Comment>& all = b.state->result.commentLocations;
+    for (size_t i = 0; i < all.size(); ++i)
+    {
+        pushcomment(b, i, &nothing);
+        lua_rawseti(L, 2, int(i + 1));
+    }
+    lua_settop(L, 2);
+    return 1;
+}
+
+/*
+** Building the library
+*/
+
+static const uint16_t kPrivate = LBC_CLASSMEMBER_PRIVATE;
+static const uint16_t kConst = LBC_CLASSMEMBER_CONST;
+
+static void addclass(lua_State* L, LibraryState* library, ClassId id, LuauClass* classdef)
+{
+    library->classes[id] = classdef;
+    // anchors the class against collection, since the library's table can be changed
+    lua_getfield(L, LUA_REGISTRYINDEX, kClassesKey);
+    lua_pushvalue(L, -2);
+    lua_rawseti(L, -2, id + 1);
+    lua_pop(L, 1);
+    lua_setfield(L, -2, getstr(classdef->name));
+}
+
+// Makes `classdef` implement `traits` and every trait they need, as a class statement's `implements` list does
+static void implementtraits(lua_State* L, LibraryState* library, LuauClass* classdef, const ClassId* traits, int count)
+{
+    std::vector<ClassId> all;
+    std::vector<ClassId> queue(traits, traits + count);
+    while (!queue.empty())
+    {
+        ClassId trait = queue.back();
+        queue.pop_back();
+        if (std::find(all.begin(), all.end(), trait) != all.end())
+            continue;
+        all.push_back(trait);
+        const NodeTraitInfo& info = kNodeTraits[trait - kNodeClassCount];
+        queue.insert(queue.end(), info.needs, info.needs + info.needcount);
+    }
+    if (all.empty())
+        return;
+
+    int n = int(all.size());
+    luaL_checkstack(L, 2 * n, "too many traits");
+    ptrdiff_t listed = savestack(L, L->top);
+    for (ClassId trait : all)
+    {
+        setclassvalue(L, L->top, classof(library, trait));
+        incr_top(L);
+    }
+    for (int i = 0; i < n; ++i)
+    {
+        setnvalue(L->top, 0);
+        incr_top(L);
+    }
+
+    classdef->traitspending = true;
+    luaR_implementtraits(L, classdef, restorestack(L, listed), uint32_t(n));
+    L->top = restorestack(L, listed);
+    luaR_runimplementedhooks(L, classdef);
+}
+
+static void addtraits(lua_State* L, LibraryState* library)
+{
+    for (int i = 0; i < kNodeTraitCount; ++i)
+    {
+        const NodeTraitInfo& info = kNodeTraits[i];
+        std::vector<luaR_NativeMember> members;
+        for (int m = 0; m < info.methodcount; ++m)
+        {
+            lua_CFunction method = traitmethod(info.methods[m]);
+            if (!method)
+                luaL_error(L, "the ast library has no method '%s' for trait '%s'", info.methods[m], info.name);
+            members.push_back({info.methods[m], method, 0, NULL, false});
+        }
+        LuauClass* trait = luaR_newnativetrait(L, info.name, members.data(), int(members.size()));
+        addclass(L, library, kNodeClassCount + i, trait);
+        if (strcmp(info.name, "Node") == 0)
+            library->nodetrait = kNodeClassCount + i;
+    }
+}
+
+static void addnodeclasses(lua_State* L, LibraryState* library)
+{
+    for (int i = 0; i < kNodeClassCount; ++i)
+    {
+        const NodeClassInfo& info = kNodeClasses[i];
+        std::vector<luaR_NativeMember> members = {
+            {"comments", NULL, 0, NULL, false},
+            {"document", NULL, kPrivate, NULL, false},
+            {"origin", NULL, kPrivate, NULL, false},
+            {"holder", NULL, kPrivate, NULL, false},
+        };
+        members.insert(members.end(), info.fields, info.fields + info.fieldcount);
+        LuauClass* classdef = luaR_newnativeclass(L, info.name, members.data(), int(members.size()), NULL);
+        implementtraits(L, library, classdef, info.traits, info.traitcount);
+        addclass(L, library, i, classdef);
+
+        if (strcmp(info.name, "Identifier") == 0)
+            library->identifier = i;
+        else if (strcmp(info.name, "Property") == 0)
+            library->property = i;
+    }
+}
+
+static void addextraclasses(lua_State* L, LibraryState* library)
+{
+    static const luaR_NativeMember kNodeListMembers[] = {
+        {"document", NULL, kPrivate, NULL, false},
+        {"owner", NULL, kPrivate, NULL, false},
+        {"pending", NULL, kPrivate, NULL, false},
+    };
+    LuauClass* nodelist = luaR_newdequeclass(L, "NodeList", "nodelist", kNodeListMembers, 3, nodelist_init, fillnodelist);
+    addclass(L, library, extraclass(kExtraNodeList), nodelist);
+
+    static const luaR_NativeMember kDocumentMembers[] = {
+        {"root", NULL, kConst, NULL, false},
+        {"errors", NULL, kConst, NULL, false},
+        {"nodes", NULL, kPrivate, NULL, false},
+        {"source", document_source, 0, NULL, false},
+        {"query", document_query, 0, NULL, false},
+    };
+    LuauClass* document = luaR_newnativeclass(L, "Document", kDocumentMembers, 5, refuseconstruction);
+    luaR_setclassnativedata(document, sizeof(DocumentState*), releasedocument);
+    addclass(L, library, extraclass(kExtraDocument), document);
+
+    static const luaR_NativeMember kCommentsMembers[] = {
+        {"above", NULL, 0, NULL, false},
+        {"after", NULL, 0, NULL, false},
+    };
+    addclass(L, library, extraclass(kExtraComments), luaR_newnativeclass(L, "Comments", kCommentsMembers, 2, NULL));
+
+    static const luaR_NativeMember kCommentMembers[] = {
+        {"text", NULL, kConst, NULL, false},
+        {"prefix", NULL, kConst, NULL, false},
+        {"isdoc", NULL, kConst, NULL, false},
+        {"owner", NULL, kConst, NULL, false},
+        {"document", NULL, kPrivate, NULL, false},
+        {"origin", NULL, kPrivate, NULL, false},
+        {"location", comment_location, 0, NULL, false},
+    };
+    addclass(L, library, extraclass(kExtraComment), luaR_newnativeclass(L, "Comment", kCommentMembers, 7, NULL));
+
+    static const luaR_NativeMember kLocationMembers[] = {
+        {"line", NULL, kConst, NULL, false},
+        {"column", NULL, kConst, NULL, false},
+    };
+    addclass(L, library, extraclass(kExtraLocation), luaR_newnativeclass(L, "Location", kLocationMembers, 2, luaR_fieldsinit));
+
+    static const luaR_NativeMember kSyntaxErrorMembers[] = {
+        {"message", NULL, kConst, NULL, false},
+        {"document", NULL, kPrivate, NULL, false},
+        {"origin", NULL, kPrivate, NULL, false},
+        {"location", syntaxerror_location, 0, NULL, false},
+    };
+    addclass(L, library, extraclass(kExtraSyntaxError), luaR_newnativeclass(L, "SyntaxError", kSyntaxErrorMembers, 4, refuseconstruction));
+
+    static const luaR_NativeMember kFragmentMembers[] = {
+        {"node", NULL, kConst, NULL, false},
+        {"errors", NULL, kConst, NULL, false},
+    };
+    addclass(L, library, extraclass(kExtraFragment), luaR_newnativeclass(L, "Fragment", kFragmentMembers, 2, refuseconstruction));
+}
+
+/*
+** ast.parse and ast.expr
+*/
+
+static void checkresults(lua_State* L, const char* function)
+{
+    if (!L->global->builtinclasses[LUWU_BUILTIN_OK])
+        luaL_error(L, "%s needs the result library for its Ok and Err: open it (luaopen_result) before the ast library", function);
+}
+
+// Pushes a new Document object holding `state`, whose reference it takes
+static LuauObject* pushdocument(lua_State* L, LibraryState* library, DocumentState* state)
+{
+    LuauObject* document = pushnewobject(L, classof(library, extraclass(kExtraDocument)));
+    *static_cast<DocumentState**>(luaR_objectdata(document)) = state;
+    lua_newtable(L);
+    setmember(L, document, kDocNodesSlot, L->top - 1);
+    lua_pop(L, 1);
+    return document;
+}
+
+// Pushes a table of the SyntaxError objects for the parse's errors
+static void pusherrors(lua_State* L, LibraryState* library, int documentindex)
+{
+    LuauObject* document = objectvalue(luaA_toobject(L, documentindex));
+    DocumentState* state = *static_cast<DocumentState**>(luaR_objectdata(document));
+    const std::vector<ParseError>& errors = state->result.errors;
+    lua_createtable(L, int(errors.size()), 0);
+    for (size_t i = 0; i < errors.size(); ++i)
+    {
+        LuauObject* error = pushnewobject(L, classof(library, extraclass(kExtraSyntaxError)));
+        lua_pushstring(L, errors[i].getMessage().c_str());
+        setmember(L, error, kErrorMessageSlot, L->top - 1);
+        lua_pop(L, 1);
+        setmember(L, error, kErrorDocumentSlot, luaA_toobject(L, documentindex));
+        TValue origin;
+        setpvalue(&origin, const_cast<ParseError*>(&errors[i]), 0);
+        setmember(L, error, kErrorOriginSlot, &origin);
+        state->locations[&errors[i]] = errors[i].getLocation();
+        lua_rawseti(L, -2, int(i + 1));
+    }
+}
+
+static ParseOptions parseoptions()
+{
+    ParseOptions options;
+    options.captureComments = true;
+    options.storeCstData = true;
+    options.noErrorLimit = true;
+    options.language = Language::Luwu;
+    return options;
+}
+
+static DocumentState* newstate(lua_State* L, int sourceidx)
+{
+    size_t length = 0;
+    const char* source = luaL_checklstring(L, sourceidx, &length);
+    DocumentState* state = new DocumentState();
+    state->source.assign(source, length);
+    computelineoffsets(*state);
+    return state;
+}
+
+static int ast_parse(lua_State* L)
+{
+    checkresults(L, "ast.parse");
+    LibraryState* library = librarystate(L);
+    DocumentState* state = newstate(L, 1);
+    LuauObject* document = pushdocument(L, library, state);
+    int documentindex = lua_gettop(L);
+
+    state->result = Parser::parse(state->source.data(), state->source.size(), state->names, state->allocator, parseoptions());
+    attachcomments(*state);
+
+    Builder b(L, documentindex);
+    pushValue(b, state->result.root);
+    setmember(L, document, kDocRootSlot, L->top - 1);
+    lua_pop(L, 1);
+    pusherrors(L, library, documentindex);
+    setmember(L, document, kDocErrorsSlot, L->top - 1);
+    lua_pop(L, 1);
+
+    if (state->result.errors.empty())
+        lua_pushresultok(L, documentindex);
+    else
+        lua_pushresulterr(L, documentindex);
+    return 1;
+}
+
+static int ast_expr(lua_State* L)
+{
+    checkresults(L, "ast.expr");
+    LibraryState* library = librarystate(L);
+    DocumentState* state = newstate(L, 1);
+    pushdocument(L, library, state);
+    int documentindex = lua_gettop(L);
+
+    ParseNodeResult<AstExpr> parsed = Parser::parseExpr(state->source.data(), state->source.size(), state->names, state->allocator, parseoptions());
+    state->result.root = NULL;
+    state->result.errors = std::move(parsed.errors);
+    state->result.commentLocations = std::move(parsed.commentLocations);
+
+    Builder b(L, documentindex);
+    pushValue(b, parsed.root);
+    int nodeindex = lua_gettop(L);
+    if (state->result.errors.empty())
+    {
+        lua_pushresultok(L, nodeindex);
+        return 1;
+    }
+
+    LuauObject* fragment = pushnewobject(L, classof(library, extraclass(kExtraFragment)));
+    setmember(L, fragment, 0, luaA_toobject(L, nodeindex));
+    pusherrors(L, library, documentindex);
+    setmember(L, fragment, 1, L->top - 1);
+    lua_pop(L, 1);
+    lua_pushresulterr(L, -1);
+    return 1;
+}
+
+static void releaselibrary(lua_State* L, void* data)
+{
+    static_cast<LibraryState*>(data)->~LibraryState();
+}
+
+} // namespace AstLib
+} // namespace Luau
+
+int luaopen_ast(lua_State* L)
+{
+    using namespace Luau::AstLib;
+    if (!FFlag::DebugLuwuAstLibrary)
+        return 0;
+
+    void* storage = lua_newuserdatadtor(L, sizeof(LibraryState), releaselibrary);
+    LibraryState* library = new (storage) LibraryState();
+    library->classes.resize(size_t(kNodeClassCount + kNodeTraitCount + kExtraCount), NULL);
+    lua_setfield(L, LUA_REGISTRYINDEX, kStateKey);
+    lua_newtable(L);
+    lua_setfield(L, LUA_REGISTRYINDEX, kClassesKey);
+
+    lua_createtable(L, 0, kNodeClassCount + kNodeTraitCount + kExtraCount + 2);
+    addtraits(L, library);
+    addnodeclasses(L, library);
+    addextraclasses(L, library);
+
+    lua_pushcfunction(L, ast_parse, "ast.parse");
+    lua_setfield(L, -2, "parse");
+    lua_pushcfunction(L, ast_expr, "ast.expr");
+    lua_setfield(L, -2, "expr");
+
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, LUA_ASTLIBNAME);
+    return 1;
+}

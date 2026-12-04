@@ -1,0 +1,46 @@
+--- A parsed chunk. A document with syntax errors still has a tree, so tools work on code being typed.
+class type Document
+    public const root: Block
+    --- empty in an `Ok` document
+    public const errors: { SyntaxError }
+    --- the chunk's source text
+    public function source(self): string
+    --- every node in the document that is an object of `kind` or implements it
+    public function query<K>(self, kind: K): { object<K> }
+end
+
+--- What `ast.expr` gives back when the source has errors
+class type Fragment<T>
+    public const node: T
+    public const errors: { SyntaxError }
+end
+
+class type SyntaxError
+    public const message: string
+    public function location(self): (Location, Location)
+end
+
+class type Location
+    --- 1-based
+    public const line: number
+    --- 1-based
+    public const column: number
+end
+
+class type Comments
+    --- the whole-line comments directly above the node
+    public above: { Comment }
+    --- the comment after the node on its last line
+    public after: Comment?
+end
+
+class type Comment
+    public const text: string
+    --- "--", "---", "--[[" or "--[=["
+    public const prefix: string
+    --- `---` and `--[=[` comments
+    public const isdoc: boolean
+    --- the node the comment is attached to; nil when it sits between nodes
+    public const owner: Node?
+    public function location(self): (Location, Location)
+end

@@ -220,6 +220,11 @@ std::string getSerializationDefinitionSource();
 bool collectionsLibraryEnabled();
 // Luwu collections: the library's declarations, a definition file of its own (see registerBuiltinGlobals)
 std::string getCollectionsDefinitionSource();
+// Luwu ast library: whether Analysis has the `ast` library. Its lists are VecDeques and `ast.parse` gives a Result, so
+// it needs the collections and the result library.
+bool astLibraryEnabled();
+// Luwu ast library: the library's declarations, generated from Ast/schema (AstDefinitions.gen.cpp)
+std::string getAstDefinitionSource();
 
 // Luwu Traits (rfcs/classes/traits.md): whether the `class` library's declarations can be a builtin module that declares
 // its trait `Opaque`: LuwuDeclareStatements parses `trait type`, and only the new solver checks it

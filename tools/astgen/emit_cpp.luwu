@@ -1,0 +1,362 @@
+--[=[
+    Writes `AstLib/src/AstNodes.gen.cpp` from the schema: the class and trait tables the library builds its classes
+    from, a `pushValue` for each enum and each source that isn't a syntax tree node, and the builders that turn each
+    C++ node into its Luwu object.
+]=]
+
+const clang = require("./clang")
+const schema = require("./schema")
+
+--- Where the generated file goes, relative to the repository root
+export OUTPUT = "AstLib/src/AstNodes.gen.cpp"
+
+--- Collects the generated text a line at a time
+class Text(
+    private lines: { string } = {}
+)
+    public function line(self, text: string?)
+        table.insert(self.lines, text or "")
+    end
+
+    public function result(self): string
+        return table.concat(self.lines, "\n") .. "\n"
+    end
+end
+
+--- `AstExprTable::Item` as a C++ identifier: `AstExprTable_Item`
+const function identifier(cpp: string): string
+    return cpp:replace("::", "_")
+end
+
+--- The C++ string literal for `text`
+const function quoted(text: string): string
+    const escaped = text:replace("\\", "\\\\"):replace("\"", "\\\"")
+    return `"{escaped}"`
+end
+
+--- Each class's and trait's id: classes from 0 in schema order, then traits (AstLibrary.h, ClassId)
+const function ids(model: schema.Schema): { [string]: string? }
+    const found: { [string]: string? } = {}
+    for _, node_class in model.classes do
+        found[node_class.name] = `kClass_{node_class.name}`
+    end
+    for _, trait in model.traits do
+        found[trait.name] = `kTrait_{trait.name}`
+    end
+    return found
+end
+
+const function emit_ids(out: Text, model: schema.Schema)
+    out:line("enum : ClassId")
+    out:line("{")
+    for _, node_class in model.classes do
+        out:line(`    kClass_{node_class.name},`)
+    end
+    for _, trait in model.traits do
+        out:line(`    kTrait_{trait.name},`)
+    end
+    out:line("};")
+    out:line()
+end
+
+const function emit_tables(out: Text, model: schema.Schema, names: { [string]: string? })
+    for _, node_class in model.classes do
+        if #node_class.fields > 0 then
+            out:line(`static const luaR_NativeMember k{node_class.name}Fields[] = \{`)
+            for _, field in node_class.fields do
+                const flags = if field.isconst then "LBC_CLASSMEMBER_CONST" else "0"
+                out:line(`    \{{quoted(field.name)}, NULL, {flags}},`)
+            end
+            out:line("};")
+        end
+        const traits = {
+            for _, trait in node_class.implemented
+            give names[trait] or trait
+        }
+        out:line(`static const ClassId k{node_class.name}Traits[] = \{{table.concat(traits, ", ")}};`)
+    end
+    out:line()
+
+    out:line("const NodeClassInfo kNodeClasses[] = {")
+    for _, node_class in model.classes do
+        const fields = if #node_class.fields > 0 then `k{node_class.name}Fields` else "NULL"
+        out:line(
+            `    \{{quoted(node_class.name)}, {fields}, {#node_class.fields}, k{node_class.name}Traits, {#node_class.implemented}},`
+        )
+    end
+    out:line("};")
+    out:line(`const int kNodeClassCount = {#model.classes};`)
+    out:line()
+
+    for _, trait in model.traits do
+        if #trait.needs > 0 then
+            const needs = {
+                for _, needed in trait.needs
+                give names[needed] or needed
+            }
+            out:line(`static const ClassId k{trait.name}Needs[] = \{{table.concat(needs, ", ")}};`)
+        end
+        if #trait:methods() > 0 then
+            const methods = {
+                for _, method in trait:methods()
+                give quoted(method)
+            }
+            out:line(`static const char* const k{trait.name}Methods[] = \{{table.concat(methods, ", ")}};`)
+        end
+    end
+    out:line()
+
+    out:line("const NodeTraitInfo kNodeTraits[] = {")
+    for _, trait in model.traits do
+        const needs = if #trait.needs > 0 then `k{trait.name}Needs` else "NULL"
+        const methods = if #trait:methods() > 0 then `k{trait.name}Methods` else "NULL"
+        out:line(`    \{{quoted(trait.name)}, {needs}, {#trait.needs}, {methods}, {#trait:methods()}},`)
+    end
+    out:line("};")
+    out:line(`const int kNodeTraitCount = {#model.traits};`)
+    out:line()
+end
+
+const function emit_enums(out: Text, model: schema.Schema)
+    for _, enum in model.enums do
+        out:line(`void pushValue(Builder& b, {enum.cpp} value)`)
+        out:line("{")
+        out:line("    switch (value)")
+        out:line("    {")
+        for _, value in enum.values do
+            out:line(`    case {enum.cpp}::{value.cpp}:`)
+            out:line(`        lua_pushliteral(b.L, {quoted(value.luwu)});`)
+            out:line("        return;")
+        end
+        out:line("    default:")
+        out:line("        lua_pushnil(b.L);")
+        out:line("        return;")
+        out:line("    }")
+        out:line("}")
+        out:line()
+    end
+end
+
+--- The statement that pushes `field`'s value from the C++ expression `value`
+const function push_statement(model: schema.Schema, names: { [string]: string? }, field: schema.Field, value: string): string
+    if value:startswith("@") then
+        return `{value:sub(2)}(b, node);`
+    end
+
+    const shape = model:shape(field)
+    if shape == "List" then
+        const element = field:element() or "Node"
+        const optional = if field:isoptional() then "true" else "false"
+        return `b.list({value}, {names[element] or element}, {optional});`
+    elseif shape == "Strings" then
+        return `b.strings({value});`
+    end
+    return `pushValue(b, {value});`
+end
+
+--- The lines that build one class from `source`, with `indent` in front of each
+const function emit_build(
+    out: Text,
+    model: schema.Schema,
+    names: { [string]: string? },
+    node_class: schema.NodeClass,
+    source: schema.Source,
+    location: string,
+    indent: string
+)
+    out:line(`{indent}b.begin(kClass_{node_class.name}, node, {location});`)
+    for index, field in node_class.fields do
+        const slot = `kFirstFieldSlot + {index - 1}`
+        const value = source.set[field.name]
+        if value then
+            out:line(`{indent}{push_statement(model, names, field, value)}`)
+            out:line(`{indent}b.set({slot});`)
+        elseif field:basetype() == "boolean" then
+            out:line(`{indent}lua_pushboolean(b.L, false);`)
+            out:line(`{indent}b.set({slot});`)
+        end
+    end
+end
+
+--- A source's C++ class and every class and source that reads it
+type Reading = {
+    node_class: schema.NodeClass,
+    source: schema.Source,
+}
+
+--- Each C++ class the schema reads, with what reads it, in schema order
+const function readings(model: schema.Schema): ({ string }, { [string]: { Reading }? })
+    const order = {}
+    const by_cpp: { [string]: { Reading }? } = {}
+    for _, node_class in model.classes do
+        for _, source in node_class.sources do
+            const list: { Reading } = by_cpp[source.cpp] or do
+                const created = {}
+                by_cpp[source.cpp] = created
+                table.insert(order, source.cpp)
+                give created
+            table.insert(list, .{ node_class, source })
+        end
+    end
+    return order, by_cpp
+end
+
+--[=[
+    One builder for the C++ class `cpp`: tries each source's `when` in order, and builds the class of the first that
+    holds. A syntax tree node's builder takes the node; any other source gets a `pushValue` that builds it once.
+]=]
+const function emit_builder(
+    out: Text,
+    model: schema.Schema,
+    names: { [string]: string? },
+    tree: clang.CppTree,
+    cpp: string,
+    list: { Reading }
+)
+    const isnode = tree:derives(cpp, "AstNode")
+    if isnode then
+        out:line(`static void build_{identifier(cpp)}(Builder& b, {cpp}* node)`)
+        out:line("{")
+    else
+        out:line(`void pushValue(Builder& b, const {cpp}* constnode)`)
+        out:line("{")
+        out:line(`    {cpp}* node = const_cast<{cpp}*>(constnode);`)
+        out:line("    if (!node)")
+        out:line("    {")
+        out:line("        lua_pushnil(b.L);")
+        out:line("        return;")
+        out:line("    }")
+        out:line("    if (b.reuse(node))")
+        out:line("        return;")
+        out:line()
+    end
+
+    local covered = false
+    for _, reading in list do
+        const location = reading.source:locationof(tree)
+        const when = reading.source.when
+        if when then
+            out:line(`    if ({when})`)
+            out:line("    {")
+            emit_build(out, model, names, reading.node_class, reading.source, location, "        ")
+            out:line("        return;")
+            out:line("    }")
+        else
+            emit_build(out, model, names, reading.node_class, reading.source, location, "    ")
+            covered = true
+            break
+        end
+    end
+    if not covered then
+        out:line("    lua_pushnil(b.L);")
+    end
+    out:line("}")
+    out:line()
+end
+
+--- Declares the `pushValue` of each source that isn't a syntax tree node, so builders and lists can call it
+const function emit_struct_declarations(out: Text, tree: clang.CppTree, order: { string })
+    for _, cpp in order when not tree:derives(cpp, "AstNode") do
+        out:line(`void pushValue(Builder& b, const {cpp}* node);`)
+        out:line(`inline void pushValue(Builder& b, const {cpp}& node)`)
+        out:line("{")
+        out:line("    pushValue(b, &node);")
+        out:line("}")
+    end
+    out:line()
+end
+
+const function emit_dispatch(out: Text, model: schema.Schema, tree: clang.CppTree, order: { string })
+    out:line("typedef void (*BuildFunction)(Builder& b, AstNode* node);")
+    out:line()
+
+    out:line("// The builder for each C++ node class, by its RTTI index, filled the first time a node is built")
+    out:line("static const std::vector<BuildFunction>& builders()")
+    out:line("{")
+    out:line("    static const std::vector<BuildFunction> table = []")
+    out:line("    {")
+    out:line("        std::vector<BuildFunction> result;")
+    out:line("        auto add = [&result](int index, BuildFunction function)")
+    out:line("        {")
+    out:line("            if (size_t(index) >= result.size())")
+    out:line("                result.resize(index + 1, nullptr);")
+    out:line("            result[index] = function;")
+    out:line("        };")
+    for _, cpp in order when tree:derives(cpp, "AstNode") do
+        out:line(`        add({cpp}::ClassIndex(), [](Builder& b, AstNode* node)`)
+        out:line("        {")
+        out:line(`            build_{identifier(cpp)}(b, static_cast<{cpp}*>(node));`)
+        out:line("        });")
+    end
+    out:line("        return result;")
+    out:line("    }();")
+    out:line("    return table;")
+    out:line("}")
+    out:line()
+
+    out:line("void buildNode(Builder& b, AstNode* node)")
+    out:line("{")
+    out:line("    if (!node)")
+    out:line("    {")
+    out:line("        lua_pushnil(b.L);")
+    out:line("        return;")
+    out:line("    }")
+    for _, forward in model.forwards do
+        out:line(`    if ({forward.cpp}* forwarded = node->as<{forward.cpp}>())`)
+        out:line("    {")
+        const condition = if forward.when then forward.when:replace("node->", "forwarded->") else "true"
+        out:line(`        if ({condition})`)
+        out:line("        {")
+        out:line(`            pushValue(b, {forward.to:replace("node->", "forwarded->")});`)
+        out:line("            return;")
+        out:line("        }")
+        out:line("    }")
+    end
+    out:line("    if (b.reuse(node))")
+    out:line("        return;")
+    out:line()
+    out:line("    const std::vector<BuildFunction>& table = builders();")
+    out:line("    BuildFunction build = size_t(node->classIndex) < table.size() ? table[node->classIndex] : nullptr;")
+    out:line("    if (build)")
+    out:line("        build(b, node);")
+    out:line("    else")
+    out:line("        lua_pushnil(b.L);")
+    out:line("}")
+end
+
+--- The generated file's text
+export function generate(model: schema.Schema, tree: clang.CppTree): string
+    const out = Text()
+    const names = ids(model)
+    const order, by_cpp = readings(model)
+
+    out:line("// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details")
+    out:line("// Generated by tools/astgen from Ast/schema. Don't edit it: change the schema and run `seal tools/astgen/main.luwu`.")
+    out:line()
+    out:line("#include \"AstLibrary.h\"")
+    out:line()
+    out:line("#include \"Luau/Cst.h\"")
+    out:line()
+    out:line("#include <vector>")
+    out:line()
+    out:line("namespace Luau")
+    out:line("{")
+    out:line("namespace AstLib")
+    out:line("{")
+    out:line()
+
+    emit_ids(out, model)
+    emit_tables(out, model, names)
+    emit_enums(out, model)
+    emit_struct_declarations(out, tree, order)
+
+    for _, cpp in order do
+        emit_builder(out, model, names, tree, cpp, by_cpp[cpp] or {})
+    end
+    emit_dispatch(out, model, tree, order)
+
+    out:line()
+    out:line("} // namespace AstLib")
+    out:line("} // namespace Luau")
+    return out:result()
+end

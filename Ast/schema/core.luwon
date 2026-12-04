@@ -1,0 +1,542 @@
+--[=[
+    The `ast` library's node classes for master's syntax: what Luwu code sees, and where each field comes from in the
+    C++ syntax tree. `tools/astgen` generates the library's classes, its builders and its type definitions from this
+    file and the other fragments in this folder.
+
+    - `traits`: the groups node classes implement. `methods` gives the signatures of the C functions the library
+      defines for them, each after its `---` doc comment.
+    - `classes`: each node class, its fields with their Luwu types, and its `sources`. A source names a C++ class, an
+      optional `when` condition on `node`, and `set`, which gives each field a C++ expression over `node`. A value
+      starting with `@` names a C++ helper in the library that pushes the field's value. Fields a source doesn't set
+      are nil, or false for a boolean.
+    - `forwards`: C++ nodes that are the node they hold, like a statement that is only a call. `to` is the C++
+      expression for the node they become.
+    - `enums`: C++ enums and the strings Luwu sees for their values.
+    - `hidden`: C++ fields no Luwu field reads, so the coverage check doesn't report them.
+]=]
+return {
+    traits = {
+        {
+            name = "Node",
+            doc = "Every syntax tree node.",
+            methods = {
+                "--- where the node starts and ends",
+                "location(self): (Location, Location)",
+                "--- the node whose field or list holds this one",
+                "parent(self): Node?",
+                "--- the list holding this node and its position there, or nil when a field holds it",
+                "siblings(self): (NodeList<Node>?, number?)",
+                "--- the node's source text",
+                "source(self): string",
+                "--- the tree under the node in constructor form",
+                "inspect(self): string",
+                "--- every node under this one that is an object of `kind` or implements it",
+                "query<K>(self, kind: K): { object<K> }",
+                "--- the class, where the node starts and the first line of its source",
+                "__tostring(self): string",
+            },
+        },
+        {
+            name = "Expr",
+            needs = { "Node" },
+            doc = "An expression: code that gives a value.",
+            methods = {
+                "--- `\"string.sub\"` for an Identifier or a chain of Properties on one, nil for anything else",
+                "dotted(self): string?",
+            },
+        },
+        {
+            name = "Stat",
+            needs = { "Node" },
+            doc = "A statement.",
+            methods = {
+                "--- the statement after this one in its block, nil at the end",
+                "next(self): Stat?",
+                "--- the statement before this one in its block, nil at the start",
+                "previous(self): Stat?",
+            },
+        },
+        {
+            name = "Type",
+            needs = { "Node" },
+            doc = "A type annotation.",
+        },
+        {
+            name = "TypePack",
+            needs = { "Node" },
+            doc = "A list of types in an annotation: a function's returns or a variadic tail.",
+        },
+        {
+            name = "ControlFlow",
+            needs = { "Node" },
+            doc = "Anything that decides which code runs or how often: branches and loops.",
+        },
+        {
+            name = "Branching",
+            needs = { "ControlFlow" },
+            doc = "`if` and `match`, as statements and as expressions.",
+        },
+        {
+            name = "Declaration",
+            needs = { "Stat" },
+            doc = "A statement that declares names.",
+        },
+        {
+            name = "Invocation",
+            needs = { "Stat", "Expr" },
+            doc = "`f(x)` and `obj:m(x)`. A call is written the same way as a statement and as an expression, so it's one class that implements both.",
+        },
+        {
+            name = "Literal",
+            needs = { "Expr" },
+            doc = "A constant written in the source.",
+        },
+        {
+            name = "Exit",
+            needs = { "Stat", "Expr" },
+            doc = "Leaves the current block: `return`, `break`, `continue` and `give`, as statements and as expressions (`x or return nil`).",
+        },
+    },
+
+    classes = {
+        {
+            name = "Block",
+            implements = { "Stat" },
+            doc = "A list of statements: a chunk, a function's body or the body of a loop or branch.",
+            fields = {
+                { name = "body", type = "NodeList<Stat>" },
+            },
+            sources = {
+                { cpp = "AstStatBlock", set = { body = "node->body" } },
+            },
+        },
+        {
+            name = "Binding",
+            implements = { "Node" },
+            doc = "Where a name is declared. Every use of the name points to this same object.",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "annotation", type = "Type?" },
+                { name = "isconst", type = "boolean" },
+                { name = "shadows", type = "Binding?", const = true, doc = "the binding with the same name this one hides" },
+            },
+            sources = {
+                {
+                    cpp = "AstLocal",
+                    set = {
+                        name = "node->name",
+                        annotation = "node->annotation",
+                        isconst = "node->isConst",
+                        shadows = "node->shadow",
+                    },
+                },
+            },
+        },
+        {
+            name = "Identifier",
+            implements = { "Expr" },
+            doc = "A name read in an expression. `binding` is nil for a global.",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "binding", type = "Binding?", const = true },
+                {
+                    name = "builtin",
+                    type = "boolean",
+                    const = true,
+                    doc = "a global built into the language (`print`, `Ok`, `string`), never an embedder's",
+                },
+            },
+            sources = {
+                { cpp = "AstExprLocal", set = { name = "node->local->name", binding = "node->local" } },
+                { cpp = "AstExprGlobal", set = { name = "node->name", builtin = "@builtinglobal" } },
+            },
+        },
+        {
+            name = "LocalDeclaration",
+            implements = { "Declaration" },
+            doc = "`local a: number, b = f()`, `const c = 1`",
+            fields = {
+                { name = "bindings", type = "NodeList<Binding>" },
+                { name = "values", type = "NodeList<Expr>" },
+                { name = "isconst", type = "boolean" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatLocal",
+                    set = {
+                        bindings = "node->vars",
+                        values = "node->values",
+                        isconst = "node->isConst",
+                    },
+                },
+            },
+        },
+        {
+            name = "Assignment",
+            implements = { "Stat" },
+            doc = "`a, t.x = 1, 2`",
+            fields = {
+                { name = "targets", type = "NodeList<Expr>" },
+                { name = "values", type = "NodeList<Expr>" },
+            },
+            sources = {
+                { cpp = "AstStatAssign", set = { targets = "node->vars", values = "node->values" } },
+            },
+        },
+        {
+            name = "FunctionDeclaration",
+            implements = { "Declaration" },
+            doc = "`local function f() end`",
+            fields = {
+                { name = "binding", type = "Binding" },
+                { name = "func", type = "Function" },
+            },
+            sources = {
+                { cpp = "AstStatLocalFunction", set = { binding = "node->name", func = "node->func" } },
+            },
+        },
+        {
+            name = "FunctionAssignment",
+            implements = { "Stat" },
+            doc = "`function f() end`, `function a.b:c() end`",
+            fields = {
+                { name = "target", type = "Expr", doc = "an Identifier or a Property" },
+                { name = "func", type = "Function" },
+            },
+            sources = {
+                { cpp = "AstStatFunction", set = { target = "node->name", func = "node->func" } },
+            },
+        },
+        {
+            name = "Function",
+            implements = { "Expr" },
+            doc = "`function(a, b) ... end`",
+            fields = {
+                { name = "self", type = "Binding?", const = true, doc = "the receiver: `self` in `function a:b()` and methods" },
+                { name = "params", type = "NodeList<Binding>" },
+                { name = "isvariadic", type = "boolean" },
+                { name = "body", type = "Block" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprFunction",
+                    set = {
+                        self = "node->self",
+                        params = "node->args",
+                        isvariadic = "node->vararg",
+                        body = "node->body",
+                    },
+                },
+            },
+        },
+        {
+            name = "Call",
+            implements = { "Invocation" },
+            doc = "`f(x)`",
+            fields = {
+                { name = "callee", type = "Expr" },
+                { name = "args", type = "NodeList<Expr>" },
+            },
+            sources = {
+                { cpp = "AstExprCall", when = "!node->self", set = { callee = "node->func", args = "node->args" } },
+
+            },
+        },
+        {
+            name = "MethodCall",
+            implements = { "Invocation" },
+            doc = "`object:method(args)`",
+            fields = {
+                { name = "object", type = "Expr" },
+                { name = "method", type = "string" },
+                { name = "args", type = "NodeList<Expr>" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprCall",
+                    when = "node->self",
+                    set = {
+                        object = "node->func->as<AstExprIndexName>()->expr",
+                        method = "node->func->as<AstExprIndexName>()->index",
+                        args = "node->args",
+                    },
+                },
+            },
+        },
+        {
+            name = "Property",
+            implements = { "Expr" },
+            doc = "`object.name`",
+            fields = {
+                { name = "object", type = "Expr" },
+                { name = "name", type = "string" },
+                { name = "builtin", type = "boolean", const = true, doc = "a member of a builtin library, like `string.startswith`" },
+            },
+            sources = {
+                { cpp = "AstExprIndexName", set = { object = "node->expr", name = "node->index", builtin = "@builtinproperty" } },
+            },
+        },
+        {
+            name = "Index",
+            implements = { "Expr" },
+            doc = "`object[index]`",
+            fields = {
+                { name = "object", type = "Expr" },
+                { name = "index", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstExprIndexExpr", set = { object = "node->expr", index = "node->index" } },
+            },
+        },
+        {
+            name = "Binary",
+            implements = { "Expr" },
+            doc = "`a + b`, `a == b`, `a and b`",
+            fields = {
+                { name = "op", type = "BinaryOp" },
+                { name = "left", type = "Expr" },
+                { name = "right", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstExprBinary", set = { op = "node->op", left = "node->left", right = "node->right" } },
+            },
+        },
+        {
+            name = "Unary",
+            implements = { "Expr" },
+            doc = "`not a`, `-a`, `#a`",
+            fields = {
+                { name = "op", type = "UnaryOp" },
+                { name = "operand", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstExprUnary", set = { op = "node->op", operand = "node->expr" } },
+            },
+        },
+        {
+            name = "Group",
+            implements = { "Expr" },
+            doc = "`(expr)`",
+            fields = {
+                { name = "expr", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstExprGroup", set = { expr = "node->expr" } },
+            },
+        },
+        {
+            name = "IfStat",
+            implements = { "Stat", "Branching" },
+            doc = "`if a then ... elseif b then ... else ... end`",
+            fields = {
+                { name = "condition", type = "Expr" },
+                { name = "body", type = "Block" },
+                { name = "elsebody", type = "Stat?", doc = "a Block, or an IfStat for `elseif`" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatIf",
+                    set = {
+                        condition = "node->condition",
+                        body = "node->thenbody",
+                        elsebody = "node->elsebody",
+                    },
+                },
+            },
+        },
+        {
+            name = "WhileStat",
+            implements = { "Stat", "ControlFlow" },
+            doc = "`while cond do ... end`",
+            fields = {
+                { name = "condition", type = "Expr" },
+                { name = "body", type = "Block" },
+            },
+            sources = {
+                { cpp = "AstStatWhile", set = { condition = "node->condition", body = "node->body" } },
+            },
+        },
+        {
+            name = "Return",
+            implements = { "Exit" },
+            doc = "`return a, b`",
+            fields = {
+                { name = "values", type = "NodeList<Expr>" },
+            },
+            sources = {
+                { cpp = "AstStatReturn", set = { values = "node->list" } },
+            },
+        },
+        {
+            name = "Break",
+            implements = { "Exit" },
+            doc = "`break`",
+            sources = {
+                { cpp = "AstStatBreak" },
+            },
+        },
+        {
+            name = "Continue",
+            implements = { "Exit" },
+            doc = "`continue`",
+            sources = {
+                { cpp = "AstStatContinue" },
+            },
+        },
+        {
+            name = "ExprStat",
+            implements = { "Stat" },
+            doc = "An expression used as a statement other than a call, like Luwu's `x or continue`.",
+            fields = {
+                { name = "expr", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstStatExpr", set = { expr = "node->expr" } },
+            },
+        },
+        {
+            name = "Table",
+            implements = { "Expr" },
+            doc = "`{ 1, 2, x = 3, [k] = v }`",
+            fields = {
+                { name = "items", type = "NodeList<TableItem>" },
+            },
+            sources = {
+                { cpp = "AstExprTable", set = { items = "node->items" } },
+            },
+        },
+        {
+            name = "TableItem",
+            implements = { "Node" },
+            doc = "One item of a table constructor.",
+            fields = {
+                { name = "key", type = "Expr?", doc = "nil for a list item; a String for `name = v`, any Expr for `[k] = v`" },
+                { name = "value", type = "Expr" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprTable::Item",
+                    set = { key = "node->key", value = "node->value" },
+                    location = "node->key ? Location(node->key->location, node->value->location) : node->value->location",
+                },
+            },
+        },
+        {
+            name = "String",
+            implements = { "Literal" },
+            doc = "`\"text\"`, `'text'` or `[[text]]`",
+            fields = {
+                { name = "value", type = "string" },
+            },
+            sources = {
+                { cpp = "AstExprConstantString", set = { value = "node->value" } },
+            },
+        },
+        {
+            name = "InterpString",
+            implements = { "Expr" },
+            doc = "`` `hello {name}` ``",
+            fields = {
+                { name = "strings", type = "{ string }" },
+                { name = "exprs", type = "NodeList<Expr>" },
+            },
+            sources = {
+                { cpp = "AstExprInterpString", set = { strings = "node->strings", exprs = "node->expressions" } },
+            },
+        },
+        {
+            name = "Number",
+            implements = { "Literal" },
+            doc = "`42`, `0x2a`, `1e3`",
+            fields = {
+                { name = "value", type = "number" },
+            },
+            sources = {
+                { cpp = "AstExprConstantNumber", set = { value = "node->value" } },
+            },
+        },
+        {
+            name = "Boolean",
+            implements = { "Literal" },
+            doc = "`true` or `false`",
+            fields = {
+                { name = "value", type = "boolean" },
+            },
+            sources = {
+                { cpp = "AstExprConstantBool", set = { value = "node->value" } },
+            },
+        },
+        {
+            name = "Nil",
+            implements = { "Literal" },
+            doc = "`nil`",
+            sources = {
+                { cpp = "AstExprConstantNil" },
+            },
+        },
+        {
+            name = "Varargs",
+            implements = { "Expr" },
+            doc = "`...`",
+            sources = {
+                { cpp = "AstExprVarargs" },
+            },
+        },
+        {
+            name = "TypeReference",
+            implements = { "Type" },
+            doc = "`number`, `Map<string, T>`, `module.Type`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "prefix", type = "string?", doc = "the module in `module.Type`" },
+            },
+            sources = {
+                { cpp = "AstTypeReference", set = { name = "node->name", prefix = "node->prefix" } },
+            },
+        },
+    },
+
+    forwards = {
+        { cpp = "AstStatExpr", when = "node->expr->is<AstExprCall>()", to = "node->expr" },
+    },
+
+    enums = {
+        {
+            cpp = "AstExprBinary::Op",
+            luwu = "BinaryOp",
+            values = {
+                Add = "add",
+                Sub = "sub",
+                Mul = "mul",
+                Div = "div",
+                FloorDiv = "floordiv",
+                Mod = "mod",
+                Pow = "pow",
+                Concat = "concat",
+                CompareNe = "ne",
+                CompareEq = "eq",
+                CompareLt = "lt",
+                CompareLe = "le",
+                CompareGt = "gt",
+                CompareGe = "ge",
+                And = "and",
+                Or = "or",
+            },
+        },
+        {
+            cpp = "AstExprUnary::Op",
+            luwu = "UnaryOp",
+            values = {
+                Not = "not",
+                Minus = "minus",
+                Len = "len",
+            },
+        },
+    },
+
+    hidden = {
+        AstNode = { "location", "luwuOnly" },
+        AstStat = { "hasSemicolon" },
+        AstStatBlock = { "hasEnd" },
+    },
+}

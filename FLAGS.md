@@ -44,6 +44,7 @@ upstream hasn't taken.
 | Flag | Type | Area | Kind | Added by | Added | Preset | Branch | What turning it on does |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `DebugLuwuAllowNonNullTerminatedStrings` | FFlag | VM | Debug | Dev Chrysalis Dalal | 2026-09-13 |  | master | Skips the API check that external string data is null-terminated (used only by the test suite). |
+| `DebugLuwuAstLibrary` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-03 |  | `ast` | Opens the `ast` library, which parses Luwu source into syntax tree nodes Luwu code can read and query (a prototype). |
 | `DebugLuwuBufferBatched` | FFlag | VM | Feature | Crazyblox | 2026-10-06 |  | `batched-buffer` | Adds the batched `buffer.pack*` and `buffer.unpack*` functions, which read or write many values in one call, plus their type definitions. |
 | `DebugLuwuBufferComparison` | FFlag | VM | Feature | Lolekic | 2026-11-17 |  | `buffer-memcmp` | Adds `buffer.order` and `buffer.equals` for comparing buffer contents, plus their type definitions (in progress, so a Debug flag). |
 | `DebugLuwuBuiltinClasses` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-16 |  | `native-and-builtin-classes` | Opens the `collections` library (`OrderedMap`, `Vec`, `VecDeque`), written as builtin C++ classes, and declares its types (a prototype). |

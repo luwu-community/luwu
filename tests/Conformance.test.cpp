@@ -13,6 +13,7 @@
 #include "luajitinliner.h"
 #include "luwon.h"
 #include "luwuserialization.h"
+#include "luaast.h"
 
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/DenseHash.h"
@@ -115,6 +116,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuSerialization)
+LUAU_FASTFLAG(DebugLuwuAstLibrary)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
@@ -5571,6 +5573,34 @@ TEST_CASE("SerializationJson")
         [](lua_State* L)
         {
             lua_pop(L, luaopen_serialization(L));
+        }
+    );
+}
+
+// Luwu ast library: parsing source into node objects, queried and matched with `is` patterns
+TEST_CASE("AstLibrary")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+    };
+
+    runConformance(
+        "ast.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
         }
     );
 }

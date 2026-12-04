@@ -1,0 +1,81 @@
+--[=[
+    The `ast` library's generator. Run it from the repository root with Luwu seal:
+
+    ```sh
+    seal tools/astgen/main.luwu generate   # writes the generated C++ and type definitions
+    seal tools/astgen/main.luwu check      # fails when the schema and the C++ headers disagree
+    seal tools/astgen/main.luwu cpp [name] # lists the C++ syntax tree's classes, or one class's fields
+    ```
+]=]
+
+const env = require("@std/env")
+const clang = require("./clang")
+const coverage = require("./coverage")
+const emit_cpp = require("./emit_cpp")
+const emit_types = require("./emit_types")
+const host = require("./host")
+const schema = require("./schema")
+
+type Command = "Generate" | "Check" | "Cpp"
+
+const COMMAND_WORDS: { [string]: Command? } = {
+    generate = "Generate",
+    check = "Check",
+    cpp = "Cpp",
+}
+
+--- Prints the C++ classes, or the fields of the one named `name`
+const function list_cpp(tree: clang.CppTree, name: string?)
+    if name then
+        for _, field in tree:fields_of(name) do
+            print(`{field.name}: {field.type}`)
+        end
+        return
+    end
+
+    const names = {
+        for record_name in tree.records
+        give record_name
+    }
+    table.sort(names)
+    print(table.concat(names, "\n"))
+end
+
+const word = env.args[1] or "generate"
+const command = COMMAND_WORDS[word]
+if not command then
+    host.complain(`unknown command '{word}': expected generate, check or cpp`)
+    host.exit(1)
+end
+
+const tree = clang.read(".")
+if command == "Cpp" then
+    list_cpp(tree, env.args[2])
+    host.exit(0)
+end
+
+const model, problems = schema.load(tree)
+for _, problem in problems do
+    host.complain(problem)
+end
+if #problems > 0 then
+    host.exit(1)
+end
+
+const gaps = coverage.gaps(model, tree)
+if command == "Check" then
+    for _, gap in gaps do
+        host.complain(gap:describe())
+    end
+    host.exit(if #gaps > 0 then 1 else 0)
+end
+
+const outputs = {
+    [emit_cpp.OUTPUT] = emit_cpp.generate(model, tree),
+    [emit_types.OUTPUT] = emit_types.generate(model),
+}
+for path, text in outputs do
+    const status = if host.write(path, text) then "wrote" else "unchanged"
+    print(`{status} {path}`)
+end
+print(`{#gaps} C++ fields or classes the schema doesn't cover yet (run check to list them)`)

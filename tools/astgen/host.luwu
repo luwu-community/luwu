@@ -1,0 +1,65 @@
+--[=[
+    Everything the generator asks of the runtime that runs it: reading and writing files, running clang and loading
+    schema fragments. Only this module calls seal, so moving the generator to another runner, or to seal's next `fs`
+    API, changes this file alone.
+]=]
+
+const fs = require("@std/fs")
+const process = require("@std/process")
+const output = require("@std/io/output")
+
+--- The text of the file at `path`
+export function read(path: string): string
+    return fs.readfile(path)
+end
+
+--- Writes `text` to `path` when it differs from what's there, so unchanged generated files keep their timestamps
+--- and builds don't redo work for them. Gives whether it wrote.
+export function write(path: string, text: string): boolean
+    const current = fs.file.try_read(path)
+    return false if current == text
+
+    fs.writefile(path, text)
+    return true
+end
+
+--- The names of the files in the directory at `path` whose names end with `suffix`, sorted
+export function files(path: string, suffix: string): { string }
+    const found = {
+        for _, entry in fs.listdir(path)
+        when entry:endswith(suffix)
+        give fs.path.child(entry)
+    }
+    table.sort(found)
+    return found
+end
+
+--- Runs `program` with `args` from the directory `cwd` and gives what it printed. Raises with its error output when
+--- it fails.
+export function run(program: string, args: { string }, cwd: string): string
+    const result = process.run({
+        program = program,
+        args = args,
+        cwd = cwd,
+    })
+    if not result.ok then
+        error(`{program} failed:\n{result.stderr}`, 0)
+    end
+    return result.stdout
+end
+
+--- Loads the schema fragment at `path`, a `.luwon` file holding one table
+export function load(path: string): unknown
+    const require_data: (path: string) -> unknown = require
+    return require_data(path)
+end
+
+--- Prints `message` on stderr
+export function complain(message: string)
+    output.ewriteln(message)
+end
+
+--- Ends the generator with `code`
+export function exit(code: number): never
+    return process.exit(code)
+end

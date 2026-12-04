@@ -103,3 +103,8 @@ LUAU_FASTFLAGVARIABLE(LuwuStringFormatFastcall)
 // Luwu Serialization (rfcs/serialization.md): the `serialization` library (`Codec`, `serialization.Json`) and its
 // builtin definitions. A prototype whose API can still change. Needs LuwuClasses and LuwuTraits.
 LUAU_FASTFLAGVARIABLE(DebugLuwuSerialization)
+
+// Luwu ast library: the `ast` library, which parses Luwu source into syntax tree nodes Luwu code can read and query.
+// A prototype whose API can still change. Needs LuwuClasses, LuwuTraits, DebugLuwuBuiltinClasses for its NodeList and
+// DebugLuwuTryExpressions for the Ok and Err its parse functions give.
+LUAU_FASTFLAGVARIABLE(DebugLuwuAstLibrary)

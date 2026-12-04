@@ -1,0 +1,181 @@
+-- Luwu ast library: parsing source into node objects that `is`, `match` and `query` work on
+
+const source = [==[
+-- the cat's name
+local name = "Nyla" -- trailing
+print(name, string.upper(name))
+const t = { 1, x = 2 }
+if name == "Nyla" then
+    print("meow")
+end
+]==]
+
+-- Ok and Err
+const parsed = ast.parse(source)
+assert(parsed is Ok)
+const doc = parsed:expect("the source parses")
+assert(doc is ast.Document)
+assert(#doc.errors == 0)
+
+const broken = ast.parse("local = 1")
+assert(broken is Err)
+if broken is Err(partial) then
+    assert(#partial.errors > 0)
+    assert(type(partial.errors[1].message) == "string")
+    const begin, finish = partial.errors[1]:location()
+    assert(begin.line == 1)
+    assert(finish.line >= 1)
+end
+
+-- the root and its statements, built when the list is first read
+const root = doc.root
+assert(root is ast.Block)
+const body = root.body
+assert(body is ast.NodeList)
+assert(#body == 4)
+
+local count = 0
+for _, stat in body do
+    assert(stat implements ast.Stat)
+    count += 1
+end
+assert(count == 4)
+
+-- one object per node
+assert(body:at(1) == root.body:at(1))
+
+-- a list whose entries aren't built yet loops through `__iter` the first time
+local inner = 0
+for _, stat in body:at(4).body.body do
+    assert(stat is ast.Call)
+    inner += 1
+end
+assert(inner == 1)
+
+-- the classes and the document's nodes survive collections
+collectgarbage()
+collectgarbage()
+assert(body:at(1) is ast.LocalDeclaration)
+
+const declaration = body:at(1)
+assert(declaration is ast.LocalDeclaration)
+assert(declaration implements ast.Declaration)
+assert(not declaration.isconst)
+const binding = declaration.bindings:at(1)
+assert(binding is ast.Binding)
+assert(binding.name == "name")
+assert(declaration.values:at(1) is ast.String)
+assert(declaration.values:at(1).value == "Nyla")
+
+-- a statement that's only a call is the call
+const call = body:at(2)
+assert(call is ast.Call)
+assert(call implements ast.Invocation and call implements ast.Expr and call implements ast.Stat)
+assert(call.callee is ast.Identifier)
+assert(call.callee.name == "print")
+assert(call.callee.builtin)
+assert(call.callee.binding == nil)
+
+-- a declaration and every use share one Binding
+const use = call.args:at(1)
+assert(use is ast.Identifier)
+assert(use.binding == binding)
+assert(not use.builtin)
+
+const upper = call.args:at(2)
+assert(upper is ast.Call)
+assert(upper.callee is ast.Property)
+assert(upper.callee.builtin)
+assert(upper.callee:dotted() == "string.upper")
+assert(use:dotted() == "name")
+assert(upper:dotted() == nil)
+
+-- patterns reach into nodes
+const kind = match call
+    case is ast.Call { callee is ast.Identifier { name is "print" } } then "print"
+    case is ast.Call then "call"
+    else "other"
+assert(kind == "print")
+
+const shape = match body:at(4)
+    case is ast.IfStat { condition is ast.Binary { op is "eq" } } then "if over =="
+    else "other"
+assert(shape == "if over ==")
+
+-- tables
+const tabledecl = body:at(3)
+assert(tabledecl is ast.LocalDeclaration and tabledecl.isconst)
+const tbl = tabledecl.values:at(1)
+assert(tbl is ast.Table)
+assert(#tbl.items == 2)
+assert(tbl.items:at(1).key == nil)
+assert(tbl.items:at(2).key is ast.String)
+assert(tbl.items:at(2).value is ast.Number)
+assert(tbl.items:at(2).value.value == 2)
+
+-- query
+const calls = doc:query(ast.Call)
+assert(#calls == 3)
+assert(calls[1] == call)
+assert(#doc:query(ast.Literal) == 6)
+assert(#body:at(4):query(ast.Call) == 1)
+
+-- comments
+const comments = declaration.comments
+assert(comments is ast.Comments)
+assert(#comments.above == 1)
+assert(comments.above[1].text == " the cat's name")
+assert(comments.above[1].prefix == "--")
+assert(not comments.above[1].isdoc)
+assert(comments.above[1].owner == declaration)
+assert(comments.after.text == " trailing")
+const allcomments = doc:query(ast.Comment)
+assert(#allcomments == 2)
+assert(allcomments[1] == comments.above[1])
+const commentbegin = comments.above[1]:location()
+assert(commentbegin.line == 1 and commentbegin.column == 1)
+
+-- source and locations
+assert(doc:source() == source)
+assert(declaration:source() == `local name = "Nyla"`)
+const begin, finish = declaration:location()
+assert(begin.line == 2 and begin.column == 1)
+assert(finish.line == 2)
+assert(tostring(declaration):startswith("LocalDeclaration at 2:1: local name"))
+
+-- parents and neighbours
+assert(declaration:parent() == root)
+assert(use:parent() == call)
+assert(declaration:next() == call)
+assert(call:previous() == declaration)
+assert(body:at(4):next() == nil)
+const list, position = call:siblings()
+assert(list == body and position == 2)
+
+-- inspect
+const inspected = call:inspect()
+assert(inspected:contains("Call {"))
+assert(inspected:contains(`name = "print"`))
+
+-- one expression
+const expr = ast.expr("1 + 2"):expect("parses")
+assert(expr is ast.Binary)
+assert(expr.op == "add")
+assert(expr.left is ast.Number and expr.left.value == 1)
+assert(ast.expr("1 +") is Err)
+
+-- a list Luwu code makes takes any node
+const made = ast.NodeList(call, declaration)
+assert(#made == 2)
+assert(made:at(2) == declaration)
+
+-- a list whose entries aren't built yet, passed to another list's methods, builds them first
+const deep = ast.parse(`f({string.rep("(", 200)}1{string.rep(")", 200)}, 2, 3)`):expect("parses")
+const deepcall = deep.root.body:at(1)
+assert(deepcall is ast.Call)
+const copy = ast.NodeList()
+copy:extend(deepcall.args)
+assert(#copy == 3)
+assert(copy:at(3) is ast.Number)
+
+return "OK"
