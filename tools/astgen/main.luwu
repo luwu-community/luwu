@@ -72,6 +72,7 @@ end
 
 const outputs = {
     [emit_cpp.OUTPUT] = emit_cpp.generate(model, tree),
+    [emit_cpp.HEADER] = emit_cpp.generate_header(model, tree),
     [emit_types.OUTPUT] = emit_types.generate(model),
 }
 for path, text in outputs do

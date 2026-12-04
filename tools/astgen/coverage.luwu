@@ -24,6 +24,10 @@ const function mentioned(model: schema.Schema, cpp: string): { [string]: true? }
         for _, expression in source:expressions()
         give expression
     }
+    -- a source without a location expression reads the struct's `location` field (Source:locationof)
+    for _, source in model:sources_reading(cpp) when not source.location do
+        table.insert(expressions, "node->location")
+    end
     for _, forward in model.forwards when forward.cpp == cpp do
         table.insert(expressions, forward.to)
         table.insert(expressions, forward.when or "")
@@ -66,6 +70,13 @@ export function gaps(model: schema.Schema, tree: clang.CppTree): { Gap }
         read[forward.cpp] = true
     end
 
+    -- an abstract base (AstExpr, AstStat) has no Luwu class of its own: its fields are its subclasses'
+    const bases: { [string]: true? } = {
+        for _, record in tree.records
+        for _, base in record.bases
+        give [base] = true
+    }
+
     const found = {}
     for name, record in tree.records do
         if read[name] then
@@ -75,8 +86,10 @@ export function gaps(model: schema.Schema, tree: clang.CppTree): { Gap }
             continue
         end
 
-        const isconcrete = name:startswith("Ast") and tree:derives(name, "AstNode") and #record.fields > 0
-        if isconcrete then
+        const isconcrete = name:startswith("Ast") and tree:derives(name, "AstNode") and not bases[name]
+        -- `hidden` lists a node class as `{ "*" }` when helpers read it as part of another node
+        const helpersread = table.find(model.hidden[name] or {}, "*") ~= nil
+        if isconcrete and not helpersread then
             table.insert(found, Gap(name, nil))
         end
     end

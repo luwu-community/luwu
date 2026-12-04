@@ -97,8 +97,10 @@ const kind = match call
     else "other"
 assert(kind == "print")
 
-const shape = match body:at(4)
-    case is ast.IfStat { condition is ast.Binary { op is "eq" } } then "if over =="
+const ifstat = body:at(4)
+assert(ifstat is ast.IfStat)
+const shape = match ifstat.conditions:at(1)
+    case is ast.Condition { test is ast.Binary { op is "eq" }, iswhen is false } then "if over =="
     else "other"
 assert(shape == "if over ==")
 

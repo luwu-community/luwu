@@ -104,6 +104,9 @@ struct NodeClassInfo
     int fieldcount;
     const ClassId* traits;
     int traitcount;
+    // the class's own methods, which the library implements (AstLibrary.cpp: nodemethod)
+    const char* const* methods;
+    int methodcount;
 };
 
 struct NodeTraitInfo

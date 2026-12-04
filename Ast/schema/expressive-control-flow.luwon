@@ -1,0 +1,271 @@
+--[=[
+    The `ast` library's nodes for expressive control flow (branch `expressive-control-flow`): `do` expressions and
+    `give`, `match`, `is` and `implements` patterns, and table comprehensions. `if const`/`when` chains are the
+    `Condition`s in core.luwon. See core.luwon for the format.
+]=]
+return {
+    classes = {
+        {
+            name = "DoExpr",
+            implements = { "Expr" },
+            doc = "`do ... give v`",
+            fields = {
+                { name = "body", type = "Block" },
+            },
+            methods = {
+                "--- the `give`, `return`, `break` and `continue` nodes that end this `do`, nested blocks included and nested",
+                "--- `do` expressions and functions left out",
+                "exits(self): { Exit }",
+            },
+            sources = {
+                { cpp = "AstExprDo", when = "!node->shorthand && !node->fromPattern", set = { body = "node->body" } },
+            },
+        },
+        {
+            name = "Give",
+            implements = { "Exit" },
+            doc = "`give v`, the value of a `do` expression, or `give [k] = v` in a comprehension's `do` item",
+            fields = {
+                { name = "value", type = "Expr" },
+                { name = "key", type = "Expr?", doc = "the `[k]` of `give [k] = v`" },
+                { name = "op", type = "BinaryOp?", doc = "the operator of `give [k] += v`" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatGive",
+                    set = {
+                        value = "node->item ? node->item->value : node->value",
+                        key = "node->item ? node->item->key : nullptr",
+                        op = "@giveop(node->item)",
+                    },
+                },
+            },
+        },
+        {
+            name = "MatchStat",
+            implements = { "Stat", "Branching" },
+            doc = "`match` as a statement: its arms run blocks",
+            fields = {
+                { name = "subject", type = "Expr | LocalDeclaration", doc = "the value, or the declaration of `match const x = v`" },
+                { name = "arms", type = "NodeList<MatchStatArm>" },
+            },
+            sources = {
+                { cpp = "AstStatMatch", set = { subject = "@matchsubject(node->subject)", arms = "node->arms" } },
+            },
+        },
+        {
+            name = "MatchExpr",
+            implements = { "Expr", "Branching" },
+            doc = "`match` as an expression: its arms give values",
+            fields = {
+                { name = "subject", type = "Expr | LocalDeclaration", doc = "the value, or the declaration of `match const x = v`" },
+                { name = "arms", type = "NodeList<MatchExprArm>" },
+                { name = "skipsok", type = "boolean", doc = "`match value ? case ...`: an ok value skips the arms and is the match's value" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprMatch",
+                    set = {
+                        subject = "@matchsubject(node->subject)",
+                        arms = "node->arms",
+                        skipsok = "node->okPosition.has_value()",
+                    },
+                },
+            },
+        },
+        {
+            name = "MatchStatArm",
+            implements = { "Guarded" },
+            doc = "`case first is \"a\" when n > 2 then ...`, `when n == 1 then ...` or `else ...` in a statement",
+            fields = {
+                { name = "kind", type = "MatchArmKind" },
+                { name = "pattern", type = "Pattern?", doc = "`case is A | B`, and the name in `case n`; nil for `when` and `else` arms" },
+                { name = "conditions", type = "NodeList<Condition>?" },
+                { name = "body", type = "Block" },
+            },
+            sources = {
+                {
+                    cpp = "AstMatchArm",
+                    when = "node->body",
+                    set = {
+                        kind = "node->kind",
+                        pattern = "@armpattern(node, node->binding)",
+                        conditions = "@armconditions(node, node->condition, node->clauses)",
+                        body = "node->body",
+                    },
+                    location = "Location(node->keywordLocation, node->body->location)",
+                },
+            },
+        },
+        {
+            name = "MatchExprArm",
+            implements = { "Guarded" },
+            doc = "`case first is \"a\" when n > 2 then v`, `when n == 1 then v` or `else v` in an expression",
+            fields = {
+                { name = "kind", type = "MatchArmKind" },
+                { name = "pattern", type = "Pattern?", doc = "`case is A | B`, and the name in `case n`; nil for `when` and `else` arms" },
+                { name = "conditions", type = "NodeList<Condition>?" },
+                { name = "value", type = "Expr" },
+            },
+            sources = {
+                {
+                    cpp = "AstMatchArm",
+                    when = "node->value",
+                    set = {
+                        kind = "node->kind",
+                        pattern = "@armpattern(node, node->binding)",
+                        conditions = "@armconditions(node, node->condition, node->clauses)",
+                        value = "node->value",
+                    },
+                    location = "Location(node->keywordLocation, node->value->location)",
+                },
+            },
+        },
+        {
+            name = "Is",
+            implements = { "Expr" },
+            doc = "`x is A | B`, `x is not nil`",
+            fields = {
+                { name = "value", type = "Expr" },
+                { name = "pattern", type = "Pattern" },
+                { name = "negated", type = "boolean" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprMatchPattern",
+                    when = "!node->implements",
+                    set = {
+                        value = "node->value",
+                        pattern = "@ispattern(node, node->subject, node->alternatives)",
+                        negated = "node->negated",
+                    },
+                },
+            },
+        },
+        {
+            name = "Implements",
+            implements = { "Expr" },
+            doc = "`x implements T | U`",
+            fields = {
+                { name = "value", type = "Expr" },
+                { name = "traits", type = "NodeList<Expr>" },
+                { name = "negated", type = "boolean" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprMatchPattern",
+                    when = "node->implements",
+                    set = {
+                        value = "node->value",
+                        traits = "@implementedtraits(node, node->alternatives)",
+                        negated = "node->negated",
+                    },
+                },
+            },
+        },
+        {
+            name = "Pattern",
+            implements = { "Node" },
+            doc = "What can follow `is`, or `case`, or sit inside another pattern. Each part is set when the pattern has it, so `_ is NotFound(missing)` is one node.",
+            fields = {
+                { name = "binding", type = "Binding?", doc = "the name the matched value is bound to: `user` in `user is \"guest\"`" },
+                { name = "of", type = "Expr?", doc = "the class: `Cat` in `Cat(name)`, `geometry.Point` in `geometry.Point { x }`" },
+                { name = "tag", type = "string?", doc = "a primitive tag: `string`, `vec`" },
+                { name = "positions", type = "NodeList<Pattern>?", doc = "the parts read by position: `Cat(name, age)`, `.(a, b)`" },
+                { name = "fields", type = "NodeList<FieldPattern>?", doc = "the parts read by name: `Pod { x, y }`" },
+                { name = "rest", type = "boolean", doc = "`..` after the parts" },
+                { name = "restbinding", type = "Binding?", doc = "the name in `.. as rest`" },
+                { name = "equals", type = "Expr?", doc = "a value the matched value must equal: `\"guest\"`, `3`, `nil`, `none`" },
+                { name = "either", type = "NodeList<Pattern>?", doc = "the alternatives of `A | B`" },
+                { name = "traits", type = "NodeList<Expr>?", doc = "the traits of `case x implements A | B`" },
+            },
+        },
+        {
+            name = "FieldPattern",
+            implements = { "Node" },
+            doc = "`x`, `x as name` or `x is P` inside `Pod { ... }`",
+            fields = {
+                { name = "field", type = "string?", doc = "nil for `[key] as name`" },
+                { name = "key", type = "Expr?", doc = "the `[key]` of `[key] as name`" },
+                { name = "pattern", type = "Pattern" },
+            },
+        },
+        {
+            name = "Comprehension",
+            implements = { "Expr" },
+            doc = "`{ for _, row in grid for _, x in row when x > 0 give x * 2 }`",
+            fields = {
+                { name = "clauses", type = "NodeList<ForClause>", doc = "the `for` clauses, outermost first" },
+                { name = "item", type = "ComprehensionItem" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprTableComprehension",
+                    set = {
+                        clauses = "@clauses(node, node->loop, node->clauseCount)",
+                        item = "node->item",
+                    },
+                },
+            },
+        },
+        {
+            name = "ForClause",
+            implements = { "Guarded" },
+            doc = "One `for ... when ...` clause of a comprehension",
+            fields = {
+                { name = "header", type = "ForIn | ForRange" },
+                { name = "conditions", type = "NodeList<Condition>?" },
+            },
+        },
+        {
+            name = "ComprehensionItem",
+            implements = { "Node" },
+            doc = "`give v`, `give [k] = v`, `give [k] += v` or a `do` block that gives, at the end of a comprehension",
+            fields = {
+                { name = "key", type = "Expr?" },
+                { name = "value", type = "Expr", doc = "a DoExpr for a `do` item" },
+                { name = "op", type = "BinaryOp?", doc = "the operator of `give [k] += v`" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatComprehensionItem",
+                    set = { key = "node->key", value = "node->value", op = "node->accumulate" },
+                },
+            },
+        },
+    },
+
+    forwards = {
+        -- `x or return nil` is the `return` itself
+        { cpp = "AstExprDo", when = "node->shorthand", to = "node->body->body.data[0]" },
+        -- `f() is A | B` reads f() once through a hidden local: the pattern test the block gives is what was written
+        {
+            cpp = "AstExprDo",
+            when = "node->fromPattern",
+            to = "node->body->body.data[node->body->body.size - 1]->as<AstStatGive>()->value",
+        },
+    },
+
+    enums = {
+        {
+            cpp = "AstMatchArm::Kind",
+            luwu = "MatchArmKind",
+            values = {
+                Case = "case",
+                When = "when",
+                Else = "else",
+            },
+        },
+    },
+
+    hidden = {
+        AstStatMatch = { "hasEnd", "armsEndLocation" },
+        -- the comprehension's table, a hidden local
+        AstExprTableComprehension = { "it" },
+        -- whether `give` is written before a `do` item, and the gives a `do` item's `Give`s already carry
+        AstStatComprehensionItem = { "hasGive", "givenItems" },
+        AstMatchArm = { "thenLocation", "catchAll" },
+        -- the pattern as plain code, which only the type checker reads
+        AstExprMatchPattern = { "keywordLocation", "nestedPatternsAreClauses", "checked" },
+    },
+}

@@ -1,0 +1,300 @@
+-- Luwu ast library: every kind of node, one feature at a time: what it parses to, `is` and `match` on it, and its fields
+print("testing the ast library's node classes")
+
+const function parse(source: string): ast.Block
+    return ast.parse(source):expect(`parses: {source}`).root
+end
+
+const function first(source: string): ast.Stat
+    return parse(source).body:at(1)
+end
+
+-- functions: params, the receiver, varargs, returns and generics
+do
+    const declaration = first("local function f<T, U...>(a: number, b: string?, ...: T): (number, ...U) return a end")
+    assert(declaration is ast.FunctionDeclaration)
+    const func = declaration.func
+    assert(#func.params == 2)
+    assert(func.params:at(1).binding.name == "a")
+    assert(func.params:at(2).binding.annotation is ast.OptionalType)
+    assert(func.vararg and func.vararg.annotation is ast.VariadicType)
+    assert(func.returns and #func.returns.types == 1 and func.returns.tail is ast.VariadicType)
+    assert(func.generics and #func.generics == 2 and func.generics:at(2).ispack)
+
+    const method = first("function t:m(x) end")
+    assert(method is ast.FunctionAssignment)
+    assert(method.func.self and method.func.self.name == "self")
+    assert(#method.func.params == 1)
+end
+
+-- conditions, elseifs and guards
+do
+    const ifstat = first("if const x = f() when x > 1 then a() elseif b then c() else d() end")
+    assert(ifstat is ast.IfStat)
+    assert(#ifstat.conditions == 2)
+    assert(ifstat.conditions:at(1).test is ast.LocalDeclaration and not ifstat.conditions:at(1).iswhen)
+    assert(ifstat.conditions:at(2).iswhen)
+    assert(ifstat.elseifs and #ifstat.elseifs == 1)
+    assert(ifstat.elsebody is ast.Block)
+
+    const nested = first("if a then elseif b then elseif c then else end")
+    assert(nested is ast.IfStat and nested.elseifs and #nested.elseifs == 2)
+
+    const body = parse("for i = 1, 3 do continue if i == 2 end").body
+    const loop = body:at(1)
+    assert(loop is ast.ForStat and loop.header is ast.ForRange)
+    const guard = loop.body.body:at(1)
+    assert(guard is ast.Guard and guard.stat is ast.Continue)
+
+    const value = first("local v = if a then 1 elseif b then 2 else 3")
+    assert(value is ast.LocalDeclaration)
+    const ifexpr = value.values:at(1)
+    assert(ifexpr is ast.IfExpr and ifexpr.elseifs and #ifexpr.elseifs == 1 and ifexpr.elsevalue is ast.Number)
+end
+
+-- loops
+do
+    const loop = first("for _, .{ x, y } in points when x > 0 do print(x) end")
+    assert(loop is ast.ForStat)
+    const header = loop.header
+    assert(header is ast.ForIn)
+    assert(#header.bindings == 3 and header.bindings:at(2).name == "x")
+    assert(header.patterns and #header.patterns == 1 and header.patterns:at(1).kind == "fields")
+    assert(loop.conditions and #loop.conditions == 1)
+    assert(#loop.body.body == 1)
+
+    const whileloop = first("while const item = next() do end")
+    assert(whileloop is ast.WhileStat and whileloop.conditions:at(1).test is ast.LocalDeclaration)
+
+    const repeatloop = first("repeat x += 1 until x > 3")
+    assert(repeatloop is ast.RepeatStat and repeatloop.body.body:at(1) is ast.CompoundAssignment)
+end
+
+-- destructuring declarations leave out what they desugar to
+do
+    const block = parse("const .{ x, y as z } = point print(x)")
+    assert(#block.body == 2)
+    const declaration = block.body:at(1)
+    assert(declaration is ast.LocalDeclaration)
+    assert(#declaration.bindings == 2 and declaration.bindings:at(2).name == "z")
+    const pattern = declaration.pattern
+    assert(pattern and pattern.kind == "fields" and #pattern.entries == 2)
+    assert(pattern.entries:at(2).field == "y" and pattern.entries:at(2).target is ast.Binding)
+end
+
+-- `do` expressions and their exits
+do
+    const declaration = first("const v = do if a then return 1 end for _ = 1, 2 do break end give 2")
+    assert(declaration is ast.LocalDeclaration)
+    const doexpr = declaration.values:at(1)
+    assert(doexpr is ast.DoExpr)
+    const exits = doexpr:exits()
+    assert(#exits == 2 and exits[1] is ast.Return and exits[2] is ast.Give)
+
+    const shorthand = first("const w = x or return nil")
+    assert(shorthand is ast.LocalDeclaration)
+    const orexpr = shorthand.values:at(1)
+    assert(orexpr is ast.Binary and orexpr.right is ast.Return)
+end
+
+-- match and patterns
+do
+    const declaration = first([[
+const label = match items[1]
+    case is nil then "empty"
+    case first is "a" when count > 2 then "many"
+    case is Cat(name, _) then name
+    case is Pod { x as px } then px
+    case is A | B then "either"
+    when count == 1 then "one"
+    else "some"
+]])
+    assert(declaration is ast.LocalDeclaration)
+    const m = declaration.values:at(1)
+    assert(m is ast.MatchExpr and m.subject is ast.Index and #m.arms == 7)
+
+    const arms = m.arms
+    assert(arms:at(1).kind == "case" and arms:at(1).pattern.equals is ast.Nil)
+
+    const second = arms:at(2)
+    assert(second.pattern.binding.name == "first" and second.pattern.equals is ast.String)
+    assert(second.conditions and #second.conditions == 1 and second.conditions:at(1).iswhen)
+
+    const cat = arms:at(3).pattern
+    assert(cat.of is ast.Identifier and cat.positions and #cat.positions == 2)
+    assert(cat.positions:at(1).binding.name == "name" and cat.positions:at(2).binding == nil)
+
+    const pod = arms:at(4).pattern
+    assert(pod.fields and pod.fields:at(1).field == "x" and pod.fields:at(1).pattern.binding.name == "px")
+
+    assert(arms:at(5).pattern.either and #arms:at(5).pattern.either == 2)
+
+    const whenarm = arms:at(6)
+    assert(whenarm.kind == "when" and whenarm.pattern == nil and whenarm.conditions:at(1).iswhen)
+    assert(arms:at(7).kind == "else")
+
+    const istest = first("local ok = x is not nil").values:at(1)
+    assert(istest is ast.Is and istest.negated and istest.pattern.equals is ast.Nil)
+
+    const impl = first("local ok = x implements A | B").values:at(1)
+    assert(impl is ast.Implements and #impl.traits == 2)
+
+    const stat = first("match x case is 1 then a() else b() end")
+    assert(stat is ast.MatchStat and stat.arms:at(1).body is ast.Block)
+end
+
+-- comprehensions
+do
+    const declaration = first("const evens = { for _, row in grid for _, x in row when x % 2 == 0 give x }")
+    assert(declaration is ast.LocalDeclaration)
+    const comp = declaration.values:at(1)
+    assert(comp is ast.Comprehension)
+    assert(#comp.clauses == 2 and comp.clauses:at(2).conditions)
+    assert(comp.item.value is ast.Identifier and comp.item.key == nil)
+
+    const counts = first("const counts = { for _, w in words give [w] += 1 }").values:at(1)
+    assert(counts is ast.Comprehension and counts.item.op == "add" and counts.item.key is ast.Identifier)
+end
+
+-- classes, traits and members
+do
+    const block = parse([[
+trait Named
+    expect name: string
+    expect class to implement scoped function isok?(Self): boolean
+    function label(self): string
+        return self.name
+    end
+end
+
+class Cat(public const name: string, private lives = 9) implements Named
+    public static count = 0
+    public inherit(own & classes) kind = "cat"
+    public function meow(self) end
+    private function make(Self) end
+    public function helper() end
+end
+]])
+    const trait = block.body:at(1)
+    assert(trait is ast.Trait and trait implements ast.ClassLike)
+    const expectedfield = trait.members:at(1)
+    assert(expectedfield is ast.ExpectedField and expectedfield.name == "name")
+    const expected = trait.members:at(2)
+    assert(expected is ast.ExpectedSelfMethod)
+    assert(expected.implementer == "class" and expected.isscoped and expected.isoptional)
+    assert(expected.self.name == "Self")
+    assert(trait.members:at(3) is ast.Method)
+
+    const cat = block.body:at(2)
+    assert(cat is ast.Class and cat.binding.name == "Cat")
+    assert(cat.params and #cat.params == 2)
+    assert(cat.params:at(1).access == "public" and cat.params:at(1).isconst)
+    assert(cat.params:at(2).default is ast.Number)
+    assert(cat.implemented and cat.implemented:at(1).of is ast.Identifier)
+
+    const count = cat.members:at(1)
+    assert(count is ast.Field and count.placement.spelling == "static")
+    assert(count.placement:has("own") and count.placement:has("classes") and not count.placement:has("objects"))
+
+    const kind = cat.members:at(2)
+    assert(kind is ast.Field and kind.placement.spelling == "inherit" and #kind.placement.words == 2)
+
+    const meow = cat.members:at(3)
+    assert(meow is ast.Method and meow.access == "public")
+    assert(meow.placement.spelling == nil and meow.placement:has("objects"))
+    assert(meow.placement:source() == "")
+    assert(cat.members:at(4) is ast.SelfMethod and cat.members:at(4).access == "private")
+    assert(cat.members:at(5) is ast.ClassFunction)
+end
+
+-- types
+do
+    const block = parse([[
+type Point = { x: number, read y: number, [string]: boolean }
+type Fn = (a: number, string, ...boolean) -> (number, string)
+type Maybe = string?
+type Either = "a" | "b" | nil
+type Both = A & B
+type Ref = Map<string, number>
+type Of = typeof(x)
+type Arr = { number }
+]])
+    const point = block.body:at(1)
+    assert(point is ast.TypeAlias and point.value is ast.TableType)
+    assert(#point.value.props == 2 and point.value.props:at(2).access == "read" and point.value.indexer)
+
+    const fn = block.body:at(2)
+    assert(fn is ast.TypeAlias)
+    const fntype = fn.value
+    assert(fntype is ast.FunctionType and #fntype.params == 2 and fntype.params:at(1).name == "a")
+    assert(fntype.params:at(2).name == nil and fntype.vararg is ast.VariadicType)
+    assert(#fntype.returns.types == 2)
+
+    const maybe = block.body:at(3)
+    assert(maybe is ast.TypeAlias and maybe.value is ast.OptionalType)
+    const either = block.body:at(4)
+    assert(either is ast.TypeAlias and either.value is ast.UnionType and #either.value.types == 3)
+    const both = block.body:at(5)
+    assert(both is ast.TypeAlias and both.value is ast.IntersectionType)
+    const ref = block.body:at(6)
+    assert(ref is ast.TypeAlias and ref.value is ast.TypeReference and #ref.value.generics == 2)
+    const of = block.body:at(7)
+    assert(of is ast.TypeAlias and of.value is ast.TypeofType)
+    const arr = block.body:at(8)
+    assert(arr is ast.TypeAlias and arr.value is ast.TableType and arr.value.isarray)
+end
+
+-- literals and operators from other features
+do
+    const block = parse([[
+local s = 'single'
+local t = try f()
+local n = <-stack
+stack <+ 1, 2
+local o = a?.b
+local c = a ? b
+x ?= 1
+]])
+    const s = block.body:at(1)
+    assert(s is ast.LocalDeclaration)
+    const str = s.values:at(1)
+    assert(str is ast.String and str.quotestyle == "single")
+
+    const t = block.body:at(2)
+    assert(t is ast.LocalDeclaration and t.values:at(1) is ast.Try)
+    const n = block.body:at(3)
+    assert(n is ast.LocalDeclaration and n.values:at(1) is ast.Pop)
+    assert(block.body:at(4) is ast.Push)
+
+    const o = block.body:at(5)
+    assert(o is ast.LocalDeclaration)
+    const chain = o.values:at(1)
+    assert(chain is ast.Property and chain.object is ast.OkTest and chain.object.ischainstep)
+    const c = block.body:at(6)
+    assert(c is ast.LocalDeclaration and c.values:at(1) is ast.OkCoalesce)
+    assert(block.body:at(7) is ast.OkAssignment)
+end
+
+-- integers
+do
+    const declaration = first("local big = 255u8")
+    assert(declaration is ast.LocalDeclaration)
+    const integer = declaration.values:at(1)
+    assert(integer is ast.Integer and integer.mode == "u8" and integer.value == 255 and integer.text == "255u8")
+end
+
+-- declarations of what's defined elsewhere
+do
+    const block = parse([[
+declare function greet(name: string): string
+declare count: number
+type .{ A, B as C } = module
+]])
+    const greet = block.body:at(1)
+    assert(greet is ast.DeclareFunction and greet.signature.params:at(1).name == "name")
+    assert(block.body:at(2) is ast.DeclareGlobal)
+    const types = block.body:at(3)
+    assert(types is ast.TypeDestructure and #types.aliases == 2 and types.aliases:at(2).name == "C")
+end
+
+return "OK"

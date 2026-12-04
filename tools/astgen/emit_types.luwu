@@ -47,6 +47,38 @@ const function doc_lines(doc: string?, indent: string): { string }
     }
 end
 
+--- A field's declaration lines inside a class or trait
+const function field_lines(field: schema.Field): { string }
+    const lines = doc_lines(field.doc, "    ")
+    const const_word = if field.isconst then "const " else ""
+    table.insert(lines, `    public {const_word}{field.name}: {field.type}`)
+    return lines
+end
+
+--- Method declaration lines for signatures and their `---` doc comments
+const function method_lines(signatures: { string }): { string }
+    return {
+        for _, signature in signatures
+        give if signature:startswith("---") then `    {signature}` else `    public function {signature}`
+    }
+end
+
+--- The names of the fields the traits `names` declare, and the traits they need, so classes don't declare them again
+const function trait_fields(model: schema.Schema, names: { string }): { [string]: true? }
+    const found: { [string]: true? } = {}
+    for _, name in names do
+        const trait = model:trait(name) or continue
+
+        for _, field in trait.fields do
+            found[field.name] = true
+        end
+        for field in trait_fields(model, trait.needs) do
+            found[field] = true
+        end
+    end
+    return found
+end
+
 const function trait_declaration(trait: schema.NodeTrait): string
     const needs = if #trait.needs > 0 then ` needs {table.concat(trait.needs, ", ")}` else ""
     const lines = doc_lines(trait.doc, "")
@@ -56,28 +88,34 @@ const function trait_declaration(trait: schema.NodeTrait): string
         table.insert(lines, "    --- nil when nothing is written above the node or after it on its last line")
         table.insert(lines, "    public comments: Comments?")
     end
-    for _, signature in trait.signatures do
-        if signature:startswith("---") then
-            table.insert(lines, `    {signature}`)
-        else
-            table.insert(lines, `    public function {signature}`)
+    for _, field in trait.fields do
+        for _, line in field_lines(field) do
+            table.insert(lines, line)
         end
     end
+    const methods = method_lines(trait.signatures)
+    -- appends the method lines after the fields
+    table.move(methods, 1, #methods, #lines + 1, lines)
     table.insert(lines, "end")
     return table.concat(lines, "\n")
 end
 
-const function class_declaration(node_class: schema.NodeClass): string
+const function class_declaration(model: schema.Schema, node_class: schema.NodeClass): string
     const implemented = if #node_class.implemented > 0 then ` implements {table.concat(node_class.implemented, ", ")}` else ""
     const lines = doc_lines(node_class.doc, "")
     table.insert(lines, `class type {node_class.name}{implemented}`)
-    for _, field in node_class.fields do
-        for _, line in doc_lines(field.doc, "    ") do
-            table.insert(lines, line)
-        end
-        const const_word = if field.isconst then "const " else ""
-        table.insert(lines, `    public {const_word}{field.name}: {field.type}`)
-    end
+
+    -- a field a trait declares is the trait's in the declarations; the class only gives it a slot at runtime
+    const inherited = trait_fields(model, node_class.implemented)
+    const declared = {
+        for _, field in node_class.fields when not inherited[field.name]
+        for _, line in field_lines(field)
+        give line
+    }
+    const methods = method_lines(node_class.signatures)
+    -- appends the field and method lines after the header
+    table.move(declared, 1, #declared, #lines + 1, lines)
+    table.move(methods, 1, #methods, #lines + 1, lines)
     table.insert(lines, "end")
     return table.concat(lines, "\n")
 end
@@ -125,7 +163,7 @@ export function generate(model: schema.Schema): string
         table.insert(parts, trait_declaration(trait))
     end
     for _, node_class in model.classes do
-        table.insert(parts, class_declaration(node_class))
+        table.insert(parts, class_declaration(model, node_class))
     end
     table.insert(parts, library_value(model))
     const definitions = table.concat(parts, "\n\n")

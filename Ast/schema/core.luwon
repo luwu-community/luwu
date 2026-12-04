@@ -1,18 +1,20 @@
 --[=[
     The `ast` library's node classes for master's syntax: what Luwu code sees, and where each field comes from in the
     C++ syntax tree. `tools/astgen` generates the library's classes, its builders and its type definitions from this
-    file and the other fragments in this folder.
+    file and the other fragments in this folder, one per branch that adds syntax.
 
     - `traits`: the groups node classes implement. `methods` gives the signatures of the C functions the library
-      defines for them, each after its `---` doc comment.
-    - `classes`: each node class, its fields with their Luwu types, and its `sources`. A source names a C++ class, an
-      optional `when` condition on `node`, and `set`, which gives each field a C++ expression over `node`. A value
-      starting with `@` names a C++ helper in the library that pushes the field's value. Fields a source doesn't set
-      are nil, or false for a boolean.
+      defines for them, each after its `---` doc comment, and `fields` the fields every implementing class has.
+    - `classes`: each node class, its fields with their Luwu types, its own `methods`, and its `sources`. A source names
+      a C++ class, an optional `when` condition on `node`, and `set`, which gives each field a C++ expression over
+      `node`. A value starting with `@` calls a C++ helper in the library (AstShapes.cpp) that pushes the field's value:
+      `@name` passes `node`, `@name(a, b)` passes those expressions. Fields a source doesn't set are nil, or false for a
+      boolean. A class with no sources is built only by helpers.
     - `forwards`: C++ nodes that are the node they hold, like a statement that is only a call. `to` is the C++
       expression for the node they become.
-    - `enums`: C++ enums and the strings Luwu sees for their values.
-    - `hidden`: C++ fields no Luwu field reads, so the coverage check doesn't report them.
+    - `enums`: C++ enums and the strings Luwu sees for their values. `stringletons` are string types only helpers
+      produce.
+    - `hidden`: C++ fields no Luwu field reads, so the coverage check doesn't report them, each with the reason.
 ]=]
 return {
     traits = {
@@ -64,7 +66,7 @@ return {
         {
             name = "TypePack",
             needs = { "Node" },
-            doc = "A list of types in an annotation: a function's returns or a variadic tail.",
+            doc = "Several types in an annotation: `(number, string)`, `...number` or `T...`.",
         },
         {
             name = "ControlFlow",
@@ -74,7 +76,24 @@ return {
         {
             name = "Branching",
             needs = { "ControlFlow" },
-            doc = "`if` and `match`, as statements and as expressions.",
+            doc = "`if` and `match`, as statements and as expressions, and leave-first guards.",
+        },
+        {
+            name = "Loop",
+            needs = { "ControlFlow" },
+            doc = "`while`, `repeat` and `for`.",
+        },
+        {
+            name = "Guarded",
+            needs = { "Node" },
+            doc = "Anything a condition chain decides: `if`, `elseif`, `while`, `for ... when` and match arms. Every one of them can take `when` links.",
+            fields = {
+                {
+                    name = "conditions",
+                    type = "NodeList<Condition>?",
+                    doc = "the condition chain; nil only for a `for` or a match arm without one",
+                },
+            },
         },
         {
             name = "Declaration",
@@ -85,6 +104,9 @@ return {
             name = "Invocation",
             needs = { "Stat", "Expr" },
             doc = "`f(x)` and `obj:m(x)`. A call is written the same way as a statement and as an expression, so it's one class that implements both.",
+            fields = {
+                { name = "args", type = "NodeList<Expr>" },
+            },
         },
         {
             name = "Literal",
@@ -99,15 +121,25 @@ return {
     },
 
     classes = {
+        -- Blocks and names
+
         {
             name = "Block",
-            implements = { "Stat" },
-            doc = "A list of statements: a chunk, a function's body or the body of a loop or branch.",
+            implements = { "Node" },
+            doc = "The statements of a chunk, a function's body, or the body of a loop or branch.",
             fields = {
                 { name = "body", type = "NodeList<Stat>" },
             },
             sources = {
-                { cpp = "AstStatBlock", set = { body = "node->body" } },
+                { cpp = "AstStatBlock", set = { body = "@statements(node->body)" } },
+            },
+        },
+        {
+            name = "DoStat",
+            implements = { "Stat" },
+            doc = "`do ... end`",
+            fields = {
+                { name = "body", type = "Block" },
             },
         },
         {
@@ -117,7 +149,9 @@ return {
             fields = {
                 { name = "name", type = "string" },
                 { name = "annotation", type = "Type?" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
                 { name = "isconst", type = "boolean" },
+                { name = "isexported", type = "boolean", doc = "declared by `export name = value`" },
                 { name = "shadows", type = "Binding?", const = true, doc = "the binding with the same name this one hides" },
             },
             sources = {
@@ -126,7 +160,9 @@ return {
                     set = {
                         name = "node->name",
                         annotation = "node->annotation",
+                        attributes = "node->attributes",
                         isconst = "node->isConst",
+                        isexported = "node->isExported",
                         shadows = "node->shadow",
                     },
                 },
@@ -148,25 +184,52 @@ return {
             },
             sources = {
                 { cpp = "AstExprLocal", set = { name = "node->local->name", binding = "node->local" } },
-                { cpp = "AstExprGlobal", set = { name = "node->name", builtin = "@builtinglobal" } },
+                { cpp = "AstExprGlobal", set = { name = "@globalname(node->name, node->writtenAsSelf)", builtin = "@builtinglobal" } },
+                -- `Self` in a trait method: the class of the object it's called on
+                { cpp = "AstExprSelfClass", set = { name = "@selfname(node)" } },
             },
         },
         {
+            name = "Attribute",
+            implements = { "Node" },
+            doc = "`@native`, `@deprecated(\"use g\")`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "args", type = "NodeList<Expr>?" },
+            },
+            sources = {
+                { cpp = "AstAttr", set = { name = "node->name", args = "node->args" } },
+            },
+        },
+
+        -- Declarations and assignments
+
+        {
             name = "LocalDeclaration",
             implements = { "Declaration" },
-            doc = "`local a: number, b = f()`, `const c = 1`",
+            doc = "`local a: number, b = f()`, `const .{ x, y } = point`",
             fields = {
-                { name = "bindings", type = "NodeList<Binding>" },
+                {
+                    name = "bindings",
+                    type = "NodeList<Binding>",
+                    doc = "every name it declares, those a destructuring pattern declares included, in source order",
+                },
+                { name = "pattern", type = "Destructure?", doc = "set for a destructuring declaration" },
                 { name = "values", type = "NodeList<Expr>" },
                 { name = "isconst", type = "boolean" },
+                { name = "isexported", type = "boolean" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
             },
             sources = {
                 {
                     cpp = "AstStatLocal",
                     set = {
-                        bindings = "node->vars",
+                        bindings = "@localbindings(node, node->vars, node->destructure)",
+                        pattern = "node->destructure",
                         values = "node->values",
                         isconst = "node->isConst",
+                        isexported = "node->isExported",
+                        attributes = "node->attributes",
                     },
                 },
             },
@@ -178,21 +241,36 @@ return {
             fields = {
                 { name = "targets", type = "NodeList<Expr>" },
                 { name = "values", type = "NodeList<Expr>" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
             },
             sources = {
-                { cpp = "AstStatAssign", set = { targets = "node->vars", values = "node->values" } },
+                { cpp = "AstStatAssign", set = { targets = "node->vars", values = "node->values", attributes = "node->attributes" } },
+            },
+        },
+        {
+            name = "CompoundAssignment",
+            implements = { "Stat" },
+            doc = "`a += 1`",
+            fields = {
+                { name = "op", type = "BinaryOp" },
+                { name = "target", type = "Expr" },
+                { name = "value", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstStatCompoundAssign", set = { op = "node->op", target = "node->var", value = "node->value" } },
             },
         },
         {
             name = "FunctionDeclaration",
             implements = { "Declaration" },
-            doc = "`local function f() end`",
+            doc = "`local function f() end`, `const function f() end`",
             fields = {
                 { name = "binding", type = "Binding" },
                 { name = "func", type = "Function" },
+                { name = "isconst", type = "boolean" },
             },
             sources = {
-                { cpp = "AstStatLocalFunction", set = { binding = "node->name", func = "node->func" } },
+                { cpp = "AstStatLocalFunction", set = { binding = "node->name", func = "node->func", isconst = "node->isConst" } },
             },
         },
         {
@@ -208,38 +286,163 @@ return {
             },
         },
         {
+            name = "TypeAlias",
+            implements = { "Declaration" },
+            doc = "`type Name<T> = ...`, `export type Name = ...`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "value", type = "Type" },
+                { name = "isexported", type = "boolean" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatTypeAlias",
+                    when = "!node->destructure",
+                    set = {
+                        name = "node->name",
+                        generics = "@generics(node->generics, node->genericPacks)",
+                        value = "node->type",
+                        isexported = "node->exported",
+                        attributes = "node->attributes",
+                    },
+                },
+            },
+        },
+        {
+            name = "TypeDestructure",
+            implements = { "Declaration" },
+            doc = "`type .{ A, B as C } = module`: type aliases for a module's exported types",
+            fields = {
+                { name = "module", type = "string" },
+                { name = "aliases", type = "NodeList<TypeAlias>", doc = "one alias per name, `B as C` named `C`" },
+                { name = "isexported", type = "boolean" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatTypeAlias",
+                    when = "node->destructure",
+                    set = {
+                        module = "node->destructure->module",
+                        aliases = "@typealiases(node->destructure->fields)",
+                        isexported = "node->exported",
+                    },
+                    location = "node->destructure->location",
+                },
+            },
+        },
+        {
+            name = "TypeFunction",
+            implements = { "Declaration" },
+            doc = "`type function name(t) ... end`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "func", type = "Function" },
+                { name = "isexported", type = "boolean" },
+            },
+            sources = {
+                { cpp = "AstStatTypeFunction", set = { name = "node->name", func = "node->body", isexported = "node->exported" } },
+            },
+        },
+
+        -- Functions
+
+        {
             name = "Function",
             implements = { "Expr" },
-            doc = "`function(a, b) ... end`",
+            doc = "`function(a, b) ... end`, and the function of every function statement and member",
             fields = {
-                { name = "self", type = "Binding?", const = true, doc = "the receiver: `self` in `function a:b()` and methods" },
-                { name = "params", type = "NodeList<Binding>" },
-                { name = "isvariadic", type = "boolean" },
+                {
+                    name = "self",
+                    type = "Binding?",
+                    const = true,
+                    doc = "the receiver: `self` in `function a:b()` and methods, `Self` in self methods",
+                },
+                { name = "params", type = "NodeList<Param>", doc = "the parameters after the receiver" },
+                { name = "vararg", type = "Vararg?" },
+                { name = "returns", type = "Returns?" },
+                { name = "raises", type = "Type?", doc = "the error hint after `!`: `function f(): T ! NotFound`" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
                 { name = "body", type = "Block" },
             },
             sources = {
                 {
                     cpp = "AstExprFunction",
                     set = {
-                        self = "node->self",
-                        params = "node->args",
-                        isvariadic = "node->vararg",
+                        self = "@receiver(node->self, node->args)",
+                        params = "@params(node, node->args, node->argsDefaults)",
+                        vararg = "@vararg(node, node->vararg, node->varargAnnotation)",
+                        returns = "@returns(node->returnAnnotation)",
+                        raises = "node->errorHint",
+                        generics = "@generics(node->generics, node->genericPacks)",
+                        attributes = "node->attributes",
                         body = "node->body",
                     },
                 },
             },
         },
         {
+            name = "Param",
+            implements = { "Node" },
+            doc = "A function's or a class's parameter: its binding (with its annotation), default and access",
+            fields = {
+                { name = "binding", type = "Binding" },
+                { name = "default", type = "Expr?" },
+                { name = "access", type = "Access?", doc = "on a class's primary constructor parameter; nil on a function's" },
+                { name = "isconst", type = "boolean", doc = "a class's `const` primary constructor parameter" },
+            },
+        },
+        {
+            name = "Vararg",
+            implements = { "Node" },
+            doc = "`...` in a parameter list, `...: T`",
+            fields = {
+                { name = "annotation", type = "TypePack?" },
+            },
+        },
+        {
+            name = "Returns",
+            implements = { "Node" },
+            doc = "`: (number, string)`, `: number` or `: ...number`",
+            fields = {
+                { name = "types", type = "NodeList<Type>" },
+                { name = "tail", type = "TypePack?", doc = "the variadic tail, `...T` or a generic pack" },
+            },
+        },
+        {
+            name = "Generic",
+            implements = { "Node" },
+            doc = "`T` or `T...` in a generic list, with its default",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "default", type = "(Type | TypePack)?" },
+                { name = "ispack", type = "boolean" },
+            },
+            sources = {
+                { cpp = "AstGenericType", set = { name = "node->name", default = "node->defaultValue" } },
+                { cpp = "AstGenericTypePack", set = { name = "node->name", default = "node->defaultValue", ispack = "true" } },
+            },
+        },
+
+        -- Calls and indexing
+
+        {
             name = "Call",
             implements = { "Invocation" },
-            doc = "`f(x)`",
+            doc = "`f(x)`, `f<<T>>(x)`",
             fields = {
                 { name = "callee", type = "Expr" },
                 { name = "args", type = "NodeList<Expr>" },
+                { name = "generics", type = "NodeList<Node>?", doc = "explicit type arguments, types and type packs" },
             },
             sources = {
-                { cpp = "AstExprCall", when = "!node->self", set = { callee = "node->func", args = "node->args" } },
-
+                {
+                    cpp = "AstExprCall",
+                    when = "!node->self",
+                    set = { callee = "node->func", args = "node->args", generics = "node->typeArguments" },
+                },
             },
         },
         {
@@ -250,6 +453,7 @@ return {
                 { name = "object", type = "Expr" },
                 { name = "method", type = "string" },
                 { name = "args", type = "NodeList<Expr>" },
+                { name = "generics", type = "NodeList<Node>?" },
             },
             sources = {
                 {
@@ -259,6 +463,7 @@ return {
                         object = "node->func->as<AstExprIndexName>()->expr",
                         method = "node->func->as<AstExprIndexName>()->index",
                         args = "node->args",
+                        generics = "node->typeArguments",
                     },
                 },
             },
@@ -266,14 +471,23 @@ return {
         {
             name = "Property",
             implements = { "Expr" },
-            doc = "`object.name`",
+            doc = "`object.name`, and `object:Trait.name` for a trait's member",
             fields = {
                 { name = "object", type = "Expr" },
                 { name = "name", type = "string" },
+                { name = "qualifier", type = "Expr?", doc = "the trait in `object:Trait.name`" },
                 { name = "builtin", type = "boolean", const = true, doc = "a member of a builtin library, like `string.startswith`" },
             },
             sources = {
-                { cpp = "AstExprIndexName", set = { object = "node->expr", name = "node->index", builtin = "@builtinproperty" } },
+                {
+                    cpp = "AstExprIndexName",
+                    set = {
+                        object = "node->expr",
+                        name = "node->index",
+                        qualifier = "node->qualifiedTrait",
+                        builtin = "@builtinproperty",
+                    },
+                },
             },
         },
         {
@@ -288,6 +502,21 @@ return {
                 { cpp = "AstExprIndexExpr", set = { object = "node->expr", index = "node->index" } },
             },
         },
+        {
+            name = "Instantiate",
+            implements = { "Expr" },
+            doc = "`f<<T>>`, a function with explicit type arguments that isn't called",
+            fields = {
+                { name = "expr", type = "Expr" },
+                { name = "generics", type = "NodeList<Node>" },
+            },
+            sources = {
+                { cpp = "AstExprInstantiate", set = { expr = "node->expr", generics = "node->typeArguments" } },
+            },
+        },
+
+        -- Operators
+
         {
             name = "Binary",
             implements = { "Expr" },
@@ -325,37 +554,200 @@ return {
             },
         },
         {
+            name = "Cast",
+            implements = { "Expr" },
+            doc = "`expr :: Type`",
+            fields = {
+                { name = "expr", type = "Expr" },
+                { name = "annotation", type = "Type" },
+            },
+            sources = {
+                { cpp = "AstExprTypeAssertion", set = { expr = "node->expr", annotation = "node->annotation" } },
+            },
+        },
+
+        -- Conditions and branches
+
+        {
+            name = "Condition",
+            implements = { "Node" },
+            doc = "One link of a condition chain: `x > 1`, `when x > 1`, or `const x = f()`, which declares names and passes when the first one is truthy.",
+            fields = {
+                { name = "test", type = "Expr | LocalDeclaration" },
+                { name = "iswhen", type = "boolean", doc = "written after `when`" },
+            },
+        },
+        {
             name = "IfStat",
-            implements = { "Stat", "Branching" },
+            implements = { "Stat", "Branching", "Guarded" },
             doc = "`if a then ... elseif b then ... else ... end`",
             fields = {
-                { name = "condition", type = "Expr" },
+                { name = "conditions", type = "NodeList<Condition>" },
                 { name = "body", type = "Block" },
-                { name = "elsebody", type = "Stat?", doc = "a Block, or an IfStat for `elseif`" },
+                { name = "elseifs", type = "NodeList<ElseIfStat>?" },
+                { name = "elsebody", type = "Block?" },
             },
             sources = {
                 {
                     cpp = "AstStatIf",
+                    when = "!node->isLeaveGuard",
                     set = {
-                        condition = "node->condition",
+                        conditions = "@conditions(node, node->condition, node->clauses)",
                         body = "node->thenbody",
-                        elsebody = "node->elsebody",
+                        elseifs = "@elseifs(node)",
+                        elsebody = "@elsebody(node, node->elsebody)",
                     },
                 },
             },
         },
         {
-            name = "WhileStat",
-            implements = { "Stat", "ControlFlow" },
-            doc = "`while cond do ... end`",
+            name = "ElseIfStat",
+            implements = { "Guarded" },
+            doc = "`elseif b then ...`",
             fields = {
-                { name = "condition", type = "Expr" },
+                { name = "conditions", type = "NodeList<Condition>" },
+                { name = "body", type = "Block" },
+            },
+        },
+        {
+            name = "Guard",
+            implements = { "Stat", "Branching", "Guarded" },
+            doc = "`return x if cond`, `continue if cond`: an exit that runs when its conditions pass",
+            fields = {
+                { name = "conditions", type = "NodeList<Condition>" },
+                { name = "stat", type = "Exit" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatIf",
+                    when = "node->isLeaveGuard",
+                    set = {
+                        conditions = "@conditions(node, node->condition, node->clauses)",
+                        stat = "node->thenbody->body.data[0]",
+                    },
+                },
+            },
+        },
+        {
+            name = "IfExpr",
+            implements = { "Expr", "Branching", "Guarded" },
+            doc = "`if a then b elseif c then d else e`",
+            fields = {
+                { name = "conditions", type = "NodeList<Condition>" },
+                { name = "value", type = "Expr" },
+                { name = "elseifs", type = "NodeList<ElseIfExpr>?" },
+                { name = "elsevalue", type = "Expr" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprIfElse",
+                    set = {
+                        conditions = "@conditions(node, node->condition, node->clauses)",
+                        value = "node->trueExpr",
+                        elseifs = "@exprelseifs(node)",
+                        elsevalue = "@elsevalue(node, node->falseExpr)",
+                    },
+                },
+            },
+        },
+        {
+            name = "ElseIfExpr",
+            implements = { "Guarded" },
+            doc = "`elseif c then d`",
+            fields = {
+                { name = "conditions", type = "NodeList<Condition>" },
+                { name = "value", type = "Expr" },
+            },
+        },
+
+        -- Loops
+
+        {
+            name = "WhileStat",
+            implements = { "Stat", "Loop", "Guarded" },
+            doc = "`while const x = next() when x > 0 do ... end`",
+            fields = {
+                { name = "conditions", type = "NodeList<Condition>" },
                 { name = "body", type = "Block" },
             },
             sources = {
-                { cpp = "AstStatWhile", set = { condition = "node->condition", body = "node->body" } },
+                {
+                    cpp = "AstStatWhile",
+                    set = {
+                        conditions = "@conditions(node, node->condition, node->clauses)",
+                        body = "node->body",
+                    },
+                },
             },
         },
+        {
+            name = "RepeatStat",
+            implements = { "Stat", "Loop" },
+            doc = "`repeat ... until cond`",
+            fields = {
+                { name = "body", type = "Block" },
+                { name = "condition", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstStatRepeat", set = { body = "node->body", condition = "node->condition" } },
+            },
+        },
+        {
+            name = "ForStat",
+            implements = { "Stat", "Loop", "Guarded" },
+            doc = "`for k, v in t when v do ... end`, `for i = 1, 10 do ... end`",
+            fields = {
+                { name = "header", type = "ForIn | ForRange" },
+                { name = "conditions", type = "NodeList<Condition>?" },
+                { name = "body", type = "Block" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatFor",
+                    set = {
+                        header = "@forrange(node, node->var, node->from, node->to, node->step)",
+                        conditions = "@loopconditions(node->whenGuard)",
+                        body = "@loopbody(node->body, node->whenGuard)",
+                    },
+                },
+                {
+                    cpp = "AstStatForIn",
+                    set = {
+                        header = "@forin(node, node->vars, node->destructure, node->values)",
+                        conditions = "@loopconditions(node->whenGuard)",
+                        body = "@loopbody(node->body, node->whenGuard)",
+                    },
+                },
+            },
+        },
+        {
+            name = "ForIn",
+            implements = { "Node" },
+            doc = "`k, v in t`, `_, .{ x, y } in points`",
+            fields = {
+                {
+                    name = "bindings",
+                    type = "NodeList<Binding>",
+                    doc = "every name the header declares, those its patterns declare included, in source order",
+                },
+                { name = "patterns", type = "NodeList<Destructure>?", doc = "the loop variables written as patterns" },
+                { name = "values", type = "NodeList<Expr>" },
+            },
+        },
+        {
+            name = "ForRange",
+            implements = { "Node" },
+            doc = "`i = 1, 10, 2`",
+            fields = {
+                { name = "binding", type = "Binding" },
+                { name = "from", type = "Expr" },
+                { name = "to", type = "Expr" },
+                { name = "step", type = "Expr?" },
+            },
+        },
+
+        -- Exits
+
         {
             name = "Return",
             implements = { "Exit" },
@@ -386,7 +778,7 @@ return {
         {
             name = "ExprStat",
             implements = { "Stat" },
-            doc = "An expression used as a statement other than a call, like Luwu's `x or continue`.",
+            doc = "An expression used as a statement other than a call, like Luwu's `x or continue`",
             fields = {
                 { name = "expr", type = "Expr" },
             },
@@ -394,6 +786,9 @@ return {
                 { cpp = "AstStatExpr", set = { expr = "node->expr" } },
             },
         },
+
+        -- Tables and literals
+
         {
             name = "Table",
             implements = { "Expr" },
@@ -412,11 +807,12 @@ return {
             fields = {
                 { name = "key", type = "Expr?", doc = "nil for a list item; a String for `name = v`, any Expr for `[k] = v`" },
                 { name = "value", type = "Expr" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
             },
             sources = {
                 {
                     cpp = "AstExprTable::Item",
-                    set = { key = "node->key", value = "node->value" },
+                    set = { key = "node->key", value = "node->value", attributes = "node->attributes" },
                     location = "node->key ? Location(node->key->location, node->value->location) : node->value->location",
                 },
             },
@@ -424,12 +820,13 @@ return {
         {
             name = "String",
             implements = { "Literal" },
-            doc = "`\"text\"`, `'text'` or `[[text]]`",
+            doc = "`\"text\"`, `'text'`, `[[text]]`, or a record key's name",
             fields = {
                 { name = "value", type = "string" },
+                { name = "quotestyle", type = "QuoteStyle" },
             },
             sources = {
-                { cpp = "AstExprConstantString", set = { value = "node->value" } },
+                { cpp = "AstExprConstantString", set = { value = "node->value", quotestyle = "@quotestyle(node, node->quoteStyle)" } },
             },
         },
         {
@@ -437,7 +834,7 @@ return {
             implements = { "Expr" },
             doc = "`` `hello {name}` ``",
             fields = {
-                { name = "strings", type = "{ string }" },
+                { name = "strings", type = "{ string }", doc = "the text around the expressions, one more than `exprs`" },
                 { name = "exprs", type = "NodeList<Expr>" },
             },
             sources = {
@@ -453,6 +850,26 @@ return {
             },
             sources = {
                 { cpp = "AstExprConstantNumber", set = { value = "node->value" } },
+            },
+        },
+        {
+            name = "Integer",
+            implements = { "Literal" },
+            doc = "An integer literal: `7int`, `255u8`",
+            fields = {
+                { name = "text", type = "string", doc = "the literal as written, which keeps every bit of a 64-bit value" },
+                { name = "value", type = "number", doc = "the value as a number, which loses precision past 2^53" },
+                { name = "mode", type = "IntegerMode" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprConstantInteger",
+                    set = {
+                        text = "@integertext(node, node->stringValue)",
+                        value = "@integervalue(node->value)",
+                        mode = "@integermode(node->mode)",
+                    },
+                },
             },
         },
         {
@@ -482,6 +899,105 @@ return {
                 { cpp = "AstExprVarargs" },
             },
         },
+
+        -- Syntax errors
+
+        {
+            name = "ErrorStat",
+            implements = { "Stat" },
+            doc = "A statement the parser couldn't read. `parts` holds what it could still read inside it.",
+            fields = {
+                { name = "parts", type = "NodeList<Node>" },
+            },
+            sources = {
+                { cpp = "AstStatError", set = { parts = "@errorparts(node, node->expressions, node->statements)" } },
+            },
+        },
+        {
+            name = "ErrorExpr",
+            implements = { "Expr" },
+            doc = "An expression the parser couldn't read",
+            fields = {
+                { name = "parts", type = "NodeList<Expr>" },
+            },
+            sources = {
+                { cpp = "AstExprError", set = { parts = "node->expressions" } },
+            },
+        },
+        {
+            name = "ErrorType",
+            implements = { "Type" },
+            doc = "A type annotation the parser couldn't read",
+            fields = {
+                { name = "parts", type = "NodeList<Type>" },
+                { name = "ismissing", type = "boolean", doc = "nothing was written where a type goes" },
+            },
+            sources = {
+                { cpp = "AstTypeError", set = { parts = "node->types", ismissing = "node->isMissing" } },
+            },
+        },
+
+        -- Declarations of what's defined elsewhere
+
+        {
+            name = "DeclareGlobal",
+            implements = { "Declaration" },
+            doc = "`declare name: Type`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "annotation", type = "Type" },
+            },
+            sources = {
+                { cpp = "AstStatDeclareGlobal", set = { name = "node->name", annotation = "node->type" } },
+            },
+        },
+        {
+            name = "DeclareFunction",
+            implements = { "Declaration" },
+            doc = "`declare function name(a: number): string`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "signature", type = "FunctionType" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatDeclareFunction",
+                    set = {
+                        name = "node->name",
+                        signature = "@declaredsignature(node, node->attributes, node->generics, node->genericPacks, node->params, node->paramNames, node->vararg, node->retTypes, node->errorHint)",
+                    },
+                },
+            },
+        },
+        {
+            name = "DeclareExternType",
+            implements = { "Declaration" },
+            doc = "`declare extern type Name extends Base with ... end`, a type an embedder defines",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "base", type = "string?", doc = "the type after `extends`" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "props", type = "NodeList<TypeProperty>" },
+                { name = "indexer", type = "TypeIndexer?" },
+                { name = "isexported", type = "boolean" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatDeclareExternType",
+                    set = {
+                        name = "node->name",
+                        base = "node->superName",
+                        generics = "@generics(node->generics, node->genericPacks)",
+                        props = "node->props",
+                        indexer = "node->indexer",
+                        isexported = "node->exportLocation.has_value()",
+                    },
+                },
+            },
+        },
+
+        -- Types
+
         {
             name = "TypeReference",
             implements = { "Type" },
@@ -489,14 +1005,217 @@ return {
             fields = {
                 { name = "name", type = "string" },
                 { name = "prefix", type = "string?", doc = "the module in `module.Type`" },
+                { name = "generics", type = "NodeList<Node>?", doc = "the type arguments, types and type packs" },
             },
             sources = {
-                { cpp = "AstTypeReference", set = { name = "node->name", prefix = "node->prefix" } },
+                {
+                    cpp = "AstTypeReference",
+                    set = { name = "node->name", prefix = "node->prefix", generics = "node->parameters" },
+                },
+            },
+        },
+        {
+            name = "TableType",
+            implements = { "Type" },
+            doc = "`{ name: string, [string]: number }`, and `{ T }` for an array",
+            fields = {
+                { name = "props", type = "NodeList<TypeProperty>" },
+                { name = "indexer", type = "TypeIndexer?" },
+                { name = "isarray", type = "boolean", doc = "written `{ T }`, which is `{ [number]: T }`" },
+            },
+            sources = {
+                { cpp = "AstTypeTable", set = { props = "node->props", indexer = "node->indexer", isarray = "@isarraytype(node)" } },
+            },
+        },
+        {
+            name = "TypeProperty",
+            implements = { "Node" },
+            doc = "`name: T`, `read name: T` in a table type, or an extern type's property or method",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "annotation", type = "Type" },
+                { name = "access", type = "PropertyAccess" },
+                { name = "ismethod", type = "boolean", doc = "an extern type's `function name(self)`" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+            },
+            sources = {
+                {
+                    cpp = "AstTableProp",
+                    set = { name = "node->name", annotation = "node->type", access = "node->access", attributes = "node->attributes" },
+                },
+                {
+                    cpp = "AstDeclaredExternTypeProperty",
+                    set = { name = "node->name", annotation = "node->ty", access = "node->access", ismethod = "node->isMethod" },
+                },
+            },
+        },
+        {
+            name = "TypeIndexer",
+            implements = { "Node" },
+            doc = "`[string]: number` in a table type",
+            fields = {
+                { name = "key", type = "Type" },
+                { name = "value", type = "Type" },
+                { name = "access", type = "PropertyAccess" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+            },
+            sources = {
+                {
+                    cpp = "AstTableIndexer",
+                    set = {
+                        key = "node->indexType",
+                        value = "node->resultType",
+                        access = "node->access",
+                        attributes = "node->attributes",
+                    },
+                },
+            },
+        },
+        {
+            name = "FunctionType",
+            implements = { "Type" },
+            doc = "`(a: number, string) -> boolean`",
+            fields = {
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "params", type = "NodeList<TypeParam>" },
+                { name = "vararg", type = "TypePack?", doc = "the variadic tail of the parameters" },
+                { name = "returns", type = "Returns" },
+                { name = "raises", type = "Type?" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+            },
+            sources = {
+                {
+                    cpp = "AstTypeFunction",
+                    set = {
+                        generics = "@generics(node->generics, node->genericPacks)",
+                        params = "@typeparams(node, node->argTypes, node->argNames)",
+                        vararg = "node->argTypes.tailType",
+                        returns = "@returns(node->returnTypes)",
+                        raises = "node->errorHint",
+                        attributes = "node->attributes",
+                    },
+                },
+            },
+        },
+        {
+            name = "TypeParam",
+            implements = { "Node" },
+            doc = "`a: number` or `number` in a function type's parameters",
+            fields = {
+                { name = "name", type = "string?" },
+                { name = "annotation", type = "Type" },
+            },
+        },
+        {
+            name = "UnionType",
+            implements = { "Type" },
+            doc = "`A | B`, and `A | B?`",
+            fields = {
+                { name = "types", type = "NodeList<Type>" },
+                { name = "isoptional", type = "boolean", doc = "a `?` is written on the union" },
+            },
+            sources = {
+                {
+                    cpp = "AstTypeUnion",
+                    when = "!isoptionaltype(node)",
+                    set = { types = "@uniontypes(node, node->types)", isoptional = "hasoptional(node->types)" },
+                },
+            },
+        },
+        {
+            name = "OptionalType",
+            implements = { "Type" },
+            doc = "`T?`",
+            fields = {
+                { name = "annotation", type = "Type" },
+            },
+            sources = {
+                { cpp = "AstTypeUnion", when = "isoptionaltype(node)", set = { annotation = "node->types.data[0]" } },
+            },
+        },
+        {
+            name = "IntersectionType",
+            implements = { "Type" },
+            doc = "`A & B`",
+            fields = {
+                { name = "types", type = "NodeList<Type>" },
+            },
+            sources = {
+                { cpp = "AstTypeIntersection", set = { types = "node->types" } },
+            },
+        },
+        {
+            name = "TypeofType",
+            implements = { "Type" },
+            doc = "`typeof(expr)`",
+            fields = {
+                { name = "expr", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstTypeTypeof", set = { expr = "node->expr" } },
+            },
+        },
+        {
+            name = "SingletonType",
+            implements = { "Type" },
+            doc = "`\"text\"`, `true` or `false` as a type",
+            fields = {
+                { name = "value", type = "string | boolean" },
+            },
+            sources = {
+                { cpp = "AstTypeSingletonString", set = { value = "node->value" } },
+                { cpp = "AstTypeSingletonBool", set = { value = "node->value" } },
+            },
+        },
+        {
+            name = "GroupType",
+            implements = { "Type" },
+            doc = "`(T)`",
+            fields = {
+                { name = "annotation", type = "Type" },
+            },
+            sources = {
+                { cpp = "AstTypeGroup", set = { annotation = "node->type" } },
+            },
+        },
+        {
+            name = "TypeList",
+            implements = { "TypePack" },
+            doc = "`(number, string)` or `(number, ...string)` where a pack goes",
+            fields = {
+                { name = "types", type = "NodeList<Type>" },
+                { name = "tail", type = "TypePack?" },
+            },
+            sources = {
+                { cpp = "AstTypePackExplicit", set = { types = "node->typeList.types", tail = "node->typeList.tailType" } },
+            },
+        },
+        {
+            name = "VariadicType",
+            implements = { "TypePack" },
+            doc = "`...T`",
+            fields = {
+                { name = "annotation", type = "Type" },
+            },
+            sources = {
+                { cpp = "AstTypePackVariadic", set = { annotation = "node->variadicType" } },
+            },
+        },
+        {
+            name = "GenericPack",
+            implements = { "TypePack" },
+            doc = "`T...`",
+            fields = {
+                { name = "name", type = "string" },
+            },
+            sources = {
+                { cpp = "AstTypePackGeneric", set = { name = "node->genericName" } },
             },
         },
     },
 
     forwards = {
+        -- a statement that's only a call is the call
         { cpp = "AstStatExpr", when = "node->expr->is<AstExprCall>()", to = "node->expr" },
     },
 
@@ -532,11 +1251,81 @@ return {
                 Len = "len",
             },
         },
+        {
+            cpp = "AstTableAccess",
+            luwu = "PropertyAccess",
+            values = {
+                Read = "read",
+                Write = "write",
+                ReadWrite = "readwrite",
+            },
+        },
+    },
+
+    stringletons = {
+        { luwu = "QuoteStyle", values = { "double", "single", "long", "none" } },
+        { luwu = "IntegerMode", values = { "int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64" } },
+        -- `default` when the member or parameter writes no access specifier
+        { luwu = "Access", values = { "public", "private", "default" } },
     },
 
     hidden = {
+        -- where a node is: `location()` gives it
         AstNode = { "location", "luwuOnly" },
+        -- a `;` after a statement only matters to printing, which copies the source
         AstStat = { "hasSemicolon" },
         AstStatBlock = { "hasEnd" },
+        -- the compiler's and type checker's view of names
+        AstLocal = { "location", "functionDepth", "loopDepth", "isCaseBinding", "isComprehensionTable" },
+        AstExprLocal = { "upvalue" },
+        AstExprFunction = { "functionDepth", "debugname", "argLocation", "varargLocation" },
+        -- calls and reads the parser writes for patterns and positional destructuring, which aren't in the source
+        AstExprCall = { "argLocation", "fromDotPositional", "fromPattern" },
+        AstExprIndexExpr = { "positional" },
+        -- MethodCall tells `:` from `.`; `dynamicTrait` and `selfQualified` say how the compiler reads `qualifier`
+        AstExprIndexName = { "indexLocation", "opPosition", "op", "dynamicTrait", "selfQualified" },
+        -- a binary operator the parser writes for bundle patterns
+        AstExprBinary = { "fromBundlePattern" },
+        -- an error in the number the parser already reported; integer literals are Integer nodes
+        AstExprConstantNumber = { "parseResult", "mode" },
+        AstExprConstantInteger = { "parseResult" },
+        AstExprError = { "messageIndex" },
+        AstStatError = { "messageIndex" },
+        AstTypeError = { "messageIndex" },
+        -- what an attribute means to the checker; `name` says which one it is
+        AstAttr = { "type", "refinedParam", "refinedParamLocation", "refinedType", "comment", "bare" },
+        -- keyword positions, and `if`s the parser writes for a loop's `when` chain (ForStat.conditions)
+        AstStatIf = { "thenLocation", "elseLocation", "ifLocation", "isWhenGuard" },
+        AstExprIfElse = { "hasThen", "hasElse", "ifLocation", "thenLocation", "elseLocation" },
+        AstStatWhile = { "hasDo", "doLocation", "whileLocation" },
+        AstStatRepeat = { "DEPRECATED_hasUntil", "repeatLocation", "untilLocation" },
+        AstStatFor = { "hasDo", "doLocation", "forLocation" },
+        AstStatForIn = { "hasIn", "inLocation", "hasDo", "doLocation", "forLocation" },
+        AstStatReturn = { "returnLocation" },
+        AstStatFunction = { "functionLocation" },
+        AstStatLocalFunction = { "constKeywordBegin", "keywordLocation", "functionLocation" },
+        -- `destructuredFrom` marks the statements a destructuring declaration desugars to, which blocks leave out
+        AstStatLocal = { "keywordLocation", "equalsSignLocation", "destructuredFrom", "destructuredFromLoop", "exportWrittenAsLocal" },
+        AstStatTypeAlias = { "nameLocation", "typeLocation", "errorHint", "destructuredFrom" },
+        AstStatTypeFunction = { "nameLocation", "hasErrors" },
+        AstStatDeclareGlobal = { "nameLocation", "declareLocation" },
+        AstStatDeclareFunction = { "nameLocation", "declareLocation", "functionLocation", "varargLocation" },
+        AstStatDeclareExternType = {
+            "declareLocation",
+            "classLocation",
+            "extendsLocation",
+            "withLocation",
+            "nameLocation",
+            "superNameLocation",
+        },
+        -- `prefixLocal` is the local a destructured type prefix reads, which the checker resolves
+        AstTypeReference = { "hasParameterList", "prefixLocation", "prefixLocal", "nameLocation", "fromDotPositional" },
+        AstTableProp = { "location", "accessLocation" },
+        -- a `?` in a union, which makes it an OptionalType or a UnionType's `isoptional`
+        AstTypeOptional = { "*" },
+        -- what kind of key an item has: `key` is nil, a String or any expression
+        ["AstExprTable::Item"] = { "kind" },
+        AstTableIndexer = { "location", "accessLocation" },
+        AstDeclaredExternTypeProperty = { "nameLocation", "location" },
     },
 }

@@ -1,0 +1,56 @@
+--[=[
+    The `ast` library's nodes for the ok operators (branch `ok-operators`): `x?`, `a?.b`, `a ? b` and `x ?= v`. See
+    core.luwon for the format.
+]=]
+return {
+    classes = {
+        {
+            name = "OkTest",
+            implements = { "Expr" },
+            doc = "`x?`: true when `x` is ok, or a step of a chain, `a?.b`, that skips the rest of the chain when it isn't",
+            fields = {
+                { name = "expr", type = "Expr" },
+                { name = "ischainstep", type = "boolean", doc = "written before the `.`, `:` or `[` of a chain step" },
+            },
+            sources = {
+                { cpp = "AstExprOkTest", set = { expr = "node->expr" } },
+                { cpp = "AstExprOkStep", set = { expr = "node->expr", ischainstep = "true" } },
+            },
+        },
+        {
+            name = "OkCoalesce",
+            implements = { "Expr" },
+            doc = "`left ? right`: `left` when it's ok, `right` otherwise",
+            fields = {
+                { name = "left", type = "Expr" },
+                { name = "right", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstExprOkCoalesce", set = { left = "node->left", right = "node->right" } },
+            },
+        },
+        {
+            name = "OkAssignment",
+            implements = { "Stat" },
+            doc = "`target ?= value`: assigns when `target` isn't ok",
+            fields = {
+                { name = "target", type = "Expr" },
+                { name = "value", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstStatOkAssign", set = { target = "node->var", value = "node->value" } },
+            },
+        },
+    },
+
+    forwards = {
+        -- a chain is the steps written in it: `a?.b.c` is a Property of a Property of an OkTest
+        { cpp = "AstExprOkChain", to = "node->expr" },
+    },
+
+    hidden = {
+        AstExprOkCoalesce = { "opPosition" },
+        -- a copy of the target the checker reads as its old value
+        AstStatOkAssign = { "read", "opPosition" },
+    },
+}

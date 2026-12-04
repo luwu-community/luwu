@@ -1,0 +1,63 @@
+--[=[
+    The `ast` library's nodes for destructuring (branch `destructuring`): `.{ x, y }`, `.(a, b)` and `.[a, b]` in
+    declarations and loop headers. Patterns after `is` are `Pattern`s (expressive-control-flow.luwon). See core.luwon
+    for the format.
+]=]
+return {
+    classes = {
+        {
+            name = "Destructure",
+            implements = { "Node" },
+            doc = "`.{ x, y }`, `.(a, b)` or `.[a, b]`, and `p.{ x }` when the whole value is bound to a name too",
+            fields = {
+                { name = "binding", type = "Binding?", doc = "the name the whole value is bound to: `p` in `p.{ x }`" },
+                { name = "kind", type = "DestructureKind" },
+                { name = "entries", type = "NodeList<DestructureEntry>" },
+            },
+            sources = {
+                {
+                    cpp = "AstDestructurePattern",
+                    set = {
+                        binding = "@patternbinding(node->local, node->placeholder)",
+                        kind = "@destructurekind(node->positional, node->array)",
+                        entries = "node->fields",
+                    },
+                    location = "node->location.value_or(node->local ? node->local->location : Location())",
+                },
+            },
+        },
+        {
+            name = "DestructureEntry",
+            implements = { "Node" },
+            doc = "`x`, `position as spawn`, `[key] as value` or a nested `left.{ value }` in a Destructure",
+            fields = {
+                { name = "field", type = "string?", doc = "the field read; nil for a positional entry or a `[key]`" },
+                { name = "key", type = "Expr?", doc = "the `[key]` of `[key] as name`, or the position of `5 as name`" },
+                { name = "isposition", type = "boolean", doc = "`key` is a position: `5 as name`" },
+                { name = "target", type = "Binding | Destructure", doc = "the name it's bound to, or the nested pattern" },
+            },
+            sources = {
+                {
+                    cpp = "AstDestructureField",
+                    set = {
+                        field = "node->key",
+                        key = "node->keyExpr",
+                        isposition = "node->keyIsPosition",
+                        target = "@destructuretarget(&node->target)",
+                    },
+                    location = "Location(node->keyLocation, node->target.location.value_or(node->target.local ? node->target.local->location : node->keyLocation))",
+                },
+            },
+        },
+    },
+
+    stringletons = {
+        { luwu = "DestructureKind", values = { "fields", "positions", "elements" } },
+    },
+
+    hidden = {
+        -- a pattern being written without its `}`; the parser reports it
+        AstDestructurePattern = { "closed", "test" },
+        AstDestructureField = { "asLocation" },
+    },
+}

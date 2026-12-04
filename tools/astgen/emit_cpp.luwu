@@ -7,8 +7,9 @@
 const clang = require("./clang")
 const schema = require("./schema")
 
---- Where the generated file goes, relative to the repository root
+--- Where the generated files go, relative to the repository root
 export OUTPUT = "AstLib/src/AstNodes.gen.cpp"
+export HEADER = "AstLib/src/AstNodes.gen.h"
 
 --- Collects the generated text a line at a time
 class Text(
@@ -59,6 +60,19 @@ const function emit_ids(out: Text, model: schema.Schema)
     out:line()
 end
 
+--- Each field's slot, for the hand-written builders of reshaped nodes: `kSlot_Condition_test`
+const function emit_slots(out: Text, model: schema.Schema)
+    out:line("enum : int")
+    out:line("{")
+    for _, node_class in model.classes do
+        for index, field in node_class.fields do
+            out:line(`    kSlot_{node_class.name}_{field.name} = kFirstFieldSlot + {index - 1},`)
+        end
+    end
+    out:line("};")
+    out:line()
+end
+
 const function emit_tables(out: Text, model: schema.Schema, names: { [string]: string? })
     for _, node_class in model.classes do
         if #node_class.fields > 0 then
@@ -74,14 +88,23 @@ const function emit_tables(out: Text, model: schema.Schema, names: { [string]: s
             give names[trait] or trait
         }
         out:line(`static const ClassId k{node_class.name}Traits[] = \{{table.concat(traits, ", ")}};`)
+        if #node_class:methods() > 0 then
+            const methods = {
+                for _, method in node_class:methods()
+                give quoted(method)
+            }
+            out:line(`static const char* const k{node_class.name}Methods[] = \{{table.concat(methods, ", ")}};`)
+        end
     end
     out:line()
 
     out:line("const NodeClassInfo kNodeClasses[] = {")
     for _, node_class in model.classes do
         const fields = if #node_class.fields > 0 then `k{node_class.name}Fields` else "NULL"
+        const methods = if #node_class:methods() > 0 then `k{node_class.name}Methods` else "NULL"
+        const traits = `k{node_class.name}Traits, {#node_class.implemented}`
         out:line(
-            `    \{{quoted(node_class.name)}, {fields}, {#node_class.fields}, k{node_class.name}Traits, {#node_class.implemented}},`
+            `    \{{quoted(node_class.name)}, {fields}, {#node_class.fields}, {traits}, {methods}, {#node_class:methods()}},`
         )
     end
     out:line("};")
@@ -118,7 +141,7 @@ const function emit_tables(out: Text, model: schema.Schema, names: { [string]: s
 end
 
 const function emit_enums(out: Text, model: schema.Schema)
-    for _, enum in model.enums do
+    for _, enum in model.enums when enum.cpp ~= "" do
         out:line(`void pushValue(Builder& b, {enum.cpp} value)`)
         out:line("{")
         out:line("    switch (value)")
@@ -140,6 +163,8 @@ end
 --- The statement that pushes `field`'s value from the C++ expression `value`
 const function push_statement(model: schema.Schema, names: { [string]: string? }, field: schema.Field, value: string): string
     if value:startswith("@") then
+        const helper, args = value:match("^@([%w_]+)%((.*)%)$")
+        return `{helper}(b, {args});` if helper and args
         return `{value:sub(2)}(b, node);`
     end
 
@@ -155,27 +180,39 @@ const function push_statement(model: schema.Schema, names: { [string]: string? }
 end
 
 --- The lines that build one class from `source`, with `indent` in front of each
+--- The name of the function that builds `node_class` from its source `cpp`: `build_Call_AstExprCall`
+const function builder_name(node_class: schema.NodeClass, cpp: string): string
+    return `build_{node_class.name}_{identifier(cpp)}`
+end
+
+--[=[
+    The function that builds `node_class` from one source under the key it's given. The C++ node's builder calls it
+    with the node as the key; a helper building a second object from the same node passes another key.
+]=]
 const function emit_build(
     out: Text,
     model: schema.Schema,
     names: { [string]: string? },
+    tree: clang.CppTree,
     node_class: schema.NodeClass,
-    source: schema.Source,
-    location: string,
-    indent: string
+    source: schema.Source
 )
-    out:line(`{indent}b.begin(kClass_{node_class.name}, node, {location});`)
+    out:line(`void {builder_name(node_class, source.cpp)}(Builder& b, {source.cpp}* node, const void* key)`)
+    out:line("{")
+    out:line(`    b.begin(kClass_{node_class.name}, key, {source:locationof(tree)});`)
     for index, field in node_class.fields do
         const slot = `kFirstFieldSlot + {index - 1}`
         const value = source.set[field.name]
         if value then
-            out:line(`{indent}{push_statement(model, names, field, value)}`)
-            out:line(`{indent}b.set({slot});`)
+            out:line(`    {push_statement(model, names, field, value)}`)
+            out:line(`    b.set({slot});`)
         elseif field:basetype() == "boolean" then
-            out:line(`{indent}lua_pushboolean(b.L, false);`)
-            out:line(`{indent}b.set({slot});`)
+            out:line("    lua_pushboolean(b.L, false);")
+            out:line(`    b.set({slot});`)
         end
     end
+    out:line("}")
+    out:line()
 end
 
 --- A source's C++ class and every class and source that reads it
@@ -205,14 +242,7 @@ end
     One builder for the C++ class `cpp`: tries each source's `when` in order, and builds the class of the first that
     holds. A syntax tree node's builder takes the node; any other source gets a `pushValue` that builds it once.
 ]=]
-const function emit_builder(
-    out: Text,
-    model: schema.Schema,
-    names: { [string]: string? },
-    tree: clang.CppTree,
-    cpp: string,
-    list: { Reading }
-)
+const function emit_builder(out: Text, tree: clang.CppTree, cpp: string, list: { Reading })
     const isnode = tree:derives(cpp, "AstNode")
     if isnode then
         out:line(`static void build_{identifier(cpp)}(Builder& b, {cpp}* node)`)
@@ -233,16 +263,16 @@ const function emit_builder(
 
     local covered = false
     for _, reading in list do
-        const location = reading.source:locationof(tree)
+        const call = `{builder_name(reading.node_class, cpp)}(b, node, node);`
         const when = reading.source.when
         if when then
             out:line(`    if ({when})`)
             out:line("    {")
-            emit_build(out, model, names, reading.node_class, reading.source, location, "        ")
+            out:line(`        {call}`)
             out:line("        return;")
             out:line("    }")
         else
-            emit_build(out, model, names, reading.node_class, reading.source, location, "    ")
+            out:line(`    {call}`)
             covered = true
             break
         end
@@ -254,8 +284,12 @@ const function emit_builder(
     out:line()
 end
 
---- Declares the `pushValue` of each source that isn't a syntax tree node, so builders and lists can call it
-const function emit_struct_declarations(out: Text, tree: clang.CppTree, order: { string })
+--- Declares the `pushValue` of each enum and each source that isn't a syntax tree node, so builders, lists and the
+--- hand-written helpers can call them
+const function emit_declarations(out: Text, model: schema.Schema, tree: clang.CppTree, order: { string })
+    for _, enum in model.enums when enum.cpp ~= "" do
+        out:line(`void pushValue(Builder& b, {enum.cpp} value);`)
+    end
     for _, cpp in order when not tree:derives(cpp, "AstNode") do
         out:line(`void pushValue(Builder& b, const {cpp}* node);`)
         out:line(`inline void pushValue(Builder& b, const {cpp}& node)`)
@@ -324,6 +358,36 @@ const function emit_dispatch(out: Text, model: schema.Schema, tree: clang.CppTre
     out:line("}")
 end
 
+--- The generated header's text: the class ids and field slots the hand-written builders use
+export function generate_header(model: schema.Schema, tree: clang.CppTree): string
+    const out = Text()
+    out:line("// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details")
+    out:line("// Generated by tools/astgen from Ast/schema. Don't edit it: change the schema and run `seal tools/astgen/main.luwu`.")
+    out:line("#pragma once")
+    out:line()
+    out:line("#include \"AstLibrary.h\"")
+    out:line()
+    out:line("namespace Luau")
+    out:line("{")
+    out:line("namespace AstLib")
+    out:line("{")
+    out:line()
+    emit_ids(out, model)
+    emit_slots(out, model)
+    const order, by_cpp = readings(model)
+    emit_declarations(out, model, tree, order)
+    -- each class's builder from each source, for helpers that build one under another key
+    for _, cpp in order do
+        for _, reading in by_cpp[cpp] or {} do
+            out:line(`void {builder_name(reading.node_class, cpp)}(Builder& b, {cpp}* node, const void* key);`)
+        end
+    end
+    out:line()
+    out:line("} // namespace AstLib")
+    out:line("} // namespace Luau")
+    return out:result()
+end
+
 --- The generated file's text
 export function generate(model: schema.Schema, tree: clang.CppTree): string
     const out = Text()
@@ -333,7 +397,8 @@ export function generate(model: schema.Schema, tree: clang.CppTree): string
     out:line("// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details")
     out:line("// Generated by tools/astgen from Ast/schema. Don't edit it: change the schema and run `seal tools/astgen/main.luwu`.")
     out:line()
-    out:line("#include \"AstLibrary.h\"")
+    out:line("#include \"AstNodes.gen.h\"")
+    out:line("#include \"AstShapes.h\"")
     out:line()
     out:line("#include \"Luau/Cst.h\"")
     out:line()
@@ -345,13 +410,16 @@ export function generate(model: schema.Schema, tree: clang.CppTree): string
     out:line("{")
     out:line()
 
-    emit_ids(out, model)
     emit_tables(out, model, names)
     emit_enums(out, model)
-    emit_struct_declarations(out, tree, order)
 
     for _, cpp in order do
-        emit_builder(out, model, names, tree, cpp, by_cpp[cpp] or {})
+        for _, reading in by_cpp[cpp] or {} do
+            emit_build(out, model, names, tree, reading.node_class, reading.source)
+        end
+    end
+    for _, cpp in order do
+        emit_builder(out, tree, cpp, by_cpp[cpp] or {})
     end
     emit_dispatch(out, model, tree, order)
 

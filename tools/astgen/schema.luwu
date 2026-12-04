@@ -21,6 +21,7 @@ const KEYWORDS: { [string]: true? } = {
     ["elseif"] = true,
     ["end"] = true,
     ["export"] = true,
+    ["extends"] = true,
     ["false"] = true,
     ["for"] = true,
     ["function"] = true,
@@ -47,6 +48,12 @@ const KEYWORDS: { [string]: true? } = {
     ["until"] = true,
     ["when"] = true,
     ["while"] = true,
+}
+
+const PRIMITIVES: { [string]: true? } = {
+    string = true,
+    number = true,
+    boolean = true,
 }
 
 --- The names every node class has before its schema fields (AstLibrary.h, NodeSlot)
@@ -78,9 +85,10 @@ export class Field(
         return self.type:endswith("?")
     end
 
-    --- The type without its `?`
+    --- The type without its `?` and the parentheses around a union it makes optional
     public function basetype(self): string
-        return if self:isoptional() then self.type:sub(1, -2) else self.type
+        const base = if self:isoptional() then self.type:sub(1, -2) else self.type
+        return base:match("^%((.*)%)$") or base
     end
 
     --- The class or trait a NodeList holds, or nil for any other field
@@ -125,13 +133,29 @@ export class Source(
     end
 end
 
+--- The method names in a list of signatures (`parent(self): Node?`) and their `---` doc comment lines
+const function method_names(signatures: { string }): { string }
+    return {
+        for _, line in signatures
+        when const name = line:match("^([%w_]+)[<(]")
+        give name
+    }
+end
+
 export class NodeClass(
     public const name: string,
     public const implemented: { string },
     public const doc: string,
     public const fields: { Field },
-    public const sources: { Source }
+    public const sources: { Source },
+    --- the class's own methods' signatures, after their `---` doc comment lines
+    public const signatures: { string }
 )
+    --- The names of the class's own methods, in order
+    public function methods(self): { string }
+        return method_names(self.signatures)
+    end
+
     --- The field named `name`, or nil
     public function field(self, name: string): Field?
         for _, field in self.fields when field.name == name do
@@ -146,15 +170,13 @@ export class NodeTrait(
     public const needs: { string },
     public const doc: string,
     --- each method's signature (`parent(self): Node?`), after its `---` doc comment lines
-    public const signatures: { string }
+    public const signatures: { string },
+    --- fields every implementing class declares, which the type definitions declare on the trait
+    public const fields: { Field }
 )
     --- The names of the methods, in order
     public function methods(self): { string }
-        return {
-            for _, line in self.signatures
-            when const name = line:match("^([%w_]+)[<(]")
-            give name
-        }
+        return method_names(self.signatures)
     end
 end
 
@@ -166,6 +188,7 @@ export class Forward(
 end
 
 export class Enum(
+    --- empty for a string type only helpers produce
     public const cpp: string,
     public const luwu: string,
     --- the C++ value names in the enum's order, each with its Luwu string
@@ -198,6 +221,14 @@ export class Schema(
         return nil
     end
 
+    --- The trait named `name`, or nil
+    public function trait(self, name: string): NodeTrait?
+        for _, trait in self.traits when trait.name == name do
+            return trait
+        end
+        return nil
+    end
+
     --- Every source of every class
     public function all_sources(self): { Source }
         return {
@@ -224,13 +255,27 @@ export class Schema(
         return nil
     end
 
+    --- Whether `type` is a string, number or boolean, an enum, or a union of those
+    public function isvalue(self, luwu_type: string): boolean
+        const parts = {
+            for _, part in luwu_type:split("|")
+            when not (PRIMITIVES[part:trim()] or self:enum(part:trim()))
+            give part
+        }
+        return #parts == 0
+    end
+
     --- How a field of type `type` is built, or nil when the type names nothing the schema knows
     public function shape(self, field: Field): FieldShape?
         const base = field:basetype()
         return "List" if field:element()
         return "Strings" if base == "{ string }"
-        return "Value" if base == "string" or base == "number" or base == "boolean"
-        return "Value" if self:enum(base)
+        return "Value" if self:isvalue(base)
+
+        -- a list of strings or of an enum's strings, which only a helper fills
+        if const item = base:match("^{ ([%w_]+) }$") when self:isvalue(item) then
+            return "Strings"
+        end
 
         -- a union of node classes or traits: `Block | ForExpr`
         for _, part in base:split("|") do
@@ -246,6 +291,7 @@ type RawFragment = {
     classes: { RawClass }?,
     forwards: { RawForward }?,
     enums: { RawEnum }?,
+    stringletons: { RawStringleton }?,
     hidden: { [string]: { string }? }?,
 }
 
@@ -254,6 +300,7 @@ type RawTrait = {
     needs: { string }?,
     doc: string?,
     methods: { string }?,
+    fields: { RawField }?,
 }
 
 type RawField = {
@@ -276,6 +323,7 @@ type RawClass = {
     doc: string?,
     fields: { RawField }?,
     sources: { RawSource }?,
+    methods: { string }?,
 }
 
 type RawForward = {
@@ -288,6 +336,11 @@ type RawEnum = {
     cpp: string,
     luwu: string,
     values: { [string]: string? },
+}
+
+type RawStringleton = {
+    luwu: string,
+    values: { string },
 }
 
 --- Collects what's wrong with a schema while it loads
@@ -316,7 +369,7 @@ const function load_class(raw: RawClass): NodeClass
         for _, source in raw.sources or {}
         give load_source(source)
     }
-    return NodeClass(raw.name, raw.implements or {}, raw.doc or "", fields, sources)
+    return NodeClass(raw.name, raw.implements or {}, raw.doc or "", fields, sources, raw.methods or {})
 end
 
 --- The enum's values in the C++ enum's order, so generated switches follow the header
@@ -422,7 +475,11 @@ export function load(tree: clang.CppTree): (Schema, { string })
     for _, file in host.files(SCHEMA_DIR, ".luwon") do
         const raw = host.load(`../../{SCHEMA_DIR}/{file}`) :: RawFragment
         for _, trait in raw.traits or {} do
-            table.insert(traits, NodeTrait(trait.name, trait.needs or {}, trait.doc or "", trait.methods or {}))
+            const fields = {
+                for _, field in trait.fields or {}
+                give load_field(field)
+            }
+            table.insert(traits, NodeTrait(trait.name, trait.needs or {}, trait.doc or "", trait.methods or {}, fields))
         end
         for _, node_class in raw.classes or {} do
             table.insert(classes, load_class(node_class))
@@ -432,6 +489,13 @@ export function load(tree: clang.CppTree): (Schema, { string })
         end
         for _, enum in raw.enums or {} do
             table.insert(enums, load_enum(enum, tree, problems))
+        end
+        for _, stringleton in raw.stringletons or {} do
+            const values = {
+                for _, value in stringleton.values
+                give EnumValue("", value)
+            }
+            table.insert(enums, Enum("", stringleton.luwu, values))
         end
         for cpp, fields in raw.hidden or {} do
             const list = hidden[cpp] or {}

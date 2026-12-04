@@ -1,0 +1,342 @@
+--[=[
+    The `ast` library's nodes for classes and traits (branch `traits`): class and trait declarations, their members
+    and placements, and `declare class`. See core.luwon for the format.
+]=]
+return {
+    traits = {
+        {
+            name = "ClassLike",
+            needs = { "Declaration" },
+            doc = "What classes and traits share. `doc:query(ast.ClassLike)` finds both.",
+            fields = {
+                { name = "binding", type = "Binding" },
+                { name = "isexported", type = "boolean" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                {
+                    name = "params",
+                    type = "NodeList<Param>?",
+                    doc = "`class Point(x: number, y: number)`, `trait Healthed(hp = 100)`; nil without a parameter list",
+                },
+                { name = "constructoraccess", type = "Access?", doc = "the access written before the parameter list" },
+                { name = "members", type = "NodeList<MemberNode>" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+            },
+        },
+        {
+            name = "MemberNode",
+            needs = { "Node" },
+            doc = "What every class and trait member has. `qualifier` is the trait of a member written `function Json.encode(self)`.",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "access", type = "Access" },
+                { name = "qualifier", type = "Expr?" },
+                { name = "placement", type = "Placement" },
+                { name = "isscoped", type = "boolean", doc = "a trait's `scoped` member, reached as `obj:Trait:name()`" },
+            },
+        },
+        {
+            name = "Expectation",
+            needs = { "MemberNode" },
+            doc = "A member a trait asks for with `expect`. Expected members have no value or body.",
+            fields = {
+                {
+                    name = "implementer",
+                    type = "Implementer?",
+                    doc = "who may provide it: `expect class to implement` or `expect trait to implement`; nil for a bare `expect`",
+                },
+            },
+        },
+        {
+            name = "Signature",
+            needs = { "Expectation" },
+            doc = "An expected function's signature.",
+            fields = {
+                { name = "isoptional", type = "boolean", doc = "`front?(...)`: implementing classes may leave it out" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "params", type = "NodeList<Param>", doc = "the parameters after the receiver" },
+                { name = "vararg", type = "Vararg?" },
+                { name = "returns", type = "Returns?" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+            },
+        },
+    },
+
+    classes = {
+        {
+            name = "Class",
+            implements = { "ClassLike" },
+            doc = "`class Name ... end`",
+            fields = {
+                { name = "binding", type = "Binding" },
+                { name = "isexported", type = "boolean" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "params", type = "NodeList<Param>?" },
+                { name = "constructoraccess", type = "Access?" },
+                { name = "members", type = "NodeList<MemberNode>" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+                { name = "implemented", type = "NodeList<TraitRef>?" },
+                {
+                    name = "base",
+                    type = "Expr?",
+                    const = true,
+                    doc = "the `Base` of upstream Luau's `extends Base`, which Luwu rejects: only ever set in an `Err` document",
+                },
+                { name = "isopen", type = "boolean", doc = "upstream Luau's `open class`, which Luwu rejects" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatClass",
+                    when = "!node->isTrait",
+                    set = {
+                        binding = "node->name",
+                        isexported = "node->exported",
+                        generics = "@generics(node->generics, node->genericPacks)",
+                        params = "@classparams(node->primaryConstructor)",
+                        constructoraccess = "@constructoraccess(node->primaryConstructor)",
+                        members = "@members(node, node->members)",
+                        attributes = "node->attributes",
+                        implemented = "@traitrefs(node->implements)",
+                        base = "node->extendsBase",
+                        isopen = "node->openLocation.has_value()",
+                    },
+                },
+            },
+        },
+        {
+            name = "Trait",
+            implements = { "ClassLike" },
+            doc = "`trait Name ... end`",
+            fields = {
+                { name = "binding", type = "Binding" },
+                { name = "isexported", type = "boolean" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "params", type = "NodeList<Param>?" },
+                { name = "constructoraccess", type = "Access?" },
+                { name = "members", type = "NodeList<MemberNode>" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+                { name = "needed", type = "NodeList<TraitRef>?" },
+            },
+            sources = {
+                {
+                    cpp = "AstStatClass",
+                    when = "node->isTrait",
+                    set = {
+                        binding = "node->name",
+                        isexported = "node->exported",
+                        generics = "@generics(node->generics, node->genericPacks)",
+                        params = "@classparams(node->primaryConstructor)",
+                        constructoraccess = "@constructoraccess(node->primaryConstructor)",
+                        members = "@members(node, node->members)",
+                        attributes = "node->attributes",
+                        needed = "@traitrefs(node->needs)",
+                    },
+                },
+            },
+        },
+        {
+            name = "TraitRef",
+            implements = { "Node" },
+            doc = "`Health(150)` in `implements Health(150)`, or `Iterable<T>` in `needs Iterable<T>`",
+            fields = {
+                { name = "of", type = "Expr" },
+                { name = "args", type = "NodeList<Expr>?", doc = "the trait's parameters; nil without parentheses" },
+                { name = "generics", type = "NodeList<Node>?" },
+            },
+            sources = {
+                {
+                    cpp = "AstClassTraitRef",
+                    set = {
+                        of = "node->trait",
+                        args = "@traitargs(node->args, node->hasArgs)",
+                        generics = "node->typeArguments",
+                    },
+                },
+            },
+        },
+        {
+            name = "Placement",
+            implements = { "Node" },
+            doc = "Which values have a member: the class or trait it's declared in (`own`), implementing classes' values (`classes`), their objects (`objects`) and traits that need this one (`traits`). A member that writes none has the language's default, and `source()` gives \"\".",
+            fields = {
+                { name = "spelling", type = "PlacementSpelling?", doc = "how it's written; nil when the member writes none" },
+                { name = "words", type = "{ PlacementWord }", doc = "the readers, `inherit(...)`'s in the order written, a keyword's expanded" },
+            },
+            methods = {
+                "--- whether `word` is one of the placement's readers",
+                "has(self, word: PlacementWord): boolean",
+            },
+        },
+
+        -- Members. The receiver decides a function's kind: a class function has none, a method takes `self` and a self
+        -- method takes `Self`. Each has an expected form a trait asks for with `expect`.
+
+        {
+            name = "Field",
+            implements = { "MemberNode" },
+            doc = "`name: string`, `hp = 100`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "access", type = "Access" },
+                { name = "qualifier", type = "Expr?" },
+                { name = "placement", type = "Placement" },
+                { name = "isscoped", type = "boolean" },
+                { name = "annotation", type = "Type?" },
+                { name = "default", type = "Expr?" },
+                { name = "isconst", type = "boolean" },
+                { name = "isfinal", type = "boolean", doc = "a trait's `final name = value`, which only the trait sets" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+            },
+        },
+        {
+            name = "ClassFunction",
+            implements = { "MemberNode" },
+            doc = "`function with_capacity(n: number)`: no receiver",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "access", type = "Access" },
+                { name = "qualifier", type = "Expr?" },
+                { name = "placement", type = "Placement" },
+                { name = "isscoped", type = "boolean" },
+                { name = "func", type = "Function" },
+                { name = "isfinal", type = "boolean", doc = "a trait's `final function`, which no implementing class may override" },
+            },
+        },
+        {
+            name = "Method",
+            implements = { "MemberNode" },
+            doc = "`function push(self, value: T)`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "access", type = "Access" },
+                { name = "qualifier", type = "Expr?" },
+                { name = "placement", type = "Placement" },
+                { name = "isscoped", type = "boolean" },
+                { name = "func", type = "Function", doc = "its `self` is the `self` binding" },
+                { name = "isfinal", type = "boolean" },
+            },
+        },
+        {
+            name = "SelfMethod",
+            implements = { "MemberNode" },
+            doc = "`function make(Self)`: called on the class value, `Button:make()`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "access", type = "Access" },
+                { name = "qualifier", type = "Expr?" },
+                { name = "placement", type = "Placement" },
+                { name = "isscoped", type = "boolean" },
+                { name = "func", type = "Function", doc = "its `self` is the `Self` binding" },
+                { name = "isfinal", type = "boolean" },
+            },
+        },
+        {
+            name = "ExpectedField",
+            implements = { "Expectation" },
+            doc = "`expect name: string`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "access", type = "Access" },
+                { name = "qualifier", type = "Expr?" },
+                { name = "placement", type = "Placement" },
+                { name = "isscoped", type = "boolean" },
+                { name = "implementer", type = "Implementer?" },
+                { name = "annotation", type = "Type?" },
+                { name = "isconst", type = "boolean" },
+            },
+        },
+        {
+            name = "ExpectedClassFunction",
+            implements = { "Signature" },
+            doc = "`expect function from(text: string): Self`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "access", type = "Access" },
+                { name = "qualifier", type = "Expr?" },
+                { name = "placement", type = "Placement" },
+                { name = "isscoped", type = "boolean" },
+                { name = "implementer", type = "Implementer?" },
+                { name = "isoptional", type = "boolean" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "params", type = "NodeList<Param>" },
+                { name = "vararg", type = "Vararg?" },
+                { name = "returns", type = "Returns?" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+            },
+        },
+        {
+            name = "ExpectedMethod",
+            implements = { "Signature" },
+            doc = "`expect function render(self): string`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "access", type = "Access" },
+                { name = "qualifier", type = "Expr?" },
+                { name = "placement", type = "Placement" },
+                { name = "isscoped", type = "boolean" },
+                { name = "implementer", type = "Implementer?" },
+                { name = "isoptional", type = "boolean" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "params", type = "NodeList<Param>" },
+                { name = "vararg", type = "Vararg?" },
+                { name = "returns", type = "Returns?" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+                { name = "self", type = "Binding", const = true },
+            },
+        },
+        {
+            name = "ExpectedSelfMethod",
+            implements = { "Signature" },
+            doc = "`expect function make(Self): Self`",
+            fields = {
+                { name = "name", type = "string" },
+                { name = "access", type = "Access" },
+                { name = "qualifier", type = "Expr?" },
+                { name = "placement", type = "Placement" },
+                { name = "isscoped", type = "boolean" },
+                { name = "implementer", type = "Implementer?" },
+                { name = "isoptional", type = "boolean" },
+                { name = "generics", type = "NodeList<Generic>?" },
+                { name = "params", type = "NodeList<Param>" },
+                { name = "vararg", type = "Vararg?" },
+                { name = "returns", type = "Returns?" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+                { name = "self", type = "Binding", const = true, doc = "the `Self` binding" },
+            },
+        },
+        {
+            name = "DeclareClass",
+            implements = { "Declaration" },
+            doc = "`declare class Name ... end` or `class type Name ... end`: a class's shape without its implementation",
+            fields = {
+                { name = "declared", type = "Class | Trait" },
+                { name = "hasvalue", type = "boolean", doc = "`declare class`, which declares a global holding the class too" },
+            },
+            sources = {
+                { cpp = "AstStatDeclareClass", set = { declared = "node->shape", hasvalue = "node->declareLocation.has_value()" } },
+            },
+        },
+    },
+
+    stringletons = {
+        { luwu = "PlacementSpelling", values = { "inherit", "shared", "static", "own" } },
+        { luwu = "PlacementWord", values = { "own", "classes", "objects", "traits" } },
+        { luwu = "Implementer", values = { "class", "trait" } },
+    },
+
+    hidden = {
+        AstStatClass = {
+            -- keyword positions
+            "hasEnd",
+            "keywordLocation",
+            "implementsLocation",
+            "needsLocation",
+            "extendsLocation",
+            -- the object a trait's field defaults initialize, which the compiler reads
+            "initSelf",
+            -- every `inherit(...)` in the body for editors; each member's `placement` gives its own
+            "inheritPatterns",
+        },
+        AstClassTraitRef = { "argsLocation" },
+        AstExprSelfClass = { "classOf" },
+    },
+}

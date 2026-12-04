@@ -1,0 +1,1611 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+#include "AstShapes.h"
+
+#include "AstNodes.gen.h"
+
+#include "lualib.h"
+
+#include "lapi.h"
+#include "ldo.h"
+#include "lgc.h"
+#include "lstate.h"
+
+#include <string.h>
+
+// Luwu ast library: the builders of reshaped nodes (AstShapes.h). A node built here has no C++ node of its own, so it's
+// keyed by an address inside the C++ node it comes from (sidekey): a different address for each node built from the
+// same C++ node, so each still gets one object per document.
+
+namespace Luau
+{
+namespace AstLib
+{
+
+// A key for the `n`th node built from `node` besides its own, from 1. `n` must be smaller than the C++ object.
+static const void* sidekey(const void* node, size_t n)
+{
+    return static_cast<const char*>(node) + n;
+}
+
+// Pushes the value `pushValue` gives `value` and sets it as field `slot` of the object under it
+template<typename T>
+static void setfield(Builder& b, int slot, const T& value)
+{
+    pushValue(b, value);
+    b.set(slot);
+}
+
+static void pushtvalue(lua_State* L, const TValue* value)
+{
+    luaD_checkstack(L, 1);
+    setobj2s(L, L->top, value);
+    incr_top(L);
+}
+
+static void setbool(Builder& b, int slot, bool value)
+{
+    lua_pushboolean(b.L, value);
+    b.set(slot);
+}
+
+static void setstring(Builder& b, int slot, const char* value)
+{
+    if (value)
+        lua_pushstring(b.L, value);
+    else
+        lua_pushnil(b.L);
+    b.set(slot);
+}
+
+// Keeps `value` for as long as the parse, for a lazy list that needs more than one pointer
+template<typename T>
+static const T* keep(Builder& b, const T& value)
+{
+    return b.state->allocator.alloc<T>(value);
+}
+
+// The CST node of `node`, or NULL
+template<typename T>
+static const T* cstof(Builder& b, AstNode* node)
+{
+    CstNode** found = b.state->result.cstNodeMap.find(node);
+    return found && *found ? (*found)->as<T>() : nullptr;
+}
+
+bool ishiddenlocal(const AstLocal* local)
+{
+    return local && local->name.value && local->name.value[0] == '(';
+}
+
+// Pushes the binding of `local`, or nil for none or a hidden one
+static void pushbinding(Builder& b, AstLocal* local)
+{
+    if (!local || ishiddenlocal(local))
+        lua_pushnil(b.L);
+    else
+        pushValue(b, static_cast<const AstLocal*>(local));
+}
+
+void pushValue(Builder& b, const AstTypeOrPack& typeOrPack)
+{
+    if (typeOrPack.type)
+        pushValue(b, static_cast<AstNode*>(typeOrPack.type));
+    else
+        pushValue(b, static_cast<AstNode*>(typeOrPack.typePack));
+}
+
+void pushValue(Builder& b, int value)
+{
+    lua_pushnumber(b.L, value);
+}
+
+/*
+** Blocks and names
+*/
+
+const void* statementkey(const AstArray<AstStat*>& body, size_t index)
+{
+    AstStat* stat = body.data[index];
+    if (AstStatLocal* local = stat->as<AstStatLocal>(); local && (local->destructuredFrom || local->destructuredFromLoop))
+        return nullptr;
+    if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>(); alias && alias->destructuredFrom)
+        return nullptr;
+    if (stat->is<AstStatBlock>())
+        return &body.data[index];
+    return stat;
+}
+
+// The DoStat for the `do ... end` in slot `index` of `body`
+static void pushdostat(Builder& b, const AstArray<AstStat*>& body, size_t index)
+{
+    const void* key = &body.data[index];
+    if (b.reuse(key))
+        return;
+
+    AstStat* block = body.data[index];
+    b.begin(kClass_DoStat, key, block->location);
+    setfield(b, kSlot_DoStat_body, static_cast<AstNode*>(block));
+}
+
+static void fillstatements(Builder& b, const void* data, size_t)
+{
+    const AstArray<AstStat*>& body = *static_cast<const AstArray<AstStat*>*>(data);
+    for (size_t i = 0; i < body.size; ++i)
+    {
+        const void* key = statementkey(body, i);
+        if (!key)
+            continue;
+
+        if (key == &body.data[i])
+            pushdostat(b, body, i);
+        else
+            pushValue(b, static_cast<AstNode*>(body.data[i]));
+        b.append();
+    }
+}
+
+void statements(Builder& b, const AstArray<AstStat*>& body)
+{
+    b.lazy(&body, body.size, fillstatements, kTrait_Stat, false);
+}
+
+void globalname(Builder& b, AstName name, bool writtenAsSelf)
+{
+    lua_pushstring(b.L, writtenAsSelf ? "Self" : name.value);
+}
+
+void selfname(Builder& b, AstExprSelfClass*)
+{
+    lua_pushliteral(b.L, "Self");
+}
+
+// Adds the binding of every name `pattern` declares to the list on top, the pattern's own name first
+static void appendpatternbindings(Builder& b, const AstDestructurePattern* pattern)
+{
+    bool named = pattern->local && !ishiddenlocal(pattern->local) && !pattern->placeholder;
+    if (named)
+    {
+        pushValue(b, static_cast<const AstLocal*>(pattern->local));
+        b.append();
+    }
+    for (const AstDestructureField& field : pattern->fields)
+        appendpatternbindings(b, &field.target);
+}
+
+static void filldestructurebindings(Builder& b, const void* data, size_t)
+{
+    appendpatternbindings(b, static_cast<const AstDestructurePattern*>(data));
+}
+
+void localbindings(Builder& b, AstStatLocal*, const AstArray<AstLocal*>& vars, AstDestructurePattern* pattern)
+{
+    if (pattern)
+        b.lazy(pattern, pattern->fields.size + 1, filldestructurebindings, kClass_Binding, false);
+    else
+        b.list(vars, kClass_Binding, false);
+}
+
+struct GenericLists
+{
+    const AstArray<AstGenericType*>* types;
+    const AstArray<AstGenericTypePack*>* packs;
+};
+
+static void fillgenerics(Builder& b, const void* data, size_t)
+{
+    const GenericLists* lists = static_cast<const GenericLists*>(data);
+    for (AstGenericType* type : *lists->types)
+    {
+        pushValue(b, static_cast<AstNode*>(type));
+        b.append();
+    }
+    for (AstGenericTypePack* pack : *lists->packs)
+    {
+        pushValue(b, static_cast<AstNode*>(pack));
+        b.append();
+    }
+}
+
+void generics(Builder& b, const AstArray<AstGenericType*>& types, const AstArray<AstGenericTypePack*>& packs)
+{
+    const GenericLists* lists = keep(b, GenericLists{&types, &packs});
+    b.lazy(lists, types.size + packs.size, fillgenerics, kClass_Generic, true);
+}
+
+static void filltypealiases(Builder& b, const void* data, size_t count)
+{
+    const AstTypeDestructureField* fields = static_cast<const AstTypeDestructureField*>(data);
+    for (size_t i = 0; i < count; ++i)
+    {
+        AstStatTypeAlias* alias = fields[i].alias;
+        // The first alias also holds the destructuring as written, and it's the TypeDestructure in its block, so its
+        // TypeAlias is keyed apart from it
+        if (!alias->destructure)
+            pushValue(b, static_cast<AstNode*>(alias));
+        else if (!b.reuse(sidekey(alias, 1)))
+            build_TypeAlias_AstStatTypeAlias(b, alias, sidekey(alias, 1));
+        b.append();
+    }
+}
+
+void typealiases(Builder& b, const AstArray<AstTypeDestructureField>& fields)
+{
+    b.lazy(fields.data, fields.size, filltypealiases, kClass_TypeAlias, false);
+}
+
+/*
+** Functions
+*/
+
+// Whether the first of `args` is the receiver of a method (`self`) or a self method (`Self`)
+static bool takesreceiver(const AstArray<AstLocal*>& args)
+{
+    if (args.size == 0 || !args.data[0]->name.value)
+        return false;
+
+    const char* name = args.data[0]->name.value;
+    return strcmp(name, "self") == 0 || strcmp(name, "Self") == 0;
+}
+
+void receiver(Builder& b, AstLocal* self, const AstArray<AstLocal*>& args)
+{
+    if (self)
+        pushbinding(b, self);
+    else if (takesreceiver(args))
+        pushbinding(b, args.data[0]);
+    else
+        lua_pushnil(b.L);
+}
+
+// The access a member or parameter has: what's written, or `default`
+static const char* accessname(AstClassMemberVisibility visibility, bool written)
+{
+    if (!written)
+        return "default";
+    return visibility == AstClassMemberVisibility::Public ? "public" : "private";
+}
+
+// Builds the Param for parameter `index` of `args`
+static void pushparam(
+    Builder& b,
+    const AstArray<AstLocal*>& args,
+    const AstArray<AstExpr*>& defaults,
+    size_t index,
+    const AstClassPrimaryConstructorParamQualifiers* qualifiers
+)
+{
+    AstLocal* arg = args.data[index];
+    AstExpr* defaultValue = index < defaults.size ? defaults.data[index] : nullptr;
+    if (b.reuse(&args.data[index]))
+        return;
+
+    Location location = defaultValue ? Location(arg->location, defaultValue->location) : arg->location;
+    b.begin(kClass_Param, &args.data[index], location);
+    setfield(b, kSlot_Param_binding, static_cast<const AstLocal*>(arg));
+    setfield(b, kSlot_Param_default, static_cast<AstNode*>(defaultValue));
+    if (qualifiers)
+    {
+        setstring(b, kSlot_Param_access, accessname(qualifiers->visibility, qualifiers->qualifierLocation.has_value()));
+        setbool(b, kSlot_Param_isconst, qualifiers->isConst);
+    }
+    else
+    {
+        setbool(b, kSlot_Param_isconst, false);
+    }
+}
+
+static void fillparams(Builder& b, const void* data, size_t)
+{
+    const AstExprFunction* node = static_cast<const AstExprFunction*>(data);
+    size_t first = !node->self && takesreceiver(node->args) ? 1 : 0;
+    for (size_t i = first; i < node->args.size; ++i)
+    {
+        pushparam(b, node->args, node->argsDefaults, i, nullptr);
+        b.append();
+    }
+}
+
+void params(Builder& b, AstExprFunction* node, const AstArray<AstLocal*>& args, const AstArray<AstExpr*>&)
+{
+    b.lazy(node, args.size, fillparams, kClass_Param, false);
+}
+
+void vararg(Builder& b, AstExprFunction* node, bool vararg, AstTypePack* annotation)
+{
+    if (!vararg)
+    {
+        lua_pushnil(b.L);
+        return;
+    }
+    if (b.reuse(sidekey(node, 1)))
+        return;
+
+    b.begin(kClass_Vararg, sidekey(node, 1), node->varargLocation);
+    setfield(b, kSlot_Vararg_annotation, static_cast<AstNode*>(annotation));
+}
+
+void returns(Builder& b, AstTypePack* pack)
+{
+    if (!pack)
+    {
+        lua_pushnil(b.L);
+        return;
+    }
+    if (b.reuse(sidekey(pack, 1)))
+        return;
+
+    b.begin(kClass_Returns, sidekey(pack, 1), pack->location);
+    if (AstTypePackExplicit* explicitPack = pack->as<AstTypePackExplicit>())
+    {
+        b.list(explicitPack->typeList.types, kTrait_Type, false);
+        b.set(kSlot_Returns_types);
+        setfield(b, kSlot_Returns_tail, static_cast<AstNode*>(explicitPack->typeList.tailType));
+        return;
+    }
+
+    // `: ...number` and `: T...` are only the tail
+    b.list(AstArray<AstType*>{nullptr, 0}, kTrait_Type, false);
+    b.set(kSlot_Returns_types);
+    setfield(b, kSlot_Returns_tail, static_cast<AstNode*>(pack));
+}
+
+/*
+** Conditions and branches
+*/
+
+// Builds a Condition keyed by `key`: `test` is the expression or the declaration of an `if const` link
+static void pushcondition(Builder& b, const void* key, AstNode* test, const std::optional<Location>& when, bool iswhen)
+{
+    if (b.reuse(key))
+        return;
+
+    Location location = when ? Location(*when, test->location) : test->location;
+    b.begin(kClass_Condition, key, location);
+    setfield(b, kSlot_Condition_test, test);
+    setbool(b, kSlot_Condition_iswhen, iswhen);
+}
+
+// The links of a condition chain: one condition when `clauses` is empty, the written clauses otherwise
+struct ConditionChain
+{
+    const void* owner;
+    AstExpr* condition;
+    const AstArray<AstIfClause>* clauses;
+    // a `when` arm's first link, which comes after its `when` too
+    bool firstiswhen;
+    // a `case` arm's first clause, its pattern test, which `pattern` holds instead
+    bool skipfirst;
+};
+
+// The test a clause holds: its declaration for `if const`, its expression otherwise
+static AstNode* clausetest(const AstIfClause& clause)
+{
+    return clause.declaration ? static_cast<AstNode*>(clause.declaration) : static_cast<AstNode*>(clause.expr);
+}
+
+static void fillconditions(Builder& b, const void* data, size_t)
+{
+    const ConditionChain* chain = static_cast<const ConditionChain*>(data);
+    if (chain->clauses->size == 0)
+    {
+        pushcondition(b, sidekey(chain->owner, 1), chain->condition, std::nullopt, chain->firstiswhen);
+        b.append();
+        return;
+    }
+
+    for (size_t i = chain->skipfirst ? 1 : 0; i < chain->clauses->size; ++i)
+    {
+        const AstIfClause& clause = chain->clauses->data[i];
+        if (clause.fromPattern)
+            continue;
+
+        bool iswhen = clause.whenLocation.has_value() || (i == 0 && chain->firstiswhen);
+        pushcondition(b, &clause, clausetest(clause), clause.whenLocation, iswhen);
+        b.append();
+    }
+}
+
+void conditions(Builder& b, const void* owner, AstExpr* condition, const AstArray<AstIfClause>& clauses)
+{
+    const ConditionChain* chain = keep(b, ConditionChain{owner, condition, &clauses, false, false});
+    b.lazy(chain, clauses.size == 0 ? 1 : clauses.size, fillconditions, kClass_Condition, false);
+}
+
+// The `if` an `elseif` continues `node` with, or NULL. `else if` (an `if` inside an else block) isn't one.
+static AstStatIf* nextelseif(AstStatIf* node)
+{
+    return node->elsebody ? node->elsebody->as<AstStatIf>() : nullptr;
+}
+
+static void pushelseif(Builder& b, AstStatIf* node)
+{
+    if (b.reuse(node))
+        return;
+
+    b.begin(kClass_ElseIfStat, node, Location(node->location, node->thenbody->location));
+    conditions(b, node, node->condition, node->clauses);
+    b.set(kSlot_ElseIfStat_conditions);
+    setfield(b, kSlot_ElseIfStat_body, static_cast<AstNode*>(node->thenbody));
+}
+
+static void fillelseifs(Builder& b, const void* data, size_t)
+{
+    for (AstStatIf* elseif = nextelseif(static_cast<AstStatIf*>(const_cast<void*>(data))); elseif; elseif = nextelseif(elseif))
+    {
+        pushelseif(b, elseif);
+        b.append();
+    }
+}
+
+void elseifs(Builder& b, AstStatIf* node)
+{
+    size_t count = 0;
+    for (AstStatIf* elseif = nextelseif(node); elseif; elseif = nextelseif(elseif))
+        count++;
+    b.lazy(node, count, fillelseifs, kClass_ElseIfStat, true);
+}
+
+void elsebody(Builder& b, AstStatIf* node, AstStat*)
+{
+    AstStatIf* last = node;
+    while (AstStatIf* elseif = nextelseif(last))
+        last = elseif;
+    pushValue(b, static_cast<AstNode*>(last->elsebody));
+}
+
+// The `if` an `elseif` continues `node` with in an expression, or NULL. The CST of `node` tells `elseif` from
+// `else if`.
+static AstExprIfElse* nextexprelseif(Builder& b, AstExprIfElse* node)
+{
+    AstExprIfElse* next = node->falseExpr ? node->falseExpr->as<AstExprIfElse>() : nullptr;
+    const CstExprIfElse* cst = next ? cstof<CstExprIfElse>(b, node) : nullptr;
+    return cst && cst->isElseIf ? next : nullptr;
+}
+
+static void pushexprelseif(Builder& b, AstExprIfElse* node)
+{
+    if (b.reuse(node))
+        return;
+
+    b.begin(kClass_ElseIfExpr, node, Location(node->location, node->trueExpr->location));
+    conditions(b, node, node->condition, node->clauses);
+    b.set(kSlot_ElseIfExpr_conditions);
+    setfield(b, kSlot_ElseIfExpr_value, static_cast<AstNode*>(node->trueExpr));
+}
+
+static void fillexprelseifs(Builder& b, const void* data, size_t)
+{
+    AstExprIfElse* node = static_cast<AstExprIfElse*>(const_cast<void*>(data));
+    for (AstExprIfElse* elseif = nextexprelseif(b, node); elseif; elseif = nextexprelseif(b, elseif))
+    {
+        pushexprelseif(b, elseif);
+        b.append();
+    }
+}
+
+void exprelseifs(Builder& b, AstExprIfElse* node)
+{
+    size_t count = 0;
+    for (AstExprIfElse* elseif = nextexprelseif(b, node); elseif; elseif = nextexprelseif(b, elseif))
+        count++;
+    b.lazy(node, count, fillexprelseifs, kClass_ElseIfExpr, true);
+}
+
+void elsevalue(Builder& b, AstExprIfElse* node, AstExpr*)
+{
+    AstExprIfElse* last = node;
+    while (AstExprIfElse* elseif = nextexprelseif(b, last))
+        last = elseif;
+    pushValue(b, static_cast<AstNode*>(last->falseExpr));
+}
+
+/*
+** Loops
+*/
+
+void forrange(Builder& b, AstStat* loop, AstLocal* var, AstExpr* from, AstExpr* to, AstExpr* step)
+{
+    if (b.reuse(sidekey(loop, 1)))
+        return;
+
+    b.begin(kClass_ForRange, sidekey(loop, 1), Location(var->location, (step ? step : to)->location));
+    setfield(b, kSlot_ForRange_binding, static_cast<const AstLocal*>(var));
+    setfield(b, kSlot_ForRange_from, static_cast<AstNode*>(from));
+    setfield(b, kSlot_ForRange_to, static_cast<AstNode*>(to));
+    setfield(b, kSlot_ForRange_step, static_cast<AstNode*>(step));
+}
+
+struct LoopVariables
+{
+    const AstArray<AstLocal*>* vars;
+    const AstArray<AstDestructurePattern*>* patterns;
+};
+
+// The pattern loop variable `index` is written as, or NULL
+static const AstDestructurePattern* loopvariablepattern(const LoopVariables& variables, size_t index)
+{
+    return index < variables.patterns->size ? variables.patterns->data[index] : nullptr;
+}
+
+static void fillloopbindings(Builder& b, const void* data, size_t)
+{
+    const LoopVariables* variables = static_cast<const LoopVariables*>(data);
+    for (size_t i = 0; i < variables->vars->size; ++i)
+    {
+        if (const AstDestructurePattern* pattern = loopvariablepattern(*variables, i))
+        {
+            appendpatternbindings(b, pattern);
+            continue;
+        }
+        pushValue(b, static_cast<const AstLocal*>(variables->vars->data[i]));
+        b.append();
+    }
+}
+
+static void fillloopatterns(Builder& b, const void* data, size_t)
+{
+    const LoopVariables* variables = static_cast<const LoopVariables*>(data);
+    for (size_t i = 0; i < variables->vars->size; ++i)
+    {
+        const AstDestructurePattern* pattern = loopvariablepattern(*variables, i);
+        if (!pattern)
+            continue;
+
+        pushValue(b, pattern);
+        b.append();
+    }
+}
+
+void forin(
+    Builder& b,
+    AstStat* loop,
+    const AstArray<AstLocal*>& vars,
+    const AstArray<AstDestructurePattern*>& patterns,
+    const AstArray<AstExpr*>& values
+)
+{
+    if (b.reuse(sidekey(loop, 1)))
+        return;
+
+    Location location = vars.size > 0 && values.size > 0 ? Location(vars.data[0]->location, values.data[values.size - 1]->location)
+                                                         : loop->location;
+    b.begin(kClass_ForIn, sidekey(loop, 1), location);
+
+    const LoopVariables* variables = keep(b, LoopVariables{&vars, &patterns});
+    b.lazy(variables, vars.size, fillloopbindings, kClass_Binding, false);
+    b.set(kSlot_ForIn_bindings);
+
+    size_t written = 0;
+    for (AstDestructurePattern* pattern : patterns)
+        written += pattern ? 1 : 0;
+    b.lazy(variables, written, fillloopatterns, kClass_Destructure, true);
+    b.set(kSlot_ForIn_patterns);
+
+    b.list(values, kTrait_Expr, false);
+    b.set(kSlot_ForIn_values);
+}
+
+void loopconditions(Builder& b, AstStatIf* whenGuard)
+{
+    if (whenGuard)
+        conditions(b, whenGuard, whenGuard->condition, whenGuard->clauses);
+    else
+        lua_pushnil(b.L);
+}
+
+void loopbody(Builder& b, AstStatBlock* body, AstStatIf* whenGuard)
+{
+    pushValue(b, static_cast<AstNode*>(whenGuard ? whenGuard->thenbody : body));
+}
+
+/*
+** Literals and errors
+*/
+
+void quotestyle(Builder& b, AstExprConstantString* node, AstExprConstantString::QuoteStyle style)
+{
+    const char* name = "double";
+    if (const CstExprConstantString* cst = cstof<CstExprConstantString>(b, node))
+    {
+        switch (cst->quoteStyle)
+        {
+        case CstExprConstantString::QuoteStyle::QuotedSingle:
+            name = "single";
+            break;
+        case CstExprConstantString::QuoteStyle::QuotedRaw:
+            name = "long";
+            break;
+        case CstExprConstantString::QuoteStyle::QuotedInterp:
+            name = "backtick";
+            break;
+        default:
+            break;
+        }
+    }
+    else if (style == AstExprConstantString::QuoteStyle::Unquoted)
+    {
+        name = "none";
+    }
+    else if (style == AstExprConstantString::QuoteStyle::QuotedRaw)
+    {
+        name = "long";
+    }
+    lua_pushstring(b.L, name);
+}
+
+void integertext(Builder& b, AstExprConstantInteger* node, const char* text)
+{
+    if (const CstExprConstantInteger* cst = cstof<CstExprConstantInteger>(b, node))
+        lua_pushlstring(b.L, cst->value.data, cst->value.size);
+    else if (text)
+        lua_pushstring(b.L, text);
+    else
+        lua_pushstring(b.L, std::to_string(node->value).c_str());
+}
+
+void integervalue(Builder& b, int64_t value)
+{
+    lua_pushnumber(b.L, double(value));
+}
+
+void integermode(Builder& b, uint8_t mode)
+{
+    static const char* const kNames[] = {"int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
+    lua_pushstring(b.L, mode < sizeof(kNames) / sizeof(kNames[0]) ? kNames[mode] : "int");
+}
+
+static void fillerrorparts(Builder& b, const void* data, size_t)
+{
+    const AstStatError* node = static_cast<const AstStatError*>(data);
+    for (AstExpr* expr : node->expressions)
+    {
+        pushValue(b, static_cast<AstNode*>(expr));
+        b.append();
+    }
+    for (AstStat* stat : node->statements)
+    {
+        pushValue(b, static_cast<AstNode*>(stat));
+        b.append();
+    }
+}
+
+void errorparts(Builder& b, AstStatError* node, const AstArray<AstExpr*>& expressions, const AstArray<AstStat*>& statements)
+{
+    b.lazy(node, expressions.size + statements.size, fillerrorparts, kTrait_Node, false);
+}
+
+/*
+** Types
+*/
+
+// Builds the TypeParam for type `index` of `types`, named `name`
+static void pushtypeparam(Builder& b, const AstArray<AstType*>& types, size_t index, const AstName* name)
+{
+    const void* key = &types.data[index];
+    if (b.reuse(key))
+        return;
+
+    b.begin(kClass_TypeParam, key, types.data[index]->location);
+    if (name)
+        setfield(b, kSlot_TypeParam_name, *name);
+    setfield(b, kSlot_TypeParam_annotation, static_cast<AstNode*>(types.data[index]));
+}
+
+static void filltypeparams(Builder& b, const void* data, size_t)
+{
+    const AstTypeFunction* node = static_cast<const AstTypeFunction*>(data);
+    for (size_t i = 0; i < node->argTypes.types.size; ++i)
+    {
+        bool named = i < node->argNames.size && node->argNames.data[i].has_value();
+        pushtypeparam(b, node->argTypes.types, i, named ? &node->argNames.data[i]->first : nullptr);
+        b.append();
+    }
+}
+
+void typeparams(Builder& b, AstTypeFunction* node, const AstTypeList& types, const AstArray<std::optional<AstArgumentName>>&)
+{
+    b.lazy(node, types.types.size, filltypeparams, kClass_TypeParam, false);
+}
+
+static void filldeclaredparams(Builder& b, const void* data, size_t)
+{
+    const AstStatDeclareFunction* node = static_cast<const AstStatDeclareFunction*>(data);
+    for (size_t i = 0; i < node->params.types.size; ++i)
+    {
+        bool named = i < node->paramNames.size;
+        pushtypeparam(b, node->params.types, i, named ? &node->paramNames.data[i].first : nullptr);
+        b.append();
+    }
+}
+
+void declaredsignature(
+    Builder& b,
+    AstStatDeclareFunction* node,
+    const AstArray<AstAttr*>& attributes,
+    const AstArray<AstGenericType*>& genericTypes,
+    const AstArray<AstGenericTypePack*>& genericPacks,
+    const AstTypeList& params,
+    const AstArray<AstArgumentName>&,
+    bool,
+    AstTypePack* returnTypes,
+    AstType* errorHint
+)
+{
+    if (b.reuse(sidekey(node, 1)))
+        return;
+
+    b.begin(kClass_FunctionType, sidekey(node, 1), node->location);
+    generics(b, genericTypes, genericPacks);
+    b.set(kSlot_FunctionType_generics);
+    b.lazy(node, params.types.size, filldeclaredparams, kClass_TypeParam, false);
+    b.set(kSlot_FunctionType_params);
+    setfield(b, kSlot_FunctionType_vararg, static_cast<AstNode*>(params.tailType));
+    returns(b, returnTypes);
+    b.set(kSlot_FunctionType_returns);
+    setfield(b, kSlot_FunctionType_raises, static_cast<AstNode*>(errorHint));
+    b.list(attributes, kClass_Attribute, true);
+    b.set(kSlot_FunctionType_attributes);
+}
+
+void isarraytype(Builder& b, AstTypeTable* node)
+{
+    const CstTypeTable* cst = cstof<CstTypeTable>(b, node);
+    lua_pushboolean(b.L, cst && cst->isArray);
+}
+
+bool hasoptional(const AstArray<AstType*>& types)
+{
+    for (AstType* type : types)
+    {
+        if (type->is<AstTypeOptional>())
+            return true;
+    }
+    return false;
+}
+
+bool isoptionaltype(AstTypeUnion* node)
+{
+    return node->types.size == 2 && !node->types.data[0]->is<AstTypeOptional>() && node->types.data[1]->is<AstTypeOptional>();
+}
+
+static void fillunion(Builder& b, const void* data, size_t)
+{
+    const AstArray<AstType*>& types = *static_cast<const AstArray<AstType*>*>(data);
+    for (AstType* type : types)
+    {
+        if (type->is<AstTypeOptional>())
+            continue;
+
+        pushValue(b, static_cast<AstNode*>(type));
+        b.append();
+    }
+}
+
+void uniontypes(Builder& b, AstTypeUnion*, const AstArray<AstType*>& types)
+{
+    b.lazy(&types, types.size, fillunion, kTrait_Type, false);
+}
+
+/*
+** Destructuring
+*/
+
+void patternbinding(Builder& b, AstLocal* local, const std::optional<Location>& placeholder)
+{
+    if (placeholder)
+        lua_pushnil(b.L);
+    else
+        pushbinding(b, local);
+}
+
+void destructurekind(Builder& b, bool positional, bool array)
+{
+    lua_pushstring(b.L, positional ? "positions" : array ? "elements" : "fields");
+}
+
+void destructuretarget(Builder& b, const AstDestructurePattern* target)
+{
+    if (target->location)
+        pushValue(b, target);
+    else
+        pushbinding(b, target->local);
+}
+
+/*
+** `do`, `match` and patterns
+*/
+
+void giveop(Builder& b, AstStatComprehensionItem* item)
+{
+    if (item && item->accumulate)
+        pushValue(b, *item->accumulate);
+    else
+        lua_pushnil(b.L);
+}
+
+void matchsubject(Builder& b, const AstMatchSubject& subject)
+{
+    // a value that isn't a local is read once into a hidden local, which isn't written in the source
+    bool declared = subject.declaration && !ishiddenlocal(subject.local);
+    if (declared)
+        pushValue(b, static_cast<AstNode*>(subject.declaration));
+    else
+        pushValue(b, static_cast<AstNode*>(subject.value));
+}
+
+static void pushpatternfromtarget(Builder& b, const AstDestructurePattern* target);
+static void setalternatives(Builder& b, const void* key, const AstArray<AstPatternAlternative>& alternatives, bool implements);
+
+static void fillpositionpatterns(Builder& b, const void* data, size_t)
+{
+    const AstDestructurePattern* fields = static_cast<const AstDestructurePattern*>(data);
+    for (const AstDestructureField& field : fields->fields)
+    {
+        pushpatternfromtarget(b, &field.target);
+        b.append();
+    }
+}
+
+static void pushfieldpattern(Builder& b, const AstDestructureField& field)
+{
+    const void* key = sidekey(&field, 1);
+    if (b.reuse(key))
+        return;
+
+    b.begin(kClass_FieldPattern, key, field.keyLocation);
+    setfield(b, kSlot_FieldPattern_field, field.key);
+    setfield(b, kSlot_FieldPattern_key, static_cast<AstNode*>(field.keyExpr));
+    pushpatternfromtarget(b, &field.target);
+    b.set(kSlot_FieldPattern_pattern);
+}
+
+static void fillfieldpatterns(Builder& b, const void* data, size_t)
+{
+    const AstDestructurePattern* fields = static_cast<const AstDestructurePattern*>(data);
+    for (const AstDestructureField& field : fields->fields)
+    {
+        pushfieldpattern(b, field);
+        b.append();
+    }
+}
+
+// Sets the parts a destructuring pattern reads on the Pattern on top: by position or by name
+static void setparts(Builder& b, const AstDestructurePattern* fields)
+{
+    if (!fields)
+        return;
+
+    if (fields->positional || fields->array)
+    {
+        b.lazy(fields, fields->fields.size, fillpositionpatterns, kClass_Pattern, false);
+        b.set(kSlot_Pattern_positions);
+    }
+    else
+    {
+        b.lazy(fields, fields->fields.size, fillfieldpatterns, kClass_FieldPattern, false);
+        b.set(kSlot_Pattern_fields);
+    }
+}
+
+// Sets what one alternative tests on the Pattern on top
+static void setalternative(Builder& b, const AstPatternAlternative& alternative)
+{
+    switch (alternative.kind)
+    {
+    case AstPatternAlternative::Value:
+        setfield(b, kSlot_Pattern_equals, static_cast<AstNode*>(alternative.operand));
+        break;
+    case AstPatternAlternative::Tag:
+        setfield(b, kSlot_Pattern_tag, alternative.tag);
+        break;
+    case AstPatternAlternative::Class:
+    case AstPatternAlternative::Trait:
+        setfield(b, kSlot_Pattern_of, static_cast<AstNode*>(alternative.operand));
+        setparts(b, alternative.fields);
+        break;
+    case AstPatternAlternative::Bundle:
+        setparts(b, alternative.fields);
+        setbool(b, kSlot_Pattern_rest, alternative.openEnded);
+        pushbinding(b, alternative.rest);
+        b.set(kSlot_Pattern_restbinding);
+        break;
+    }
+}
+
+static void pushalternativepattern(Builder& b, const AstPatternAlternative& alternative)
+{
+    if (b.reuse(&alternative))
+        return;
+
+    b.begin(kClass_Pattern, &alternative, alternative.location);
+    setbool(b, kSlot_Pattern_rest, false);
+    setalternative(b, alternative);
+}
+
+static void fillalternatives(Builder& b, const void* data, size_t count)
+{
+    const AstPatternAlternative* alternatives = static_cast<const AstPatternAlternative*>(data);
+    for (size_t i = 0; i < count; ++i)
+    {
+        pushalternativepattern(b, alternatives[i]);
+        b.append();
+    }
+}
+
+static void filloperands(Builder& b, const void* data, size_t count)
+{
+    const AstPatternAlternative* alternatives = static_cast<const AstPatternAlternative*>(data);
+    for (size_t i = 0; i < count; ++i)
+    {
+        pushValue(b, static_cast<AstNode*>(alternatives[i].operand));
+        b.append();
+    }
+}
+
+// Sets what `alternatives` test on the Pattern on top: one alternative's parts, `either` for several, `traits` for
+// `implements`
+static void setalternatives(Builder& b, const void*, const AstArray<AstPatternAlternative>& alternatives, bool implements)
+{
+    if (implements)
+    {
+        b.lazy(alternatives.data, alternatives.size, filloperands, kTrait_Expr, false);
+        b.set(kSlot_Pattern_traits);
+    }
+    else if (alternatives.size == 1)
+    {
+        setalternative(b, alternatives.data[0]);
+    }
+    else
+    {
+        b.lazy(alternatives.data, alternatives.size, fillalternatives, kClass_Pattern, false);
+        b.set(kSlot_Pattern_either);
+    }
+}
+
+// The Pattern for a name, test or nested destructuring inside another pattern: `name`, `_ is NotFound`, `left.{ value }`
+static void pushpatternfromtarget(Builder& b, const AstDestructurePattern* target)
+{
+    const void* key = sidekey(target, 1);
+    if (b.reuse(key))
+        return;
+
+    Location location = target->location.value_or(target->local ? target->local->location : Location());
+    if (target->test)
+        location = Location(location, target->test->location);
+    b.begin(kClass_Pattern, key, location);
+    setbool(b, kSlot_Pattern_rest, false);
+    patternbinding(b, target->local, target->placeholder);
+    b.set(kSlot_Pattern_binding);
+
+    if (target->test)
+        setalternatives(b, key, target->test->alternatives, target->test->implements);
+    else if (target->location)
+        setparts(b, target);
+}
+
+void ispattern(Builder& b, AstExprMatchPattern* node, AstLocal*, const AstArray<AstPatternAlternative>& alternatives)
+{
+    const void* key = sidekey(node, 1);
+    if (b.reuse(key))
+        return;
+
+    Location location = alternatives.size > 0 ? Location(alternatives.data[0].location, alternatives.data[alternatives.size - 1].location)
+                                              : node->location;
+    b.begin(kClass_Pattern, key, location);
+    setbool(b, kSlot_Pattern_rest, false);
+    setalternatives(b, key, alternatives, node->implements);
+}
+
+void implementedtraits(Builder& b, AstExprMatchPattern*, const AstArray<AstPatternAlternative>& alternatives)
+{
+    b.lazy(alternatives.data, alternatives.size, filloperands, kTrait_Expr, false);
+}
+
+void armpattern(Builder& b, AstMatchArm* arm, AstLocal* binding)
+{
+    AstExprMatchPattern* test = arm->kind == AstMatchArm::Case && arm->pattern() ? arm->pattern()->as<AstExprMatchPattern>() : nullptr;
+    bool named = binding && !ishiddenlocal(binding);
+    if (!test && !named)
+    {
+        lua_pushnil(b.L);
+        return;
+    }
+
+    const void* key = sidekey(arm, 1);
+    if (b.reuse(key))
+        return;
+
+    Location location = test ? test->location : binding->location;
+    if (named && test)
+        location = Location(binding->location, test->location);
+    b.begin(kClass_Pattern, key, location);
+    setbool(b, kSlot_Pattern_rest, false);
+    pushbinding(b, binding);
+    b.set(kSlot_Pattern_binding);
+    if (test)
+        setalternatives(b, key, test->alternatives, test->implements);
+}
+
+void armconditions(Builder& b, AstMatchArm* arm, AstExpr* condition, const AstArray<AstIfClause>& clauses)
+{
+    // A `when` arm's chain is all `when` links. A `case` arm's chain starts with its pattern test, which `pattern`
+    // holds, so its conditions are the `when` links after it.
+    bool iswhenarm = arm->kind == AstMatchArm::When;
+    size_t links = 0;
+    for (const AstIfClause& clause : clauses)
+        links += !clause.fromPattern && (iswhenarm || clause.whenLocation) ? 1 : 0;
+
+    bool hasconditions = iswhenarm ? condition != nullptr : links > 0;
+    if (!hasconditions)
+    {
+        lua_pushnil(b.L);
+        return;
+    }
+
+    bool skipfirst = !iswhenarm && clauses.size > 0 && !clauses.data[0].whenLocation;
+    const ConditionChain* chain = keep(b, ConditionChain{arm, condition, &clauses, iswhenarm, skipfirst});
+    b.lazy(chain, clauses.size == 0 ? 1 : clauses.size, fillconditions, kClass_Condition, false);
+}
+
+// The loop of the comprehension clause after `loop`: the last statement of its body, or of its `when` block
+static AstStat* nextclause(AstStat* loop)
+{
+    AstStatIf* whenGuard = nullptr;
+    AstStatBlock* body = nullptr;
+    if (AstStatFor* range = loop->as<AstStatFor>())
+    {
+        whenGuard = range->whenGuard;
+        body = range->body;
+    }
+    else if (AstStatForIn* in = loop->as<AstStatForIn>())
+    {
+        whenGuard = in->whenGuard;
+        body = in->body;
+    }
+    AstStatBlock* written = whenGuard ? whenGuard->thenbody : body;
+    if (!written || written->body.size == 0)
+        return nullptr;
+    return written->body.data[written->body.size - 1];
+}
+
+static void pushforclause(Builder& b, AstStat* loop)
+{
+    if (b.reuse(loop))
+        return;
+
+    b.begin(kClass_ForClause, loop, loop->location);
+    if (AstStatFor* range = loop->as<AstStatFor>())
+    {
+        forrange(b, range, range->var, range->from, range->to, range->step);
+        b.set(kSlot_ForClause_header);
+        loopconditions(b, range->whenGuard);
+    }
+    else
+    {
+        AstStatForIn* in = loop->as<AstStatForIn>();
+        forin(b, in, in->vars, in->destructure, in->values);
+        b.set(kSlot_ForClause_header);
+        loopconditions(b, in->whenGuard);
+    }
+    b.set(kSlot_ForClause_conditions);
+}
+
+static void fillclauses(Builder& b, const void* data, size_t count)
+{
+    AstStat* loop = static_cast<AstStat*>(const_cast<void*>(data));
+    for (size_t i = 0; i < count && loop; ++i, loop = nextclause(loop))
+    {
+        pushforclause(b, loop);
+        b.append();
+    }
+}
+
+void clauses(Builder& b, AstExprTableComprehension*, AstStat* loop, unsigned int count)
+{
+    b.lazy(loop, count, fillclauses, kClass_ForClause, false);
+}
+
+// Collects the exits that end a `do` expression: not those of a nested `do` expression or function, and not a
+// `break` or `continue` of a loop inside it
+struct ExitCollector : AstVisitor
+{
+    std::vector<AstStat*> exits;
+    int loops = 0;
+
+    bool visit(AstExprFunction*) override
+    {
+        return false;
+    }
+
+    bool visit(AstExprDo* node) override
+    {
+        // the shorthand `x or return v` leaves the enclosing `do` too
+        return node->shorthand;
+    }
+
+    bool visit(AstStatGive* node) override
+    {
+        exits.push_back(node);
+        return true;
+    }
+
+    bool visit(AstStatReturn* node) override
+    {
+        exits.push_back(node);
+        return true;
+    }
+
+    bool visit(AstStatBreak* node) override
+    {
+        if (loops == 0)
+            exits.push_back(node);
+        return false;
+    }
+
+    bool visit(AstStatContinue* node) override
+    {
+        if (loops == 0)
+            exits.push_back(node);
+        return false;
+    }
+
+    template<typename Loop>
+    bool visitloop(Loop* node)
+    {
+        loops++;
+        node->body->visit(this);
+        loops--;
+        return false;
+    }
+
+    bool visit(AstStatWhile* node) override
+    {
+        if (node->condition)
+            node->condition->visit(this);
+        return visitloop(node);
+    }
+
+    bool visit(AstStatRepeat* node) override
+    {
+        return visitloop(node);
+    }
+
+    bool visit(AstStatFor* node) override
+    {
+        return visitloop(node);
+    }
+
+    bool visit(AstStatForIn* node) override
+    {
+        return visitloop(node);
+    }
+};
+
+// The object of a method's `self` when it was built from the C++ node, pushing its Document, or NULL
+static const void* methodorigin(lua_State* L)
+{
+    if (lua_gettop(L) < 1 || !ttisobject(L->base))
+        luaL_error(L, "expected a node as 'self'");
+
+    LuauObject* self = objectvalue(L->base);
+    const TValue* origin = &luaR_members(self)[kOriginSlot];
+    const TValue* document = &luaR_members(self)[kDocumentSlot];
+    if (!ttislightuserdata(origin) || !ttisobject(document))
+        return nullptr;
+
+    pushtvalue(L, document);
+    return pvalue(origin);
+}
+
+int doexpr_exits(lua_State* L)
+{
+    const void* origin = methodorigin(L);
+    lua_newtable(L);
+    if (!origin)
+        return 1;
+
+    Builder b(L, -2);
+    ExitCollector collector;
+    static_cast<AstExprDo*>(const_cast<void*>(origin))->body->visit(&collector);
+    for (size_t i = 0; i < collector.exits.size(); ++i)
+    {
+        pushValue(b, static_cast<AstNode*>(collector.exits[i]));
+        lua_rawseti(L, -2, int(i + 1));
+    }
+    return 1;
+}
+
+int placement_has(lua_State* L)
+{
+    if (lua_gettop(L) < 1 || !ttisobject(L->base))
+        luaL_error(L, "expected a Placement as 'self'");
+
+    const char* word = luaL_checkstring(L, 2);
+    const TValue* words = &luaR_members(objectvalue(L->base))[kSlot_Placement_words];
+    bool found = false;
+    if (ttistable(words))
+    {
+        pushtvalue(L, words);
+        int count = lua_objlen(L, -1);
+        for (int i = 1; i <= count && !found; ++i)
+        {
+            lua_rawgeti(L, -1, i);
+            found = lua_isstring(L, -1) && strcmp(lua_tostring(L, -1), word) == 0;
+            lua_pop(L, 1);
+        }
+    }
+    lua_pushboolean(L, found);
+    return 1;
+}
+
+/*
+** Classes and traits
+*/
+
+static void fillclassparams(Builder& b, const void* data, size_t)
+{
+    const AstClassPrimaryConstructor* constructor = static_cast<const AstClassPrimaryConstructor*>(data);
+    for (size_t i = 0; i < constructor->args.size; ++i)
+    {
+        const AstClassPrimaryConstructorParamQualifiers* qualifiers =
+            i < constructor->argsQualifiers.size ? &constructor->argsQualifiers.data[i] : nullptr;
+        pushparam(b, constructor->args, constructor->argsDefaults, i, qualifiers);
+        b.append();
+    }
+}
+
+void classparams(Builder& b, AstClassPrimaryConstructor* constructor)
+{
+    if (constructor)
+        b.lazy(constructor, constructor->args.size, fillclassparams, kClass_Param, false);
+    else
+        lua_pushnil(b.L);
+}
+
+void constructoraccess(Builder& b, AstClassPrimaryConstructor* constructor)
+{
+    if (!constructor)
+        lua_pushnil(b.L);
+    else
+        lua_pushstring(b.L, accessname(constructor->visibility, constructor->qualifierLocation.has_value()));
+}
+
+void traitrefs(Builder& b, const AstArray<AstClassTraitRef>& refs)
+{
+    b.list(refs, kClass_TraitRef, true);
+}
+
+void traitargs(Builder& b, const AstArray<AstExpr*>& args, bool hasArgs)
+{
+    if (hasArgs)
+        b.list(args, kTrait_Expr, false);
+    else
+        lua_pushnil(b.L);
+}
+
+// What a member and its placement share, for the builders below
+struct MemberParts
+{
+    AstClassMemberVisibility visibility;
+    const std::optional<Location>& qualifierLocation;
+    AstExpr* qualifiedTrait;
+    AstClassMemberPlacement placement;
+    const AstClassInheritPattern* inheritPattern;
+    const std::optional<Location>& placementLocation;
+    const std::optional<Location>& scopedLocation;
+    Location nameLocation;
+    uint8_t bits;
+};
+
+static const char* placementspelling(const MemberParts& parts)
+{
+    if (parts.inheritPattern)
+        return "inherit";
+
+    switch (parts.placement)
+    {
+    case AstClassMemberPlacement::Shared:
+        return "shared";
+    case AstClassMemberPlacement::Static:
+        return "static";
+    case AstClassMemberPlacement::TraitOnly:
+        return "own";
+    case AstClassMemberPlacement::Default:
+        break;
+    }
+    return nullptr;
+}
+
+// Pushes the words of a placement: `inherit(...)`'s as written, a keyword's or the default's from its bits
+static void pushplacementwords(Builder& b, const MemberParts& parts)
+{
+    lua_newtable(b.L);
+    int count = 0;
+    if (parts.inheritPattern)
+    {
+        for (const AstClassInheritWordAt& word : parts.inheritPattern->words)
+        {
+            lua_pushstring(b.L, toString(word.word));
+            lua_rawseti(b.L, -2, ++count);
+        }
+        return;
+    }
+
+    static const AstClassInheritWord kOrder[] = {
+        AstClassInherit_Own,
+        AstClassInherit_Classes,
+        AstClassInherit_Objects,
+        AstClassInherit_Traits,
+    };
+    for (AstClassInheritWord word : kOrder)
+    {
+        if ((parts.bits & word) == 0)
+            continue;
+
+        lua_pushstring(b.L, toString(word));
+        lua_rawseti(b.L, -2, ++count);
+    }
+}
+
+static void pushplacement(Builder& b, const void* member, const MemberParts& parts)
+{
+    const void* key = sidekey(member, 1);
+    if (b.reuse(key))
+        return;
+
+    // A member that writes no placement has the default, which has no source: an empty location at the member's name
+    Location location(parts.nameLocation.begin, parts.nameLocation.begin);
+    if (parts.inheritPattern)
+        location = parts.inheritPattern->location;
+    else if (parts.placementLocation)
+        location = *parts.placementLocation;
+
+    b.begin(kClass_Placement, key, location);
+    setstring(b, kSlot_Placement_spelling, placementspelling(parts));
+    pushplacementwords(b, parts);
+    b.set(kSlot_Placement_words);
+}
+
+// Sets the fields every member has, at the slots of `Class`'s fields that share their names
+template<int Name, int Access, int Qualifier, int Placement, int Scoped>
+static void setmemberparts(Builder& b, const void* member, AstName name, const MemberParts& parts)
+{
+    setfield(b, Name, name);
+    setstring(b, Access, accessname(parts.visibility, parts.qualifierLocation.has_value()));
+    setfield(b, Qualifier, static_cast<AstNode*>(parts.qualifiedTrait));
+    pushplacement(b, member, parts);
+    b.set(Placement);
+    setbool(b, Scoped, parts.scopedLocation.has_value());
+}
+
+static const char* implementer(AstClassExpectTarget target)
+{
+    switch (target)
+    {
+    case AstClassExpectTarget::Class:
+        return "class";
+    case AstClassExpectTarget::Trait:
+        return "trait";
+    case AstClassExpectTarget::Any:
+        break;
+    }
+    return nullptr;
+}
+
+static void pushproperty(Builder& b, const AstClassMember* member, const AstClassProperty& property)
+{
+    MemberParts parts{
+        property.visibility,
+        property.qualifierLocation,
+        property.qualifiedTrait,
+        property.placement,
+        property.inheritPattern,
+        property.placementLocation,
+        property.scopedLocation,
+        property.nameLocation,
+        classPlacementBits(property),
+    };
+
+    if (property.expectLocation)
+    {
+        b.begin(kClass_ExpectedField, member, memberlocation(*member));
+        setmemberparts<
+            kSlot_ExpectedField_name,
+            kSlot_ExpectedField_access,
+            kSlot_ExpectedField_qualifier,
+            kSlot_ExpectedField_placement,
+            kSlot_ExpectedField_isscoped>(b, member, property.name, parts);
+        setstring(b, kSlot_ExpectedField_implementer, implementer(property.expectTarget));
+        setfield(b, kSlot_ExpectedField_annotation, static_cast<AstNode*>(property.ty));
+        setbool(b, kSlot_ExpectedField_isconst, property.isConst);
+        return;
+    }
+
+    b.begin(kClass_Field, member, memberlocation(*member));
+    setmemberparts<kSlot_Field_name, kSlot_Field_access, kSlot_Field_qualifier, kSlot_Field_placement, kSlot_Field_isscoped>(
+        b, member, property.name, parts
+    );
+    setfield(b, kSlot_Field_annotation, static_cast<AstNode*>(property.ty));
+    setfield(b, kSlot_Field_default, static_cast<AstNode*>(property.defaultValue));
+    setbool(b, kSlot_Field_isconst, property.isConst);
+    setbool(b, kSlot_Field_isfinal, property.finalLocation.has_value());
+    b.list(property.attributes, kClass_Attribute, true);
+    b.set(kSlot_Field_attributes);
+}
+
+// The receiver a member function takes: none, `self` or `Self`
+enum class Receiver
+{
+    None,
+    Self,
+    Class,
+};
+
+static Receiver receiverof(const AstExprFunction* function)
+{
+    if (function->args.size == 0 || !function->args.data[0]->name.value)
+        return Receiver::None;
+
+    const char* name = function->args.data[0]->name.value;
+    if (strcmp(name, "self") == 0)
+        return Receiver::Self;
+    if (strcmp(name, "Self") == 0)
+        return Receiver::Class;
+    return Receiver::None;
+}
+
+// Sets an expected function's signature fields, at the slots `Slots` names
+template<int Implementer, int Optional, int Generics, int Params, int Vararg, int Returns, int Attributes>
+static void setsignature(Builder& b, const AstClassMethod& method)
+{
+    AstExprFunction* function = method.function;
+    setstring(b, Implementer, implementer(method.expectTarget));
+    setbool(b, Optional, method.isOptional);
+    generics(b, function->generics, function->genericPacks);
+    b.set(Generics);
+    params(b, function, function->args, function->argsDefaults);
+    b.set(Params);
+    vararg(b, function, function->vararg, function->varargAnnotation);
+    b.set(Vararg);
+    returns(b, function->returnAnnotation);
+    b.set(Returns);
+    b.list(function->attributes, kClass_Attribute, true);
+    b.set(Attributes);
+}
+
+#define LUWU_SIGNATURE_SLOTS(Class) \
+    kSlot_##Class##_implementer, kSlot_##Class##_isoptional, kSlot_##Class##_generics, kSlot_##Class##_params, kSlot_##Class##_vararg, \
+        kSlot_##Class##_returns, kSlot_##Class##_attributes
+#define LUWU_MEMBER_SLOTS(Class) \
+    kSlot_##Class##_name, kSlot_##Class##_access, kSlot_##Class##_qualifier, kSlot_##Class##_placement, kSlot_##Class##_isscoped
+
+static void pushexpectedmethod(Builder& b, const AstClassMember* member, const AstClassMethod& method, const MemberParts& parts)
+{
+    Location location = memberlocation(*member);
+    switch (receiverof(method.function))
+    {
+    case Receiver::None:
+        b.begin(kClass_ExpectedClassFunction, member, location);
+        setmemberparts<LUWU_MEMBER_SLOTS(ExpectedClassFunction)>(b, member, method.functionName, parts);
+        setsignature<LUWU_SIGNATURE_SLOTS(ExpectedClassFunction)>(b, method);
+        break;
+    case Receiver::Self:
+        b.begin(kClass_ExpectedMethod, member, location);
+        setmemberparts<LUWU_MEMBER_SLOTS(ExpectedMethod)>(b, member, method.functionName, parts);
+        setsignature<LUWU_SIGNATURE_SLOTS(ExpectedMethod)>(b, method);
+        setfield(b, kSlot_ExpectedMethod_self, static_cast<const AstLocal*>(method.function->args.data[0]));
+        break;
+    case Receiver::Class:
+        b.begin(kClass_ExpectedSelfMethod, member, location);
+        setmemberparts<LUWU_MEMBER_SLOTS(ExpectedSelfMethod)>(b, member, method.functionName, parts);
+        setsignature<LUWU_SIGNATURE_SLOTS(ExpectedSelfMethod)>(b, method);
+        setfield(b, kSlot_ExpectedSelfMethod_self, static_cast<const AstLocal*>(method.function->args.data[0]));
+        break;
+    }
+}
+
+static void pushmethod(Builder& b, const AstClassMember* member, const AstClassMethod& method)
+{
+    MemberParts parts{
+        method.visibility,
+        method.qualifierLocation,
+        method.qualifiedTrait,
+        method.placement,
+        method.inheritPattern,
+        method.placementLocation,
+        method.scopedLocation,
+        method.nameLocation,
+        classPlacementBits(method),
+    };
+    if (method.expectLocation)
+    {
+        pushexpectedmethod(b, member, method, parts);
+        return;
+    }
+
+    Location location = memberlocation(*member);
+    switch (receiverof(method.function))
+    {
+    case Receiver::None:
+        b.begin(kClass_ClassFunction, member, location);
+        setmemberparts<LUWU_MEMBER_SLOTS(ClassFunction)>(b, member, method.functionName, parts);
+        setfield(b, kSlot_ClassFunction_func, static_cast<AstNode*>(method.function));
+        setbool(b, kSlot_ClassFunction_isfinal, method.finalLocation.has_value());
+        break;
+    case Receiver::Self:
+        b.begin(kClass_Method, member, location);
+        setmemberparts<LUWU_MEMBER_SLOTS(Method)>(b, member, method.functionName, parts);
+        setfield(b, kSlot_Method_func, static_cast<AstNode*>(method.function));
+        setbool(b, kSlot_Method_isfinal, method.finalLocation.has_value());
+        break;
+    case Receiver::Class:
+        b.begin(kClass_SelfMethod, member, location);
+        setmemberparts<LUWU_MEMBER_SLOTS(SelfMethod)>(b, member, method.functionName, parts);
+        setfield(b, kSlot_SelfMethod_func, static_cast<AstNode*>(method.function));
+        setbool(b, kSlot_SelfMethod_isfinal, method.finalLocation.has_value());
+        break;
+    }
+}
+
+#undef LUWU_SIGNATURE_SLOTS
+#undef LUWU_MEMBER_SLOTS
+
+Location memberlocation(const AstClassMember& member)
+{
+    if (const AstClassProperty* property = member.get_if<AstClassProperty>())
+    {
+        Position begin = property->nameLocation.begin;
+        for (const std::optional<Location>& written :
+             {property->expectLocation, property->qualifierLocation, property->finalLocation, property->placementLocation,
+              property->scopedLocation, property->constLocation})
+        {
+            if (written && written->begin < begin)
+                begin = written->begin;
+        }
+        if (property->inheritPattern && property->inheritPattern->location.begin < begin)
+            begin = property->inheritPattern->location.begin;
+
+        Location end = property->defaultValue ? property->defaultValue->location : property->ty ? property->ty->location : property->nameLocation;
+        return Location(begin, end.end);
+    }
+
+    const AstClassMethod* method = member.get_if<AstClassMethod>();
+    Position begin = method->keywordLocation.begin;
+    for (const std::optional<Location>& written :
+         {method->expectLocation, method->qualifierLocation, method->finalLocation, method->placementLocation, method->scopedLocation})
+    {
+        if (written && written->begin < begin)
+            begin = written->begin;
+    }
+    if (method->inheritPattern && method->inheritPattern->location.begin < begin)
+        begin = method->inheritPattern->location.begin;
+    return Location(begin, method->function->location.end);
+}
+
+static void fillmembers(Builder& b, const void* data, size_t count)
+{
+    const AstClassMember* members = static_cast<const AstClassMember*>(data);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const AstClassMember* member = &members[i];
+        if (b.reuse(member))
+        {
+            b.append();
+            continue;
+        }
+
+        if (const AstClassProperty* property = member->get_if<AstClassProperty>())
+            pushproperty(b, member, *property);
+        else
+            pushmethod(b, member, *member->get_if<AstClassMethod>());
+        b.append();
+    }
+}
+
+void members(Builder& b, AstStatClass*, const AstArray<AstClassMember>& members)
+{
+    b.lazy(members.data, members.size, fillmembers, kTrait_MemberNode, false);
+}
+
+} // namespace AstLib
+} // namespace Luau

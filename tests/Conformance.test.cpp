@@ -5605,6 +5605,41 @@ TEST_CASE("AstLibrary")
     );
 }
 
+// Luwu ast library: every kind of node, the syntax of feature flags included
+TEST_CASE("AstLibrarySyntax")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuPoperators, true},
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuTableFunctionFields, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+    };
+
+    runConformance(
+        "ast_syntax.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
+        }
+    );
+}
+
 // Luwu try expressions: `try e case ...`, which needs match expressions and destructuring's patterns
 TEST_CASE("TryExpressionsWithCaseArms")
 {

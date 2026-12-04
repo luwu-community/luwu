@@ -1,5 +1,6 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "AstLibrary.h"
+#include "AstShapes.h"
 
 #include "luaast.h"
 
@@ -227,14 +228,24 @@ struct TargetCollector : AstVisitor
 
     bool visit(AstStatBlock* block) override
     {
-        for (AstStat* stat : block->body)
+        for (size_t i = 0; i < block->body.size; ++i)
         {
             // A statement that's only a call is the call (the schema's `forwards`)
-            const void* key = stat;
+            AstStat* stat = block->body.data[i];
+            const void* key = statementkey(block->body, i);
+            if (!key)
+                continue;
             if (AstStatExpr* expr = stat->as<AstStatExpr>(); expr && expr->expr->is<AstExprCall>())
                 key = expr->expr;
             targets.push_back({key, stat->location});
         }
+        return true;
+    }
+
+    bool visit(AstStatClass* node) override
+    {
+        for (const AstClassMember& member : node->members)
+            targets.push_back({&member, memberlocation(member)});
         return true;
     }
 
@@ -1199,8 +1210,8 @@ static int stat_previous(lua_State* L)
     return stepsibling(L, "previous", -1);
 }
 
-// The trait methods the schema can name, by name
-static lua_CFunction traitmethod(const char* name)
+// The trait and class methods the schema can name, by name
+static lua_CFunction nodemethod(const char* name)
 {
     static const luaL_Reg kMethods[] = {
         {"location", node_location},
@@ -1213,6 +1224,8 @@ static lua_CFunction traitmethod(const char* name)
         {"dotted", expr_dotted},
         {"next", stat_next},
         {"previous", stat_previous},
+        {"exits", doexpr_exits},
+        {"has", placement_has},
     };
     for (const luaL_Reg& method : kMethods)
     {
@@ -1390,7 +1403,7 @@ static void addtraits(lua_State* L, LibraryState* library)
         std::vector<luaR_NativeMember> members;
         for (int m = 0; m < info.methodcount; ++m)
         {
-            lua_CFunction method = traitmethod(info.methods[m]);
+            lua_CFunction method = nodemethod(info.methods[m]);
             if (!method)
                 luaL_error(L, "the ast library has no method '%s' for trait '%s'", info.methods[m], info.name);
             members.push_back({info.methods[m], method, 0, NULL, false});
@@ -1414,6 +1427,13 @@ static void addnodeclasses(lua_State* L, LibraryState* library)
             {"holder", NULL, kPrivate, NULL, false},
         };
         members.insert(members.end(), info.fields, info.fields + info.fieldcount);
+        for (int m = 0; m < info.methodcount; ++m)
+        {
+            lua_CFunction method = nodemethod(info.methods[m]);
+            if (!method)
+                luaL_error(L, "the ast library has no method '%s' for class '%s'", info.methods[m], info.name);
+            members.push_back({info.methods[m], method, 0, NULL, false});
+        }
         LuauClass* classdef = luaR_newnativeclass(L, info.name, members.data(), int(members.size()), NULL);
         implementtraits(L, library, classdef, info.traits, info.traitcount);
         addclass(L, library, i, classdef);

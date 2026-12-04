@@ -110,6 +110,24 @@ export type BinaryOp = "add" | "sub" | "mul" | "div" | "floordiv" | "mod" | "pow
 
 export type UnaryOp = "not" | "minus" | "len"
 
+export type PropertyAccess = "read" | "write" | "readwrite"
+
+export type QuoteStyle = "double" | "single" | "long" | "none"
+
+export type IntegerMode = "int" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64"
+
+export type Access = "public" | "private" | "default"
+
+export type DestructureKind = "fields" | "positions" | "elements"
+
+export type MatchArmKind = "case" | "when" | "else"
+
+export type PlacementSpelling = "inherit" | "shared" | "static" | "own"
+
+export type PlacementWord = "own" | "classes" | "objects" | "traits"
+
+export type Implementer = "class" | "trait"
+
 --- Every syntax tree node.
 trait type Node
     --- nil when nothing is written above the node or after it on its last line
@@ -148,7 +166,7 @@ end
 trait type Type needs Node
 end
 
---- A list of types in an annotation: a function's returns or a variadic tail.
+--- Several types in an annotation: `(number, string)`, `...number` or `T...`.
 trait type TypePack needs Node
 end
 
@@ -156,8 +174,18 @@ end
 trait type ControlFlow needs Node
 end
 
---- `if` and `match`, as statements and as expressions.
+--- `if` and `match`, as statements and as expressions, and leave-first guards.
 trait type Branching needs ControlFlow
+end
+
+--- `while`, `repeat` and `for`.
+trait type Loop needs ControlFlow
+end
+
+--- Anything a condition chain decides: `if`, `elseif`, `while`, `for ... when` and match arms. Every one of them can take `when` links.
+trait type Guarded needs Node
+    --- the condition chain; nil only for a `for` or a match arm without one
+    public conditions: NodeList<Condition>?
 end
 
 --- A statement that declares names.
@@ -166,6 +194,7 @@ end
 
 --- `f(x)` and `obj:m(x)`. A call is written the same way as a statement and as an expression, so it's one class that implements both.
 trait type Invocation needs Stat, Expr
+    public args: NodeList<Expr>
 end
 
 --- A constant written in the source.
@@ -176,16 +205,65 @@ end
 trait type Exit needs Stat, Expr
 end
 
---- A list of statements: a chunk, a function's body or the body of a loop or branch.
-class type Block implements Stat
+--- What classes and traits share. `doc:query(ast.ClassLike)` finds both.
+trait type ClassLike needs Declaration
+    public binding: Binding
+    public isexported: boolean
+    public generics: NodeList<Generic>?
+    --- `class Point(x: number, y: number)`, `trait Healthed(hp = 100)`; nil without a parameter list
+    public params: NodeList<Param>?
+    --- the access written before the parameter list
+    public constructoraccess: Access?
+    public members: NodeList<MemberNode>
+    public attributes: NodeList<Attribute>?
+end
+
+--- What every class and trait member has. `qualifier` is the trait of a member written `function Json.encode(self)`.
+trait type MemberNode needs Node
+    public name: string
+    public access: Access
+    public qualifier: Expr?
+    public placement: Placement
+    --- a trait's `scoped` member, reached as `obj:Trait:name()`
+    public isscoped: boolean
+end
+
+--- A member a trait asks for with `expect`. Expected members have no value or body.
+trait type Expectation needs MemberNode
+    --- who may provide it: `expect class to implement` or `expect trait to implement`; nil for a bare `expect`
+    public implementer: Implementer?
+end
+
+--- An expected function's signature.
+trait type Signature needs Expectation
+    --- `front?(...)`: implementing classes may leave it out
+    public isoptional: boolean
+    public generics: NodeList<Generic>?
+    --- the parameters after the receiver
+    public params: NodeList<Param>
+    public vararg: Vararg?
+    public returns: Returns?
+    public attributes: NodeList<Attribute>?
+end
+
+--- The statements of a chunk, a function's body, or the body of a loop or branch.
+class type Block implements Node
     public body: NodeList<Stat>
+end
+
+--- `do ... end`
+class type DoStat implements Stat
+    public body: Block
 end
 
 --- Where a name is declared. Every use of the name points to this same object.
 class type Binding implements Node
     public name: string
     public annotation: Type?
+    public attributes: NodeList<Attribute>?
     public isconst: boolean
+    --- declared by `export name = value`
+    public isexported: boolean
     --- the binding with the same name this one hides
     public const shadows: Binding?
 end
@@ -198,23 +276,43 @@ class type Identifier implements Expr
     public const builtin: boolean
 end
 
---- `local a: number, b = f()`, `const c = 1`
+--- `@native`, `@deprecated("use g")`
+class type Attribute implements Node
+    public name: string
+    public args: NodeList<Expr>?
+end
+
+--- `local a: number, b = f()`, `const .{ x, y } = point`
 class type LocalDeclaration implements Declaration
+    --- every name it declares, those a destructuring pattern declares included, in source order
     public bindings: NodeList<Binding>
+    --- set for a destructuring declaration
+    public pattern: Destructure?
     public values: NodeList<Expr>
     public isconst: boolean
+    public isexported: boolean
+    public attributes: NodeList<Attribute>?
 end
 
 --- `a, t.x = 1, 2`
 class type Assignment implements Stat
     public targets: NodeList<Expr>
     public values: NodeList<Expr>
+    public attributes: NodeList<Attribute>?
 end
 
---- `local function f() end`
+--- `a += 1`
+class type CompoundAssignment implements Stat
+    public op: BinaryOp
+    public target: Expr
+    public value: Expr
+end
+
+--- `local function f() end`, `const function f() end`
 class type FunctionDeclaration implements Declaration
     public binding: Binding
     public func: Function
+    public isconst: boolean
 end
 
 --- `function f() end`, `function a.b:c() end`
@@ -224,32 +322,94 @@ class type FunctionAssignment implements Stat
     public func: Function
 end
 
---- `function(a, b) ... end`
+--- `type Name<T> = ...`, `export type Name = ...`
+class type TypeAlias implements Declaration
+    public name: string
+    public generics: NodeList<Generic>?
+    public value: Type
+    public isexported: boolean
+    public attributes: NodeList<Attribute>?
+end
+
+--- `type .{ A, B as C } = module`: type aliases for a module's exported types
+class type TypeDestructure implements Declaration
+    public module: string
+    --- one alias per name, `B as C` named `C`
+    public aliases: NodeList<TypeAlias>
+    public isexported: boolean
+end
+
+--- `type function name(t) ... end`
+class type TypeFunction implements Declaration
+    public name: string
+    public func: Function
+    public isexported: boolean
+end
+
+--- `function(a, b) ... end`, and the function of every function statement and member
 class type Function implements Expr
-    --- the receiver: `self` in `function a:b()` and methods
+    --- the receiver: `self` in `function a:b()` and methods, `Self` in self methods
     public const self: Binding?
-    public params: NodeList<Binding>
-    public isvariadic: boolean
+    --- the parameters after the receiver
+    public params: NodeList<Param>
+    public vararg: Vararg?
+    public returns: Returns?
+    --- the error hint after `!`: `function f(): T ! NotFound`
+    public raises: Type?
+    public generics: NodeList<Generic>?
+    public attributes: NodeList<Attribute>?
     public body: Block
 end
 
---- `f(x)`
+--- A function's or a class's parameter: its binding (with its annotation), default and access
+class type Param implements Node
+    public binding: Binding
+    public default: Expr?
+    --- on a class's primary constructor parameter; nil on a function's
+    public access: Access?
+    --- a class's `const` primary constructor parameter
+    public isconst: boolean
+end
+
+--- `...` in a parameter list, `...: T`
+class type Vararg implements Node
+    public annotation: TypePack?
+end
+
+--- `: (number, string)`, `: number` or `: ...number`
+class type Returns implements Node
+    public types: NodeList<Type>
+    --- the variadic tail, `...T` or a generic pack
+    public tail: TypePack?
+end
+
+--- `T` or `T...` in a generic list, with its default
+class type Generic implements Node
+    public name: string
+    public default: (Type | TypePack)?
+    public ispack: boolean
+end
+
+--- `f(x)`, `f<<T>>(x)`
 class type Call implements Invocation
     public callee: Expr
-    public args: NodeList<Expr>
+    --- explicit type arguments, types and type packs
+    public generics: NodeList<Node>?
 end
 
 --- `object:method(args)`
 class type MethodCall implements Invocation
     public object: Expr
     public method: string
-    public args: NodeList<Expr>
+    public generics: NodeList<Node>?
 end
 
---- `object.name`
+--- `object.name`, and `object:Trait.name` for a trait's member
 class type Property implements Expr
     public object: Expr
     public name: string
+    --- the trait in `object:Trait.name`
+    public qualifier: Expr?
     --- a member of a builtin library, like `string.startswith`
     public const builtin: boolean
 end
@@ -258,6 +418,12 @@ end
 class type Index implements Expr
     public object: Expr
     public index: Expr
+end
+
+--- `f<<T>>`, a function with explicit type arguments that isn't called
+class type Instantiate implements Expr
+    public expr: Expr
+    public generics: NodeList<Node>
 end
 
 --- `a + b`, `a == b`, `a and b`
@@ -278,18 +444,80 @@ class type Group implements Expr
     public expr: Expr
 end
 
---- `if a then ... elseif b then ... else ... end`
-class type IfStat implements Stat, Branching
-    public condition: Expr
-    public body: Block
-    --- a Block, or an IfStat for `elseif`
-    public elsebody: Stat?
+--- `expr :: Type`
+class type Cast implements Expr
+    public expr: Expr
+    public annotation: Type
 end
 
---- `while cond do ... end`
-class type WhileStat implements Stat, ControlFlow
-    public condition: Expr
+--- One link of a condition chain: `x > 1`, `when x > 1`, or `const x = f()`, which declares names and passes when the first one is truthy.
+class type Condition implements Node
+    public test: Expr | LocalDeclaration
+    --- written after `when`
+    public iswhen: boolean
+end
+
+--- `if a then ... elseif b then ... else ... end`
+class type IfStat implements Stat, Branching, Guarded
     public body: Block
+    public elseifs: NodeList<ElseIfStat>?
+    public elsebody: Block?
+end
+
+--- `elseif b then ...`
+class type ElseIfStat implements Guarded
+    public body: Block
+end
+
+--- `return x if cond`, `continue if cond`: an exit that runs when its conditions pass
+class type Guard implements Stat, Branching, Guarded
+    public stat: Exit
+end
+
+--- `if a then b elseif c then d else e`
+class type IfExpr implements Expr, Branching, Guarded
+    public value: Expr
+    public elseifs: NodeList<ElseIfExpr>?
+    public elsevalue: Expr
+end
+
+--- `elseif c then d`
+class type ElseIfExpr implements Guarded
+    public value: Expr
+end
+
+--- `while const x = next() when x > 0 do ... end`
+class type WhileStat implements Stat, Loop, Guarded
+    public body: Block
+end
+
+--- `repeat ... until cond`
+class type RepeatStat implements Stat, Loop
+    public body: Block
+    public condition: Expr
+end
+
+--- `for k, v in t when v do ... end`, `for i = 1, 10 do ... end`
+class type ForStat implements Stat, Loop, Guarded
+    public header: ForIn | ForRange
+    public body: Block
+end
+
+--- `k, v in t`, `_, .{ x, y } in points`
+class type ForIn implements Node
+    --- every name the header declares, those its patterns declare included, in source order
+    public bindings: NodeList<Binding>
+    --- the loop variables written as patterns
+    public patterns: NodeList<Destructure>?
+    public values: NodeList<Expr>
+end
+
+--- `i = 1, 10, 2`
+class type ForRange implements Node
+    public binding: Binding
+    public from: Expr
+    public to: Expr
+    public step: Expr?
 end
 
 --- `return a, b`
@@ -305,7 +533,7 @@ end
 class type Continue implements Exit
 end
 
---- An expression used as a statement other than a call, like Luwu's `x or continue`.
+--- An expression used as a statement other than a call, like Luwu's `x or continue`
 class type ExprStat implements Stat
     public expr: Expr
 end
@@ -320,15 +548,18 @@ class type TableItem implements Node
     --- nil for a list item; a String for `name = v`, any Expr for `[k] = v`
     public key: Expr?
     public value: Expr
+    public attributes: NodeList<Attribute>?
 end
 
---- `"text"`, `'text'` or `[[text]]`
+--- `"text"`, `'text'`, `[[text]]`, or a record key's name
 class type String implements Literal
     public value: string
+    public quotestyle: QuoteStyle
 end
 
 --- `` `hello {name}` ``
 class type InterpString implements Expr
+    --- the text around the expressions, one more than `exprs`
     public strings: { string }
     public exprs: NodeList<Expr>
 end
@@ -336,6 +567,15 @@ end
 --- `42`, `0x2a`, `1e3`
 class type Number implements Literal
     public value: number
+end
+
+--- An integer literal: `7int`, `255u8`
+class type Integer implements Literal
+    --- the literal as written, which keeps every bit of a 64-bit value
+    public text: string
+    --- the value as a number, which loses precision past 2^53
+    public value: number
+    public mode: IntegerMode
 end
 
 --- `true` or `false`
@@ -351,11 +591,407 @@ end
 class type Varargs implements Expr
 end
 
+--- A statement the parser couldn't read. `parts` holds what it could still read inside it.
+class type ErrorStat implements Stat
+    public parts: NodeList<Node>
+end
+
+--- An expression the parser couldn't read
+class type ErrorExpr implements Expr
+    public parts: NodeList<Expr>
+end
+
+--- A type annotation the parser couldn't read
+class type ErrorType implements Type
+    public parts: NodeList<Type>
+    --- nothing was written where a type goes
+    public ismissing: boolean
+end
+
+--- `declare name: Type`
+class type DeclareGlobal implements Declaration
+    public name: string
+    public annotation: Type
+end
+
+--- `declare function name(a: number): string`
+class type DeclareFunction implements Declaration
+    public name: string
+    public signature: FunctionType
+end
+
+--- `declare extern type Name extends Base with ... end`, a type an embedder defines
+class type DeclareExternType implements Declaration
+    public name: string
+    --- the type after `extends`
+    public base: string?
+    public generics: NodeList<Generic>?
+    public props: NodeList<TypeProperty>
+    public indexer: TypeIndexer?
+    public isexported: boolean
+end
+
 --- `number`, `Map<string, T>`, `module.Type`
 class type TypeReference implements Type
     public name: string
     --- the module in `module.Type`
     public prefix: string?
+    --- the type arguments, types and type packs
+    public generics: NodeList<Node>?
+end
+
+--- `{ name: string, [string]: number }`, and `{ T }` for an array
+class type TableType implements Type
+    public props: NodeList<TypeProperty>
+    public indexer: TypeIndexer?
+    --- written `{ T }`, which is `{ [number]: T }`
+    public isarray: boolean
+end
+
+--- `name: T`, `read name: T` in a table type, or an extern type's property or method
+class type TypeProperty implements Node
+    public name: string
+    public annotation: Type
+    public access: PropertyAccess
+    --- an extern type's `function name(self)`
+    public ismethod: boolean
+    public attributes: NodeList<Attribute>?
+end
+
+--- `[string]: number` in a table type
+class type TypeIndexer implements Node
+    public key: Type
+    public value: Type
+    public access: PropertyAccess
+    public attributes: NodeList<Attribute>?
+end
+
+--- `(a: number, string) -> boolean`
+class type FunctionType implements Type
+    public generics: NodeList<Generic>?
+    public params: NodeList<TypeParam>
+    --- the variadic tail of the parameters
+    public vararg: TypePack?
+    public returns: Returns
+    public raises: Type?
+    public attributes: NodeList<Attribute>?
+end
+
+--- `a: number` or `number` in a function type's parameters
+class type TypeParam implements Node
+    public name: string?
+    public annotation: Type
+end
+
+--- `A | B`, and `A | B?`
+class type UnionType implements Type
+    public types: NodeList<Type>
+    --- a `?` is written on the union
+    public isoptional: boolean
+end
+
+--- `T?`
+class type OptionalType implements Type
+    public annotation: Type
+end
+
+--- `A & B`
+class type IntersectionType implements Type
+    public types: NodeList<Type>
+end
+
+--- `typeof(expr)`
+class type TypeofType implements Type
+    public expr: Expr
+end
+
+--- `"text"`, `true` or `false` as a type
+class type SingletonType implements Type
+    public value: string | boolean
+end
+
+--- `(T)`
+class type GroupType implements Type
+    public annotation: Type
+end
+
+--- `(number, string)` or `(number, ...string)` where a pack goes
+class type TypeList implements TypePack
+    public types: NodeList<Type>
+    public tail: TypePack?
+end
+
+--- `...T`
+class type VariadicType implements TypePack
+    public annotation: Type
+end
+
+--- `T...`
+class type GenericPack implements TypePack
+    public name: string
+end
+
+--- `.{ x, y }`, `.(a, b)` or `.[a, b]`, and `p.{ x }` when the whole value is bound to a name too
+class type Destructure implements Node
+    --- the name the whole value is bound to: `p` in `p.{ x }`
+    public binding: Binding?
+    public kind: DestructureKind
+    public entries: NodeList<DestructureEntry>
+end
+
+--- `x`, `position as spawn`, `[key] as value` or a nested `left.{ value }` in a Destructure
+class type DestructureEntry implements Node
+    --- the field read; nil for a positional entry or a `[key]`
+    public field: string?
+    --- the `[key]` of `[key] as name`, or the position of `5 as name`
+    public key: Expr?
+    --- `key` is a position: `5 as name`
+    public isposition: boolean
+    --- the name it's bound to, or the nested pattern
+    public target: Binding | Destructure
+end
+
+--- `do ... give v`
+class type DoExpr implements Expr
+    public body: Block
+    --- the `give`, `return`, `break` and `continue` nodes that end this `do`, nested blocks included and nested
+    --- `do` expressions and functions left out
+    public function exits(self): { Exit }
+end
+
+--- `give v`, the value of a `do` expression, or `give [k] = v` in a comprehension's `do` item
+class type Give implements Exit
+    public value: Expr
+    --- the `[k]` of `give [k] = v`
+    public key: Expr?
+    --- the operator of `give [k] += v`
+    public op: BinaryOp?
+end
+
+--- `match` as a statement: its arms run blocks
+class type MatchStat implements Stat, Branching
+    --- the value, or the declaration of `match const x = v`
+    public subject: Expr | LocalDeclaration
+    public arms: NodeList<MatchStatArm>
+end
+
+--- `match` as an expression: its arms give values
+class type MatchExpr implements Expr, Branching
+    --- the value, or the declaration of `match const x = v`
+    public subject: Expr | LocalDeclaration
+    public arms: NodeList<MatchExprArm>
+    --- `match value ? case ...`: an ok value skips the arms and is the match's value
+    public skipsok: boolean
+end
+
+--- `case first is "a" when n > 2 then ...`, `when n == 1 then ...` or `else ...` in a statement
+class type MatchStatArm implements Guarded
+    public kind: MatchArmKind
+    --- `case is A | B`, and the name in `case n`; nil for `when` and `else` arms
+    public pattern: Pattern?
+    public body: Block
+end
+
+--- `case first is "a" when n > 2 then v`, `when n == 1 then v` or `else v` in an expression
+class type MatchExprArm implements Guarded
+    public kind: MatchArmKind
+    --- `case is A | B`, and the name in `case n`; nil for `when` and `else` arms
+    public pattern: Pattern?
+    public value: Expr
+end
+
+--- `x is A | B`, `x is not nil`
+class type Is implements Expr
+    public value: Expr
+    public pattern: Pattern
+    public negated: boolean
+end
+
+--- `x implements T | U`
+class type Implements implements Expr
+    public value: Expr
+    public traits: NodeList<Expr>
+    public negated: boolean
+end
+
+--- What can follow `is`, or `case`, or sit inside another pattern. Each part is set when the pattern has it, so `_ is NotFound(missing)` is one node.
+class type Pattern implements Node
+    --- the name the matched value is bound to: `user` in `user is "guest"`
+    public binding: Binding?
+    --- the class: `Cat` in `Cat(name)`, `geometry.Point` in `geometry.Point { x }`
+    public of: Expr?
+    --- a primitive tag: `string`, `vec`
+    public tag: string?
+    --- the parts read by position: `Cat(name, age)`, `.(a, b)`
+    public positions: NodeList<Pattern>?
+    --- the parts read by name: `Pod { x, y }`
+    public fields: NodeList<FieldPattern>?
+    --- `..` after the parts
+    public rest: boolean
+    --- the name in `.. as rest`
+    public restbinding: Binding?
+    --- a value the matched value must equal: `"guest"`, `3`, `nil`, `none`
+    public equals: Expr?
+    --- the alternatives of `A | B`
+    public either: NodeList<Pattern>?
+    --- the traits of `case x implements A | B`
+    public traits: NodeList<Expr>?
+end
+
+--- `x`, `x as name` or `x is P` inside `Pod { ... }`
+class type FieldPattern implements Node
+    --- nil for `[key] as name`
+    public field: string?
+    --- the `[key]` of `[key] as name`
+    public key: Expr?
+    public pattern: Pattern
+end
+
+--- `{ for _, row in grid for _, x in row when x > 0 give x * 2 }`
+class type Comprehension implements Expr
+    --- the `for` clauses, outermost first
+    public clauses: NodeList<ForClause>
+    public item: ComprehensionItem
+end
+
+--- One `for ... when ...` clause of a comprehension
+class type ForClause implements Guarded
+    public header: ForIn | ForRange
+end
+
+--- `give v`, `give [k] = v`, `give [k] += v` or a `do` block that gives, at the end of a comprehension
+class type ComprehensionItem implements Node
+    public key: Expr?
+    --- a DoExpr for a `do` item
+    public value: Expr
+    --- the operator of `give [k] += v`
+    public op: BinaryOp?
+end
+
+--- `x?`: true when `x` is ok, or a step of a chain, `a?.b`, that skips the rest of the chain when it isn't
+class type OkTest implements Expr
+    public expr: Expr
+    --- written before the `.`, `:` or `[` of a chain step
+    public ischainstep: boolean
+end
+
+--- `left ? right`: `left` when it's ok, `right` otherwise
+class type OkCoalesce implements Expr
+    public left: Expr
+    public right: Expr
+end
+
+--- `target ?= value`: assigns when `target` isn't ok
+class type OkAssignment implements Stat
+    public target: Expr
+    public value: Expr
+end
+
+--- `target <+ a, b`
+class type Push implements Stat
+    public target: Expr
+    public values: NodeList<Expr>
+end
+
+--- `<-container`
+class type Pop implements Expr
+    public container: Expr
+end
+
+--- `class Name ... end`
+class type Class implements ClassLike
+    public implemented: NodeList<TraitRef>?
+    --- the `Base` of upstream Luau's `extends Base`, which Luwu rejects: only ever set in an `Err` document
+    public const base: Expr?
+    --- upstream Luau's `open class`, which Luwu rejects
+    public isopen: boolean
+end
+
+--- `trait Name ... end`
+class type Trait implements ClassLike
+    public needed: NodeList<TraitRef>?
+end
+
+--- `Health(150)` in `implements Health(150)`, or `Iterable<T>` in `needs Iterable<T>`
+class type TraitRef implements Node
+    public of: Expr
+    --- the trait's parameters; nil without parentheses
+    public args: NodeList<Expr>?
+    public generics: NodeList<Node>?
+end
+
+--- Which values have a member: the class or trait it's declared in (`own`), implementing classes' values (`classes`), their objects (`objects`) and traits that need this one (`traits`). A member that writes none has the language's default, and `source()` gives "".
+class type Placement implements Node
+    --- how it's written; nil when the member writes none
+    public spelling: PlacementSpelling?
+    --- the readers, `inherit(...)`'s in the order written, a keyword's expanded
+    public words: { PlacementWord }
+    --- whether `word` is one of the placement's readers
+    public function has(self, word: PlacementWord): boolean
+end
+
+--- `name: string`, `hp = 100`
+class type Field implements MemberNode
+    public annotation: Type?
+    public default: Expr?
+    public isconst: boolean
+    --- a trait's `final name = value`, which only the trait sets
+    public isfinal: boolean
+    public attributes: NodeList<Attribute>?
+end
+
+--- `function with_capacity(n: number)`: no receiver
+class type ClassFunction implements MemberNode
+    public func: Function
+    --- a trait's `final function`, which no implementing class may override
+    public isfinal: boolean
+end
+
+--- `function push(self, value: T)`
+class type Method implements MemberNode
+    --- its `self` is the `self` binding
+    public func: Function
+    public isfinal: boolean
+end
+
+--- `function make(Self)`: called on the class value, `Button:make()`
+class type SelfMethod implements MemberNode
+    --- its `self` is the `Self` binding
+    public func: Function
+    public isfinal: boolean
+end
+
+--- `expect name: string`
+class type ExpectedField implements Expectation
+    public annotation: Type?
+    public isconst: boolean
+end
+
+--- `expect function from(text: string): Self`
+class type ExpectedClassFunction implements Signature
+end
+
+--- `expect function render(self): string`
+class type ExpectedMethod implements Signature
+    public const self: Binding
+end
+
+--- `expect function make(Self): Self`
+class type ExpectedSelfMethod implements Signature
+    --- the `Self` binding
+    public const self: Binding
+end
+
+--- `declare class Name ... end` or `class type Name ... end`: a class's shape without its implementation
+class type DeclareClass implements Declaration
+    public declared: Class | Trait
+    --- `declare class`, which declares a global holding the class too
+    public hasvalue: boolean
+end
+
+--- `try f()`: the call's result as an `Ok`, or what it raised as an `Err`
+class type Try implements Expr
+    public expr: Expr
 end
 
 declare ast: {
@@ -373,27 +1009,54 @@ declare ast: {
     TypePack: trait<TypePack>,
     ControlFlow: trait<ControlFlow>,
     Branching: trait<Branching>,
+    Loop: trait<Loop>,
+    Guarded: trait<Guarded>,
     Declaration: trait<Declaration>,
     Invocation: trait<Invocation>,
     Literal: trait<Literal>,
     Exit: trait<Exit>,
+    ClassLike: trait<ClassLike>,
+    MemberNode: trait<MemberNode>,
+    Expectation: trait<Expectation>,
+    Signature: trait<Signature>,
     Block: class<Block>,
+    DoStat: class<DoStat>,
     Binding: class<Binding>,
     Identifier: class<Identifier>,
+    Attribute: class<Attribute>,
     LocalDeclaration: class<LocalDeclaration>,
     Assignment: class<Assignment>,
+    CompoundAssignment: class<CompoundAssignment>,
     FunctionDeclaration: class<FunctionDeclaration>,
     FunctionAssignment: class<FunctionAssignment>,
+    TypeAlias: class<TypeAlias>,
+    TypeDestructure: class<TypeDestructure>,
+    TypeFunction: class<TypeFunction>,
     Function: class<Function>,
+    Param: class<Param>,
+    Vararg: class<Vararg>,
+    Returns: class<Returns>,
+    Generic: class<Generic>,
     Call: class<Call>,
     MethodCall: class<MethodCall>,
     Property: class<Property>,
     Index: class<Index>,
+    Instantiate: class<Instantiate>,
     Binary: class<Binary>,
     Unary: class<Unary>,
     Group: class<Group>,
+    Cast: class<Cast>,
+    Condition: class<Condition>,
     IfStat: class<IfStat>,
+    ElseIfStat: class<ElseIfStat>,
+    Guard: class<Guard>,
+    IfExpr: class<IfExpr>,
+    ElseIfExpr: class<ElseIfExpr>,
     WhileStat: class<WhileStat>,
+    RepeatStat: class<RepeatStat>,
+    ForStat: class<ForStat>,
+    ForIn: class<ForIn>,
+    ForRange: class<ForRange>,
     Return: class<Return>,
     Break: class<Break>,
     Continue: class<Continue>,
@@ -403,10 +1066,65 @@ declare ast: {
     String: class<String>,
     InterpString: class<InterpString>,
     Number: class<Number>,
+    Integer: class<Integer>,
     Boolean: class<Boolean>,
     Nil: class<Nil>,
     Varargs: class<Varargs>,
+    ErrorStat: class<ErrorStat>,
+    ErrorExpr: class<ErrorExpr>,
+    ErrorType: class<ErrorType>,
+    DeclareGlobal: class<DeclareGlobal>,
+    DeclareFunction: class<DeclareFunction>,
+    DeclareExternType: class<DeclareExternType>,
     TypeReference: class<TypeReference>,
+    TableType: class<TableType>,
+    TypeProperty: class<TypeProperty>,
+    TypeIndexer: class<TypeIndexer>,
+    FunctionType: class<FunctionType>,
+    TypeParam: class<TypeParam>,
+    UnionType: class<UnionType>,
+    OptionalType: class<OptionalType>,
+    IntersectionType: class<IntersectionType>,
+    TypeofType: class<TypeofType>,
+    SingletonType: class<SingletonType>,
+    GroupType: class<GroupType>,
+    TypeList: class<TypeList>,
+    VariadicType: class<VariadicType>,
+    GenericPack: class<GenericPack>,
+    Destructure: class<Destructure>,
+    DestructureEntry: class<DestructureEntry>,
+    DoExpr: class<DoExpr>,
+    Give: class<Give>,
+    MatchStat: class<MatchStat>,
+    MatchExpr: class<MatchExpr>,
+    MatchStatArm: class<MatchStatArm>,
+    MatchExprArm: class<MatchExprArm>,
+    Is: class<Is>,
+    Implements: class<Implements>,
+    Pattern: class<Pattern>,
+    FieldPattern: class<FieldPattern>,
+    Comprehension: class<Comprehension>,
+    ForClause: class<ForClause>,
+    ComprehensionItem: class<ComprehensionItem>,
+    OkTest: class<OkTest>,
+    OkCoalesce: class<OkCoalesce>,
+    OkAssignment: class<OkAssignment>,
+    Push: class<Push>,
+    Pop: class<Pop>,
+    Class: class<Class>,
+    Trait: class<Trait>,
+    TraitRef: class<TraitRef>,
+    Placement: class<Placement>,
+    Field: class<Field>,
+    ClassFunction: class<ClassFunction>,
+    Method: class<Method>,
+    SelfMethod: class<SelfMethod>,
+    ExpectedField: class<ExpectedField>,
+    ExpectedClassFunction: class<ExpectedClassFunction>,
+    ExpectedMethod: class<ExpectedMethod>,
+    ExpectedSelfMethod: class<ExpectedSelfMethod>,
+    DeclareClass: class<DeclareClass>,
+    Try: class<Try>,
 }
 )BUILTIN_SRC";
 
