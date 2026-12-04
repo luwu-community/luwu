@@ -78,6 +78,11 @@ static const size_t kLabelSourceLength = 40;
 struct LibraryState
 {
     std::vector<LuauClass*> classes;
+    // the classes with reference fields (kReferenceSlots), each with one bit per such slot. There are only a few, so a
+    // scan is cheaper than a hash lookup on every field the builder sets.
+    std::vector<std::pair<const LuauClass*, uint64_t>> references;
+    // for each class, the RTTI indices of the C++ node classes that can give objects of it (listProducers)
+    std::vector<std::vector<int>> producers;
     // the generated classes the methods name, or -1 when the schema has none by that name
     ClassId identifier = -1;
     ClassId property = -1;
@@ -146,6 +151,17 @@ static bool isnodelist(LibraryState* library, const TValue* value)
 
 // The parse a node, NodeList, Comment or SyntaxError came from, through the Document object in its `slot`, or NULL for
 // one Luwu code made
+// Whether field `slot` of objects of `classdef` points to a node declared elsewhere instead of holding a child
+static bool isreference(LibraryState* library, const LuauClass* classdef, uint32_t slot)
+{
+    for (const auto& [candidate, slots] : library->references)
+    {
+        if (candidate == classdef)
+            return slot < 64 && (slots & (uint64_t(1) << slot)) != 0;
+    }
+    return false;
+}
+
 static DocumentState* documentstate(LuauObject* object, int slot)
 {
     const TValue* document = member(object, slot);
@@ -494,7 +510,8 @@ static void setparent(lua_State* L, LibraryState* library, const TValue* value, 
 void Builder::set(int slot)
 {
     LuauObject* object = objectvalue(L->top - 2);
-    setparent(L, library, L->top - 1, object);
+    if (!isreference(library, object->lclass, uint32_t(slot)))
+        setparent(L, library, L->top - 1, object);
     setmember(L, object, slot, L->top - 1);
     lua_pop(L, 1);
 }
@@ -794,6 +811,9 @@ static bool holds(LibraryState* library, LuauObject* holder, const TValue* value
 {
     for (uint32_t slot = kFirstFieldSlot; slot < holder->numberofmembers; ++slot)
     {
+        if (isreference(library, holder->lclass, slot))
+            continue;
+
         const TValue* field = member(holder, int(slot));
         if (luaO_rawequalObj(field, value))
             return true;
@@ -818,9 +838,8 @@ static bool holds(LibraryState* library, LuauObject* holder, const TValue* value
     return false;
 }
 
-// The node that holds `node`: the one it was built under, when that one still holds it. Luwu ast library: a node moved
-// by an edit gives nil until the library can search the tree for its new place.
-static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* node)
+// The node recorded as holding `node`, when it still holds it
+static LuauObject* confirmedparent(lua_State* L, LibraryState* library, LuauObject* node)
 {
     const TValue* parent = member(node, kParentSlot);
     if (!ttisobject(parent))
@@ -829,6 +848,85 @@ static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* nod
     TValue self;
     setobjectvalue(L, &self, node);
     return holds(library, objectvalue(parent), &self, NULL, NULL) ? objectvalue(parent) : NULL;
+}
+
+static bool contains(const Location& outer, const Location& inner)
+{
+    return !(inner.begin < outer.begin) && !(outer.end < inner.end);
+}
+
+// Walks down from `from` to `target`, building the objects on the way, and gives whether it reached it. With `where`,
+// it only enters children whose location holds it. Building a child records what holds it (Builder::set,
+// Builder::append), so once this reaches the target, the target's holder is set.
+static bool descend(lua_State* L, LibraryState* library, LuauObject* from, LuauObject* target, const Location* where)
+{
+    for (uint32_t slot = kFirstFieldSlot; slot < from->lclass->numberofinstancemembers; ++slot)
+    {
+        if (isreference(library, from->lclass, slot))
+            continue;
+
+        TValue field;
+        setobj(L, &field, member(from, int(slot)));
+        if (isnodelist(library, &field))
+        {
+            LuauObject* list = objectvalue(&field);
+            readylist(L, list);
+            for (uint32_t i = 0;; ++i)
+            {
+                LuauStorage* storage = luaR_storage(list);
+                if (!storage || i >= storage->count)
+                    break;
+                TValue entry;
+                luaR_storageread(storage, i, &entry);
+                if (!isnode(library, &entry))
+                    continue;
+                if (objectvalue(&entry) == target)
+                    return true;
+                const Location* location = locationof(objectvalue(&entry), kDocumentSlot, kOriginSlot);
+                bool enters = !where || !location || contains(*location, *where);
+                if (enters && descend(L, library, objectvalue(&entry), target, where))
+                    return true;
+            }
+            continue;
+        }
+        if (!isnode(library, &field))
+            continue;
+
+        LuauObject* child = objectvalue(&field);
+        if (child == target)
+            return true;
+        const Location* location = locationof(child, kDocumentSlot, kOriginSlot);
+        bool enters = !where || !location || contains(*location, *where);
+        if (enters && descend(L, library, child, target, where))
+            return true;
+    }
+    return false;
+}
+
+// The node that holds `node`. When nothing holds it yet, because it was reached some other way than through its parent
+// (`uses()`, `declaration()`) or an edit moved it, its document's tree is walked down to it, building only the objects
+// whose location holds it, and then the whole tree when its locations don't lead there.
+static LuauObject* parentof(lua_State* L, LibraryState* library, LuauObject* node)
+{
+    if (LuauObject* parent = confirmedparent(L, library, node))
+        return parent;
+
+    const TValue* documentvalue = member(node, kDocumentSlot);
+    if (!ttisobject(documentvalue))
+        return NULL;
+
+    const TValue* root = member(objectvalue(documentvalue), kDocRootSlot);
+    if (!ttisobject(root) || objectvalue(root) == node)
+        return NULL;
+
+    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
+    const Location* where = locationof(node, kDocumentSlot, kOriginSlot);
+    Location target = where ? *where : Location();
+    if (where && descend(L, library, objectvalue(root), node, &target))
+        return confirmedparent(L, library, node);
+
+    descend(L, library, objectvalue(root), node, NULL);
+    return confirmedparent(L, library, node);
 }
 
 static int node_parent(lua_State* L)
@@ -1096,6 +1194,15 @@ struct Query
     int result;
     int count = 0;
     std::unordered_set<LuauObject*> seen;
+    // With `prune`, the walk skips a node built from a C++ node in `barren`: nothing under that C++ node can match. An
+    // object whose origin isn't a C++ node (a struct, or a helper's key inside one) is never in it.
+    bool prune = false;
+    std::unordered_set<const void*> barren;
+
+    bool mayhold(LuauObject* node)
+    {
+        return !barren.count(originof(node, kOriginSlot));
+    }
 
     void add(const TValue* value)
     {
@@ -1156,12 +1263,15 @@ struct Query
         children(node);
     }
 
-    // Const fields point to nodes declared elsewhere (an Identifier's `binding`), so the walk doesn't follow them
+    // Reference fields point to nodes declared elsewhere (an Identifier's `binding`), so the walk doesn't follow them
     void children(LuauObject* node)
     {
+        if (prune && !mayhold(node))
+            return;
+
         for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
         {
-            if (node->lclass->memberflags[slot] & LBC_CLASSMEMBER_CONST)
+            if (isreference(library, node->lclass, slot))
                 continue;
             TValue field;
             setobj(L, &field, member(node, int(slot)));
@@ -1169,6 +1279,139 @@ struct Query
         }
     }
 };
+
+// Collects a C++ node's direct children. AstNode::visit offers the node itself first and then its children, which this
+// records without going further down. Types, type packs and attributes are children too, which AstVisitor skips unless
+// told otherwise.
+struct ChildCollector : AstVisitor
+{
+    AstNode* self;
+    std::vector<AstNode*>* children;
+
+    bool visit(AstNode* node) override
+    {
+        if (node == self)
+            return true;
+        children->push_back(node);
+        return false;
+    }
+
+    bool visit(AstType* node) override
+    {
+        return visit(static_cast<AstNode*>(node));
+    }
+
+    bool visit(AstTypePack* node) override
+    {
+        return visit(static_cast<AstNode*>(node));
+    }
+
+    bool visit(AstAttr* node) override
+    {
+        return visit(static_cast<AstNode*>(node));
+    }
+};
+
+// The C++ nodes in a destructuring pattern that AstVisitor doesn't reach: each field's key (`[key] as name`, and the
+// position `.(a, b)` reads) and the tests nested in it (`Cat(name is string)`)
+static void addpatternchildren(const AstDestructurePattern* pattern, std::vector<AstNode*>& children)
+{
+    if (!pattern)
+        return;
+    if (pattern->test)
+        children.push_back(pattern->test);
+    for (const AstDestructureField& field : pattern->fields)
+    {
+        if (field.keyExpr)
+            children.push_back(field.keyExpr);
+        addpatternchildren(&field.target, children);
+    }
+}
+
+// The children of `node` that AstVisitor doesn't reach but the library builds objects from: a call's explicit type
+// arguments, and the parts of destructuring patterns
+static void addhiddenchildren(AstNode* node, std::vector<AstNode*>& children)
+{
+    if (AstExprCall* call = node->as<AstExprCall>())
+    {
+        for (const AstTypeOrPack& argument : call->typeArguments)
+        {
+            if (argument.type)
+                children.push_back(argument.type);
+            if (argument.typePack)
+                children.push_back(argument.typePack);
+        }
+    }
+    else if (AstStatLocal* local = node->as<AstStatLocal>())
+    {
+        addpatternchildren(local->destructure, children);
+    }
+    else if (AstStatForIn* loop = node->as<AstStatForIn>())
+    {
+        for (const AstDestructurePattern* pattern : loop->destructure)
+            addpatternchildren(pattern, children);
+    }
+    else if (AstExprMatchPattern* test = node->as<AstExprMatchPattern>())
+    {
+        for (const AstPatternAlternative& alternative : test->alternatives)
+            addpatternchildren(alternative.fields, children);
+    }
+}
+
+// Records in `query.barren` each node in `node`'s subtree with none of the `wanted` C++ node classes (by RTTI index)
+// under it. Gives whether `node`'s subtree has one. `scratch` holds the children of the nodes being visited: each call
+// appends its node's children and takes them off again, so the walk allocates nothing per node.
+static bool markbarren(AstNode* node, const std::vector<bool>& wanted, Query& query, std::vector<AstNode*>& scratch)
+{
+    size_t first = scratch.size();
+    ChildCollector collector;
+    collector.self = node;
+    collector.children = &scratch;
+    node->visit(&collector);
+    addhiddenchildren(node, scratch);
+    size_t last = scratch.size();
+
+    bool holds = size_t(node->classIndex) < wanted.size() && wanted[size_t(node->classIndex)];
+    for (size_t i = first; i < last; ++i)
+    {
+        bool childholds = markbarren(scratch[i], wanted, query, scratch);
+        holds = holds || childholds;
+    }
+    scratch.resize(first);
+    if (!holds)
+        query.barren.insert(node);
+    return holds;
+}
+
+// Lets `query` skip subtrees that can't hold a match, when every class `kind` covers comes from C++ nodes only
+// (kQueryableClasses): the C++ nodes that can give each class are listed by listProducers
+static void preparepruning(LibraryState* library, DocumentState* state, Query& query)
+{
+    if (!state || !state->result.root)
+        return;
+
+    std::vector<bool> wanted;
+    for (int id = 0; id < kNodeClassCount; ++id)
+    {
+        LuauClass* candidate = classof(library, id);
+        bool covered = candidate == query.kind || (query.kind->istrait && luaR_implements(candidate, query.kind));
+        if (!covered)
+            continue;
+        if (!kQueryableClasses[id])
+            return;
+
+        for (int classIndex : library->producers[size_t(id)])
+        {
+            if (size_t(classIndex) >= wanted.size())
+                wanted.resize(size_t(classIndex) + 1, false);
+            wanted[size_t(classIndex)] = true;
+        }
+    }
+
+    std::vector<AstNode*> scratch;
+    markbarren(state->result.root, wanted, query, scratch);
+    query.prune = true;
+}
 
 static LuauClass* checkkind(lua_State* L, int idx, const char* method)
 {
@@ -1187,6 +1430,8 @@ static int node_query(lua_State* L)
 
     lua_newtable(L);
     Query query{L, library, kind, kind == classof(library, extraclass(kExtraComment)), lua_gettop(L)};
+    if (!query.comments)
+        preparepruning(library, documentstate(node, kDocumentSlot), query);
     query.seen.insert(node);
     query.children(node);
     return 1;
@@ -1444,6 +1689,7 @@ static int document_query(lua_State* L)
     setobj(L, &root, member(document, kDocRootSlot));
     if (!comments)
     {
+        preparepruning(library, *static_cast<DocumentState**>(luaR_objectdata(document)), query);
         query.visit(&root);
         return 1;
     }
@@ -1789,6 +2035,31 @@ int luaopen_ast(lua_State* L)
     addtraits(L, library);
     addnodeclasses(L, library);
     addextraclasses(L, library);
+
+    for (int i = 0; i < kReferenceSlotCount; ++i)
+    {
+        const ReferenceSlot& reference = kReferenceSlots[i];
+        LUAU_ASSERT(reference.slot < 64);
+        const LuauClass* classdef = classof(library, reference.id);
+        uint64_t bit = uint64_t(1) << reference.slot;
+        auto existing = std::find_if(
+            library->references.begin(),
+            library->references.end(),
+            [classdef](const std::pair<const LuauClass*, uint64_t>& entry)
+            {
+                return entry.first == classdef;
+            }
+        );
+        if (existing == library->references.end())
+            library->references.push_back({classdef, bit});
+        else
+            existing->second |= bit;
+    }
+    std::vector<Producer> producers;
+    listProducers(producers);
+    library->producers.resize(size_t(kNodeClassCount));
+    for (const Producer& producer : producers)
+        library->producers[size_t(producer.id)].push_back(producer.classIndex);
 
     lua_pushcfunction(L, ast_parse, "ast.parse");
     lua_setfield(L, -2, "parse");

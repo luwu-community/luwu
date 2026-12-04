@@ -5,6 +5,7 @@
 ]=]
 
 const clang = require("./clang")
+const emit_query = require("./emit_query")
 const schema = require("./schema")
 
 --- Where the generated files go, relative to the repository root
@@ -422,6 +423,8 @@ export function generate(model: schema.Schema, tree: clang.CppTree): string
         emit_builder(out, tree, cpp, by_cpp[cpp] or {})
     end
     emit_dispatch(out, model, tree, order)
+    out:line()
+    out:line(emit_query.generate(model, tree))
 
     out:line()
     out:line("} // namespace AstLib")

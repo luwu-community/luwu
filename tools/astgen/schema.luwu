@@ -78,7 +78,9 @@ export class Field(
     --- as written in the schema: `NodeList<Expr>?`
     public const type: string,
     public const isconst: boolean,
-    public const doc: string?
+    public const doc: string?,
+    --- a node declared elsewhere that this field only points to (`Identifier.binding`), which isn't this node's child
+    public const isreference: boolean
 )
     --- Whether nil is allowed
     public function isoptional(self): boolean
@@ -308,6 +310,7 @@ type RawField = {
     type: string,
     const: boolean?,
     doc: string?,
+    reference: boolean?,
 }
 
 type RawSource = {
@@ -353,7 +356,7 @@ class Problems(
 end
 
 const function load_field(raw: RawField): Field
-    return Field(raw.name, raw.type, raw.const == true, raw.doc)
+    return Field(raw.name, raw.type, raw.const == true, raw.doc, raw.reference == true)
 end
 
 const function load_source(raw: RawSource): Source

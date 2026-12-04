@@ -516,4 +516,54 @@ export type Mode =
     assert(write.prefix == "--" and not write.isdoc)
 end
 
+-- parent() works for nodes reached without walking down to them
+do
+    const doc = ast.parse([[
+local x = 1
+local function f()
+    if x then
+        return x + 1
+    end
+end
+]]):expect("parses")
+    const declaration = doc.root.body:at(1)
+    assert(declaration is ast.LocalDeclaration)
+    const x = declaration.bindings:at(1)
+    const uses = x:uses()
+    assert(#uses == 2)
+
+    -- the `if`'s condition, then the `+`
+    const condition = uses[1]:parent()
+    assert(condition is ast.Condition and condition.test == uses[1])
+    const sum = uses[2]:parent()
+    assert(sum is ast.Binary and sum.left == uses[2])
+    const exit = sum:parent()
+    assert(exit is ast.Return)
+    const list, position = exit:siblings()
+    assert(list and position == 1 and exit:next() == nil and exit:previous() == nil)
+
+    -- a binding's parent is its declaration, never an Identifier that reads it
+    assert(x:parent() == declaration)
+    assert(uses[1].binding == x and x:parent() == declaration)
+end
+
+-- a query finds nodes in parts the C++ visitor skips: destructuring keys and positions, and method call type arguments
+do
+    const source = [[
+local t = {}
+const .{ [1] as first, [two] as second } = t
+const .(a, b) = t
+local v = t:method<<string, number>>()
+]]
+    const full = {}
+    for _, node in ast.parse(source):expect("parses"):query(ast.Node) do
+        const name: string = class.name(class.of(node))
+        full[name] = (full[name] or 0) + 1
+    end
+    assert(#ast.parse(source):expect("parses"):query(ast.Number) == full.Number)
+    assert(#ast.parse(source):expect("parses"):query(ast.Identifier) == full.Identifier)
+    assert(#ast.parse(source):expect("parses"):query(ast.TypeReference) == full.TypeReference)
+    assert(full.TypeReference == 2)
+end
+
 return "OK"

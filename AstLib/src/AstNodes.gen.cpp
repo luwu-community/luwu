@@ -2806,5 +2806,257 @@ void buildNode(Builder& b, AstNode* node)
         lua_pushnil(b.L);
 }
 
+const ReferenceSlot kReferenceSlots[] = {
+    {kClass_Binding, kSlot_Binding_shadows},
+    {kClass_Identifier, kSlot_Identifier_binding},
+};
+const int kReferenceSlotCount = int(sizeof(kReferenceSlots) / sizeof(kReferenceSlots[0]));
+
+const bool kQueryableClasses[] = {
+    true, // Block
+    false, // DoStat
+    false, // Binding
+    true, // Identifier
+    true, // Attribute
+    true, // LocalDeclaration
+    true, // Assignment
+    true, // CompoundAssignment
+    true, // FunctionDeclaration
+    true, // FunctionAssignment
+    true, // TypeAlias
+    true, // TypeDestructure
+    true, // TypeFunction
+    true, // Function
+    false, // Param
+    false, // Vararg
+    false, // Returns
+    true, // Generic
+    true, // Call
+    true, // MethodCall
+    true, // Property
+    true, // Index
+    true, // Instantiate
+    true, // Binary
+    true, // Unary
+    true, // Group
+    true, // Cast
+    false, // Condition
+    true, // IfStat
+    false, // ElseIfStat
+    true, // Guard
+    true, // IfExpr
+    false, // ElseIfExpr
+    true, // WhileStat
+    true, // RepeatStat
+    true, // ForStat
+    false, // ForIn
+    false, // ForRange
+    true, // Return
+    true, // Break
+    true, // Continue
+    true, // ExprStat
+    true, // Table
+    false, // TableItem
+    true, // String
+    true, // InterpString
+    true, // Number
+    true, // Integer
+    true, // Boolean
+    true, // Nil
+    true, // Varargs
+    true, // ErrorStat
+    true, // ErrorExpr
+    true, // ErrorType
+    true, // DeclareGlobal
+    true, // DeclareFunction
+    true, // DeclareExternType
+    true, // TypeReference
+    true, // TableType
+    false, // TypeProperty
+    false, // TypeIndexer
+    true, // FunctionType
+    false, // TypeParam
+    true, // UnionType
+    true, // OptionalType
+    true, // IntersectionType
+    true, // TypeofType
+    true, // SingletonType
+    true, // GroupType
+    true, // TypeList
+    true, // VariadicType
+    true, // GenericPack
+    false, // Destructure
+    false, // DestructureEntry
+    true, // DoExpr
+    true, // Give
+    true, // MatchStat
+    true, // MatchExpr
+    false, // MatchStatArm
+    false, // MatchExprArm
+    true, // Is
+    true, // Implements
+    false, // Pattern
+    false, // FieldPattern
+    true, // Comprehension
+    false, // ForClause
+    true, // ComprehensionItem
+    true, // OkTest
+    true, // OkCoalesce
+    true, // OkAssignment
+    true, // Push
+    true, // Pop
+    true, // Class
+    true, // Trait
+    false, // TraitRef
+    false, // Placement
+    false, // Field
+    false, // ClassFunction
+    false, // Method
+    false, // SelfMethod
+    false, // ExpectedField
+    false, // ExpectedClassFunction
+    false, // ExpectedMethod
+    false, // ExpectedSelfMethod
+    true, // DeclareClass
+    true, // Try
+};
+
+void listProducers(std::vector<Producer>& out)
+{
+    out.push_back({AstAttr::ClassIndex(), kClass_Attribute});
+    out.push_back({AstExprBinary::ClassIndex(), kClass_Binary});
+    out.push_back({AstExprCall::ClassIndex(), kClass_Call});
+    out.push_back({AstExprCall::ClassIndex(), kClass_MethodCall});
+    out.push_back({AstExprConstantBool::ClassIndex(), kClass_Boolean});
+    out.push_back({AstExprConstantInteger::ClassIndex(), kClass_Integer});
+    out.push_back({AstExprConstantNil::ClassIndex(), kClass_Nil});
+    out.push_back({AstExprConstantNumber::ClassIndex(), kClass_Number});
+    out.push_back({AstExprConstantString::ClassIndex(), kClass_String});
+    out.push_back({AstExprDo::ClassIndex(), kClass_DoExpr});
+    out.push_back({AstExprError::ClassIndex(), kClass_ErrorExpr});
+    out.push_back({AstExprFunction::ClassIndex(), kClass_Binding});
+    out.push_back({AstExprFunction::ClassIndex(), kClass_Function});
+    out.push_back({AstExprFunction::ClassIndex(), kClass_Generic});
+    out.push_back({AstExprFunction::ClassIndex(), kClass_Param});
+    out.push_back({AstExprFunction::ClassIndex(), kClass_Returns});
+    out.push_back({AstExprFunction::ClassIndex(), kClass_Vararg});
+    out.push_back({AstExprGlobal::ClassIndex(), kClass_Identifier});
+    out.push_back({AstExprGroup::ClassIndex(), kClass_Group});
+    out.push_back({AstExprIfElse::ClassIndex(), kClass_Condition});
+    out.push_back({AstExprIfElse::ClassIndex(), kClass_ElseIfExpr});
+    out.push_back({AstExprIfElse::ClassIndex(), kClass_IfExpr});
+    out.push_back({AstExprIfElse::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstExprIndexExpr::ClassIndex(), kClass_Index});
+    out.push_back({AstExprIndexName::ClassIndex(), kClass_Property});
+    out.push_back({AstExprInstantiate::ClassIndex(), kClass_Instantiate});
+    out.push_back({AstExprInterpString::ClassIndex(), kClass_InterpString});
+    out.push_back({AstExprLocal::ClassIndex(), kClass_Identifier});
+    out.push_back({AstExprMatch::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstExprMatch::ClassIndex(), kClass_MatchExpr});
+    out.push_back({AstExprMatchPattern::ClassIndex(), kClass_Binding});
+    out.push_back({AstExprMatchPattern::ClassIndex(), kClass_FieldPattern});
+    out.push_back({AstExprMatchPattern::ClassIndex(), kClass_Implements});
+    out.push_back({AstExprMatchPattern::ClassIndex(), kClass_Is});
+    out.push_back({AstExprMatchPattern::ClassIndex(), kClass_Pattern});
+    out.push_back({AstExprOkCoalesce::ClassIndex(), kClass_OkCoalesce});
+    out.push_back({AstExprOkStep::ClassIndex(), kClass_OkTest});
+    out.push_back({AstExprOkTest::ClassIndex(), kClass_OkTest});
+    out.push_back({AstExprPop::ClassIndex(), kClass_Pop});
+    out.push_back({AstExprSelfClass::ClassIndex(), kClass_Identifier});
+    out.push_back({AstExprTable::ClassIndex(), kClass_Table});
+    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_Binding});
+    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_Comprehension});
+    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_Condition});
+    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_Destructure});
+    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_ForClause});
+    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_ForIn});
+    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_ForRange});
+    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstExprTry::ClassIndex(), kClass_Try});
+    out.push_back({AstExprTypeAssertion::ClassIndex(), kClass_Cast});
+    out.push_back({AstExprUnary::ClassIndex(), kClass_Unary});
+    out.push_back({AstExprVarargs::ClassIndex(), kClass_Varargs});
+    out.push_back({AstGenericType::ClassIndex(), kClass_Generic});
+    out.push_back({AstGenericTypePack::ClassIndex(), kClass_Generic});
+    out.push_back({AstStatAssign::ClassIndex(), kClass_Assignment});
+    out.push_back({AstStatBlock::ClassIndex(), kClass_Block});
+    out.push_back({AstStatBreak::ClassIndex(), kClass_Break});
+    out.push_back({AstStatClass::ClassIndex(), kClass_Binding});
+    out.push_back({AstStatClass::ClassIndex(), kClass_Class});
+    out.push_back({AstStatClass::ClassIndex(), kClass_Generic});
+    out.push_back({AstStatClass::ClassIndex(), kClass_Param});
+    out.push_back({AstStatClass::ClassIndex(), kClass_Trait});
+    out.push_back({AstStatClass::ClassIndex(), kClass_TraitRef});
+    out.push_back({AstStatCompoundAssign::ClassIndex(), kClass_CompoundAssignment});
+    out.push_back({AstStatComprehensionItem::ClassIndex(), kClass_ComprehensionItem});
+    out.push_back({AstStatContinue::ClassIndex(), kClass_Continue});
+    out.push_back({AstStatDeclareClass::ClassIndex(), kClass_DeclareClass});
+    out.push_back({AstStatDeclareExternType::ClassIndex(), kClass_DeclareExternType});
+    out.push_back({AstStatDeclareExternType::ClassIndex(), kClass_Generic});
+    out.push_back({AstStatDeclareFunction::ClassIndex(), kClass_DeclareFunction});
+    out.push_back({AstStatDeclareFunction::ClassIndex(), kClass_FunctionType});
+    out.push_back({AstStatDeclareGlobal::ClassIndex(), kClass_DeclareGlobal});
+    out.push_back({AstStatError::ClassIndex(), kClass_ErrorStat});
+    out.push_back({AstStatExpr::ClassIndex(), kClass_ExprStat});
+    out.push_back({AstStatFor::ClassIndex(), kClass_Binding});
+    out.push_back({AstStatFor::ClassIndex(), kClass_Block});
+    out.push_back({AstStatFor::ClassIndex(), kClass_Condition});
+    out.push_back({AstStatFor::ClassIndex(), kClass_Destructure});
+    out.push_back({AstStatFor::ClassIndex(), kClass_ForIn});
+    out.push_back({AstStatFor::ClassIndex(), kClass_ForRange});
+    out.push_back({AstStatFor::ClassIndex(), kClass_ForStat});
+    out.push_back({AstStatFor::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatForIn::ClassIndex(), kClass_Binding});
+    out.push_back({AstStatForIn::ClassIndex(), kClass_Block});
+    out.push_back({AstStatForIn::ClassIndex(), kClass_Condition});
+    out.push_back({AstStatForIn::ClassIndex(), kClass_Destructure});
+    out.push_back({AstStatForIn::ClassIndex(), kClass_ForIn});
+    out.push_back({AstStatForIn::ClassIndex(), kClass_ForRange});
+    out.push_back({AstStatForIn::ClassIndex(), kClass_ForStat});
+    out.push_back({AstStatForIn::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatFunction::ClassIndex(), kClass_FunctionAssignment});
+    out.push_back({AstStatGive::ClassIndex(), kClass_Give});
+    out.push_back({AstStatIf::ClassIndex(), kClass_Block});
+    out.push_back({AstStatIf::ClassIndex(), kClass_Condition});
+    out.push_back({AstStatIf::ClassIndex(), kClass_ElseIfStat});
+    out.push_back({AstStatIf::ClassIndex(), kClass_Guard});
+    out.push_back({AstStatIf::ClassIndex(), kClass_IfStat});
+    out.push_back({AstStatIf::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatLocal::ClassIndex(), kClass_Binding});
+    out.push_back({AstStatLocal::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatLocalFunction::ClassIndex(), kClass_FunctionDeclaration});
+    out.push_back({AstStatMatch::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatMatch::ClassIndex(), kClass_MatchStat});
+    out.push_back({AstStatOkAssign::ClassIndex(), kClass_OkAssignment});
+    out.push_back({AstStatPush::ClassIndex(), kClass_Push});
+    out.push_back({AstStatRepeat::ClassIndex(), kClass_RepeatStat});
+    out.push_back({AstStatReturn::ClassIndex(), kClass_Return});
+    out.push_back({AstStatTypeAlias::ClassIndex(), kClass_Generic});
+    out.push_back({AstStatTypeAlias::ClassIndex(), kClass_TypeAlias});
+    out.push_back({AstStatTypeAlias::ClassIndex(), kClass_TypeDestructure});
+    out.push_back({AstStatTypeFunction::ClassIndex(), kClass_TypeFunction});
+    out.push_back({AstStatWhile::ClassIndex(), kClass_Condition});
+    out.push_back({AstStatWhile::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatWhile::ClassIndex(), kClass_WhileStat});
+    out.push_back({AstTypeError::ClassIndex(), kClass_ErrorType});
+    out.push_back({AstTypeFunction::ClassIndex(), kClass_FunctionType});
+    out.push_back({AstTypeFunction::ClassIndex(), kClass_Generic});
+    out.push_back({AstTypeFunction::ClassIndex(), kClass_Returns});
+    out.push_back({AstTypeFunction::ClassIndex(), kClass_TypeParam});
+    out.push_back({AstTypeGroup::ClassIndex(), kClass_GroupType});
+    out.push_back({AstTypeIntersection::ClassIndex(), kClass_IntersectionType});
+    out.push_back({AstTypePackExplicit::ClassIndex(), kClass_TypeList});
+    out.push_back({AstTypePackGeneric::ClassIndex(), kClass_GenericPack});
+    out.push_back({AstTypePackVariadic::ClassIndex(), kClass_VariadicType});
+    out.push_back({AstTypeReference::ClassIndex(), kClass_Identifier});
+    out.push_back({AstTypeReference::ClassIndex(), kClass_TypeReference});
+    out.push_back({AstTypeSingletonBool::ClassIndex(), kClass_SingletonType});
+    out.push_back({AstTypeSingletonString::ClassIndex(), kClass_SingletonType});
+    out.push_back({AstTypeTable::ClassIndex(), kClass_TableType});
+    out.push_back({AstTypeTypeof::ClassIndex(), kClass_TypeofType});
+    out.push_back({AstTypeUnion::ClassIndex(), kClass_OptionalType});
+    out.push_back({AstTypeUnion::ClassIndex(), kClass_UnionType});
+}
+
 } // namespace AstLib
 } // namespace Luau

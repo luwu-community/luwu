@@ -10,6 +10,8 @@
       `node`. A value starting with `@` calls a C++ helper in the library (AstShapes.cpp) that pushes the field's value:
       `@name` passes `node`, `@name(a, b)` passes those expressions. Fields a source doesn't set are nil, or false for a
       boolean. A class with no sources is built only by helpers.
+      A field with `reference = true` points to a node declared elsewhere (`Identifier.binding`): that node isn't
+      its child, so parents and queries don't go through it.
     - `forwards`: C++ nodes that are the node they hold, like a statement that is only a call. `to` is the C++
       expression for the node they become.
     - `enums`: C++ enums and the strings Luwu sees for their values. `stringletons` are string types only helpers
@@ -158,7 +160,7 @@ return {
                 { name = "attributes", type = "NodeList<Attribute>?" },
                 { name = "isconst", type = "boolean" },
                 { name = "isexported", type = "boolean", doc = "declared by `export name = value`" },
-                { name = "shadows", type = "Binding?", const = true, doc = "the binding with the same name this one hides" },
+                { name = "shadows", type = "Binding?", const = true, reference = true, doc = "the binding with the same name this one hides" },
             },
             methods = {
                 "--- The value the binding was declared with: the expression at its position in `local a, b = x, y`, or a",
@@ -194,7 +196,7 @@ return {
             doc = "A name read in an expression. `binding` is nil for a global.",
             fields = {
                 { name = "name", type = "string" },
-                { name = "binding", type = "Binding?", const = true },
+                { name = "binding", type = "Binding?", const = true, reference = true },
                 {
                     name = "builtin",
                     type = "boolean",

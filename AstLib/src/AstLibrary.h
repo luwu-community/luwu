@@ -128,6 +128,27 @@ extern const int kNodeTraitCount;
 // Generated: pushes the object for `node`, building it with the class its sources pick
 void buildNode(Builder& builder, AstNode* node);
 
+// A field that points to a node declared elsewhere (`Identifier.binding`), which isn't the holder's child
+struct ReferenceSlot
+{
+    ClassId id;
+    int slot;
+};
+
+// A C++ node class, by its RTTI index, whose objects or the objects its helpers build under it can be of class `id`
+struct Producer
+{
+    int classIndex;
+    ClassId id;
+};
+
+// Generated (AstNodes.gen.cpp)
+extern const ReferenceSlot kReferenceSlots[];
+extern const int kReferenceSlotCount;
+// Whether every object of each class comes from a C++ node, so `query` can skip C++ subtrees that hold none
+extern const bool kQueryableClasses[];
+void listProducers(std::vector<Producer>& out);
+
 // The Luwu name of a C++ enum value, generated for each enum the schema lists
 // (pushValue overloads are declared in AstNodes.gen.cpp)
 
