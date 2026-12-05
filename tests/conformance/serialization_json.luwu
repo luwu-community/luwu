@@ -90,6 +90,9 @@ assert(Json.encode({ 1, 2, 3 }) == "[1,2,3]")
 assert(Json.encode({}) == "{}")
 assert(Json.encode(serialization.array()) == "[]")
 assert(Json.encode(serialization.array({})) == "[]")
+local locked = setmetatable({}, { __metatable = "locked" })
+expectfail("protected metatable", "cannot change a protected metatable", serialization.array, locked)
+assert(getmetatable(locked) == "locked")
 assert(Json.encode({ a = { 1 } }) == '{"a":[1]}')
 assert(Json.encode({ [1] = 1, [3] = 3 }) == '{"1":1,"3":3}')
 assert(Json.encode(vector.create(1, 2, 3)) == "[1,2,3]")
@@ -160,6 +163,16 @@ class Vault implements serialization.Json, class.Opaque
     public label = "v"
 end
 expectfail("opaque", "can't write an object of class 'Vault' as JSON: it's opaque", Json.encode, Vault())
+-- a serialize function asking for an opaque object's fields is refused too
+class VaultReader implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+        out:key("leak")
+        Vault():Json:serialize(options, out)
+        out:close()
+    end
+end
+expectfail("opaque fields", "can't write an object of class 'Vault' as JSON: it's opaque", Json.encode, VaultReader())
 
 class Plain
     public x = 1
@@ -258,6 +271,12 @@ end)
 
 -- bundles are arrays
 assert(Json.encode(bundle.pack(1, "a", true)) == '[1,"a",true]' and Json.encode(bundle.pack()) == "[]")
+-- nested bundles count toward the depth limit
+local deep_bundle = bundle.pack(1)
+for _ = 1, 100000 do
+    deep_bundle = bundle.pack(deep_bundle)
+end
+expectfail("deep bundle", "tables nest too deeply to write", Json.encode, deep_bundle)
 
 -- a class implements the format it's written in
 class Setting(public const name: string) implements serialization.Jsonc

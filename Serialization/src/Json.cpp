@@ -721,7 +721,7 @@ public:
     {
         if (!streamBeforeValue())
             return false;
-        if (open.size() >= size_t(kJsonMaxDepth))
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth))
             return fail("tables nest too deeply to write");
 
         out.push_back(object ? '{' : '[');
@@ -791,6 +791,8 @@ private:
     // The tables being written, outermost first, which a table can't contain. A map or array that a serialize function
     // opened is a null entry.
     std::vector<const void*> open;
+    // How many bundles are being written, which count toward kJsonMaxDepth without indenting what's in them
+    size_t openBundles = 0;
 
     // A map or array a serialize function opened
     struct StreamFrame
@@ -929,6 +931,10 @@ private:
     // An object, userdata or anything else that isn't data: written as its `__tostring` when it has one
     bool writeOther(int idx)
     {
+        // room for the class lookups below: a bundle's values were pushed right up to the frame's limit
+        if (!lua_checkstack(L, 4))
+            return fail("tables nest too deeply to write");
+
         int type = lua_type(L, idx);
         if (type == LUA_TOBJECT && lua_isopaque(L, idx))
             return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as JSON: it's opaque");
@@ -1031,10 +1037,14 @@ private:
     // `selfSerializing` is set when the object's own serialize function asked for its fields, so it's already in `open`.
     bool writeFields(int idx, bool selfSerializing = false)
     {
+        // `obj:Json:serialize(...)` reaches here without writeOther, which refuses opaque objects
+        if (lua_isopaque(L, idx))
+            return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as JSON: it's opaque");
+
         const void* object = lua_topointer(L, idx);
         if (!selfSerializing && std::find(open.begin(), open.end(), object) != open.end())
             return fail("an object can't contain itself");
-        if (open.size() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
             return fail("tables nest too deeply to write");
 
         int top = lua_gettop(L);
@@ -1094,6 +1104,13 @@ private:
     // Writes a bundle's `count` values, which lua_unpackbundle pushed above `base`, as an array on one line
     bool writeBundle(int base, int count)
     {
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth))
+        {
+            lua_settop(L, base);
+            return fail("tables nest too deeply to write");
+        }
+
+        openBundles++;
         out.push_back('[');
         for (int i = 1; i <= count; i++)
         {
@@ -1103,11 +1120,13 @@ private:
             {
                 problemPath = "[" + std::to_string(i) + "]" + problemPath;
                 lua_settop(L, base);
+                openBundles--;
                 return false;
             }
         }
         out.push_back(']');
         lua_settop(L, base);
+        openBundles--;
         return true;
     }
 
@@ -1131,7 +1150,7 @@ private:
         const void* sequence = lua_topointer(L, idx);
         if (std::find(open.begin(), open.end(), sequence) != open.end())
             return fail("a Vec can't contain itself");
-        if (open.size() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
             return fail("tables nest too deeply to write");
 
         luaL_callmeta(L, idx, "__len");
@@ -1212,7 +1231,7 @@ private:
         const void* table = lua_topointer(L, idx);
         if (std::find(open.begin(), open.end(), table) != open.end())
             return fail("a table can't contain itself");
-        if (open.size() >= size_t(kJsonMaxDepth))
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth))
             return fail("tables nest too deeply to write");
         if (!lua_checkstack(L, 4))
             return fail("tables nest too deeply to write");

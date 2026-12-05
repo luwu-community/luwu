@@ -2559,4 +2559,66 @@ local makerack = loadstring([[
 
 assert(makerack(Shelved, "a"):Shelved.registry == "a" and makerack(Shelved, "b"):Shelved.registry == "b")
 
+-- A trait's static initializer can implement the trait while its copies are still pending, so implementing it resolves
+-- them and runs its `__needs` again. That run can run the class statement again: the first run then keeps the layout
+-- the second one made, which the objects made in between were made with.
+trait FewFields
+end
+
+trait ManyFields
+    f1 = 1
+    f2 = 2
+    f3 = 3
+    f4 = 4
+    f5 = 5
+    f6 = 6
+    f7 = 7
+    f8 = 8
+end
+
+local pending_needs = {
+    reads = 0,
+    made_between = {},
+}
+
+pending_needs.source = setmetatable({}, {
+    __index = function(_, _)
+        pending_needs.reads += 1
+        if pending_needs.reads == 2 then
+            pending_needs.declare(pending_needs.trait, pending_needs.made_between)
+        end
+        return if pending_needs.reads == 3 then FewFields else ManyFields
+    end,
+})
+
+function pending_needs.implement(trait_value)
+    pending_needs.declare = assert(loadstring([[
+        local Pending, made = ...
+        class Holder implements Pending
+            a = 1
+        end
+        if made then
+            for _ = 1, 4 do
+                table.insert(made, Holder())
+            end
+        end
+        return Holder
+    ]]))
+    pending_needs.trait = trait_value
+    return pending_needs.declare(trait_value)
+end
+
+trait Pending needs pending_needs.source.Fields
+    y = 2
+    static holder = pending_needs.implement(Pending)
+end
+
+assert(#pending_needs.made_between == 4)
+for _, object in pending_needs.made_between do
+    assert(object.a == 1 and object.y == 2)
+    assert(not pcall(function() return object.f8 end))
+end
+
+assert(Pending.holder().a == 1 and Pending.holder().y == 2)
+
 return 'OK'
