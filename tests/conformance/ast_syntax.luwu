@@ -314,7 +314,7 @@ count += 1
     assert(#threads == 1 and threads[1].name == "thread")
     const threadlib = threads[1]
     assert(threadlib:initializer() is ast.Call)
-    assert(#threadlib:uses() == 1)
+    assert(#threadlib:uses():all() == 1)
 
     -- the lint from the user's thread.spawn example
     const paths = {}
@@ -344,10 +344,10 @@ count += 1
     const countdecl = doc.root.body:at(7)
     assert(countdecl is ast.LocalDeclaration)
     const countbinding = countdecl.bindings:at(1)
-    assert(#countbinding:assignments() == 1 and countbinding:initializer():constant() == -1)
+    assert(#countbinding:assignments():all() == 1 and countbinding:initializer():constant() == -1)
 
     const otherdecl = doc.root.body:at(2)
-    assert(otherdecl is ast.LocalDeclaration and #otherdecl.bindings:at(1):assignments() == 1)
+    assert(otherdecl is ast.LocalDeclaration and #otherdecl.bindings:at(1):assignments():all() == 1)
 
     const strings = doc.root.body:query(ast.String)
     assert(#strings:all() == 6)
@@ -369,7 +369,7 @@ local text: fs.Text = files.readfile("a")
     assert(fsdecl is ast.LocalDeclaration)
     const fsbinding = fsdecl.bindings:at(1)
     -- `files = fs`, and `fs` in `fs.Text`
-    assert(#fsbinding:uses() == 2)
+    assert(#fsbinding:uses():all() == 2)
 
     const textdecl = body:at(4)
     assert(textdecl is ast.LocalDeclaration)
@@ -452,8 +452,8 @@ const m = match v
         assert(declaration.binding == binding or declaration.restbinding == binding, name)
     end
 
-    assert(#found.a:uses() == 1 and #found.c:uses() == 1 and #found.inner:uses() == 1)
-    assert(#found.n:uses() == 1 and #found.first:uses() == 1)
+    assert(#found.a:uses():all() == 1 and #found.c:uses():all() == 1 and #found.inner:uses():all() == 1)
+    assert(#found.n:uses():all() == 1 and #found.first:uses():all() == 1)
 
     -- the arm holding `case n` is the binding's pattern's parent
     const arm = found.n:declaration():parent()
@@ -529,7 +529,7 @@ end
     const declaration = doc.root.body:at(1)
     assert(declaration is ast.LocalDeclaration)
     const x = declaration.bindings:at(1)
-    const uses = x:uses()
+    const uses = x:uses():all()
     assert(#uses == 2)
 
     -- the `if`'s condition, then the `+`

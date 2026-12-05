@@ -223,7 +223,7 @@ int binding_uses(lua_State* L)
     if (!origin)
     {
         lua_newtable(L);
-        return 1;
+        return pushquery(L);
     }
 
     Builder b(L, -1);
@@ -238,7 +238,7 @@ int binding_uses(lua_State* L)
         moduleidentifier(b, reference, reference->prefix, reference->prefixLocal, reference->prefixLocation);
         lua_rawseti(L, -2, int(lua_objlen(L, -2) + 1));
     }
-    return 1;
+    return pushquery(L);
 }
 
 // `Binding:assignments()` and `Identifier:assignments()`: a Binding's origin is its AstLocal, an Identifier's the
@@ -249,7 +249,7 @@ int node_assignments(lua_State* L)
     if (!origin)
     {
         lua_newtable(L);
-        return 1;
+        return pushquery(L);
     }
 
     Builder b(L, -1);
@@ -267,7 +267,7 @@ int node_assignments(lua_State* L)
         name = !local && ttisstring(written) ? svalue(written) : nullptr;
     }
     pushnodes(b, assignmentsof(rootof(b), local, name));
-    return 1;
+    return pushquery(L);
 }
 
 /*

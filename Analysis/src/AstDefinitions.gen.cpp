@@ -302,9 +302,9 @@ class type Binding implements Node
     --- or the Pattern that binds it in an `is` pattern or a `case` arm
     public function declaration(self): Node?
     --- every Identifier in the document that reads the binding
-    public function uses(self): { Identifier }
+    public function uses(self): Query<Identifier>
     --- the uses that assign to the binding after its declaration; empty for a binding that's never reassigned
-    public function assignments(self): { Identifier }
+    public function assignments(self): Query<Identifier>
 end
 
 --- A name read in an expression. `binding` is nil for a global.
@@ -314,7 +314,7 @@ class type Identifier implements Expr
     --- a global built into the language (`print`, `Ok`, `string`), never an embedder's
     public const builtin: boolean
     --- every place in the document that assigns to the name this reads, local or global
-    public function assignments(self): { Identifier }
+    public function assignments(self): Query<Identifier>
 end
 
 --- `@native`, `@deprecated("use g")`

@@ -1655,9 +1655,9 @@ static void startquery(lua_State* L, Query& query, const char* method)
     query.result = lua_gettop(L);
 }
 
-// Replaces the table of matches on top of the stack with a Query object that produces them
-static int pushquery(lua_State* L, LibraryState* library)
+int pushquery(lua_State* L)
 {
+    LibraryState* library = librarystate(L);
     int matches = lua_gettop(L);
     LuauObject* query = pushnewobject(L, classof(library, extraclass(kExtraQuery)));
     setmember(L, query, kQueryMatchesSlot, luaA_toobject(L, matches));
@@ -1678,7 +1678,7 @@ static int node_query(lua_State* L)
         preparepruning(library, documentstate(library, node, kDocumentSlot), query);
     query.seen.insert(node);
     query.children(node, 0);
-    return pushquery(L, library);
+    return pushquery(L);
 }
 
 static int expr_dotted(lua_State* L)
@@ -1899,7 +1899,7 @@ static int nodelist_query(lua_State* L)
     TValue list;
     setobj(L, &list, L->base);
     query.visit(&list, 0);
-    return pushquery(L, library);
+    return pushquery(L);
 }
 
 // `Document:requires(path)`: the never-reassigned locals holding `require(path)`
@@ -1930,7 +1930,7 @@ static int document_query(lua_State* L)
     {
         preparepruning(library, *static_cast<DocumentState**>(luaR_objectdata(document)), query);
         query.visit(&root, 0);
-        return pushquery(L, library);
+        return pushquery(L);
     }
 
     // Every comment in source order: building the whole tree first gives the attached ones their owners
@@ -1951,7 +1951,7 @@ static int document_query(lua_State* L)
         lua_rawseti(L, 2, int(i + 1));
     }
     lua_settop(L, 2);
-    return pushquery(L, library);
+    return pushquery(L);
 }
 
 /*

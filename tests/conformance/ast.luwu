@@ -313,7 +313,7 @@ do
     assert((ast.Table { origin = fake, document = target } :: any):field("a") == nil)
 
     const forgedbinding = ast.Binding { origin = fake, document = target } :: any
-    assert(#forgedbinding:uses() == 0 and forgedbinding:declaration() == nil)
+    assert(#forgedbinding:uses():all() == 0 and forgedbinding:declaration() == nil)
     const forgedidentifier = ast.Identifier { name = "x", binding = forgedbinding, origin = fake, document = target } :: any
     assert(forgedidentifier:constant() == nil and forgedidentifier:module() == nil)
     assert((ast.Number { value = 1, origin = fake, document = target } :: any):constant() == nil)

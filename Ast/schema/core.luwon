@@ -177,9 +177,9 @@ return {
                 "--- or the Pattern that binds it in an `is` pattern or a `case` arm",
                 "declaration(self): Node?",
                 "--- every Identifier in the document that reads the binding",
-                "uses(self): { Identifier }",
+                "uses(self): Query<Identifier>",
                 "--- the uses that assign to the binding after its declaration; empty for a binding that's never reassigned",
-                "assignments(self): { Identifier }",
+                "assignments(self): Query<Identifier>",
             },
             sources = {
                 {
@@ -211,7 +211,7 @@ return {
             },
             methods = {
                 "--- every place in the document that assigns to the name this reads, local or global",
-                "assignments(self): { Identifier }",
+                "assignments(self): Query<Identifier>",
             },
             sources = {
                 { cpp = "AstExprLocal", set = { name = "node->local->name", binding = "node->local" } },
