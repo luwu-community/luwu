@@ -940,8 +940,7 @@ void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValu
         classdef->podimplementsoffset = offsetint;
     }
 
-    // Only the metamethods the parser allows reach here (Luau::ClassMemberNameKind::Metamethod), and `__index` from
-    // luaR_setnativeindex
+    // Only the metamethods the parser allows reach here (Luau::ClassMemberNameKind::Metamethod)
     const Luau::ClassMemberName* special = luaR_hasreservedprefix(name) ? Luau::findClassMemberName(getstr(name)) : NULL;
     bool isMetamethod = special && special->kind == Luau::ClassMemberNameKind::Metamethod;
 
@@ -4667,20 +4666,4 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
 
     setobj2t(L, entry, value);
     luaC_barriert(L, names, value);
-}
-
-void luaR_setnativeindex(lua_State* L, LuauClass* classdef, lua_CFunction index, const char* name)
-{
-    if (!classdef->instancemetatable)
-    {
-        classdef->instancemetatable = luaH_new(L, 0, 1);
-        luaC_objbarrier(L, classdef, classdef->instancemetatable);
-    }
-
-    lua_pushcfunction(L, index, name);
-    TValue* dest = luaH_setstr(L, classdef->instancemetatable, luaS_newliteral(L, "__index"));
-    setobj2t(L, dest, L->top - 1);
-    luaC_barrier(L, classdef->instancemetatable, L->top - 1);
-    lua_pop(L, 1);
-    classdef->instancemetatable->readonly = true;
 }
