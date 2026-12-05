@@ -138,6 +138,14 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
                 return;
             }
 
+            // Luwu builtin classes: a native class reads keys that aren't strings itself (luaR_setnativeindex)
+            LuaTable* mt = inst->lclass->instancemetatable;
+            if (!ttisstring(key) && mt && (tm = fasttm(L, mt, TM_INDEX)) != NULL)
+            {
+                callTMres(L, val, tm, t, key);
+                return;
+            }
+
             const TValue* offsettval = luaH_get(inst->lclass->memberstooffset, key);
 
             // Objects throw if you try to access a member that is not
