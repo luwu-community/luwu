@@ -151,11 +151,18 @@ export class NodeClass(
     public const fields: { Field },
     public const sources: { Source },
     --- the class's own methods' signatures, after their `---` doc comment lines
-    public const signatures: { string }
+    public const signatures: { string },
+    --- the signatures of the functions on the class value (`to(Self, path: Path): Rule`), after their doc comment lines
+    public const classsignatures: { string }
 )
     --- The names of the class's own methods, in order
     public function methods(self): { string }
         return method_names(self.signatures)
+    end
+
+    --- The names of the functions on the class value, in order
+    public function classmethods(self): { string }
+        return method_names(self.classsignatures)
     end
 
     --- The field named `name`, or nil
@@ -334,6 +341,7 @@ type RawClass = {
     fields: { RawField }?,
     sources: { RawSource }?,
     methods: { string }?,
+    classmethods: { string }?,
 }
 
 type RawForward = {
@@ -379,7 +387,7 @@ const function load_class(raw: RawClass): NodeClass
         for _, source in raw.sources or {}
         give load_source(source)
     }
-    return NodeClass(raw.name, raw.implements or {}, raw.doc or "", fields, sources, raw.methods or {})
+    return NodeClass(raw.name, raw.implements or {}, raw.doc or "", fields, sources, raw.methods or {}, raw.classmethods or {})
 end
 
 --- The enum's values in the C++ enum's order, so generated switches follow the header

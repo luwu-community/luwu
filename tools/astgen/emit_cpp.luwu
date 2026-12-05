@@ -132,6 +132,13 @@ const function emit_tables(out: Text, model: schema.Schema, names: { [string]: s
             }
             out:line(`static const char* const k{node_class.name}Methods[] = \{{table.concat(methods, ", ")}};`)
         end
+        if #node_class:classmethods() > 0 then
+            const classmethods = {
+                for _, method in node_class:classmethods()
+                give quoted(method)
+            }
+            out:line(`static const char* const k{node_class.name}ClassMethods[] = \{{table.concat(classmethods, ", ")}};`)
+        end
     end
     out:line()
 
@@ -142,9 +149,10 @@ const function emit_tables(out: Text, model: schema.Schema, names: { [string]: s
         const fields = if #node_class.fields > 0 then `k{node_class.name}Fields` else "NULL"
         const methods = if #node_class:methods() > 0 then `k{node_class.name}Methods` else "NULL"
         const statics = if model:openum(node_class) then `k{node_class.name}Statics, 1` else "NULL, 0"
+        const classmethods = if #node_class:classmethods() > 0 then `k{node_class.name}ClassMethods` else "NULL"
         const traits = `k{node_class.name}Traits, {#node_class.implemented}`
         out:line(
-            `    \{{quoted(node_class.name)}, {fields}, {#node_class.fields}, {traits}, {methods}, {#node_class:methods()}, {statics}},`
+            `    \{{quoted(node_class.name)}, {fields}, {#node_class.fields}, {traits}, {methods}, {#node_class:methods()}, {statics}, {classmethods}, {#node_class:classmethods()}},`
         )
     end
     out:line("};")

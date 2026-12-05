@@ -297,6 +297,47 @@ type .{ A, B as C } = module
     assert(types is ast.TypeDestructure and #types.aliases == 2 and types.aliases:at(2).name == "C")
 end
 
+-- every static way to refer to the same function gives one Path, so `ast.Call:to` finds all of them
+do
+    const doc = ast.parse([[
+local thread = require("@std/thread")
+const t = require("@std/thread")
+const .{ spawn } = require("@std/thread")
+const .{ spawn as go } = require("@std/thread")
+const s = thread.spawn
+local changed = require("@std/thread")
+changed = nil
+thread.spawn(1)
+t.spawn(2)
+spawn(3)
+go(4)
+s(5)
+thread["spawn"](6)
+changed.spawn(7)
+thread.pool.spawn(8)
+print(9)
+]]):expect("parses")
+
+    const thread = doc:requires("@std/thread")
+    const found = {
+        for call in doc:query(ast.Call:to(thread:join("spawn")))
+            give call.args:at(1):constant()
+    }
+    assert(#found == 6 and found[1] == 1 and found[6] == 6)
+
+    const holders = {
+        for binding in doc:query(ast.Binding:to(thread))
+            give binding.name
+    }
+    assert(#holders == 2 and holders[1] == "thread" and holders[2] == "t")
+
+    const calls = doc:query(ast.Call):all()
+    const printed = calls[#calls].callee:path()
+    assert(tostring(printed) == "print" and #doc:query(ast.Call:to(printed)):all() == 1)
+    assert(not pcall(function() return ast.Call:to("thread.spawn") end))
+    assert(not pcall(function() return ast.Table:to(thread) end))
+end
+
 -- reading around a node: requires, initializers, uses, assignments, table fields and constants
 do
     const doc = ast.parse([[
@@ -310,27 +351,30 @@ local count = -1
 count += 1
 ]]):expect("parses")
 
-    const threads = doc:requires("@std/thread")
-    assert(#threads == 1 and threads[1].name == "thread")
-    const threadlib = threads[1]
+    -- `requires` gives the module's Path
+    const thread = doc:requires("@std/thread")
+    assert(thread is ast.Path and tostring(thread) == `require("@std/thread")`)
+    const spawned = thread:join("spawn")
+    assert(spawned == thread:join("spawn") and spawned ~= thread)
+
+    const threadlib = doc.root.body:at(1).bindings:at(1)
+    assert(threadlib:path() == thread)
     assert(threadlib:initializer() is ast.Call)
     assert(#threadlib:uses():all() == 1)
 
+    -- `other` is reassigned, so its path starts at the binding
+    const other = doc.root.body:at(2).bindings:at(1)
+    assert(other:path() ~= thread and tostring(other:path()) == "other")
+
     -- the lint from the user's thread.spawn example
-    const paths = {}
-    -- a loop's own `when` can't bind the names of an `is` pattern, so the chain is an `if`
-    for call in doc:query(ast.Call) do
-        if
-            call.callee is ast.Property { name is "spawn", object is ast.Identifier { binding } }
-            when binding == threadlib
-            when const options = call.args:get(1)
-            when options is ast.Table
-            when const pathvalue = options:field("path")
-            when const text = pathvalue:constant()
-        then
-            table.insert(paths, text)
-        end
-    end
+    const paths = {
+        for call in doc:query(ast.Call:to(spawned))
+        when const options = call.args:get(1)
+        when options is ast.Table
+        when const pathvalue = options:field("path")
+        when const text = pathvalue:constant()
+        give text
+    }
     assert(#paths == 1 and paths[1] == "worker")
 
     const spawn = doc.root.body:at(6)

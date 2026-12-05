@@ -120,6 +120,9 @@ struct NodeClassInfo
     // the functions on the class value, which the generated code defines (`ast.Binary.isop`)
     const luaR_NativeMember* statics;
     int staticcount;
+    // the functions on the class value that the library implements (`ast.Call:to`), by name (nodemethod)
+    const char* const* classmethods;
+    int classmethodcount;
 };
 
 struct NodeTraitInfo

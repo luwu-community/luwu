@@ -5,6 +5,11 @@
 
 #include "Luau/Cst.h"
 
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
 // Luwu ast library: the helpers the schema names with `@` (Ast/schema), which build nodes whose shape differs from the
 // C++ tree: lists zipped from parallel arrays, `elseif` chains, condition chains, patterns and class members. Each pushes
 // one value for the field the generated builder sets next.
@@ -133,10 +138,52 @@ int table_field(lua_State* L);
 int expr_constant(lua_State* L);
 int expr_module(lua_State* L);
 int binding_declaration(lua_State* L);
+int expr_path(lua_State* L);
+int binding_path(lua_State* L);
+// What an expression refers to statically: a module, a global or a local, then the names read from it in order.
+// `thread.spawn`, `t.spawn` after `const t = require("@std/thread")`, and `spawn` from `.{ spawn } = require(...)` all
+// give the module `@std/thread` and the step `spawn`.
+struct PathValue
+{
+    enum Kind
+    {
+        None,
+        Module,
+        Global,
+        Local,
+    };
+
+    Kind kind = None;
+    // the module's `require` path or the global's name
+    std::string name;
+    const AstLocal* local = nullptr;
+    std::vector<std::string> steps;
+
+    bool operator==(const PathValue& other) const
+    {
+        return kind == other.kind && name == other.name && local == other.local && steps == other.steps;
+    }
+};
+
+// What path resolution reads from one parse, indexed the first time it's needed: each local's declaration and the
+// locals assigned after it
+struct PathIndex
+{
+    AstStatBlock* root = nullptr;
+    bool built = false;
+    std::unordered_map<const AstLocal*, std::pair<AstStatLocal*, size_t>> declarations;
+    std::unordered_set<const AstLocal*> reassigned;
+};
+
+// The path `expr` or `local` refers to. False when the code doesn't say without running: an index by a key that isn't a
+// constant, a call other than `require`, a destructured value read by position.
+bool exprpath(PathIndex& index, const AstExpr* expr, PathValue& path);
+bool localpath(PathIndex& index, const AstLocal* local, PathValue& path);
+// Pushes an ast.Path object for `path` (AstLibrary.cpp)
+void pushpath(Builder& b, const PathValue& path);
+
 // Replaces the table of nodes on top of the stack with a Query that produces them (AstLibrary.cpp)
 int pushquery(lua_State* L);
-// Pushes a table of the never-reassigned locals declared as `require(path)` in the document `b` reads
-void pushrequires(Builder& b, const char* path);
 
 } // namespace AstLib
 } // namespace Luau

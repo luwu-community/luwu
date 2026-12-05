@@ -125,6 +125,8 @@ const function class_declaration(model: schema.Schema, node_class: schema.NodeCl
         give line
     }
     const methods = method_lines(node_class.signatures)
+    const classmethods = method_lines(node_class.classsignatures)
+    table.move(classmethods, 1, #classmethods, #methods + 1, methods)
     if model:openum(node_class) then
         table.insert(methods, "    --- whether `name` is one of the operators `op` can be: `isop(\"add\")`")
         table.insert(methods, "    public static function isop(name: string): boolean")
@@ -156,6 +158,7 @@ const function library_value(model: schema.Schema): string
         "    Document: class<Document>,",
         "    Comment: class<Comment>,",
         "    Query: class<Query>,",
+        "    Path: class<Path>,",
     }
     for _, trait in model.traits do
         table.insert(lines, `    {trait.name}: trait<{trait.name}>,`)

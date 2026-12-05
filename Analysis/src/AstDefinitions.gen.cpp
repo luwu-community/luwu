@@ -17,6 +17,15 @@ class type Query<T>
     public function __iter(self): ((Query<T>, nil) -> T?, Query<T>, nil)
 end
 
+--- What an expression refers to statically: a module, a global or a binding, then the names read from it. Two paths are
+--- equal when the code refers to the same thing, however it spelled or aliased it.
+class type Path
+    --- the path that reads `name`, then each name after it, from what this one refers to
+    public function join(self, name: string, ...: string): Path
+    public function __eq(self, other: Path): boolean
+    public function __tostring(self): string
+end
+
 --- A parsed chunk. A document with syntax errors still has a tree, so tools work on code being typed.
 class type Document
     public const root: Block
@@ -26,9 +35,9 @@ class type Document
     public function source(self): string
     --- every node in the document that one of the rules finds, in tree order
     public function query<K>(self, rule: K, ...: K): Query<object<K>>
-    --- The never-reassigned locals declared as `require(path)`, for finding a module's alias for a library
-    --- (`const fs = require("@std/fs")`)
-    public function requires(self, path: string): { Binding }
+    --- The module `require(path)` loads, as a Path: everything in the document that refers to it statically, however
+    --- it's aliased, gives an equal Path
+    public function requires(self, path: string): Path
 end
 
 --- What `ast.expr` gives back when the source has errors
@@ -171,8 +180,9 @@ end
 
 --- An expression: code that gives a value.
 trait type Expr needs Node
-    --- `"string.sub"` for an Identifier or a chain of Properties on one, nil for anything else
-    public function dotted(self): string?
+    --- What the expression refers to, however the code aliased it: `thread.spawn`, `t.spawn` and `spawn` from
+    --- `.{ spawn } = require("@std/thread")` give the same Path. Nil when that isn't known without running.
+    public function path(self): Path?
     --- The value a literal gives (`"text"`, `42`, `true`, `-1`), following a `const` binding to what it was
     --- declared with. Nil when the value isn't known without running the code; a `nil` literal gives nil too.
     public function constant(self): (string | number | boolean)?
@@ -305,6 +315,10 @@ class type Binding implements Node
     public function uses(self): Query<Identifier>
     --- the uses that assign to the binding after its declaration; empty for a binding that's never reassigned
     public function assignments(self): Query<Identifier>
+    --- What the binding refers to: what it was declared with when it's never reassigned, or the binding itself
+    public function path(self): Path?
+    --- a rule finding the bindings whose path is `path`
+    public function to(Self, path: Path): Rule
 end
 
 --- A name read in an expression. `binding` is nil for a global.
@@ -438,6 +452,8 @@ class type Call implements Invocation
     public callee: Expr
     --- explicit type arguments, types and type packs
     public generics: NodeList<Node>?
+    --- a rule finding the calls whose callee's path is `path`
+    public function to(Self, path: Path): Rule
 end
 
 --- `object:method(args)`
@@ -1058,6 +1074,7 @@ declare ast: {
     Document: class<Document>,
     Comment: class<Comment>,
     Query: class<Query>,
+    Path: class<Path>,
     Rule: trait<Rule>,
     Node: trait<Node>,
     Expr: trait<Expr>,

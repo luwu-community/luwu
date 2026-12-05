@@ -81,6 +81,19 @@ struct DeclarationFinder : AstVisitor
     }
 };
 
+// The value the declaration gives its local at `index`, or NULL when there's none or it comes from a call or `...` that
+// gives several values
+static AstExpr* valueat(AstStatLocal* declaration, size_t index)
+{
+    if (index >= declaration->values.size)
+        return nullptr;
+
+    AstExpr* value = declaration->values.data[index];
+    bool last = index == declaration->values.size - 1;
+    bool multiple = last && declaration->vars.size > declaration->values.size && (value->is<AstExprCall>() || value->is<AstExprVarargs>());
+    return multiple ? nullptr : value;
+}
+
 // The expression a local was declared with, or NULL when there's none, it comes from a call or `...` that gives
 // several values, or a destructuring pattern declared it
 static AstExpr* initializerof(AstStatBlock* root, const AstLocal* local)
@@ -98,13 +111,9 @@ static AstExpr* initializerof(AstStatBlock* root, const AstLocal* local)
         return function->func;
 
     AstStatLocal* declaration = finder.found->as<AstStatLocal>();
-    if (declaration->destructure || declaration->destructuredFrom || finder.index >= declaration->values.size)
+    if (declaration->destructure || declaration->destructuredFrom)
         return nullptr;
-
-    AstExpr* value = declaration->values.data[finder.index];
-    bool last = finder.index == declaration->values.size - 1;
-    bool multiple = last && declaration->vars.size > declaration->values.size && (value->is<AstExprCall>() || value->is<AstExprVarargs>());
-    return multiple ? nullptr : value;
+    return valueat(declaration, finder.index);
 }
 
 // Collects the reads of a local, or of the global `name` when `local` is NULL: expressions, and the `module` of
@@ -160,10 +169,15 @@ struct AssignmentFinder : AstVisitor
     const AstLocal* local;
     const char* name;
     std::vector<AstExpr*> targets;
+    // when set, collects every local assigned to instead of `local`'s or `name`'s targets
+    std::unordered_set<const AstLocal*>* everylocal = nullptr;
 
     void check(AstExpr* target)
     {
-        if (names(target, local, name))
+        AstExprLocal* read = everylocal ? target->as<AstExprLocal>() : nullptr;
+        if (read)
+            everylocal->insert(read->local);
+        else if (!everylocal && names(target, local, name))
             targets.push_back(target);
     }
 
@@ -387,6 +401,15 @@ int expr_constant(lua_State* L)
     return 1;
 }
 
+// The path `expr` requires when it's `require("path")` with a constant path, or NULL
+static const AstExprConstantString* requiredpath(const AstExpr* expr)
+{
+    const AstExprCall* call = expr ? expr->as<AstExprCall>() : nullptr;
+    const AstExprGlobal* callee = call && !call->self ? call->func->as<AstExprGlobal>() : nullptr;
+    bool isrequire = callee && callee->name.value && strcmp(callee->name.value, "require") == 0 && call->args.size == 1;
+    return isrequire ? call->args.data[0]->as<AstExprConstantString>() : nullptr;
+}
+
 // The path of the `require` `local` was declared with, following `const` locals, or NULL
 static const AstExprConstantString* modulepath(AstStatBlock* root, const AstLocal* local, int depth)
 {
@@ -394,11 +417,8 @@ static const AstExprConstantString* modulepath(AstStatBlock* root, const AstLoca
         return nullptr;
 
     const AstExpr* initializer = initializerof(root, local);
-    const AstExprCall* call = initializer ? initializer->as<AstExprCall>() : nullptr;
-    const AstExprGlobal* callee = call && !call->self ? call->func->as<AstExprGlobal>() : nullptr;
-    bool isrequire = callee && callee->name.value && strcmp(callee->name.value, "require") == 0 && call->args.size == 1;
-    if (isrequire)
-        return call->args.data[0]->as<AstExprConstantString>();
+    if (const AstExprConstantString* path = requiredpath(initializer))
+        return path;
 
     const AstExprLocal* alias = initializer ? initializer->as<AstExprLocal>() : nullptr;
     return alias && alias->local->isConst ? modulepath(root, alias->local, depth + 1) : nullptr;
@@ -612,56 +632,174 @@ int binding_declaration(lua_State* L)
 }
 
 /*
-** Requires
+** Paths: what an expression refers to
 */
 
-// Whether `expr` is `require(path)` with `require` the builtin global
-static bool isrequireof(const AstExpr* expr, const char* path)
-{
-    const AstExprCall* call = expr ? expr->as<AstExprCall>() : nullptr;
-    if (!call || call->self || call->args.size != 1)
-        return false;
+// How many locals and reads a path follows before giving up, so a long chain of aliases can't run away
+static const int kPathDepth = 64;
 
-    const AstExprGlobal* callee = call->func->as<AstExprGlobal>();
-    bool isrequire = callee && callee->name.value && strcmp(callee->name.value, "require") == 0;
-    return isrequire && iskey(call->args.data[0], path);
-}
-
-// Collects the locals declared as `require(path)`
-struct RequireFinder : AstVisitor
+// Records each local's declaration, the statements a destructuring desugars to included
+struct DeclarationIndexer : AstVisitor
 {
-    const char* path;
-    std::vector<AstLocal*> locals;
+    PathIndex* index;
 
     bool visit(AstStatLocal* node) override
     {
-        for (size_t i = 0; i < node->vars.size && i < node->values.size; ++i)
-        {
-            if (isrequireof(node->values.data[i], path))
-                locals.push_back(node->vars.data[i]);
-        }
+        for (size_t i = 0; i < node->vars.size; ++i)
+            index->declarations[node->vars.data[i]] = {node, i};
         return true;
     }
 };
 
-void pushrequires(Builder& b, const char* path)
+static void buildindex(PathIndex& index)
 {
-    RequireFinder finder;
-    finder.path = path;
-    AstStatBlock* root = rootof(b);
-    if (root)
-        root->visit(&finder);
+    if (index.built || !index.root)
+        return;
 
-    lua_newtable(b.L);
-    int count = 0;
-    for (AstLocal* local : finder.locals)
+    index.built = true;
+    DeclarationIndexer declarations;
+    declarations.index = &index;
+    index.root->visit(&declarations);
+
+    AssignmentFinder assignments;
+    assignments.local = nullptr;
+    assignments.name = nullptr;
+    assignments.everylocal = &index.reassigned;
+    index.root->visit(&assignments);
+}
+
+static bool localpathat(PathIndex& index, const AstLocal* local, PathValue& path, int depth);
+
+static bool exprpathat(PathIndex& index, const AstExpr* expr, PathValue& path, int depth)
+{
+    if (!expr || depth > kPathDepth)
+        return false;
+
+    if (const AstExprGroup* group = expr->as<AstExprGroup>())
+        return exprpathat(index, group->expr, path, depth + 1);
+
+    if (const AstExprLocal* read = expr->as<AstExprLocal>())
+        return localpathat(index, read->local, path, depth + 1);
+
+    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
     {
-        if (!assignmentsof(root, local, nullptr).empty())
-            continue;
-
-        pushValue(b, static_cast<const AstLocal*>(local));
-        lua_rawseti(b.L, -2, ++count);
+        path = PathValue{};
+        path.kind = PathValue::Global;
+        path.name = global->name.value;
+        return true;
     }
+
+    if (const AstExprConstantString* module = requiredpath(expr))
+    {
+        path = PathValue{};
+        path.kind = PathValue::Module;
+        path.name.assign(module->value.data, module->value.size);
+        return true;
+    }
+
+    if (const AstExprIndexName* read = expr->as<AstExprIndexName>())
+    {
+        if (!exprpathat(index, read->expr, path, depth + 1))
+            return false;
+        path.steps.push_back(read->index.value);
+        return true;
+    }
+
+    const AstExprIndexExpr* indexed = expr->as<AstExprIndexExpr>();
+    const AstExprConstantString* key = indexed ? indexed->index->as<AstExprConstantString>() : nullptr;
+    if (!key || !exprpathat(index, indexed->expr, path, depth + 1))
+        return false;
+    path.steps.emplace_back(key->value.data, key->value.size);
+    return true;
+}
+
+// A local that's never reassigned refers to what it was declared with. Otherwise, or when its value isn't a path, the
+// local is the path's root. A destructuring's hidden local holds a value code can't name, so it has no path of its own.
+static bool localpathat(PathIndex& index, const AstLocal* local, PathValue& path, int depth)
+{
+    if (!local || depth > kPathDepth)
+        return false;
+
+    buildindex(index);
+    auto declared = index.declarations.find(local);
+    AstStatLocal* declaration = declared == index.declarations.end() ? nullptr : declared->second.first;
+    bool fromloop = declaration && declaration->destructuredFromLoop;
+    AstExpr* value = declaration && !fromloop ? valueat(declaration, declared->second.second) : nullptr;
+    if (!index.reassigned.count(local) && exprpathat(index, value, path, depth + 1))
+        return true;
+
+    bool hidden = local->name.value && local->name.value[0] == '(';
+    if (hidden)
+        return false;
+
+    path = PathValue{};
+    path.kind = PathValue::Local;
+    path.local = local;
+    return true;
+}
+
+bool exprpath(PathIndex& index, const AstExpr* expr, PathValue& path)
+{
+    return exprpathat(index, expr, path, 0);
+}
+
+bool localpath(PathIndex& index, const AstLocal* local, PathValue& path)
+{
+    return localpathat(index, local, path, 0);
+}
+
+int expr_path(lua_State* L)
+{
+    const void* origin = trustedorigin(L, kTrait_Expr, "Expr:path");
+    if (!origin)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    Builder b(L, -1);
+    LuauObject* self = objectvalue(L->base);
+    PathIndex index;
+    index.root = rootof(b);
+    PathValue path;
+    bool known = false;
+    if (isidentifier(b, self))
+    {
+        const AstLocal* local = trustedlocal(L, &luaR_members(self)[kSlot_Identifier_binding]);
+        AstNode* node = trustednode(b.state, origin);
+        known = local ? localpath(index, local, path) : node && exprpath(index, node->asExpr(), path);
+    }
+    else
+    {
+        AstNode* node = trustednode(b.state, origin);
+        known = node && exprpath(index, node->asExpr(), path);
+    }
+
+    if (known)
+        pushpath(b, path);
+    else
+        lua_pushnil(L);
+    return 1;
+}
+
+int binding_path(lua_State* L)
+{
+    const void* origin = trustedorigin(L, kClass_Binding, "Binding:path");
+    if (!origin)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    Builder b(L, -1);
+    PathIndex index;
+    index.root = rootof(b);
+    PathValue path;
+    if (localpath(index, static_cast<const AstLocal*>(origin), path))
+        pushpath(b, path);
+    else
+        lua_pushnil(L);
+    return 1;
 }
 
 } // namespace AstLib

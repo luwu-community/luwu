@@ -50,8 +50,9 @@ return {
             needs = { "Node" },
             doc = "An expression: code that gives a value.",
             methods = {
-                "--- `\"string.sub\"` for an Identifier or a chain of Properties on one, nil for anything else",
-                "dotted(self): string?",
+                "--- What the expression refers to, however the code aliased it: `thread.spawn`, `t.spawn` and `spawn` from",
+                "--- `.{ spawn } = require(\"@std/thread\")` give the same Path. Nil when that isn't known without running.",
+                "path(self): Path?",
                 "--- The value a literal gives (`\"text\"`, `42`, `true`, `-1`), following a `const` binding to what it was",
                 "--- declared with. Nil when the value isn't known without running the code; a `nil` literal gives nil too.",
                 "constant(self): (string | number | boolean)?",
@@ -180,6 +181,12 @@ return {
                 "uses(self): Query<Identifier>",
                 "--- the uses that assign to the binding after its declaration; empty for a binding that's never reassigned",
                 "assignments(self): Query<Identifier>",
+                "--- What the binding refers to: what it was declared with when it's never reassigned, or the binding itself",
+                "path(self): Path?",
+            },
+            classmethods = {
+                "--- a rule finding the bindings whose path is `path`",
+                "to(Self, path: Path): Rule",
             },
             sources = {
                 {
@@ -467,6 +474,10 @@ return {
                 { name = "callee", type = "Expr" },
                 { name = "args", type = "NodeList<Expr>" },
                 { name = "generics", type = "NodeList<Node>?", doc = "explicit type arguments, types and type packs" },
+            },
+            classmethods = {
+                "--- a rule finding the calls whose callee's path is `path`",
+                "to(Self, path: Path): Rule",
             },
             sources = {
                 {

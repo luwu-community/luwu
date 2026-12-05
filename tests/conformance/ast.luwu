@@ -86,9 +86,9 @@ const upper = call.args:at(2)
 assert(upper is ast.Call)
 assert(upper.callee is ast.Property)
 assert(upper.callee.builtin)
-assert(upper.callee:dotted() == "string.upper")
-assert(use:dotted() == "name")
-assert(upper:dotted() == nil)
+assert(tostring(upper.callee:path()) == "string.upper")
+assert(tostring(use:path()) == "name")
+assert(upper:path() == nil)
 
 -- patterns reach into nodes
 const kind = match call

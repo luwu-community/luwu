@@ -40,7 +40,30 @@ enum ExtraClass
     kExtraSyntaxError,
     kExtraFragment,
     kExtraQuery,
+    kExtraPath,
+    kExtraPathRule,
     kExtraCount,
+};
+
+// A Path's private members. Exactly one of the root slots is set.
+enum PathSlot
+{
+    // the module's `require` path, for a path from a module
+    kPathModuleSlot,
+    // the global's name, for a path from a global
+    kPathGlobalSlot,
+    // the Binding, for a path from a local
+    kPathBindingSlot,
+    // the names read from the root, in order
+    kPathStepsSlot,
+};
+
+// The private members of a rule `ast.Call:to(path)` makes
+enum PathRuleSlot
+{
+    // the node class it finds
+    kPathRuleKindSlot,
+    kPathRulePathSlot,
 };
 
 // A Query's private members
@@ -102,7 +125,6 @@ struct LibraryState
     std::unordered_set<LuauClass*> nodeclasses;
     // the generated classes the methods name, or -1 when the schema has none by that name
     ClassId identifier = -1;
-    ClassId property = -1;
     ClassId nodetrait = -1;
 };
 
@@ -1372,6 +1394,10 @@ struct Query
     LibraryState* library;
     // A node matches when it's an object of one of these classes or implements one of these traits
     std::vector<LuauClass*> kinds;
+    // or when it's an object of a rule's class whose path equals the rule's (`ast.Call:to(path)`)
+    std::vector<std::pair<LuauClass*, PathValue>> pathrules;
+    // the indexes paths read, one per parse
+    std::unordered_map<const DocumentState*, PathIndex> indexes;
     bool comments = false;
     int result = 0;
     int count = 0;
@@ -1402,9 +1428,48 @@ struct Query
         return false;
     }
 
-    bool matches(LuauObject* object) const
+    bool findspaths(LuauClass* lclass) const
     {
-        return covers(object->lclass);
+        for (const auto& rule : pathrules)
+        {
+            if (rule.first == lclass)
+                return true;
+        }
+        return false;
+    }
+
+    // The path of a Call's callee or of a Binding, when its Document built it
+    bool pathof(LuauObject* node, PathValue& path)
+    {
+        DocumentState* state = documentstate(library, node, kDocumentSlot);
+        const void* origin = originof(node, kOriginSlot);
+        if (!builtfrom(state, library, node, origin))
+            return false;
+
+        PathIndex& index = indexes[state];
+        index.root = state->result.root;
+        if (node->lclass == classof(library, kClass_Binding))
+            return localpath(index, static_cast<const AstLocal*>(origin), path);
+
+        AstNode* found = trustednode(state, origin);
+        AstExprCall* call = found ? found->as<AstExprCall>() : nullptr;
+        return call && exprpath(index, call->func, path);
+    }
+
+    bool matches(LuauObject* object)
+    {
+        if (covers(object->lclass))
+            return true;
+
+        PathValue path;
+        if (!findspaths(object->lclass) || !pathof(object, path))
+            return false;
+        for (const auto& rule : pathrules)
+        {
+            if (rule.first == object->lclass && rule.second == path)
+                return true;
+        }
+        return false;
     }
 
     void addcomments(LuauObject* node)
@@ -1594,7 +1659,7 @@ static void preparepruning(LibraryState* library, DocumentState* state, Query& q
     for (int id = 0; id < kNodeClassCount; ++id)
     {
         LuauClass* candidate = classof(library, id);
-        if (!query.covers(candidate))
+        if (!query.covers(candidate) && !query.findspaths(candidate))
             continue;
         if (!kQueryableClasses[id])
             return;
@@ -1610,6 +1675,196 @@ static void preparepruning(LibraryState* library, DocumentState* state, Query& q
     std::vector<AstNode*> scratch;
     markbarren(state->result.root, wanted, query, scratch);
     query.prune = true;
+}
+
+/*
+** Paths and the rules that compare them
+*/
+
+// Pushes a Path object for `path`. `binding` is the Binding object of a path from a local.
+static void pushpathobject(lua_State* L, LibraryState* library, const PathValue& path, const TValue* binding)
+{
+    LuauObject* object = pushnewobject(L, classof(library, extraclass(kExtraPath)));
+    bool named = path.kind == PathValue::Module || path.kind == PathValue::Global;
+    if (named)
+    {
+        lua_pushlstring(L, path.name.data(), path.name.size());
+        setmember(L, object, path.kind == PathValue::Module ? kPathModuleSlot : kPathGlobalSlot, luaA_toobject(L, -1));
+        lua_pop(L, 1);
+    }
+    else if (binding)
+    {
+        setmember(L, object, kPathBindingSlot, binding);
+    }
+
+    lua_createtable(L, int(path.steps.size()), 0);
+    for (size_t i = 0; i < path.steps.size(); ++i)
+    {
+        lua_pushlstring(L, path.steps[i].data(), path.steps[i].size());
+        lua_rawseti(L, -2, int(i + 1));
+    }
+    setmember(L, object, kPathStepsSlot, luaA_toobject(L, -1));
+    lua_pop(L, 1);
+}
+
+void pushpath(Builder& b, const PathValue& path)
+{
+    lua_State* L = b.L;
+    if (path.kind != PathValue::Local)
+    {
+        pushpathobject(L, librarystate(L), path, nullptr);
+        return;
+    }
+
+    pushValue(b, path.local);
+    TValue binding;
+    setobj(L, &binding, luaA_toobject(L, -1));
+    pushpathobject(L, librarystate(L), path, &binding);
+    lua_remove(L, -2);
+}
+
+// The PathValue a Path object holds. False for a path from a Binding its Document didn't build, which no node's path
+// equals.
+static bool readpath(lua_State* L, LuauObject* object, PathValue& path)
+{
+    path = PathValue{};
+    const TValue* module = member(object, kPathModuleSlot);
+    const TValue* global = member(object, kPathGlobalSlot);
+    if (ttisstring(module) || ttisstring(global))
+    {
+        const TValue* name = ttisstring(module) ? module : global;
+        path.kind = ttisstring(module) ? PathValue::Module : PathValue::Global;
+        path.name.assign(svalue(name), tsvalue(name)->len);
+    }
+    else
+    {
+        path.local = trustedlocal(L, member(object, kPathBindingSlot));
+        if (!path.local)
+            return false;
+        path.kind = PathValue::Local;
+    }
+
+    LuaTable* steps = hvalue(member(object, kPathStepsSlot));
+    for (int i = 1;; ++i)
+    {
+        const TValue* step = luaH_getnum(steps, i);
+        if (!ttisstring(step))
+            break;
+        path.steps.emplace_back(svalue(step), tsvalue(step)->len);
+    }
+    return true;
+}
+
+static LuauObject* checkpath(lua_State* L, int idx, const char* method)
+{
+    LibraryState* library = librarystate(L);
+    const TValue* value = luaA_toobject(L, idx);
+    if (!value || !ttisobject(value) || objectvalue(value)->lclass != classof(library, extraclass(kExtraPath)))
+        luaL_error(L, "%s: expected an ast.Path, got %s", method, luaL_typename(L, idx));
+    return objectvalue(value);
+}
+
+// `path:join(name, ...)`: the path that reads `name`, then each name after it, from what `path` refers to
+static int path_join(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* self = checkpath(L, 1, "Path:join");
+    int top = lua_gettop(L);
+    for (int i = 2; i <= top; ++i)
+        luaL_checktype(L, i, LUA_TSTRING);
+
+    LuauObject* joined = pushnewobject(L, classof(library, extraclass(kExtraPath)));
+    setmember(L, joined, kPathModuleSlot, member(self, kPathModuleSlot));
+    setmember(L, joined, kPathGlobalSlot, member(self, kPathGlobalSlot));
+    setmember(L, joined, kPathBindingSlot, member(self, kPathBindingSlot));
+
+    LuaTable* steps = hvalue(member(self, kPathStepsSlot));
+    int count = luaH_getn(steps);
+    lua_createtable(L, count + top - 1, 0);
+    for (int i = 1; i <= count; ++i)
+    {
+        pushtvalue(L, luaH_getnum(steps, i));
+        lua_rawseti(L, -2, i);
+    }
+    for (int i = 2; i <= top; ++i)
+    {
+        lua_pushvalue(L, i);
+        lua_rawseti(L, -2, count + i - 1);
+    }
+    setmember(L, joined, kPathStepsSlot, luaA_toobject(L, -1));
+    lua_pop(L, 1);
+    return 1;
+}
+
+// Two paths are equal when they have the same root (the same module, global or Binding object) and read the same names
+static int path_eq(lua_State* L)
+{
+    LuauObject* a = checkpath(L, 1, "Path:__eq");
+    LuauObject* b = checkpath(L, 2, "Path:__eq");
+    bool equal = true;
+    for (int slot = kPathModuleSlot; slot <= kPathBindingSlot && equal; ++slot)
+        equal = luaO_rawequalObj(member(a, slot), member(b, slot));
+
+    LuaTable* left = hvalue(member(a, kPathStepsSlot));
+    LuaTable* right = hvalue(member(b, kPathStepsSlot));
+    int count = luaH_getn(left);
+    equal = equal && count == luaH_getn(right);
+    for (int i = 1; i <= count && equal; ++i)
+        equal = luaO_rawequalObj(luaH_getnum(left, i), luaH_getnum(right, i));
+
+    lua_pushboolean(L, equal);
+    return 1;
+}
+
+// `require("@std/thread").spawn`, `string.format`, or a Binding's name and the names read from it
+static int path_tostring(lua_State* L)
+{
+    LuauObject* self = checkpath(L, 1, "Path:__tostring");
+    std::string text;
+    const TValue* module = member(self, kPathModuleSlot);
+    const TValue* global = member(self, kPathGlobalSlot);
+    const TValue* binding = member(self, kPathBindingSlot);
+    if (ttisstring(module))
+        text = std::string("require(\"") + svalue(module) + "\")";
+    else if (ttisstring(global))
+        text = svalue(global);
+    else if (ttisobject(binding) && ttisstring(member(objectvalue(binding), kSlot_Binding_name)))
+        text = svalue(member(objectvalue(binding), kSlot_Binding_name));
+
+    LuaTable* steps = hvalue(member(self, kPathStepsSlot));
+    for (int i = 1; ttisstring(luaH_getnum(steps, i)); ++i)
+        text = text + "." + svalue(luaH_getnum(steps, i));
+
+    lua_pushlstring(L, text.data(), text.size());
+    return 1;
+}
+
+// `ast.Call:to(path)` and `ast.Binding:to(path)`: a rule finding the calls whose callee, or the bindings whose value,
+// refers to `path`
+static int node_to(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    const TValue* self = luaA_toobject(L, 1);
+    bool callable = self && ttisclass(self) && (classvalue(self) == classof(library, kClass_Call) || classvalue(self) == classof(library, kClass_Binding));
+    if (!callable)
+        luaL_error(L, "to: expected ast.Call or ast.Binding as 'self'; call it as ast.Call:to(path)");
+
+    TValue kind;
+    TValue path;
+    setobj(L, &kind, self);
+    setobjectvalue(L, &path, checkpath(L, 2, "to"));
+    LuauObject* rule = pushnewobject(L, classof(library, extraclass(kExtraPathRule)));
+    setmember(L, rule, kPathRuleKindSlot, &kind);
+    setmember(L, rule, kPathRulePathSlot, &path);
+    return 1;
+}
+
+// `Expr:path()` and `Binding:path()`
+static int node_path(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    bool binding = lua_gettop(L) >= 1 && ttisobject(L->base) && objectvalue(L->base)->lclass == classof(library, kClass_Binding);
+    return binding ? binding_path(L) : expr_path(L);
 }
 
 // A rule `query` takes: a node trait, or a class whose value implements ast.Rule (every node class does). `ast.Comment`
@@ -1637,8 +1892,19 @@ static void startquery(lua_State* L, Query& query, const char* method)
         luaL_error(L, "%s: expected an ast.Rule, got no value", method);
 
     LuauClass* comment = classof(query.library, extraclass(kExtraComment));
+    LuauClass* pathrule = classof(query.library, extraclass(kExtraPathRule));
     for (int idx = 2; idx <= top; ++idx)
     {
+        const TValue* value = luaA_toobject(L, idx);
+        if (value && ttisobject(value) && objectvalue(value)->lclass == pathrule)
+        {
+            LuauObject* rule = objectvalue(value);
+            PathValue path;
+            readpath(L, objectvalue(member(rule, kPathRulePathSlot)), path);
+            query.pathrules.push_back({classvalue(member(rule, kPathRuleKindSlot)), path});
+            continue;
+        }
+
         LuauClass* kind = checkkind(L, query.library, idx, method);
         query.comments = query.comments || kind == comment;
         query.kinds.push_back(kind);
@@ -1679,34 +1945,6 @@ static int node_query(lua_State* L)
     query.seen.insert(node);
     query.children(node, 0);
     return pushquery(L);
-}
-
-static int expr_dotted(lua_State* L)
-{
-    LibraryState* library = librarystate(L);
-    LuauObject* node = checknode(L, library, "dotted");
-    std::string dotted;
-    for (;;)
-    {
-        bool isidentifier = library->identifier >= 0 && node->lclass == classof(library, library->identifier);
-        bool isproperty = library->property >= 0 && node->lclass == classof(library, library->property);
-        int nameslot = fieldslot(L, node->lclass, "name");
-        bool named = nameslot >= 0 && ttisstring(member(node, nameslot));
-        if (!named || (!isidentifier && !isproperty))
-            return 0;
-
-        std::string name = svalue(member(node, nameslot));
-        dotted = dotted.empty() ? name : name + "." + dotted;
-        if (isidentifier)
-            break;
-
-        const TValue* object = member(node, fieldslot(L, node->lclass, "object"));
-        if (!isnode(library, object))
-            return 0;
-        node = objectvalue(object);
-    }
-    lua_pushlstring(L, dotted.data(), dotted.size());
-    return 1;
 }
 
 // The statement `offset` places from this one in its block, or nil
@@ -1751,7 +1989,8 @@ static lua_CFunction nodemethod(const char* name)
         {"inspect", node_inspect},
         {"query", node_query},
         {"__tostring", node_tostring},
-        {"dotted", expr_dotted},
+        {"path", node_path},
+        {"to", node_to},
         {"next", stat_next},
         {"previous", stat_previous},
         {"exits", doexpr_exits},
@@ -1906,13 +2145,13 @@ static int nodelist_query(lua_State* L)
 static int document_requires(lua_State* L)
 {
     LibraryState* library = librarystate(L);
-    LuauObject* document = checkdocument(L, library, "requires");
-    const char* path = luaL_checkstring(L, 2);
-    TValue documentvalue;
-    setobjectvalue(L, &documentvalue, document);
-    pushtvalue(L, &documentvalue);
-    Builder b(L, -1);
-    pushrequires(b, path);
+    checkdocument(L, library, "requires");
+    size_t length = 0;
+    const char* name = luaL_checklstring(L, 2, &length);
+    PathValue path;
+    path.kind = PathValue::Module;
+    path.name.assign(name, length);
+    pushpathobject(L, library, path, nullptr);
     return 1;
 }
 
@@ -2119,6 +2358,13 @@ static void addnodeclasses(lua_State* L, LibraryState* library)
         }
         // statics go last (luaR_newnativeclass)
         members.insert(members.end(), info.statics, info.statics + info.staticcount);
+        for (int m = 0; m < info.classmethodcount; ++m)
+        {
+            lua_CFunction method = nodemethod(info.classmethods[m]);
+            if (!method)
+                luaL_error(L, "the ast library has no function '%s' for class '%s'", info.classmethods[m], info.name);
+            members.push_back({info.classmethods[m], method, LBC_CLASSMEMBER_ONVALUE, NULL, false});
+        }
         LuauClass* classdef = luaR_newnativeclass(L, info.name, members.data(), int(members.size()), NULL);
         implementtraits(L, library, classdef, info.traits, info.traitcount);
         addclass(L, library, i, classdef);
@@ -2126,8 +2372,6 @@ static void addnodeclasses(lua_State* L, LibraryState* library)
 
         if (strcmp(info.name, "Identifier") == 0)
             library->identifier = i;
-        else if (strcmp(info.name, "Property") == 0)
-            library->property = i;
     }
 }
 
@@ -2207,6 +2451,31 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"__iter", query_iter, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraQuery), luaR_newnativeclass(L, "Query", kQueryMembers, membercount(kQueryMembers), refuseconstruction));
+
+    static const luaR_NativeMember kPathMembers[] = {
+        {"module", NULL, kPrivate, NULL, false},
+        {"global", NULL, kPrivate, NULL, false},
+        {"binding", NULL, kPrivate, NULL, false},
+        {"steps", NULL, kPrivate, NULL, false},
+        {"join", path_join, 0, NULL, false},
+        {"__eq", path_eq, 0, NULL, false},
+        {"__tostring", path_tostring, 0, NULL, false},
+    };
+    addclass(L, library, extraclass(kExtraPath), luaR_newnativeclass(L, "Path", kPathMembers, membercount(kPathMembers), refuseconstruction));
+
+    static const luaR_NativeMember kPathRuleMembers[] = {
+        {"kind", NULL, kPrivate, NULL, false},
+        {"path", NULL, kPrivate, NULL, false},
+    };
+    LuauClass* pathrule = luaR_newnativeclass(L, "PathRule", kPathRuleMembers, membercount(kPathRuleMembers), refuseconstruction);
+    ClassId rule = kTrait_Rule;
+    implementtraits(L, library, pathrule, &rule, 1);
+    // anchored like the others but left out of the library's table: rules come from `to`
+    library->classes[extraclass(kExtraPathRule)] = pathrule;
+    lua_getfield(L, LUA_REGISTRYINDEX, kClassesKey);
+    lua_pushvalue(L, -2);
+    lua_rawseti(L, -2, extraclass(kExtraPathRule) + 1);
+    lua_pop(L, 2);
 }
 
 /*

@@ -8,6 +8,15 @@ class type Query<T>
     public function __iter(self): ((Query<T>, nil) -> T?, Query<T>, nil)
 end
 
+--- What an expression refers to statically: a module, a global or a binding, then the names read from it. Two paths are
+--- equal when the code refers to the same thing, however it spelled or aliased it.
+class type Path
+    --- the path that reads `name`, then each name after it, from what this one refers to
+    public function join(self, name: string, ...: string): Path
+    public function __eq(self, other: Path): boolean
+    public function __tostring(self): string
+end
+
 --- A parsed chunk. A document with syntax errors still has a tree, so tools work on code being typed.
 class type Document
     public const root: Block
@@ -17,9 +26,9 @@ class type Document
     public function source(self): string
     --- every node in the document that one of the rules finds, in tree order
     public function query<K>(self, rule: K, ...: K): Query<object<K>>
-    --- The never-reassigned locals declared as `require(path)`, for finding a module's alias for a library
-    --- (`const fs = require("@std/fs")`)
-    public function requires(self, path: string): { Binding }
+    --- The module `require(path)` loads, as a Path: everything in the document that refers to it statically, however
+    --- it's aliased, gives an equal Path
+    public function requires(self, path: string): Path
 end
 
 --- What `ast.expr` gives back when the source has errors
