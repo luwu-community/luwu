@@ -441,11 +441,6 @@ struct luaR_NativeMember
  */
 LUAI_FUNC LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init);
 
-// Luwu builtin classes: `index` reads `obj[key]` for the native class's objects when `key` isn't a string, the way
-// `__index` reads a table's missing keys. Member names still find members. User classes can't define `__index`
-// (ClassMemberNames.h), so only a native class gets one.
-LUAI_FUNC void luaR_setnativeindex(lua_State* L, LuauClass* classdef, lua_CFunction index, const char* name);
-
 // Luwu builtin classes: builds a trait from C++ the way luaR_newnativeclass builds a class, and leaves it on the stack.
 // Classes implement it like a trait written in Luwu.
 LUAI_FUNC LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count);
