@@ -3129,7 +3129,12 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     int numtraits = luaR_collecttraits(L, classdef, listedslot, n);
     int first = cast_int(L->top - L->base) - numtraits;
 
-    // Collecting called each trait's `__needs`, which can run anything, including this class's statement again: that
+    // A listed trait's copies are resolved before anything else, since resolving runs its `__needs` (a trait statement
+    // whose static initializer implements the trait still has them pending)
+    for (uint32_t i = 0; i < n; i++)
+        luaR_resolvetraitcopies(L, classvalue(restorestack(L, listedslot) + i));
+
+    // Collecting and resolving called `__needs`, which can run anything, including this class's statement again: that
     // run implemented the traits already, and implementing twice would grow the layout under its objects.
     if (!classdef->traitspending)
     {
@@ -3344,8 +3349,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     for (int i = 0; i < numtraits; i++)
         luaR_checkownexpectations(L, edges, traitat(i));
 
-    // Luwu Traits (rfcs/classes/traits.md): each listed trait has what the traits it needs expect of their needing traits.
-    // Resolving a trait's copies may run its `__needs`, which can move the stack.
+    // Luwu Traits (rfcs/classes/traits.md): each listed trait has what the traits it needs expect of their needing traits
     luaD_checkstack(L, 1);
     LuaTable* seen = luaH_new(L, 0, 4);
     sethvalue(L, L->top, seen);
@@ -3353,7 +3357,6 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     for (uint32_t i = 0; i < n; i++)
     {
         LuauClass* listedtrait = classvalue(restorestack(L, listedslot) + i);
-        luaR_resolvetraitcopies(L, listedtrait);
         luaH_clear(seen);
         luaR_checkforwardedexpectations(L, edges, seen, classdef, listedtrait, listedtrait);
     }
