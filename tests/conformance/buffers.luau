@@ -856,6 +856,15 @@ local function testslowcalls()
   bitops(16, 0)
 end
 
+-- Luwu: a NaN or out-of-range bit offset is out of bounds, instead of an undefined C++ conversion
+do
+  local b = buffer.create(8)
+  for _, offset in { 0/0, 1e300, -1e300, 2^63 } do
+    assert(not pcall(buffer.readbits, b, offset, 1))
+    assert(not pcall(buffer.writebits, b, offset, 1, 1))
+  end
+end
+
 testslowcalls()
 
 return('OK')

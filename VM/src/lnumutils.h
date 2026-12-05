@@ -103,6 +103,26 @@ inline double luai_lerpd(double a, double b, double t)
 
 #define luai_num2long(i, d) ((i) = (int64_t)(d))
 
+// Luwu: `d` truncated to int64_t. Casting NaN or a double outside int64_t's range is undefined behavior, which an optimizing
+// compiler may use to drop the range checks after it. Upstream casts. Those values give INT64_MIN here, which is what the
+// cast produced on x86-64.
+inline int64_t luai_num2int64(double d)
+{
+    bool inrange = d >= -9223372036854775808.0 && d < 9223372036854775808.0;
+    return inrange ? int64_t(d) : INT64_MIN;
+}
+
+// Luwu: `d` truncated to uint64_t, with a negative value converted through int64_t so that -1 is all ones. NaN and values
+// outside both ranges give 2^63.
+inline uint64_t luai_num2uint64(double d)
+{
+    if (d < 0)
+        return uint64_t(luai_num2int64(d));
+
+    bool inrange = d < 18446744073709551616.0;
+    return inrange ? uint64_t(d) : uint64_t(1) << 63;
+}
+
 #define luai_fabs condvectordouble(fabs, fabsf)
 #define luai_sqrt condvectordouble(sqrt, sqrtf)
 #define luai_floor condvectordouble(floor, floorf)
