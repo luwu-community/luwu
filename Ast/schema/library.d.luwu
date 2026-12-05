@@ -5,8 +5,8 @@ class type Document
     public const errors: { SyntaxError }
     --- the chunk's source text
     public function source(self): string
-    --- every node in the document that is an object of `kind` or implements it
-    public function query<K>(self, kind: K): { object<K> }
+    --- every node in the document that is an object of one of the kinds or implements one
+    public function query<K>(self, kind: K, ...: K): { object<K> }
     --- The never-reassigned locals declared as `require(path)`, for finding a module's alias for a library
     --- (`const fs = require("@std/fs")`)
     public function requires(self, path: string): { Binding }

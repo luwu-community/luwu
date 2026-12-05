@@ -1353,16 +1353,17 @@ static int node_inspect(lua_State* L)
 }
 
 /*
-** query: the nodes of a class, or of the classes implementing a trait, in a subtree
+** query: the nodes of any of several classes, or of the classes implementing a trait, in a subtree
 */
 
 struct Query
 {
     lua_State* L;
     LibraryState* library;
-    LuauClass* kind;
-    bool comments;
-    int result;
+    // A node matches when it's an object of one of these classes or implements one of these traits
+    std::vector<LuauClass*> kinds;
+    bool comments = false;
+    int result = 0;
     int count = 0;
     std::unordered_set<LuauObject*> seen;
     // With `prune`, the walk skips a node built from a C++ node in `barren`: nothing under that C++ node can match. An
@@ -1381,9 +1382,19 @@ struct Query
         lua_rawseti(L, result, ++count);
     }
 
-    bool matches(LuauObject* object)
+    bool covers(LuauClass* lclass) const
     {
-        return object->lclass == kind || (kind->istrait && luaR_implements(object->lclass, kind));
+        for (LuauClass* kind : kinds)
+        {
+            if (lclass == kind || (kind->istrait && luaR_implements(lclass, kind)))
+                return true;
+        }
+        return false;
+    }
+
+    bool matches(LuauObject* object) const
+    {
+        return covers(object->lclass);
     }
 
     void addcomments(LuauObject* node)
@@ -1562,7 +1573,7 @@ static bool markbarren(AstNode* node, const std::vector<bool>& wanted, Query& qu
     return holds;
 }
 
-// Lets `query` skip subtrees that can't hold a match, when every class `kind` covers comes from C++ nodes only
+// Lets `query` skip subtrees that can't hold a match, when every class its kinds cover comes from C++ nodes only
 // (kQueryableClasses): the C++ nodes that can give each class are listed by listProducers
 static void preparepruning(LibraryState* library, DocumentState* state, Query& query)
 {
@@ -1573,8 +1584,7 @@ static void preparepruning(LibraryState* library, DocumentState* state, Query& q
     for (int id = 0; id < kNodeClassCount; ++id)
     {
         LuauClass* candidate = classof(library, id);
-        bool covered = candidate == query.kind || (query.kind->istrait && luaR_implements(candidate, query.kind));
-        if (!covered)
+        if (!query.covers(candidate))
             continue;
         if (!kQueryableClasses[id])
             return;
@@ -1600,15 +1610,39 @@ static LuauClass* checkkind(lua_State* L, int idx, const char* method)
     return classvalue(kind);
 }
 
+// Reads the kinds a query asks for, every argument after `self`, and pushes the table that collects the matches.
+// Comments aren't nodes, so `ast.Comment` can't be asked for together with node kinds.
+static void startquery(lua_State* L, Query& query, const char* method)
+{
+    int top = lua_gettop(L);
+    if (top < 2)
+        luaL_error(L, "%s: expected a node class or trait from the ast library, got no value", method);
+
+    LuauClass* comment = classof(query.library, extraclass(kExtraComment));
+    for (int idx = 2; idx <= top; ++idx)
+    {
+        LuauClass* kind = checkkind(L, idx, method);
+        query.comments = query.comments || kind == comment;
+        query.kinds.push_back(kind);
+    }
+
+    bool mixed = false;
+    for (LuauClass* kind : query.kinds)
+        mixed = mixed || (query.comments && kind != comment);
+    if (mixed)
+        luaL_error(L, "%s: ast.Comment needs a separate query from node kinds", method);
+
+    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
+    lua_newtable(L);
+    query.result = lua_gettop(L);
+}
+
 static int node_query(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* node = checknode(L, library, "query");
-    LuauClass* kind = checkkind(L, 2, "Node:query");
-    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
-
-    lua_newtable(L);
-    Query query{L, library, kind, kind == classof(library, extraclass(kExtraComment)), lua_gettop(L)};
+    Query query{L, library};
+    startquery(L, query, "Node:query");
     if (!query.comments)
         preparepruning(library, documentstate(library, node, kDocumentSlot), query);
     query.seen.insert(node);
@@ -1823,17 +1857,14 @@ static int document_source(lua_State* L)
     return 1;
 }
 
-// `NodeList:query(kind)`: Node:query over the list's entries, the entries included
+// `NodeList:query(kind, ...)`: Node:query over the list's entries, the entries included
 static int nodelist_query(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     if (lua_gettop(L) < 1 || !isnodelist(library, L->base))
         luaL_error(L, "NodeList:query: expected a NodeList as 'self'");
-    LuauClass* kind = checkkind(L, 2, "NodeList:query");
-    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
-
-    lua_newtable(L);
-    Query query{L, library, kind, kind == classof(library, extraclass(kExtraComment)), lua_gettop(L)};
+    Query query{L, library};
+    startquery(L, query, "NodeList:query");
     TValue list;
     setobj(L, &list, L->base);
     query.visit(&list, 0);
@@ -1858,12 +1889,10 @@ static int document_query(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* document = checkdocument(L, library, "query");
-    LuauClass* kind = checkkind(L, 2, "Document:query");
-    luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
-
-    bool comments = kind == classof(library, extraclass(kExtraComment));
-    lua_newtable(L);
-    Query query{L, library, kind, false, lua_gettop(L)};
+    Query query{L, library};
+    startquery(L, query, "Document:query");
+    bool comments = query.comments;
+    query.comments = false;
     TValue root;
     setobj(L, &root, member(document, kDocRootSlot));
     if (!comments)
@@ -1874,7 +1903,7 @@ static int document_query(lua_State* L)
     }
 
     // Every comment in source order: building the whole tree first gives the attached ones their owners
-    query.kind = classof(library, library->nodetrait);
+    query.kinds = {classof(library, library->nodetrait)};
     query.visit(&root, 0);
     lua_settop(L, 1);
     lua_newtable(L);

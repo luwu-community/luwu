@@ -122,6 +122,17 @@ assert(calls[1] == call)
 assert(#doc:query(ast.Literal) == 6)
 assert(#body:at(4):query(ast.Call) == 1)
 
+-- a query with several kinds gives each node that matches any of them once, in tree order
+const callsandliterals = doc:query(ast.Call, ast.Literal)
+assert(#callsandliterals == 9)
+assert(callsandliterals[1] is ast.String)
+assert(callsandliterals[2] == call)
+assert(#doc:query(ast.Call, ast.Call, ast.Expr) == #doc:query(ast.Expr))
+assert(#body:query(ast.Call, ast.Literal) == 9)
+assert(#body:at(4):query(ast.Call, ast.String) == 3)
+assert(not pcall(doc.query, doc, ast.Call, ast.Comment))
+assert(not pcall(doc.query, doc))
+
 -- comments
 const comments = declaration.comments
 assert(comments is ast.Comments)

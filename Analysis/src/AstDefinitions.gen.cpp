@@ -14,8 +14,8 @@ class type Document
     public const errors: { SyntaxError }
     --- the chunk's source text
     public function source(self): string
-    --- every node in the document that is an object of `kind` or implements it
-    public function query<K>(self, kind: K): { object<K> }
+    --- every node in the document that is an object of one of the kinds or implements one
+    public function query<K>(self, kind: K, ...: K): { object<K> }
     --- The never-reassigned locals declared as `require(path)`, for finding a module's alias for a library
     --- (`const fs = require("@std/fs")`)
     public function requires(self, path: string): { Binding }
@@ -108,8 +108,8 @@ class type NodeList<T>
     public function __iter(self): ((NodeList<T>, number?) -> (number?, T), NodeList<T>, nil)
     public function __tostring(self): string
     public function tostring(self): string
-    --- every node in the list or under its nodes that is an object of `kind` or implements it
-    public function query(self, kind: unknown): { unknown }
+    --- every node in the list or under its nodes that is an object of one of the kinds or implements one
+    public function query(self, kind: unknown, ...: unknown): { unknown }
 end
 
 
@@ -149,8 +149,8 @@ trait type Node
     public function source(self): string
     --- the tree under the node in constructor form
     public function inspect(self): string
-    --- every node under this one that is an object of `kind` or implements it
-    public function query<K>(self, kind: K): { object<K> }
+    --- every node under this one that is an object of one of the kinds or implements one
+    public function query<K>(self, kind: K, ...: K): { object<K> }
     --- the class, where the node starts and the first line of its source
     public function __tostring(self): string
 end
