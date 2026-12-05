@@ -281,6 +281,11 @@ do
     weak[id(1180591620717411303424int)] = true
     collectgarbage()
     assert(weak[1180591620717411303424int] == true)
+
+    -- a bundle holding a bigint finds the entry of an equal bundle holding another copy of it
+    local bundled = {}
+    bundled[bundle.pack(id(1180591620717411303424int) + 0int, 1)] = "big"
+    assert(bundled[bundle.pack(id(1180591620717411303424int) + 0int, 1)] == "big")
 end
 
 -- typeof, tostring and tonumber
