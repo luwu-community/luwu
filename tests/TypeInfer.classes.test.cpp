@@ -4026,6 +4026,50 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_implements_refines")
     CHECK_EQ("Dog", toString(requireTypeAtPosition({24, 27})));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait whose members are all on implementing classes' values describes those
+// values too, so `class.implements` refines to its objects or the class value of a class implementing it
+TEST_CASE_FIXTURE(ClassesFixture, "class_implements_refines_to_class_values_of_class_level_traits")
+{
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Rule
+            static kind = "rule"
+            expect function matches(Self, value: unknown): boolean
+        end
+        trait NamedRule needs Rule
+            static name = "named"
+        end
+        trait Counter
+            count = 0
+        end
+        trait NeedsCounter needs Counter
+            static name = "counting"
+        end
+
+        local function f(x: unknown)
+            if class.implements(x, Rule) then
+                local rule = x
+            end
+            if class.implements(x, NamedRule) then
+                local named = x
+            end
+            if class.implements(x, Counter) then
+                local counter = x
+            end
+            if class.implements(x, NeedsCounter) then
+                local counting = x
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Rule | class<Rule>", toString(requireTypeAtPosition({17, 29})));
+    CHECK_EQ("NamedRule | class<NamedRule>", toString(requireTypeAtPosition({20, 30})));
+    CHECK_EQ("Counter", toString(requireTypeAtPosition({23, 32})));
+    CHECK_EQ("NeedsCounter", toString(requireTypeAtPosition({26, 33})));
+}
+
 // Luwu Traits (rfcs/classes/traits.md): with no specific trait known, a value that passes `class.implements` is still
 // what it was (an object), not an error type that silences everything after
 TEST_CASE_FIXTURE(ClassesFixture, "class_implements_with_any_trait_keeps_the_value")
