@@ -721,6 +721,8 @@ class type Err<E>(
     public function ok(self): none
     public function expect(self, message: string?): never
     public function err(self): E
+    -- Luwu ok operators: an `Err` isn't ok
+    private const __ok: false
     public function __eq(self, other: Err<E>): boolean
     public function __tostring(self): string
 end
@@ -754,66 +756,82 @@ end
 
 class type Runtime(public const kind: string, public const message: string)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type NotIndexable(public const name: string?, public const kind: string?, public const indexed: unknown, public const index: unknown)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type InvalidKey(public const indexed: unknown, public const key: unknown)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type NotCallable(public const name: string?, public const kind: string?, public const called: unknown)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type MissingMember(public const object: unknown, public const name: string)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type ReadOnly(public const target: unknown, public const name: string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type DivisionByZero<T = unknown>(public const context = Context<T>?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type NotYieldable
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type StackOverflow
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type InvalidArgument<T = unknown>(public const context = Context<T>?, public const expected = string?, public const reason = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type UnexpectedType<T = unknown>(public const context = Context<T>?, public const expected = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type AssertionFailed(public const message: string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type Overflow<T, Info = nil>(public const context = Context<T>?, public const info = Info)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type Underflow<T, Info = nil>(public const context = Context<T>?, public const info = Info)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type CannotBeParsed<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type UnexpectedFloat<T = number>(public const context = Context<T>?, public const expected = string?)
@@ -834,42 +852,52 @@ end
 
 class type Positive<T = number>(public const context = Context<T>?, public const expected = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type Unreachable(public const message: string, public const invariants: unknown)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type Unimplemented<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type Unsupported<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type NotFound<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type AlreadyExists<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type PermissionDenied<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type OutOfRange<T>(public const context = Context<T>?, public const min = T?, public const max = T?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type InvalidState<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 class type TimedOut<T = unknown>(public const context = Context<T>?, public const message = string?)
     public function __tostring(self): string
+    private const __ok: false
 end
 
 declare Error: {
