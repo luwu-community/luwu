@@ -213,6 +213,15 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         LuauObject* inst = objectvalue(t);
         LuauClass* lco = inst->lclass;
 
+        // Luwu bundles: a bundle's positions are its values
+        if (luaR_isbundle(inst))
+        {
+            TValue key;
+            setnvalue(&key, double(position + 1));
+            luaR_getbundleposition(L, inst, &key, val);
+            return;
+        }
+
         // a class without a primary constructor has -1 positions
         if (position >= lco->numberofpositional)
             luaG_positionalerror(L, lco, position);
@@ -635,6 +644,12 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
 
 void luaV_concat(lua_State* L, int total, int last)
 {
+    // Luwu Text: `text .. a .. b` adds the operands to the Text in place without joining them into a string first. The
+    // Text is already where the result goes.
+    StkId first = L->base + last - total + 1;
+    if (ttisobject(first) && objectvalue(first)->storagekind == LUAR_STORAGE_TEXT && luaR_textappend(L, objectvalue(first), first + 1, total - 1))
+        return;
+
     do
     {
         StkId top = L->base + last + 1;
