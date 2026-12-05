@@ -9861,7 +9861,9 @@ struct Compiler
             // it is sufficient to check this condition once, as if this holds for the first continue, it must hold for all subsequent continues.
             if (loops.back().continueUsed && !continueValidated)
             {
-                validateContinueUntil(loops.back().continueUsed, stat->condition, body, i + 1);
+                // Luwu: a `continue` can be inside this statement's own initializer (`local x = do ... continue ...`), which
+                // leaves this statement's locals unwritten too. Upstream's `continue` is a statement, so it starts at i + 1.
+                validateContinueUntil(loops.back().continueUsed, stat->condition, body, i);
                 continueValidated = true;
                 conditionLocals = localStack.size();
             }

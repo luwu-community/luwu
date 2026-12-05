@@ -3126,6 +3126,34 @@ end
     }
 }
 
+TEST_CASE("LoopContinueInsideLocalInitializer")
+{
+    ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};
+
+    // a continue inside a local's initializer skips writing that local, so the until condition can't read it
+    try
+    {
+        compileFunction0(R"(
+local i = 0
+repeat
+    i += 1
+    local x = do
+        if i < 3 then continue end
+        give i
+until x ~= nil
+)");
+
+        CHECK(!"Expected CompileError");
+    }
+    catch (Luau::CompileError& e)
+    {
+        CHECK_EQ(e.getLocation().begin.line + 1, 8);
+        CHECK_EQ(
+            std::string(e.what()), "Local x used in the repeat..until condition is undefined because continue statement on line 6 jumps over it"
+        );
+    }
+}
+
 TEST_CASE("LoopContinueUntilCapture")
 {
     // validate continue upvalue closing behavior: continue must close locals defined in the nested scopes
