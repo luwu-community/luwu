@@ -117,19 +117,19 @@ assert(tbl.items:at(2).value.value == 2)
 
 -- query
 const calls = doc:query(ast.Call)
-assert(#calls == 3)
 assert(calls:next() == call)
-assert(#doc:query(ast.Literal) == 6)
-assert(#body:at(4):query(ast.Call) == 1)
+assert(#calls:all() == 2)
+assert(#doc:query(ast.Literal):all() == 6)
+assert(#body:at(4):query(ast.Call):all() == 1)
 
 -- a query with several kinds gives each node that matches any of them once, in tree order
 const callsandliterals = doc:query(ast.Call, ast.Literal)
-assert(#callsandliterals == 9)
 assert(callsandliterals:next() is ast.String)
 assert(callsandliterals:next() == call)
-assert(#doc:query(ast.Call, ast.Call, ast.Expr) == #doc:query(ast.Expr))
-assert(#body:query(ast.Call, ast.Literal) == 9)
-assert(#body:at(4):query(ast.Call, ast.String) == 3)
+assert(#callsandliterals:all() == 7)
+assert(#doc:query(ast.Call, ast.Call, ast.Expr):all() == #doc:query(ast.Expr):all())
+assert(#body:query(ast.Call, ast.Literal):all() == 9)
+assert(#body:at(4):query(ast.Call, ast.String):all() == 3)
 assert(not pcall(doc.query, doc, ast.Call, ast.Comment))
 assert(not pcall(doc.query, doc))
 
@@ -141,13 +141,12 @@ end
 assert(not class.implements(NotARule, ast.Rule))
 assert(not pcall(doc.query, doc, NotARule))
 
--- a Query is a builtin class: `#` counts every node it found, while `next`, `all`, loops and table comprehensions
--- produce the nodes it hasn't produced yet
+-- a Query is a builtin class: `next`, `all`, loops and table comprehensions produce the nodes it hasn't produced yet
 do
     const query = doc:query(ast.Call)
     assert(query is ast.Query)
     assert(query:next() == call)
-    assert(#query == 3)
+    assert(not pcall(function() return #query end))
     const rest = query:all()
     const others = doc:query(ast.Call)
     others:next()
@@ -184,8 +183,8 @@ assert(not comments.above[1].isdoc)
 assert(comments.above[1].owner == declaration)
 assert(comments.after.text == " trailing")
 const allcomments = doc:query(ast.Comment)
-assert(#allcomments == 2)
 assert(allcomments:next() == comments.above[1])
+assert(#allcomments:all() == 1)
 const commentbegin = comments.above[1]:location()
 assert(commentbegin.line == 1 and commentbegin.column == 1)
 
@@ -280,7 +279,7 @@ end
 do
     const commented = ast.parse("local x = 1\nprint(x)"):expect("parses")
     commented.root.body:at(1).comments = NotComments()
-    assert(#commented.root:query(ast.Comment) == 0)
+    assert(#commented.root:query(ast.Comment):all() == 0)
 end
 
 -- filling a list runs no Lua code, so a global `__index` can't change the tree a walk is reading
@@ -298,7 +297,7 @@ do
             return globals[key]
         end,
     }))
-    const calls = #filled:query(ast.Call)
+    const calls = #filled:query(ast.Call):all()
     setfenv(0, globals)
     assert(calls == 3 and not fired)
 end

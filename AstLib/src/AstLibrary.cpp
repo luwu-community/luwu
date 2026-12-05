@@ -1955,7 +1955,7 @@ static int document_query(lua_State* L)
 }
 
 /*
-** Query: `#`, `next`, `all` and loops over the nodes a query found
+** Query: `next`, `all` and loops over the nodes a query found
 */
 
 static LuauObject* checkquery(lua_State* L, const char* method)
@@ -1966,13 +1966,6 @@ static LuauObject* checkquery(lua_State* L, const char* method)
 static LuaTable* querymatches(LuauObject* query)
 {
     return hvalue(member(query, kQueryMatchesSlot));
-}
-
-static int query_len(lua_State* L)
-{
-    LuauObject* query = checkquery(L, "__len");
-    lua_pushnumber(L, double(luaH_getn(querymatches(query))));
-    return 1;
 }
 
 static int query_next(lua_State* L)
@@ -2211,7 +2204,6 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"produced", NULL, kPrivate, NULL, false},
         {"next", query_next, 0, NULL, false},
         {"all", query_all, 0, NULL, false},
-        {"__len", query_len, 0, NULL, false},
         {"__iter", query_iter, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraQuery), luaR_newnativeclass(L, "Query", kQueryMembers, membercount(kQueryMembers), refuseconstruction));

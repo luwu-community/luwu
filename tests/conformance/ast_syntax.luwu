@@ -350,7 +350,7 @@ count += 1
     assert(otherdecl is ast.LocalDeclaration and #otherdecl.bindings:at(1):assignments() == 1)
 
     const strings = doc.root.body:query(ast.String)
-    assert(#strings == 6)
+    assert(#strings:all() == 6)
     assert(ast.expr("nil"):expect("parses"):constant() == nil)
     assert(ast.expr("true"):expect("parses"):constant() == true)
 end
@@ -560,9 +560,9 @@ local v = t:method<<string, number>>()
         const name: string = class.name(class.of(node))
         full[name] = (full[name] or 0) + 1
     end
-    assert(#ast.parse(source):expect("parses"):query(ast.Number) == full.Number)
-    assert(#ast.parse(source):expect("parses"):query(ast.Identifier) == full.Identifier)
-    assert(#ast.parse(source):expect("parses"):query(ast.TypeReference) == full.TypeReference)
+    assert(#ast.parse(source):expect("parses"):query(ast.Number):all() == full.Number)
+    assert(#ast.parse(source):expect("parses"):query(ast.Identifier):all() == full.Identifier)
+    assert(#ast.parse(source):expect("parses"):query(ast.TypeReference):all() == full.TypeReference)
     assert(full.TypeReference == 2)
 end
 

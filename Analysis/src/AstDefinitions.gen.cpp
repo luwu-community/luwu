@@ -7,14 +7,13 @@ namespace Luau
 // Luwu ast library: the `ast` builtin module's type definitions (BuiltinDefinitions.cpp, getAstDefinitionSource)
 extern const char* const kBuiltinDefinitionAstSrc;
 const char* const kBuiltinDefinitionAstSrc = R"BUILTIN_SRC(
---- The nodes a query found. `#` counts them. `next`, `all`, a `for` loop and a table comprehension produce the nodes
---- the query hasn't produced yet, in tree order.
+--- The nodes a query found. `next`, `all`, a `for` loop and a table comprehension produce the nodes the query hasn't
+--- produced yet, in tree order.
 class type Query<T>
     --- the next node, or nil once the query has produced them all
     public function next(self): T?
     --- every node the query hasn't produced yet
     public function all(self): { T }
-    public function __len(self): number
     public function __iter(self): ((Query<T>, nil) -> T?, Query<T>, nil)
 end
 
