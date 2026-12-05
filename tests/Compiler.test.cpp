@@ -40,6 +40,8 @@ LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuauEmitCallFeedback)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
@@ -13839,6 +13841,58 @@ RETURN R0 0
     );
 }
 
+TEST_CASE("BundleLiteralKeysAreReadFromRegisters")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    // `t[.(a, b)]` passes the bundle's values to the lookup in registers instead of building the bundle, for reads,
+    // writes and compound assignments alike
+    std::string source = R"(
+        local cache = {}
+        local function g(a, b)
+            return cache[bundle.pack(a, b)]
+        end
+        local function h(a, b, v)
+            cache[bundle.pack(a, b)] = v
+            cache[bundle.pack(a, b)] += 1
+        end
+        return g, h
+    )";
+
+    CHECK_EQ(
+        "\n" + compileFunction(source.c_str(), 0, 1, 0),
+        R"(
+GETUPVAL R3 0
+MOVE R4 R0
+MOVE R5 R1
+GETTABLEBUNDLE R2 R3 R4 2
+RETURN R2 1
+)"
+    );
+
+    CHECK_EQ(
+        "\n" + compileFunction(source.c_str(), 1, 1, 0),
+        R"(
+GETUPVAL R3 0
+MOVE R4 R0
+MOVE R5 R1
+SETTABLEBUNDLE R2 R3 R4 2
+GETUPVAL R3 0
+MOVE R4 R0
+MOVE R5 R1
+GETTABLEBUNDLE R6 R3 R4 2
+ADDK R6 R6 K0 [1]
+SETTABLEBUNDLE R6 R3 R4 2
+RETURN R0 0
+)"
+    );
+}
+
 TEST_CASE("ClassPrimaryConstructor")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
@@ -15786,6 +15840,272 @@ end
 }
 
 // Compiler B (classes review) end
+
+// Luwu collections: a small table literal in a loop header is never built. The body runs once per item, skipping the
+// items that are nil at run time, and those known to be nil aren't compiled at all.
+TEST_CASE("LoopOverSmallTableLiteralBuildsNoTable")
+{
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(x, y)
+    local t = {}
+    for i, v in { x, nil, y } do
+        t[i] = v
+    end
+    return t
+end
+)",
+                   0,
+                   1
+               ),
+        R"(
+NEWTABLE R2 0 0
+MOVE R3 R0
+LOADNIL R4
+MOVE R5 R1
+JUMPXEQKNIL R3 L0
+LOADN R6 1
+SETTABLE R3 R2 R6
+L0: JUMPXEQKNIL R5 L1
+LOADN R6 3
+SETTABLE R5 R2 R6
+L1: RETURN R2 1
+)"
+    );
+
+    // five items, keys or a trailing call build the table and loop over it
+    const char* const kept[] = {
+        "local function f(t) for _, v in { 1, 2, 3, 4, 5 } do t[v] = v end end",
+        "local function f(t) for _, v in { a = 1 } do t[v] = v end end",
+        "local function f(t, g) for _, v in { 1, g() } do t[v] = v end end",
+    };
+    for (const char* source : kept)
+    {
+        INFO(source);
+        std::string bytecode = compileFunction(source, 0, 1);
+        CHECK(bytecode.find("FORGLOOP") != std::string::npos);
+    }
+}
+
+// Luwu bundles: calling `bundle.pack` or `bundle.unpack` directly or through a local compiles to a fastcall. Any chain
+// of locals that are never written resolves, which is what destructuring them out of `bundle` desugars to.
+TEST_CASE("BundleFunctionsCompileToFastcalls")
+{
+    ScopedFastFlag bundles{FFlag::DebugLuwuBundles, true};
+
+    const char* fastcalls[] = {
+        "local function f(x) local v = bundle.pack(x, x) return v end",
+        "local pack = bundle.pack local function f(x) local v = pack(x, x, x, x) return v end",
+        "local c = bundle local p = c.pack local function f(x) local v = p(x, x) return v end",
+        "local c = bundle local function f(x) local v = c.pack(x, x) return v end",
+        "local c = bundle local c2 = c local function f(x) local v = c2.pack(x, x, x) return v end",
+        "local function f(x) local v = bundle.pack(x, x, x, x, x) return v end",
+        "local function f(...) local v = bundle.pack(...) return v end",
+        "local function f(b) return bundle.unpack(b) end",
+    };
+    for (const char* source : fastcalls)
+    {
+        INFO(source);
+        CHECK(compileFunction(source, 0, 1).find("FASTCALL") != std::string::npos);
+    }
+
+    const char* calls[] = {
+        "local bundle = {} local function f(x) local v = bundle.pack(x, x) return v end",
+        "local function f(x) local v = string.pick(x, x) return v end",
+        "local function f(x) local v = bundle.Other(x) return v end",
+        "local c = bundle c = {} local function f(x) local v = c.pack(x, x) return v end",
+        "local p = bundle.pack p = print local function f(x) local v = p(x, x) return v end",
+    };
+    for (const char* source : calls)
+    {
+        INFO(source);
+        CHECK(compileFunction(source, 0, 1).find("FASTCALL") == std::string::npos);
+    }
+
+    ScopedFastFlag off{FFlag::DebugLuwuBundles, false};
+    CHECK(compileFunction(fastcalls[0], 0, 1).find("FASTCALL") == std::string::npos);
+}
+
+// Luwu collections: an OrderedMap built from `.(key, value)` bundles, as arguments or as a list, builds neither: it's
+// an empty map and a `set` call per entry. Anything else is an ordinary call.
+TEST_CASE("OrderedMapFromBundlesBuildsNoBundle")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag bundles{FFlag::DebugLuwuBundles, true};
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(a, b)
+    local m = collections.OrderedMap({ bundle.pack("x", a), bundle.pack(b, 2) })
+    return m
+end
+)",
+                   0,
+                   1
+               ),
+        R"(
+GETIMPORT R3 2 [collections.OrderedMap]
+CALL R3 0 1
+LOADK R6 K4 ['x']
+MOVE R7 R0
+NAMECALL R4 R3 K3 ['set']
+CALL R4 3 0
+MOVE R6 R1
+LOADN R7 2
+NAMECALL R4 R3 K3 ['set']
+CALL R4 3 0
+MOVE R2 R3
+RETURN R2 1
+)"
+    );
+
+    const char* lowered[] = {
+        "local function f(a) local m = collections.OrderedMap(bundle.pack(1, a), bundle.pack(2, a)) return m end",
+        "local function f(a) local m = collections.OrderedMap({ bundle.pack(1, a) }) return m end",
+    };
+    for (const char* source : lowered)
+    {
+        INFO(source);
+        std::string bytecode = compileFunction(source, 0, 1);
+        CHECK(bytecode.find("NAMECALL") != std::string::npos);
+        CHECK(bytecode.find("FASTCALL") == std::string::npos);
+    }
+
+    const char* calls[] = {
+        "local function f(a) local m = collections.OrderedMap(bundle.pack(1, a), a) return m end",
+        "local function f(a) local m = collections.OrderedMap({ bundle.pack(1, a), k = bundle.pack(2, a) }) return m end",
+        "local function f(a) local m = collections.OrderedMap(bundle.pack(1, a, a)) return m end",
+        "local function f(a) local m = collections.OrderedMap({ bundle.pack(1, a) }, bundle.pack(2, a)) return m end",
+        "local collections = {} local function f(a) local m = collections.OrderedMap(bundle.pack(1, a)) return m end",
+    };
+    for (const char* source : calls)
+    {
+        INFO(source);
+        CHECK(compileFunction(source, 0, 1).find("NAMECALL") == std::string::npos);
+    }
+}
+
+// Luwu collections: a call to a `Vec` or `VecDeque` method name with the method's argument count tries the method's
+// builtin first, naming the receiver's register, and keeps the method call as the fallback
+TEST_CASE("CollectionMethodsCompileToReceiverFastcalls")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(v, i, x)
+    v:set(i, x)
+    return v:at(i), v:get(1), v:pop()
+end
+)",
+                   0,
+                   1
+               ),
+        Luau::format(
+            R"(
+FASTCALL3 %d R0 R1 R2 L0
+MOVE R5 R1
+MOVE R6 R2
+NAMECALL R3 R0 K0 ['set']
+CALL R3 3 0
+L0: FASTCALL2 %d R0 R1 L1
+MOVE R5 R1
+NAMECALL R3 R0 K1 ['at']
+CALL R3 2 1
+L1: FASTCALL2K %d R0 K2 L2 [1]
+LOADK R6 K2 [1]
+NAMECALL R4 R0 K3 ['get']
+CALL R4 2 1
+L2: FASTCALL1 %d R0 L3
+NAMECALL R5 R0 K4 ['pop']
+CALL R5 1 -1
+L3: RETURN R3 -1
+)",
+            LBF_COLLECTION_SET,
+            LBF_COLLECTION_AT,
+            LBF_COLLECTION_GET,
+            LBF_VEC_POP
+        )
+    );
+
+    const char* calls[] = {
+        "local function f(v, a, b) v:push(a, b) end",
+        "local function f(v) v:at() end",
+        "local function f(v, ...) v:push(...) end",
+        "local function f(v, x) v:insert(1, x) end",
+        "local function f(v, x) v.push(v, x) end",
+    };
+    for (const char* source : calls)
+    {
+        INFO(source);
+        CHECK(compileFunction(source, 0, 1).find("FASTCALL") == std::string::npos);
+    }
+
+    ScopedFastFlag off{FFlag::DebugLuwuBuiltinClasses, false};
+    CHECK(compileFunction("local function f(v, x) v:push(x) end", 0, 1).find("FASTCALL") == std::string::npos);
+}
+
+// Luwu bundles: `for i, v in bundle.pack(a, b)` constructs no bundle. The position is only loaded when the body
+// reads it.
+TEST_CASE("LoopOverBundleConstructionBuildsNoBundle")
+{
+    ScopedFastFlag bundles{FFlag::DebugLuwuBundles, true};
+
+    CHECK_EQ(
+        "\n" + compileFunction(
+                   R"(
+local function f(t, a, b)
+    for i, v in bundle.pack(a, b) do
+        t[i] = v
+    end
+    for _, v in bundle.pack(a, b, a) do
+        t[v] = true
+    end
+end
+)",
+                   0,
+                   1
+               ),
+        R"(
+MOVE R3 R1
+MOVE R4 R2
+LOADN R5 1
+SETTABLE R3 R0 R5
+LOADN R5 2
+SETTABLE R4 R0 R5
+MOVE R3 R1
+MOVE R4 R2
+MOVE R5 R1
+LOADB R6 1
+SETTABLE R6 R0 R3
+LOADB R6 1
+SETTABLE R6 R0 R4
+LOADB R6 1
+SETTABLE R6 R0 R5
+RETURN R0 0
+)"
+    );
+}
+
+// Luwu bundles: a loop over `bundle.pack` with a fixed count unfolds like one over a named bundle, up to four elements;
+// a larger bundle is built and iterated
+TEST_CASE("LoopOverBundlePackUnfoldsUpToFourElements")
+{
+    ScopedFastFlag bundles{FFlag::DebugLuwuBundles, true};
+
+    std::string small = compileFunction("local function f(t, a, b) for _, v in bundle.pack(a, b) do t[v] = true end end", 0, 1);
+    CHECK(small.find("FASTCALL") == std::string::npos);
+    CHECK(small.find("FORGLOOP") == std::string::npos);
+
+    std::string large = compileFunction("local function f(t, a) for _, v in bundle.pack(a, a, a, a, a) do t[v] = true end end", 0, 1);
+    CHECK(large.find("FORGLOOP") != std::string::npos);
+
+    std::string spread = compileFunction("local function f(t, ...) for _, v in bundle.pack(...) do t[v] = true end end", 0, 1);
+    CHECK(spread.find("FORGLOOP") != std::string::npos);
+}
 
 // Luwu: how many CALL instructions (CALL or CALLFB) a function's dump has
 static int countCalls(const std::string& dump)
