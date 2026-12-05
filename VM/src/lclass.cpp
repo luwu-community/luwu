@@ -100,6 +100,7 @@ LuauClass* luaR_newclass(
     classdef->fromtraits = NULL;
     classdef->fromtraitsby = NULL;
     classdef->traitcopies = LUAR_TRAITCOPIES_PENDING;
+    classdef->needsobject = false;
     classdef->traitspending = false;
     classdef->numberofownmembers = numberofinstancemembers;
     classdef->traits = NULL;
@@ -1954,6 +1955,25 @@ static int luaR_collecttraits(lua_State* L, LuauClass* classdef, ptrdiff_t liste
 // defined with the other expectation checks below
 static void luaR_checkownexpectations(lua_State* L, LuaTable* edges, LuauClass* trait);
 
+// Whether one of `trait`'s members that implementing classes get needs an object: a field of each object, a function
+// only objects read, or a method taking `self`
+static bool luaR_traitneedsobject(const LuauClass* trait)
+{
+    for (uint32_t off = 0; off < trait->numberofallmembers; off++)
+    {
+        uint16_t flags = trait->memberflags[off];
+        if (!trait->offsettomember[off] || luaR_istraitonly(flags))
+            continue;
+
+        bool isfield = off < trait->numberofinstancemembers || (flags & LBC_CLASSMEMBER_FIELD);
+        bool onclassvalue = (flags & LBC_CLASSMEMBER_CLASSES) != 0;
+        bool takesself = !isfield && (flags & LBC_CLASSMEMBER_TAKESSELF);
+        if (!onclassvalue || takesself)
+            return true;
+    }
+    return false;
+}
+
 void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
 {
     LUAU_ASSERT(trait->istrait);
@@ -1972,9 +1992,11 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
     int first = cast_int(L->top - L->base) - numtraits;
     luaR_checkownexpectations(L, hvalue(L->base + first - 2), trait);
 
+    bool needsobject = luaR_traitneedsobject(trait);
     for (int i = 1; i < numtraits; i++)
     {
         LuauClass* needed = classvalue(L->base + first + i);
+        needsobject = needsobject || luaR_traitneedsobject(needed);
 
         // A static member's value is in its slot. A field of each object (`inherit(objects & traits)`) gives the copy its
         // constant default: the compiler refuses a computed one.
@@ -2035,6 +2057,7 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
     }
 
     L->top = restorestack(L, oldtop);
+    trait->needsobject = needsobject;
     trait->traitcopies = LUAR_TRAITCOPIES_RESOLVED;
 }
 
@@ -3814,6 +3837,15 @@ bool luaR_nexttraitinit(lua_State* L, StkId state, StkId frame, int nargs)
     luaC_barrierfast(L, object);
 
     return false;
+}
+
+bool luaR_classvalueimplements(lua_State* L, const LuauClass* classdef, LuauClass* trait)
+{
+    if (classdef->istrait || !luaR_implements(classdef, trait))
+        return false;
+
+    luaR_resolvetraitcopies(L, trait);
+    return trait->traitcopies == LUAR_TRAITCOPIES_RESOLVED && !trait->needsobject;
 }
 
 bool luaR_implements(const LuauClass* classdef, const LuauClass* trait)

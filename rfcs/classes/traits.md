@@ -603,9 +603,28 @@ print(Json:encode(1)) -- Json encoded 1
 
 A new function is added: `class.implements(object, trait)`. It returns `true` if the object implements `trait` or false if it doesn't.
 
+A class value implements a trait too when the class implements it and every member the trait and the traits it needs give implementing classes is
+on the class value. A trait with a field of each object, a member only objects read or a method taking `self` describes objects alone:
+
+```luwu
+trait Rule
+    expect function matches(Self, value: unknown): boolean
+end
+
+class Everything implements Rule
+    function matches(Self, value: unknown): boolean
+        return true
+    end
+end
+
+assert(class.implements(Everything, Rule))
+assert(class.implements(Everything(), Rule))
+```
+
 ### Type system
 
-The standard library function `class.implements` participates in refinement.
+The standard library function `class.implements` participates in refinement. A value that passes is an object of the trait, or `Trait | class<Trait>`
+when class values can implement it.
 
 The magic type function `class<Trait>` refers to the class value of any class that implements `Trait`. This is useful for factory functions
 (and `__create`) that live on traits and need to create objects of a concrete class.
@@ -629,7 +648,8 @@ Returns 1 if the value at stack index `idx` is a trait or 0 otherwise.
 ### `int lua_classimplements(lua_State* L, int idx, int traitidx);`
 
 The C API's `class.implements`. Returns 1 if the value at stack index `idx` is an object whose class implements the trait at `traitidx`, directly or
-through `needs`, and 0 otherwise. Raises an error if the value at `traitidx` is not a trait.
+through `needs`, or a class value that implements it (see `class.implements`), and 0 otherwise. Raises an error if the value at `traitidx` is
+not a trait.
 
 ### `int lua_ismemberfinal(lua_State* L, int idx, const char* membername);`
 

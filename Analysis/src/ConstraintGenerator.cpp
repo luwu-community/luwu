@@ -168,6 +168,28 @@ static bool belongsToTraitAlone(const ExternType::TraitInfo& info, const std::st
     return belongsToTraitAlone(name) || info.traitOnly.count(name) > 0;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether one of a trait's members that implementing classes get needs an object:
+// a field of each object, a member only objects read or a method taking `self`
+static bool traitMemberNeedsObject(const AstStatClass* trait)
+{
+    for (const AstClassMember& member : trait->members)
+    {
+        const AstClassMethod* method = member.get_if<AstClassMethod>();
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        if (method && belongsToTraitAlone(method->functionName.value))
+            continue;
+
+        uint8_t bits = method ? classPlacementBits(*method) : prop ? classPlacementBits(*prop) : 0;
+        if ((bits & (AstClassInherit_Classes | AstClassInherit_Objects)) == 0)
+            continue;
+
+        bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
+        if ((bits & AstClassInherit_Classes) == 0 || takesSelf)
+            return true;
+    }
+    return false;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. A static
 // member may share its name with an object field, and a trait's scoped member with an unscoped one, so those have
 // separate maps.
@@ -1689,6 +1711,7 @@ void ConstraintGenerator::prototypeClass(
 
         info.classesOnlyProps = std::move(classesOnlyProps);
         info.forTraitsProps = forTraitsProps;
+        info.needsObject = traitMemberNeedsObject(classDecl);
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
     }
 
