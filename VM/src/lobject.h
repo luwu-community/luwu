@@ -881,6 +881,11 @@ typedef struct LuauClass
     // _RESOLVING or _RESOLVED
     uint8_t traitcopies;
 
+    // Luwu Traits (rfcs/classes/traits.md): a resolved trait has a member that needs an object, or one of the traits it
+    // needs does: a field of each object, a function only objects read or a method taking `self`. A class value that
+    // implements a trait without one implements it as a value too (luaR_classvalueimplements).
+    bool needsobject;
+
     // Luwu Traits (rfcs/classes/traits.md): the class's version of trait members read through a trait (luaR_getqualified),
     // keyed by the trait, each a table from a member's name to its function: the class's qualified implementations
     // (`function Json.name`) and its copies of the defaults of scoped members (`scoped function name`). Until the class

@@ -5309,6 +5309,17 @@ TEST_CASE("Traits")
     runConformance("traits.luwu");
 }
 
+TEST_CASE("TraitsClassValues")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    runConformance("traits_class_values.luwu");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a class's copy of a trait method keeps the breakpoints set in the original
 TEST_CASE("TraitsDebugger")
 {
@@ -6076,7 +6087,15 @@ class Ace() implements Card end
 
 class Plain() end
 
-return Component, Card, Ace(), Plain(), Ace
+trait Factory
+    function make(Self)
+        return Self()
+    end
+end
+
+class Deck() implements Factory end
+
+return Component, Card, Ace(), Plain(), Ace, Factory, Deck
 )";
 
     size_t bytecodeSize = 0;
@@ -6084,8 +6103,8 @@ return Component, Card, Ace(), Plain(), Ace
     int loadResult = luau_load(L, "=TraitsCApi", bytecode, bytecodeSize, 0);
     free(bytecode);
     REQUIRE(loadResult == 0);
-    REQUIRE(lua_pcall(L, 0, 5, 0) == LUA_OK);
-    // stack: Component, Card, an Ace, a Plain, Ace
+    REQUIRE(lua_pcall(L, 0, 7, 0) == LUA_OK);
+    // stack: Component, Card, an Ace, a Plain, Ace, Factory, Deck
 
     SUBCASE("lua_istrait")
     {
@@ -6100,8 +6119,9 @@ return Component, Card, Ace(), Plain(), Ace
         CHECK(lua_classimplements(L, 3, 2) == 1);
         CHECK(lua_classimplements(L, 3, 1) == 1); // through `Card needs Component`
         CHECK(lua_classimplements(L, 4, 1) == 0);
-        CHECK(lua_classimplements(L, 5, 1) == 0); // a class isn't an object
-        CHECK(lua_classimplements(L, 10, 1) == 0); // an unused stack slot
+        CHECK(lua_classimplements(L, 5, 1) == 0); // Component's methods take `self`
+        CHECK(lua_classimplements(L, 7, 6) == 1); // every member of Factory is on the class value
+        CHECK(lua_classimplements(L, 12, 1) == 0); // an unused stack slot
 
         std::string err = classesCApiProtected(
             L,
@@ -6134,7 +6154,7 @@ return Component, Card, Ace(), Plain(), Ace
         CHECK(err == "expected a class or object, got string");
     }
 
-    CHECK(lua_gettop(L) == 5);
+    CHECK(lua_gettop(L) == 7);
 }
 
 TEST_CASE("LuauModulesRunUpstreamClassesWithClassCompat")

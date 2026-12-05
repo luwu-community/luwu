@@ -3535,6 +3535,32 @@ bool isPatternIsinstance(const AstExprCall& call)
     return call.fromPattern && callee && callee->index == "isinstance" && call.args.size == 2;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `class<Trait>` when implementing classes' values implement the trait too: neither
+// the trait nor a trait it needs has a member that needs an object (TraitInfo::needsObject)
+static std::optional<TypeId> classValuesImplementing(TypeId traitObject)
+{
+    const ExternType* etv = get<ExternType>(follow(traitObject));
+    if (!etv || !etv->traitInfo || !etv->traitInfo->implementorClass)
+        return std::nullopt;
+
+    // `needs` can't form a cycle, but a type can be cyclic while it's being built
+    std::vector<TypeId> queue{follow(traitObject)};
+    std::set<TypeId> seen{follow(traitObject)};
+    for (size_t i = 0; i < queue.size(); ++i)
+    {
+        const ExternType* trait = get<ExternType>(queue[i]);
+        if (!trait || !trait->traitInfo || trait->traitInfo->needsObject)
+            return std::nullopt;
+
+        for (TypeId needed : trait->implementedTraits)
+        {
+            if (seen.insert(follow(needed)).second)
+                queue.push_back(follow(needed));
+        }
+    }
+    return etv->traitInfo->implementorClass;
+}
+
 void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
 {
     // The value checked is the first argument. A method call (`lib:isinstance(c)`) puts `lib` there, which is not what
@@ -3556,6 +3582,8 @@ void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
     // passes is only known to be some object
     if (passed == builtinTypes->errorType && isAnyClassOrTraitValue(builtinTypes, argTypes[1]))
         passed = builtinTypes->objectType;
+    else if (std::optional<TypeId> classValues = classValuesImplementing(passed))
+        passed = context.solver->arena->addType(UnionType{{passed, *classValues}});
 
     TypeId discriminant = follow(*context.discriminantTypes[0]);
 
