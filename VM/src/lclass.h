@@ -587,7 +587,7 @@ LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
 // Luwu collections: adds how an error names the type of `value` to `b`: "a number", "nil", "nothing" for `none`, "a
 // bundle of 2 values", "a Vec of strings"
 LUAI_FUNC void luaR_addvaluetype(struct luaL_Strbuf* b, const TValue* value);
-// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object"
+// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object", "a u8 integer"
 LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
 
 // Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the
@@ -653,15 +653,29 @@ LUAU_FORCEINLINE uint32_t luaR_storageslot(const LuauStorage* storage, uint32_t 
 }
 
 // Luwu collections: copies the entry `offset` places from the front to `out`. A payload gets the block's element tag.
+// Luwu Integers (rfcs/integers.md): an unboxed integer becomes an inline integer of the element mode.
 LUAU_FORCEINLINE void luaR_storageread(LuauStorage* storage, uint32_t offset, TValue* out)
 {
     LUAU_ASSERT(offset < storage->count);
     const char* slot = luaR_slotaddress(storage, luaR_storageslot(storage, offset));
+    IntegerMode mode = IntegerMode(storage->elementenum);
     switch (storage->slotshift)
     {
+    case 0:
+        setintegersmi(out, wrapIntegerToMode(*reinterpret_cast<const uint8_t*>(slot), mode), mode);
+        break;
+    case 1:
+        setintegersmi(out, wrapIntegerToMode(*reinterpret_cast<const uint16_t*>(slot), mode), mode);
+        break;
+    case 2:
+        setintegersmi(out, wrapIntegerToMode(*reinterpret_cast<const uint32_t*>(slot), mode), mode);
+        break;
     case LUAR_SLOT_PAYLOAD:
+        // Luwu Integers (rfcs/integers.md): an i64 or u64 is 8 bytes too, and it needs its mode
         memcpy(&out->value, slot, sizeof(out->value.gc));
-        out->tt = storage->elementtag;
+        out->tt = storage->elementtag == LUAR_STORAGE_INTEGER ? LUA_TINTEGER : storage->elementtag;
+        if (storage->elementtag == LUAR_STORAGE_INTEGER)
+            out->extra[0] = mode;
         break;
     default:
         LUAU_ASSERT(storage->slotshift == LUAR_SLOT_TVALUE);
@@ -677,7 +691,17 @@ LUAU_FORCEINLINE void luaR_storagewrite(LuauStorage* storage, uint32_t slot, con
     char* address = luaR_slotaddress(storage, slot);
     switch (storage->slotshift)
     {
+    case 0:
+        *reinterpret_cast<uint8_t*>(address) = uint8_t(value->value.l);
+        break;
+    case 1:
+        *reinterpret_cast<uint16_t*>(address) = uint16_t(value->value.l);
+        break;
+    case 2:
+        *reinterpret_cast<uint32_t*>(address) = uint32_t(value->value.l);
+        break;
     case LUAR_SLOT_PAYLOAD:
+        // a payload, or an i64 or u64
         memcpy(address, &value->value, sizeof(value->value.gc));
         break;
     default:
