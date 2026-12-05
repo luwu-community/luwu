@@ -117,6 +117,7 @@ enum : ClassId
     kClass_ExpectedSelfMethod,
     kClass_DeclareClass,
     kClass_Try,
+    kTrait_Rule,
     kTrait_Node,
     kTrait_Expr,
     kTrait_Stat,

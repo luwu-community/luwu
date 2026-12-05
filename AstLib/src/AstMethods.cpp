@@ -562,6 +562,9 @@ static void findbindingpattern(Builder& b)
     setclassvalue(L, L->top, b.classof(kClass_Pattern));
     incr_top(L);
     lua_call(L, 2, 1);
+    lua_getfield(L, -1, "all");
+    lua_insert(L, -2);
+    lua_call(L, 1, 1);
 
     int patterns = lua_gettop(L);
     int count = int(lua_objlen(L, patterns));

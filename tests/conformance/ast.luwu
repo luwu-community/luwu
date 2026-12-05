@@ -118,20 +118,61 @@ assert(tbl.items:at(2).value.value == 2)
 -- query
 const calls = doc:query(ast.Call)
 assert(#calls == 3)
-assert(calls[1] == call)
+assert(calls:next() == call)
 assert(#doc:query(ast.Literal) == 6)
 assert(#body:at(4):query(ast.Call) == 1)
 
 -- a query with several kinds gives each node that matches any of them once, in tree order
 const callsandliterals = doc:query(ast.Call, ast.Literal)
 assert(#callsandliterals == 9)
-assert(callsandliterals[1] is ast.String)
-assert(callsandliterals[2] == call)
+assert(callsandliterals:next() is ast.String)
+assert(callsandliterals:next() == call)
 assert(#doc:query(ast.Call, ast.Call, ast.Expr) == #doc:query(ast.Expr))
 assert(#body:query(ast.Call, ast.Literal) == 9)
 assert(#body:at(4):query(ast.Call, ast.String) == 3)
 assert(not pcall(doc.query, doc, ast.Call, ast.Comment))
 assert(not pcall(doc.query, doc))
+
+-- every node class's value is an ast.Rule, and a class that isn't one is refused
+assert(class.implements(ast.Call, ast.Rule))
+assert(class.implements(call, ast.Rule))
+class NotARule
+end
+assert(not class.implements(NotARule, ast.Rule))
+assert(not pcall(doc.query, doc, NotARule))
+
+-- a Query is a builtin class: `#` counts every node it found, while `next`, `all`, loops and table comprehensions
+-- produce the nodes it hasn't produced yet
+do
+    const query = doc:query(ast.Call)
+    assert(query is ast.Query)
+    assert(query:next() == call)
+    assert(#query == 3)
+    const rest = query:all()
+    const others = doc:query(ast.Call)
+    others:next()
+    assert(#rest == 2 and rest[1] == others:next() and rest[2] == others:next())
+    assert(query:next() == nil and #query:all() == 0)
+
+    local looped = 0
+    for node in doc:query(ast.Call) do
+        assert(node is ast.Call)
+        looped += 1
+    end
+    assert(looped == 3)
+
+    const callees = {
+        for node in doc:query(ast.Call)
+            give node.callee
+    }
+    assert(#callees == 3 and callees[1] is ast.Identifier)
+
+    const partial = doc:query(ast.Literal)
+    partial:next()
+    assert(#{ for node in partial give node } == 5)
+    assert(not pcall(function() return query.matches end))
+    assert(not pcall(function() return query[1] end))
+end
 
 -- comments
 const comments = declaration.comments
@@ -144,7 +185,7 @@ assert(comments.above[1].owner == declaration)
 assert(comments.after.text == " trailing")
 const allcomments = doc:query(ast.Comment)
 assert(#allcomments == 2)
-assert(allcomments[1] == comments.above[1])
+assert(allcomments:next() == comments.above[1])
 const commentbegin = comments.above[1]:location()
 assert(commentbegin.line == 1 and commentbegin.column == 1)
 
@@ -193,8 +234,8 @@ assert(copy:at(3) is ast.Number)
 
 -- a node method reads the C++ node of its own class only
 const shapes = ast.parse("local d = do give 1\nlocal s = 'text'"):expect("parses")
-const doexpr = shapes.root:query(ast.DoExpr)[1]
-const text = shapes.root:query(ast.String)[1]
+const doexpr = shapes.root:query(ast.DoExpr):next()
+const text = shapes.root:query(ast.String):next()
 assert(not pcall(doexpr.exits, text))
 assert(not pcall(text.constant, doexpr.exits))
 

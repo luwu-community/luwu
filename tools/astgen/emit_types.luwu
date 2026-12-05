@@ -43,8 +43,8 @@ const function nodelist(): string
     -- NodeList's own methods go before VecDeque's closing `end`
     -- `{ object<K> }` like Node:query once the checker handles it: in a generic class, a type function over a method's
     -- own generic leaves every NodeList read from a field blocked
-    table.insert(lines, #lines - 1, "    --- every node in the list or under its nodes that is an object of one of the kinds or implements one")
-    table.insert(lines, #lines - 1, "    public function query(self, kind: unknown, ...: unknown): { unknown }")
+    table.insert(lines, #lines - 1, "    --- every node in the list or under its nodes that one of the rules finds, in tree order")
+    table.insert(lines, #lines - 1, "    public function query(self, rule: unknown, ...: unknown): Query<unknown>")
     const text = table.concat(lines, "\n")
     return `--- A list of nodes: a VecDeque whose entries are built the first time the list is read\n{text}`
 end
@@ -95,8 +95,8 @@ const function trait_declaration(trait: schema.NodeTrait): string
     const needs = if #trait.needs > 0 then ` needs {table.concat(trait.needs, ", ")}` else ""
     const lines = doc_lines(trait.doc, "")
     table.insert(lines, `trait type {trait.name}{needs}`)
-    -- every node class has `comments` first (AstLibrary.h, NodeSlot), so the trait all nodes implement declares it
-    if #trait.needs == 0 then
+    -- every node class has `comments` first (AstLibrary.h, NodeSlot), so `Node` declares it
+    if trait.name == "Node" then
         table.insert(lines, "    --- nil when nothing is written above the node or after it on its last line")
         table.insert(lines, "    public comments: Comments?")
     end
@@ -155,6 +155,7 @@ const function library_value(model: schema.Schema): string
         "    NodeList: class<NodeList>,",
         "    Document: class<Document>,",
         "    Comment: class<Comment>,",
+        "    Query: class<Query>,",
     }
     for _, trait in model.traits do
         table.insert(lines, `    {trait.name}: trait<{trait.name}>,`)

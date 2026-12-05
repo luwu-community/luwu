@@ -822,6 +822,7 @@ const NodeClassInfo kNodeClasses[] = {
 };
 const int kNodeClassCount = 106;
 
+static const ClassId kNodeNeeds[] = {kTrait_Rule};
 static const char* const kNodeMethods[] = {"location", "parent", "siblings", "source", "inspect", "query", "__tostring"};
 static const ClassId kExprNeeds[] = {kTrait_Node};
 static const char* const kExprMethods[] = {"dotted", "constant", "module"};
@@ -843,7 +844,8 @@ static const ClassId kExpectationNeeds[] = {kTrait_MemberNode};
 static const ClassId kSignatureNeeds[] = {kTrait_Expectation};
 
 const NodeTraitInfo kNodeTraits[] = {
-    {"Node", NULL, 0, kNodeMethods, 7},
+    {"Rule", NULL, 0, NULL, 0},
+    {"Node", kNodeNeeds, 1, kNodeMethods, 7},
     {"Expr", kExprNeeds, 1, kExprMethods, 3},
     {"Stat", kStatNeeds, 1, kStatMethods, 2},
     {"Type", kTypeNeeds, 1, NULL, 0},
@@ -861,7 +863,7 @@ const NodeTraitInfo kNodeTraits[] = {
     {"Expectation", kExpectationNeeds, 1, NULL, 0},
     {"Signature", kSignatureNeeds, 1, NULL, 0},
 };
-const int kNodeTraitCount = 17;
+const int kNodeTraitCount = 18;
 
 void pushValue(Builder& b, AstExprBinary::Op value)
 {

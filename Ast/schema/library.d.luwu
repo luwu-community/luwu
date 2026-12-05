@@ -1,3 +1,14 @@
+--- The nodes a query found. `#` counts them. `next`, `all`, a `for` loop and a table comprehension produce the nodes
+--- the query hasn't produced yet, in tree order.
+class type Query<T>
+    --- the next node, or nil once the query has produced them all
+    public function next(self): T?
+    --- every node the query hasn't produced yet
+    public function all(self): { T }
+    public function __len(self): number
+    public function __iter(self): ((Query<T>, nil) -> T?, Query<T>, nil)
+end
+
 --- A parsed chunk. A document with syntax errors still has a tree, so tools work on code being typed.
 class type Document
     public const root: Block
@@ -5,8 +16,8 @@ class type Document
     public const errors: { SyntaxError }
     --- the chunk's source text
     public function source(self): string
-    --- every node in the document that is an object of one of the kinds or implements one
-    public function query<K>(self, kind: K, ...: K): { object<K> }
+    --- every node in the document that one of the rules finds, in tree order
+    public function query<K>(self, rule: K, ...: K): Query<object<K>>
     --- The never-reassigned locals declared as `require(path)`, for finding a module's alias for a library
     --- (`const fs = require("@std/fs")`)
     public function requires(self, path: string): { Binding }

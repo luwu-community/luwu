@@ -21,7 +21,12 @@
 return {
     traits = {
         {
+            name = "Rule",
+            doc = "What `query` takes to find nodes. Every node class's value is a rule that finds the nodes of that class.",
+        },
+        {
             name = "Node",
+            needs = { "Rule" },
             doc = "Every syntax tree node.",
             methods = {
                 "--- where the node starts and ends",
@@ -34,8 +39,8 @@ return {
                 "source(self): string",
                 "--- the tree under the node in constructor form",
                 "inspect(self): string",
-                "--- every node under this one that is an object of one of the kinds or implements one",
-                "query<K>(self, kind: K, ...: K): { object<K> }",
+                "--- every node under this one that one of the rules finds, in tree order",
+                "query<K>(self, rule: K, ...: K): Query<object<K>>",
                 "--- the class, where the node starts and the first line of its source",
                 "__tostring(self): string",
             },

@@ -7,6 +7,17 @@ namespace Luau
 // Luwu ast library: the `ast` builtin module's type definitions (BuiltinDefinitions.cpp, getAstDefinitionSource)
 extern const char* const kBuiltinDefinitionAstSrc;
 const char* const kBuiltinDefinitionAstSrc = R"BUILTIN_SRC(
+--- The nodes a query found. `#` counts them. `next`, `all`, a `for` loop and a table comprehension produce the nodes
+--- the query hasn't produced yet, in tree order.
+class type Query<T>
+    --- the next node, or nil once the query has produced them all
+    public function next(self): T?
+    --- every node the query hasn't produced yet
+    public function all(self): { T }
+    public function __len(self): number
+    public function __iter(self): ((Query<T>, nil) -> T?, Query<T>, nil)
+end
+
 --- A parsed chunk. A document with syntax errors still has a tree, so tools work on code being typed.
 class type Document
     public const root: Block
@@ -14,8 +25,8 @@ class type Document
     public const errors: { SyntaxError }
     --- the chunk's source text
     public function source(self): string
-    --- every node in the document that is an object of one of the kinds or implements one
-    public function query<K>(self, kind: K, ...: K): { object<K> }
+    --- every node in the document that one of the rules finds, in tree order
+    public function query<K>(self, rule: K, ...: K): Query<object<K>>
     --- The never-reassigned locals declared as `require(path)`, for finding a module's alias for a library
     --- (`const fs = require("@std/fs")`)
     public function requires(self, path: string): { Binding }
@@ -108,8 +119,8 @@ class type NodeList<T>
     public function __iter(self): ((NodeList<T>, number?) -> (number?, T), NodeList<T>, nil)
     public function __tostring(self): string
     public function tostring(self): string
-    --- every node in the list or under its nodes that is an object of one of the kinds or implements one
-    public function query(self, kind: unknown, ...: unknown): { unknown }
+    --- every node in the list or under its nodes that one of the rules finds, in tree order
+    public function query(self, rule: unknown, ...: unknown): Query<unknown>
 end
 
 
@@ -135,8 +146,12 @@ export type PlacementWord = "own" | "classes" | "objects" | "traits"
 
 export type Implementer = "class" | "trait"
 
+--- What `query` takes to find nodes. Every node class's value is a rule that finds the nodes of that class.
+trait type Rule
+end
+
 --- Every syntax tree node.
-trait type Node
+trait type Node needs Rule
     --- nil when nothing is written above the node or after it on its last line
     public comments: Comments?
     --- where the node starts and ends
@@ -149,8 +164,8 @@ trait type Node
     public function source(self): string
     --- the tree under the node in constructor form
     public function inspect(self): string
-    --- every node under this one that is an object of one of the kinds or implements one
-    public function query<K>(self, kind: K, ...: K): { object<K> }
+    --- every node under this one that one of the rules finds, in tree order
+    public function query<K>(self, rule: K, ...: K): Query<object<K>>
     --- the class, where the node starts and the first line of its source
     public function __tostring(self): string
 end
@@ -1043,6 +1058,8 @@ declare ast: {
     NodeList: class<NodeList>,
     Document: class<Document>,
     Comment: class<Comment>,
+    Query: class<Query>,
+    Rule: trait<Rule>,
     Node: trait<Node>,
     Expr: trait<Expr>,
     Stat: trait<Stat>,

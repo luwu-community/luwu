@@ -39,7 +39,17 @@ enum ExtraClass
     kExtraLocation,
     kExtraSyntaxError,
     kExtraFragment,
+    kExtraQuery,
     kExtraCount,
+};
+
+// A Query's private members
+enum QuerySlot
+{
+    // the nodes found, in tree order
+    kQueryMatchesSlot,
+    // how many of them `next`, `all` and loops have produced
+    kQueryProducedSlot,
 };
 
 // A Document's members
@@ -1602,12 +1612,20 @@ static void preparepruning(LibraryState* library, DocumentState* state, Query& q
     query.prune = true;
 }
 
-static LuauClass* checkkind(lua_State* L, int idx, const char* method)
+// A rule `query` takes: a node trait, or a class whose value implements ast.Rule (every node class does). `ast.Comment`
+// isn't a rule but finds comments.
+static LuauClass* checkkind(lua_State* L, LibraryState* library, int idx, const char* method)
 {
     const TValue* kind = luaA_toobject(L, idx);
     if (!kind || !ttisclass(kind))
-        luaL_error(L, "%s: expected a node class or trait from the ast library, got %s", method, luaL_typename(L, idx));
-    return classvalue(kind);
+        luaL_error(L, "%s: expected an ast.Rule, got %s", method, luaL_typename(L, idx));
+
+    LuauClass* classdef = classvalue(kind);
+    LuauClass* rule = classof(library, kTrait_Rule);
+    bool isrule = classdef->istrait || classdef == classof(library, extraclass(kExtraComment)) || luaR_classvalueimplements(L, classdef, rule);
+    if (!isrule)
+        luaL_error(L, "%s: expected an ast.Rule, got class '%s'", method, getstr(classdef->name));
+    return classdef;
 }
 
 // Reads the kinds a query asks for, every argument after `self`, and pushes the table that collects the matches.
@@ -1616,12 +1634,12 @@ static void startquery(lua_State* L, Query& query, const char* method)
 {
     int top = lua_gettop(L);
     if (top < 2)
-        luaL_error(L, "%s: expected a node class or trait from the ast library, got no value", method);
+        luaL_error(L, "%s: expected an ast.Rule, got no value", method);
 
     LuauClass* comment = classof(query.library, extraclass(kExtraComment));
     for (int idx = 2; idx <= top; ++idx)
     {
-        LuauClass* kind = checkkind(L, idx, method);
+        LuauClass* kind = checkkind(L, query.library, idx, method);
         query.comments = query.comments || kind == comment;
         query.kinds.push_back(kind);
     }
@@ -1637,6 +1655,19 @@ static void startquery(lua_State* L, Query& query, const char* method)
     query.result = lua_gettop(L);
 }
 
+// Replaces the table of matches on top of the stack with a Query object that produces them
+static int pushquery(lua_State* L, LibraryState* library)
+{
+    int matches = lua_gettop(L);
+    LuauObject* query = pushnewobject(L, classof(library, extraclass(kExtraQuery)));
+    setmember(L, query, kQueryMatchesSlot, luaA_toobject(L, matches));
+    TValue produced;
+    setnvalue(&produced, 0);
+    setmember(L, query, kQueryProducedSlot, &produced);
+    lua_replace(L, matches);
+    return 1;
+}
+
 static int node_query(lua_State* L)
 {
     LibraryState* library = librarystate(L);
@@ -1647,7 +1678,7 @@ static int node_query(lua_State* L)
         preparepruning(library, documentstate(library, node, kDocumentSlot), query);
     query.seen.insert(node);
     query.children(node, 0);
-    return 1;
+    return pushquery(L, library);
 }
 
 static int expr_dotted(lua_State* L)
@@ -1868,7 +1899,7 @@ static int nodelist_query(lua_State* L)
     TValue list;
     setobj(L, &list, L->base);
     query.visit(&list, 0);
-    return 1;
+    return pushquery(L, library);
 }
 
 // `Document:requires(path)`: the never-reassigned locals holding `require(path)`
@@ -1899,7 +1930,7 @@ static int document_query(lua_State* L)
     {
         preparepruning(library, *static_cast<DocumentState**>(luaR_objectdata(document)), query);
         query.visit(&root, 0);
-        return 1;
+        return pushquery(L, library);
     }
 
     // Every comment in source order: building the whole tree first gives the attached ones their owners
@@ -1920,7 +1951,82 @@ static int document_query(lua_State* L)
         lua_rawseti(L, 2, int(i + 1));
     }
     lua_settop(L, 2);
+    return pushquery(L, library);
+}
+
+/*
+** Query: `#`, `next`, `all` and loops over the nodes a query found
+*/
+
+static LuauObject* checkquery(lua_State* L, const char* method)
+{
+    return luaR_checknativeself(L, classof(librarystate(L), extraclass(kExtraQuery)), method);
+}
+
+static LuaTable* querymatches(LuauObject* query)
+{
+    return hvalue(member(query, kQueryMatchesSlot));
+}
+
+static int query_len(lua_State* L)
+{
+    LuauObject* query = checkquery(L, "__len");
+    lua_pushnumber(L, double(luaH_getn(querymatches(query))));
     return 1;
+}
+
+static int query_next(lua_State* L)
+{
+    LuauObject* query = checkquery(L, "next");
+    int produced = int(nvalue(member(query, kQueryProducedSlot)));
+    LuaTable* matches = querymatches(query);
+    if (produced >= luaH_getn(matches))
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    TValue next;
+    setnvalue(&next, double(produced + 1));
+    setmember(L, query, kQueryProducedSlot, &next);
+    pushtvalue(L, luaH_getnum(matches, produced + 1));
+    return 1;
+}
+
+static int query_all(lua_State* L)
+{
+    LuauObject* query = checkquery(L, "all");
+    int produced = int(nvalue(member(query, kQueryProducedSlot)));
+    LuaTable* matches = querymatches(query);
+    int count = luaH_getn(matches);
+    int left = count > produced ? count - produced : 0;
+
+    lua_createtable(L, left, 0);
+    for (int i = 1; i <= left; ++i)
+    {
+        pushtvalue(L, luaH_getnum(matches, produced + i));
+        lua_rawseti(L, -2, i);
+    }
+    TValue end;
+    setnvalue(&end, double(produced + left));
+    setmember(L, query, kQueryProducedSlot, &end);
+    return 1;
+}
+
+// A loop's step: the next node, which ends the loop once it's nil
+static int query_step(lua_State* L)
+{
+    lua_settop(L, 1);
+    return query_next(L);
+}
+
+static int query_iter(lua_State* L)
+{
+    checkquery(L, "__iter");
+    lua_pushcfunction(L, query_step, "Query.next");
+    lua_pushvalue(L, 1);
+    lua_pushnil(L);
+    return 3;
 }
 
 /*
@@ -2099,6 +2205,16 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"errors", NULL, kConst, NULL, false},
     };
     addclass(L, library, extraclass(kExtraFragment), luaR_newnativeclass(L, "Fragment", kFragmentMembers, membercount(kFragmentMembers), refuseconstruction));
+
+    static const luaR_NativeMember kQueryMembers[] = {
+        {"matches", NULL, kPrivate, NULL, false},
+        {"produced", NULL, kPrivate, NULL, false},
+        {"next", query_next, 0, NULL, false},
+        {"all", query_all, 0, NULL, false},
+        {"__len", query_len, 0, NULL, false},
+        {"__iter", query_iter, 0, NULL, false},
+    };
+    addclass(L, library, extraclass(kExtraQuery), luaR_newnativeclass(L, "Query", kQueryMembers, membercount(kQueryMembers), refuseconstruction));
 }
 
 /*

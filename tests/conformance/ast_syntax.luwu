@@ -319,7 +319,7 @@ count += 1
     -- the lint from the user's thread.spawn example
     const paths = {}
     -- a loop's own `when` can't bind the names of an `is` pattern, so the chain is an `if`
-    for _, call in doc:query(ast.Call) do
+    for call in doc:query(ast.Call) do
         if
             call.callee is ast.Property { name is "spawn", object is ast.Identifier { binding } }
             when binding == threadlib
@@ -440,7 +440,7 @@ const m = match v
 ]]):expect("parses")
 
     const found: { [string]: ast.Binding } = {}
-    for _, binding in doc:query(ast.Binding) do
+    for binding in doc:query(ast.Binding) do
         found[binding.name] = binding
     end
 
@@ -556,7 +556,7 @@ const .(a, b) = t
 local v = t:method<<string, number>>()
 ]]
     const full = {}
-    for _, node in ast.parse(source):expect("parses"):query(ast.Node) do
+    for node in ast.parse(source):expect("parses"):query(ast.Node) do
         const name: string = class.name(class.of(node))
         full[name] = (full[name] or 0) + 1
     end
