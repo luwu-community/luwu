@@ -3209,6 +3209,34 @@ end
     }
 }
 
+TEST_CASE("LoopContinueInsideLocalInitializer")
+{
+    ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};
+
+    // a continue inside a local's initializer skips writing that local, so the until condition can't read it
+    try
+    {
+        compileFunction0(R"(
+local i = 0
+repeat
+    i += 1
+    local x = do
+        if i < 3 then continue end
+        give i
+until x ~= nil
+)");
+
+        CHECK(!"Expected CompileError");
+    }
+    catch (Luau::CompileError& e)
+    {
+        CHECK_EQ(e.getLocation().begin.line + 1, 8);
+        CHECK_EQ(
+            std::string(e.what()), "Local x used in the repeat..until condition is undefined because continue statement on line 6 jumps over it"
+        );
+    }
+}
+
 TEST_CASE("LoopContinueUntilCapture")
 {
     // validate continue upvalue closing behavior: continue must close locals defined in the nested scopes
@@ -15602,6 +15630,24 @@ RETURN R0 1
 L0: LOADK R0 K3 ['other']
 RETURN R0 1
 )");
+}
+
+TEST_CASE("OpenEndedBundlePatternLoadsAFarCountConstant")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    // past 32767 constants, the pattern's count is read with LOADKX rather than a LOADK with a wrapped index
+    std::string source = "local sink = {}\n";
+    for (int i = 0; i < 33000; i++)
+        source += "sink[" + std::to_string(i) + ".5] = true\n";
+    source += "local b = bundle.pack(1, 2)\nreturn b is .(_, _, _, ..)\n";
+
+    std::string bytecode = compileFunction0(source.c_str());
+    CHECK(bytecode.find(" K-") == std::string::npos);
 }
 
 TEST_CASE("PatternsCompileToOneJumpPerAlternative")

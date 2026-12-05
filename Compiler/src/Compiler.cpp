@@ -7539,7 +7539,7 @@ struct Compiler
         {
             // fewer values than the elements written
             uint8_t least = allocReg(pattern, 1u);
-            bytecode.emitAD(LOP_LOADK, least, int16_t(countConstant));
+            emitLoadK(least, countConstant);
             failed.push_back(bytecode.emitLabel());
             bytecode.emitAD(LOP_JUMPIFLT, size, 0);
             bytecode.emitAux(least);
@@ -12002,7 +12002,9 @@ struct Compiler
             // it is sufficient to check this condition once, as if this holds for the first continue, it must hold for all subsequent continues.
             if (loops.back().continueUsed && !continueValidated)
             {
-                validateContinueUntil(loops.back().continueUsed, stat->condition, body, i + 1);
+                // Luwu: a `continue` can be inside this statement's own initializer (`local x = do ... continue ...`), which
+                // leaves this statement's locals unwritten too. Upstream's `continue` is a statement, so it starts at i + 1.
+                validateContinueUntil(loops.back().continueUsed, stat->condition, body, i);
                 continueValidated = true;
                 conditionLocals = localStack.size();
             }
