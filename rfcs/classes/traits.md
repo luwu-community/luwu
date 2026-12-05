@@ -604,7 +604,8 @@ print(Json:encode(1)) -- Json encoded 1
 A new function is added: `class.implements(object, trait)`. It returns `true` if the object implements `trait` or false if it doesn't.
 
 A class value implements a trait too when the class implements it and every member the trait and the traits it needs give implementing classes is
-on the class value. A trait with a field of each object, a member only objects read or a method taking `self` describes objects alone:
+on the class value. Such a trait describes what the class value does rather than its objects, so the class value is what has the trait: a rule
+or a factory can then be a class. A trait with a field of each object, a member only objects read or a method taking `self` describes objects alone:
 
 ```luwu
 trait Rule
