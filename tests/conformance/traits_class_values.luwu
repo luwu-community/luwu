@@ -1,0 +1,68 @@
+-- Luwu Traits (rfcs/classes/traits.md): a class value implements a trait when every member the trait gives it is on the class value and none takes `self`
+
+trait Rule
+    static kind = "rule"
+    shared label = "any"
+    expect function matches(Self, value: unknown): boolean
+    function describe(Self)
+        return `{Self.kind}: {Self.label}`
+    end
+    own registry = {}
+end
+
+class Everything implements Rule
+    function matches(Self, value: unknown): boolean
+        return true
+    end
+end
+
+assert(class.implements(Everything, Rule))
+assert(class.implements(Everything(), Rule))
+assert(not class.implements(Rule, Rule))
+
+trait NamedRule needs Rule
+    static name = "named"
+end
+
+class NamedOnly implements NamedRule
+    function matches(Self, value: unknown): boolean
+        return value == Self.name
+    end
+end
+
+assert(class.implements(NamedOnly, NamedRule))
+assert(class.implements(NamedOnly, Rule))
+
+-- a field of each object, a method or a function only objects read needs an object, and so does one in a needed trait
+trait HasField
+    count = 0
+end
+
+trait HasMethod
+    function get(self)
+        return 1
+    end
+end
+
+trait ObjectsOnly
+    inherit(objects) function tick()
+        return 1
+    end
+end
+
+trait NeedsMethod needs HasMethod
+end
+
+class WithField implements HasField end
+class WithMethod implements HasMethod end
+class WithObjectsOnly implements ObjectsOnly end
+class WithNeededMethod implements NeedsMethod end
+
+assert(not class.implements(WithField, HasField))
+assert(not class.implements(WithMethod, HasMethod))
+assert(not class.implements(WithObjectsOnly, ObjectsOnly))
+assert(not class.implements(WithNeededMethod, NeedsMethod))
+assert(class.implements(WithField(), HasField))
+assert(class.implements(WithNeededMethod(), NeedsMethod))
+
+return 'OK'
