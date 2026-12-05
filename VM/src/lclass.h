@@ -582,6 +582,10 @@ LUAI_FUNC bool luaR_collectionnext(lua_State* L, StkId ra, int aux);
  * builtin's usual arguments. It runs the method's fast method when `arg0` is an object of the builtin class that has
  * it, and returns -1 for anything else, so the call falls back to the method lookup.
  */
+// Luwu Text: adds the `n` values at `pieces` to the end of `text` in place, for `text .. a .. b`, and returns whether it
+// could: every value must be a string of valid UTF-8 or another Text. Anything else is left to `__concat`.
+LUAI_FUNC bool luaR_textappend(lua_State* L, LuauObject* text, StkId pieces, int n);
+
 LUAI_FUNC int luaR_collectionfastcall(lua_State* L, int bfid, StkId res, TValue* arg0, int nresults, StkId args, int nparams);
 
 // Luwu builtin classes: pops the value on top of the stack and adds it to `b` the way a constructor call in `__tostring`
@@ -599,7 +603,7 @@ LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
 // userdata there as a block.
 LUAU_FORCEINLINE LuauStorage* luaR_storage(LuauObject* object)
 {
-    if ((object->storagekind & LUAR_STORAGE_CONTAINER) == 0)
+    if ((object->storagekind & LUAR_STORAGE_BLOCK) == 0)
         return NULL;
 
     const TValue* member = &luaR_members(object)[LUAR_STORAGE_MEMBER];
