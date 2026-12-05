@@ -825,6 +825,12 @@ LUAI_FUNC void luaR_setqualified(lua_State* L, const TValue* receiver, const TVa
 // Luwu Traits (rfcs/classes/traits.md): whether `classdef` implements `trait`, listed or implied through `needs`.
 LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait);
 
+// Luwu Traits (rfcs/classes/traits.md): whether the class value `classdef` implements `trait`. It does when the class
+// implements the trait and every member the trait and the traits it needs give implementing classes is on the class value
+// without taking `self`, so nothing in the trait needs an object. Resolves the trait first (luaR_resolvetraitcopies),
+// which can run its `__needs`.
+LUAI_FUNC bool luaR_classvalueimplements(lua_State* L, const LuauClass* classdef, LuauClass* trait);
+
 // Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal
 // compares their values raw (no `__eq`), nested bundles by their values too.
 LUAI_FUNC unsigned int luaR_keyhash(const LuauObject* bundle);

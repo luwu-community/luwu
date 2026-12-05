@@ -831,6 +831,10 @@ struct ExternType
         // `class<Trait>`: the class value of any class implementing the trait. Callable when the trait expects `__init`,
         // and carrying the trait's functions, expected ones included. Implementing classes' values are subtypes of it.
         std::optional<TypeId> implementorClass;
+        // Whether one of the trait's members that implementing classes get needs an object: a field of each object, a
+        // member only objects read or a method taking `self`. When neither this trait nor a trait it needs has one,
+        // implementing classes' values implement the trait too (`class.implements(Cat, Trait)`).
+        bool needsObject = false;
         // `Self` in the trait's fields. The fields themselves (props) read `Self` as the trait. `selfFieldTemplates` has
         // each field that names `Self` with `selfMarker` in its place, which an implementing class replaces with itself.
         std::optional<TypeId> selfMarker;
