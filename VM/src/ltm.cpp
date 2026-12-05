@@ -83,6 +83,8 @@ const char* const luaT_eventname[] = {
     "__rmod",
     "__rpow",
     "__rconcat",
+
+    "__ok",
 };
 // clang-format on
 
