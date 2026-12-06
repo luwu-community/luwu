@@ -563,8 +563,8 @@ LUA_API void lua_newobject(lua_State* L, int idx);
 // Luwu Traits (rfcs/classes/traits.md): whether the value at `idx` is a trait. A trait's lua_type is LUA_TCLASS.
 LUA_API int lua_istrait(lua_State* L, int idx);
 // Luwu Traits (rfcs/classes/traits.md): `class.implements` for embedders. Returns 1 if the value at `idx` is an object whose
-// class implements the trait at `traitidx`, directly or through `needs`, or a class value that implements a trait whose
-// members are all on the class value, and 0 otherwise. Raises if the value at `traitidx` isn't a trait.
+// class implements the trait at `traitidx`, directly or through `needs`, or a class or trait value that has everything the
+// trait gives (see `class.implements`), and 0 otherwise. Raises if the value at `traitidx` isn't a trait.
 LUA_API int lua_classimplements(lua_State* L, int idx, int traitidx);
 LUA_API int lua_getmemberaccess(lua_State* L, int idx, const char* membername);
 LUA_API int lua_ismemberconst(lua_State* L, int idx, const char* membername);
