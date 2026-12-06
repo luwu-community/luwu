@@ -809,8 +809,17 @@ typedef struct LuauClass
 
     // Luwu Traits (rfcs/classes/traits.md): a resolved trait has a member that needs an object, or one of the traits it
     // needs does: a field of each object, a function only objects read or a method taking `self`. A class value that
-    // implements a trait without one implements it as a value too (luaR_classvalueimplements).
+    // implements a trait without one implements it as a value too (luaR_valueimplements).
     bool needsobject;
+
+    // Luwu Traits (rfcs/classes/traits.md): a resolved trait's needed traits, directly or not, as keys. NULL until it's
+    // resolved, and when it needs none.
+    struct LuaTable* needed;
+
+    // Luwu Traits (rfcs/classes/traits.md): a resolved trait, or one it needs, has a member that a trait needing it doesn't
+    // get on its value: anything but `inherit(traits)` and `own`, or a method taking `self`. A trait value that needs a
+    // trait without one implements it as a value too (luaR_valueimplements).
+    bool notontraits;
 
     // Luwu Traits (rfcs/classes/traits.md): the class's version of trait members read through a trait (luaR_getqualified),
     // keyed by the trait, each a table from a member's name to its function: the class's qualified implementations

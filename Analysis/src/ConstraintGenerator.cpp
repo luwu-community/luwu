@@ -191,6 +191,28 @@ static bool traitMemberNeedsObject(const AstStatClass* trait)
     return false;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): whether one of a trait's members isn't copied onto the values of traits needing
+// it: anything placed other than `inherit(traits)` or `own`, or a method taking `self`
+static bool traitMemberNotOnTraits(const AstStatClass* trait)
+{
+    for (const AstClassMember& member : trait->members)
+    {
+        const AstClassMethod* method = member.get_if<AstClassMethod>();
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        if (method && belongsToTraitAlone(method->functionName.value))
+            continue;
+
+        uint8_t bits = method ? classPlacementBits(*method) : prop ? classPlacementBits(*prop) : 0;
+        if ((bits & (AstClassInherit_Classes | AstClassInherit_Objects | AstClassInherit_Traits)) == 0)
+            continue;
+
+        bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
+        if ((bits & AstClassInherit_Traits) == 0 || takesSelf)
+            return true;
+    }
+    return false;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. A static
 // member may share its name with an object field, and a trait's scoped member with an unscoped one, so those have
 // separate maps.
@@ -1720,6 +1742,7 @@ void ConstraintGenerator::prototypeClass(
         info.classesOnlyProps = std::move(classesOnlyProps);
         info.forTraitsProps = forTraitsProps;
         info.needsObject = traitMemberNeedsObject(classDecl);
+        info.notOnTraitValues = traitMemberNotOnTraits(classDecl);
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
     }
 
@@ -2311,6 +2334,17 @@ void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<A
         };
 
         pushNeeds(traitType, std::nullopt);
+
+        // A trait's value implements each trait it needs that gives it everything (traitDescribesTraitValues)
+        if (ExternType* traitValueType = classValueTypeOf(traitType))
+        {
+            for (TypeId listed : traitType->implementedTraits)
+            {
+                const ExternType* neededType = get<ExternType>(follow(listed));
+                if (neededType && traitDescribesTraitValues(neededType))
+                    traitValueType->implementedTraits.push_back(listed);
+            }
+        }
 
         // `expect trait to implement own`: each trait this one needs directly may ask it to define a member as its own
         for (TypeId listed : traitType->implementedTraits)

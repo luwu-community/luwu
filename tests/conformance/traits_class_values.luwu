@@ -65,4 +65,33 @@ assert(not class.implements(WithNeededMethod, NeedsMethod))
 assert(class.implements(WithField(), HasField))
 assert(class.implements(WithNeededMethod(), NeedsMethod))
 
+-- a trait value implements a trait it needs when everything that trait gives is copied onto needing traits' values
+trait Marker
+end
+
+trait Codec
+    inherit(traits) function encode(value: unknown): string
+        return tostring(value)
+    end
+end
+
+trait Json needs Codec, Marker
+end
+
+trait Labeled
+    expect label: string
+end
+
+trait Pet needs Labeled
+end
+
+trait Grouped needs Json
+end
+
+assert(class.implements(Json, Codec))
+assert(class.implements(Json, Marker))
+assert(class.implements(Grouped, Codec))
+assert(not class.implements(Pet, Labeled))
+assert(not class.implements(Codec, Json))
+assert(not class.implements(Json, Rule))
 return 'OK'
