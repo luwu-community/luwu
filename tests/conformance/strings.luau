@@ -264,6 +264,18 @@ assert(os.setlocale() == 'C')
 assert(os.setlocale(nil, "numeric") == 'C')
 ]]--
 
+-- Luwu: NaN and numbers outside the integer range give a fixed value instead of an undefined C++ conversion
+assert(string.format("%d", 1e300) == "-9223372036854775808")
+assert(string.format("%d", -1e300) == "-9223372036854775808")
+assert(string.format("%5d", 0/0) == "-9223372036854775808")
+assert(string.format("%x", 1e300) == "8000000000000000")
+assert(string.format("%x", 0/0) == "8000000000000000")
+assert(string.format("%x", 2^63 + 2^11) == "8000000000000800")
+assert(string.format("%x", -1) == "ffffffffffffffff")
+assert(string.format("%u", -1e300) == "9223372036854775808")
+assert(#string.format("%c", 0/0) == 1)
+assert(#string.format("%c", 1e300) == 1)
+
 return('OK')
 
 
