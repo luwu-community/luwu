@@ -14244,6 +14244,17 @@ CALL R3 1 1
 RETURN R3 1
 )"
     );
+
+    // past GETIMPORT's 10-bit constant indices, `table.freeze` is read with a global lookup
+    std::string manyConstants = "local names = {";
+    for (int i = 0; i < 1100; ++i)
+        manyConstants += "'k" + std::to_string(i) + "', ";
+    manyConstants += "}\nexport x = #names";
+
+    std::string bytecode = compileFunction0(manyConstants.c_str());
+    CHECK(bytecode.find("GETIMPORT") == std::string::npos);
+    CHECK(bytecode.find("GETGLOBAL") != std::string::npos);
+    CHECK(bytecode.find("['freeze']") != std::string::npos);
 }
 
 TEST_CASE("ExportSyntaxRegression")
