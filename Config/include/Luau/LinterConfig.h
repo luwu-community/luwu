@@ -116,10 +116,12 @@ struct LintWarning
         Code_MisleadingIndentation = 79,   // Luwu: a `do` expression's block reaching lines indented like the code after it
         Code_AmbiguousContinuation = 80,   // Luwu: a line starting with `-` or a string that continues the expression above it
         Code_UnflippedGuard = 81,          // Luwu: `x == nil or return` followed by code using `x`, which is always nil there
-        Code_ConfusingGuard = 82,          // Luwu: `x and return`, a long or chained guard statement, or one returning several values
-        Code_IsComparison = 83,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
-        Code_UnneededPlaceholder = 84,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
-        Code_PlacementKeyword = 85,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
+        Code_LuaStringHelper = 82,         // Luwu: `s:sub(1, #p) == p` and the like, which `s:startswith(p)` and friends do
+        Code_StringOperations = 83,        // Luwu: a string library call that `""` makes pointless or wrong (`s:startswith("")`)
+        Code_ConfusingGuard = 84,          // Luwu: `x and return`, a long or chained guard statement, or one returning several values
+        Code_IsComparison = 85,            // Luwu: `x is "meow"`, a pattern with one value that reads better as `x == "meow"`
+        Code_UnneededPlaceholder = 86,     // Luwu: `case _ is P` or `Cat(_ is P)`, where the `_` before `is` can go
+        Code_PlacementKeyword = 87,        // Luwu: `inherit(own & classes)`, a pattern a keyword spells (`static`) or no modifier at all
 
         Code__Count
     };
@@ -254,6 +256,8 @@ inline constexpr const char* kWarningNames[] = {
     "MisleadingIndentation",
     "AmbiguousContinuation",
     "UnflippedGuard",
+    "LuaStringHelper",
+    "StringOperations",
     "ConfusingGuard",
     "IsComparison",
     "UnneededPlaceholder",
