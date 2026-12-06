@@ -5615,6 +5615,7 @@ TEST_CASE("AstLibrary")
         {FFlag::LuwuTableComprehensions, true},
         {FFlag::DebugLuwuIntegers, true},
         {FFlag::DebugLuwuAstLibrary, true},
+        {FFlag::LuauExportValueSyntax, true},
     };
 
     runConformance(
