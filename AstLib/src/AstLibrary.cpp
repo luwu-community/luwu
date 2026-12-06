@@ -1950,9 +1950,9 @@ static LuauClass* checkkind(lua_State* L, LibraryState* library, int idx, const 
 
     LuauClass* classdef = classvalue(kind);
     LuauClass* rule = classof(library, kTrait_Rule);
-    bool isrule = classdef->istrait || classdef == classof(library, extraclass(kExtraComment)) || luaR_classvalueimplements(L, classdef, rule);
+    bool isrule = luaR_valueimplements(L, classdef, rule);
     if (!isrule)
-        luaL_error(L, "%s: expected an ast.Rule, got class '%s'", method, getstr(classdef->name));
+        luaL_error(L, "%s: expected an ast.Rule, got %s '%s'", method, classdef->istrait ? "trait" : "class", getstr(classdef->name));
     return classdef;
 }
 
@@ -2404,6 +2404,22 @@ static void implementtraits(lua_State* L, LibraryState* library, LuauClass* clas
     luaR_runimplementedhooks(L, classdef);
 }
 
+// A trait's `__needs`, the function a `needs` list compiles to: the traits the trait at upvalue 1 (its index in
+// kNodeTraits) needs. The runtime reads them when it resolves the trait, so `class.implements(ast.Expr, ast.Rule)` sees
+// that Expr needs Rule through Node.
+static int trait_needs(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    const NodeTraitInfo& info = kNodeTraits[int(lua_tonumber(L, lua_upvalueindex(1)))];
+    luaL_checkstack(L, info.needcount, "too many traits");
+    for (int i = 0; i < info.needcount; ++i)
+    {
+        setclassvalue(L, L->top, classof(library, info.needs[i]));
+        incr_top(L);
+    }
+    return info.needcount;
+}
+
 static void addtraits(lua_State* L, LibraryState* library)
 {
     for (int i = 0; i < kNodeTraitCount; ++i)
@@ -2417,7 +2433,18 @@ static void addtraits(lua_State* L, LibraryState* library)
                 luaL_error(L, "the ast library has no method '%s' for trait '%s'", info.methods[m], info.name);
             members.push_back({info.methods[m], method, 0, NULL, false});
         }
-        LuauClass* trait = luaR_newnativetrait(L, info.name, members.data(), int(members.size()));
+
+        // `__needs` is passed on the stack as a closure that knows the trait, and is removed once the trait is made
+        bool needs = info.needcount > 0;
+        if (needs)
+        {
+            lua_pushnumber(L, double(i));
+            lua_pushcclosure(L, trait_needs, "__needs", 1);
+            members.push_back({"__needs", NULL, LBC_CLASSMEMBER_OWN, NULL, true});
+        }
+        LuauClass* trait = luaR_newnativewith(L, info.name, members.data(), int(members.size()), /* istrait= */ true, needs ? L->top - 1 : NULL);
+        if (needs)
+            lua_remove(L, -2);
         addclass(L, library, kNodeClassCount + i, trait);
         if (strcmp(info.name, "Node") == 0)
             library->nodetrait = kNodeClassCount + i;

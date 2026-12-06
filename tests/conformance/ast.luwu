@@ -142,6 +142,13 @@ end
 assert(not class.implements(NotARule, ast.Rule))
 assert(not pcall(doc.query, doc, NotARule))
 
+-- a node trait's value is a rule too: it needs Rule, which gives it nothing it lacks
+assert(class.implements(ast.Expr, ast.Rule) and class.implements(ast.Node, ast.Rule))
+trait NotARuleTrait
+end
+assert(not class.implements(NotARuleTrait, ast.Rule))
+assert(not pcall(doc.query, doc, NotARuleTrait))
+
 -- a Query is a builtin class: `next`, `all`, loops and table comprehensions produce the nodes it hasn't produced yet
 do
     const query = doc:query(ast.Call)
