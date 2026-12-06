@@ -104,6 +104,7 @@ LuauClass* luaR_newclass(
     classdef->needsobject = false;
     classdef->needed = NULL;
     classdef->notontraits = false;
+    classdef->listedneeds = NULL;
     classdef->traitspending = false;
     classdef->numberofownmembers = numberofinstancemembers;
     classdef->traits = NULL;
@@ -1960,14 +1961,27 @@ static int luaR_collecttraits(lua_State* L, LuauClass* classdef, ptrdiff_t liste
         LuauClass* trait = classvalue(L->base + cur);
         const TValue* needs = luaR_findstaticmember(L, trait, "__needs");
 
-        if (!needs)
+        if (!needs && !trait->listedneeds)
             continue;
 
-        luaD_checkstack(L, 1);
         int resultsbase = cast_int(L->top - L->base);
-        setobj2s(L, L->top, needs);
-        L->top++;
-        luaD_callny(L, L->top - 1, LUA_MULTRET);
+        if (needs)
+        {
+            luaD_checkstack(L, 1);
+            setobj2s(L, L->top, needs);
+            L->top++;
+            luaD_callny(L, L->top - 1, LUA_MULTRET);
+        }
+        else
+        {
+            int count = luaH_getn(trait->listedneeds);
+            luaD_checkstack(L, count);
+            for (int i = 1; i <= count; i++)
+            {
+                setobj2s(L, L->top, luaH_getnum(trait->listedneeds, i));
+                L->top++;
+            }
+        }
 
         int end = cast_int(L->top - L->base);
         int keep = resultsbase;
@@ -4703,4 +4717,19 @@ void luaR_setqualified(lua_State* L, const TValue* receiver, const TValue* trait
 
     setobj2t(L, entry, value);
     luaC_barriert(L, names, value);
+}
+
+void luaR_setneeds(lua_State* L, LuauClass* trait, int n)
+{
+    LUAU_ASSERT(trait->istrait && n >= 0);
+    LuaTable* list = luaH_new(L, n, 0);
+    trait->listedneeds = list;
+    luaC_objbarrier(L, trait, list);
+    for (int i = 0; i < n; i++)
+    {
+        TValue* slot = luaH_setnum(L, list, i + 1);
+        setobj2t(L, slot, L->top - n + i);
+        luaC_barriert(L, list, L->top - n + i);
+    }
+    L->top -= n;
 }
