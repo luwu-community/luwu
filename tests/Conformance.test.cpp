@@ -5241,6 +5241,38 @@ std::string classesCApiProtected(lua_State* L, std::function<void(lua_State*)> f
 } // namespace
 
 // Luwu Traits (rfcs/classes/traits.md): the traits C API, from an embedder context with no Lua frame
+// Luwu Classes (rfcs/classes): lua_gcdump writes each class's name as a JSON string, so the dump stays valid JSON
+TEST_CASE("ClassesHeapDumpQuotesNames")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = "class HeapDumpedPoint(x: number) end\nreturn HeapDumpedPoint";
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int loadResult = luau_load(L, "=ClassesHeapDump", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loadResult == 0);
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+
+    FILE* file = tmpfile();
+    REQUIRE(file);
+    lua_gcdump(L, file, nullptr);
+    long size = ftell(file);
+    std::string dump(size_t(size), '\0');
+    rewind(file);
+    REQUIRE(fread(dump.data(), 1, dump.size(), file) == dump.size());
+    fclose(file);
+
+    CHECK(dump.find(R"("name":"HeapDumpedPoint","membernames")") != std::string::npos);
+    CHECK(dump.find(R"("name":HeapDumpedPoint)") == std::string::npos);
+}
+
 TEST_CASE("TraitsCApi")
 {
     ScopedFastFlag sffs[] = {
