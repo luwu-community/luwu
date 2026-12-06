@@ -684,4 +684,23 @@ do
     doc.root.body:at(2).body.body:at(1).args:at(1).value = 2
     assert(doc:source() == "local z = nil\nif x is nil then\n    print(2)\nend\n")
 end
+-- every value the library gives prints something that says what it is
+do
+    const doc = ast.parse("-- hi\nlocal x = 1\nprint(x)"):expect("parses")
+    const thread = doc:requires("@std/thread")
+    const declaration = doc.root.body:at(1)
+    assert(tostring(doc) == "Document (3 lines)")
+    assert(tostring(doc:query(ast.Call)) == "Query (1 node left)")
+    assert(tostring(ast.Call:to(thread:join("spawn"))) == `ast.Call:to(require("@std/thread").spawn)`)
+    assert(tostring(ast.Table:with("path")) == `ast.Table:with("path")`)
+    assert(tostring(declaration.comments) == "Comments (1 above)")
+    assert(tostring(declaration.comments.above[1]) == "Comment at 1:1: -- hi")
+    assert(tostring(declaration:location()) == "2:1")
+
+    const broken = ast.parse("print(x, )")
+    if broken is Err(partial) then
+        assert(tostring(partial) == "Document (1 line, 1 syntax error)")
+        assert(string.find(tostring(partial.errors[1]), "SyntaxError at 1:10: ", 1, true) == 1)
+    end
+end
 return "OK"

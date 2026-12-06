@@ -3789,6 +3789,136 @@ static void addruleclass(lua_State* L, LibraryState* library, ClassId id, LuauCl
     lua_pop(L, 2);
 }
 
+/*
+** __tostring for the classes that aren't nodes, so printing one while debugging says what it is
+*/
+
+static int pushstring(lua_State* L, const std::string& text)
+{
+    lua_pushlstring(L, text.data(), text.size());
+    return 1;
+}
+
+static std::string plural(int count, const char* noun)
+{
+    return std::to_string(count) + " " + noun + (count == 1 ? "" : "s");
+}
+
+static int countof(const TValue* table)
+{
+    return ttistable(table) ? luaH_getn(hvalue(table)) : 0;
+}
+
+// `Document (3 lines, 1 syntax error)`
+static int document_tostring(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* document = checkdocument(L, library, "__tostring");
+    DocumentState* state = *static_cast<DocumentState**>(luaR_objectdata(document));
+    int lines = int(state->lineoffsets.size());
+    int errors = countof(member(document, kDocErrorsSlot));
+    std::string text = "Document (" + plural(lines, "line");
+    if (errors > 0)
+        text += ", " + plural(errors, "syntax error");
+    return pushstring(L, text + ")");
+}
+
+// `Query (2 nodes left)`
+static int query_tostring(lua_State* L)
+{
+    LuauObject* query = checkquery(L, "__tostring");
+    int left = luaH_getn(querymatches(query)) - int(nvalue(member(query, kQueryProducedSlot)));
+    return pushstring(L, "Query (" + plural(left > 0 ? left : 0, "node") + " left)");
+}
+
+// `ast.Call:to(require("@std/thread").spawn)`
+static int pathrule_tostring(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* rule = luaR_checknativeself(L, classof(library, extraclass(kExtraPathRule)), "__tostring");
+    const TValue* kind = member(rule, kPathRuleKindSlot);
+    std::string classname = ttisclass(kind) ? getstr(classvalue(kind)->name) : "?";
+    pushtvalue(L, member(rule, kPathRulePathSlot));
+    std::string path = luaL_tolstring(L, -1, NULL);
+    return pushstring(L, "ast." + classname + ":to(" + path + ")");
+}
+
+// `ast.Table:with("path")`
+static int propertyrule_tostring(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* rule = luaR_checknativeself(L, classof(library, extraclass(kExtraPropertyRule)), "__tostring");
+    const TValue* name = member(rule, kPropertyRuleNameSlot);
+    return pushstring(L, std::string("ast.Table:with(\"") + (ttisstring(name) ? svalue(name) : "?") + "\")");
+}
+
+// `Comments (1 above, 1 after)`
+static int comments_tostring(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* comments = luaR_checknativeself(L, classof(library, extraclass(kExtraComments)), "__tostring");
+    std::string text = "Comments (" + std::to_string(countof(member(comments, 0))) + " above";
+    if (ttisobject(member(comments, 1)))
+        text += ", 1 after";
+    return pushstring(L, text + ")");
+}
+
+static std::string where(const Location* location)
+{
+    if (!location)
+        return "";
+    return " at " + std::to_string(location->begin.line + 1) + ":" + std::to_string(location->begin.column + 1);
+}
+
+// `Comment at 1:1: -- the cat's name`
+static int comment_tostring(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* comment = luaR_checknativeself(L, classof(library, extraclass(kExtraComment)), "__tostring");
+    const TValue* prefix = member(comment, kCommentPrefixSlot);
+    const TValue* text = member(comment, kCommentTextSlot);
+    std::string body = std::string(ttisstring(prefix) ? svalue(prefix) : "--") + (ttisstring(text) ? svalue(text) : "");
+    std::string firstline = body.substr(0, body.find('\n'));
+    const Location* location = locationof(library, comment, kCommentDocumentSlot, kCommentOriginSlot);
+    return pushstring(L, "Comment" + where(location) + ": " + firstline);
+}
+
+// `3:7`, the line and column
+static int location_tostring(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* location = luaR_checknativeself(L, classof(library, extraclass(kExtraLocation)), "__tostring");
+    pushtvalue(L, member(location, 0));
+    std::string line = luaL_tolstring(L, -1, NULL);
+    pushtvalue(L, member(location, 1));
+    std::string column = luaL_tolstring(L, -1, NULL);
+    return pushstring(L, line + ":" + column);
+}
+
+// `SyntaxError at 3:9: Expected identifier when parsing expression, got ')'`
+static int syntaxerror_tostring(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* error = luaR_checknativeself(L, classof(library, extraclass(kExtraSyntaxError)), "__tostring");
+    const TValue* message = member(error, kErrorMessageSlot);
+    const Location* location = locationof(library, error, kErrorDocumentSlot, kErrorOriginSlot);
+    return pushstring(L, "SyntaxError" + where(location) + ": " + (ttisstring(message) ? svalue(message) : ""));
+}
+
+// `Fragment (1 syntax error): Binary at 1:1: 1 +`
+static int fragment_tostring(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* fragment = luaR_checknativeself(L, classof(library, extraclass(kExtraFragment)), "__tostring");
+    std::string text = "Fragment (" + plural(countof(member(fragment, 1)), "syntax error") + ")";
+    if (!ttisnil(member(fragment, 0)))
+    {
+        pushtvalue(L, member(fragment, 0));
+        text += std::string(": ") + luaL_tolstring(L, -1, NULL);
+    }
+    return pushstring(L, text);
+}
+
 static void addextraclasses(lua_State* L, LibraryState* library)
 {
     static const luaR_NativeMember kNodeListMembers[] = {
@@ -3810,6 +3940,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"update", document_update, 0, NULL, false},
         {"query", document_query, 0, NULL, false},
         {"requires", document_requires, 0, NULL, false},
+        {"__tostring", document_tostring, 0, NULL, false},
     };
     LuauClass* document = luaR_newnativeclass(L, "Document", kDocumentMembers, membercount(kDocumentMembers), refuseconstruction);
     luaR_setclassnativedata(document, sizeof(DocumentState*), releasedocument);
@@ -3818,6 +3949,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
     static const luaR_NativeMember kCommentsMembers[] = {
         {"above", NULL, 0, NULL, false},
         {"after", NULL, 0, NULL, false},
+        {"__tostring", comments_tostring, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraComments), luaR_newnativeclass(L, "Comments", kCommentsMembers, membercount(kCommentsMembers), NULL));
 
@@ -3830,6 +3962,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"origin", NULL, kPrivate, NULL, false},
         {"location", comment_location, 0, NULL, false},
         {"lines", comment_lines, 0, NULL, false},
+        {"__tostring", comment_tostring, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraComment), luaR_newnativeclass(L, "Comment", kCommentMembers, membercount(kCommentMembers), NULL));
     ClassId rule = kTrait_Rule;
@@ -3838,6 +3971,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
     static const luaR_NativeMember kLocationMembers[] = {
         {"line", NULL, kConst, NULL, false},
         {"column", NULL, kConst, NULL, false},
+        {"__tostring", location_tostring, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraLocation), luaR_newnativeclass(L, "Location", kLocationMembers, membercount(kLocationMembers), luaR_fieldsinit));
 
@@ -3846,12 +3980,14 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"document", NULL, kPrivate, NULL, false},
         {"origin", NULL, kPrivate, NULL, false},
         {"location", syntaxerror_location, 0, NULL, false},
+        {"__tostring", syntaxerror_tostring, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraSyntaxError), luaR_newnativeclass(L, "SyntaxError", kSyntaxErrorMembers, membercount(kSyntaxErrorMembers), refuseconstruction));
 
     static const luaR_NativeMember kFragmentMembers[] = {
         {"node", NULL, kConst, NULL, false},
         {"errors", NULL, kConst, NULL, false},
+        {"__tostring", fragment_tostring, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraFragment), luaR_newnativeclass(L, "Fragment", kFragmentMembers, membercount(kFragmentMembers), refuseconstruction));
 
@@ -3861,6 +3997,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"next", query_next, 0, NULL, false},
         {"all", query_all, 0, NULL, false},
         {"__iter", query_iter, 0, NULL, false},
+        {"__tostring", query_tostring, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraQuery), luaR_newnativeclass(L, "Query", kQueryMembers, membercount(kQueryMembers), refuseconstruction));
 
@@ -3879,12 +4016,14 @@ static void addextraclasses(lua_State* L, LibraryState* library)
     static const luaR_NativeMember kPathRuleMembers[] = {
         {"kind", NULL, kPrivate, NULL, false},
         {"path", NULL, kPrivate, NULL, false},
+        {"__tostring", pathrule_tostring, 0, NULL, false},
     };
     LuauClass* pathrule = luaR_newnativeclass(L, "PathRule", kPathRuleMembers, membercount(kPathRuleMembers), refuseconstruction);
     addruleclass(L, library, extraclass(kExtraPathRule), pathrule);
 
     static const luaR_NativeMember kPropertyRuleMembers[] = {
         {"name", NULL, kPrivate, NULL, false},
+        {"__tostring", propertyrule_tostring, 0, NULL, false},
     };
     LuauClass* propertyrule = luaR_newnativeclass(L, "PropertyRule", kPropertyRuleMembers, membercount(kPropertyRuleMembers), refuseconstruction);
     addruleclass(L, library, extraclass(kExtraPropertyRule), propertyrule);
