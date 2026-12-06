@@ -2404,22 +2404,6 @@ static void implementtraits(lua_State* L, LibraryState* library, LuauClass* clas
     luaR_runimplementedhooks(L, classdef);
 }
 
-// A trait's `__needs`, the function a `needs` list compiles to: the traits the trait at upvalue 1 (its index in
-// kNodeTraits) needs. The runtime reads them when it resolves the trait, so `class.implements(ast.Expr, ast.Rule)` sees
-// that Expr needs Rule through Node.
-static int trait_needs(lua_State* L)
-{
-    LibraryState* library = librarystate(L);
-    const NodeTraitInfo& info = kNodeTraits[int(lua_tonumber(L, lua_upvalueindex(1)))];
-    luaL_checkstack(L, info.needcount, "too many traits");
-    for (int i = 0; i < info.needcount; ++i)
-    {
-        setclassvalue(L, L->top, classof(library, info.needs[i]));
-        incr_top(L);
-    }
-    return info.needcount;
-}
-
 static void addtraits(lua_State* L, LibraryState* library)
 {
     for (int i = 0; i < kNodeTraitCount; ++i)
@@ -2434,17 +2418,16 @@ static void addtraits(lua_State* L, LibraryState* library)
             members.push_back({info.methods[m], method, 0, NULL, false});
         }
 
-        // `__needs` is passed on the stack as a closure that knows the trait, and is removed once the trait is made
-        bool needs = info.needcount > 0;
-        if (needs)
+        LuauClass* trait = luaR_newnativetrait(L, info.name, members.data(), int(members.size()));
+
+        // what it needs, so the runtime sees that Expr needs Rule through Node (`class.implements(ast.Expr, ast.Rule)`)
+        luaL_checkstack(L, info.needcount, "too many traits");
+        for (int n = 0; n < info.needcount; ++n)
         {
-            lua_pushnumber(L, double(i));
-            lua_pushcclosure(L, trait_needs, "__needs", 1);
-            members.push_back({"__needs", NULL, LBC_CLASSMEMBER_OWN, NULL, true});
+            setclassvalue(L, L->top, classof(library, info.needs[n]));
+            incr_top(L);
         }
-        LuauClass* trait = luaR_newnativewith(L, info.name, members.data(), int(members.size()), /* istrait= */ true, needs ? L->top - 1 : NULL);
-        if (needs)
-            lua_remove(L, -2);
+        luaR_setneeds(L, trait, info.needcount);
         addclass(L, library, kNodeClassCount + i, trait);
         if (strcmp(info.name, "Node") == 0)
             library->nodetrait = kNodeClassCount + i;
