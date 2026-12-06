@@ -8478,6 +8478,120 @@ struct Compiler
         bytecode.emitABC(LOP_POP, target, container, 0);
     }
 
+    // Luwu ok operators: tests whether the value in reg is ok, and returns the label of a jump taken when it is
+    // (`jumpWhenOk`) or when it isn't
+    size_t compileOkTestJump(AstNode* node, uint8_t reg, bool jumpWhenOk)
+    {
+        RegScope rs(this);
+        uint8_t flag = allocReg(node, 1u);
+
+        bytecode.emitABC(LOP_OKTEST, flag, reg, 0);
+
+        size_t jumpLabel = bytecode.emitLabel();
+        bytecode.emitAD(jumpWhenOk ? LOP_JUMPIF : LOP_JUMPIFNOT, flag, 0);
+        return jumpLabel;
+    }
+
+    // Luwu ok operators: `x?` as a boolean, true when x is ok
+    void compileExprOkTest(AstExprOkTest* expr, uint8_t target)
+    {
+        RegScope rs(this);
+        uint8_t reg = allocReg(expr, 1u);
+        compileExprTemp(expr->expr, reg);
+        bytecode.emitABC(LOP_OKTEST, target, reg, 0);
+    }
+
+    // Luwu ok operators: `x?` in a chain. compileExprOkChain moves a failed step's value into the chain's target at the
+    // chain's end.
+    void compileExprOkStep(AstExprOkStep* expr, uint8_t target)
+    {
+        LUAU_ASSERT(!okChains.empty());
+
+        compileExpr(expr->expr, target);
+
+        size_t failLabel = compileOkTestJump(expr, target, /* jumpWhenOk= */ false);
+        okChains.back()->failures.push_back({failLabel, target});
+    }
+
+    void compileExprOkChain(AstExprOkChain* expr, uint8_t target, bool targetTemp)
+    {
+        OkChain chain;
+        okChains.push_back(&chain);
+        compileExpr(expr->expr, target, targetTemp);
+        okChains.pop_back();
+
+        // A step that tested the target itself has nothing to move
+        std::vector<size_t> doneJumps;
+        std::vector<OkChainFailure> moves;
+        for (const OkChainFailure& failure : chain.failures)
+        {
+            if (failure.reg == target)
+                doneJumps.push_back(failure.jumpLabel);
+            else
+                moves.push_back(failure);
+        }
+
+        if (!moves.empty())
+        {
+            doneJumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(LOP_JUMP, 0, 0);
+        }
+
+        for (size_t i = 0; i < moves.size(); ++i)
+        {
+            patchJump(expr, moves[i].jumpLabel, bytecode.emitLabel());
+            bytecode.emitABC(LOP_MOVE, target, moves[i].reg, 0);
+
+            // the last move falls through to the end
+            if (i + 1 < moves.size())
+            {
+                doneJumps.push_back(bytecode.emitLabel());
+                bytecode.emitAD(LOP_JUMP, 0, 0);
+            }
+        }
+
+        patchJumps(expr, doneJumps, bytecode.emitLabel());
+    }
+
+    // Luwu ok operators: `left ? right`
+    void compileExprOkCoalesce(AstExprOkCoalesce* expr, uint8_t target, bool targetTemp)
+    {
+        RegScope rs(this);
+
+        // As for `or`: computing into a target that isn't a temporary could clobber a local the right side reads
+        uint8_t reg = targetTemp ? target : allocReg(expr, 1u);
+
+        compileExprTemp(expr->left, reg);
+        size_t okLabel = compileOkTestJump(expr, reg, /* jumpWhenOk= */ true);
+        compileExprTemp(expr->right, reg);
+        patchJump(expr, okLabel, bytecode.emitLabel());
+
+        if (target != reg)
+            bytecode.emitABC(LOP_MOVE, target, reg, 0);
+    }
+
+    // Luwu ok operators: `var ?= value`, which evaluates var's table and key once, like a compound assignment
+    void compileStatOkAssign(AstStatOkAssign* stat)
+    {
+        RegScope rs(this);
+
+        LValue var = compileLValue(stat->var, rs);
+
+        // Optimization: assign to locals directly
+        uint8_t target = (var.kind == LValue::Kind_Local) ? var.reg : allocReg(stat, 1u);
+
+        if (var.kind != LValue::Kind_Local)
+            compileLValueUse(var, target, /* set= */ false, stat->var);
+
+        size_t okLabel = compileOkTestJump(stat, target, /* jumpWhenOk= */ true);
+        compileExpr(stat->value, target);
+
+        if (var.kind != LValue::Kind_Local)
+            compileAssign(var, target, stat->var);
+
+        patchJump(stat, okLabel, bytecode.emitLabel());
+    }
+
     void compileExprUnary(AstExprUnary* expr, uint8_t target)
     {
         RegScope rs(this);
@@ -10718,6 +10832,22 @@ struct Compiler
         {
             compileExprTry(expr, target);
         }
+        else if (AstExprOkStep* expr = node->as<AstExprOkStep>())
+        {
+            compileExprOkStep(expr, target);
+        }
+        else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
+        {
+            compileExprOkTest(expr, target);
+        }
+        else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
+        {
+            compileExprOkChain(expr, target, targetTemp);
+        }
+        else if (AstExprOkCoalesce* expr = node->as<AstExprOkCoalesce>())
+        {
+            compileExprOkCoalesce(expr, target, targetTemp);
+        }
         else
         {
             LUAU_ASSERT(!"Unknown expression type");
@@ -12734,6 +12864,10 @@ struct Compiler
         {
             compileStatPush(stat);
         }
+        else if (AstStatOkAssign* stat = node->as<AstStatOkAssign>())
+        {
+            compileStatOkAssign(stat);
+        }
         else if (AstStatFunction* stat = node->as<AstStatFunction>())
         {
             compileStatFunction(stat);
@@ -13263,6 +13397,12 @@ struct Compiler
         }
 
         bool visit(AstStatCompoundAssign* node) override
+        {
+            escapeWrittenThrough(node->var);
+            return true;
+        }
+
+        bool visit(AstStatOkAssign* node) override
         {
             escapeWrittenThrough(node->var);
             return true;
@@ -14655,6 +14795,22 @@ struct Compiler
     // (tryCompileNewObjectFieldParameters), innermost last
     std::vector<AstStatClass*> fieldsExpansionStack;
     std::vector<Capture> captures;
+
+    // Luwu ok operators: a step of a chain that jumps to the chain's end when its value in `reg` isn't ok
+    struct OkChainFailure
+    {
+        size_t jumpLabel;
+        uint8_t reg;
+    };
+
+    // Luwu ok operators: a chain being compiled
+    struct OkChain
+    {
+        std::vector<OkChainFailure> failures;
+    };
+
+    // Luwu ok operators: the chains being compiled, innermost last
+    std::vector<OkChain*> okChains;
     std::vector<AstLocal*> exportedLocals;
     DenseHashMap<AstLocal*, uint8_t> exportedClasses{nullptr};
 };
