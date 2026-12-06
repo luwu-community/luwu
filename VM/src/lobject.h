@@ -379,6 +379,16 @@ struct FeedbackVectorSlot
     };
 };
 
+// Luwu try expressions: an error raised while the function runs [startpc, endpc) resumes at handlerpc, with the error
+// in register target and where it was raised in the three registers after it (see LOP_WRAPRESULT)
+struct LuauTryRange
+{
+    uint32_t startpc;
+    uint32_t endpc;
+    uint32_t handlerpc;
+    uint8_t target;
+};
+
 /*
 ** Function Prototypes
 */
@@ -461,6 +471,10 @@ typedef struct Proto
     Proto* optimized;
     Proto* deoptimized;
     uint64_t cost;
+
+    // Luwu try expressions: the protected ranges, innermost first where they nest; NULL when there are none
+    LuauTryRange* tryranges;
+    int sizetryranges;
 } Proto;
 // clang-format on
 
@@ -947,10 +961,10 @@ typedef struct LuauStorage
     // is the `value` of a TValue whose tag is `elementtag` (luaR_slotshiftfor). Native code reads it with `elementtag`
     // and `elementenum` as one uint32.
     uint8_t slotshift;
-    // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has. Entries tagged LUA_TOBJECT are
-    // objects of `elementclass`.
+    // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has, or LUAR_STORAGE_ENUM when the
+    // entries are the values of a builtin enum. Entries tagged LUA_TOBJECT are objects of `elementclass`.
     uint8_t elementtag;
-    // What the tag doesn't say about the element type, for element types that need it; 0 otherwise
+    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM; 0 otherwise
     uint8_t elementenum;
     // Always 0: native code reads it with `elementenum`
     uint8_t padding;
@@ -965,6 +979,9 @@ typedef struct LuauStorage
     // `capacity` TValues, or `capacity` payloads of 1 << slotshift bytes each
     TValue items[1];
 } LuauStorage;
+
+// Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
+#define LUAR_STORAGE_ENUM 0xff
 
 // Luwu collections: LuauStorage::slotshift when every slot is a TValue
 #define LUAR_SLOT_TVALUE 4
