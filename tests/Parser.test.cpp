@@ -923,6 +923,19 @@ TEST_CASE_FIXTURE(Fixture, "parse_numbers_decimal")
     }
 }
 
+TEST_CASE_FIXTURE(Fixture, "parse_numbers_rounding_up_to_two_to_the_64_are_imprecise")
+{
+    AstStat* stat = parse("return 0xfffffffffffff800, 0xfffffffffffffc00, 0xffffffffffffffff, 0b1111111111111111111111111111111111111111111111111111111111111111");
+    REQUIRE(stat != nullptr);
+
+    AstStatReturn* str = stat->as<AstStatBlock>()->body.data[0]->as<AstStatReturn>();
+    REQUIRE(str->list.size == 4);
+    CHECK(str->list.data[0]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Ok);
+    CHECK(str->list.data[1]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+    CHECK(str->list.data[2]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+    CHECK(str->list.data[3]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+}
+
 TEST_CASE_FIXTURE(Fixture, "parse_numbers_hexadecimal")
 {
     AstStat* stat = parse("return 0xab, 0xAB05, 0xff_ff, 0xffffffffffffffff");
@@ -12121,6 +12134,18 @@ TEST_CASE_FIXTURE(Fixture, "or_give_and_and_give_give_from_the_enclosing_do_expr
     ParseResult missing = tryParse("local r = do\n    local a = x or give\n    give a");
     REQUIRE_EQ(missing.errors.size(), 1);
     CHECK_EQ(missing.errors[0].getMessage(), "Expected a value after 'give'");
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_comma_after_an_empty_leaving_do_is_an_error")
+{
+    ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};
+
+    // `x and do` while its body is still being typed
+    for (const char* source : {"local x = 1\nx and do,\n", "local x = 1\nx or do, 2\n", "local x = 1\nx or y and do, 2\n"})
+    {
+        ParseResult result = tryParse(source);
+        CHECK_FALSE(result.errors.empty());
+    }
 }
 
 // `x or continue` is the shorthand in a loop of a module that never uses `continue` as a name; anywhere else it keeps

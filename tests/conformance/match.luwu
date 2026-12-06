@@ -601,4 +601,27 @@ do
     assert(label(1) == "other")
 end
 
+-- a function reading a subject declared outside it reads the subject as an upvalue in every arm
+do
+    local v: unknown = Point(3, 4)
+    local function describe(): string
+        return match v
+            case p is Point then `point {p.x}`
+            case is Circle | nil then "circle or nil"
+            case other then tostring(other)
+    end
+    assert(describe() == "point 3")
+
+    local function named(): number
+        match v
+        case c is Circle then
+            return c.radius
+        case p is Point when p.y > 0 then
+            return p.y
+        end
+        return 0
+    end
+    assert(named() == 4)
+end
+
 return "OK"

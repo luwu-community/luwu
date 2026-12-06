@@ -4237,7 +4237,8 @@ AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& 
     {
         const DestructureField& field = target.fields[i];
         Location keyLocation = field.key.location;
-        AstExpr* object = allocator.alloc<AstExprLocal>(keyLocation, local, /* upvalue= */ false);
+        // `local` is an upvalue when a pattern tests a local of an enclosing function
+        AstExpr* object = allocator.alloc<AstExprLocal>(keyLocation, local, local->functionDepth != functionStack.size() - 1);
         AstExpr* read = nullptr;
 
         if (target.positional || target.array)
@@ -10687,7 +10688,8 @@ static ConstantNumberParseResult parseInteger(double& result, const char* data, 
             return integerOverflow(base);
     }
 
-    if (value >= (1ull << 53) && static_cast<unsigned long long>(result) != value)
+    // Converting double(value) back is undefined when it rounds up to 2^64 (from 2^64 - 2^10 up)
+    if (value >= (1ull << 53) && (result >= 18446744073709551616.0 || static_cast<unsigned long long>(result) != value))
         return ConstantNumberParseResult::Imprecise;
 
     return ConstantNumberParseResult::Ok;
@@ -12592,7 +12594,7 @@ AstExpr* Parser::buildMatchPattern(AstExpr* value, AstLocal* subject, const Patt
 // binding anything
 AstExprMatchPattern* Parser::makeMatchPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start)
 {
-    AstExpr* matched = value ? value : allocator.alloc<AstExprLocal>(start, subject, /* upvalue= */ false);
+    AstExpr* matched = value ? value : readLocal(start, subject);
     AstExpr* checked = makePatternCheck(matched, pattern, start);
 
     Location location(start, pattern.location);
@@ -12726,6 +12728,14 @@ AstExpr* Parser::makePatternCheck(AstExpr* value, const Pattern& pattern, const 
 
     restoreLocals(localsBegin);
     return declareBefore(declaration, test, start);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a read of `local` that the code doesn't spell out, such as
+// a `case` arm's read of the subject. A subject declared outside the function being parsed is an upvalue, which the compiler
+// reads with GETUPVAL.
+AstExprLocal* Parser::readLocal(const Location& location, AstLocal* local)
+{
+    return allocator.alloc<AstExprLocal>(location, local, local->functionDepth != functionStack.size() - 1);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a hidden local holding `value`, for a test that reads the
@@ -12898,7 +12908,7 @@ AstExprMatchPattern* Parser::appendPatternTest(const Pattern& pattern, AstLocal*
     if (pattern.alternatives.size() > 1)
         return appendAlternativesTest(pattern, local, out, location);
 
-    AstExpr* value = allocator.alloc<AstExprLocal>(location, local, /* upvalue= */ false);
+    AstExpr* value = readLocal(location, local);
     AstExprMatchPattern* node = allocator.alloc<AstExprMatchPattern>(
         location, nullptr, local, pattern.keywordLocation, /* negated= */ false, /* implements= */ false, patternAlternatives(pattern)
     );
@@ -12925,7 +12935,7 @@ AstExprMatchPattern* Parser::appendPatternTest(const Pattern& pattern, AstLocal*
 // `bundle.sub(bundle, count + 1) :: .(...unknown)`: the values after the elements, as a bundle
 AstExpr* Parser::makeBundleRest(AstLocal* bundle, size_t count, const Location& location)
 {
-    AstExpr* read = allocator.alloc<AstExprLocal>(location, bundle, /* upvalue= */ false);
+    AstExpr* read = readLocal(location, bundle);
     AstExpr* after = allocator.alloc<AstExprConstantNumber>(location, double(count + 1));
     AstExpr* values = makeGlobalCall(nameBundle, nameBundleSub, location, {read, after});
     AstType* unknown = allocator.alloc<AstTypeReference>(location, std::nullopt, nameUnknown, std::nullopt, location);
@@ -12978,7 +12988,7 @@ AstExpr* Parser::cloneOperand(AstExpr* operand)
 AstExpr* Parser::withField(AstLocal* local, const DestructureTarget& target, size_t i, const Location& location, const FieldBody& body)
 {
     const DestructureField& field = target.fields[i];
-    AstExpr* object = allocator.alloc<AstExprLocal>(location, local, /* upvalue= */ false);
+    AstExpr* object = readLocal(location, local);
     AstExpr* read = nullptr;
     if (target.positional || target.array || field.keyIsPosition)
     {
@@ -13014,7 +13024,7 @@ AstExpr* Parser::withField(AstLocal* local, const DestructureTarget& target, siz
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `local` matches `pattern`, its fields' tests included
 AstExpr* Parser::patternCondition(AstLocal* local, const Pattern& pattern, const Location& location)
 {
-    AstExpr* value = allocator.alloc<AstExprLocal>(location, local, /* upvalue= */ false);
+    AstExpr* value = readLocal(location, local);
     if (pattern.implements || pattern.negated)
         return makePatternCheck(value, pattern, location);
 
@@ -13030,7 +13040,7 @@ AstExpr* Parser::patternCondition(AstLocal* local, const Pattern& pattern, const
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `local` matches `alternative`, its fields' tests included
 AstExpr* Parser::alternativeCondition(AstLocal* local, const PatternAlternative& alternative, const Location& location)
 {
-    AstExpr* value = allocator.alloc<AstExprLocal>(location, local, /* upvalue= */ false);
+    AstExpr* value = readLocal(location, local);
     AstExpr* test = makeAlternativeTest(value, alternative, /* negated= */ false, location);
     if (!alternative.destructure)
         return test;
@@ -13157,7 +13167,7 @@ AstExpr* Parser::targetValue(AstLocal* local, const DestructureTarget& target, A
             location,
             [&](AstLocal* value) -> AstExpr*
             {
-                AstExpr* read = allocator.alloc<AstExprLocal>(location, value, /* upvalue= */ false);
+                AstExpr* read = readLocal(location, value);
                 if (direct && field.test)
                 {
                     // the field's test narrows it: `if <test> then field else error(...)`
@@ -13980,7 +13990,7 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
         return hasPattern;
 
     Binding binding(*name, /* annotation= */ nullptr, Position{0, 0}, /* isConst= */ true);
-    AstExpr* value = allocator.alloc<AstExprLocal>(name->location, subject, false);
+    AstExpr* value = readLocal(name->location, subject);
     AstLocal* local = pushLocal(binding);
     local->isCaseBinding = true;
 
@@ -14679,8 +14689,8 @@ AstStat* Parser::parseOrLeaveStatement(AstExpr* expr, size_t errorsBeforeStateme
                 introducer = guard->op == AstExprBinary::And ? "and" : "or";
             }
 
-            // the shorthand's body is its one statement
-            if (asLeave(leave)->body->body.data[0]->is<AstStatGive>())
+            // the shorthand's body is its one statement (a `do` still being typed has none)
+            if (asLeave(leave)->body->body.size == 0 || asLeave(leave)->body->body.data[0]->is<AstStatGive>())
             {
                 reportExtraGiveValues();
             }
