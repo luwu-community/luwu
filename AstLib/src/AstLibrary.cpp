@@ -1401,7 +1401,8 @@ struct Query
     LibraryState* library;
     // A node matches when it's an object of one of these classes or implements one of these traits
     std::vector<LuauClass*> kinds;
-    // or when it's an object of a rule's class whose path equals the rule's (`ast.Call:to(path)`)
+    // or when it's an object of a rule's class whose path equals the rule's (`ast.Call:to(path)`). A rule with no class is
+    // a Path itself, which finds the expressions and bindings that refer to it.
     std::vector<std::pair<LuauClass*, PathValue>> pathrules;
     // or when it's a Table with a property whose key is statically one of these (`ast.Table:with(name)`)
     std::vector<std::string> properties;
@@ -1444,10 +1445,16 @@ struct Query
             return true;
         for (const auto& rule : pathrules)
         {
-            if (rule.first == lclass)
+            if (rule.first == lclass || (!rule.first && refersto(lclass)))
                 return true;
         }
         return false;
+    }
+
+    // Whether objects of `lclass` can have a path: expressions and bindings
+    bool refersto(LuauClass* lclass) const
+    {
+        return lclass == classof(library, kClass_Binding) || luaR_implements(lclass, classof(library, kTrait_Expr));
     }
 
     bool hasproperty(LuauObject* table)
@@ -1464,8 +1471,8 @@ struct Query
         return false;
     }
 
-    // The path of a Call's callee or of a Binding, when its Document built it
-    bool pathof(LuauObject* node, PathValue& path)
+    // The path of a node its Document built: a Binding's, an expression's, or with `callee`, a Call's callee's
+    bool pathof(LuauObject* node, bool callee, PathValue& path)
     {
         DocumentState* state = documentstate(library, node, kDocumentSlot);
         const void* origin = originof(node, kOriginSlot);
@@ -1478,26 +1485,45 @@ struct Query
             return localpath(index, static_cast<const AstLocal*>(origin), path);
 
         AstNode* found = trustednode(state, origin);
-        AstExprCall* call = found ? found->as<AstExprCall>() : nullptr;
-        return call && exprpath(index, call->func, path);
+        AstExpr* expr = found ? found->asExpr() : nullptr;
+        AstExprCall* call = expr ? expr->as<AstExprCall>() : nullptr;
+        if (callee)
+            expr = call ? call->func : nullptr;
+        return expr && exprpath(index, expr, path);
     }
 
     bool matches(LuauObject* object)
     {
         if (covers(object->lclass))
             return true;
-
         if (!findsclass(object->lclass))
             return false;
-        if (object->lclass == classof(library, kClass_Table))
-            return hasproperty(object);
+        if (object->lclass == classof(library, kClass_Table) && hasproperty(object))
+            return true;
 
-        PathValue path;
-        if (!pathof(object, path))
-            return false;
+        // each path is worked out once, and only when a rule needs it
+        PathValue own;
+        PathValue callee;
+        bool ownknown = false;
+        bool calleeknown = false;
+        bool ownread = false;
+        bool calleeread = false;
         for (const auto& rule : pathrules)
         {
-            if (rule.first == object->lclass && rule.second == path)
+            bool bycallee = rule.first && rule.first == classof(library, kClass_Call);
+            bool applies = rule.first ? rule.first == object->lclass : refersto(object->lclass);
+            if (!applies)
+                continue;
+
+            bool& read = bycallee ? calleeread : ownread;
+            bool& known = bycallee ? calleeknown : ownknown;
+            PathValue& path = bycallee ? callee : own;
+            if (!read)
+            {
+                read = true;
+                known = pathof(object, bycallee, path);
+            }
+            if (known && rule.second == path)
                 return true;
         }
         return false;
@@ -1949,6 +1975,13 @@ static void startquery(lua_State* L, Query& query, const char* method)
             PathValue path;
             readpath(L, objectvalue(member(rule, kPathRulePathSlot)), path);
             query.pathrules.push_back({classvalue(member(rule, kPathRuleKindSlot)), path});
+            continue;
+        }
+        if (value && ttisobject(value) && objectvalue(value)->lclass == classof(query.library, extraclass(kExtraPath)))
+        {
+            PathValue path;
+            readpath(L, objectvalue(value), path);
+            query.pathrules.push_back({nullptr, path});
             continue;
         }
         if (value && ttisobject(value) && objectvalue(value)->lclass == classof(query.library, extraclass(kExtraPropertyRule)))
@@ -2489,6 +2522,8 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"lines", comment_lines, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraComment), luaR_newnativeclass(L, "Comment", kCommentMembers, membercount(kCommentMembers), NULL));
+    ClassId rule = kTrait_Rule;
+    implementtraits(L, library, classof(library, extraclass(kExtraComment)), &rule, 1);
 
     static const luaR_NativeMember kLocationMembers[] = {
         {"line", NULL, kConst, NULL, false},
@@ -2529,6 +2564,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"__tostring", path_tostring, 0, NULL, false},
     };
     addclass(L, library, extraclass(kExtraPath), luaR_newnativeclass(L, "Path", kPathMembers, membercount(kPathMembers), refuseconstruction));
+    implementtraits(L, library, classof(library, extraclass(kExtraPath)), &rule, 1);
 
     static const luaR_NativeMember kPathRuleMembers[] = {
         {"kind", NULL, kPrivate, NULL, false},

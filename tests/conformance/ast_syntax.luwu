@@ -339,6 +339,71 @@ print(9)
     assert(not pcall(function() return ast.Table:to(thread) end))
 end
 
+-- a path follows every way the language can hold the same value: nested destructuring, `if const`, a cast, a `do`
+-- expression, and a `match` arm's name. It stops where the value isn't known without running: a destructuring loop and
+-- a bundle read from a reassignable local.
+do
+    const doc = ast.parse([[
+const thread = require("@std/thread")
+const .{ pool.{ run } } = require("@std/thread")
+const casted = (thread :: any).spawn
+if const viaif = thread.spawn then
+    viaif(1)
+end
+const viado = do
+    give if viaif then thread.spawn else thread["spawn"]
+match thread.spawn
+case viamatch then
+    viamatch(2)
+end
+for _, .{ spawn } in { thread } do
+    spawn(3)
+end
+local positional = .(thread.spawn)
+const .(first) = positional
+first(4)
+run(5)
+casted(6)
+viado(7)
+thread.spawn(8)
+]]):expect("parses")
+
+    const thread = doc:requires("@std/thread")
+    const spawned = {
+        for call in doc:query(ast.Call:to(thread:join("spawn")))
+            give call.args:at(1):constant()
+    }
+    assert(#spawned == 5)
+    assert(spawned[1] == 1 and spawned[2] == 2 and spawned[3] == 6 and spawned[4] == 7 and spawned[5] == 8)
+    assert(#doc:query(ast.Call:to(thread:join("pool", "run"))):all() == 1)
+
+    -- a Path is a rule itself: it finds every expression and binding that refers to it
+    assert(class.implements(thread, ast.Rule))
+    const found = {
+        for node in doc:query(thread:join("spawn"))
+            give node:source()
+    }
+    const seen = { for _, text in found give [text] = true }
+    assert(seen["thread.spawn"] and seen["viaif"] and seen["viamatch"] and seen["casted"] and seen["viado"])
+    assert(seen["(thread :: any).spawn"] and seen['thread["spawn"]'])
+    assert(not seen["spawn"] and not seen["first"])
+    const bindings = {
+        for node in doc:query(thread:join("spawn"))
+        when node is ast.Binding
+            give node.name
+    }
+    assert(#bindings == 4)
+
+    -- the module itself: its `require` calls, the bindings holding it, and the reads of them
+    const holders = {
+        for node in doc:query(thread)
+        when node is ast.Call
+            give node:source()
+    }
+    assert(#holders == 2 and holders[1] == `require("@std/thread")`)
+    assert(class.implements(ast.Comment, ast.Rule))
+end
+
 -- a table property keeps how it was written, and `ast.Table:with` finds tables by a property's key however it's spelled
 do
     const doc = ast.parse([[

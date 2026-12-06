@@ -44,7 +44,7 @@ const function nodelist(): string
     -- `{ object<K> }` like Node:query once the checker handles it: in a generic class, a type function over a method's
     -- own generic leaves every NodeList read from a field blocked
     table.insert(lines, #lines - 1, "    --- every node in the list or under its nodes that one of the rules finds, in tree order")
-    table.insert(lines, #lines - 1, "    public function query(self, rule: unknown, ...: unknown): Query<unknown>")
+    table.insert(lines, #lines - 1, "    public function query<R>(self, rule: Rule<R>, ...: Rule<R>): Query<R>")
     const text = table.concat(lines, "\n")
     return `--- A list of nodes: a VecDeque whose entries are built the first time the list is read\n{text}`
 end
@@ -91,10 +91,26 @@ const function trait_fields(model: schema.Schema, names: { string }): { [string]
     return found
 end
 
+--[=[
+    The traits a node trait or class lists in the type definitions. `Rule` is generic there: each node trait and class is
+    a `Rule` of itself, listed first so a query infers the most specific one (`query(ast.Call)` gives `Query<Call>`).
+    At runtime `Node` needs the plain `Rule`.
+]=]
+const function with_rule(name: string, listed: { string }): { string }
+    const traits = { `Rule<{name}>` }
+    for _, trait in listed when trait ~= "Rule" do
+        table.insert(traits, trait)
+    end
+    return traits
+end
+
 const function trait_declaration(trait: schema.NodeTrait): string
-    const needs = if #trait.needs > 0 then ` needs {table.concat(trait.needs, ", ")}` else ""
     const lines = doc_lines(trait.doc, "")
-    table.insert(lines, `trait type {trait.name}{needs}`)
+    if trait.name == "Rule" then
+        table.insert(lines, "trait type Rule<T>")
+    else
+        table.insert(lines, `trait type {trait.name} needs {table.concat(with_rule(trait.name, trait.needs), ", ")}`)
+    end
     -- every node class has `comments` first (AstLibrary.h, NodeSlot), so `Node` declares it
     if trait.name == "Node" then
         table.insert(lines, "    --- nil when nothing is written above the node or after it on its last line")
@@ -113,9 +129,9 @@ const function trait_declaration(trait: schema.NodeTrait): string
 end
 
 const function class_declaration(model: schema.Schema, node_class: schema.NodeClass): string
-    const implemented = if #node_class.implemented > 0 then ` implements {table.concat(node_class.implemented, ", ")}` else ""
+    const implemented = table.concat(with_rule(node_class.name, node_class.implemented), ", ")
     const lines = doc_lines(node_class.doc, "")
-    table.insert(lines, `class type {node_class.name}{implemented}`)
+    table.insert(lines, `class type {node_class.name} implements {implemented}`)
 
     -- a field a trait declares is the trait's in the declarations; the class only gives it a slot at runtime
     const inherited = trait_fields(model, node_class.implemented)

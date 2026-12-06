@@ -22,7 +22,7 @@ return {
     traits = {
         {
             name = "Rule",
-            doc = "What `query` takes to find nodes. Every node class's value is a rule that finds the nodes of that class.",
+            doc = "What `query` takes to find nodes of type `T`. Every node class and trait is a rule that finds its nodes, and a Path finds the expressions and bindings that refer to it.",
         },
         {
             name = "Node",
@@ -40,7 +40,7 @@ return {
                 "--- the tree under the node in constructor form",
                 "inspect(self): string",
                 "--- every node under this one that one of the rules finds, in tree order",
-                "query<K>(self, rule: K, ...: K): Query<object<K>>",
+                "query<T>(self, rule: Rule<T>, ...: Rule<T>): Query<T>",
                 "--- the class, where the node starts and the first line of its source",
                 "__tostring(self): string",
             },
@@ -191,7 +191,7 @@ return {
             },
             classmethods = {
                 "--- a rule finding the bindings whose path is `path`",
-                "to(Self, path: Path): Rule",
+                "to(Self, path: Path): PathRule<Binding>",
             },
             sources = {
                 {
@@ -482,7 +482,7 @@ return {
             },
             classmethods = {
                 "--- a rule finding the calls whose callee's path is `path`",
-                "to(Self, path: Path): Rule",
+                "to(Self, path: Path): PathRule<Call>",
             },
             sources = {
                 {
@@ -850,7 +850,7 @@ return {
             },
             classmethods = {
                 "--- a rule finding the tables with a property whose key is statically `name`",
-                "with(Self, name: string): Rule",
+                "with(Self, name: string): PropertyRule",
             },
             sources = {
                 { cpp = "AstExprTable", set = { items = "node->items" } },

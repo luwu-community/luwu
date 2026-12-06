@@ -179,6 +179,10 @@ struct PathIndex
     bool built = false;
     std::unordered_map<const AstLocal*, std::pair<AstStatLocal*, size_t>> declarations;
     std::unordered_set<const AstLocal*> reassigned;
+    // the locals that hold another's value: a `match` arm's `case name` holds the match's subject
+    std::unordered_map<const AstLocal*, const AstLocal*> aliases;
+    // the locals declared outside a statement the index records, with the expression they hold: a `match`'s subject
+    std::unordered_map<const AstLocal*, AstExpr*> values;
 };
 
 // The path `expr` or `local` refers to. False when the code doesn't say without running: an index by a key that isn't a

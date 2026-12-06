@@ -10,11 +10,20 @@ end
 
 --- What an expression refers to statically: a module, a global or a binding, then the names read from it. Two paths are
 --- equal when the code refers to the same thing, however it spelled or aliased it.
-class type Path
+class type Path implements Rule<Expr | Binding>
     --- the path that reads `name`, then each name after it, from what this one refers to
     public function join(self, name: string, ...: string): Path
     public function __eq(self, other: Path): boolean
     public function __tostring(self): string
+end
+
+--- A rule `ast.Call:to(path)` or `ast.Binding:to(path)` makes: the calls whose callee, or the bindings whose value,
+--- refer to the path
+class type PathRule<T> implements Rule<T>
+end
+
+--- A rule `ast.Table:with(name)` makes: the tables with a property whose key is statically `name`
+class type PropertyRule implements Rule<Table>
 end
 
 --- A parsed chunk. A document with syntax errors still has a tree, so tools work on code being typed.
@@ -25,7 +34,7 @@ class type Document
     --- the chunk's source text
     public function source(self): string
     --- every node in the document that one of the rules finds, in tree order
-    public function query<K>(self, rule: K, ...: K): Query<object<K>>
+    public function query<T>(self, rule: Rule<T>, ...: Rule<T>): Query<T>
     --- The module `require(path)` loads, as a Path: everything in the document that refers to it statically, however
     --- it's aliased, gives an equal Path
     public function requires(self, path: string): Path
@@ -56,7 +65,7 @@ class type Comments
     public after: Comment?
 end
 
-class type Comment
+class type Comment implements Rule<Comment>
     public const text: string
     --- "--", "---", "--[[" or "--[=["
     public const prefix: string

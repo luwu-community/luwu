@@ -653,6 +653,31 @@ struct DeclarationIndexer : AstVisitor
             index->declarations[node->vars.data[i]] = {node, i};
         return true;
     }
+
+    // A `match`'s subject holds the value after `match`, and `case name` holds the subject
+    void match(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms)
+    {
+        if (subject.local && subject.declaration)
+            index->values[subject.local] = subject.value;
+
+        for (const AstMatchArm& arm : arms)
+        {
+            if (arm.binding && subject.local)
+                index->aliases[arm.binding] = subject.local;
+        }
+    }
+
+    bool visit(AstStatMatch* node) override
+    {
+        match(node->subject, node->arms);
+        return true;
+    }
+
+    bool visit(AstExprMatch* node) override
+    {
+        match(node->subject, node->arms);
+        return true;
+    }
 };
 
 static void buildindex(PathIndex& index)
@@ -681,6 +706,34 @@ static bool exprpathat(PathIndex& index, const AstExpr* expr, PathValue& path, i
 
     if (const AstExprGroup* group = expr->as<AstExprGroup>())
         return exprpathat(index, group->expr, path, depth + 1);
+
+    // a cast changes the type the checker sees, not what the value is
+    if (const AstExprTypeAssertion* cast = expr->as<AstExprTypeAssertion>())
+        return exprpathat(index, cast->expr, path, depth + 1);
+
+    // an `if` expression refers to what both of its values refer to, when they agree
+    if (const AstExprIfElse* choice = expr->as<AstExprIfElse>())
+    {
+        PathValue otherwise;
+        bool agreed = choice->hasElse && exprpathat(index, choice->trueExpr, path, depth + 1) &&
+                      exprpathat(index, choice->falseExpr, otherwise, depth + 1);
+        return agreed && otherwise == path;
+    }
+
+    // a `do` expression refers to what every one of its `give`s refers to, when they agree
+    if (const AstExprDo* block = expr->as<AstExprDo>())
+    {
+        std::vector<AstStatGive*> gives = block->gives();
+        bool agreed = !gives.empty();
+        for (size_t i = 0; i < gives.size() && agreed; ++i)
+        {
+            PathValue given;
+            agreed = exprpathat(index, gives[i]->value, given, depth + 1) && (i == 0 || given == path);
+            if (agreed && i == 0)
+                path = given;
+        }
+        return agreed;
+    }
 
     if (const AstExprLocal* read = expr->as<AstExprLocal>())
         return localpathat(index, read->local, path, depth + 1);
@@ -725,10 +778,17 @@ static bool localpathat(PathIndex& index, const AstLocal* local, PathValue& path
         return false;
 
     buildindex(index);
+    auto alias = index.aliases.find(local);
+    if (alias != index.aliases.end() && !index.reassigned.count(local) && localpathat(index, alias->second, path, depth + 1))
+        return true;
+
     auto declared = index.declarations.find(local);
     AstStatLocal* declaration = declared == index.declarations.end() ? nullptr : declared->second.first;
     bool fromloop = declaration && declaration->destructuredFromLoop;
     AstExpr* value = declaration && !fromloop ? valueat(declaration, declared->second.second) : nullptr;
+    auto held = index.values.find(local);
+    if (!value && held != index.values.end())
+        value = held->second;
     if (!index.reassigned.count(local) && exprpathat(index, value, path, depth + 1))
         return true;
 
