@@ -1449,6 +1449,14 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
     {
         reportError(OptionalValueAccess{iteratorTy}, forInStatement->values.data[0]->location);
     }
+    else if (const ExternType* bundle = get<ExternType>(iteratorTy); bundle && isBundle(bundle) && bundle->indexer)
+    {
+        // Luwu bundles: the loop's variables are each position's index and the type any position holds (the bundle's
+        // indexer), as the solver gives them. `BigBundle`'s `__iter` can't spell that type.
+        testIsSubtype(builtinTypes->numberType, variableTypes[0], forInStatement->vars.data[0]->location);
+        if (variableTypes.size() >= 2)
+            testIsSubtype(bundle->indexer->indexResultType, variableTypes[1], forInStatement->vars.data[1]->location);
+    }
     else if (std::optional<TypeId> iterMmTy =
                  findMetatableEntry(builtinTypes, module->errors, iteratorTy, "__iter", forInStatement->values.data[0]->location))
     {
