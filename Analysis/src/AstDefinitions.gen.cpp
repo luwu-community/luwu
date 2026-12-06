@@ -140,11 +140,13 @@ export type PropertyAccess = "read" | "write" | "readwrite"
 
 export type QuoteStyle = "double" | "single" | "long" | "none"
 
+export type TablePropertySyntax = "name" | "brackets" | "restructured"
+
 export type IntegerMode = "int" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64"
 
 export type Access = "public" | "private" | "default"
 
-export type DestructureKind = "fields" | "positions" | "elements"
+export type DestructureKind = "keys" | "positions" | "elements"
 
 export type MatchArmKind = "case" | "when" | "else"
 
@@ -227,6 +229,10 @@ end
 
 --- A statement that declares names.
 trait type Declaration needs Stat
+end
+
+--- A positional item or a property of a table constructor.
+trait type TableEntry needs Node
 end
 
 --- `f(x)` and `obj:m(x)`. A call is written the same way as a statement and as an expression, so it's one class that implements both.
@@ -603,16 +609,28 @@ end
 
 --- `{ 1, 2, x = 3, [k] = v }`
 class type Table implements Expr
-    public items: NodeList<TableItem>
-    --- the value of the `name = v` or `["name"] = v` item, or nil
-    public function field(self, name: string): Expr?
+    --- the positional items and the properties, in source order
+    public items: NodeList<TableEntry>
+    --- The property whose key is statically `name`: `name = v`, `["name"] = v`, `.{ name }`, or `[KEY] = v` with
+    --- a `const` key. The last one when the key repeats, which is the value the table ends up with.
+    public function property(self, name: string): TableProperty?
+    --- a rule finding the tables with a property whose key is statically `name`
+    public function with(Self, name: string): Rule
 end
 
---- One item of a table constructor.
-class type TableItem implements Node
-    --- nil for a list item; a String for `name = v`, any Expr for `[k] = v`
-    public key: Expr?
+--- A positional value of a table constructor: `3` in `{ 3 }`
+class type TableItem implements TableEntry
     public value: Expr
+    public attributes: NodeList<Attribute>?
+end
+
+--- A `key = value` property of a table constructor
+class type TableProperty implements TableEntry
+    --- a String for `name = v` and `.{ name }`; any Expr for `[k] = v`
+    public key: Expr
+    public value: Expr
+    --- how the source wrote it, so printing gives it back
+    public syntax: TablePropertySyntax
     public attributes: NodeList<Attribute>?
 end
 
@@ -808,8 +826,8 @@ end
 
 --- `x`, `position as spawn`, `[key] as value` or a nested `left.{ value }` in a Destructure
 class type DestructureEntry implements Node
-    --- the field read; nil for a positional entry or a `[key]`
-    public field: string?
+    --- the key's name; nil for a positional entry or a `[key]`
+    public name: string?
     --- the `[key]` of `[key] as name`, or the position of `5 as name`
     public key: Expr?
     --- `key` is a position: `5 as name`
@@ -893,8 +911,8 @@ class type Pattern implements Node
     public tag: string?
     --- the parts read by position: `Cat(name, age)`, `.(a, b)`
     public positions: NodeList<Pattern>?
-    --- the parts read by name: `Pod { x, y }`
-    public fields: NodeList<FieldPattern>?
+    --- the parts read by key: `Pod { x, y }`
+    public keyed: NodeList<DestructuringPattern>?
     --- `..` after the parts
     public rest: boolean
     --- the name in `.. as rest`
@@ -908,9 +926,9 @@ class type Pattern implements Node
 end
 
 --- `x`, `x as name` or `x is P` inside `Pod { ... }`
-class type FieldPattern implements Node
-    --- nil for `[key] as name`
-    public field: string?
+class type DestructuringPattern implements Node
+    --- the key's name; nil for `[key] as name`
+    public name: string?
     --- the `[key]` of `[key] as name`
     public key: Expr?
     public pattern: Pattern
@@ -1086,6 +1104,7 @@ declare ast: {
     Loop: trait<Loop>,
     Guarded: trait<Guarded>,
     Declaration: trait<Declaration>,
+    TableEntry: trait<TableEntry>,
     Invocation: trait<Invocation>,
     Literal: trait<Literal>,
     Exit: trait<Exit>,
@@ -1137,6 +1156,7 @@ declare ast: {
     ExprStat: class<ExprStat>,
     Table: class<Table>,
     TableItem: class<TableItem>,
+    TableProperty: class<TableProperty>,
     String: class<String>,
     InterpString: class<InterpString>,
     Number: class<Number>,
@@ -1176,7 +1196,7 @@ declare ast: {
     Is: class<Is>,
     Implements: class<Implements>,
     Pattern: class<Pattern>,
-    FieldPattern: class<FieldPattern>,
+    DestructuringPattern: class<DestructuringPattern>,
     Comprehension: class<Comprehension>,
     ForClause: class<ForClause>,
     ComprehensionItem: class<ComprehensionItem>,

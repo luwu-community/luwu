@@ -834,7 +834,13 @@ void patternbinding(Builder& b, AstLocal* local, const std::optional<Location>& 
 
 void destructurekind(Builder& b, bool positional, bool array)
 {
-    lua_pushstring(b.L, positional ? "positions" : array ? "elements" : "fields");
+    lua_pushstring(b.L, positional ? "positions" : array ? "elements" : "keys");
+}
+
+void tablepropertysyntax(Builder& b, const AstExprTable::Item* item)
+{
+    bool restructured = item->kind == AstExprTable::Item::Kind::Record && item->key->location == item->value->location;
+    lua_pushstring(b.L, restructured ? "restructured" : item->kind == AstExprTable::Item::Kind::Record ? "name" : "brackets");
 }
 
 void destructuretarget(Builder& b, const AstDestructurePattern* target)
@@ -886,11 +892,11 @@ static void pushfieldpattern(Builder& b, const AstDestructureField& field)
     if (b.reuse(key))
         return;
 
-    b.begin(kClass_FieldPattern, key, field.keyLocation);
-    setfield(b, kSlot_FieldPattern_field, field.key);
-    setfield(b, kSlot_FieldPattern_key, static_cast<AstNode*>(field.keyExpr));
+    b.begin(kClass_DestructuringPattern, key, field.keyLocation);
+    setfield(b, kSlot_DestructuringPattern_name, field.key);
+    setfield(b, kSlot_DestructuringPattern_key, static_cast<AstNode*>(field.keyExpr));
     pushpatternfromtarget(b, &field.target);
-    b.set(kSlot_FieldPattern_pattern);
+    b.set(kSlot_DestructuringPattern_pattern);
 }
 
 static void fillfieldpatterns(Builder& b, const void* data, size_t)
@@ -916,8 +922,8 @@ static void setparts(Builder& b, const AstDestructurePattern* fields)
     }
     else
     {
-        b.lazy(fields, fields->fields.size, fillfieldpatterns, kClass_FieldPattern, false);
-        b.set(kSlot_Pattern_fields);
+        b.lazy(fields, fields->fields.size, fillfieldpatterns, kClass_DestructuringPattern, false);
+        b.set(kSlot_Pattern_keyed);
     }
 }
 

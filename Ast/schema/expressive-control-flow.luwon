@@ -172,7 +172,7 @@ return {
                 { name = "of", type = "Expr?", doc = "the class: `Cat` in `Cat(name)`, `geometry.Point` in `geometry.Point { x }`" },
                 { name = "tag", type = "string?", doc = "a primitive tag: `string`, `vec`" },
                 { name = "positions", type = "NodeList<Pattern>?", doc = "the parts read by position: `Cat(name, age)`, `.(a, b)`" },
-                { name = "fields", type = "NodeList<FieldPattern>?", doc = "the parts read by name: `Pod { x, y }`" },
+                { name = "keyed", type = "NodeList<DestructuringPattern>?", doc = "the parts read by key: `Pod { x, y }`" },
                 { name = "rest", type = "boolean", doc = "`..` after the parts" },
                 { name = "restbinding", type = "Binding?", doc = "the name in `.. as rest`" },
                 { name = "equals", type = "Expr?", doc = "a value the matched value must equal: `\"guest\"`, `3`, `nil`, `none`" },
@@ -181,11 +181,11 @@ return {
             },
         },
         {
-            name = "FieldPattern",
+            name = "DestructuringPattern",
             implements = { "Node" },
             doc = "`x`, `x as name` or `x is P` inside `Pod { ... }`",
             fields = {
-                { name = "field", type = "string?", doc = "nil for `[key] as name`" },
+                { name = "name", type = "string?", doc = "the key's name; nil for `[key] as name`" },
                 { name = "key", type = "Expr?", doc = "the `[key]` of `[key] as name`" },
                 { name = "pattern", type = "Pattern" },
             },

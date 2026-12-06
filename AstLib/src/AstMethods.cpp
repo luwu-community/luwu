@@ -288,42 +288,7 @@ int node_assignments(lua_State* L)
 ** Tables and constants
 */
 
-// Whether `key` is a string constant equal to `name`
-static bool iskey(const AstExpr* key, const char* name)
-{
-    const AstExprConstantString* text = key ? key->as<AstExprConstantString>() : nullptr;
-    return text && text->value.size == strlen(name) && memcmp(text->value.data, name, text->value.size) == 0;
-}
 
-int table_field(lua_State* L)
-{
-    const char* name = luaL_checkstring(L, 2);
-    const void* origin = trustedorigin(L, kClass_Table, "Table:field");
-    if (!origin)
-    {
-        lua_pushnil(L);
-        return 1;
-    }
-
-    Builder b(L, -1);
-    AstNode* node = trustednode(b.state, origin);
-    const AstExprTable* table = node ? node->as<AstExprTable>() : nullptr;
-    if (!table)
-    {
-        lua_pushnil(L);
-        return 1;
-    }
-    for (const AstExprTable::Item& item : table->items)
-    {
-        if (item.kind == AstExprTable::Item::Kind::List || !iskey(item.key, name))
-            continue;
-
-        pushValue(b, static_cast<AstNode*>(item.value));
-        return 1;
-    }
-    lua_pushnil(L);
-    return 1;
-}
 
 // Pushes the value `expr` gives when it's known without running anything, and returns whether it's known
 static bool pushconstant(lua_State* L, AstStatBlock* root, const AstExpr* expr, int depth)
@@ -372,6 +337,45 @@ static bool pushconstant(lua_State* L, AstStatBlock* root, const AstExpr* expr, 
     if (read && read->local->isConst)
         return pushconstant(L, root, initializerof(root, read->local), depth + 1);
     return false;
+}
+
+const AstExprTable::Item* lastproperty(lua_State* L, AstStatBlock* root, AstExprTable* table, const char* name)
+{
+    const AstExprTable::Item* found = nullptr;
+    size_t wanted = strlen(name);
+    for (const AstExprTable::Item& item : table->items)
+    {
+        if (item.kind == AstExprTable::Item::Kind::List || !pushconstant(L, root, item.key, 0))
+            continue;
+
+        size_t length = 0;
+        const char* key = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : nullptr;
+        if (key && length == wanted && memcmp(key, name, length) == 0)
+            found = &item;
+        lua_pop(L, 1);
+    }
+    return found;
+}
+
+int table_property(lua_State* L)
+{
+    const char* name = luaL_checkstring(L, 2);
+    const void* origin = trustedorigin(L, kClass_Table, "Table:property");
+    if (!origin)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    Builder b(L, -1);
+    AstNode* node = trustednode(b.state, origin);
+    AstExprTable* table = node ? node->as<AstExprTable>() : nullptr;
+    const AstExprTable::Item* found = table ? lastproperty(L, rootof(b), table, name) : nullptr;
+    if (found)
+        pushValue(b, found);
+    else
+        lua_pushnil(L);
+    return 1;
 }
 
 int expr_constant(lua_State* L)

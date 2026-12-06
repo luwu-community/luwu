@@ -115,6 +115,11 @@ return {
             doc = "A statement that declares names.",
         },
         {
+            name = "TableEntry",
+            needs = { "Node" },
+            doc = "A positional item or a property of a table constructor.",
+        },
+        {
             name = "Invocation",
             needs = { "Stat", "Expr" },
             doc = "`f(x)` and `obj:m(x)`. A call is written the same way as a statement and as an expression, so it's one class that implements both.",
@@ -836,11 +841,16 @@ return {
             implements = { "Expr" },
             doc = "`{ 1, 2, x = 3, [k] = v }`",
             fields = {
-                { name = "items", type = "NodeList<TableItem>" },
+                { name = "items", type = "NodeList<TableEntry>", doc = "the positional items and the properties, in source order" },
             },
             methods = {
-                "--- the value of the `name = v` or `[\"name\"] = v` item, or nil",
-                "field(self, name: string): Expr?",
+                "--- The property whose key is statically `name`: `name = v`, `[\"name\"] = v`, `.{ name }`, or `[KEY] = v` with",
+                "--- a `const` key. The last one when the key repeats, which is the value the table ends up with.",
+                "property(self, name: string): TableProperty?",
+            },
+            classmethods = {
+                "--- a rule finding the tables with a property whose key is statically `name`",
+                "with(Self, name: string): Rule",
             },
             sources = {
                 { cpp = "AstExprTable", set = { items = "node->items" } },
@@ -848,18 +858,42 @@ return {
         },
         {
             name = "TableItem",
-            implements = { "Node" },
-            doc = "One item of a table constructor.",
+            implements = { "TableEntry" },
+            doc = "A positional value of a table constructor: `3` in `{ 3 }`",
             fields = {
-                { name = "key", type = "Expr?", doc = "nil for a list item; a String for `name = v`, any Expr for `[k] = v`" },
                 { name = "value", type = "Expr" },
                 { name = "attributes", type = "NodeList<Attribute>?" },
             },
             sources = {
                 {
                     cpp = "AstExprTable::Item",
-                    set = { key = "node->key", value = "node->value", attributes = "node->attributes" },
-                    location = "node->key ? Location(node->key->location, node->value->location) : node->value->location",
+                    when = "node->kind == AstExprTable::Item::Kind::List",
+                    set = { value = "node->value", attributes = "node->attributes" },
+                    location = "node->value->location",
+                },
+            },
+        },
+        {
+            name = "TableProperty",
+            implements = { "TableEntry" },
+            doc = "A `key = value` property of a table constructor",
+            fields = {
+                { name = "key", type = "Expr", doc = "a String for `name = v` and `.{ name }`; any Expr for `[k] = v`" },
+                { name = "value", type = "Expr" },
+                { name = "syntax", type = "TablePropertySyntax", doc = "how the source wrote it, so printing gives it back" },
+                { name = "attributes", type = "NodeList<Attribute>?" },
+            },
+            sources = {
+                {
+                    cpp = "AstExprTable::Item",
+                    when = "node->kind != AstExprTable::Item::Kind::List",
+                    set = {
+                        key = "node->key",
+                        value = "node->value",
+                        syntax = "@tablepropertysyntax(node)",
+                        attributes = "node->attributes",
+                    },
+                    location = "Location(node->key->location, node->value->location)",
                 },
             },
         },
@@ -1320,6 +1354,8 @@ return {
 
     stringletons = {
         { luwu = "QuoteStyle", values = { "double", "single", "long", "none" } },
+        -- `name = v`, `[k] = v`, and `.{ name }`, whose key and value are the same name at the same place
+        { luwu = "TablePropertySyntax", values = { "name", "brackets", "restructured" } },
         { luwu = "IntegerMode", values = { "int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64" } },
         -- `default` when the member or parameter writes no access specifier
         { luwu = "Access", values = { "public", "private", "default" } },

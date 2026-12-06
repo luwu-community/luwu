@@ -258,13 +258,20 @@ static const luaR_NativeMember kTableFields[] = {
     {"items", NULL, 0},
 };
 static const ClassId kTableTraits[] = {kTrait_Expr};
-static const char* const kTableMethods[] = {"field"};
+static const char* const kTableMethods[] = {"property"};
+static const char* const kTableClassMethods[] = {"with"};
 static const luaR_NativeMember kTableItemFields[] = {
-    {"key", NULL, 0},
     {"value", NULL, 0},
     {"attributes", NULL, 0},
 };
-static const ClassId kTableItemTraits[] = {kTrait_Node};
+static const ClassId kTableItemTraits[] = {kTrait_TableEntry};
+static const luaR_NativeMember kTablePropertyFields[] = {
+    {"key", NULL, 0},
+    {"value", NULL, 0},
+    {"syntax", NULL, 0},
+    {"attributes", NULL, 0},
+};
+static const ClassId kTablePropertyTraits[] = {kTrait_TableEntry};
 static const luaR_NativeMember kStringFields[] = {
     {"value", NULL, 0},
     {"quotestyle", NULL, 0},
@@ -410,7 +417,7 @@ static const luaR_NativeMember kDestructureFields[] = {
 };
 static const ClassId kDestructureTraits[] = {kTrait_Node};
 static const luaR_NativeMember kDestructureEntryFields[] = {
-    {"field", NULL, 0},
+    {"name", NULL, 0},
     {"key", NULL, 0},
     {"isposition", NULL, 0},
     {"target", NULL, 0},
@@ -469,7 +476,7 @@ static const luaR_NativeMember kPatternFields[] = {
     {"of", NULL, 0},
     {"tag", NULL, 0},
     {"positions", NULL, 0},
-    {"fields", NULL, 0},
+    {"keyed", NULL, 0},
     {"rest", NULL, 0},
     {"restbinding", NULL, 0},
     {"equals", NULL, 0},
@@ -477,12 +484,12 @@ static const luaR_NativeMember kPatternFields[] = {
     {"traits", NULL, 0},
 };
 static const ClassId kPatternTraits[] = {kTrait_Node};
-static const luaR_NativeMember kFieldPatternFields[] = {
-    {"field", NULL, 0},
+static const luaR_NativeMember kDestructuringPatternFields[] = {
+    {"name", NULL, 0},
     {"key", NULL, 0},
     {"pattern", NULL, 0},
 };
-static const ClassId kFieldPatternTraits[] = {kTrait_Node};
+static const ClassId kDestructuringPatternTraits[] = {kTrait_Node};
 static const luaR_NativeMember kComprehensionFields[] = {
     {"clauses", NULL, 0},
     {"item", NULL, 0},
@@ -757,8 +764,9 @@ const NodeClassInfo kNodeClasses[] = {
     {"Break", NULL, 0, kBreakTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Continue", NULL, 0, kContinueTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"ExprStat", kExprStatFields, 1, kExprStatTraits, 1, NULL, 0, NULL, 0, NULL, 0},
-    {"Table", kTableFields, 1, kTableTraits, 1, kTableMethods, 1, NULL, 0, NULL, 0},
-    {"TableItem", kTableItemFields, 3, kTableItemTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"Table", kTableFields, 1, kTableTraits, 1, kTableMethods, 1, NULL, 0, kTableClassMethods, 1},
+    {"TableItem", kTableItemFields, 2, kTableItemTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"TableProperty", kTablePropertyFields, 4, kTablePropertyTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"String", kStringFields, 2, kStringTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"InterpString", kInterpStringFields, 2, kInterpStringTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Number", kNumberFields, 1, kNumberTraits, 1, NULL, 0, NULL, 0, NULL, 0},
@@ -798,7 +806,7 @@ const NodeClassInfo kNodeClasses[] = {
     {"Is", kIsFields, 3, kIsTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Implements", kImplementsFields, 3, kImplementsTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Pattern", kPatternFields, 10, kPatternTraits, 1, NULL, 0, NULL, 0, NULL, 0},
-    {"FieldPattern", kFieldPatternFields, 3, kFieldPatternTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"DestructuringPattern", kDestructuringPatternFields, 3, kDestructuringPatternTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Comprehension", kComprehensionFields, 2, kComprehensionTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"ForClause", kForClauseFields, 2, kForClauseTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"ComprehensionItem", kComprehensionItemFields, 3, kComprehensionItemTraits, 1, NULL, 0, kComprehensionItemStatics, 1, NULL, 0},
@@ -822,7 +830,7 @@ const NodeClassInfo kNodeClasses[] = {
     {"DeclareClass", kDeclareClassFields, 2, kDeclareClassTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Try", kTryFields, 1, kTryTraits, 1, NULL, 0, NULL, 0, NULL, 0},
 };
-const int kNodeClassCount = 106;
+const int kNodeClassCount = 107;
 
 static const ClassId kNodeNeeds[] = {kTrait_Rule};
 static const char* const kNodeMethods[] = {"location", "parent", "siblings", "source", "inspect", "query", "__tostring"};
@@ -837,6 +845,7 @@ static const ClassId kBranchingNeeds[] = {kTrait_ControlFlow};
 static const ClassId kLoopNeeds[] = {kTrait_ControlFlow};
 static const ClassId kGuardedNeeds[] = {kTrait_Node};
 static const ClassId kDeclarationNeeds[] = {kTrait_Stat};
+static const ClassId kTableEntryNeeds[] = {kTrait_Node};
 static const ClassId kInvocationNeeds[] = {kTrait_Stat, kTrait_Expr};
 static const ClassId kLiteralNeeds[] = {kTrait_Expr};
 static const ClassId kExitNeeds[] = {kTrait_Stat, kTrait_Expr};
@@ -857,6 +866,7 @@ const NodeTraitInfo kNodeTraits[] = {
     {"Loop", kLoopNeeds, 1, NULL, 0},
     {"Guarded", kGuardedNeeds, 1, NULL, 0},
     {"Declaration", kDeclarationNeeds, 1, NULL, 0},
+    {"TableEntry", kTableEntryNeeds, 1, NULL, 0},
     {"Invocation", kInvocationNeeds, 2, NULL, 0},
     {"Literal", kLiteralNeeds, 1, NULL, 0},
     {"Exit", kExitNeeds, 2, NULL, 0},
@@ -865,7 +875,7 @@ const NodeTraitInfo kNodeTraits[] = {
     {"Expectation", kExpectationNeeds, 1, NULL, 0},
     {"Signature", kSignatureNeeds, 1, NULL, 0},
 };
-const int kNodeTraitCount = 18;
+const int kNodeTraitCount = 19;
 
 void pushValue(Builder& b, AstExprBinary::Op value)
 {
@@ -1376,19 +1386,30 @@ void build_ExprStat_AstStatExpr(Builder& b, AstStatExpr* node, const void* key)
 void build_Table_AstExprTable(Builder& b, AstExprTable* node, const void* key)
 {
     b.begin(kClass_Table, key, node->location);
-    b.list(node->items, kClass_TableItem, false);
+    b.list(node->items, kTrait_TableEntry, false);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_TableItem_AstExprTable_Item(Builder& b, AstExprTable::Item* node, const void* key)
 {
-    b.begin(kClass_TableItem, key, node->key ? Location(node->key->location, node->value->location) : node->value->location);
+    b.begin(kClass_TableItem, key, node->value->location);
+    pushValue(b, node->value);
+    b.set(kFirstFieldSlot + 0);
+    b.list(node->attributes, kClass_Attribute, true);
+    b.set(kFirstFieldSlot + 1);
+}
+
+void build_TableProperty_AstExprTable_Item(Builder& b, AstExprTable::Item* node, const void* key)
+{
+    b.begin(kClass_TableProperty, key, Location(node->key->location, node->value->location));
     pushValue(b, node->key);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 1);
-    b.list(node->attributes, kClass_Attribute, true);
+    tablepropertysyntax(b, node);
     b.set(kFirstFieldSlot + 2);
+    b.list(node->attributes, kClass_Attribute, true);
+    b.set(kFirstFieldSlot + 3);
 }
 
 void build_String_AstExprConstantString(Builder& b, AstExprConstantString* node, const void* key)
@@ -2138,7 +2159,17 @@ void pushValue(Builder& b, const AstExprTable::Item* constnode)
     if (b.reuse(node))
         return;
 
-    build_TableItem_AstExprTable_Item(b, node, node);
+    if (node->kind == AstExprTable::Item::Kind::List)
+    {
+        build_TableItem_AstExprTable_Item(b, node, node);
+        return;
+    }
+    if (node->kind != AstExprTable::Item::Kind::List)
+    {
+        build_TableProperty_AstExprTable_Item(b, node, node);
+        return;
+    }
+    lua_pushnil(b.L);
 }
 
 static void build_AstExprConstantString(Builder& b, AstExprConstantString* node)
@@ -2909,6 +2940,7 @@ const bool kQueryableClasses[] = {
     true, // ExprStat
     true, // Table
     false, // TableItem
+    false, // TableProperty
     true, // String
     true, // InterpString
     true, // Number
@@ -2948,7 +2980,7 @@ const bool kQueryableClasses[] = {
     true, // Is
     true, // Implements
     false, // Pattern
-    false, // FieldPattern
+    false, // DestructuringPattern
     true, // Comprehension
     false, // ForClause
     true, // ComprehensionItem
@@ -3006,7 +3038,7 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstExprMatch::ClassIndex(), kClass_LocalDeclaration});
     out.push_back({AstExprMatch::ClassIndex(), kClass_MatchExpr});
     out.push_back({AstExprMatchPattern::ClassIndex(), kClass_Binding});
-    out.push_back({AstExprMatchPattern::ClassIndex(), kClass_FieldPattern});
+    out.push_back({AstExprMatchPattern::ClassIndex(), kClass_DestructuringPattern});
     out.push_back({AstExprMatchPattern::ClassIndex(), kClass_Implements});
     out.push_back({AstExprMatchPattern::ClassIndex(), kClass_Is});
     out.push_back({AstExprMatchPattern::ClassIndex(), kClass_Pattern});

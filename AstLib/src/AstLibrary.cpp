@@ -42,6 +42,7 @@ enum ExtraClass
     kExtraQuery,
     kExtraPath,
     kExtraPathRule,
+    kExtraPropertyRule,
     kExtraCount,
 };
 
@@ -64,6 +65,12 @@ enum PathRuleSlot
     // the node class it finds
     kPathRuleKindSlot,
     kPathRulePathSlot,
+};
+
+// The private member of a rule `ast.Table:with(name)` makes: the property's key
+enum PropertyRuleSlot
+{
+    kPropertyRuleNameSlot,
 };
 
 // A Query's private members
@@ -1396,6 +1403,8 @@ struct Query
     std::vector<LuauClass*> kinds;
     // or when it's an object of a rule's class whose path equals the rule's (`ast.Call:to(path)`)
     std::vector<std::pair<LuauClass*, PathValue>> pathrules;
+    // or when it's a Table with a property whose key is statically one of these (`ast.Table:with(name)`)
+    std::vector<std::string> properties;
     // the indexes paths read, one per parse
     std::unordered_map<const DocumentState*, PathIndex> indexes;
     bool comments = false;
@@ -1428,11 +1437,28 @@ struct Query
         return false;
     }
 
-    bool findspaths(LuauClass* lclass) const
+    // Whether a rule object finds objects of `lclass`
+    bool findsclass(LuauClass* lclass) const
     {
+        if (!properties.empty() && lclass == classof(library, kClass_Table))
+            return true;
         for (const auto& rule : pathrules)
         {
             if (rule.first == lclass)
+                return true;
+        }
+        return false;
+    }
+
+    bool hasproperty(LuauObject* table)
+    {
+        DocumentState* state = documentstate(library, table, kDocumentSlot);
+        const void* origin = originof(table, kOriginSlot);
+        AstNode* node = builtfrom(state, library, table, origin) ? trustednode(state, origin) : nullptr;
+        AstExprTable* constructor = node ? node->as<AstExprTable>() : nullptr;
+        for (const std::string& name : properties)
+        {
+            if (constructor && lastproperty(L, state->result.root, constructor, name.c_str()))
                 return true;
         }
         return false;
@@ -1461,8 +1487,13 @@ struct Query
         if (covers(object->lclass))
             return true;
 
+        if (!findsclass(object->lclass))
+            return false;
+        if (object->lclass == classof(library, kClass_Table))
+            return hasproperty(object);
+
         PathValue path;
-        if (!findspaths(object->lclass) || !pathof(object, path))
+        if (!pathof(object, path))
             return false;
         for (const auto& rule : pathrules)
         {
@@ -1659,7 +1690,7 @@ static void preparepruning(LibraryState* library, DocumentState* state, Query& q
     for (int id = 0; id < kNodeClassCount; ++id)
     {
         LuauClass* candidate = classof(library, id);
-        if (!query.covers(candidate) && !query.findspaths(candidate))
+        if (!query.covers(candidate) && !query.findsclass(candidate))
             continue;
         if (!kQueryableClasses[id])
             return;
@@ -1859,6 +1890,22 @@ static int node_to(lua_State* L)
     return 1;
 }
 
+// `ast.Table:with(name)`: a rule finding the tables with a property whose key is statically `name`
+static int table_with(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    const TValue* self = luaA_toobject(L, 1);
+    if (!self || !ttisclass(self) || classvalue(self) != classof(library, kClass_Table))
+        luaL_error(L, "with: expected ast.Table as 'self'; call it as ast.Table:with(name)");
+    luaL_checktype(L, 2, LUA_TSTRING);
+
+    TValue name;
+    setobj(L, &name, luaA_toobject(L, 2));
+    LuauObject* rule = pushnewobject(L, classof(library, extraclass(kExtraPropertyRule)));
+    setmember(L, rule, kPropertyRuleNameSlot, &name);
+    return 1;
+}
+
 // `Expr:path()` and `Binding:path()`
 static int node_path(lua_State* L)
 {
@@ -1902,6 +1949,12 @@ static void startquery(lua_State* L, Query& query, const char* method)
             PathValue path;
             readpath(L, objectvalue(member(rule, kPathRulePathSlot)), path);
             query.pathrules.push_back({classvalue(member(rule, kPathRuleKindSlot)), path});
+            continue;
+        }
+        if (value && ttisobject(value) && objectvalue(value)->lclass == classof(query.library, extraclass(kExtraPropertyRule)))
+        {
+            const TValue* name = member(objectvalue(value), kPropertyRuleNameSlot);
+            query.properties.emplace_back(svalue(name), tsvalue(name)->len);
             continue;
         }
 
@@ -1998,7 +2051,8 @@ static lua_CFunction nodemethod(const char* name)
         {"initializer", binding_initializer},
         {"uses", binding_uses},
         {"assignments", node_assignments},
-        {"field", table_field},
+        {"property", table_property},
+        {"with", table_with},
         {"constant", expr_constant},
         {"module", expr_module},
         {"declaration", binding_declaration},
@@ -2382,6 +2436,19 @@ static int membercount(const luaR_NativeMember (&)[N])
     return int(N);
 }
 
+// Registers the class of the rule objects a rule helper makes, on top of the stack, and pops it. It implements ast.Rule
+// and is anchored like the library's classes, but it isn't in the library's table: rules come from the helpers.
+static void addruleclass(lua_State* L, LibraryState* library, ClassId id, LuauClass* classdef)
+{
+    ClassId rule = kTrait_Rule;
+    implementtraits(L, library, classdef, &rule, 1);
+    library->classes[id] = classdef;
+    lua_getfield(L, LUA_REGISTRYINDEX, kClassesKey);
+    lua_pushvalue(L, -2);
+    lua_rawseti(L, -2, id + 1);
+    lua_pop(L, 2);
+}
+
 static void addextraclasses(lua_State* L, LibraryState* library)
 {
     static const luaR_NativeMember kNodeListMembers[] = {
@@ -2468,14 +2535,13 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"path", NULL, kPrivate, NULL, false},
     };
     LuauClass* pathrule = luaR_newnativeclass(L, "PathRule", kPathRuleMembers, membercount(kPathRuleMembers), refuseconstruction);
-    ClassId rule = kTrait_Rule;
-    implementtraits(L, library, pathrule, &rule, 1);
-    // anchored like the others but left out of the library's table: rules come from `to`
-    library->classes[extraclass(kExtraPathRule)] = pathrule;
-    lua_getfield(L, LUA_REGISTRYINDEX, kClassesKey);
-    lua_pushvalue(L, -2);
-    lua_rawseti(L, -2, extraclass(kExtraPathRule) + 1);
-    lua_pop(L, 2);
+    addruleclass(L, library, extraclass(kExtraPathRule), pathrule);
+
+    static const luaR_NativeMember kPropertyRuleMembers[] = {
+        {"name", NULL, kPrivate, NULL, false},
+    };
+    LuauClass* propertyrule = luaR_newnativeclass(L, "PropertyRule", kPropertyRuleMembers, membercount(kPropertyRuleMembers), refuseconstruction);
+    addruleclass(L, library, extraclass(kExtraPropertyRule), propertyrule);
 }
 
 /*

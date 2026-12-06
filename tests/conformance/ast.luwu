@@ -110,10 +110,11 @@ assert(tabledecl is ast.LocalDeclaration and tabledecl.isconst)
 const tbl = tabledecl.values:at(1)
 assert(tbl is ast.Table)
 assert(#tbl.items == 2)
-assert(tbl.items:at(1).key == nil)
-assert(tbl.items:at(2).key is ast.String)
-assert(tbl.items:at(2).value is ast.Number)
-assert(tbl.items:at(2).value.value == 2)
+assert(tbl.items:at(1) is ast.TableItem and tbl.items:at(1) implements ast.TableEntry)
+const x = tbl.items:at(2)
+assert(x is ast.TableProperty and x.syntax == "name" and x.key is ast.String)
+assert(x.value is ast.Number and x.value.value == 2)
+assert(tbl:property("x") == x)
 
 -- query
 const calls = doc:query(ast.Call)
@@ -310,7 +311,7 @@ do
     const forgedexits = ast.DoExpr { origin = fake, document = target } :: any
     assert(#forgedexits:exits() == 0)
     assert(#(ast.DoExpr { origin = fake, document = ast.NodeList() } :: any):exits() == 0)
-    assert((ast.Table { origin = fake, document = target } :: any):field("a") == nil)
+    assert((ast.Table { origin = fake, document = target } :: any):property("a") == nil)
 
     const forgedbinding = ast.Binding { origin = fake, document = target } :: any
     assert(#forgedbinding:uses():all() == 0 and forgedbinding:declaration() == nil)

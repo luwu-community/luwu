@@ -108,6 +108,9 @@ void moduleidentifier(Builder& b, AstTypeReference* node, const std::optional<As
 // Destructuring
 void patternbinding(Builder& b, AstLocal* local, const std::optional<Location>& placeholder);
 void destructurekind(Builder& b, bool positional, bool array);
+// `"name"` for `name = v`, `"brackets"` for `[k] = v`, `"restructured"` for `.{ name }`, whose key and value are the same
+// name at the same place
+void tablepropertysyntax(Builder& b, const AstExprTable::Item* item);
 void destructuretarget(Builder& b, const AstDestructurePattern* target);
 
 // `do`, `match` and patterns
@@ -134,7 +137,10 @@ int placement_has(lua_State* L);
 int binding_initializer(lua_State* L);
 int binding_uses(lua_State* L);
 int node_assignments(lua_State* L);
-int table_field(lua_State* L);
+int table_property(lua_State* L);
+// The last property of `table` whose key is statically `name` (Table:property): a name, a string in brackets, or a
+// `const` key. Pushes nothing.
+const AstExprTable::Item* lastproperty(lua_State* L, AstStatBlock* root, AstExprTable* table, const char* name);
 int expr_constant(lua_State* L);
 int expr_module(lua_State* L);
 int binding_declaration(lua_State* L);

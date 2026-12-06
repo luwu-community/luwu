@@ -31,7 +31,7 @@ return {
             implements = { "Node" },
             doc = "`x`, `position as spawn`, `[key] as value` or a nested `left.{ value }` in a Destructure",
             fields = {
-                { name = "field", type = "string?", doc = "the field read; nil for a positional entry or a `[key]`" },
+                { name = "name", type = "string?", doc = "the key's name; nil for a positional entry or a `[key]`" },
                 { name = "key", type = "Expr?", doc = "the `[key]` of `[key] as name`, or the position of `5 as name`" },
                 { name = "isposition", type = "boolean", doc = "`key` is a position: `5 as name`" },
                 { name = "target", type = "Binding | Destructure", doc = "the name it's bound to, or the nested pattern" },
@@ -40,7 +40,7 @@ return {
                 {
                     cpp = "AstDestructureField",
                     set = {
-                        field = "node->key",
+                        name = "node->key",
                         key = "node->keyExpr",
                         isposition = "node->keyIsPosition",
                         target = "@destructuretarget(&node->target)",
@@ -52,7 +52,7 @@ return {
     },
 
     stringletons = {
-        { luwu = "DestructureKind", values = { "fields", "positions", "elements" } },
+        { luwu = "DestructureKind", values = { "keys", "positions", "elements" } },
     },
 
     hidden = {

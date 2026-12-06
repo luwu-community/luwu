@@ -59,7 +59,7 @@ do
     const header = loop.header
     assert(header is ast.ForIn)
     assert(#header.bindings == 3 and header.bindings:at(2).name == "x")
-    assert(header.patterns and #header.patterns == 1 and header.patterns:at(1).kind == "fields")
+    assert(header.patterns and #header.patterns == 1 and header.patterns:at(1).kind == "keys")
     assert(loop.conditions and #loop.conditions == 1)
     assert(#loop.body.body == 1)
 
@@ -78,8 +78,8 @@ do
     assert(declaration is ast.LocalDeclaration)
     assert(#declaration.bindings == 2 and declaration.bindings:at(2).name == "z")
     const pattern = declaration.pattern
-    assert(pattern and pattern.kind == "fields" and #pattern.entries == 2)
-    assert(pattern.entries:at(2).field == "y" and pattern.entries:at(2).target is ast.Binding)
+    assert(pattern and pattern.kind == "keys" and #pattern.entries == 2)
+    assert(pattern.entries:at(2).name == "y" and pattern.entries:at(2).target is ast.Binding)
 end
 
 -- `do` expressions and their exits
@@ -125,7 +125,8 @@ const label = match items[1]
     assert(cat.positions:at(1).binding.name == "name" and cat.positions:at(2).binding == nil)
 
     const pod = arms:at(4).pattern
-    assert(pod.fields and pod.fields:at(1).field == "x" and pod.fields:at(1).pattern.binding.name == "px")
+    assert(pod.keyed and pod.keyed:at(1).name == "x" and pod.keyed:at(1).pattern.binding.name == "px")
+    assert(pod.keyed:at(1) is ast.DestructuringPattern)
 
     assert(arms:at(5).pattern.either and #arms:at(5).pattern.either == 2)
 
@@ -338,7 +339,36 @@ print(9)
     assert(not pcall(function() return ast.Table:to(thread) end))
 end
 
--- reading around a node: requires, initializers, uses, assignments, table fields and constants
+-- a table property keeps how it was written, and `ast.Table:with` finds tables by a property's key however it's spelled
+do
+    const doc = ast.parse([[
+const KEY = "path"
+local path = "a"
+const shorthand = .{ path }
+const named = { path = path }
+const bracketed = { ["path"] = path }
+const constkey = { [KEY] = path }
+const repeated = { path = 1, path = 2 }
+const others = { 1, other = 2 }
+]]):expect("parses")
+
+    const syntaxes = {
+        for tbl in doc:query(ast.Table)
+        when const property = tbl:property("path")
+            give property.syntax
+    }
+    assert(#syntaxes == 5)
+    assert(syntaxes[1] == "restructured" and syntaxes[2] == "name" and syntaxes[3] == "brackets" and syntaxes[4] == "brackets")
+
+    const repeated = doc.root.body:at(7).values:at(1)
+    assert(repeated:property("path").value:constant() == 2)
+
+    assert(#doc:query(ast.Table:with("path")):all() == 5)
+    assert(#doc:query(ast.Table:with("other"), ast.Table:with("path")):all() == 6)
+    assert(not pcall(function() return ast.Call:with("path") end))
+end
+
+-- reading around a node: requires, initializers, uses, assignments, table properties and constants
 do
     const doc = ast.parse([[
 const thread = require("@std/thread")
@@ -371,8 +401,8 @@ count += 1
         for call in doc:query(ast.Call:to(spawned))
         when const options = call.args:get(1)
         when options is ast.Table
-        when const pathvalue = options:field("path")
-        when const text = pathvalue:constant()
+        when const property = options:property("path")
+        when const text = property.value:constant()
         give text
     }
     assert(#paths == 1 and paths[1] == "worker")
@@ -381,9 +411,9 @@ count += 1
     assert(spawn is ast.Call)
     const options = spawn.args:at(1)
     assert(options is ast.Table)
-    const mode = options:field("mode")
-    assert(mode and mode:constant() == "fast")
-    assert(options:field("missing") == nil)
+    const mode = options:property("mode")
+    assert(mode and mode.syntax == "brackets" and mode.value:constant() == "fast")
+    assert(options:property("missing") == nil)
 
     const countdecl = doc.root.body:at(7)
     assert(countdecl is ast.LocalDeclaration)
