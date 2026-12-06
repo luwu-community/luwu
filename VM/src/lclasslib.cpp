@@ -31,8 +31,8 @@ static int class_isinstance(lua_State* L)
 }
 
 // Luwu Traits (rfcs/classes/traits.md): class.implements(value, trait) -> value is an object whose class implements the
-// trait, listed or implied through `needs`, or a class value that implements a trait with nothing that needs an object
-// (luaR_classvalueimplements)
+// trait, listed or implied through `needs`, or a class or trait value that has everything the trait gives
+// (luaR_valueimplements)
 static int class_implements(lua_State* L)
 {
     luaL_checkany(L, 1);
@@ -44,7 +44,7 @@ static int class_implements(lua_State* L)
         luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
 
     bool implements = ttisobject(value) ? luaR_implements(objectvalue(value)->lclass, trait)
-                                         : ttisclass(value) && luaR_classvalueimplements(L, classvalue(value), trait);
+                                         : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
     lua_pushboolean(L, implements);
     return 1;
 }
