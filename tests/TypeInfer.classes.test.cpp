@@ -7772,6 +7772,79 @@ end
     CHECK(get<TypeMismatch>(result.errors[1]));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a class's version of a trait's function takes every parameter the trait's does.
+// Luau's subtyping lets a function taking fewer stand in for it.
+TEST_CASE_FIXTURE(ClassesFixture, "trait_functions_missing_a_parameter")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+    ScopedFastFlag luwuGenericNominals{FFlag::LuwuGenericNominals, true};
+    CheckResult result = check(R"(
+trait Codec
+    expect class to implement inherit(traits & classes) function encode<T>(Self, thing: T)
+    expect function write(self, text: string, size: number?)
+    function flush(self, force: boolean)
+    end
+end
+trait Buffered needs Codec
+    function flush(self)
+    end
+end
+
+class Fine implements Codec
+    static function encode<T>(Self, thing: T)
+    end
+    function write(self, ...)
+    end
+    function flush(self, force: boolean, wait: number?)
+    end
+end
+
+class Json implements Codec
+    static function encode<T>(Self)
+    end
+    function write(self, text: string)
+    end
+    function flush(self)
+    end
+end
+
+class Csv implements Codec
+    static function encode(Self, thing: number, header: string)
+    end
+    function write(self)
+    end
+    function flush(self, force: boolean)
+    end
+end
+    )");
+
+    REQUIRE_EQ(result.errors.size(), 6);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+    CHECK_EQ(toString(result.errors[0]), "'flush' must take parameter 'force: boolean' that trait 'Codec' passes to it");
+    CHECK_EQ(result.errors[1].location.begin.line, 22);
+    CHECK_EQ(toString(result.errors[1]), "'encode' must take parameter 'thing: T' that trait 'Codec' passes to it");
+    CHECK_EQ(result.errors[2].location.begin.line, 24);
+    CHECK_EQ(toString(result.errors[2]), "'write' must take parameter 'size: number?' that trait 'Codec' passes to it");
+    CHECK_EQ(result.errors[3].location.begin.line, 26);
+    CHECK_EQ(toString(result.errors[3]), "'flush' must take parameter 'force: boolean' that trait 'Codec' passes to it");
+    // an expected function is checked for a parameter it requires that the trait doesn't pass, and for its types
+    CHECK_EQ(result.errors[4].location.begin.line, 31);
+    CHECK(toString(result.errors[4]).find("requires 'header'") != std::string::npos);
+    CHECK_EQ(result.errors[5].location.begin.line, 33);
+    CHECK(toString(result.errors[5]).find("'write' must take parameter 'text: string'") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "implementing_trait_functions_is_typed_without_cascades")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag luwuTraits{FFlag::LuwuTraits, true};
+
+    const char* before = "trait Codec\n    function write(self, text: string, size: number)\n    end\nend\n";
+    const char* after = "\nlocal unrelated = 1\nprint(unrelated)\n";
+    checkTypewriting(*this, before, "class Json implements Codec\n    function write(self, text: string, size: number)\n    end\nend", after);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): traits whose versions of a function can't be called each other's way conflict,
 // which no function in the class can resolve
 TEST_CASE_FIXTURE(ClassesFixture, "conflicting_trait_function_versions")
