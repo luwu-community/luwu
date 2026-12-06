@@ -459,11 +459,12 @@ LUAI_FUNC void luaR_setqualified(lua_State* L, const TValue* receiver, const TVa
 // Luwu Traits (rfcs/classes/traits.md): whether `classdef` implements `trait`, listed or implied through `needs`.
 LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait);
 
-// Luwu Traits (rfcs/classes/traits.md): whether the class value `classdef` implements `trait`. It does when the class
-// implements the trait and every member the trait and the traits it needs give implementing classes is on the class value
-// without taking `self`, so nothing in the trait needs an object. Resolves the trait first (luaR_resolvetraitcopies),
-// which can run its `__needs`.
-LUAI_FUNC bool luaR_classvalueimplements(lua_State* L, const LuauClass* classdef, LuauClass* trait);
+// Luwu Traits (rfcs/classes/traits.md): whether the class or trait value `classdef` implements `trait`. A class value does
+// when the class implements the trait and every member the trait and the traits it needs give implementing classes is on
+// the class value without taking `self`. A trait value does when the trait needs `trait` and every member `trait` and the
+// traits it needs give is copied onto needing traits' values (`inherit(traits)`), again without taking `self`. Resolves
+// the traits first (luaR_resolvetraitcopies), which can run their `__needs`.
+LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait);
 
 // A member's offset is cached in its instruction's 8-bit C operand (the slot the fast paths check). A
 // larger offset doesn't fit: it is never cached, and that member is looked up by name every time.
