@@ -602,6 +602,12 @@ typedef struct LuaTable
 } LuaTable;
 // clang-format on
 
+// Luwu collections: a frameless version of a builtin class's method, which the interpreter runs at the NAMECALL
+// instead of calling the C method. It reads `self` and the `nargs` arguments at `args`, writes its results from `res`
+// and returns how many, or returns -1 to leave the call to the C method. It never allocates, raises or calls Lua, so
+// every error still comes from the C method.
+typedef int (*luaR_FastMethod)(lua_State* L, struct LuauObject* self, StkId res, StkId args, int nargs);
+
 typedef struct LuauClass
 {
     CommonHeader;
@@ -782,6 +788,14 @@ typedef struct LuauClass
     // those functions. Only set while the class statement runs: implementing drops it. Marked in traverseclass.
     struct LuaTable* compiledtraitcopies;
 
+    // Luwu collections: the number field `#` reads for a builtin container (vec, vecdeque, orderedmap) instead of
+    // calling its `__len`, which returns the same number. LUAR_NO_LENGTH_FIELD for every other class.
+    uint32_t lengthfield;
+
+    // Luwu collections: a builtin class's fast methods by member offset, with NULL for the members that have none. NULL
+    // for every other class. Owned by this class.
+    luaR_FastMethod* fastmethods;
+
     // Luwu Traits (rfcs/classes/traits.md): a trait's copies of the `inherit(traits)` members of the traits it needs, directly
     // or through others, by name (luaR_resolvetraitcopies). Each function is copied for this trait, and any other value is
     // the same value. `fromtraitsby` maps each name to the trait that declared it, whose flags say who may read it. NULL
@@ -821,7 +835,26 @@ typedef struct LuauClass
     uint32_t* positionalmembers;
     int numberofpositional;
 
+    // Luwu builtin classes: what `typeof` gives an object of this builtin class ("bundle", "vec", ...), or NULL for
+    // "object". Marked in traverseclass.
+    TString* typeofname;
+
+    // Luwu Native Classes (rfcs/native-classes.md): the number of bytes of native data each new object gets after its
+    // members, zeroed, and the destructor each new object copies. 0 bytes for a class without native data.
+    uint32_t nativesize;
+    lua_Destructor nativedtor;
+
+    // Luwu Native Classes (rfcs/native-classes.md): the namespace of a class an embedder built (lua_newclass), or NULL for
+    // a builtin class and a class written in Luwu. Marked in traverseclass.
+    TString* nativenamespace;
+
+    // Luwu opaque values: the class and its objects are opaque (luaR_isopaque). `class.fields` raises on them, and a
+    // private member read from outside raises the error a missing member gives.
+    bool isopaque;
+
 } LuauClass;
+
+#define LUAR_NO_LENGTH_FIELD UINT32_MAX
 
 // Luwu Classes (rfcs/classes): the header is 24 bytes on 64-bit platforms, where upstream's is 40. Upstream also
 // stores a `members` pointer, which always points just past the header. Luwu computes it instead (luaR_members) and
@@ -829,6 +862,11 @@ typedef struct LuauClass
 typedef struct LuauObject
 {
     CommonHeader;
+
+    // Luwu collections: what the object's storage block holds (LuwuStorageKind), LUAR_STORAGE_BUNDLE for a bundle, or
+    // LUAR_STORAGE_NONE. The object keeps it because a sweep can free the class first. It sits in the padding after
+    // CommonHeader.
+    uint8_t storagekind;
 
     // The number of members that this instance contains. We need this in order
     // to free ourselves if we got swept in the same GC cycle as our class
@@ -841,6 +879,100 @@ typedef struct LuauObject
     LuauClass* lclass;
 
 } LuauObject;
+
+// Luwu collections: the kinds of storage block a builtin container owns (LuauObject::storagekind), and bundles. Each kind
+// is a separate bit, so native code tests for either container with one instruction.
+enum LuwuStorageKind
+{
+    LUAR_STORAGE_NONE = 0,
+    // `Vec`: entries 1 to count in items[0] to items[count - 1]
+    LUAR_STORAGE_VEC = 1,
+    // `VecDeque`: a ring. The entry i places from the front is in items[(head + i) & (capacity - 1)].
+    LUAR_STORAGE_RING = 2,
+    // Luwu bundles: no storage block. The values are the object's members, and a LuauBundleKey follows them in the same
+    // allocation (luaR_bundlekey).
+    LUAR_STORAGE_BUNDLE = 4,
+    // Luwu Native Classes (rfcs/native-classes.md): no storage block. A LuauNativeData header follows the members in the
+    // same allocation, and the embedder's bytes follow it (luaR_objectdata).
+    LUAR_STORAGE_NATIVE = 8,
+};
+
+// Luwu collections: the kinds that own a storage block
+#define LUAR_STORAGE_CONTAINER (LUAR_STORAGE_VEC | LUAR_STORAGE_RING)
+
+// Luwu bundles: what a bundle's key compares by, computed once when the bundle is built. Its values can't change, and
+// each one hashes by identity or by a value that can't change either.
+typedef struct LuauBundleKey
+{
+    // The hash of every value, nested bundles by their hashes (luaR_keyhash)
+    uint32_t hash;
+    // The number of values and bundles in the tree it unfolds to, itself included. Saturates at UINT32_MAX.
+    uint32_t weight;
+} LuauBundleKey;
+
+// Luwu Native Classes (rfcs/native-classes.md): the header of an object's native data. The object stores the size and
+// the destructor itself because a sweep can free the class first.
+typedef struct LuauNativeData
+{
+    uint32_t size;
+    lua_Destructor dtor;
+} LuauNativeData;
+
+// Luwu collections: the entries of a `Vec` or `VecDeque`, in a block the object owns from its first value on. The
+// object's first member points to it as light userdata, and is nil before the first value. It's allocated with luaM_
+// in the object's memory category and freed with the object (luaR_freeobject). traverseobject marks the element type and the live entries; the slots
+// after them are never read.
+typedef struct LuauStorage
+{
+    uint32_t count;
+    // The number of slots in `items`, always a power of two
+    uint32_t capacity;
+    // A ring's front slot; always 0 for a `Vec`, so the ring's formula finds a `Vec`'s entries too
+    uint32_t head;
+    // The log2 of a slot's size in bytes: LUAR_SLOT_TVALUE when each entry is a TValue, or LUAR_SLOT_PAYLOAD when each
+    // is the `value` of a TValue whose tag is `elementtag` (luaR_slotshiftfor). Native code reads it with `elementtag`
+    // and `elementenum` as one uint32.
+    uint8_t slotshift;
+    // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has. Entries tagged LUA_TOBJECT are
+    // objects of `elementclass`.
+    uint8_t elementtag;
+    // What the tag doesn't say about the element type, for element types that need it; 0 otherwise
+    uint8_t elementenum;
+    // Always 0: native code reads it with `elementenum`
+    uint8_t padding;
+    // The buffers `buffer` made that share these bytes. While there are any, the container copies the block before
+    // changing it (ownstorage in lcollectionslib.cpp).
+    uint32_t views;
+    // Whether the container let go of the block while views still shared it: the last view frees it
+    uint8_t abandoned;
+    // The memory category the block was allocated in, for the view that frees it
+    uint8_t memcat;
+    struct LuauClass* elementclass;
+    // `capacity` TValues, or `capacity` payloads of 1 << slotshift bytes each
+    TValue items[1];
+} LuauStorage;
+
+// Luwu collections: LuauStorage::slotshift when every slot is a TValue
+#define LUAR_SLOT_TVALUE 4
+
+// Luwu collections: LuauStorage::slotshift for numbers and strings. A slot holds the 8 bytes of a TValue's `value`, and
+// the block's `elementtag` is the tag of every entry.
+#define LUAR_SLOT_PAYLOAD 3
+
+// Luwu collections: the slotshift of a block whose entries have the tag `tag`
+inline uint8_t luaR_slotshiftfortag(uint8_t tag)
+{
+    return tag == LUA_TNUMBER || tag == LUA_TSTRING ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
+}
+
+// Luwu collections: the slotshift of a block whose first value is `value`
+inline uint8_t luaR_slotshiftfor(const TValue* value)
+{
+    return luaR_slotshiftfortag(uint8_t(ttype(value)));
+}
+
+// Luwu collections: the member of a builtin container that points to its LuauStorage
+#define LUAR_STORAGE_MEMBER 0
 
 // Luwu Classes (rfcs/classes): an object's members are allocated inline, immediately after its
 // header (luaR_objectsize, luaR_newobject, luaR_newobjectuninit). Native code addresses them from the
