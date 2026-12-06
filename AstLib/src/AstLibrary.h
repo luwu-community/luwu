@@ -201,6 +201,9 @@ public:
     LuauClass* classof(ClassId id);
     // Records the object on top of the stack as the one built for `key`
     void remember(const void* key);
+    // Records `value` as the value field or entry `index` of `owner`, an object or NodeList built from the parse, started
+    // with (the Document's `originals`), so printing can tell what changed
+    void original(const TValue* ownerslot, int index, const TValue* valueslot);
     // The Document object the nodes are built from
     const TValue* document();
 

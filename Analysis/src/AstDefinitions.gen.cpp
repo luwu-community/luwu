@@ -64,8 +64,18 @@ class type Document
     public const root: Block
     --- empty in an `Ok` document
     public const errors: { SyntaxError }
-    --- the chunk's source text
+    --- the chunk's source text as it was parsed
     public function source(self): string
+    --- The source with every change made to the tree. Code you didn't change prints exactly as written, comments
+    --- included. New nodes come from `ast.expr(source)` or `ast.parse(source)`.
+    ---
+    --- ```luwu
+    --- for call in doc:query(ast.Call:to(doc:requires("@std/fs"):join("readfile"))) do
+    ---     call.callee = ast.expr("fs.readtext"):expect("parses")
+    --- end
+    --- fs.writefile(path, doc:print())
+    --- ```
+    public function print(self): string
     --- Every node in the document that one of the rules finds, in tree order. A rule is a node class or trait
     --- (`ast.Call`, `ast.Expr`), a Path, or a rule `ast.Call:to(path)` or `ast.Table:with(name)` makes.
     ---
@@ -1170,6 +1180,8 @@ declare ast: {
     --- const call = ast.expr("print(1)"):expect("parses")
     --- ```
     expr: (source: string) -> Result<Expr, Fragment<Expr>>,
+    --- The node's source with every change made to it, like `Document:print` for one node
+    print: (node: Node) -> string,
     NodeList: class<NodeList>,
     Document: class<Document>,
     Comment: class<Comment>,

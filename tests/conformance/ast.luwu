@@ -338,4 +338,74 @@ do
     assert((ast.Number { value = 1, document = smallobject } :: any):parent() == nil)
 end
 
+-- printing: untouched code prints exactly as written; changes are spliced into the original text
+do
+    const text = [[
+-- greet the user
+local name = "Nyla" -- the cat
+print(name, string.upper(name))
+if name == "Nyla" then
+    print("meow", 1)
+end
+]]
+    const doc = ast.parse(text):expect("parses")
+    assert(doc:print() == text)
+
+    -- a renamed identifier and changed literals
+    const greeting = doc.root.body:at(2)
+    greeting.args:at(1).name = "pet"
+    const meow = doc.root.body:at(3).body.body:at(1)
+    meow.args:at(1).value = "purr"
+    meow.args:at(2).value = 2
+    assert(doc:print() == [[
+-- greet the user
+local name = "Nyla" -- the cat
+print(pet, string.upper(name))
+if name == "Nyla" then
+    print("purr", 2)
+end
+]])
+
+    -- a replaced callee, and statements inserted around the ones kept
+    greeting.args:at(2).callee = ast.expr("string.lower"):expect("parses")
+    const body = doc.root.body
+    body:insert(2, ast.parse("warn(\"hi\")"):expect("parses").root.body:at(1))
+    body:at(4).body.body:pushback(ast.parse("print(\"done\")"):expect("parses").root.body:at(1))
+    assert(doc:print() == [[
+-- greet the user
+local name = "Nyla" -- the cat
+warn("hi")
+print(pet, string.lower(name))
+if name == "Nyla" then
+    print("purr", 2)
+    print("done")
+end
+]])
+
+    -- a removed statement takes its line with it
+    body:remove(3)
+    assert(doc:print() == [[
+-- greet the user
+local name = "Nyla" -- the cat
+warn("hi")
+if name == "Nyla" then
+    print("purr", 2)
+    print("done")
+end
+]])
+
+    -- a list entry removed from the middle and one added at the end
+    const callargs = ast.parse("f(a, b, c)"):expect("parses")
+    const args = callargs.root.body:at(1).args
+    args:remove(2)
+    args:pushback(ast.expr("d"):expect("parses"))
+    assert(callargs:print() == "f(a, c, d)")
+
+    -- a node made with a constructor can't be printed yet
+    meow.args:pushback(ast.Identifier { name = "x" })
+    const printed, message = pcall(doc.print, doc)
+    assert(not printed and string.find(tostring(message), "create new nodes with ast.expr(source) instead", 1, true))
+
+    assert(ast.print(ast.expr("a  +  b"):expect("parses")) == "a  +  b")
+end
 return "OK"

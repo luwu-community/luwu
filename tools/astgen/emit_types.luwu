@@ -179,6 +179,8 @@ const function library_value(model: schema.Schema): string
         "    --- const call = ast.expr(\"print(1)\"):expect(\"parses\")",
         "    --- ```",
         "    expr: (source: string) -> Result<Expr, Fragment<Expr>>,",
+        "    --- The node's source with every change made to it, like `Document:print` for one node",
+        "    print: (node: Node) -> string,",
         "    NodeList: class<NodeList>,",
         "    Document: class<Document>,",
         "    Comment: class<Comment>,",

@@ -89,6 +89,9 @@ enum DocumentSlot
     kDocErrorsSlot,
     // private: the table from a C++ node's address to the object built for it
     kDocNodesSlot,
+    // private: each object built from the parse, and each NodeList it filled, to the values its fields or entries started
+    // with, so printing can tell what changed. Its keys are weak.
+    kDocOriginalsSlot,
 };
 
 // A Comment's and a SyntaxError's private members, after their public ones, which say where they are
@@ -586,7 +589,36 @@ void Builder::set(int slot)
     if (!isreference(library, object->lclass, uint32_t(slot)))
         setparent(L, library, L->top - 1, object);
     setmember(L, object, slot, L->top - 1);
+    original(L->top - 2, slot, L->top - 1);
     lua_pop(L, 1);
+}
+
+void Builder::original(const TValue* ownerslot, int index, const TValue* valueslot)
+{
+    // copied first: they may point into the stack, which growing it moves
+    TValue ownercopy;
+    TValue valuecopy;
+    setobj(L, &ownercopy, ownerslot);
+    setobj(L, &valuecopy, valueslot);
+    const TValue* owner = &ownercopy;
+    const TValue* value = &valuecopy;
+    luaL_checkstack(L, 3, "the syntax tree is nested too deeply");
+    LuaTable* originals = hvalue(member(objectvalue(luaA_toobject(L, documentindex)), kDocOriginalsSlot));
+    const TValue* existing = luaH_get(originals, owner);
+    if (ttisnil(existing))
+    {
+        lua_newtable(L);
+        TValue* entry = luaH_set(L, originals, owner);
+        setobj2t(L, entry, L->top - 1);
+        luaC_barriert(L, originals, L->top - 1);
+        lua_pop(L, 1);
+        existing = luaH_get(originals, owner);
+    }
+
+    LuaTable* values = hvalue(existing);
+    TValue* entry = luaH_setnum(L, values, index);
+    setobj2t(L, entry, value);
+    luaC_barriert(L, values, value);
 }
 
 void Builder::lazy(const void* data, size_t count, FillEntries fill, ClassId element, bool optional)
@@ -654,6 +686,15 @@ static void fillnodelist(lua_State* L, LuauObject* list)
     setobjectvalue(L, &listvalue, list);
     pushtvalue(L, &listvalue);
     pending->fill(b, pending->data, pending->count);
+
+    LuauStorage* storage = luaR_storage(list);
+    for (uint32_t i = 0; storage && i < storage->count; ++i)
+    {
+        TValue entry;
+        luaR_storageread(storage, i, &entry);
+        b.original(&listvalue, int(i + 1), &entry);
+        storage = luaR_storage(list);
+    }
     lua_pop(L, 2);
 }
 
@@ -1388,6 +1429,501 @@ static int node_inspect(lua_State* L)
     Inspector inspector{L, library, {}, {}};
     inspector.node(node, 0, false);
     lua_pushlstring(L, inspector.out.data(), inspector.out.size());
+    return 1;
+}
+
+/*
+** Printing: a document or node back to source text. A node whose fields still hold what they were built with prints
+** exactly as written, comments included. A changed node keeps its text around the changes: a replaced child is
+** spliced in from its own source, list entries are inserted and removed around the ones kept, and a changed name or
+** literal is written out. Nodes made with constructors don't print yet.
+*/
+
+// The bytes [begin, end) of a document's source that printing replaces with `text`
+struct Edit
+{
+    size_t begin;
+    size_t end;
+    std::string text;
+};
+
+static const char* const kNewNodeMessage =
+    "making new nodes this way isn't supported yet, create new nodes with ast.expr(source) instead";
+
+struct Printer
+{
+    lua_State* L;
+    LibraryState* library;
+    const char* method;
+    // whether each node prints exactly as written; a node is marked clean while it's checked, so a cycle ends
+    std::unordered_map<LuauObject*, bool> clean;
+
+    l_noret fail(const std::string& path, const std::string& what)
+    {
+        luaL_error(L, "%s: %s: %s", method, path.c_str(), what.c_str());
+    }
+
+    // The values `object`'s fields or entries started with, or NULL when it wasn't built from a parse
+    LuaTable* originalsof(LuauObject* object, int documentslot)
+    {
+        const TValue* document = member(object, documentslot);
+        if (!ttisobject(document) || objectvalue(document)->lclass != classof(library, extraclass(kExtraDocument)))
+            return NULL;
+
+        LuaTable* originals = hvalue(member(objectvalue(document), kDocOriginalsSlot));
+        TValue key;
+        setobjectvalue(L, &key, object);
+        const TValue* found = luaH_get(originals, &key);
+        return ttistable(found) ? hvalue(found) : NULL;
+    }
+
+    // Where `node` is in its document's source, when that document built it
+    bool placeof(LuauObject* node, DocumentState** state, size_t* begin, size_t* end)
+    {
+        *state = documentstate(library, node, kDocumentSlot);
+        const void* origin = originof(node, kOriginSlot);
+        if (!builtfrom(*state, library, node, origin))
+            return false;
+
+        const Location& location = (*state)->origins.find(origin)->second.location;
+        *begin = byteoffset(**state, location.begin);
+        *end = std::max(*begin, byteoffset(**state, location.end));
+        return true;
+    }
+
+    std::vector<TValue> entriesof(LuauObject* list)
+    {
+        readylist(L, list);
+        std::vector<TValue> entries;
+        LuauStorage* storage = luaR_storage(list);
+        for (uint32_t i = 0; storage && i < storage->count; ++i)
+        {
+            TValue entry;
+            luaR_storageread(storage, i, &entry);
+            entries.push_back(entry);
+        }
+        return entries;
+    }
+
+    std::vector<TValue> originalentries(LuauObject* list)
+    {
+        LuaTable* originals = originalsof(list, kListDocumentSlot);
+        std::vector<TValue> entries;
+        for (int i = 1; originals && !ttisnil(luaH_getnum(originals, i)); ++i)
+            entries.push_back(*luaH_getnum(originals, i));
+        return entries;
+    }
+
+    bool isclean(const TValue* value)
+    {
+        if (isnodelist(library, value))
+            return listclean(objectvalue(value));
+        if (!isnode(library, value))
+            return true;
+
+        LuauObject* node = objectvalue(value);
+        auto known = clean.find(node);
+        if (known != clean.end())
+            return known->second;
+
+        clean[node] = true;
+        bool result = nodeclean(node);
+        clean[node] = result;
+        return result;
+    }
+
+    bool nodeclean(LuauObject* node)
+    {
+        DocumentState* state = NULL;
+        size_t begin = 0;
+        size_t end = 0;
+        LuaTable* originals = originalsof(node, kDocumentSlot);
+        if (!placeof(node, &state, &begin, &end) || !originals)
+            return false;
+
+        for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
+        {
+            if (isreference(library, node->lclass, slot))
+                continue;
+            const TValue* now = member(node, int(slot));
+            bool same = luaO_rawequalObj(now, luaH_getnum(originals, int(slot)));
+            if (!same || !isclean(now))
+                return false;
+        }
+        return true;
+    }
+
+    bool listclean(LuauObject* list)
+    {
+        // a list nothing has read still holds what the parse gave it
+        if (ttislightuserdata(member(list, kListPendingSlot)))
+            return true;
+
+        std::vector<TValue> now = entriesof(list);
+        std::vector<TValue> then = originalentries(list);
+        if (now.size() != then.size())
+            return false;
+        for (size_t i = 0; i < now.size(); ++i)
+        {
+            if (!luaO_rawequalObj(&now[i], &then[i]) || !isclean(&now[i]))
+                return false;
+        }
+        return true;
+    }
+
+    std::string fieldname(LuauObject* node, uint32_t slot)
+    {
+        TString* name = node->lclass->offsettomember[slot];
+        return name ? getstr(name) : "?";
+    }
+
+    // The text `value`, a node, prints as
+    std::string text(const TValue* value, const std::string& path)
+    {
+        if (!isnode(library, value))
+            fail(path, std::string("expected a node, got ") + luaT_objtypename(L, value));
+
+        LuauObject* node = objectvalue(value);
+        DocumentState* state = NULL;
+        size_t begin = 0;
+        size_t end = 0;
+        if (!placeof(node, &state, &begin, &end))
+            fail(path, kNewNodeMessage);
+        return spliced(node, *state, begin, end, path);
+    }
+
+    // `node`'s text, the bytes [begin, end) of `state`'s source with its changes made
+    std::string spliced(LuauObject* node, DocumentState& state, size_t begin, size_t end, const std::string& path)
+    {
+        TValue nodevalue;
+        setobjectvalue(L, &nodevalue, node);
+        if (isclean(&nodevalue))
+            return state.source.substr(begin, end - begin);
+
+        LuaTable* originals = originalsof(node, kDocumentSlot);
+        if (!originals)
+            fail(path, kNewNodeMessage);
+
+        std::vector<Edit> edits;
+        for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
+        {
+            if (isreference(library, node->lclass, slot))
+                continue;
+
+            const TValue* now = member(node, int(slot));
+            const TValue* then = luaH_getnum(originals, int(slot));
+            if (luaO_rawequalObj(now, then) && isclean(now))
+                continue;
+
+            std::string fieldpath = path + "." + fieldname(node, slot);
+            if (isnodelist(library, then) || isnodelist(library, now))
+            {
+                listedits(then, now, state, edits, fieldpath);
+                continue;
+            }
+            if (isnode(library, then))
+            {
+                if (ttisnil(now))
+                    fail(fieldpath, "removing a node this way isn't supported yet");
+                DocumentState* childstate = NULL;
+                size_t childbegin = 0;
+                size_t childend = 0;
+                if (!placeof(objectvalue(then), &childstate, &childbegin, &childend) || childstate != &state)
+                    fail(fieldpath, "the node it replaced isn't from this document");
+                edits.push_back({childbegin, childend, text(now, fieldpath)});
+                continue;
+            }
+            if (isnode(library, now))
+                fail(fieldpath, "adding a node where the source had none isn't supported yet");
+
+            // a name or a literal value changed
+            return written(node, state, begin, end, path, slot);
+        }
+        return applied(state, begin, end, edits, path);
+    }
+
+    // A leaf node written out from its fields after a name or value changed
+    std::string written(LuauObject* node, DocumentState& state, size_t begin, size_t end, const std::string& path, uint32_t slot)
+    {
+        const char* classname = getstr(node->lclass->name);
+        int nameslot = fieldslot(L, node->lclass, "name");
+        int valueslot = fieldslot(L, node->lclass, "value");
+        if (strcmp(classname, "Identifier") == 0 && ttisstring(member(node, nameslot)))
+            return svalue(member(node, nameslot));
+
+        if (strcmp(classname, "Property") == 0 && ttisstring(member(node, nameslot)))
+        {
+            const TValue* object = member(node, fieldslot(L, node->lclass, "object"));
+            return text(object, path + ".object") + "." + svalue(member(node, nameslot));
+        }
+
+        if ((strcmp(classname, "Number") == 0 || strcmp(classname, "Boolean") == 0) && valueslot >= 0)
+        {
+            pushtvalue(L, member(node, valueslot));
+            std::string written = luaL_tolstring(L, -1, NULL);
+            lua_pop(L, 2);
+            return written;
+        }
+
+        if (strcmp(classname, "String") == 0 && ttisstring(member(node, valueslot)))
+        {
+            const TValue* style = member(node, fieldslot(L, node->lclass, "quotestyle"));
+            return quoted(svalue(member(node, valueslot)), ttisstring(style) ? svalue(style) : "double");
+        }
+
+        fail(path + "." + fieldname(node, slot), std::string("changing this field of ") + classname + " isn't supported yet");
+    }
+
+    static std::string quoted(const std::string& value, const std::string& style)
+    {
+        if (style == "none")
+            return value;
+
+        if (style == "long")
+        {
+            std::string level;
+            while (value.find("]" + level + "]") != std::string::npos)
+                level += "=";
+            return "[" + level + "[" + value + "]" + level + "]";
+        }
+
+        char quote = style == "single" ? '\'' : '"';
+        std::string out(1, quote);
+        for (char c : value)
+        {
+            if (c == quote || c == '\\')
+            {
+                out += '\\';
+                out += c;
+            }
+            else if (c == '\n')
+                out += "\\n";
+            else if (c == '\t')
+                out += "\\t";
+            else
+                out += c;
+        }
+        out += quote;
+        return out;
+    }
+
+    // The edits that turn a list's original entries into its current ones: entries kept in order keep their text and
+    // what's between them, removed ones are cut out, and new ones are put next to the closest kept entry
+    void listedits(const TValue* then, const TValue* now, DocumentState& state, std::vector<Edit>& edits, const std::string& path)
+    {
+        if (!isnodelist(library, then))
+            fail(path, "adding to a list the source didn't have isn't supported yet");
+
+        std::vector<TValue> original = isnodelist(library, then) ? originalentries(objectvalue(then)) : std::vector<TValue>{};
+        if (ttislightuserdata(member(objectvalue(then), kListPendingSlot)))
+            original = entriesof(objectvalue(then));
+        std::vector<TValue> current = isnodelist(library, now) ? entriesof(objectvalue(now)) : std::vector<TValue>{};
+        if (original.empty())
+            fail(path, "adding to an empty list isn't supported yet");
+
+        std::vector<size_t> begins;
+        std::vector<size_t> ends;
+        for (size_t i = 0; i < original.size(); ++i)
+        {
+            DocumentState* entrystate = NULL;
+            size_t entrybegin = 0;
+            size_t entryend = 0;
+            if (!placeof(objectvalue(&original[i]), &entrystate, &entrybegin, &entryend) || entrystate != &state)
+                fail(path, "an entry it started with isn't from this document");
+            begins.push_back(entrybegin);
+            ends.push_back(entryend);
+        }
+
+        bool statements = luaR_implements(objectvalue(&original[0])->lclass, classof(library, kTrait_Stat));
+        std::string separator = statements ? "\n" + indentof(state, begins[0]) : listseparator(state, begins, ends);
+
+        // which current entry keeps which original one: the longest run of entries both lists have in the same order
+        size_t m = original.size();
+        size_t n = current.size();
+        std::vector<std::vector<size_t>> common(m + 1, std::vector<size_t>(n + 1, 0));
+        for (size_t i = m; i-- > 0;)
+        {
+            for (size_t j = n; j-- > 0;)
+            {
+                bool same = luaO_rawequalObj(&original[i], &current[j]);
+                common[i][j] = same ? common[i + 1][j + 1] + 1 : std::max(common[i + 1][j], common[i][j + 1]);
+            }
+        }
+        std::vector<long> keptat(n, -1);
+        std::vector<bool> kept(m, false);
+        for (size_t i = 0, j = 0; i < m && j < n;)
+        {
+            if (luaO_rawequalObj(&original[i], &current[j]))
+            {
+                keptat[j] = long(i);
+                kept[i] = true;
+                ++i;
+                ++j;
+            }
+            else if (common[i + 1][j] >= common[i][j + 1])
+                ++i;
+            else
+                ++j;
+        }
+
+        auto entrytext = [&](size_t j)
+        {
+            std::string entry = text(&current[j], path + "[" + std::to_string(j + 1) + "]");
+            if (!statements)
+                return entry;
+            std::string indented;
+            for (char c : entry)
+                indented += c == '\n' ? separator : std::string(1, c);
+            return indented;
+        };
+
+        bool anykept = std::find(kept.begin(), kept.end(), true) != kept.end();
+        if (!anykept)
+        {
+            std::string joined;
+            for (size_t j = 0; j < n; ++j)
+                joined += (j ? separator : "") + entrytext(j);
+            edits.push_back({begins[0], ends[m - 1], joined});
+            return;
+        }
+
+        // removed runs of entries
+        for (size_t i = 0; i < m;)
+        {
+            if (kept[i])
+            {
+                ++i;
+                continue;
+            }
+            size_t last = i;
+            while (last + 1 < m && !kept[last + 1])
+                ++last;
+            if (statements)
+                edits.push_back({linestart(state, begins[i]), lineafter(state, ends[last]), ""});
+            else if (last + 1 < m)
+                edits.push_back({begins[i], begins[last + 1], ""});
+            else
+                edits.push_back({ends[i - 1], ends[last], ""});
+            i = last + 1;
+        }
+
+        // kept entries that changed, and new entries next to the closest kept one
+        for (size_t j = 0; j < n; ++j)
+        {
+            if (keptat[j] >= 0)
+            {
+                size_t i = size_t(keptat[j]);
+                if (!isclean(&current[j]))
+                    edits.push_back({begins[i], ends[i], entrytext(j)});
+                continue;
+            }
+
+            long before = -1;
+            for (size_t k = j; k-- > 0;)
+            {
+                if (keptat[k] >= 0)
+                {
+                    before = keptat[k];
+                    break;
+                }
+            }
+            // a statement goes on a line of its own, after the kept one's trailing comment or before its line
+            if (before >= 0)
+            {
+                size_t at = statements ? lineend(state, ends[size_t(before)]) : ends[size_t(before)];
+                edits.push_back({at, at, separator + entrytext(j)});
+                continue;
+            }
+
+            long after = -1;
+            for (size_t k = j + 1; k < n && after < 0; ++k)
+                after = keptat[k];
+            if (statements)
+            {
+                size_t at = linestart(state, begins[size_t(after)]);
+                edits.push_back({at, at, indentof(state, begins[size_t(after)]) + entrytext(j) + "\n"});
+            }
+            else
+            {
+                edits.push_back({begins[size_t(after)], begins[size_t(after)], entrytext(j) + separator});
+            }
+        }
+    }
+
+    static std::string indentof(const DocumentState& state, size_t offset)
+    {
+        size_t start = linestart(state, offset);
+        size_t stop = start;
+        while (stop < state.source.size() && (state.source[stop] == ' ' || state.source[stop] == '\t'))
+            ++stop;
+        return state.source.substr(start, stop - start);
+    }
+
+    static size_t linestart(const DocumentState& state, size_t offset)
+    {
+        while (offset > 0 && state.source[offset - 1] != '\n')
+            --offset;
+        return offset;
+    }
+
+    // where the line holding `offset` ends, before its newline
+    static size_t lineend(const DocumentState& state, size_t offset)
+    {
+        size_t newline = state.source.find('\n', offset);
+        return newline == std::string::npos ? state.source.size() : newline;
+    }
+
+    static size_t lineafter(const DocumentState& state, size_t offset)
+    {
+        size_t newline = state.source.find('\n', offset);
+        return newline == std::string::npos ? state.source.size() : newline + 1;
+    }
+
+    // What goes between a list's entries: what the source wrote between the first two, unless that holds a comment
+    static std::string listseparator(const DocumentState& state, const std::vector<size_t>& begins, const std::vector<size_t>& ends)
+    {
+        if (begins.size() < 2)
+            return ", ";
+        std::string between = state.source.substr(ends[0], begins[1] - ends[0]);
+        return between.find("--") == std::string::npos ? between : ", ";
+    }
+
+    std::string applied(DocumentState& state, size_t begin, size_t end, std::vector<Edit>& edits, const std::string& path)
+    {
+        std::stable_sort(
+            edits.begin(),
+            edits.end(),
+            [](const Edit& a, const Edit& b)
+            {
+                return a.begin != b.begin ? a.begin < b.begin : a.end < b.end;
+            }
+        );
+
+        std::string out;
+        size_t cursor = begin;
+        for (const Edit& edit : edits)
+        {
+            if (edit.begin < cursor || edit.end > end)
+                fail(path, "two changes overlap in the source; print the parts separately");
+            out += state.source.substr(cursor, edit.begin - cursor);
+            out += edit.text;
+            cursor = edit.end;
+        }
+        out += state.source.substr(cursor, end - cursor);
+        return out;
+    }
+};
+
+// `ast.print(node)`: the node's source text with every change made to it
+static int ast_print(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    TValue node;
+    setobj(L, &node, luaA_toobject(L, 1) ? luaA_toobject(L, 1) : luaO_nilobject);
+    Printer printer{L, library, "ast.print", {}};
+    std::string path = isnode(library, &node) ? getstr(objectvalue(&node)->lclass->name) : "node";
+    std::string text = printer.text(&node, path);
+    lua_pushlstring(L, text.data(), text.size());
     return 1;
 }
 
@@ -2242,6 +2778,22 @@ static int document_requires(lua_State* L)
     return 1;
 }
 
+// `doc:print()`: the document's source with every change made to its tree
+static int document_print(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* document = checkdocument(L, library, "print");
+    DocumentState* state = *static_cast<DocumentState**>(luaR_objectdata(document));
+    const TValue* root = member(document, kDocRootSlot);
+    if (!isnode(library, root))
+        luaL_error(L, "Document:print: the document has no root");
+
+    Printer printer{L, library, "Document:print", {}};
+    std::string text = printer.spliced(objectvalue(root), *state, 0, state->source.size(), "root");
+    lua_pushlstring(L, text.data(), text.size());
+    return 1;
+}
+
 static int document_query(lua_State* L)
 {
     LibraryState* library = librarystate(L);
@@ -2507,7 +3059,9 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"root", NULL, kConst, NULL, false},
         {"errors", NULL, kConst, NULL, false},
         {"nodes", NULL, kPrivate, NULL, false},
+        {"originals", NULL, kPrivate, NULL, false},
         {"source", document_source, 0, NULL, false},
+        {"print", document_print, 0, NULL, false},
         {"query", document_query, 0, NULL, false},
         {"requires", document_requires, 0, NULL, false},
     };
@@ -2607,6 +3161,14 @@ static LuauObject* pushdocument(lua_State* L, LibraryState* library, DocumentSta
     *static_cast<DocumentState**>(luaR_objectdata(document)) = state;
     lua_newtable(L);
     setmember(L, document, kDocNodesSlot, L->top - 1);
+    lua_pop(L, 1);
+
+    lua_newtable(L);
+    lua_createtable(L, 0, 1);
+    lua_pushliteral(L, "k");
+    lua_setfield(L, -2, "__mode");
+    lua_setmetatable(L, -2);
+    setmember(L, document, kDocOriginalsSlot, L->top - 1);
     lua_pop(L, 1);
     return document;
 }
@@ -2765,6 +3327,8 @@ int luaopen_ast(lua_State* L)
     lua_setfield(L, -2, "parse");
     lua_pushcfunction(L, ast_expr, "ast.expr");
     lua_setfield(L, -2, "expr");
+    lua_pushcfunction(L, ast_print, "ast.print");
+    lua_setfield(L, -2, "print");
 
     lua_pushvalue(L, -1);
     lua_setglobal(L, LUA_ASTLIBNAME);
