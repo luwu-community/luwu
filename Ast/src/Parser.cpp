@@ -10003,7 +10003,7 @@ void Parser::reportPatternTypeArguments()
 // the type checker, which reads a `case` arm's subject where the arm starts.
 AstExpr* Parser::buildMatchPattern(AstExpr* value, AstLocal* subject, const Pattern& pattern, const Location& start)
 {
-    AstExpr* matched = value ? value : allocator.alloc<AstExprLocal>(start, subject, /* upvalue= */ false);
+    AstExpr* matched = value ? value : readLocal(start, subject);
     AstExpr* checked = makePatternCheck(matched, pattern, start);
 
     Location location(start, pattern.location);
@@ -10077,6 +10077,14 @@ AstExpr* Parser::makePatternCheck(AstExpr* value, const Pattern& pattern, const 
 
     restoreLocals(localsBegin);
     return declareBefore(declaration, test, start);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a read of `local` that the code doesn't spell out, such as
+// a `case` arm's read of the subject. A subject declared outside the function being parsed is an upvalue, which the compiler
+// reads with GETUPVAL.
+AstExprLocal* Parser::readLocal(const Location& location, AstLocal* local)
+{
+    return allocator.alloc<AstExprLocal>(location, local, local->functionDepth != functionStack.size() - 1);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a hidden local holding `value`, for a test that reads the
@@ -10640,7 +10648,7 @@ bool Parser::parseCaseHead(AstLocal* subject, std::vector<AstIfClause>& chain)
         return hasPattern;
 
     Binding binding(*name, /* annotation= */ nullptr, Position{0, 0}, /* isConst= */ true);
-    AstExpr* value = allocator.alloc<AstExprLocal>(name->location, subject, false);
+    AstExpr* value = readLocal(name->location, subject);
     AstLocal* local = pushLocal(binding);
     local->isCaseBinding = true;
 
