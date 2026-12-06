@@ -669,6 +669,28 @@ UnifyResult Unifier2::unify_(TableType* subTable, const TableType* superTable)
     return result;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the instantiation of `generic`'s declaration that `type` implements, directly or
+// through the traits those need: `Rule<Call>` for `Finder<Call>` when `Finder<T>` implements `Rule<T>`. Null when it
+// implements none.
+static const ExternType* implementedInstantiation(const ExternType* type, const ExternType* generic)
+{
+    std::vector<const ExternType*> queue{type};
+    std::set<const ExternType*> seen{type};
+    for (size_t i = 0; i < queue.size(); ++i)
+    {
+        for (TypeId implemented : queue[i]->implementedTraits)
+        {
+            const ExternType* trait = get<ExternType>(follow(implemented));
+            if (!trait || !seen.insert(trait).second)
+                continue;
+            if (sameNominalExternTypeRoot(trait, generic))
+                return trait;
+            queue.push_back(trait);
+        }
+    }
+    return nullptr;
+}
+
 UnifyResult Unifier2::unify_(const ExternType* subExternType, const ExternType* superExternType)
 {
     // Luwu bundles: bundles of two classes unify by position, so `.(1, "a", true)` passed to an `.(H, T...)` solves `H`
@@ -679,10 +701,14 @@ UnifyResult Unifier2::unify_(const ExternType* subExternType, const ExternType* 
 
     // Only positionally unify instantiated type parameters when both extern types stem from the
     // same nominal declaration (see LuwuGenericNominals) -- otherwise this pairing is unrelated
-    // (e.g. unifying `Dog` against `Cat`) and there's nothing to propagate between them.
-    if (subExternType->name != superExternType->name || subExternType->definitionModuleName != superExternType->definitionModuleName ||
-        subExternType->definitionLocation != superExternType->definitionLocation)
-        return UnifyResult::Ok;
+    // (e.g. unifying `Dog` against `Cat`) and there's nothing to propagate between them. Luwu Traits: a type that
+    // implements an instantiation of the other's generic trait unifies that instantiation's arguments.
+    if (!sameNominalExternTypeRoot(subExternType, superExternType))
+    {
+        bool generic = !superExternType->instantiatedTypeParams.empty() || !superExternType->instantiatedTypePackParams.empty();
+        const ExternType* implemented = generic ? implementedInstantiation(subExternType, superExternType) : nullptr;
+        return implemented ? unify_(implemented, superExternType) : UnifyResult::Ok;
+    }
 
     UnifyResult result = UnifyResult::Ok;
 
