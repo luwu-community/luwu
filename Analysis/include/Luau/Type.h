@@ -930,6 +930,10 @@ struct ExternType
         // member only objects read or a method taking `self`. When neither this trait nor a trait it needs has one,
         // implementing classes' values implement the trait too (`class.implements(Cat, Trait)`).
         bool needsObject = false;
+        // Whether one of the trait's members isn't copied onto the values of traits needing it: anything placed other
+        // than `inherit(traits)` or `own`, or a method taking `self`. When neither this trait nor a trait it needs has one,
+        // the values of traits needing it implement it too (`class.implements(Json, Codec)`).
+        bool notOnTraitValues = false;
         // `Self` in the trait's fields. The fields themselves (props) read `Self` as the trait. `selfFieldTemplates` has
         // each field that names `Self` with `selfMarker` in its place, which an implementing class replaces with itself.
         std::optional<TypeId> selfMarker;
@@ -1612,6 +1616,9 @@ bool isTraitLike(const ExternType* ty);
 // Luwu Traits (rfcs/classes/traits.md): whether implementing classes' values implement the trait `trait` too: neither it
 // nor a trait it needs has a member that needs an object (TraitInfo::needsObject)
 bool traitDescribesClassValues(const ExternType* trait);
+// Luwu Traits (rfcs/classes/traits.md): whether the values of traits needing `trait` implement it too: neither it nor a
+// trait it needs has a member those values don't get (TraitInfo::notOnTraitValues)
+bool traitDescribesTraitValues(const ExternType* trait);
 
 // Luwu Traits (rfcs/classes/traits.md): a member of a class or trait type: a field or function on the type itself, or a
 // function in its metatable

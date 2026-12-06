@@ -622,6 +622,23 @@ assert(class.implements(Everything, Rule))
 assert(class.implements(Everything(), Rule))
 ```
 
+A trait's value implements a trait it needs in the same way: when every member that trait and the traits it needs give is
+copied onto needing traits' values (`inherit(traits)`), or when they give nothing. The trait's value then has everything the
+needed trait promises:
+
+```luwu
+trait Codec
+    inherit(traits) function encode(value: unknown): string
+        return tostring(value)
+    end
+end
+
+trait Json needs Codec
+end
+
+assert(class.implements(Json, Codec))
+```
+
 ### Type system
 
 The standard library function `class.implements` participates in refinement. A value that passes is an object of the trait, or `Trait | class<Trait>`
