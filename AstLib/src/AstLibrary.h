@@ -50,6 +50,7 @@ enum NodeListSlot
 };
 
 class Builder;
+struct DocumentState;
 struct LibraryState;
 
 // Builds the entries of a NodeList from `data`, pushing each on the stack for the list to take (Builder::list)
@@ -63,6 +64,8 @@ struct PendingList
     FillEntries fill;
     // the class or trait every entry is (an index into the library's classes, see ClassId)
     int element;
+    // the parse `data` points into, which stops being the Document's parse when `Document:update` replaces it
+    DocumentState* state;
 };
 
 // What a parse gave: the C++ tree and everything the library reads from it. Refcounted, never changed after parsing,
@@ -185,6 +188,8 @@ class Builder
 {
 public:
     Builder(lua_State* L, int documentindex);
+    // Builds from `state`, a parse the Document at `documentindex` had before `Document:update` replaced it
+    Builder(lua_State* L, int documentindex, DocumentState* state);
 
     lua_State* L;
     DocumentState* state;

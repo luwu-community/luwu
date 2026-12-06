@@ -704,6 +704,41 @@ do
     doc:update()
     assert(doc.original == "warn(\"hi\")\nlocal y = 1\nprint(z)\n")
 end
+-- a statement removed before an update has no location afterwards, whether its lists were read before or after it
+do
+    const doc = ast.parse("local a = 1\nif a then\n    print(a, 2)\nend\nlocal b = 2\nlocal c = 3\n"):expect("parses")
+    const removed = doc.root.body:at(2)
+    const condition = removed.conditions:at(1)
+    doc.root.body:remove(2)
+    doc:update()
+    const call = removed.body.body:at(1)
+    assert(not pcall(condition.location, condition))
+    assert(not pcall(call.location, call))
+    assert(doc:source() == "local a = 1\nlocal b = 2\nlocal c = 3\n")
+end
+-- an update that fails leaves the tree as it was, so the document still prints
+do
+    const doc = ast.parse("local y = x * 1\n"):expect("parses")
+    const product = doc.root.body:at(1).values:at(1)
+    const one = product.right
+    product.right = ast.expr("a + b"):expect("parses")
+    const printed = doc:source()
+    assert(not pcall(doc.update, doc))
+    assert(doc:source() == printed)
+
+    product.right = one
+    doc:update()
+    assert(doc.original == "local y = x * 1\n" and product:location().line == 1)
+end
+-- a long list diffs in linear memory: moving one of 20000 statements to the end keeps the others' text
+do
+    const doc = ast.parse(string.rep("local x = 1\n", 19999) .. "local last = 2\n"):expect("parses")
+    const body = doc.root.body
+    const first = body:at(1)
+    body:remove(1)
+    body:pushback(first)
+    assert(doc:source() == string.rep("local x = 1\n", 19998) .. "local last = 2\nlocal x = 1\n")
+end
 -- a node with no fields (`nil`, `...`) prints after a change around it, inside an `is` pattern too
 do
     const doc = ast.parse("local z = nil\nif x is nil then\n    print(1)\nend\n"):expect("parses")

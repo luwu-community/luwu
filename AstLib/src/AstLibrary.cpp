@@ -516,13 +516,16 @@ static void attachcomments(DocumentState& state)
 */
 
 Builder::Builder(lua_State* L, int documentindex)
+    : Builder(L, documentindex, *static_cast<DocumentState**>(luaR_objectdata(objectvalue(luaA_toobject(L, documentindex)))))
+{
+}
+
+Builder::Builder(lua_State* L, int documentindex, DocumentState* state)
     : L(L)
-    , state(NULL)
+    , state(state)
     , library(librarystate(L))
     , documentindex(lua_absindex(L, documentindex))
 {
-    LuauObject* document = objectvalue(luaA_toobject(L, this->documentindex));
-    state = *static_cast<DocumentState**>(luaR_objectdata(document));
 }
 
 LuauClass* Builder::classof(ClassId id)
@@ -649,7 +652,7 @@ void Builder::lazy(const void* data, size_t count, FillEntries fill, ClassId ele
         return;
     }
 
-    state->pending.push_back(std::make_unique<PendingList>(PendingList{data, count, fill, element}));
+    state->pending.push_back(std::make_unique<PendingList>(PendingList{data, count, fill, element, state}));
     TValue pending;
     setpvalue(&pending, state->pending.back().get(), 0);
     setmember(L, list, kListPendingSlot, &pending);
@@ -689,7 +692,9 @@ static void fillnodelist(lua_State* L, LuauObject* list)
     PendingList* pending = static_cast<PendingList*>(pvalue(pendingslot));
     luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
     pushtvalue(L, member(list, kListDocumentSlot));
-    Builder b(L, -1);
+    // A list removed from the tree before `Document:update` builds from the parse it came from. Its nodes aren't in
+    // the Document's current parse, the same as the removed nodes built before the update.
+    Builder b(L, -1, pending->state);
 
     luaR_dequeinit(L, list, b.classof(pending->element), uint32_t(pending->count));
     setnilvalue(pendingslot);
@@ -1486,6 +1491,56 @@ struct Edit
 static const char* const kNewNodeMessage =
     "making new nodes this way isn't supported yet, create new nodes with ast.expr(source) instead";
 
+// For each of a list's current entries, the index of the original entry it keeps, or -1: the longest run of entries
+// both lists have in the same order, starting as early in `current` as it can. Every original entry is a different
+// node, so that run is the longest increasing run of the original indexes of the current entries. Finding it this way
+// takes O(n log n) time and linear memory. Comparing every pair of entries takes O(m * n) of both.
+static std::vector<long> keptentries(const std::vector<TValue>& original, const std::vector<TValue>& current)
+{
+    std::unordered_map<const LuauObject*, long> indexes;
+    for (size_t i = 0; i < original.size(); ++i)
+        indexes[objectvalue(&original[i])] = long(i);
+
+    size_t n = current.size();
+    std::vector<long> was(n, -1);
+    for (size_t j = 0; j < n; ++j)
+    {
+        auto found = ttisobject(&current[j]) ? indexes.find(objectvalue(&current[j])) : indexes.end();
+        if (found != indexes.end())
+            was[j] = found->second;
+    }
+
+    // From the back. Of the runs of length k + 1, heads[k] starts the one whose first original index is largest: more
+    // entries before it can extend that run. Those indexes fall as k grows.
+    std::vector<size_t> heads;
+    std::vector<long> next(n, -1);
+    for (size_t j = n; j-- > 0;)
+    {
+        if (was[j] < 0)
+            continue;
+
+        auto longer = std::partition_point(
+            heads.begin(),
+            heads.end(),
+            [&](size_t head)
+            {
+                return was[head] > was[j];
+            }
+        );
+        if (longer != heads.begin())
+            next[j] = long(*(longer - 1));
+        if (longer == heads.end())
+            heads.push_back(j);
+        else
+            *longer = j;
+    }
+
+    std::vector<long> keptat(n, -1);
+    for (long j = heads.empty() ? -1 : long(heads.back()); j >= 0; j = next[size_t(j)])
+        keptat[size_t(j)] = was[size_t(j)];
+    return keptat;
+}
+
 struct Printer
 {
     lua_State* L;
@@ -1637,6 +1692,11 @@ struct Printer
 
     bool entrieschanged(LuauObject* list)
     {
+        // A list nothing filled holds what the parse gave it. Filling it here would add keys to the `originals` table
+        // changedranges is walking.
+        if (ttislightuserdata(member(list, kListPendingSlot)))
+            return false;
+
         std::vector<TValue> now = entriesof(list);
         std::vector<TValue> then = originalentries(list);
         if (now.size() != then.size())
@@ -2106,33 +2166,14 @@ struct Printer
         bool statements = luaR_implements(objectvalue(&original[0])->lclass, classof(library, kTrait_Stat));
         std::string separator = statements ? "\n" + indentof(state, begins[0]) : listseparator(state, begins, ends);
 
-        // which current entry keeps which original one: the longest run of entries both lists have in the same order
         size_t m = original.size();
         size_t n = current.size();
-        std::vector<std::vector<size_t>> common(m + 1, std::vector<size_t>(n + 1, 0));
-        for (size_t i = m; i-- > 0;)
-        {
-            for (size_t j = n; j-- > 0;)
-            {
-                bool same = luaO_rawequalObj(&original[i], &current[j]);
-                common[i][j] = same ? common[i + 1][j + 1] + 1 : std::max(common[i + 1][j], common[i][j + 1]);
-            }
-        }
-        std::vector<long> keptat(n, -1);
+        std::vector<long> keptat = keptentries(original, current);
         std::vector<bool> kept(m, false);
-        for (size_t i = 0, j = 0; i < m && j < n;)
+        for (long i : keptat)
         {
-            if (luaO_rawequalObj(&original[i], &current[j]))
-            {
-                keptat[j] = long(i);
-                kept[i] = true;
-                ++i;
-                ++j;
-            }
-            else if (common[i + 1][j] >= common[i][j + 1])
-                ++i;
-            else
-                ++j;
+            if (i >= 0)
+                kept[size_t(i)] = true;
         }
 
         auto entrytext = [&](size_t j)
@@ -3483,6 +3524,9 @@ struct Rebinder
     // its new identity and originals tables
     LuaTable* nodes;
     LuaTable* originals;
+    // The walk runs twice. The first checks that every object has a match in the new parse and changes nothing, so a
+    // failed update leaves the tree as it was. The second, with `write`, moves the objects.
+    bool write = false;
 
     l_noret fail(const std::string& path)
     {
@@ -3566,14 +3610,18 @@ struct Rebinder
         if (old->lclass != fresh->lclass)
             fail(path);
 
-        TValue oldvalue;
-        setobjectvalue(L, &oldvalue, old);
-        setmember(L, old, kDocumentSlot, &document);
-        setmember(L, old, kOriginSlot, member(fresh, kOriginSlot));
-        put(nodes, member(fresh, kOriginSlot), &oldvalue);
-        comments(old, fresh);
+        LuaTable* values = NULL;
+        if (write)
+        {
+            TValue oldvalue;
+            setobjectvalue(L, &oldvalue, old);
+            setmember(L, old, kDocumentSlot, &document);
+            setmember(L, old, kOriginSlot, member(fresh, kOriginSlot));
+            put(nodes, member(fresh, kOriginSlot), &oldvalue);
+            comments(old, fresh);
+            values = snapshot(old);
+        }
 
-        LuaTable* values = snapshot(old);
         for (uint32_t slot = kFirstFieldSlot; slot < old->lclass->numberofinstancemembers; ++slot)
         {
             const TValue* now = member(old, int(slot));
@@ -3595,12 +3643,14 @@ struct Rebinder
             {
                 fail(fieldpath);
             }
-            else
+            else if (write)
             {
                 // the value as the new parse reads it, which printing may have spelled differently
                 setmember(L, old, int(slot), parsed);
             }
-            record(values, int(slot), member(old, int(slot)));
+
+            if (write)
+                record(values, int(slot), member(old, int(slot)));
         }
     }
 
@@ -3611,15 +3661,21 @@ struct Rebinder
         if (now.size() != parsed.size())
             fail(path);
 
-        setmember(L, old, kListDocumentSlot, &document);
-        LuaTable* values = snapshot(old);
+        LuaTable* values = NULL;
+        if (write)
+        {
+            setmember(L, old, kListDocumentSlot, &document);
+            values = snapshot(old);
+        }
+
         for (size_t i = 0; i < now.size(); ++i)
         {
             std::string entrypath = path + "[" + std::to_string(i + 1) + "]";
             if (!isnode(library, &now[i]) || !isnode(library, &parsed[i]))
                 fail(entrypath);
             node(objectvalue(&now[i]), objectvalue(&parsed[i]), entrypath, depth + 1);
-            record(values, int(i + 1), &now[i]);
+            if (write)
+                record(values, int(i + 1), &now[i]);
         }
     }
 };
@@ -3663,6 +3719,8 @@ static int document_update(lua_State* L)
     setobjectvalue(L, &rebinder.document, document);
     if (!isnode(library, member(scratch, kDocRootSlot)))
         rebinder.fail("root");
+    rebinder.node(objectvalue(root), objectvalue(member(scratch, kDocRootSlot)), "root", 0);
+    rebinder.write = true;
     rebinder.node(objectvalue(root), objectvalue(member(scratch, kDocRootSlot)), "root", 0);
 
     // the Document moves to the new parse; the old one lives on for nodes that were removed from the tree
