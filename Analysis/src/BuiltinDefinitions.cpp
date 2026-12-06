@@ -1193,6 +1193,31 @@ private:
 } // namespace
 
 // Luwu collections and bundles: loads a builtin library's declarations as the exports of a module called `name`
+// A builtin module's globals keep the documentation symbols every builtin has (`@luau/global/class`), which editors' docs
+// files use, though loadDefinitionFile named them after the module (`@luau/class/global/class`)
+static void restoreDocumentationSymbols(ScopePtr library, const std::string& moduleName)
+{
+    const std::string from = moduleName + "/global/";
+    const std::string to = "@luau/global/";
+    auto restore = [&](std::optional<std::string>& symbol)
+    {
+        if (symbol && symbol->compare(0, from.size(), from) == 0)
+            symbol = to + symbol->substr(from.size());
+    };
+
+    for (auto& [name, binding] : library->bindings)
+    {
+        restore(binding.documentationSymbol);
+        TableType* table = getMutable<TableType>(follow(binding.typeId));
+        ExternType* externType = table ? nullptr : getMutable<ExternType>(follow(binding.typeId));
+        TableType::Props* props = table ? &table->props : externType ? &externType->props() : nullptr;
+        if (!props)
+            continue;
+        for (auto& [propName, prop] : *props)
+            restore(prop.documentationSymbol);
+    }
+}
+
 static void registerBuiltinModule(
     Frontend& frontend,
     GlobalTypes& globals,
@@ -1201,10 +1226,14 @@ static void registerBuiltinModule(
     bool typeCheckForAutocomplete
 )
 {
+    // each module is its own definition module, so a type's definitionLocation points into one source
+    const std::string moduleName = "@luau/" + name;
     ScopePtr library = std::make_shared<Scope>(globals.globalScope);
     LoadDefinitionFileResult result =
-        frontend.loadDefinitionFile(globals, library, source, "@luau", /* captureComments */ false, typeCheckForAutocomplete);
+        frontend.loadDefinitionFile(globals, library, source, moduleName, /* captureComments */ false, typeCheckForAutocomplete);
     LUAU_ASSERT(result.success);
+    restoreDocumentationSymbols(library, moduleName);
+    globals.builtinModules.push_back({moduleName, source});
 
     // Luwu collections: `Groups` is what `v:groups(n)` gives, and it stays unnameable until loops are values (`loop`)
     std::unordered_map<Name, TypeFun> exported = library->exportedTypeBindings;
@@ -1212,7 +1241,7 @@ static void registerBuiltinModule(
         exported.erase("Groups");
 
     globals.globalScope->importedTypeBindings[name] = std::move(exported);
-    globals.globalScope->importedModules[name] = "@luau/" + name;
+    globals.globalScope->importedModules[name] = moduleName;
     for (const auto& [symbol, binding] : library->bindings)
         globals.globalScope->bindings[symbol] = binding;
 }
