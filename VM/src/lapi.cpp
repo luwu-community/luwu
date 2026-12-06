@@ -2500,6 +2500,26 @@ static LuauClass* checknativeclass(lua_State* L, int idx)
     return classvalue(o);
 }
 
+void lua_traitneeds(lua_State* L, int idx, int n)
+{
+    api_checknelems(L, n);
+    LuauClass* trait = checknativeclass(L, idx);
+    if (!trait->istrait)
+        luaG_runerror(L, "lua_traitneeds expects a trait, but '%s' is a class; use lua_implementtraits", getstr(trait->name));
+    if (trait->listedneeds || !ttisnil(luaH_getstr(trait->memberstooffset, luaS_newliteral(L, "__needs"))))
+        luaG_runerror(L, "trait '%s' already says what it needs", getstr(trait->name));
+    if (trait->traitcopies != LUAR_TRAITCOPIES_PENDING)
+        luaG_runerror(L, "call lua_traitneeds on trait '%s' before anything implements or needs it", getstr(trait->name));
+
+    for (int i = 0; i < n; i++)
+    {
+        const TValue* needed = L->top - n + i;
+        if (!ttisclass(needed) || !classvalue(needed)->istrait)
+            luaG_runerror(L, "trait '%s' can only need traits, but got %s", getstr(trait->name), luaT_objtypename(L, needed));
+    }
+    luaR_setneeds(L, trait, n);
+}
+
 void lua_setmemberdefault(lua_State* L, int idx, const char* name)
 {
     api_checknelems(L, 1);
