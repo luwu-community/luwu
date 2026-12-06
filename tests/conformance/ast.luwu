@@ -290,6 +290,23 @@ do
     assert(not pcall(sum.inspect, sum))
 end
 
+-- printing refuses a node that holds itself and a chain of nodes nested past the depth limit
+do
+    const doc = ast.parse("local x = (1)\n"):expect("parses")
+    const group = doc:query(ast.Group):next()
+    group.expr = group
+    const ok, message = pcall(doc.source, doc)
+    assert(not ok and string.find(tostring(message), "nested too deeply or holds itself", 1, true))
+    assert(not pcall(doc.update, doc))
+
+    const long = ast.parse(string.rep("local x = (1)\n", 5000)):expect("parses")
+    const groups = long:query(ast.Group):all()
+    for i = 1, #groups - 1 do
+        groups[i].expr = groups[i + 1]
+    end
+    assert(not pcall(long.source, long))
+end
+
 -- a query reads comments only from the object the parser attached
 class NotComments
 end

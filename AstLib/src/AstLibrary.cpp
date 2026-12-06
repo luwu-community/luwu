@@ -1497,6 +1497,29 @@ struct Printer
     // nothing filled holds objects other methods may have built and changed (`binding:uses()`), and these say whether
     // it has to be filled and compared.
     std::unordered_map<const DocumentState*, std::vector<std::pair<size_t, size_t>>> changed;
+    // how many text and isclean calls are running, so a node that holds itself or a long chain of nodes raises
+    // instead of overflowing the C stack
+    int depth = 0;
+    static constexpr const char* kTooDeepMessage = "the syntax tree is nested too deeply or holds itself";
+
+    struct DepthGuard
+    {
+        Printer& printer;
+
+        // The error leaves out the node's path: past the limit it's thousands of characters, which would cut the
+        // message off
+        explicit DepthGuard(Printer& printer)
+            : printer(printer)
+        {
+            if (++printer.depth > kWalkDepth)
+                luaL_error(printer.L, "%s: %s", printer.method, kTooDeepMessage);
+        }
+
+        ~DepthGuard()
+        {
+            --printer.depth;
+        }
+    };
 
     l_noret fail(const std::string& path, const std::string& what)
     {
@@ -1573,6 +1596,7 @@ struct Printer
         if (known != clean.end())
             return known->second;
 
+        DepthGuard guard(*this);
         clean[node] = true;
         bool result = nodeclean(node);
         clean[node] = result;
@@ -1698,6 +1722,7 @@ struct Printer
         if (!isnode(library, value))
             fail(path, std::string("expected a node, got ") + luaT_objtypename(L, value));
 
+        DepthGuard guard(*this);
         LuauObject* node = objectvalue(value);
         DocumentState* state = NULL;
         size_t begin = 0;
