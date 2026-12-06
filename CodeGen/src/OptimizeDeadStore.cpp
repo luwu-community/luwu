@@ -1255,6 +1255,11 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         // This instruction has two jumps to the exit in the lowering and that prevents exit sync record from being generated
         state.checkLiveIns(OP_C(inst), index, false);
         break;
+    case IrCmd::TEXT_PUSH:
+        // Luwu Text: the pieces' registers are read, and the lowering jumps to the fallback from several places
+        visitVmRegDefsUses(state, function, inst);
+        state.checkLiveIns(OP_D(inst), index, false);
+        break;
     case IrCmd::CHECK_STORAGE_ELEMENT:
         // This instruction has two jumps to the exit in the lowering and that prevents exit sync record from being generated
         state.checkLiveIns(OP_D(inst), index, false);
