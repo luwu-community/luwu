@@ -7,20 +7,37 @@ namespace Luau
 // Luwu ast library: the `ast` builtin module's type definitions (BuiltinDefinitions.cpp, getAstDefinitionSource)
 extern const char* const kBuiltinDefinitionAstSrc;
 const char* const kBuiltinDefinitionAstSrc = R"BUILTIN_SRC(
---- The nodes a query found. `next`, `all`, a `for` loop and a table comprehension produce the nodes the query hasn't
---- produced yet, in tree order.
+--- The nodes a query found, in tree order. A `for` loop, a table comprehension, `next` and `all` each produce the nodes
+--- the query hasn't produced yet.
+---
+--- ```luwu
+--- for call in doc:query(ast.Call) do
+---     print(call:source())
+--- end
+--- const first = doc:query(ast.String):next()
+--- const count = #doc:query(ast.Call):all()
+--- ```
 class type Query<T>
     --- the next node, or nil once the query has produced them all
     public function next(self): T?
-    --- every node the query hasn't produced yet
+    --- every node the query hasn't produced yet, as a table
     public function all(self): { T }
     public function __iter(self): ((Query<T>, nil) -> T?, Query<T>, nil)
 end
 
---- What an expression refers to statically: a module, a global or a binding, then the names read from it. Two paths are
---- equal when the code refers to the same thing, however it spelled or aliased it.
+--- What an expression refers to: a module, a global or a local, then the names read from it. Every static way of
+--- writing the same thing gives an equal Path, so code compares Paths instead of names. A Path is a rule too: it finds the
+--- expressions and bindings that refer to it.
+---
+--- ```luwu
+--- const spawn = doc:requires("@std/thread"):join("spawn")
+--- -- thread.spawn(f), t.spawn(f), and spawn(f) after `const .{ spawn } = require("@std/thread")`
+--- for call in doc:query(ast.Call:to(spawn)) do
+---     print(call:source())
+--- end
+--- ```
 class type Path implements Rule<Expr | Binding>
-    --- the path that reads `name`, then each name after it, from what this one refers to
+    --- The path that reads `name`, then each name after it: `thread:join("pool", "run")` is `thread.pool.run`
     public function join(self, name: string, ...: string): Path
     public function __eq(self, other: Path): boolean
     public function __tostring(self): string
@@ -36,16 +53,34 @@ class type PropertyRule implements Rule<Table>
 end
 
 --- A parsed chunk. A document with syntax errors still has a tree, so tools work on code being typed.
+---
+--- ```luwu
+--- const doc = ast.parse(source):expect("the source parses")
+--- for _, statement in doc.root.body do
+---     print(statement)
+--- end
+--- ```
 class type Document
     public const root: Block
     --- empty in an `Ok` document
     public const errors: { SyntaxError }
     --- the chunk's source text
     public function source(self): string
-    --- every node in the document that one of the rules finds, in tree order
+    --- Every node in the document that one of the rules finds, in tree order. A rule is a node class or trait
+    --- (`ast.Call`, `ast.Expr`), a Path, or a rule `ast.Call:to(path)` or `ast.Table:with(name)` makes.
+    ---
+    --- ```luwu
+    --- for node in doc:query(ast.Call, ast.MethodCall) do
+    ---     print(node:location().line, node:source())
+    --- end
+    --- ```
     public function query<T>(self, rule: Rule<T>, ...: Rule<T>): Query<T>
-    --- The module `require(path)` loads, as a Path: everything in the document that refers to it statically, however
-    --- it's aliased, gives an equal Path
+    --- The module `require(path)` loads, as a Path to compare against or `join`. It matches every static way the
+    --- document refers to the module.
+    ---
+    --- ```luwu
+    --- const reads = doc:query(ast.Call:to(doc:requires("@std/fs"):join("readfile")))
+    --- ```
     public function requires(self, path: string): Path
 end
 
@@ -165,7 +200,7 @@ export type PlacementWord = "own" | "classes" | "objects" | "traits"
 
 export type Implementer = "class" | "trait"
 
---- What `query` takes to find nodes of type `T`. Every node class and trait is a rule that finds its nodes, and a Path finds the expressions and bindings that refer to it.
+--- What `query` takes to find nodes of type `T`: a node class or trait (`ast.Call`, `ast.Expr`), a Path, or a rule `ast.Call:to`, `ast.Binding:to` or `ast.Table:with` makes.
 trait type Rule<T>
 end
 
@@ -179,11 +214,17 @@ trait type Node needs Rule<Node>
     public function parent(self): Node?
     --- the list holding this node and its position there, or nil when a field holds it
     public function siblings(self): (NodeList<Node>?, number?)
-    --- the node's source text
+    --- the node's text as written in the source
     public function source(self): string
     --- the tree under the node in constructor form
     public function inspect(self): string
-    --- every node under this one that one of the rules finds, in tree order
+    --- Every node under this one that one of the rules finds, in tree order. The node itself isn't included.
+    ---
+    --- ```luwu
+    --- for call in fn.body:query(ast.Call) do
+    ---     print(call:location().line, call:source())
+    --- end
+    --- ```
     public function query<T>(self, rule: Rule<T>, ...: Rule<T>): Query<T>
     --- the class, where the node starts and the first line of its source
     public function __tostring(self): string
@@ -193,6 +234,10 @@ end
 trait type Expr needs Rule<Expr>, Node
     --- What the expression refers to, however the code aliased it: `thread.spawn`, `t.spawn` and `spawn` from
     --- `.{ spawn } = require("@std/thread")` give the same Path. Nil when that isn't known without running.
+    ---
+    --- ```luwu
+    --- if call.callee:path() == doc:requires("@std/thread"):join("spawn") then
+    --- ```
     public function path(self): Path?
     --- The value a literal gives (`"text"`, `42`, `true`, `-1`), following a `const` binding to what it was
     --- declared with. Nil when the value isn't known without running the code; a `nil` literal gives nil too.
@@ -326,13 +371,14 @@ class type Binding implements Rule<Binding>, Node
     --- FunctionDeclaration, ForStat, Class or Trait, the Function whose parameter or receiver it is,
     --- or the Pattern that binds it in an `is` pattern or a `case` arm
     public function declaration(self): Node?
-    --- every Identifier in the document that reads the binding
+    --- Every Identifier in the document that reads the binding: `#binding:uses():all()` counts them
     public function uses(self): Query<Identifier>
     --- the uses that assign to the binding after its declaration; empty for a binding that's never reassigned
     public function assignments(self): Query<Identifier>
     --- What the binding refers to: what it was declared with when it's never reassigned, or the binding itself
     public function path(self): Path?
-    --- a rule finding the bindings whose path is `path`
+    --- A rule finding the bindings whose path is `path`: `ast.Binding:to(doc:requires("@std/fs"))` finds every
+    --- local holding the module
     public function to(Self, path: Path): PathRule<Binding>
 end
 
@@ -467,7 +513,14 @@ class type Call implements Rule<Call>, Invocation
     public callee: Expr
     --- explicit type arguments, types and type packs
     public generics: NodeList<Node>?
-    --- a rule finding the calls whose callee's path is `path`
+    --- A rule finding the calls whose callee refers to `path`, however the code aliased it
+    ---
+    --- ```luwu
+    --- const spawn = doc:requires("@std/thread"):join("spawn")
+    --- for call in doc:query(ast.Call:to(spawn)) do
+    ---     print(call:source())
+    --- end
+    --- ```
     public function to(Self, path: Path): PathRule<Call>
 end
 
@@ -622,8 +675,19 @@ class type Table implements Rule<Table>, Expr
     public items: NodeList<TableEntry>
     --- The property whose key is statically `name`: `name = v`, `["name"] = v`, `.{ name }`, or `[KEY] = v` with
     --- a `const` key. The last one when the key repeats, which is the value the table ends up with.
+    ---
+    --- ```luwu
+    --- const path = tbl:property("path") or return
+    --- print(path.value:source(), path.syntax) -- "./a.luwu", "name"
+    --- ```
     public function property(self, name: string): TableProperty?
-    --- a rule finding the tables with a property whose key is statically `name`
+    --- A rule finding the table constructors with a property whose key is statically `name`
+    ---
+    --- ```luwu
+    --- for tbl in doc:query(ast.Table:with("path")) do
+    ---     print(tbl:property("path").value:source())
+    --- end
+    --- ```
     public function with(Self, name: string): PropertyRule
 end
 
@@ -1093,9 +1157,18 @@ class type Try implements Rule<Try>, Expr
 end
 
 declare ast: {
-    --- `Ok(doc)` when the source parsed cleanly; `Err(doc)` with the partial tree and its errors otherwise
+    --- Parses a chunk of Luwu: `Ok(doc)` when it parses cleanly, `Err(doc)` with the partial tree and its errors
+    --- otherwise.
+    ---
+    --- ```luwu
+    --- const doc = ast.parse(source):expect("the source parses")
+    --- ```
     parse: (source: string) -> Result<Document, Document>,
-    --- one expression: `Err` holds what could be read and the errors
+    --- Parses one expression. `Err` holds what could be read and the errors.
+    ---
+    --- ```luwu
+    --- const call = ast.expr("print(1)"):expect("parses")
+    --- ```
     expr: (source: string) -> Result<Expr, Fragment<Expr>>,
     NodeList: class<NodeList>,
     Document: class<Document>,

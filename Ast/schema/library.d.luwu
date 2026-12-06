@@ -1,17 +1,34 @@
---- The nodes a query found. `next`, `all`, a `for` loop and a table comprehension produce the nodes the query hasn't
---- produced yet, in tree order.
+--- The nodes a query found, in tree order. A `for` loop, a table comprehension, `next` and `all` each produce the nodes
+--- the query hasn't produced yet.
+---
+--- ```luwu
+--- for call in doc:query(ast.Call) do
+---     print(call:source())
+--- end
+--- const first = doc:query(ast.String):next()
+--- const count = #doc:query(ast.Call):all()
+--- ```
 class type Query<T>
     --- the next node, or nil once the query has produced them all
     public function next(self): T?
-    --- every node the query hasn't produced yet
+    --- every node the query hasn't produced yet, as a table
     public function all(self): { T }
     public function __iter(self): ((Query<T>, nil) -> T?, Query<T>, nil)
 end
 
---- What an expression refers to statically: a module, a global or a binding, then the names read from it. Two paths are
---- equal when the code refers to the same thing, however it spelled or aliased it.
+--- What an expression refers to: a module, a global or a local, then the names read from it. Every static way of
+--- writing the same thing gives an equal Path, so code compares Paths instead of names. A Path is a rule too: it finds the
+--- expressions and bindings that refer to it.
+---
+--- ```luwu
+--- const spawn = doc:requires("@std/thread"):join("spawn")
+--- -- thread.spawn(f), t.spawn(f), and spawn(f) after `const .{ spawn } = require("@std/thread")`
+--- for call in doc:query(ast.Call:to(spawn)) do
+---     print(call:source())
+--- end
+--- ```
 class type Path implements Rule<Expr | Binding>
-    --- the path that reads `name`, then each name after it, from what this one refers to
+    --- The path that reads `name`, then each name after it: `thread:join("pool", "run")` is `thread.pool.run`
     public function join(self, name: string, ...: string): Path
     public function __eq(self, other: Path): boolean
     public function __tostring(self): string
@@ -27,16 +44,34 @@ class type PropertyRule implements Rule<Table>
 end
 
 --- A parsed chunk. A document with syntax errors still has a tree, so tools work on code being typed.
+---
+--- ```luwu
+--- const doc = ast.parse(source):expect("the source parses")
+--- for _, statement in doc.root.body do
+---     print(statement)
+--- end
+--- ```
 class type Document
     public const root: Block
     --- empty in an `Ok` document
     public const errors: { SyntaxError }
     --- the chunk's source text
     public function source(self): string
-    --- every node in the document that one of the rules finds, in tree order
+    --- Every node in the document that one of the rules finds, in tree order. A rule is a node class or trait
+    --- (`ast.Call`, `ast.Expr`), a Path, or a rule `ast.Call:to(path)` or `ast.Table:with(name)` makes.
+    ---
+    --- ```luwu
+    --- for node in doc:query(ast.Call, ast.MethodCall) do
+    ---     print(node:location().line, node:source())
+    --- end
+    --- ```
     public function query<T>(self, rule: Rule<T>, ...: Rule<T>): Query<T>
-    --- The module `require(path)` loads, as a Path: everything in the document that refers to it statically, however
-    --- it's aliased, gives an equal Path
+    --- The module `require(path)` loads, as a Path to compare against or `join`. It matches every static way the
+    --- document refers to the module.
+    ---
+    --- ```luwu
+    --- const reads = doc:query(ast.Call:to(doc:requires("@std/fs"):join("readfile")))
+    --- ```
     public function requires(self, path: string): Path
 end
 
