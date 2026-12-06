@@ -9270,6 +9270,93 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bundles_of_generic_packs")
     CHECK_EQ(toString(requireType("tail")), ".(string, boolean)");
 }
 
+// Luwu bundles: a bundle with a rest (`.(...string)`) keeps its types through `bundle.concat`, `unpack`, `sub` and
+// `with`. Positions after a rest join it, and a range that isn't literal can hold any position.
+TEST_CASE_FIXTURE(BuiltinsFixture, "bundles_with_a_rest_keep_their_types")
+{
+    ScopedFastFlag sffs[] = {BUNDLE_FLAGS};
+
+    CheckResult result = check(R"(
+        --!strict
+        type Strings = bundle.BigBundle<...string>
+        local function of(...: string): Strings
+            return bundle.pack(...)
+        end
+        local function join(a: Strings, ...: string): Strings
+            return of(bundle.unpack(bundle.concat(a, bundle.pack(...))))
+        end
+        local strings = of("a", "b")
+        local mixed: bundle.BigBundle<number, ...string> = bundle.pack(1, "a")
+        local pair = bundle.pack(1, true)
+        local doubled = bundle.concat(strings, strings)
+        local before = bundle.concat(pair, strings)
+        local after = bundle.concat(mixed, pair)
+        local emptied = bundle.concat(strings, bundle.pack())
+        local first = bundle.unpack(strings)
+        local head, second = bundle.unpack(mixed, 1, 2)
+        local fromTwo = strings:sub(2)
+        local someStrings = strings:sub(2, 3)
+        local fromThree = bundle.sub(mixed, 3)
+        local i = math.random(3)
+        local anyRange = mixed:sub(i)
+        local anyPair = bundle.unpack(pair, i)
+        local replaced = mixed:with(1, "x")
+        local inRest = mixed:with(3, true)
+        local anywhere = mixed:with(i, true)
+        local read = mixed[1]
+        for _, s in strings do
+            local each: string = s
+        end
+        for _, s: number in strings do
+        end
+        local wrong: number = strings[1]
+        return join
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 31);
+    CHECK_EQ(result.errors[1].location.begin.line, 33);
+    CHECK_EQ(toString(requireType("doubled")), ".(...string)");
+    CHECK_EQ(toString(requireType("before")), ".(number, boolean, ...string)");
+    CHECK_EQ(toString(requireType("after")), ".(number, ...boolean | number | string)");
+    CHECK_EQ(toString(requireType("emptied")), ".(...string)");
+    CHECK_EQ(toString(requireType("first")), "string");
+    CHECK_EQ(toString(requireType("head")), "number");
+    CHECK_EQ(toString(requireType("second")), "string");
+    CHECK_EQ(toString(requireType("fromTwo")), ".(...string)");
+    CHECK_EQ(toString(requireType("someStrings")), ".(string, string)");
+    CHECK_EQ(toString(requireType("fromThree")), ".(...string)");
+    CHECK_EQ(toString(requireType("anyRange")), ".(...number | string)");
+    CHECK_EQ(toString(requireType("anyPair")), "boolean | number");
+    CHECK_EQ(toString(requireType("replaced")), ".(string, ...string)");
+    CHECK_EQ(toString(requireType("inRest")), ".(number, ...boolean | string)");
+    CHECK_EQ(toString(requireType("anywhere")), ".(boolean | number, ...boolean | string)");
+    CHECK_EQ(toString(requireType("read")), "number | string");
+}
+
+// Luwu bundles: a generic pack's positions are unknown, so positions after one join a rest of `unknown`, and a range with
+// an end reads them as `unknown`
+TEST_CASE_FIXTURE(BuiltinsFixture, "bundles_with_a_generic_rest")
+{
+    ScopedFastFlag sffs[] = {BUNDLE_FLAGS};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function f<T...>(g: bundle.BigBundle<number, T...>, ...: T...)
+            local after: bundle.BigBundle<number, ...unknown> = bundle.concat(g, bundle.pack(true))
+            local before: bundle.BigBundle<boolean, number, T...> = bundle.concat(bundle.pack(true), g)
+            local slice: bundle.Bundle2<number, unknown> = g:sub(1, 2)
+            local replaced: bundle.BigBundle<string, T...> = g:with(1, "x")
+            for _, value in g do
+                local each: unknown = value
+            end
+        end
+        return f
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 // Luwu bundles: `#` works on a generic narrowed to a bundle and on a union of bundles
 TEST_CASE_FIXTURE(BuiltinsFixture, "bundles_have_a_length_through_generics_and_unions")
 {
