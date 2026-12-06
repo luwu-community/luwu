@@ -11268,6 +11268,25 @@ end
     CHECK(block->body.data[0]->is<AstStatDeclareGlobal>());
 }
 
+TEST_CASE_FIXTURE(Fixture, "declare_statements_with_a_broken_unicode_character_are_errors")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+
+    // U+0710 isn't a name character, so it lexes as broken Unicode where a contextual keyword could go
+    for (const char* source : {
+             "declare \xdc\x90\n",
+             "declare extern \xdc\x90\n",
+             "declare extern type X \xdc\x90\nend\n",
+             "declare extern type X extends \xdc\x90\nend\n",
+         })
+    {
+        Allocator allocator;
+        AstNameTable names(allocator);
+        ParseResult result = parseSource(allocator, names, source);
+        CHECK_FALSE(result.errors.empty());
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "declare_statements_need_the_flag_outside_definition_files")
 {
     ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, false};
