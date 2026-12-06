@@ -151,7 +151,7 @@ Anything a user's class or trait can do, an embedder can do from C and Rust. `lu
   `LUA_CLASSMEMBER_FINAL` ones they can't override.
 - `__implemented`, a `LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN` function, runs with each class that implements the trait once the class
   is built.
-- `__needs`, also an `OWN` function, returns the traits the trait needs, as a trait's `needs` list does.
+- `lua_traitneeds(L, traitidx, n)` pops `n` traits and makes the trait need them, as a trait's `needs` list does.
 - `LUA_CLASSMEMBER_CLASSMETHOD` is a function called on the class value, like `function f(Self)`: `Cls:f()`, or `Trait.f(Cls)` for an override.
 - `LUA_CLASSMEMBER_SCOPED` makes a function scoped to the trait, like `scoped function encode(self)`: implementing classes don't get it as a
   member, and code calls it as `obj:Trait:encode()` or, for a class method, `Cls:Trait:decode(text)`.

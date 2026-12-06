@@ -820,6 +820,10 @@ LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait
 // the class value without taking `self`. A trait value does when the trait needs `trait` and every member `trait` and the
 // traits it needs give is copied onto needing traits' values (`inherit(traits)`), again without taking `self`. Resolves
 // the traits first (luaR_resolvetraitcopies), which can run their `__needs`.
+// Luwu Native Classes (rfcs/native-classes.md): pops the `n` traits on top of the stack and records them as the native
+// trait `trait`'s needs, which resolving it reads in place of a `__needs` function. The caller checks they're traits.
+LUAI_FUNC void luaR_setneeds(lua_State* L, LuauClass* trait, int n);
+
 LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait);
 
 // Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal

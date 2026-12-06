@@ -6912,6 +6912,50 @@ TEST_CASE("NativeTraitsCApi")
         CHECK(lua_toboolean(L, -1));
     }
 
+    SUBCASE("A native trait needs another through lua_traitneeds")
+    {
+        lua_newtrait(L, "@test/traits", "Titled", nullptr, 0);
+        lua_getglobal(L, "Described");
+        lua_traitneeds(L, -2, 1);
+        lua_pushvalue(L, -1);
+        lua_setglobal(L, "Titled");
+
+        std::string twice = classesCApiProtected(
+            L,
+            [](lua_State* L)
+            {
+                lua_getglobal(L, "Titled");
+                lua_getglobal(L, "Described");
+                lua_traitneeds(L, -2, 1);
+            }
+        );
+        CHECK(twice.find("already says what it needs") != std::string::npos);
+        std::string notatrait = classesCApiProtected(
+            L,
+            [](lua_State* L)
+            {
+                lua_newtrait(L, "@test/traits", "Wrong", nullptr, 0);
+                lua_pushnumber(L, 1);
+                lua_traitneeds(L, -2, 1);
+            }
+        );
+        CHECK(notatrait.find("can only need traits") != std::string::npos);
+
+        const char* source = R"(
+            class Poster implements Titled
+                public function title(self)
+                    return "poster"
+                end
+            end
+            local poster = Poster()
+            return poster:describe(), class.implements(poster, Described), class.implements(Titled, Described)
+        )";
+        REQUIRE(runNativeClassSource(L, source, 3) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -3), "nameless the poster") == 0);
+        CHECK(lua_toboolean(L, -2));
+        CHECK(!lua_toboolean(L, -1));
+    }
+
     SUBCASE("A class that doesn't define the expected function raises")
     {
         const char* source = "class Empty implements Described end";
