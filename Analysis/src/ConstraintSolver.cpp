@@ -3914,6 +3914,19 @@ bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const Iterabl
         else
             unpack(builtinTypes->errorType);
     }
+    else if (const ExternType* bundle = get<ExternType>(iteratorTy); bundle && isBundle(bundle) && bundle->indexer)
+    {
+        // Luwu bundles: iterating a bundle gives each position's index and the type any position holds, which is the
+        // bundle's indexer. `BigBundle`'s `__iter` can't spell that type. A position can hold nil, so unlike a table's
+        // values these aren't refined to exclude it.
+        const TypeId expectedVariables[] = {builtinTypes->numberType, bundle->indexer->indexResultType};
+        for (size_t i = 0; i < c.variables.size(); ++i)
+        {
+            TypeId expected = i < std::size(expectedVariables) ? expectedVariables[i] : builtinTypes->nilType;
+            unify(constraint, c.variables[i], expected);
+            bind(constraint, c.variables[i], expected);
+        }
+    }
     else if (std::optional<TypeId> iterFn = findMetatableEntry(builtinTypes, errors, iteratorTy, "__iter", Location{}))
     {
         if (isBlocked(*iterFn))
