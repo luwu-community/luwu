@@ -415,6 +415,21 @@ class type LocalDeclaration implements Rule<LocalDeclaration>, Declaration
     --- set for a destructuring declaration
     public pattern: Destructure?
     public values: NodeList<Expr>
+    --- `const` rather than `local`. Setting it changes the keyword when printed. A `const` can't be reassigned, so check
+    --- `#binding:assignments():all() == 0` for each binding first.
+    --- 
+    --- ```luwu
+    --- for declaration in doc:query(ast.LocalDeclaration) do
+    ---     const reassigned = {
+    ---         for _, binding in declaration.bindings
+    ---         when #binding:assignments():all() > 0
+    ---             give binding
+    ---     }
+    ---     if #reassigned == 0 then
+    ---         declaration.isconst = true
+    ---     end
+    --- end
+    --- ```
     public isconst: boolean
     public isexported: boolean
     public attributes: NodeList<Attribute>?

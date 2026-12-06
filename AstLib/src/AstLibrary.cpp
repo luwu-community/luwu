@@ -1457,6 +1457,10 @@ struct Printer
     const char* method;
     // whether each node prints exactly as written; a node is marked clean while it's checked, so a cycle ends
     std::unordered_map<LuauObject*, bool> clean;
+    // For each parse, the source ranges of the objects built from it whose own fields or entries changed. A list
+    // nothing filled holds objects other methods may have built and changed (`binding:uses()`), and these say whether
+    // it has to be filled and compared.
+    std::unordered_map<const DocumentState*, std::vector<std::pair<size_t, size_t>>> changed;
 
     l_noret fail(const std::string& path, const std::string& what)
     {
@@ -1553,11 +1557,79 @@ struct Printer
         return true;
     }
 
+    bool fieldschanged(LuauObject* node, LuaTable* originals)
+    {
+        for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
+        {
+            bool skipped = isreference(library, node->lclass, slot);
+            if (!skipped && !luaO_rawequalObj(member(node, int(slot)), luaH_getnum(originals, int(slot))))
+                return true;
+        }
+        return false;
+    }
+
+    bool entrieschanged(LuauObject* list)
+    {
+        std::vector<TValue> now = entriesof(list);
+        std::vector<TValue> then = originalentries(list);
+        if (now.size() != then.size())
+            return true;
+        for (size_t i = 0; i < now.size(); ++i)
+        {
+            if (!luaO_rawequalObj(&now[i], &then[i]))
+                return true;
+        }
+        return false;
+    }
+
+    // The ranges of `state`'s changed objects, from its Document's `originals`
+    const std::vector<std::pair<size_t, size_t>>& changedranges(const DocumentState* state, const TValue* document)
+    {
+        auto known = changed.find(state);
+        if (known != changed.end())
+            return known->second;
+
+        std::vector<std::pair<size_t, size_t>> ranges;
+        luaL_checkstack(L, 3, "the syntax tree is nested too deeply");
+        pushtvalue(L, member(objectvalue(document), kDocOriginalsSlot));
+        lua_pushnil(L);
+        while (lua_next(L, -2))
+        {
+            const TValue* key = luaA_toobject(L, -2);
+            LuauObject* object = ttisobject(key) ? objectvalue(key) : NULL;
+            bool islist = isnodelist(library, key);
+            bool moved = object && (islist ? entrieschanged(object) : fieldschanged(object, hvalue(luaA_toobject(L, -1))));
+            LuauObject* placed = moved && islist ? objectvalue(member(object, kListOwnerSlot)) : object;
+            DocumentState* where = NULL;
+            size_t begin = 0;
+            size_t end = 0;
+            if (moved && placed && placeof(placed, &where, &begin, &end))
+                ranges.push_back({begin, end});
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+        return changed[state] = std::move(ranges);
+    }
+
     bool listclean(LuauObject* list)
     {
-        // a list nothing has read still holds what the parse gave it
+        // a list nothing filled still holds what the parse gave it, unless an object inside it was reached another way
+        // and changed: then it's filled, which reuses those objects, and compared like any other
         if (ttislightuserdata(member(list, kListPendingSlot)))
-            return true;
+        {
+            const TValue* owner = member(list, kListOwnerSlot);
+            DocumentState* state = NULL;
+            size_t begin = 0;
+            size_t end = 0;
+            if (!ttisobject(owner) || !placeof(objectvalue(owner), &state, &begin, &end))
+                return true;
+
+            bool touched = false;
+            for (const auto& range : changedranges(state, member(list, kListDocumentSlot)))
+                touched = touched || (range.first >= begin && range.second <= end);
+            if (!touched)
+                return true;
+        }
 
         std::vector<TValue> now = entriesof(list);
         std::vector<TValue> then = originalentries(list);
@@ -1635,11 +1707,40 @@ struct Printer
             }
             if (isnode(library, now))
                 fail(fieldpath, "adding a node where the source had none isn't supported yet");
+            if (keyword(node, slot, state, edits, fieldpath))
+                continue;
 
             // a name or a literal value changed
             return written(node, state, begin, end, path, slot);
         }
         return applied(state, begin, end, edits, path);
+    }
+
+    // A changed flag a keyword spells: `local` and `const` on a declaration or a local function. A Binding's `isconst` is
+    // its declaration's, which spells it. Gives false for any other field.
+    bool keyword(LuauObject* node, uint32_t slot, DocumentState& state, std::vector<Edit>& edits, const std::string& path)
+    {
+        if (fieldname(node, slot) != "isconst")
+            return false;
+
+        const char* classname = getstr(node->lclass->name);
+        if (strcmp(classname, "Binding") == 0)
+            return true;
+
+        AstNode* origin = trustednode(&state, originof(node, kOriginSlot));
+        std::optional<Location> written;
+        if (AstStatLocal* local = origin ? origin->as<AstStatLocal>() : nullptr)
+            written = local->keywordLocation;
+        else if (AstStatLocalFunction* function = origin ? origin->as<AstStatLocalFunction>() : nullptr)
+            written = function->keywordLocation;
+        else
+            return false;
+
+        if (!written)
+            fail(path, "an exported value is always const, so it has no keyword to change");
+        bool isconst = !l_isfalse(member(node, int(slot)));
+        edits.push_back({byteoffset(state, written->begin), byteoffset(state, written->end), isconst ? "const" : "local"});
+        return true;
     }
 
     // A leaf node written out from its fields after a name or value changed
@@ -1648,7 +1749,8 @@ struct Printer
         const char* classname = getstr(node->lclass->name);
         int nameslot = fieldslot(L, node->lclass, "name");
         int valueslot = fieldslot(L, node->lclass, "value");
-        if (strcmp(classname, "Identifier") == 0 && ttisstring(member(node, nameslot)))
+        bool named = strcmp(classname, "Identifier") == 0 || strcmp(classname, "Binding") == 0;
+        if (named && fieldname(node, slot) == "name" && ttisstring(member(node, nameslot)))
             return svalue(member(node, nameslot));
 
         if (strcmp(classname, "Property") == 0 && ttisstring(member(node, nameslot)))

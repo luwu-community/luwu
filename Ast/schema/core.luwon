@@ -270,7 +270,11 @@ return {
                 },
                 { name = "pattern", type = "Destructure?", doc = "set for a destructuring declaration" },
                 { name = "values", type = "NodeList<Expr>" },
-                { name = "isconst", type = "boolean" },
+                {
+                    name = "isconst",
+                    type = "boolean",
+                    doc = "`const` rather than `local`. Setting it changes the keyword when printed. A `const` can't be reassigned, so check\n`#binding:assignments():all() == 0` for each binding first.\n\n```luwu\nfor declaration in doc:query(ast.LocalDeclaration) do\n    const reassigned = {\n        for _, binding in declaration.bindings\n        when #binding:assignments():all() > 0\n            give binding\n    }\n    if #reassigned == 0 then\n        declaration.isconst = true\n    end\nend\n```",
+                },
                 { name = "isexported", type = "boolean" },
                 { name = "attributes", type = "NodeList<Attribute>?" },
             },

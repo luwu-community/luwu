@@ -408,4 +408,34 @@ end
 
     assert(ast.print(ast.expr("a  +  b"):expect("parses")) == "a  +  b")
 end
+-- printing keywords and renamed bindings: `local` and `const` on declarations and local functions
+do
+    const doc = ast.parse([[
+local count = 1
+const limit = 2
+local function step() end
+export shared = 3
+print(count)
+]]):expect("parses")
+    const body = doc.root.body
+    body:at(1).isconst = true
+    body:at(2).isconst = false
+    body:at(3).isconst = true
+    const renamed = body:at(1).bindings:at(1)
+    renamed.name = "total"
+    for use in renamed:uses() do
+        use.name = "total"
+    end
+    assert(doc:print() == [[
+const total = 1
+local limit = 2
+const function step() end
+export shared = 3
+print(total)
+]])
+
+    body:at(4).isconst = false
+    const printed, message = pcall(doc.print, doc)
+    assert(not printed and string.find(tostring(message), "always const", 1, true))
+end
 return "OK"
