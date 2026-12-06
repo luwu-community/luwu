@@ -4300,10 +4300,19 @@ TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_arguments_are_inferred_from_imp
         local mixed = find(Call, f)
         local throughneeds = find(Label)
         local refused = count(Counted)
+
+        trait Expr needs Rule<Expr>
+        end
+        trait Pet needs Counter<Pet>
+        end
+        local bytrait = find(Expr)
+        local traitrefused = count(Pet)
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
     CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK(get<TypeMismatch>(result.errors[1]));
+    CHECK_EQ("Expr", toString(requireType("bytrait")));
     CHECK_EQ("Call", toString(requireType("byobject")));
     CHECK_EQ("Call", toString(requireType("bygeneric")));
     CHECK_EQ("Call", toString(requireType("byclass")));
