@@ -23,6 +23,7 @@
 #include "Luau/Compiler.h"
 #include "Luau/CodeGen.h"
 #include "Luau/BytecodeSummary.h"
+#include "Luau/Unicode.h"
 
 #include "doctest.h"
 #include "ScopedFlags.h"
@@ -30,6 +31,7 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <chrono>
 #include <functional>
 #include <set>
@@ -102,6 +104,7 @@ LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuTableDiscard)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuauUdataMetatablePinned)
 LUAU_FASTFLAG(LuauGcTraceUdata)
 LUAU_FASTFLAG(LuwuDefaultArguments)
@@ -290,15 +293,8 @@ int lua_silence(lua_State* L)
 
 using StateRef = std::unique_ptr<lua_State, void (*)(lua_State*)>;
 
-static StateRef runConformance(
-    const char* name,
-    void (*setup)(lua_State* L) = nullptr,
-    bool (*yield)(lua_State* L) = nullptr,
-    lua_State* initialLuaState = nullptr,
-    luwu_CompileOptions* options = nullptr,
-    bool skipCodegen = false,
-    Luau::CodeGen::CompilationOptions* codegenOptions = nullptr
-)
+// The path of a file in tests/conformance.
+static std::string conformanceSourcePath(const char* name)
 {
 #ifdef LUAU_CONFORMANCE_SOURCE_DIR
     std::string path = LUAU_CONFORMANCE_SOURCE_DIR;
@@ -316,6 +312,20 @@ static StateRef runConformance(
     path += "/";
     path += name;
 #endif
+    return path;
+}
+
+static StateRef runConformance(
+    const char* name,
+    void (*setup)(lua_State* L) = nullptr,
+    bool (*yield)(lua_State* L) = nullptr,
+    lua_State* initialLuaState = nullptr,
+    luwu_CompileOptions* options = nullptr,
+    bool skipCodegen = false,
+    Luau::CodeGen::CompilationOptions* codegenOptions = nullptr
+)
+{
+    std::string path = conformanceSourcePath(name);
 
     std::fstream stream(path, std::ios::in | std::ios::binary);
     INFO(path);
@@ -1449,6 +1459,198 @@ TEST_CASE("StringExtensions")
     ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};
 
     runConformance("string_extensions.luau");
+}
+
+TEST_CASE("UnicodeText")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    runConformance("unicode_text.luau");
+}
+
+TEST_CASE("UnicodeTextFlagDisabled")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, false};
+
+    lua_State* L = luaL_newstate();
+    luaL_openlibs(L);
+
+    lua_getglobal(L, "string");
+    for (const char* name : {"lowercase", "uppercase", "casefold", "encoding", "transcode", "textlen", "textsub"})
+    {
+        lua_getfield(L, -1, name);
+        CHECK_MESSAGE(lua_isnil(L, -1), name);
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+
+    lua_getglobal(L, "utf8");
+    for (const char* name : {"graphemes", "normalize", "sub", "reverse", "unicodeversion"})
+    {
+        lua_getfield(L, -1, name);
+        CHECK_MESSAGE(lua_isnil(L, -1), name);
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+
+    lua_close(L);
+}
+
+// The fields of each line of a Unicode test file, without its comment. Lines with no fields are skipped.
+static std::vector<std::vector<std::string>> readUnicodeTestFile(const char* name, char separator)
+{
+    std::string path = conformanceSourcePath(name);
+    std::ifstream stream(path);
+    INFO(path);
+    REQUIRE(stream);
+
+    std::vector<std::vector<std::string>> lines;
+    std::string line;
+    while (std::getline(stream, line))
+    {
+        line = line.substr(0, line.find('#'));
+        bool blank = line.find_first_not_of(" \t\r") == std::string::npos;
+        if (blank || line[0] == '@')
+            continue;
+
+        std::vector<std::string> fields;
+        std::istringstream fieldStream(line);
+        std::string field;
+        while (std::getline(fieldStream, field, separator))
+            fields.push_back(field);
+        lines.push_back(fields);
+    }
+    return lines;
+}
+
+// UTF-8 text from space-separated hex codepoints, like `0044 0307`.
+static std::string textFromCodepoints(const std::string& hex)
+{
+    std::istringstream stream(hex);
+    std::string text;
+    std::string codepoint;
+    while (stream >> codepoint)
+        Luau::Unicode::appendUtf8(text, int32_t(std::stoul(codepoint, nullptr, 16)));
+    return text;
+}
+
+TEST_CASE("UnicodeGraphemeBreakTest")
+{
+    // each line is codepoints with ÷ (a boundary) or × (none) between them, like `÷ 0020 × 0308 ÷`
+    for (const std::vector<std::string>& fields : readUnicodeTestFile("unicode/GraphemeBreakTest.txt", '\t'))
+    {
+        std::istringstream tokens(fields[0]);
+        std::string token;
+        std::string text;
+        std::vector<size_t> expected;
+        while (tokens >> token)
+        {
+            if (token == "\xC3\xB7" && !text.empty())
+                expected.push_back(text.size());
+            else if (token != "\xC3\xB7" && token != "\xC3\x97")
+                Luau::Unicode::appendUtf8(text, int32_t(std::stoul(token, nullptr, 16)));
+        }
+
+        std::vector<size_t> boundaries;
+        for (size_t pos = 0; pos < text.size();)
+        {
+            pos = Luau::Unicode::nextGraphemeBoundary(text.data(), text.size(), pos);
+            boundaries.push_back(pos);
+        }
+        INFO(fields[0]);
+        CHECK(boundaries == expected);
+    }
+}
+
+TEST_CASE("UnicodeWordBreakTest")
+{
+    for (const std::vector<std::string>& fields : readUnicodeTestFile("unicode/WordBreakTest.txt", '\t'))
+    {
+        std::istringstream tokens(fields[0]);
+        std::string token;
+        std::string text;
+        std::vector<size_t> expected;
+        while (tokens >> token)
+        {
+            if (token == "\xC3\xB7" && !text.empty())
+                expected.push_back(text.size());
+            else if (token != "\xC3\xB7" && token != "\xC3\x97")
+                Luau::Unicode::appendUtf8(text, int32_t(std::stoul(token, nullptr, 16)));
+        }
+
+        std::vector<size_t> boundaries;
+        for (size_t pos = 0; pos < text.size();)
+        {
+            pos = Luau::Unicode::nextWordBoundary(text.data(), text.size(), pos);
+            boundaries.push_back(pos);
+        }
+        INFO(fields[0]);
+        CHECK(boundaries == expected);
+    }
+}
+
+TEST_CASE("UnicodeWordLike")
+{
+    auto wordLike = [](const char* text)
+    {
+        return Luau::Unicode::isWordLike(text, strlen(text));
+    };
+
+    CHECK(wordLike("can't"));
+    CHECK(wordLike("3.14"));
+    CHECK(wordLike("\xE6\x97\xA5")); // 日
+    CHECK(!wordLike(" "));
+    CHECK(!wordLike(","));
+    CHECK(!wordLike("\xF0\x9F\x90\xB1")); // 🐱
+}
+
+TEST_CASE("UnicodeNormalizationTest")
+{
+    using Luau::Unicode::NormalizationForm;
+
+    auto normalize = [](const std::string& text, NormalizationForm form)
+    {
+        std::string result;
+        Luau::Unicode::normalize(result, text.data(), text.size(), form);
+        return result;
+    };
+    auto isNormalized = [](const std::string& text, NormalizationForm form)
+    {
+        return Luau::Unicode::isNormalized(text.data(), text.size(), form);
+    };
+
+    // each line is five columns c1;c2;c3;c4;c5 with the invariants listed at the top of NormalizationTest.txt
+    for (const std::vector<std::string>& fields : readUnicodeTestFile("unicode/NormalizationTest.txt", ';'))
+    {
+        REQUIRE(fields.size() >= 5);
+        std::string c[6];
+        for (int i = 1; i <= 5; i++)
+            c[i] = textFromCodepoints(fields[i - 1]);
+        INFO(fields[0]);
+
+        for (int i = 1; i <= 3; i++)
+        {
+            CHECK(normalize(c[i], NormalizationForm::Nfc) == c[2]);
+            CHECK(normalize(c[i], NormalizationForm::Nfd) == c[3]);
+        }
+        for (int i = 4; i <= 5; i++)
+        {
+            CHECK(normalize(c[i], NormalizationForm::Nfc) == c[4]);
+            CHECK(normalize(c[i], NormalizationForm::Nfd) == c[5]);
+        }
+        for (int i = 1; i <= 5; i++)
+        {
+            CHECK(normalize(c[i], NormalizationForm::Nfkc) == c[4]);
+            CHECK(normalize(c[i], NormalizationForm::Nfkd) == c[5]);
+        }
+
+        CHECK(isNormalized(c[2], NormalizationForm::Nfc));
+        CHECK(isNormalized(c[3], NormalizationForm::Nfd));
+        CHECK(isNormalized(c[4], NormalizationForm::Nfkc));
+        CHECK(isNormalized(c[5], NormalizationForm::Nfkd));
+        if (c[1] != c[2])
+            CHECK(!isNormalized(c[1], NormalizationForm::Nfc));
+    }
 }
 
 TEST_CASE("StringExtensionsFlagDisabled")
