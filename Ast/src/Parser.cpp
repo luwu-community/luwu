@@ -6160,6 +6160,13 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
 {
     // `declare` token is already parsed at this point
 
+    // Luwu Declare Statements (rfcs/declare-statements.md): whether the current lexeme is the contextual keyword `keyword`.
+    // Only a name lexeme holds a name: a broken Unicode character's lexeme holds its codepoint in the same place.
+    auto currentIs = [&](const char* keyword)
+    {
+        return lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == keyword;
+    };
+
     // Luwu Declare Statements (rfcs/declare-statements.md): outside definition files, a declaration applies to the
     // whole file, so it may only appear where the whole file can see it written: at the top level, or in a `do`
     // block there (which editors can fold).
@@ -6335,18 +6342,21 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
     // Luwu Declare Statements (rfcs/declare-statements.md) it declares a Luwu class (see declaresClass above). Otherwise
     // it is an error naming `declare extern type`, and it is parsed as the extern type it meant so nothing cascades.
     // `declare class: T` is always a global named `class`.
-    else if (AstName(lexer.current().name) == "extern" || legacyDeclareClass())
+    else if (currentIs("extern") || legacyDeclareClass())
     {
-        bool isExtern = AstName(lexer.current().name) == "extern";
+        bool isExtern = currentIs("extern");
         if (!isExtern)
             report(lexer.current().location, "%s", kLegacyDeclareClassError);
         else
         {
             nextLexeme();
-            if (AstName(lexer.current().name) != "type")
+            if (!currentIs("type"))
+            {
+                std::string got = lexer.current().type == Lexeme::Name ? lexer.current().name : lexer.current().toString();
                 return reportStatError(
-                    lexer.current().location, {}, {}, "Expected `type` keyword after `extern`, but got %s instead", lexer.current().name
+                    lexer.current().location, {}, {}, "Expected `type` keyword after `extern`, but got %s instead", got.c_str()
                 );
+            }
         }
 
         Location classLocation = lexer.current().location;
@@ -6376,7 +6386,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
         std::optional<Location> superNameLocation = std::nullopt;
         std::optional<Location> extendsLocation = std::nullopt;
 
-        if (AstName(lexer.current().name) == "extends")
+        if (currentIs("extends"))
         {
             extendsLocation = lexer.current().location;
             nextLexeme();
@@ -6391,7 +6401,7 @@ AstStat* Parser::parseDeclaration(const Location& start, const AstArray<AstAttr*
         std::optional<Location> withLocation;
         if (isExtern)
         {
-            bool withKeyword = AstName(lexer.current().name) == "with" && (!FFlag::LuwuDeclareStatements || lexer.lookahead().type != ':');
+            bool withKeyword = currentIs("with") && (!FFlag::LuwuDeclareStatements || lexer.lookahead().type != ':');
             if (withKeyword)
             {
                 withLocation = lexer.current().location;
