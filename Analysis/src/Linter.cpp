@@ -2534,9 +2534,9 @@ private:
     static const LuwuStringDeprecation* findLuwuStringDeprecation(const char* name)
     {
         static const LuwuStringDeprecation deprecations[] = {
-            {"lower", "Consider 'lowercase': 'lower' only changes the letters A to Z"},
-            {"upper", "Consider 'uppercase': 'upper' only changes the letters a to z"},
-            {"reverse", "Consider 'utf8.reverse': 'string.reverse' reverses bytes and breaks characters longer than one byte"},
+            {"lower", "Consider using 'lowercase' or 'casefold' to handle all Unicode text: 'lower' only handles ASCII letters A to Z"},
+            {"upper", "Consider using 'uppercase' or 'casefold' to handle all Unicode text: 'upper' only handles ASCII letters a to z"},
+            {"reverse", "Consider 'utf8.reverse': 'string.reverse' only reverses the bytes in a string and mangles non-ASCII text"},
         };
         for (const LuwuStringDeprecation& deprecation : deprecations)
         {
@@ -2593,7 +2593,7 @@ private:
             *context,
             LintWarning::Code_DeprecatedApi,
             node->location,
-            "Consider 'casefold' on both sides to compare text without case; '%s' only changes the letters %s",
+            "Consider 'casefold' on both sides to compare text without case; '%s' only handles ASCII letters %s",
             left->index.value,
             left->index == "lower" ? "A to Z" : "a to z"
         );
