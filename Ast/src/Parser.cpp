@@ -11338,8 +11338,8 @@ AstStat* Parser::parseOrLeaveStatement(AstExpr* expr, size_t errorsBeforeStateme
                 guard = withoutGroups(guard->right)->as<AstExprBinary>();
             const char* introducer = guard->op == AstExprBinary::And ? "and" : "or";
 
-            // the shorthand's body is its one statement
-            if (asLeave(guard->right)->body->body.data[0]->is<AstStatGive>())
+            // the shorthand's body is its one statement (a `do` still being typed has none)
+            if (asLeave(guard->right)->body->body.size == 0 || asLeave(guard->right)->body->body.data[0]->is<AstStatGive>())
             {
                 reportExtraGiveValues();
             }

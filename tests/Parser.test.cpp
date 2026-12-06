@@ -11058,6 +11058,18 @@ TEST_CASE_FIXTURE(Fixture, "or_give_and_and_give_give_from_the_enclosing_do_expr
     CHECK_EQ(missing.errors[0].getMessage(), "Expected a value after 'give'");
 }
 
+TEST_CASE_FIXTURE(Fixture, "a_comma_after_an_empty_leaving_do_is_an_error")
+{
+    ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};
+
+    // `x and do` while its body is still being typed
+    for (const char* source : {"local x = 1\nx and do,\n", "local x = 1\nx or do, 2\n", "local x = 1\nx or y and do, 2\n"})
+    {
+        ParseResult result = tryParse(source);
+        CHECK_FALSE(result.errors.empty());
+    }
+}
+
 // `x or continue` is the shorthand in a loop of a module that never uses `continue` as a name; anywhere else it keeps
 // Luau's meaning, a read of the variable
 TEST_CASE_FIXTURE(Fixture, "or_continue_is_the_shorthand_unless_the_module_names_continue")
