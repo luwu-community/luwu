@@ -4063,6 +4063,58 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_implements_refines_to_class_values_of_c
     CHECK_EQ("NeedsCounter", toString(requireTypeAtPosition({26, 33})));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a parameter typed with a generic trait infers the trait's type argument from an
+// argument that implements an instantiation of it: an object, an object of a generic class, and the value of a class
+// whose trait describes class values
+TEST_CASE_FIXTURE(ClassesFixture, "generic_trait_arguments_are_inferred_from_implementers")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Rule<T>
+        end
+        trait Named<T> needs Rule<T>
+        end
+        class Call implements Rule<Call>
+        end
+        class Finder<T>() implements Rule<T>
+        end
+        class Label implements Named<Label>
+        end
+        trait Counter<T>
+            count = 0
+        end
+        class Counted implements Counter<Counted>
+        end
+
+        local function find<T>(rule: Rule<T>, ...: Rule<T>): T
+            return nil :: any
+        end
+        local function count<T>(counter: Counter<T>): T
+            return nil :: any
+        end
+
+        local f: Finder<Call> = Finder()
+        local byobject = find(Call())
+        local bygeneric = find(f)
+        local byclass = find(Call)
+        local mixed = find(Call, f)
+        local throughneeds = find(Label)
+        local refused = count(Counted)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ("Call", toString(requireType("byobject")));
+    CHECK_EQ("Call", toString(requireType("bygeneric")));
+    CHECK_EQ("Call", toString(requireType("byclass")));
+    CHECK_EQ("Call", toString(requireType("mixed")));
+    CHECK_EQ("Label", toString(requireType("throughneeds")));
+}
+
 // Luwu Traits (rfcs/classes/traits.md): with no specific trait known, a value that passes `class.implements` is still
 // what it was (an object), not an error type that silences everything after
 TEST_CASE_FIXTURE(ClassesFixture, "class_implements_with_any_trait_keeps_the_value")

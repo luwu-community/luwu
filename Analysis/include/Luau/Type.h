@@ -1474,6 +1474,9 @@ bool isSubclass(const ExternType* cls, const ExternType* parent);
 // Luwu Traits (rfcs/classes/traits.md): a trait, or an intersection of traits. Two of these may share instances even when neither is a subtype
 // of the other, unlike two classes, which are final.
 bool isTraitLike(const ExternType* ty);
+// Luwu Traits (rfcs/classes/traits.md): whether implementing classes' values implement the trait `trait` too: neither it
+// nor a trait it needs has a member that needs an object (TraitInfo::needsObject)
+bool traitDescribesClassValues(const ExternType* trait);
 
 // Luwu Traits (rfcs/classes/traits.md): a member of a class or trait type: a field or function on the type itself, or a
 // function in its metatable
