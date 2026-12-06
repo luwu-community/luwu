@@ -102,6 +102,8 @@ LuauClass* luaR_newclass(
     classdef->fromtraitsby = NULL;
     classdef->traitcopies = LUAR_TRAITCOPIES_PENDING;
     classdef->needsobject = false;
+    classdef->needed = NULL;
+    classdef->notontraits = false;
     classdef->traitspending = false;
     classdef->numberofownmembers = numberofinstancemembers;
     classdef->traits = NULL;
@@ -2053,6 +2055,25 @@ static bool luaR_traitneedsobject(const LuauClass* trait)
     return false;
 }
 
+// Whether one of `trait`'s members doesn't reach the value of a trait that needs it: a member placed anywhere but
+// `inherit(traits)` (`own` members are the trait's alone), or a method taking `self`
+static bool luaR_traitnotontraits(const LuauClass* trait)
+{
+    for (uint32_t off = 0; off < trait->numberofallmembers; off++)
+    {
+        uint16_t flags = trait->memberflags[off];
+        bool reachesothers = (flags & (LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS | LBC_CLASSMEMBER_TRAITS)) != 0;
+        if (!trait->offsettomember[off] || !reachesothers)
+            continue;
+
+        bool isfield = off < trait->numberofinstancemembers || (flags & LBC_CLASSMEMBER_FIELD);
+        bool takesself = !isfield && (flags & LBC_CLASSMEMBER_TAKESSELF);
+        if (!(flags & LBC_CLASSMEMBER_TRAITS) || takesself)
+            return true;
+    }
+    return false;
+}
+
 void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
 {
     LUAU_ASSERT(trait->istrait);
@@ -2072,10 +2093,19 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
     luaR_checkownexpectations(L, hvalue(L->base + first - 2), trait);
 
     bool needsobject = luaR_traitneedsobject(trait);
+    bool notontraits = luaR_traitnotontraits(trait);
+    if (numtraits > 1)
+    {
+        trait->needed = luaH_new(L, 0, numtraits - 1);
+        luaC_objbarrier(L, trait, trait->needed);
+    }
     for (int i = 1; i < numtraits; i++)
     {
         LuauClass* needed = classvalue(L->base + first + i);
         needsobject = needsobject || luaR_traitneedsobject(needed);
+        notontraits = notontraits || luaR_traitnotontraits(needed);
+        TValue* slot = luaH_set(L, trait->needed, L->base + first + i);
+        setbvalue(slot, 1);
 
         // A static member's value is in its slot. A field of each object (`inherit(objects & traits)`) gives the copy its
         // constant default: the compiler refuses a computed one.
@@ -2144,6 +2174,7 @@ void luaR_resolvetraitcopies(lua_State* L, LuauClass* trait)
 
     L->top = restorestack(L, oldtop);
     trait->needsobject = needsobject;
+    trait->notontraits = notontraits;
     trait->traitcopies = LUAR_TRAITCOPIES_RESOLVED;
 }
 
@@ -3930,13 +3961,25 @@ bool luaR_nexttraitinit(lua_State* L, StkId state, StkId frame, int nargs)
     return false;
 }
 
-bool luaR_classvalueimplements(lua_State* L, const LuauClass* classdef, LuauClass* trait)
+bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass* trait)
 {
-    if (classdef->istrait || !luaR_implements(classdef, trait))
+    if (!classdef->istrait)
+    {
+        if (!luaR_implements(classdef, trait))
+            return false;
+        luaR_resolvetraitcopies(L, trait);
+        return trait->traitcopies == LUAR_TRAITCOPIES_RESOLVED && !trait->needsobject;
+    }
+
+    luaR_resolvetraitcopies(L, classdef);
+    TValue key;
+    setclassvalue(L, &key, trait);
+    bool needs = classdef->needed && !ttisnil(luaH_get(classdef->needed, &key));
+    if (!needs)
         return false;
 
     luaR_resolvetraitcopies(L, trait);
-    return trait->traitcopies == LUAR_TRAITCOPIES_RESOLVED && !trait->needsobject;
+    return trait->traitcopies == LUAR_TRAITCOPIES_RESOLVED && !trait->notontraits;
 }
 
 bool luaR_implements(const LuauClass* classdef, const LuauClass* trait)
