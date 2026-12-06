@@ -64,18 +64,29 @@ class type Document
     public const root: Block
     --- empty in an `Ok` document
     public const errors: { SyntaxError }
-    --- the chunk's source text as it was parsed
-    public function source(self): string
-    --- The source with every change made to the tree. Code you didn't change prints exactly as written, comments
-    --- included. New nodes come from `ast.expr(source)` or `ast.parse(source)`.
+    --- the text the tree was parsed from: what `ast.parse` was given, or what the last `update` printed
+    public const original: string
+    --- The code as it is now, with every change made to the tree. Code you didn't change comes back exactly as
+    --- written, comments included. New nodes come from `ast.expr(source)` or `ast.parse(source)`.
     ---
     --- ```luwu
     --- for call in doc:query(ast.Call:to(doc:requires("@std/fs"):join("readfile"))) do
     ---     call.callee = ast.expr("fs.readtext"):expect("parses")
     --- end
-    --- print(doc:print())
+    --- print(doc:source())
     --- ```
-    public function print(self): string
+    public function source(self): string
+    --- Reparses the code as it is now and moves every node onto the new parse, keeping the same objects. Call it after
+    --- editing and before reading anything that describes the code's text or meaning: `location`, `original`, `path`,
+    --- `uses`, `assignments`, `declaration`, `constant`, comments and queries all still describe the code as it was
+    --- parsed until then.
+    ---
+    --- ```luwu
+    --- body:insert(1, ast.parse("local debug = false"):expect("parses").root.body:at(1))
+    --- doc:update()
+    --- print(call:location().line) -- one line further down than before
+    --- ```
+    public function update(self)
     --- Every node in the document that one of the rules finds, in tree order. A rule is a node class or trait
     --- (`ast.Call`, `ast.Expr`), a Path, or a rule `ast.Call:to(path)` or `ast.Table:with(name)` makes.
     ---
@@ -218,14 +229,17 @@ end
 trait type Node needs Rule<Node>
     --- nil when nothing is written above the node or after it on its last line
     public comments: Comments?
-    --- where the node starts and ends
+    --- Where the node starts and ends in the text it was parsed from (`doc.original`). After editing, call
+    --- `doc:update()` to get its place in the code as it is now.
     public function location(self): (Location, Location)
     --- the node whose field or list holds this one
     public function parent(self): Node?
     --- the list holding this node and its position there, or nil when a field holds it
     public function siblings(self): (NodeList<Node>?, number?)
-    --- the node's text as written in the source
+    --- the node's code as it is now, with every change made to it
     public function source(self): string
+    --- the node's text as it was parsed
+    public function original(self): string
     --- the tree under the node in constructor form
     public function inspect(self): string
     --- Every node under this one that one of the rules finds, in tree order. The node itself isn't included.
@@ -1200,8 +1214,6 @@ declare ast: {
     --- const call = ast.expr("print(1)"):expect("parses")
     --- ```
     expr: (source: string) -> Result<Expr, Fragment<Expr>>,
-    --- The node's source with every change made to it, like `Document:print` for one node
-    print: (node: Node) -> string,
     NodeList: class<NodeList>,
     Document: class<Document>,
     Comment: class<Comment>,

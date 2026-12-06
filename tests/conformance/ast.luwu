@@ -349,7 +349,7 @@ if name == "Nyla" then
 end
 ]]
     const doc = ast.parse(text):expect("parses")
-    assert(doc:print() == text)
+    assert(doc:source() == text)
 
     -- a renamed identifier and changed literals
     const greeting = doc.root.body:at(2)
@@ -357,7 +357,7 @@ end
     const meow = doc.root.body:at(3).body.body:at(1)
     meow.args:at(1).value = "purr"
     meow.args:at(2).value = 2
-    assert(doc:print() == [[
+    assert(doc:source() == [[
 -- greet the user
 local name = "Nyla" -- the cat
 print(pet, string.upper(name))
@@ -371,7 +371,7 @@ end
     const body = doc.root.body
     body:insert(2, ast.parse("warn(\"hi\")"):expect("parses").root.body:at(1))
     body:at(4).body.body:pushback(ast.parse("print(\"done\")"):expect("parses").root.body:at(1))
-    assert(doc:print() == [[
+    assert(doc:source() == [[
 -- greet the user
 local name = "Nyla" -- the cat
 warn("hi")
@@ -384,7 +384,7 @@ end
 
     -- a removed statement takes its line with it
     body:remove(3)
-    assert(doc:print() == [[
+    assert(doc:source() == [[
 -- greet the user
 local name = "Nyla" -- the cat
 warn("hi")
@@ -399,14 +399,14 @@ end
     const args = callargs.root.body:at(1).args
     args:remove(2)
     args:pushback(ast.expr("d"):expect("parses"))
-    assert(callargs:print() == "f(a, c, d)")
+    assert(callargs:source() == "f(a, c, d)")
 
     -- a node made with a constructor can't be printed yet
     meow.args:pushback(ast.Identifier { name = "x" })
-    const printed, message = pcall(doc.print, doc)
+    const printed, message = pcall(doc.source, doc)
     assert(not printed and string.find(tostring(message), "create new nodes with ast.expr(source) instead", 1, true))
 
-    assert(ast.print(ast.expr("a  +  b"):expect("parses")) == "a  +  b")
+    assert(ast.expr("a  +  b"):expect("parses"):source() == "a  +  b")
 end
 -- printing keywords and renamed bindings: `local` and `const` on declarations and local functions
 do
@@ -426,7 +426,7 @@ print(count)
     for use in renamed:uses() do
         use.name = "total"
     end
-    assert(doc:print() == [[
+    assert(doc:source() == [[
 const total = 1
 local limit = 2
 const function step() end
@@ -435,7 +435,7 @@ print(total)
 ]])
 
     body:at(4).isconst = false
-    const printed, message = pcall(doc.print, doc)
+    const printed, message = pcall(doc.source, doc)
     assert(not printed and string.find(tostring(message), "always const", 1, true))
 end
 -- printing changed fields: each is written where the schema says its token is
@@ -444,14 +444,14 @@ do
     local function printed(source, change)
         const doc = ast.parse(source):expect("parses")
         change(doc)
-        return doc:print()
+        return doc:source()
     end
 
     -- the message printing raises after `change`
     local function refused(source, change)
         const doc = ast.parse(source):expect("parses")
         change(doc)
-        const ok, message = pcall(doc.print, doc)
+        const ok, message = pcall(doc.source, doc)
         assert(not ok)
         return tostring(message)
     end
@@ -647,5 +647,35 @@ end]])
     assert(printed("local x = y", function(doc)
         first(doc, ast.Binding).isconst = true
     end) == "local x = y")
+end
+-- source() is the code as it is now and original() what was parsed; update() reparses so locations, uses and paths
+-- describe the current code, keeping the same objects
+do
+    const text = "local x = 1\nprint(x)\n"
+    const doc = ast.parse(text):expect("parses")
+    const call = doc.root.body:at(2)
+    const binding = doc.root.body:at(1).bindings:at(1)
+    doc.root.body:insert(1, ast.parse("-- first\nwarn(\"hi\")"):expect("parses").root.body:at(1))
+    binding.name = "y"
+    for use in binding:uses() do
+        use.name = "y"
+    end
+
+    assert(doc.original == text and doc:source() == "warn(\"hi\")\nlocal y = 1\nprint(y)\n")
+    assert(call:original() == "print(x)" and call:source() == "print(y)")
+    assert(call:location().line == 2)
+
+    doc:update()
+    assert(doc.original == doc:source() and doc.original == "warn(\"hi\")\nlocal y = 1\nprint(y)\n")
+    assert(call:location().line == 3 and call:original() == "print(y)")
+    assert(doc.root.body:at(3) == call and doc.root.body:at(2).bindings:at(1) == binding)
+    assert(#binding:uses():all() == 1 and binding:uses():next() == call.args:at(1))
+    assert(binding:path() and tostring(binding:path()) == "y")
+
+    -- edits after an update print against the updated text
+    call.args:at(1).name = "z"
+    assert(doc:source() == "warn(\"hi\")\nlocal y = 1\nprint(z)\n")
+    doc:update()
+    assert(doc.original == "warn(\"hi\")\nlocal y = 1\nprint(z)\n")
 end
 return "OK"

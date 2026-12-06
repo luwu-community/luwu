@@ -101,6 +101,11 @@ struct DocumentState
     // The origins that are syntax tree nodes, the only ones methods may turn back into an AstNode
     std::unordered_set<const void*> nodes;
 
+    // the parses `Document:update` replaced: removed nodes and lists still read their C++ nodes, so they live as long
+    // as this one
+    std::vector<DocumentState*> retired;
+
+    ~DocumentState();
     void retain();
     void release();
 };

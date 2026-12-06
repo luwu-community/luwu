@@ -834,7 +834,7 @@ const NodeClassInfo kNodeClasses[] = {
 const int kNodeClassCount = 107;
 
 static const ClassId kNodeNeeds[] = {kTrait_Rule};
-static const char* const kNodeMethods[] = {"location", "parent", "siblings", "source", "inspect", "query", "__tostring"};
+static const char* const kNodeMethods[] = {"location", "parent", "siblings", "source", "original", "inspect", "query", "__tostring"};
 static const ClassId kExprNeeds[] = {kTrait_Node};
 static const char* const kExprMethods[] = {"path", "constant", "module"};
 static const ClassId kStatNeeds[] = {kTrait_Node};
@@ -857,7 +857,7 @@ static const ClassId kSignatureNeeds[] = {kTrait_Expectation};
 
 const NodeTraitInfo kNodeTraits[] = {
     {"Rule", NULL, 0, NULL, 0},
-    {"Node", kNodeNeeds, 1, kNodeMethods, 7},
+    {"Node", kNodeNeeds, 1, kNodeMethods, 8},
     {"Expr", kExprNeeds, 1, kExprMethods, 3},
     {"Stat", kStatNeeds, 1, kStatMethods, 2},
     {"Type", kTypeNeeds, 1, NULL, 0},
