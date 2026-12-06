@@ -2807,24 +2807,8 @@ static bool isAnyClassOrTraitValue(NotNull<BuiltinTypes> builtinTypes, TypeId ty
 static std::optional<TypeId> classValuesImplementing(TypeId traitObject)
 {
     const ExternType* etv = get<ExternType>(follow(traitObject));
-    if (!etv || !etv->traitInfo || !etv->traitInfo->implementorClass)
+    if (!etv || !etv->traitInfo || !etv->traitInfo->implementorClass || !traitDescribesClassValues(etv))
         return std::nullopt;
-
-    // `needs` can't form a cycle, but a type can be cyclic while it's being built
-    std::vector<TypeId> queue{follow(traitObject)};
-    std::set<TypeId> seen{follow(traitObject)};
-    for (size_t i = 0; i < queue.size(); ++i)
-    {
-        const ExternType* trait = get<ExternType>(queue[i]);
-        if (!trait || !trait->traitInfo || trait->traitInfo->needsObject)
-            return std::nullopt;
-
-        for (TypeId needed : trait->implementedTraits)
-        {
-            if (seen.insert(follow(needed)).second)
-                queue.push_back(follow(needed));
-        }
-    }
     return etv->traitInfo->implementorClass;
 }
 
