@@ -25,6 +25,11 @@ static uint8_t textstate(TString* ts)
     return state;
 }
 
+uint8_t luaU_textstate(TString* ts)
+{
+    return textstate(ts);
+}
+
 // Argument `arg` as a string; luaL_checklstring converts a number to one in place.
 static TString* checkstring(lua_State* L, int arg, size_t* length)
 {
