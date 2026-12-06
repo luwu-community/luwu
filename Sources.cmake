@@ -771,6 +771,8 @@ if(TARGET Luwu.AstLib)
     AstLib/src/AstNodes.gen.cpp
     AstLib/src/AstShapes.h
     AstLib/src/AstShapes.cpp
+    AstLib/src/AstWrites.h
+    AstLib/src/AstWrites.cpp
     AstLib/src/AstMethods.cpp)
 endif()
 

@@ -18,7 +18,13 @@ return {
                 "exits(self): { Exit }",
             },
             sources = {
-                { cpp = "AstExprDo", when = "!node->shorthand && !node->fromPattern", set = { body = "node->body" } },
+                {
+                    cpp = "AstExprDo",
+                    when = "!node->shorthand && !node->fromPattern",
+                    set = { body = "node->body" },
+                    -- its block runs to the next token, which can be past the `give`
+                    location = "Location(node->location, node->body->location)",
+                },
             },
         },
         {
@@ -28,7 +34,22 @@ return {
             fields = {
                 { name = "value", type = "Expr" },
                 { name = "key", type = "Expr?", doc = "the `[k]` of `give [k] = v`" },
-                { name = "op", type = "BinaryOp?", doc = "the operator of `give [k] += v`" },
+                {
+                    name = "op",
+                    type = "BinaryOp?",
+                    spell = {
+                        ["nil"] = "=",
+                        add = "+=",
+                        sub = "-=",
+                        mul = "*=",
+                        div = "/=",
+                        idiv = "//=",
+                        mod = "%=",
+                        pow = "^=",
+                        concat = "..=",
+                    },
+                    doc = "the operator of `give [k] += v`",
+                },
             },
             sources = {
                 {
@@ -37,6 +58,9 @@ return {
                         value = "node->item ? node->item->value : node->value",
                         key = "node->item ? node->item->key : nullptr",
                         op = "@giveop(node->item)",
+                    },
+                    write = {
+                        op = { at = "itemoperator(state, node->item)", absent = "only `give [key] = value` has an operator to change" },
                     },
                 },
             },
@@ -78,7 +102,7 @@ return {
             implements = { "Guarded" },
             doc = "`case first is \"a\" when n > 2 then ...`, `when n == 1 then ...` or `else ...` in a statement",
             fields = {
-                { name = "kind", type = "MatchArmKind" },
+                { name = "kind", type = "MatchArmKind", readonly = true },
                 { name = "pattern", type = "Pattern?", doc = "`case is A | B`, and the name in `case n`; nil for `when` and `else` arms" },
                 { name = "conditions", type = "NodeList<Condition>?" },
                 { name = "body", type = "Block" },
@@ -102,7 +126,7 @@ return {
             implements = { "Guarded" },
             doc = "`case first is \"a\" when n > 2 then v`, `when n == 1 then v` or `else v` in an expression",
             fields = {
-                { name = "kind", type = "MatchArmKind" },
+                { name = "kind", type = "MatchArmKind", readonly = true },
                 { name = "pattern", type = "Pattern?", doc = "`case is A | B`, and the name in `case n`; nil for `when` and `else` arms" },
                 { name = "conditions", type = "NodeList<Condition>?" },
                 { name = "value", type = "Expr" },
@@ -128,7 +152,7 @@ return {
             fields = {
                 { name = "value", type = "Expr" },
                 { name = "pattern", type = "Pattern" },
-                { name = "negated", type = "boolean" },
+                { name = "negated", type = "boolean", spell = { ["true"] = "is not", ["false"] = "is" } },
             },
             sources = {
                 {
@@ -139,6 +163,7 @@ return {
                         pattern = "@ispattern(node, node->subject, node->alternatives)",
                         negated = "node->negated",
                     },
+                    write = { negated = "node->keywordLocation" },
                 },
             },
         },
@@ -149,7 +174,7 @@ return {
             fields = {
                 { name = "value", type = "Expr" },
                 { name = "traits", type = "NodeList<Expr>" },
-                { name = "negated", type = "boolean" },
+                { name = "negated", type = "boolean", readonly = true, doc = "always false: no syntax negates `implements`" },
             },
             sources = {
                 {
@@ -170,7 +195,7 @@ return {
             fields = {
                 { name = "binding", type = "Binding?", doc = "the name the matched value is bound to: `user` in `user is \"guest\"`" },
                 { name = "of", type = "Expr?", doc = "the class: `Cat` in `Cat(name)`, `geometry.Point` in `geometry.Point { x }`" },
-                { name = "tag", type = "string?", doc = "a primitive tag: `string`, `vec`" },
+                { name = "tag", type = "string?", spell = "name", doc = "a primitive tag: `string`, `vec`" },
                 { name = "positions", type = "NodeList<Pattern>?", doc = "the parts read by position: `Cat(name, age)`, `.(a, b)`" },
                 { name = "keyed", type = "NodeList<DestructuringPattern>?", doc = "the parts read by key: `Pod { x, y }`" },
                 { name = "rest", type = "boolean", doc = "`..` after the parts" },
@@ -179,15 +204,37 @@ return {
                 { name = "either", type = "NodeList<Pattern>?", doc = "the alternatives of `A | B`" },
                 { name = "traits", type = "NodeList<Expr>?", doc = "the traits of `case x implements A | B`" },
             },
+            writes = {
+                {
+                    cpp = "AstPatternAlternative",
+                    write = {
+                        tag = {
+                            at = "node->kind == AstPatternAlternative::Tag ? std::optional<Location>(node->location) : std::nullopt",
+                            absent = "only a tag pattern (`is string`) has a tag to change",
+                        },
+                    },
+                },
+            },
         },
         {
             name = "DestructuringPattern",
             implements = { "Node" },
             doc = "`x`, `x as name` or `x is P` inside `Pod { ... }`",
             fields = {
-                { name = "name", type = "string?", doc = "the key's name; nil for `[key] as name`" },
+                {
+                    name = "name",
+                    type = "string?",
+                    spell = "@destructurekey",
+                    doc = "the key's name; nil for `[key] as name`. Renaming `x` in `Pod { x }` keeps its binding: `Pod { y as x }`.",
+                },
                 { name = "key", type = "Expr?", doc = "the `[key]` of `[key] as name`" },
                 { name = "pattern", type = "Pattern" },
+            },
+            writes = {
+                { cpp = "AstDestructureField", write = { name = {
+                            at = "node->key.value ? std::optional<Location>(node->keyLocation) : std::nullopt",
+                            absent = "naming an entry that has no name isn't supported yet",
+                        } } },
             },
         },
         {
@@ -224,12 +271,32 @@ return {
             fields = {
                 { name = "key", type = "Expr?" },
                 { name = "value", type = "Expr", doc = "a DoExpr for a `do` item" },
-                { name = "op", type = "BinaryOp?", doc = "the operator of `give [k] += v`" },
+                {
+                    name = "op",
+                    type = "BinaryOp?",
+                    spell = {
+                        ["nil"] = "=",
+                        add = "+=",
+                        sub = "-=",
+                        mul = "*=",
+                        div = "/=",
+                        idiv = "//=",
+                        mod = "%=",
+                        pow = "^=",
+                        concat = "..=",
+                    },
+                    doc = "the operator of `give [k] += v`",
+                },
             },
             sources = {
                 {
                     cpp = "AstStatComprehensionItem",
                     set = { key = "node->key", value = "node->value", op = "node->accumulate" },
+                    -- a `do` item's DoExpr runs to the `}`
+                    location = "node->value && node->value->is<AstExprDo>() ? Location(node->location, node->value->as<AstExprDo>()->body->location) : node->location",
+                    write = {
+                        op = { at = "itemoperator(state, node)", absent = "only a `give [key] = value` item has an operator to change" },
+                    },
                 },
             },
         },

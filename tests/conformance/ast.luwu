@@ -438,4 +438,214 @@ print(total)
     const printed, message = pcall(doc.print, doc)
     assert(not printed and string.find(tostring(message), "always const", 1, true))
 end
+-- printing changed fields: each is written where the schema says its token is
+do
+    -- prints `source` after `change` edits its document
+    local function printed(source, change)
+        const doc = ast.parse(source):expect("parses")
+        change(doc)
+        return doc:print()
+    end
+
+    -- the message printing raises after `change`
+    local function refused(source, change)
+        const doc = ast.parse(source):expect("parses")
+        change(doc)
+        const ok, message = pcall(doc.print, doc)
+        assert(not ok)
+        return tostring(message)
+    end
+
+    local function first(doc, kind)
+        return doc:query(kind):next()
+    end
+
+    -- names, renamed in place
+    assert(printed("print(t.name, t:fetch())\nlocal x: mod.Point = p", function(doc)
+        first(doc, ast.Property).name = "label"
+        first(doc, ast.MethodCall).method = "load"
+        const reference = first(doc, ast.TypeReference)
+        reference.name = "Vec"
+        reference.module.name = "geometry"
+    end) == "print(t.label, t:load())\nlocal x: geometry.Vec = p")
+    assert(printed("@native\nlocal function f<T, U...>(a: T) end", function(doc)
+        first(doc, ast.Attribute).name = "checked"
+        const generics = doc:query(ast.Generic):all()
+        generics[1].name = "V"
+        generics[1].ispack = true
+        generics[2].ispack = false
+    end) == "@checked\nlocal function f<V..., U>(a: T) end")
+    assert(string.find(refused("print(t.name)", function(doc)
+        first(doc, ast.Property).name = "end"
+    end), "is a keyword", 1, true))
+    assert(string.find(refused("print(t.name)", function(doc)
+        first(doc, ast.Property).name = "two words"
+    end), "isn't a name", 1, true))
+
+    -- a destructured key and its binding share `x` in `.{ x }`, so renaming either one writes `key as binding`
+    assert(printed("const .{ x, y } = t\nprint(x)", function(doc)
+        const binding = first(doc, ast.Binding)
+        binding.name = "z"
+        for use in binding:uses() do
+            use.name = "z"
+        end
+        doc:query(ast.DestructureEntry):all()[2].name = "w"
+    end) == "const .{ x as z, w as y } = t\nprint(z)")
+
+    -- literals: strings keep their quotes unless `quotestyle` changes, numbers get a canonical spelling
+    assert(printed("local a, b, c = 'hi', \"x\", 0x10", function(doc)
+        const strings = doc:query(ast.String):all()
+        strings[1].value = "it's"
+        strings[2].value = "]]"
+        strings[2].quotestyle = "long"
+        first(doc, ast.Number).value = 2.5
+    end) == "local a, b, c = 'it\\'s', [=[]]]=], 2.5")
+    assert(printed("local n = x-1\nlocal b = true", function(doc)
+        first(doc, ast.Number).value = -1
+        first(doc, ast.Boolean).value = false
+    end) == "local n = x- -1\nlocal b = false")
+    assert(printed("local a, b, c = 7int, 7int, 7int", function(doc)
+        const integers = doc:query(ast.Integer):all()
+        integers[1].value = 9
+        integers[2].mode = "u8"
+        integers[3].text = "0x10i64"
+    end) == "local a, b, c = 9int, 7u8, 0x10i64")
+
+    -- operators
+    assert(printed("local a = x + y\nlocal b = not x\nx += 1", function(doc)
+        first(doc, ast.Binary).op = "and"
+        first(doc, ast.Unary).op = "unm"
+        first(doc, ast.CompoundAssignment).op = "concat"
+    end) == "local a = x and y\nlocal b = -x\nx ..= 1")
+    assert(string.find(refused("x += 1", function(doc)
+        first(doc, ast.CompoundAssignment).op = "eq"
+    end), "can't write 'eq' here", 1, true))
+    assert(printed("local t = { for k, v in pairs(x) give [k] = v }\nlocal u = { for k, v in x do give [k] += v }", function(doc)
+        first(doc, ast.ComprehensionItem).op = "add"
+        first(doc, ast.Give).op = nil
+    end) == "local t = { for k, v in pairs(x) give [k] += v }\nlocal u = { for k, v in x do give [k] = v }")
+    assert(printed("local a = x is not 1\nlocal b = x is string", function(doc)
+        const tests = doc:query(ast.Is):all()
+        tests[1].negated = false
+        tests[2].negated = true
+        doc:query(ast.Pattern):all()[2].tag = "number"
+    end) == "local a = x is 1\nlocal b = x is not number")
+
+    -- keywords: `export`, `local` and `const`, added and removed, sharing one token where they're spelled together
+    assert(printed("local a = 1\nconst b = 2\nexport c = 3\ntype T = number\nexport type U = T", function(doc)
+        const body = doc.root.body
+        body:at(1).isexported = true
+        body:at(1).isconst = true
+        body:at(2).isexported = true
+        body:at(3).isexported = false
+        body:at(4).isexported = true
+        body:at(5).isexported = false
+    end) == "export a = 1\nexport b = 2\nconst c = 3\nexport type T = number\ntype U = T")
+    assert(string.find(refused("local a = 1", function(doc)
+        doc.root.body:at(1).isexported = true
+    end), "always const", 1, true))
+
+    -- access specifiers and member modifiers, which go in the order the parser asks for
+    assert(printed([[
+class Point(public x: number, private const y: number)
+    public name: string
+    private const id = 1
+    public function get(self) return self.x end
+end]], function(doc)
+        const point = first(doc, ast.Class)
+        point.isexported = true
+        point.constructoraccess = "private"
+        point.params:at(1).isconst = true
+        point.params:at(2).access = "default"
+        point.params:at(2).isconst = false
+        const members = point.members
+        members:at(1).access = "private"
+        members:at(1).isconst = true
+        members:at(1).name = "label"
+        members:at(2).access = "default"
+        members:at(2).isconst = false
+        members:at(3).name = "fetch"
+    end) == [[
+export class Point private (public const x: number, y: number)
+    private const label: string
+    id = 1
+    public function fetch(self) return self.x end
+end]])
+    assert(printed([[
+trait Shape
+    expect function area?(self): number
+    function name(self) end
+    scoped sides = 1
+end]], function(doc)
+        const members = first(doc, ast.Trait).members
+        members:at(1).isoptional = false
+        members:at(2).isfinal = true
+        members:at(2).isscoped = true
+        members:at(3).isscoped = false
+        members:at(3).isfinal = true
+    end) == [[
+trait Shape
+    expect function area(self): number
+    scoped final function name(self) end
+    final sides = 1
+end]])
+    assert(string.find(refused("class A\nend", function(doc)
+        first(doc, ast.Class).constructoraccess = "private"
+    end), "parameter list", 1, true))
+
+    -- table property syntax
+    assert(printed("local t = { a = 1, [\"b\"] = 2 }\nlocal u = .{ a, b = b }", function(doc)
+        const properties = doc:query(ast.TableProperty):all()
+        properties[1].syntax = "brackets"
+        properties[2].syntax = "name"
+        properties[3].syntax = "name"
+        properties[4].syntax = "restructured"
+    end) == "local t = { [\"a\"] = 1, b = 2 }\nlocal u = .{ a = a, b }")
+    assert(printed("local t = .{ a }", function(doc)
+        first(doc, ast.Identifier).name = "z"
+    end) == "local t = .{ a = z }")
+    assert(string.find(refused("local t = { a = a }", function(doc)
+        first(doc, ast.TableProperty).syntax = "restructured"
+    end), "only a `.{ }` table", 1, true))
+
+    -- type-level fields
+    assert(printed("type T = { a: number, read b: string, [\"c\"]: boolean }", function(doc)
+        const properties = doc:query(ast.TypeProperty):all()
+        properties[1].access = "read"
+        properties[2].access = "readwrite"
+        properties[3].name = "c2"
+    end) == "type T = { read a: number, b: string, c2: boolean }")
+    assert(printed("declare extern type E with\n    read x: number\n    y: string\nend\ntype S = 'a' | true", function(doc)
+        const properties = doc:query(ast.TypeProperty):all()
+        properties[1].access = "readwrite"
+        properties[2].access = "write"
+        const singletons = doc:query(ast.SingletonType):all()
+        singletons[1].value = "b"
+        singletons[2].value = "c"
+    end) == "declare extern type E with\n    x: number\n    write y: string\nend\ntype S = 'b' | \"c\"")
+    assert(printed("type A = { number }\ntype B = { [number]: string }\ntype C = X | Y\ntype D = X | Y?", function(doc)
+        const tables = doc:query(ast.TableType):all()
+        tables[1].isarray = false
+        tables[2].isarray = true
+        const unions = doc:query(ast.UnionType):all()
+        unions[1].isoptional = true
+        unions[2].isoptional = false
+    end) == "type A = { [number]: number }\ntype B = { string }\ntype C = X | Y?\ntype D = X | Y")
+    assert(printed("type F = (a: number) -> ()\ntype function g(t) return t end", function(doc)
+        first(doc, ast.TypeParam).name = "count"
+        const typefunction = first(doc, ast.TypeFunction)
+        typefunction.name = "h"
+        typefunction.isexported = true
+    end) == "type F = (count: number) -> ()\nexport type function h(t) return t end")
+
+    -- read-only fields describe how the source is written
+    assert(string.find(refused("const .{ x } = t", function(doc)
+        first(doc, ast.Destructure).kind = "positions"
+    end), "Destructure.kind is read-only", 1, true))
+
+    -- a Binding's `isconst` is its declaration's, which writes the keyword
+    assert(printed("local x = y", function(doc)
+        first(doc, ast.Binding).isconst = true
+    end) == "local x = y")
+end
 return "OK"

@@ -61,6 +61,27 @@ const function emit_ids(out: Text, model: schema.Schema)
     out:line()
 end
 
+--- The id of a source or a helper's `writes` entry, which the object built from it records: `kSource_Call_AstExprCall`
+const function source_id(node_class: schema.NodeClass, source: schema.Source): string
+    return `kSource_{node_class.name}_{identifier(source.cpp)}`
+end
+
+--- Each source's id, for the writes table and for helpers that build a class from a struct with a `writes` entry
+const function emit_source_ids(out: Text, model: schema.Schema)
+    out:line("enum : int")
+    out:line("{")
+    for _, node_class in model.classes do
+        for _, source in node_class.sources do
+            out:line(`    {source_id(node_class, source)},`)
+        end
+        for _, source in node_class.writes do
+            out:line(`    {source_id(node_class, source)},`)
+        end
+    end
+    out:line("};")
+    out:line()
+end
+
 --- Each field's slot, for the hand-written builders of reshaped nodes: `kSlot_Condition_test`
 const function emit_slots(out: Text, model: schema.Schema)
     out:line("enum : int")
@@ -247,7 +268,7 @@ const function emit_build(
 )
     out:line(`void {builder_name(node_class, source.cpp)}(Builder& b, {source.cpp}* node, const void* key)`)
     out:line("{")
-    out:line(`    b.begin(kClass_{node_class.name}, key, {source:locationof(tree)});`)
+    out:line(`    b.begin(kClass_{node_class.name}, key, {source:locationof(tree)}, node, {source_id(node_class, source)});`)
     for index, field in node_class.fields do
         const slot = `kFirstFieldSlot + {index - 1}`
         const value = source.set[field.name]
@@ -260,6 +281,115 @@ const function emit_build(
         end
     end
     out:line("}")
+    out:line()
+end
+
+const SPELL_KINDS: { [schema.SpellKind]: string } = {
+    Name = "SpellKind::Name",
+    Words = "SpellKind::Words",
+    Helper = "SpellKind::Helper",
+    ReadOnly = "SpellKind::ReadOnly",
+    Unprinted = "SpellKind::Unprinted",
+}
+
+const SPACINGS: { [schema.Spacing]: string } = {
+    After = "Spacing::After",
+    None = "Spacing::None",
+}
+
+--- The function that finds where `source` writes `field`: `write_Binary_AstExprBinary_op`
+const function site_function(node_class: schema.NodeClass, source: schema.Source, field: string): string
+    return `write_{node_class.name}_{identifier(source.cpp)}_{field}`
+end
+
+const function emit_site(out: Text, node_class: schema.NodeClass, source: schema.Source, field: string, site: schema.TokenSite)
+    out:line(`static WriteSite {site_function(node_class, source, field)}([[maybe_unused]] const DocumentState& state, const void* subject)`)
+    out:line("{")
+    out:line(`    [[maybe_unused]] {source.cpp}* node = static_cast<{source.cpp}*>(const_cast<void*>(subject));`)
+    out:line("    WriteSite site;")
+    out:line(`    site.token({site.at});`)
+    if site.insert then
+        out:line(`    site.insertat({site.insert});`)
+    end
+    out:line("    return site;")
+    out:line("}")
+    out:line()
+end
+
+--- The words of a field spelled with `Words`, as value and text pairs: `kWords_Binary_op`
+const function words_name(node_class: schema.NodeClass, field: schema.Field): string
+    return `kWords_{node_class.name}_{field.name}`
+end
+
+--- A row of `kFieldWrites`
+const function write_row(
+    node_class: schema.NodeClass,
+    field: schema.Field,
+    spelling: schema.Spelling,
+    source: string,
+    site: string,
+    tokensite: schema.TokenSite?
+): string
+    const slot = `kSlot_{node_class.name}_{field.name}`
+    const words = if #spelling.words > 0 then `{words_name(node_class, field)}, {#spelling.words}` else "NULL, 0"
+    const speller = if spelling.helper then `spell_{spelling.helper}` else "NULL"
+    const written: schema.Spacing = if tokensite then tokensite.spacing else "None"
+    const spacing = SPACINGS[written]
+    const absent = if tokensite and tokensite.absent then quoted(tokensite.absent) else "NULL"
+    return `    \{kClass_{node_class.name}, {slot}, {source}, {site}, {SPELL_KINDS[spelling.kind]}, {words}, {speller}, {spacing}, {absent}},`
+end
+
+--[=[
+    What printing reads to write a changed field: a function per source and field that finds the field's token in the C++
+    tree, the words each value is spelled as, and `kFieldWrites`, a row per class, field and source. A read-only or
+    unprinted field has one row for every source.
+]=]
+const function emit_writes(out: Text, model: schema.Schema)
+    const spellers: { [string]: true? } = {}
+    for _, node_class in model.classes do
+        for _, field in node_class.fields do
+            const spelling = field.spelling or continue
+            if spelling.helper and not spellers[spelling.helper] then
+                spellers[spelling.helper] = true
+                out:line(`std::string spell_{spelling.helper}(Printer& printer, LuauObject* node, const std::string& path);`)
+            end
+            if #spelling.words > 0 then
+                const entries = {
+                    for _, word in spelling.words
+                    give `{quoted(word.value)}, {quoted(word.text)}`
+                }
+                out:line(`static const char* const {words_name(node_class, field)}[] = \{{table.concat(entries, ", ")}};`)
+            end
+        end
+    end
+    out:line()
+
+    const rows = {}
+    for _, written in model:written_sources() do
+        for _, field in written.node_class.fields do
+            const site = written.source.write[field.name] or continue
+            const spelling = field.spelling or continue
+            emit_site(out, written.node_class, written.source, field.name, site)
+            const source = source_id(written.node_class, written.source)
+            const find = site_function(written.node_class, written.source, field.name)
+            table.insert(rows, write_row(written.node_class, field, spelling, source, find, site))
+        end
+    end
+    for _, node_class in model.classes do
+        for _, field in node_class.fields do
+            const spelling = field.spelling or continue
+            if spelling.kind == "ReadOnly" or spelling.kind == "Unprinted" then
+                table.insert(rows, write_row(node_class, field, spelling, "-1", "NULL", nil))
+            end
+        end
+    end
+
+    out:line("const FieldWrite kFieldWrites[] = {")
+    for _, row in rows do
+        out:line(row)
+    end
+    out:line("};")
+    out:line("const int kFieldWriteCount = int(sizeof(kFieldWrites) / sizeof(kFieldWrites[0]));")
     out:line()
 end
 
@@ -422,6 +552,7 @@ export function generate_header(model: schema.Schema, tree: clang.CppTree): stri
     out:line()
     emit_ids(out, model)
     emit_slots(out, model)
+    emit_source_ids(out, model)
     const order, by_cpp = readings(model)
     emit_declarations(out, model, tree, order)
     -- each class's builder from each source, for helpers that build one under another key
@@ -447,6 +578,7 @@ export function generate(model: schema.Schema, tree: clang.CppTree): string
     out:line()
     out:line("#include \"AstNodes.gen.h\"")
     out:line("#include \"AstShapes.h\"")
+    out:line("#include \"AstWrites.h\"")
     out:line()
     out:line("#include \"Luau/Cst.h\"")
     out:line()
@@ -472,6 +604,7 @@ export function generate(model: schema.Schema, tree: clang.CppTree): string
     end
     emit_dispatch(out, model, tree, order)
     out:line()
+    emit_writes(out, model)
     out:line(emit_query.generate(model, tree))
 
     out:line()

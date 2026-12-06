@@ -10,7 +10,7 @@ return {
             doc = "`x?`: true when `x` is ok, or a step of a chain, `a?.b`, that skips the rest of the chain when it isn't",
             fields = {
                 { name = "expr", type = "Expr" },
-                { name = "ischainstep", type = "boolean", doc = "written before the `.`, `:` or `[` of a chain step" },
+                { name = "ischainstep", type = "boolean", readonly = true, doc = "written before the `.`, `:` or `[` of a chain step" },
             },
             sources = {
                 { cpp = "AstExprOkTest", set = { expr = "node->expr" } },

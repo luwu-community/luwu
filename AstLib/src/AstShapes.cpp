@@ -2,6 +2,7 @@
 #include "AstShapes.h"
 
 #include "AstNodes.gen.h"
+#include "AstWrites.h"
 
 #include "lualib.h"
 
@@ -280,8 +281,18 @@ static void pushparam(
     if (b.reuse(&args.data[index]))
         return;
 
-    Location location = defaultValue ? Location(arg->location, defaultValue->location) : arg->location;
-    b.begin(kClass_Param, &args.data[index], location);
+    // from its access specifier or `const` to its annotation or default
+    Location location = arg->annotation ? Location(arg->location, arg->annotation->location) : arg->location;
+    if (defaultValue)
+        location = Location(arg->location, defaultValue->location);
+    if (qualifiers && qualifiers->constLocation)
+        location.begin = qualifiers->constLocation->begin;
+    if (qualifiers && qualifiers->qualifierLocation)
+        location.begin = qualifiers->qualifierLocation->begin;
+    if (qualifiers)
+        b.begin(kClass_Param, &args.data[index], location, keep(b, ClassParam{arg, qualifiers}), kSource_Param_ClassParam);
+    else
+        b.begin(kClass_Param, &args.data[index], location);
     setfield(b, kSlot_Param_binding, static_cast<const AstLocal*>(arg));
     setfield(b, kSlot_Param_default, static_cast<AstNode*>(defaultValue));
     if (qualifiers)
@@ -696,15 +707,19 @@ void errorparts(Builder& b, AstStatError* node, const AstArray<AstExpr*>& expres
 */
 
 // Builds the TypeParam for type `index` of `types`, named `name`
-static void pushtypeparam(Builder& b, const AstArray<AstType*>& types, size_t index, const AstName* name)
+static void pushtypeparam(Builder& b, const AstArray<AstType*>& types, size_t index, const AstArgumentName* name)
 {
     const void* key = &types.data[index];
     if (b.reuse(key))
         return;
 
-    b.begin(kClass_TypeParam, key, types.data[index]->location);
+    Location location = types.data[index]->location;
     if (name)
-        setfield(b, kSlot_TypeParam_name, *name);
+        b.begin(kClass_TypeParam, key, Location(name->second, location), name, kSource_TypeParam_AstArgumentName);
+    else
+        b.begin(kClass_TypeParam, key, location);
+    if (name)
+        setfield(b, kSlot_TypeParam_name, name->first);
     setfield(b, kSlot_TypeParam_annotation, static_cast<AstNode*>(types.data[index]));
 }
 
@@ -714,7 +729,7 @@ static void filltypeparams(Builder& b, const void* data, size_t)
     for (size_t i = 0; i < node->argTypes.types.size; ++i)
     {
         bool named = i < node->argNames.size && node->argNames.data[i].has_value();
-        pushtypeparam(b, node->argTypes.types, i, named ? &node->argNames.data[i]->first : nullptr);
+        pushtypeparam(b, node->argTypes.types, i, named ? &*node->argNames.data[i] : nullptr);
         b.append();
     }
 }
@@ -730,7 +745,7 @@ static void filldeclaredparams(Builder& b, const void* data, size_t)
     for (size_t i = 0; i < node->params.types.size; ++i)
     {
         bool named = i < node->paramNames.size;
-        pushtypeparam(b, node->params.types, i, named ? &node->paramNames.data[i].first : nullptr);
+        pushtypeparam(b, node->params.types, i, named ? &node->paramNames.data[i] : nullptr);
         b.append();
     }
 }
@@ -813,7 +828,7 @@ void moduleidentifier(Builder& b, AstTypeReference* node, const std::optional<As
     if (b.reuse(sidekey(node, 1)))
         return;
 
-    b.begin(kClass_Identifier, sidekey(node, 1), location.value_or(node->location));
+    b.begin(kClass_Identifier, sidekey(node, 1), location.value_or(node->location), node, kSource_Identifier_AstTypeReference);
     setfield(b, kSlot_Identifier_name, *prefix);
     pushbinding(b, local);
     b.set(kSlot_Identifier_binding);
@@ -892,7 +907,7 @@ static void pushfieldpattern(Builder& b, const AstDestructureField& field)
     if (b.reuse(key))
         return;
 
-    b.begin(kClass_DestructuringPattern, key, field.keyLocation);
+    b.begin(kClass_DestructuringPattern, key, field.keyLocation, &field, kSource_DestructuringPattern_AstDestructureField);
     setfield(b, kSlot_DestructuringPattern_name, field.key);
     setfield(b, kSlot_DestructuringPattern_key, static_cast<AstNode*>(field.keyExpr));
     pushpatternfromtarget(b, &field.target);
@@ -957,7 +972,7 @@ static void pushalternativepattern(Builder& b, const AstPatternAlternative& alte
     if (b.reuse(&alternative))
         return;
 
-    b.begin(kClass_Pattern, &alternative, alternative.location);
+    b.begin(kClass_Pattern, &alternative, alternative.location, &alternative, kSource_Pattern_AstPatternAlternative);
     setbool(b, kSlot_Pattern_rest, false);
     setalternative(b, alternative);
 }
@@ -984,8 +999,16 @@ static void filloperands(Builder& b, const void* data, size_t count)
 
 // Sets what `alternatives` test on the Pattern on top: one alternative's parts, `either` for several, `traits` for
 // `implements`
-static void setalternatives(Builder& b, const void*, const AstArray<AstPatternAlternative>& alternatives, bool implements)
+static void setalternatives(Builder& b, const void* key, const AstArray<AstPatternAlternative>& alternatives, bool implements)
 {
+    // printing writes the tag of a pattern of one alternative from that alternative
+    if (alternatives.size == 1 && !implements)
+    {
+        DocumentState::Origin& origin = b.state->origins[key];
+        origin.subject = &alternatives.data[0];
+        origin.source = kSource_Pattern_AstPatternAlternative;
+    }
+
     if (implements)
     {
         b.lazy(alternatives.data, alternatives.size, filloperands, kTrait_Expr, false);
@@ -1433,7 +1456,7 @@ static void pushproperty(Builder& b, const AstClassMember* member, const AstClas
 
     if (property.expectLocation)
     {
-        b.begin(kClass_ExpectedField, member, memberlocation(*member));
+        b.begin(kClass_ExpectedField, member, memberlocation(*member), &property, kSource_ExpectedField_AstClassProperty);
         setmemberparts<
             kSlot_ExpectedField_name,
             kSlot_ExpectedField_access,
@@ -1446,7 +1469,7 @@ static void pushproperty(Builder& b, const AstClassMember* member, const AstClas
         return;
     }
 
-    b.begin(kClass_Field, member, memberlocation(*member));
+    b.begin(kClass_Field, member, memberlocation(*member), &property, kSource_Field_AstClassProperty);
     setmemberparts<kSlot_Field_name, kSlot_Field_access, kSlot_Field_qualifier, kSlot_Field_placement, kSlot_Field_isscoped>(
         b, member, property.name, parts
     );
@@ -1510,18 +1533,18 @@ static void pushexpectedmethod(Builder& b, const AstClassMember* member, const A
     switch (receiverof(method.function))
     {
     case Receiver::None:
-        b.begin(kClass_ExpectedClassFunction, member, location);
+        b.begin(kClass_ExpectedClassFunction, member, location, &method, kSource_ExpectedClassFunction_AstClassMethod);
         setmemberparts<LUWU_MEMBER_SLOTS(ExpectedClassFunction)>(b, member, method.functionName, parts);
         setsignature<LUWU_SIGNATURE_SLOTS(ExpectedClassFunction)>(b, method);
         break;
     case Receiver::Self:
-        b.begin(kClass_ExpectedMethod, member, location);
+        b.begin(kClass_ExpectedMethod, member, location, &method, kSource_ExpectedMethod_AstClassMethod);
         setmemberparts<LUWU_MEMBER_SLOTS(ExpectedMethod)>(b, member, method.functionName, parts);
         setsignature<LUWU_SIGNATURE_SLOTS(ExpectedMethod)>(b, method);
         setfield(b, kSlot_ExpectedMethod_self, static_cast<const AstLocal*>(method.function->args.data[0]));
         break;
     case Receiver::Class:
-        b.begin(kClass_ExpectedSelfMethod, member, location);
+        b.begin(kClass_ExpectedSelfMethod, member, location, &method, kSource_ExpectedSelfMethod_AstClassMethod);
         setmemberparts<LUWU_MEMBER_SLOTS(ExpectedSelfMethod)>(b, member, method.functionName, parts);
         setsignature<LUWU_SIGNATURE_SLOTS(ExpectedSelfMethod)>(b, method);
         setfield(b, kSlot_ExpectedSelfMethod_self, static_cast<const AstLocal*>(method.function->args.data[0]));
@@ -1552,19 +1575,19 @@ static void pushmethod(Builder& b, const AstClassMember* member, const AstClassM
     switch (receiverof(method.function))
     {
     case Receiver::None:
-        b.begin(kClass_ClassFunction, member, location);
+        b.begin(kClass_ClassFunction, member, location, &method, kSource_ClassFunction_AstClassMethod);
         setmemberparts<LUWU_MEMBER_SLOTS(ClassFunction)>(b, member, method.functionName, parts);
         setfield(b, kSlot_ClassFunction_func, static_cast<AstNode*>(method.function));
         setbool(b, kSlot_ClassFunction_isfinal, method.finalLocation.has_value());
         break;
     case Receiver::Self:
-        b.begin(kClass_Method, member, location);
+        b.begin(kClass_Method, member, location, &method, kSource_Method_AstClassMethod);
         setmemberparts<LUWU_MEMBER_SLOTS(Method)>(b, member, method.functionName, parts);
         setfield(b, kSlot_Method_func, static_cast<AstNode*>(method.function));
         setbool(b, kSlot_Method_isfinal, method.finalLocation.has_value());
         break;
     case Receiver::Class:
-        b.begin(kClass_SelfMethod, member, location);
+        b.begin(kClass_SelfMethod, member, location, &method, kSource_SelfMethod_AstClassMethod);
         setmemberparts<LUWU_MEMBER_SLOTS(SelfMethod)>(b, member, method.functionName, parts);
         setfield(b, kSlot_SelfMethod_func, static_cast<AstNode*>(method.function));
         setbool(b, kSlot_SelfMethod_isfinal, method.finalLocation.has_value());

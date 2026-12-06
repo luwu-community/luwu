@@ -73,6 +73,48 @@ const RESERVED_FIELDS: { [string]: true? } = {
 ]=]
 export type FieldShape = "Node" | "List" | "Strings" | "Value"
 
+--[=[
+    How printing spells a changed field's value. Each source's `write` says where the field's token is.
+
+    - `Name`: the value as written, which has to be a name
+    - `Words`: the text `words` gives each value; "" leaves the token out
+    - `Helper`: a C++ speller in AstLibrary.cpp writes it from the node
+    - `ReadOnly`: it describes how the source is written, so changing it raises
+    - `Unprinted`: another node's field writes its token, so printing ignores it
+]=]
+export type SpellKind = "Name" | "Words" | "Helper" | "ReadOnly" | "Unprinted"
+
+--- The text a value is spelled as: `true` as `const`, `"add"` as `+`
+export class Word(
+    --- the value as a string: `true`, `nil`, `add`
+    public const value: string,
+    public const text: string
+)
+end
+
+export class Spelling(
+    public const kind: SpellKind,
+    public const words: { Word },
+    --- the C++ speller's name for `Helper`, without its `spell_` prefix
+    public const helper: string?
+)
+end
+
+--- Whether printing adds and removes a space after a token: `export type` has one (`After`), `T?` and `T...` don't (`None`)
+export type Spacing = "After" | "None"
+
+--- Where printing writes a field's token for one source, as C++ expressions over `node` and `state`
+export class TokenSite(
+    --- the token's Location or start Position, either one optional when the source can leave the token out
+    public const at: string,
+    --- the Position a left-out token is inserted at, or nil when it can't be added
+    public const insert: string?,
+    public const spacing: Spacing,
+    --- what printing says when the token is left out and can't be added
+    public const absent: string?
+)
+end
+
 export class Field(
     public const name: string,
     --- as written in the schema: `NodeList<Expr>?`
@@ -80,7 +122,9 @@ export class Field(
     public const isconst: boolean,
     public const doc: string?,
     --- a node declared elsewhere that this field only points to (`Identifier.binding`), which isn't this node's child
-    public const isreference: boolean
+    public const isreference: boolean,
+    --- how printing spells the field, or nil when it can't write it
+    public const spelling: Spelling?
 )
     --- Whether nil is allowed
     public function isoptional(self): boolean
@@ -107,7 +151,9 @@ export class Source(
     --- each field's C++ expression over `node`, or `@helper`
     public const set: { [string]: string? },
     --- a C++ expression for the node's Location, for a struct without a `location` field
-    public const location: string?
+    public const location: string?,
+    --- where printing writes each field it can change
+    public const write: { [string]: TokenSite? }
 )
     --- Every C++ expression the source gives: its condition, its location and its fields' values
     public function expressions(self): { string }
@@ -153,7 +199,9 @@ export class NodeClass(
     --- the class's own methods' signatures, after their `---` doc comment lines
     public const signatures: { string },
     --- the signatures of the functions on the class value (`to(Self, path: Path): Rule`), after their doc comment lines
-    public const classsignatures: { string }
+    public const classsignatures: { string },
+    --- the C++ structs a helper builds the class from, with no builder of their own: only their `write` is read
+    public const writes: { Source }
 )
     --- The names of the class's own methods, in order
     public function methods(self): { string }
@@ -245,6 +293,20 @@ export class Schema(
         return self:enum(field:basetype())
     end
 
+    --- Each class's sources and helper `writes` that say where printing writes a field, with the class
+    public function written_sources(self): { WrittenSource }
+        const found = {}
+        for _, node_class in self.classes do
+            for _, source in node_class.sources when next(source.write) do
+                table.insert(found, .{ node_class, source })
+            end
+            for _, source in node_class.writes do
+                table.insert(found, .{ node_class, source })
+            end
+        end
+        return found
+    end
+
     --- Every source of every class
     public function all_sources(self): { Source }
         return {
@@ -301,6 +363,12 @@ export class Schema(
     end
 end
 
+--- A source or a helper's `writes` entry, with the class it builds
+export type WrittenSource = {
+    node_class: NodeClass,
+    source: Source,
+}
+
 --- A fragment as `require` gives it. Only the parts the loader reads are typed.
 type RawFragment = {
     traits: { RawTrait }?,
@@ -325,6 +393,17 @@ type RawField = {
     const: boolean?,
     doc: string?,
     reference: boolean?,
+    --- `"name"`, `"@helper"` or each value's text
+    spell: (string | { [string]: string? })?,
+    readonly: boolean?,
+    unprinted: boolean?,
+}
+
+type RawSite = {
+    at: string,
+    insert: string?,
+    space: string?,
+    absent: string?,
 }
 
 type RawSource = {
@@ -332,6 +411,8 @@ type RawSource = {
     when: string?,
     set: { [string]: string? }?,
     location: string?,
+    --- each field's token: its `at` alone, or the whole site
+    write: { [string]: (string | RawSite)? }?,
 }
 
 type RawClass = {
@@ -342,6 +423,7 @@ type RawClass = {
     sources: { RawSource }?,
     methods: { string }?,
     classmethods: { string }?,
+    writes: { RawSource }?,
 }
 
 type RawForward = {
@@ -370,12 +452,54 @@ class Problems(
     end
 end
 
+const SPACING_WORDS: { [string]: Spacing? } = {
+    after = "After",
+    none = "None",
+}
+
+const function load_spelling(raw: RawField): Spelling?
+    return Spelling("ReadOnly", {}, nil) if raw.readonly
+    return Spelling("Unprinted", {}, nil) if raw.unprinted
+
+    const spell = raw.spell or return nil
+    if typeof(spell) == "string" then
+        return Spelling("Name", {}, nil) if spell == "name"
+        return Spelling("Helper", {}, spell:sub(2)) if spell:startswith("@")
+        error(`field {raw.name} spells its values as '{spell}': expected "name", "@helper" or a table`)
+    end
+
+    const words = {
+        for value, text in spell
+        when text
+        give Word(value, text)
+    }
+    table.sort(words, function(a: Word, b: Word)
+        return a.value < b.value
+    end)
+    return Spelling("Words", words, nil)
+end
+
 const function load_field(raw: RawField): Field
-    return Field(raw.name, raw.type, raw.const == true, raw.doc, raw.reference == true)
+    return Field(raw.name, raw.type, raw.const == true, raw.doc, raw.reference == true, load_spelling(raw))
+end
+
+const function load_site(raw: string | RawSite): TokenSite
+    return TokenSite(raw, nil, "After", nil) if typeof(raw) == "string"
+
+    const spacing = SPACING_WORDS[raw.space or "after"]
+    if not spacing then
+        error(`a write's space is '{raw.space}': expected after or none`)
+    end
+    return TokenSite(raw.at, raw.insert, spacing, raw.absent)
 end
 
 const function load_source(raw: RawSource): Source
-    return Source(raw.cpp, raw.when, raw.set or {}, raw.location)
+    const write: { [string]: TokenSite? } = {
+        for field, site in raw.write or {}
+        when site
+        give [field] = load_site(site)
+    }
+    return Source(raw.cpp, raw.when, raw.set or {}, raw.location, write)
 end
 
 const function load_class(raw: RawClass): NodeClass
@@ -387,7 +511,11 @@ const function load_class(raw: RawClass): NodeClass
         for _, source in raw.sources or {}
         give load_source(source)
     }
-    return NodeClass(raw.name, raw.implements or {}, raw.doc or "", fields, sources, raw.methods or {}, raw.classmethods or {})
+    const writes = {
+        for _, source in raw.writes or {}
+        give load_source(source)
+    }
+    return NodeClass(raw.name, raw.implements or {}, raw.doc or "", fields, sources, raw.methods or {}, raw.classmethods or {}, writes)
 end
 
 --- The enum's values in the C++ enum's order, so generated switches follow the header
@@ -455,6 +583,31 @@ class Checker(
         end
         for _, source in node_class.sources do
             self:check_source(node_class, source)
+        end
+        self:check_writes(node_class)
+    end
+
+    --- Reports a field written with no spelling, and a spelled field nothing says where to write
+    private function check_writes(self, node_class: NodeClass)
+        const sited: { [string]: true? } = {}
+        const sources = table.move(node_class.writes, 1, #node_class.writes, #node_class.sources + 1, table.clone(node_class.sources))
+        for _, source in sources do
+            for name in source.write do
+                const field = node_class:field(name)
+                if not field then
+                    self:report(`class {node_class.name} writes '{name}' from {source.cpp}, but declares no such field`)
+                elseif not field.spelling or field.spelling.kind == "ReadOnly" or field.spelling.kind == "Unprinted" then
+                    self:report(`class {node_class.name} writes '{name}' from {source.cpp}, but the field gives no spelling`)
+                end
+                sited[name] = true
+            end
+        end
+        for _, field in node_class.fields do
+            const spelling = field.spelling or continue
+            const needssite = spelling.kind ~= "ReadOnly" and spelling.kind ~= "Unprinted"
+            if needssite and not sited[field.name] then
+                self:report(`field {node_class.name}.{field.name} has a spelling, but no source says where to write it`)
+            end
         end
     end
 

@@ -5612,6 +5612,8 @@ TEST_CASE("AstLibrary")
         {FFlag::LuwuDestructuring, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::DebugLuwuIntegers, true},
         {FFlag::DebugLuwuAstLibrary, true},
     };
 

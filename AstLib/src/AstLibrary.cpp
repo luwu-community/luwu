@@ -19,6 +19,8 @@
 #include "ltable.h"
 
 #include <algorithm>
+#include <cmath>
+#include <stdio.h>
 #include <string.h>
 #include <unordered_set>
 
@@ -278,7 +280,7 @@ void DocumentState::release()
         delete this;
 }
 
-static size_t byteoffset(const DocumentState& state, const Position& position)
+size_t byteoffset(const DocumentState& state, const Position& position)
 {
     if (position.line >= state.lineoffsets.size())
         return state.source.size();
@@ -536,7 +538,7 @@ bool Builder::reuse(const void* key)
 
 static void pushcomment(Builder& b, size_t index, const TValue* owner);
 
-void Builder::begin(ClassId id, const void* key, const Location& location)
+void Builder::begin(ClassId id, const void* key, const Location& location, const void* subject, int source)
 {
     luaL_checkstack(L, LUA_MINSTACK, "the syntax tree is nested too deeply");
     LuauObject* object = pushnewobject(L, classof(id));
@@ -547,7 +549,7 @@ void Builder::begin(ClassId id, const void* key, const Location& location)
     setmember(L, object, kOriginSlot, &origin);
 
     remember(key);
-    state->origins[key] = {location, id};
+    state->origins[key] = {location, id, subject ? subject : key, source};
 
     auto attached = state->comments.find(key);
     if (attached == state->comments.end())
@@ -1435,8 +1437,9 @@ static int node_inspect(lua_State* L)
 /*
 ** Printing: a document or node back to source text. A node whose fields still hold what they were built with prints
 ** exactly as written, comments included. A changed node keeps its text around the changes: a replaced child is
-** spliced in from its own source, list entries are inserted and removed around the ones kept, and a changed name or
-** literal is written out. Nodes made with constructors don't print yet.
+** spliced in from its own source, list entries are inserted and removed around the ones kept, and a changed field is
+** written where the schema says its token is (kFieldWrites). An optional token is added or removed. Nodes made with
+** constructors don't print yet.
 */
 
 // The bytes [begin, end) of a document's source that printing replaces with `text`
@@ -1445,6 +1448,8 @@ struct Edit
     size_t begin;
     size_t end;
     std::string text;
+    // written by a field's spelling, which wins over a child's edit at the same place
+    bool field = false;
 };
 
 static const char* const kNewNodeMessage =
@@ -1689,93 +1694,281 @@ struct Printer
 
             std::string fieldpath = path + "." + fieldname(node, slot);
             if (isnodelist(library, then) || isnodelist(library, now))
-            {
                 listedits(then, now, state, edits, fieldpath);
-                continue;
-            }
-            if (isnode(library, then))
-            {
-                if (ttisnil(now))
-                    fail(fieldpath, "removing a node this way isn't supported yet");
-                DocumentState* childstate = NULL;
-                size_t childbegin = 0;
-                size_t childend = 0;
-                if (!placeof(objectvalue(then), &childstate, &childbegin, &childend) || childstate != &state)
-                    fail(fieldpath, "the node it replaced isn't from this document");
-                edits.push_back({childbegin, childend, text(now, fieldpath)});
-                continue;
-            }
-            if (isnode(library, now))
+            else if (isnode(library, then))
+                childedit(node, then, now, state, edits, fieldpath);
+            else if (isnode(library, now))
                 fail(fieldpath, "adding a node where the source had none isn't supported yet");
-            if (keyword(node, slot, state, edits, fieldpath))
-                continue;
-
-            // a name or a literal value changed
-            return written(node, state, begin, end, path, slot);
+            else
+                writefield(node, slot, then, state, edits, fieldpath);
         }
         return applied(state, begin, end, edits, path);
     }
 
-    // A changed flag a keyword spells: `local` and `const` on a declaration or a local function. A Binding's `isconst` is
-    // its declaration's, which spells it. Gives false for any other field.
-    bool keyword(LuauObject* node, uint32_t slot, DocumentState& state, std::vector<Edit>& edits, const std::string& path)
+    // The edit for a child node that changed or was replaced. When the child is where one of `node`'s spellers writes
+    // (the binding `x` that is also the key in `.{ x }`), the speller writes both.
+    void childedit(
+        LuauObject* node,
+        const TValue* then,
+        const TValue* now,
+        DocumentState& state,
+        std::vector<Edit>& edits,
+        const std::string& path
+    )
     {
-        if (fieldname(node, slot) != "isconst")
-            return false;
+        if (ttisnil(now))
+            fail(path, "removing a node this way isn't supported yet");
 
-        const char* classname = getstr(node->lclass->name);
-        if (strcmp(classname, "Binding") == 0)
-            return true;
+        DocumentState* childstate = NULL;
+        size_t childbegin = 0;
+        size_t childend = 0;
+        if (!placeof(objectvalue(then), &childstate, &childbegin, &childend) || childstate != &state)
+            fail(path, "the node it replaced isn't from this document");
 
-        AstNode* origin = trustednode(&state, originof(node, kOriginSlot));
-        std::optional<Location> written;
-        if (AstStatLocal* local = origin ? origin->as<AstStatLocal>() : nullptr)
-            written = local->keywordLocation;
-        else if (AstStatLocalFunction* function = origin ? origin->as<AstStatLocalFunction>() : nullptr)
-            written = function->keywordLocation;
+        if (const FieldWrite* write = spellerat(node, state, childbegin, childend))
+            edits.push_back({childbegin, childend, write->speller(*this, node, path), true});
         else
-            return false;
-
-        if (!written)
-            fail(path, "an exported value is always const, so it has no keyword to change");
-        bool isconst = !l_isfalse(member(node, int(slot)));
-        edits.push_back({byteoffset(state, written->begin), byteoffset(state, written->end), isconst ? "const" : "local"});
-        return true;
+            edits.push_back({childbegin, childend, text(now, path)});
     }
 
-    // A leaf node written out from its fields after a name or value changed
-    std::string written(LuauObject* node, DocumentState& state, size_t begin, size_t end, const std::string& path, uint32_t slot)
+    // What `state` recorded when it built `node`, which placeof has checked it did
+    const DocumentState::Origin& originrecord(LuauObject* node, const DocumentState& state)
     {
-        const char* classname = getstr(node->lclass->name);
-        int nameslot = fieldslot(L, node->lclass, "name");
-        int valueslot = fieldslot(L, node->lclass, "value");
-        bool named = strcmp(classname, "Identifier") == 0 || strcmp(classname, "Binding") == 0;
-        if (named && fieldname(node, slot) == "name" && ttisstring(member(node, nameslot)))
-            return svalue(member(node, nameslot));
-
-        if (strcmp(classname, "Property") == 0 && ttisstring(member(node, nameslot)))
-        {
-            const TValue* object = member(node, fieldslot(L, node->lclass, "object"));
-            return text(object, path + ".object") + "." + svalue(member(node, nameslot));
-        }
-
-        if ((strcmp(classname, "Number") == 0 || strcmp(classname, "Boolean") == 0) && valueslot >= 0)
-        {
-            pushtvalue(L, member(node, valueslot));
-            std::string written = luaL_tolstring(L, -1, NULL);
-            lua_pop(L, 2);
-            return written;
-        }
-
-        if (strcmp(classname, "String") == 0 && ttisstring(member(node, valueslot)))
-        {
-            const TValue* style = member(node, fieldslot(L, node->lclass, "quotestyle"));
-            return quoted(svalue(member(node, valueslot)), ttisstring(style) ? svalue(style) : "double");
-        }
-
-        fail(path + "." + fieldname(node, slot), std::string("changing this field of ") + classname + " isn't supported yet");
+        return state.origins.find(originof(node, kOriginSlot))->second;
     }
 
+    // How field `slot` of a node built from `origin` is written, or NULL when printing can't write it
+    static const FieldWrite* fieldwrite(const DocumentState::Origin& origin, int slot)
+    {
+        for (int i = 0; i < kFieldWriteCount; ++i)
+        {
+            const FieldWrite& write = kFieldWrites[i];
+            bool fromsource = write.source < 0 || write.source == origin.source;
+            if (write.id == origin.id && write.slot == slot && fromsource)
+                return &write;
+        }
+        return NULL;
+    }
+
+    // The field of `node` whose speller writes the bytes [begin, end), or NULL
+    const FieldWrite* spellerat(
+        LuauObject* node,
+        DocumentState& state,
+        size_t begin,
+        size_t end
+    )
+    {
+        const DocumentState::Origin& origin = originrecord(node, state);
+        for (int i = 0; i < kFieldWriteCount; ++i)
+        {
+            const FieldWrite& write = kFieldWrites[i];
+            bool spells = write.kind == SpellKind::Helper && write.id == origin.id && write.source == origin.source;
+            if (!spells)
+                continue;
+
+            WriteSite site = write.find(state, origin.subject);
+            bool same = site.at && byteoffset(state, site.at->begin) == begin && byteoffset(state, site.at->end) == end;
+            if (same)
+                return &write;
+        }
+        return NULL;
+    }
+
+    // The edit for field `slot` of `node`, a name, literal, keyword or operator, which changed from `then`
+    void writefield(
+        LuauObject* node,
+        uint32_t slot,
+        const TValue* then,
+        DocumentState& state,
+        std::vector<Edit>& edits,
+        const std::string& path
+    )
+    {
+        const DocumentState::Origin& origin = originrecord(node, state);
+        const FieldWrite* write = fieldwrite(origin, int(slot));
+        std::string field = std::string(getstr(node->lclass->name)) + "." + fieldname(node, slot);
+        if (!write)
+            fail(path, "changing " + field + " isn't supported yet");
+        if (write->kind == SpellKind::ReadOnly)
+            fail(path, field + " is read-only: it describes how the source is written");
+        if (write->kind == SpellKind::Unprinted)
+            return;
+
+        WriteSite site = write->find(state, origin.subject);
+        std::string spelled = spell(*write, node, member(node, int(slot)), path);
+        if (!site.at)
+        {
+            if (spelled.empty())
+                return;
+            if (!site.insert)
+                fail(path, write->absent ? write->absent : "the source has no place to write " + field);
+
+            size_t at = byteoffset(state, *site.insert);
+            edits.push_back({at, at, glued(state, at, at, spaced(spelled, write->spacing)), true});
+            return;
+        }
+
+        size_t begin = byteoffset(state, site.at->begin);
+        size_t end = std::max(begin, byteoffset(state, site.at->end));
+        // the tree keeps only where the token starts: it ends where the old value's spelling does
+        if (site.startonly)
+        {
+            LUAU_ASSERT(write->kind != SpellKind::Helper);
+            end = std::min(state.source.size(), begin + spell(*write, node, then, path).size());
+        }
+        if (spelled.empty())
+            end = widened(state, end, write->spacing);
+        edits.push_back({begin, end, glued(state, begin, end, spelled), true});
+    }
+
+    // The text `value`, field `write` of `node`, is written as
+    std::string spell(
+        const FieldWrite& write,
+        LuauObject* node,
+        const TValue* value,
+        const std::string& path
+    )
+    {
+        switch (write.kind)
+        {
+        case SpellKind::Name:
+            return name(value, path);
+        case SpellKind::Words:
+            return word(write, value, path);
+        case SpellKind::Helper:
+            return write.speller(*this, node, path);
+        case SpellKind::ReadOnly:
+        case SpellKind::Unprinted:
+            break;
+        }
+        return "";
+    }
+
+    // Whether `c` can be part of a name; bytes past ASCII are, for Unicode names
+    static bool isnamechar(char c)
+    {
+        return isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 0x80;
+    }
+
+    static bool isname(const std::string& text)
+    {
+        if (text.empty() || isdigit(static_cast<unsigned char>(text[0])))
+            return false;
+        return std::all_of(text.begin(), text.end(), isnamechar);
+    }
+
+    // `value` as a name, which has to be a string that's an identifier
+    std::string name(const TValue* value, const std::string& path)
+    {
+        if (!ttisstring(value))
+            fail(path, std::string("expected a name, got ") + luaT_objtypename(L, value));
+
+        std::string text(svalue(value), tsvalue(value)->len);
+        if (!isname(text))
+            fail(path, "'" + text + "' isn't a name: a name starts with a letter or '_' and has only letters, digits and '_'");
+        if (Lexer::isReserved(text))
+            fail(path, "'" + text + "' is a keyword, so it can't be a name");
+        return text;
+    }
+
+    // The text `write` gives `value`
+    std::string word(const FieldWrite& write, const TValue* value, const std::string& path)
+    {
+        std::string key;
+        if (ttisnil(value))
+            key = "nil";
+        else if (ttisboolean(value))
+            key = l_isfalse(value) ? "false" : "true";
+        else if (ttisstring(value))
+            key = std::string(svalue(value), tsvalue(value)->len);
+
+        std::string accepted;
+        for (int i = 0; i < write.wordcount; ++i)
+        {
+            const char* written = write.words[2 * i];
+            if (!key.empty() && key == written)
+                return write.words[2 * i + 1];
+            accepted += std::string(i > 0 ? ", " : "") + written;
+        }
+
+        std::string shown = key;
+        if (ttisstring(value))
+            shown = "'" + key + "'";
+        else if (key.empty())
+            shown = luaT_objtypename(L, value);
+        fail(path, "can't write " + shown + " here; this field takes " + accepted);
+    }
+
+    // `text` with the space `spacing` puts after an added token
+    static std::string spaced(const std::string& text, Spacing spacing)
+    {
+        return spacing == Spacing::After ? text + " " : text;
+    }
+
+    // Where a removed token that ends at `end` stops, with the spaces `spacing` puts after it
+    static size_t widened(const DocumentState& state, size_t end, Spacing spacing)
+    {
+        while (spacing == Spacing::After && end < state.source.size() && (state.source[end] == ' ' || state.source[end] == '\t'))
+            ++end;
+        return end;
+    }
+
+    // `text`, which replaces the bytes [begin, end), with a space where it would join the text around it into one token:
+    // `not` after a name, or `-` after `-`, which starts a comment
+    static std::string glued(
+        const DocumentState& state,
+        size_t begin,
+        size_t end,
+        const std::string& text
+    )
+    {
+        if (text.empty())
+            return text;
+
+        auto joins = [](char left, char right)
+        {
+            return (isnamechar(left) && isnamechar(right)) || (left == '-' && right == '-');
+        };
+        const std::string& source = state.source;
+        std::string out = text;
+        if (begin > 0 && joins(source[begin - 1], text.front()))
+            out = " " + out;
+        if (end < source.size() && joins(text.back(), source[end]))
+            out += " ";
+        return out;
+    }
+
+    // What the spellers read: a field of `node` by name, and whether it changed since the parse
+    const TValue* field(LuauObject* node, const char* name)
+    {
+        int slot = fieldslot(L, node->lclass, name);
+        return slot >= 0 ? member(node, slot) : luaO_nilobject;
+    }
+
+    bool haschanged(LuauObject* node, const char* name)
+    {
+        int slot = fieldslot(L, node->lclass, name);
+        LuaTable* originals = originalsof(node, kDocumentSlot);
+        return slot >= 0 && originals && !luaO_rawequalObj(member(node, slot), luaH_getnum(originals, slot));
+    }
+
+    // The C++ node or struct `node` was built from, where printing finds its fields' tokens
+    const void* subject(LuauObject* node)
+    {
+        DocumentState* state = documentstate(library, node, kDocumentSlot);
+        return originrecord(node, *state).subject;
+    }
+
+    // Whether the source of `node`, which its document built, starts with `prefix`
+    bool startswith(LuauObject* node, const char* prefix)
+    {
+        DocumentState* state = NULL;
+        size_t begin = 0;
+        size_t end = 0;
+        return placeof(node, &state, &begin, &end) && state->source.compare(begin, strlen(prefix), prefix) == 0;
+    }
+
+    // `value` as a string literal written with `style`
     static std::string quoted(const std::string& value, const std::string& style)
     {
         if (style == "none")
@@ -1786,24 +1979,37 @@ struct Printer
             std::string level;
             while (value.find("]" + level + "]") != std::string::npos)
                 level += "=";
-            return "[" + level + "[" + value + "]" + level + "]";
+            // the parser drops a newline right after the opening bracket: a value that starts with one gets a second
+            std::string first = !value.empty() && value[0] == '\n' ? "\n" : "";
+            return "[" + level + "[" + first + value + "]" + level + "]";
         }
 
-        char quote = style == "single" ? '\'' : '"';
+        char quote = style == "single" ? '\'' : style == "backtick" ? '`' : '"';
         std::string out(1, quote);
-        for (char c : value)
+        for (size_t i = 0; i < value.size(); ++i)
         {
-            if (c == quote || c == '\\')
+            unsigned char c = static_cast<unsigned char>(value[i]);
+            bool brace = quote == '`' && c == '{';
+            if (c == static_cast<unsigned char>(quote) || c == '\\' || brace)
             {
                 out += '\\';
-                out += c;
+                out += char(c);
             }
             else if (c == '\n')
                 out += "\\n";
             else if (c == '\t')
                 out += "\\t";
+            else if (c == '\r')
+                out += "\\r";
+            else if (c < 0x20 || c == 0x7f)
+            {
+                // three digits: a digit after a shorter escape would be read as part of it
+                char escape[8];
+                snprintf(escape, sizeof(escape), "\\%03d", int(c));
+                out += escape;
+            }
             else
-                out += c;
+                out += char(c);
         }
         out += quote;
         return out;
@@ -1992,29 +2198,234 @@ struct Printer
 
     std::string applied(DocumentState& state, size_t begin, size_t end, std::vector<Edit>& edits, const std::string& path)
     {
+        // by where they start; at one place, insertions first, then the widest edit, then a field before a child
         std::stable_sort(
             edits.begin(),
             edits.end(),
             [](const Edit& a, const Edit& b)
             {
-                return a.begin != b.begin ? a.begin < b.begin : a.end < b.end;
+                if (a.begin != b.begin)
+                    return a.begin < b.begin;
+                bool ainserts = a.begin == a.end;
+                bool binserts = b.begin == b.end;
+                if (ainserts != binserts)
+                    return ainserts;
+                if (a.end != b.end)
+                    return a.end > b.end;
+                return a.field && !b.field;
             }
         );
 
         std::string out;
         size_t cursor = begin;
+        bool edited = false;
         for (const Edit& edit : edits)
         {
+            // An edit inside one already made changes text that edit rewrote from the same tree: a binding the pattern
+            // around it writes too, or a child of a node a field's speller writes whole
+            bool inside = edited && edit.begin < cursor && edit.end <= cursor;
+            if (inside)
+                continue;
             if (edit.begin < cursor || edit.end > end)
                 fail(path, "two changes overlap in the source; print the parts separately");
+
             out += state.source.substr(cursor, edit.begin - cursor);
             out += edit.text;
             cursor = edit.end;
+            edited = true;
         }
         out += state.source.substr(cursor, end - cursor);
         return out;
     }
 };
+
+/*
+** Spellers: fields printing writes from more than their own value (Ast/schema, `spell = "@name"`)
+*/
+
+static std::string stringof(const TValue* value)
+{
+    return ttisstring(value) ? std::string(svalue(value), tsvalue(value)->len) : std::string();
+}
+
+// The class name of `value`, a node, or ""
+static const char* classnameof(LibraryState* library, const TValue* value)
+{
+    return isnode(library, value) ? getstr(objectvalue(value)->lclass->name) : "";
+}
+
+// LocalDeclaration's `isconst` and `isexported` share its keyword: `export`, `const` or `local`
+std::string spell_localkeyword(Printer& printer, LuauObject* node, const std::string& path)
+{
+    bool exported = !l_isfalse(printer.field(node, "isexported"));
+    bool isconst = !l_isfalse(printer.field(node, "isconst"));
+    if (exported && !isconst)
+        printer.fail(path, "an exported value is always const: set isconst to true too");
+    if (exported)
+        return "export";
+    return isconst ? "const" : "local";
+}
+
+// A String's value written with its `quotestyle`
+std::string spell_stringliteral(Printer& printer, LuauObject* node, const std::string& path)
+{
+    const TValue* value = printer.field(node, "value");
+    if (!ttisstring(value))
+        printer.fail(path, std::string("expected a string, got ") + luaT_objtypename(printer.L, value));
+
+    std::string style = stringof(printer.field(node, "quotestyle"));
+    if (style == "none")
+        return printer.name(value, path);
+    return Printer::quoted(stringof(value), style);
+}
+
+// A Number's value in the shortest spelling that reads back the same
+std::string spell_numberliteral(Printer& printer, LuauObject* node, const std::string& path)
+{
+    const TValue* value = printer.field(node, "value");
+    if (!ttisnumber(value))
+        printer.fail(path, std::string("expected a number, got ") + luaT_objtypename(printer.L, value));
+    if (!std::isfinite(nvalue(value)))
+        printer.fail(path, "a number literal can't be inf or nan");
+
+    pushtvalue(printer.L, value);
+    std::string written = luaL_tolstring(printer.L, -1, NULL);
+    lua_pop(printer.L, 2);
+    return written;
+}
+
+// An Integer from its `text`, or from its digits and suffix: `value` changes the digits, and `suffix` or `mode` the suffix
+std::string spell_integerliteral(Printer& printer, LuauObject* node, const std::string& path)
+{
+    std::string text = stringof(printer.field(node, "text"));
+    bool startsdigit = !text.empty() && isdigit(static_cast<unsigned char>(text[0]));
+    if (printer.haschanged(node, "text"))
+    {
+        if (!startsdigit)
+            printer.fail(path, "'" + text + "' isn't an integer literal: write a digit first, like `7int`");
+        return text;
+    }
+
+    // every suffix starts with `i` or `u`, which no digit of any base is (AstShapes.cpp, integersuffix)
+    size_t suffixat = text.find_first_of("iu");
+    std::string digits = text.substr(0, suffixat);
+    std::string suffix = suffixat == std::string::npos ? std::string() : text.substr(suffixat);
+
+    if (printer.haschanged(node, "value"))
+    {
+        const TValue* value = printer.field(node, "value");
+        double number = ttisnumber(value) ? nvalue(value) : 0.0;
+        bool integral = ttisnumber(value) && std::isfinite(number) && std::floor(number) == number && number >= 0;
+        if (!integral)
+            printer.fail(path, "an integer literal's value has to be a whole number of 0 or more");
+        char buffer[32];
+        snprintf(buffer, sizeof(buffer), "%.0f", number);
+        digits = buffer;
+    }
+
+    if (printer.haschanged(node, "suffix"))
+        suffix = stringof(printer.field(node, "suffix"));
+    else if (printer.haschanged(node, "mode"))
+        suffix = stringof(printer.field(node, "mode"));
+    return digits + suffix;
+}
+
+// A SingletonType's string, with the quotes the source used, or its boolean
+std::string spell_singletonliteral(Printer& printer, LuauObject* node, const std::string& path)
+{
+    const TValue* value = printer.field(node, "value");
+    if (ttisboolean(value))
+        return l_isfalse(value) ? "false" : "true";
+    if (!ttisstring(value))
+        printer.fail(path, std::string("expected a string or a boolean, got ") + luaT_objtypename(printer.L, value));
+    return Printer::quoted(stringof(value), printer.startswith(node, "'") ? "single" : "double");
+}
+
+// A TableProperty from its key to its value, written with its `syntax`: `name = v`, `["name"] = v` or `.{ name }`
+std::string spell_tablepropertysyntax(Printer& printer, LuauObject* node, const std::string& path)
+{
+    std::string syntax = stringof(printer.field(node, "syntax"));
+    const TValue* key = printer.field(node, "key");
+    const TValue* value = printer.field(node, "value");
+    bool stringkey = strcmp(classnameof(printer.library, key), "String") == 0;
+    LuauObject* keynode = stringkey ? objectvalue(key) : NULL;
+
+    if (syntax == "brackets")
+    {
+        std::string style = keynode ? stringof(printer.field(keynode, "quotestyle")) : "";
+        std::string written = keynode && style == "none" ? Printer::quoted(stringof(printer.field(keynode, "value")), "double")
+                                                         : printer.text(key, path + ".key");
+        return "[" + written + "] = " + printer.text(value, path + ".value");
+    }
+
+    if (!keynode)
+        printer.fail(path, "only a property whose key is a String can be written as `name = value`");
+    std::string keyname = printer.name(printer.field(keynode, "value"), path + ".key");
+
+    if (syntax == "restructured")
+    {
+        const TValue* valuename = strcmp(classnameof(printer.library, value), "Identifier") == 0
+                                      ? printer.field(objectvalue(value), "name")
+                                      : luaO_nilobject;
+        bool same = stringof(valuename) == keyname;
+        const TValue* parent = member(node, kParentSlot);
+        bool dottable = ttisobject(parent) && printer.startswith(objectvalue(parent), ".{");
+        if (printer.haschanged(node, "syntax") && !same)
+            printer.fail(path, "`.{ " + keyname + " }` needs the value to be the name '" + keyname + "'");
+        if (printer.haschanged(node, "syntax") && !dottable)
+            printer.fail(path, "only a `.{ }` table can write a property as `.{ name }`");
+        // a rename makes the key and value differ, which `.{ }` writes as `name = value`
+        if (same)
+            return keyname;
+    }
+    return keyname + " = " + printer.text(value, path + ".value");
+}
+
+// A TableType written as an array, `{ T }`, or with its indexer, `{ [number]: T }`
+std::string spell_tabletype(Printer& printer, LuauObject* node, const std::string& path)
+{
+    const TValue* props = printer.field(node, "props");
+    const TValue* indexer = printer.field(node, "indexer");
+    bool hasprops = isnodelist(printer.library, props) && !printer.entriesof(objectvalue(props)).empty();
+    if (hasprops || !isnode(printer.library, indexer))
+        printer.fail(path, "only a table type with an indexer and no properties can be written as an array");
+
+    LuauObject* index = objectvalue(indexer);
+    const TValue* key = printer.field(index, "key");
+    bool numberkey = strcmp(classnameof(printer.library, key), "TypeReference") == 0 &&
+                     stringof(printer.field(objectvalue(key), "name")) == "number" &&
+                     ttisnil(printer.field(objectvalue(key), "module"));
+    if (!numberkey)
+        printer.fail(path, "only a table type indexed by number can be written as an array");
+
+    std::string element = printer.text(printer.field(index, "value"), path + ".indexer.value");
+    if (!l_isfalse(printer.field(node, "isarray")))
+        return "{ " + element + " }";
+    return "{ [number]: " + element + " }";
+}
+
+// A destructured key's name. In `.{ x }` the key is the binding's name too, so a key or binding renamed apart from
+// the other is written `key as binding`.
+std::string spell_destructurekey(Printer& printer, LuauObject* node, const std::string& path)
+{
+    std::string name = printer.name(printer.field(node, "name"), path);
+    const AstDestructureField* entry = static_cast<const AstDestructureField*>(printer.subject(node));
+    bool shorthand = entry && !entry->asLocation && entry->target.local && entry->target.local->location.begin == entry->keyLocation.begin;
+    if (!shorthand)
+        return name;
+
+    // a DestructureEntry's target is the Binding; a DestructuringPattern's pattern holds it
+    const TValue* target = printer.field(node, "target");
+    if (!isnode(printer.library, target))
+        target = printer.field(node, "pattern");
+    if (isnode(printer.library, target) && strcmp(classnameof(printer.library, target), "Pattern") == 0)
+        target = printer.field(objectvalue(target), "binding");
+    if (strcmp(classnameof(printer.library, target), "Binding") != 0)
+        return name;
+
+    std::string binding = printer.name(printer.field(objectvalue(target), "name"), path);
+    return binding == name ? name : name + " as " + binding;
+}
 
 // `ast.print(node)`: the node's source text with every change made to it
 static int ast_print(lua_State* L)

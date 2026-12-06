@@ -12,6 +12,16 @@
       boolean. A class with no sources is built only by helpers.
       A field with `reference = true` points to a node declared elsewhere (`Identifier.binding`): that node isn't
       its child, so parents and queries don't go through it.
+    - Printing writes a changed field from the field's `spell` and each source's `write`. `spell` is `"name"` for a name
+      written as it is, `"@name"` for a C++ speller in AstLibrary.cpp, or a table giving each value's text (`""` leaves
+      the token out). A field marked `readonly = true` describes how the source is written: changing it raises. Printing
+      skips a field marked `unprinted = true`: another node's field writes its token.
+      A source's `write` gives each field's token as a C++ expression over `node` and `state`: a Location, or a Position
+      where the token starts, either one optional. A table adds `insert`, the Position a left-out token goes at, `space`
+      (`after` or `none`: whether an added or removed token takes a space after it) and `absent`, the error printing
+      raises when the token is left out and can't be added. The helpers these expressions call are in AstWrites.cpp.
+      A class that helpers build lists the structs it's built from in `writes` (`{ cpp, write }`), and the helper passes
+      the struct and its `kSource_` id to `Builder::begin`.
     - `forwards`: C++ nodes that are the node they hold, like a statement that is only a call. `to` is the C++
       expression for the node they become.
     - `enums`: C++ enums and the strings Luwu sees for their values. `stringletons` are string types only helpers
@@ -176,11 +186,11 @@ return {
             implements = { "Node" },
             doc = "Where a name is declared. Every use of the name points to this same object.",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "annotation", type = "Type?" },
                 { name = "attributes", type = "NodeList<Attribute>?" },
-                { name = "isconst", type = "boolean" },
-                { name = "isexported", type = "boolean", doc = "declared by `export name = value`" },
+                { name = "isconst", type = "boolean", unprinted = true, doc = "follows its declaration: change the declaration's `isconst` to change the keyword" },
+                { name = "isexported", type = "boolean", unprinted = true, doc = "declared by `export name = value`" },
                 { name = "shadows", type = "Binding?", const = true, reference = true, doc = "the binding with the same name this one hides" },
             },
             methods = {
@@ -215,6 +225,9 @@ return {
                         isexported = "node->isExported",
                         shadows = "node->shadow",
                     },
+                    -- the name and its annotation
+                    location = "node->annotation ? Location(node->location, node->annotation->location) : node->location",
+                    write = { name = "node->location" },
                 },
             },
         },
@@ -223,7 +236,7 @@ return {
             implements = { "Expr" },
             doc = "A name read in an expression. `binding` is nil for a global.",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "binding", type = "Binding?", const = true, reference = true },
                 {
                     name = "builtin",
@@ -237,10 +250,18 @@ return {
                 "assignments(self): Query<Identifier>",
             },
             sources = {
-                { cpp = "AstExprLocal", set = { name = "node->local->name", binding = "node->local" } },
-                { cpp = "AstExprGlobal", set = { name = "@globalname(node->name, node->writtenAsSelf)", builtin = "@builtinglobal" } },
+                { cpp = "AstExprLocal", set = { name = "node->local->name", binding = "node->local" }, write = { name = "node->location" } },
+                {
+                    cpp = "AstExprGlobal",
+                    set = { name = "@globalname(node->name, node->writtenAsSelf)", builtin = "@builtinglobal" },
+                    write = { name = "node->location" },
+                },
                 -- `Self` in a trait method: the class of the object it's called on
-                { cpp = "AstExprSelfClass", set = { name = "@selfname(node)" } },
+                { cpp = "AstExprSelfClass", set = { name = "@selfname(node)" }, write = { name = "node->location" } },
+            },
+            writes = {
+                -- the `module` of a TypeReference, `module.Type`
+                { cpp = "AstTypeReference", write = { name = "node->prefixLocation" } },
             },
         },
         {
@@ -248,11 +269,11 @@ return {
             implements = { "Node" },
             doc = "`@native`, `@deprecated(\"use g\")`",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "args", type = "NodeList<Expr>?" },
             },
             sources = {
-                { cpp = "AstAttr", set = { name = "node->name", args = "node->args" } },
+                { cpp = "AstAttr", set = { name = "node->name", args = "node->args" }, write = { name = "attributename(state, node)" } },
             },
         },
 
@@ -273,9 +294,15 @@ return {
                 {
                     name = "isconst",
                     type = "boolean",
+                    spell = "@localkeyword",
                     doc = "`const` rather than `local`. Setting it changes the keyword when printed. A `const` can't be reassigned, so check\n`#binding:assignments():all() == 0` for each binding first.\n\n```luwu\nfor declaration in doc:query(ast.LocalDeclaration) do\n    const reassigned = {\n        for _, binding in declaration.bindings\n        when #binding:assignments():all() > 0\n            give binding\n    }\n    if #reassigned == 0 then\n        declaration.isconst = true\n    end\nend\n```",
                 },
-                { name = "isexported", type = "boolean" },
+                {
+                    name = "isexported",
+                    type = "boolean",
+                    spell = "@localkeyword",
+                    doc = "`export name = value`. Exports are always const: set `isconst` too.",
+                },
                 { name = "attributes", type = "NodeList<Attribute>?" },
             },
             sources = {
@@ -288,6 +315,10 @@ return {
                         isconst = "node->isConst",
                         isexported = "node->isExported",
                         attributes = "node->attributes",
+                    },
+                    write = {
+                        isconst = "localkeyword(state, node)",
+                        isexported = "localkeyword(state, node)",
                     },
                 },
             },
@@ -310,12 +341,20 @@ return {
             implements = { "Stat" },
             doc = "`a += 1`",
             fields = {
-                { name = "op", type = "BinaryOp" },
+                {
+                    name = "op",
+                    type = "BinaryOp",
+                    spell = { add = "+=", sub = "-=", mul = "*=", div = "/=", idiv = "//=", mod = "%=", pow = "^=", concat = "..=" },
+                },
                 { name = "target", type = "Expr" },
                 { name = "value", type = "Expr" },
             },
             sources = {
-                { cpp = "AstStatCompoundAssign", set = { op = "node->op", target = "node->var", value = "node->value" } },
+                {
+                    cpp = "AstStatCompoundAssign",
+                    set = { op = "node->op", target = "node->var", value = "node->value" },
+                    write = { op = "cstposition(state, node, &CstStatCompoundAssign::opPosition)" },
+                },
             },
         },
         {
@@ -325,10 +364,20 @@ return {
             fields = {
                 { name = "binding", type = "Binding" },
                 { name = "func", type = "Function" },
-                { name = "isconst", type = "boolean" },
+                { name = "isconst", type = "boolean", spell = { ["true"] = "const", ["false"] = "local" } },
             },
             sources = {
-                { cpp = "AstStatLocalFunction", set = { binding = "node->name", func = "node->func", isconst = "node->isConst" } },
+                {
+                    cpp = "AstStatLocalFunction",
+                    set = { binding = "node->name", func = "node->func", isconst = "node->isConst" },
+                    write = {
+                        isconst = {
+                            -- `export function f()` writes `export` where the keyword goes
+                            at = "node->name->isExported ? std::optional<Location>() : std::optional<Location>(node->keywordLocation)",
+                            absent = "an exported value is always const, so it has no keyword to change",
+                        },
+                    },
+                },
             },
         },
         {
@@ -348,10 +397,10 @@ return {
             implements = { "Declaration" },
             doc = "`type Name<T> = ...`, `export type Name = ...`",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "generics", type = "NodeList<Generic>?" },
                 { name = "value", type = "Type" },
-                { name = "isexported", type = "boolean" },
+                { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
                 { name = "attributes", type = "NodeList<Attribute>?" },
             },
             sources = {
@@ -365,6 +414,10 @@ return {
                         isexported = "node->exported",
                         attributes = "node->attributes",
                     },
+                    write = {
+                        name = "node->nameLocation",
+                        isexported = { at = "wordbefore(state, node->typeLocation.begin, \"export\")", insert = "node->typeLocation.begin" },
+                    },
                 },
             },
         },
@@ -375,7 +428,7 @@ return {
             fields = {
                 { name = "module", type = "string" },
                 { name = "aliases", type = "NodeList<TypeAlias>", doc = "one alias per name, `B as C` named `C`" },
-                { name = "isexported", type = "boolean" },
+                { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
             },
             sources = {
                 {
@@ -387,6 +440,9 @@ return {
                         isexported = "node->exported",
                     },
                     location = "node->destructure->location",
+                    write = {
+                        isexported = { at = "wordbefore(state, node->typeLocation.begin, \"export\")", insert = "node->typeLocation.begin" },
+                    },
                 },
             },
         },
@@ -395,12 +451,22 @@ return {
             implements = { "Declaration" },
             doc = "`type function name(t) ... end`",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "func", type = "Function" },
-                { name = "isexported", type = "boolean" },
+                { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
             },
             sources = {
-                { cpp = "AstStatTypeFunction", set = { name = "node->name", func = "node->body", isexported = "node->exported" } },
+                {
+                    cpp = "AstStatTypeFunction",
+                    set = { name = "node->name", func = "node->body", isexported = "node->exported" },
+                    write = {
+                        name = "node->nameLocation",
+                        isexported = {
+                            at = "wordbefore(state, typefunctionkeyword(state, node), \"export\")",
+                            insert = "typefunctionkeyword(state, node)",
+                        },
+                    },
+                },
             },
         },
 
@@ -448,8 +514,27 @@ return {
             fields = {
                 { name = "binding", type = "Binding" },
                 { name = "default", type = "Expr?" },
-                { name = "access", type = "Access?", doc = "on a class's primary constructor parameter; nil on a function's" },
-                { name = "isconst", type = "boolean", doc = "a class's `const` primary constructor parameter" },
+                {
+                    name = "access",
+                    type = "Access?",
+                    spell = { public = "public", private = "private", default = "", ["nil"] = "" },
+                    doc = "on a class's primary constructor parameter; nil on a function's",
+                },
+                {
+                    name = "isconst",
+                    type = "boolean",
+                    spell = { ["true"] = "const", ["false"] = "" },
+                    doc = "a class's `const` primary constructor parameter",
+                },
+            },
+            writes = {
+                {
+                    cpp = "ClassParam",
+                    write = {
+                        access = { at = "node->qualifiers->qualifierLocation", insert = "paraminsert(*node, true)" },
+                        isconst = { at = "node->qualifiers->constLocation", insert = "paraminsert(*node, false)" },
+                    },
+                },
             },
         },
         {
@@ -474,13 +559,29 @@ return {
             implements = { "Node" },
             doc = "`T` or `T...` in a generic list, with its default",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "default", type = "(Type | TypePack)?" },
-                { name = "ispack", type = "boolean" },
+                { name = "ispack", type = "boolean", spell = { ["true"] = "...", ["false"] = "" } },
             },
             sources = {
-                { cpp = "AstGenericType", set = { name = "node->name", default = "node->defaultValue" } },
-                { cpp = "AstGenericTypePack", set = { name = "node->name", default = "node->defaultValue", ispack = "true" } },
+                {
+                    cpp = "AstGenericType",
+                    set = { name = "node->name", default = "node->defaultValue" },
+                    location = "genericlocation(*b.state, node)",
+                    write = {
+                        name = "node->location.begin",
+                        ispack = { at = "std::optional<Location>()", insert = "nameend(node->location.begin, node->name)", space = "none" },
+                    },
+                },
+                {
+                    cpp = "AstGenericTypePack",
+                    set = { name = "node->name", default = "node->defaultValue", ispack = "true" },
+                    location = "genericlocation(*b.state, node)",
+                    write = {
+                        name = "node->location.begin",
+                        ispack = { at = "cstposition(state, node, &CstGenericTypePack::ellipsisPosition)", space = "none" },
+                    },
+                },
             },
         },
 
@@ -520,7 +621,7 @@ return {
             doc = "`object:method(args)`",
             fields = {
                 { name = "object", type = "Expr" },
-                { name = "method", type = "string" },
+                { name = "method", type = "string", spell = "name" },
                 { name = "args", type = "NodeList<Expr>" },
                 { name = "generics", type = "NodeList<Node>?" },
             },
@@ -534,6 +635,7 @@ return {
                         args = "node->args",
                         generics = "node->typeArguments",
                     },
+                    write = { method = "node->func->as<AstExprIndexName>()->indexLocation" },
                 },
             },
         },
@@ -543,7 +645,7 @@ return {
             doc = "`object.name`, and `object:Trait.name` for a trait's member",
             fields = {
                 { name = "object", type = "Expr" },
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "qualifier", type = "Expr?", doc = "the trait in `object:Trait.name`" },
                 { name = "builtin", type = "boolean", const = true, doc = "a member of a builtin library, like `string.startswith`" },
             },
@@ -556,6 +658,7 @@ return {
                         qualifier = "node->qualifiedTrait",
                         builtin = "@builtinproperty",
                     },
+                    write = { name = "node->indexLocation" },
                 },
             },
         },
@@ -591,12 +694,37 @@ return {
             implements = { "Expr" },
             doc = "`a + b`, `a == b`, `a and b`",
             fields = {
-                { name = "op", type = "BinaryOp" },
+                {
+                    name = "op",
+                    type = "BinaryOp",
+                    spell = {
+                        add = "+",
+                        sub = "-",
+                        mul = "*",
+                        div = "/",
+                        idiv = "//",
+                        mod = "%",
+                        pow = "^",
+                        concat = "..",
+                        ne = "~=",
+                        eq = "==",
+                        lt = "<",
+                        le = "<=",
+                        gt = ">",
+                        ge = ">=",
+                        ["and"] = "and",
+                        ["or"] = "or",
+                    },
+                },
                 { name = "left", type = "Expr" },
                 { name = "right", type = "Expr" },
             },
             sources = {
-                { cpp = "AstExprBinary", set = { op = "node->op", left = "node->left", right = "node->right" } },
+                {
+                    cpp = "AstExprBinary",
+                    set = { op = "node->op", left = "node->left", right = "node->right" },
+                    write = { op = "cstposition(state, node, &CstExprOp::opPosition)" },
+                },
             },
         },
         {
@@ -604,11 +732,16 @@ return {
             implements = { "Expr" },
             doc = "`not a`, `-a`, `#a`",
             fields = {
-                { name = "op", type = "UnaryOp" },
+                { name = "op", type = "UnaryOp", spell = { ["not"] = "not ", unm = "-", len = "#" } },
                 { name = "operand", type = "Expr" },
             },
             sources = {
-                { cpp = "AstExprUnary", set = { op = "node->op", operand = "node->expr" } },
+                {
+                    cpp = "AstExprUnary",
+                    set = { op = "node->op", operand = "node->expr" },
+                    -- the operator and the space after it
+                    write = { op = "Location(node->location.begin, node->expr->location.begin)" },
+                },
             },
         },
         {
@@ -643,7 +776,7 @@ return {
             doc = "One link of a condition chain: `x > 1`, `when x > 1`, or `const x = f()`, which declares names and passes when the first one is truthy.",
             fields = {
                 { name = "test", type = "Expr | LocalDeclaration" },
-                { name = "iswhen", type = "boolean", doc = "written after `when`" },
+                { name = "iswhen", type = "boolean", readonly = true, doc = "written after `when`" },
             },
         },
         {
@@ -913,7 +1046,12 @@ return {
             fields = {
                 { name = "key", type = "Expr", doc = "a String for `name = v` and `.{ name }`; any Expr for `[k] = v`" },
                 { name = "value", type = "Expr" },
-                { name = "syntax", type = "TablePropertySyntax", doc = "how the source wrote it, so printing gives it back" },
+                {
+                    name = "syntax",
+                    type = "TablePropertySyntax",
+                    spell = "@tablepropertysyntax",
+                    doc = "how the source wrote it; changing it rewrites the key (`.{ name }` only in a `.{ }` table)",
+                },
                 { name = "attributes", type = "NodeList<Attribute>?" },
             },
             sources = {
@@ -926,7 +1064,9 @@ return {
                         syntax = "@tablepropertysyntax(node)",
                         attributes = "node->attributes",
                     },
-                    location = "Location(node->key->location, node->value->location)",
+                    -- from the `[` of a `[key]` to the value
+                    location = "tablepropertyspan(*b.state, node).value_or(Location(node->key->location, node->value->location))",
+                    write = { syntax = "tablepropertyspan(state, node)" },
                 },
             },
         },
@@ -935,11 +1075,15 @@ return {
             implements = { "Literal" },
             doc = "`\"text\"`, `'text'`, `[[text]]`, or a record key's name",
             fields = {
-                { name = "value", type = "string" },
-                { name = "quotestyle", type = "QuoteStyle" },
+                { name = "value", type = "string", spell = "@stringliteral" },
+                { name = "quotestyle", type = "QuoteStyle", spell = "@stringliteral", doc = "changing it rewrites the quotes" },
             },
             sources = {
-                { cpp = "AstExprConstantString", set = { value = "node->value", quotestyle = "@quotestyle(node, node->quoteStyle)" } },
+                {
+                    cpp = "AstExprConstantString",
+                    set = { value = "node->value", quotestyle = "@quotestyle(node, node->quoteStyle)" },
+                    write = { value = "node->location", quotestyle = "node->location" },
+                },
             },
         },
         {
@@ -959,10 +1103,10 @@ return {
             implements = { "Literal" },
             doc = "`42`, `0x2a`, `1e3`",
             fields = {
-                { name = "value", type = "number" },
+                { name = "value", type = "number", spell = "@numberliteral" },
             },
             sources = {
-                { cpp = "AstExprConstantNumber", set = { value = "node->value" } },
+                { cpp = "AstExprConstantNumber", set = { value = "node->value" }, write = { value = "node->location" } },
             },
         },
         {
@@ -970,10 +1114,25 @@ return {
             implements = { "Literal" },
             doc = "An integer literal: `7int`, `255u8`",
             fields = {
-                { name = "text", type = "string", doc = "the literal as written, which keeps every bit of a 64-bit value" },
-                { name = "suffix", type = "string", doc = "the suffix as written: `i` in upstream's `7i`, `int`, `u8`, `i64`" },
-                { name = "value", type = "number", doc = "the value as a number, which loses precision past 2^53" },
-                { name = "mode", type = "IntegerMode" },
+                {
+                    name = "text",
+                    type = "string",
+                    spell = "@integerliteral",
+                    doc = "the literal as written, which keeps every bit of a 64-bit value",
+                },
+                {
+                    name = "suffix",
+                    type = "string",
+                    spell = "@integerliteral",
+                    doc = "the suffix as written: `i` in upstream's `7i`, `int`, `u8`, `i64`",
+                },
+                {
+                    name = "value",
+                    type = "number",
+                    spell = "@integerliteral",
+                    doc = "the value as a number, which loses precision past 2^53",
+                },
+                { name = "mode", type = "IntegerMode", spell = "@integerliteral", doc = "changing it writes the mode as the suffix" },
             },
             sources = {
                 {
@@ -984,6 +1143,12 @@ return {
                         value = "@integervalue(node->value)",
                         mode = "@integermode(node->mode)",
                     },
+                    write = {
+                        text = "node->location",
+                        suffix = "node->location",
+                        value = "node->location",
+                        mode = "node->location",
+                    },
                 },
             },
         },
@@ -992,10 +1157,10 @@ return {
             implements = { "Literal" },
             doc = "`true` or `false`",
             fields = {
-                { name = "value", type = "boolean" },
+                { name = "value", type = "boolean", spell = { ["true"] = "true", ["false"] = "false" } },
             },
             sources = {
-                { cpp = "AstExprConstantBool", set = { value = "node->value" } },
+                { cpp = "AstExprConstantBool", set = { value = "node->value" }, write = { value = "node->location" } },
             },
         },
         {
@@ -1045,7 +1210,7 @@ return {
             doc = "A type annotation the parser couldn't read",
             fields = {
                 { name = "parts", type = "NodeList<Type>" },
-                { name = "ismissing", type = "boolean", doc = "nothing was written where a type goes" },
+                { name = "ismissing", type = "boolean", readonly = true, doc = "nothing was written where a type goes" },
             },
             sources = {
                 { cpp = "AstTypeError", set = { parts = "node->types", ismissing = "node->isMissing" } },
@@ -1059,11 +1224,15 @@ return {
             implements = { "Declaration" },
             doc = "`declare name: Type`",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "annotation", type = "Type" },
             },
             sources = {
-                { cpp = "AstStatDeclareGlobal", set = { name = "node->name", annotation = "node->type" } },
+                {
+                    cpp = "AstStatDeclareGlobal",
+                    set = { name = "node->name", annotation = "node->type" },
+                    write = { name = "node->nameLocation" },
+                },
             },
         },
         {
@@ -1071,7 +1240,7 @@ return {
             implements = { "Declaration" },
             doc = "`declare function name(a: number): string`",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "signature", type = "FunctionType" },
             },
             sources = {
@@ -1081,6 +1250,7 @@ return {
                         name = "node->name",
                         signature = "@declaredsignature(node, node->attributes, node->generics, node->genericPacks, node->params, node->paramNames, node->vararg, node->retTypes, node->errorHint)",
                     },
+                    write = { name = "node->nameLocation" },
                 },
             },
         },
@@ -1089,12 +1259,12 @@ return {
             implements = { "Declaration" },
             doc = "`declare extern type Name extends Base with ... end`, a type an embedder defines",
             fields = {
-                { name = "name", type = "string" },
-                { name = "base", type = "string?", doc = "the type after `extends`" },
+                { name = "name", type = "string", spell = "name" },
+                { name = "base", type = "string?", spell = "name", doc = "the type after `extends`" },
                 { name = "generics", type = "NodeList<Generic>?" },
                 { name = "props", type = "NodeList<TypeProperty>" },
                 { name = "indexer", type = "TypeIndexer?" },
-                { name = "isexported", type = "boolean" },
+                { name = "isexported", type = "boolean", spell = { ["true"] = "export", ["false"] = "" } },
             },
             sources = {
                 {
@@ -1107,6 +1277,11 @@ return {
                         indexer = "node->indexer",
                         isexported = "node->exportLocation.has_value()",
                     },
+                    write = {
+                        name = "node->nameLocation",
+                        base = { at = "node->superNameLocation", absent = "adding `extends` to an extern type isn't supported yet" },
+                        isexported = { at = "node->exportLocation", insert = "node->declareLocation.begin" },
+                    },
                 },
             },
         },
@@ -1118,7 +1293,7 @@ return {
             implements = { "Type" },
             doc = "`number`, `Map<string, T>`, `module.Type`",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 {
                     name = "module",
                     type = "Identifier?",
@@ -1134,6 +1309,7 @@ return {
                         module = "@moduleidentifier(node, node->prefix, node->prefixLocal, node->prefixLocation)",
                         generics = "node->parameters",
                     },
+                    write = { name = "node->nameLocation" },
                 },
             },
         },
@@ -1144,10 +1320,19 @@ return {
             fields = {
                 { name = "props", type = "NodeList<TypeProperty>" },
                 { name = "indexer", type = "TypeIndexer?" },
-                { name = "isarray", type = "boolean", doc = "written `{ T }`, which is `{ [number]: T }`" },
+                {
+                    name = "isarray",
+                    type = "boolean",
+                    spell = "@tabletype",
+                    doc = "written `{ T }`, which is `{ [number]: T }`; only a table type with no properties can change it",
+                },
             },
             sources = {
-                { cpp = "AstTypeTable", set = { props = "node->props", indexer = "node->indexer", isarray = "@isarraytype(node)" } },
+                {
+                    cpp = "AstTypeTable",
+                    set = { props = "node->props", indexer = "node->indexer", isarray = "@isarraytype(node)" },
+                    write = { isarray = "node->location" },
+                },
             },
         },
         {
@@ -1155,9 +1340,9 @@ return {
             implements = { "Node" },
             doc = "`name: T`, `read name: T` in a table type, or an extern type's property or method",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
                 { name = "annotation", type = "Type" },
-                { name = "access", type = "PropertyAccess" },
+                { name = "access", type = "PropertyAccess", spell = { read = "read", write = "write", readwrite = "" } },
                 { name = "ismethod", type = "boolean", doc = "an extern type's `function name(self)`" },
                 { name = "attributes", type = "NodeList<Attribute>?" },
             },
@@ -1165,10 +1350,22 @@ return {
                 {
                     cpp = "AstTableProp",
                     set = { name = "node->name", annotation = "node->type", access = "node->access", attributes = "node->attributes" },
+                    -- from its access or name to its type
+                    location = "Location(node->accessLocation.value_or(node->location).begin, node->type ? node->type->location.end : node->location.end)",
+                    write = {
+                        name = "tablepropertyname(state, *node)",
+                        access = { at = "node->accessLocation", insert = "node->location.begin" },
+                    },
                 },
                 {
                     cpp = "AstDeclaredExternTypeProperty",
                     set = { name = "node->name", annotation = "node->ty", access = "node->access", ismethod = "node->isMethod" },
+                    -- from its `read` or `write`
+                    location = "Location(accessbefore(*b.state, node->nameLocation.begin).value_or(node->location).begin, node->location.end)",
+                    write = {
+                        name = "node->nameLocation",
+                        access = { at = "accessbefore(state, node->nameLocation.begin)", insert = "node->nameLocation.begin" },
+                    },
                 },
             },
         },
@@ -1225,8 +1422,12 @@ return {
             implements = { "Node" },
             doc = "`a: number` or `number` in a function type's parameters",
             fields = {
-                { name = "name", type = "string?" },
+                { name = "name", type = "string?", spell = "name" },
                 { name = "annotation", type = "Type" },
+            },
+            writes = {
+                -- a named parameter's name; printing can't name an unnamed one
+                { cpp = "AstArgumentName", write = { name = "node->second" } },
             },
         },
         {
@@ -1235,13 +1436,14 @@ return {
             doc = "`A | B`, and `A | B?`",
             fields = {
                 { name = "types", type = "NodeList<Type>" },
-                { name = "isoptional", type = "boolean", doc = "a `?` is written on the union" },
+                { name = "isoptional", type = "boolean", spell = { ["true"] = "?", ["false"] = "" }, doc = "a `?` is written on the union" },
             },
             sources = {
                 {
                     cpp = "AstTypeUnion",
                     when = "!isoptionaltype(node)",
                     set = { types = "@uniontypes(node, node->types)", isoptional = "hasoptional(node->types)" },
+                    write = { isoptional = { at = "unionoptional(node)", insert = "node->location.end", space = "none" } },
                 },
             },
         },
@@ -1283,11 +1485,11 @@ return {
             implements = { "Type" },
             doc = "`\"text\"`, `true` or `false` as a type",
             fields = {
-                { name = "value", type = "string | boolean" },
+                { name = "value", type = "string | boolean", spell = "@singletonliteral" },
             },
             sources = {
-                { cpp = "AstTypeSingletonString", set = { value = "node->value" } },
-                { cpp = "AstTypeSingletonBool", set = { value = "node->value" } },
+                { cpp = "AstTypeSingletonString", set = { value = "node->value" }, write = { value = "node->location" } },
+                { cpp = "AstTypeSingletonBool", set = { value = "node->value" }, write = { value = "node->location" } },
             },
         },
         {
@@ -1329,10 +1531,10 @@ return {
             implements = { "TypePack" },
             doc = "`T...`",
             fields = {
-                { name = "name", type = "string" },
+                { name = "name", type = "string", spell = "name" },
             },
             sources = {
-                { cpp = "AstTypePackGeneric", set = { name = "node->genericName" } },
+                { cpp = "AstTypePackGeneric", set = { name = "node->genericName" }, write = { name = "node->location.begin" } },
             },
         },
     },

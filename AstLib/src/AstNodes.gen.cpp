@@ -3,6 +3,7 @@
 
 #include "AstNodes.gen.h"
 #include "AstShapes.h"
+#include "AstWrites.h"
 
 #include "Luau/Cst.h"
 
@@ -994,14 +995,14 @@ void pushValue(Builder& b, AstMatchArm::Kind value)
 
 void build_Block_AstStatBlock(Builder& b, AstStatBlock* node, const void* key)
 {
-    b.begin(kClass_Block, key, node->location);
+    b.begin(kClass_Block, key, node->location, node, kSource_Block_AstStatBlock);
     statements(b, node->body);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_Binding_AstLocal(Builder& b, AstLocal* node, const void* key)
 {
-    b.begin(kClass_Binding, key, node->location);
+    b.begin(kClass_Binding, key, node->annotation ? Location(node->location, node->annotation->location) : node->location, node, kSource_Binding_AstLocal);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->annotation);
@@ -1018,7 +1019,7 @@ void build_Binding_AstLocal(Builder& b, AstLocal* node, const void* key)
 
 void build_Identifier_AstExprLocal(Builder& b, AstExprLocal* node, const void* key)
 {
-    b.begin(kClass_Identifier, key, node->location);
+    b.begin(kClass_Identifier, key, node->location, node, kSource_Identifier_AstExprLocal);
     pushValue(b, node->local->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->local);
@@ -1029,7 +1030,7 @@ void build_Identifier_AstExprLocal(Builder& b, AstExprLocal* node, const void* k
 
 void build_Identifier_AstExprGlobal(Builder& b, AstExprGlobal* node, const void* key)
 {
-    b.begin(kClass_Identifier, key, node->location);
+    b.begin(kClass_Identifier, key, node->location, node, kSource_Identifier_AstExprGlobal);
     globalname(b, node->name, node->writtenAsSelf);
     b.set(kFirstFieldSlot + 0);
     builtinglobal(b, node);
@@ -1038,7 +1039,7 @@ void build_Identifier_AstExprGlobal(Builder& b, AstExprGlobal* node, const void*
 
 void build_Identifier_AstExprSelfClass(Builder& b, AstExprSelfClass* node, const void* key)
 {
-    b.begin(kClass_Identifier, key, node->location);
+    b.begin(kClass_Identifier, key, node->location, node, kSource_Identifier_AstExprSelfClass);
     selfname(b, node);
     b.set(kFirstFieldSlot + 0);
     lua_pushboolean(b.L, false);
@@ -1047,7 +1048,7 @@ void build_Identifier_AstExprSelfClass(Builder& b, AstExprSelfClass* node, const
 
 void build_Attribute_AstAttr(Builder& b, AstAttr* node, const void* key)
 {
-    b.begin(kClass_Attribute, key, node->location);
+    b.begin(kClass_Attribute, key, node->location, node, kSource_Attribute_AstAttr);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     b.list(node->args, kTrait_Expr, true);
@@ -1056,7 +1057,7 @@ void build_Attribute_AstAttr(Builder& b, AstAttr* node, const void* key)
 
 void build_LocalDeclaration_AstStatLocal(Builder& b, AstStatLocal* node, const void* key)
 {
-    b.begin(kClass_LocalDeclaration, key, node->location);
+    b.begin(kClass_LocalDeclaration, key, node->location, node, kSource_LocalDeclaration_AstStatLocal);
     localbindings(b, node, node->vars, node->destructure);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->destructure);
@@ -1073,7 +1074,7 @@ void build_LocalDeclaration_AstStatLocal(Builder& b, AstStatLocal* node, const v
 
 void build_Assignment_AstStatAssign(Builder& b, AstStatAssign* node, const void* key)
 {
-    b.begin(kClass_Assignment, key, node->location);
+    b.begin(kClass_Assignment, key, node->location, node, kSource_Assignment_AstStatAssign);
     b.list(node->vars, kTrait_Expr, false);
     b.set(kFirstFieldSlot + 0);
     b.list(node->values, kTrait_Expr, false);
@@ -1084,7 +1085,7 @@ void build_Assignment_AstStatAssign(Builder& b, AstStatAssign* node, const void*
 
 void build_CompoundAssignment_AstStatCompoundAssign(Builder& b, AstStatCompoundAssign* node, const void* key)
 {
-    b.begin(kClass_CompoundAssignment, key, node->location);
+    b.begin(kClass_CompoundAssignment, key, node->location, node, kSource_CompoundAssignment_AstStatCompoundAssign);
     pushValue(b, node->op);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->var);
@@ -1095,7 +1096,7 @@ void build_CompoundAssignment_AstStatCompoundAssign(Builder& b, AstStatCompoundA
 
 void build_FunctionDeclaration_AstStatLocalFunction(Builder& b, AstStatLocalFunction* node, const void* key)
 {
-    b.begin(kClass_FunctionDeclaration, key, node->location);
+    b.begin(kClass_FunctionDeclaration, key, node->location, node, kSource_FunctionDeclaration_AstStatLocalFunction);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->func);
@@ -1106,7 +1107,7 @@ void build_FunctionDeclaration_AstStatLocalFunction(Builder& b, AstStatLocalFunc
 
 void build_FunctionAssignment_AstStatFunction(Builder& b, AstStatFunction* node, const void* key)
 {
-    b.begin(kClass_FunctionAssignment, key, node->location);
+    b.begin(kClass_FunctionAssignment, key, node->location, node, kSource_FunctionAssignment_AstStatFunction);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->func);
@@ -1115,7 +1116,7 @@ void build_FunctionAssignment_AstStatFunction(Builder& b, AstStatFunction* node,
 
 void build_TypeAlias_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, const void* key)
 {
-    b.begin(kClass_TypeAlias, key, node->location);
+    b.begin(kClass_TypeAlias, key, node->location, node, kSource_TypeAlias_AstStatTypeAlias);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     generics(b, node->generics, node->genericPacks);
@@ -1130,7 +1131,7 @@ void build_TypeAlias_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, const 
 
 void build_TypeDestructure_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, const void* key)
 {
-    b.begin(kClass_TypeDestructure, key, node->destructure->location);
+    b.begin(kClass_TypeDestructure, key, node->destructure->location, node, kSource_TypeDestructure_AstStatTypeAlias);
     pushValue(b, node->destructure->module);
     b.set(kFirstFieldSlot + 0);
     typealiases(b, node->destructure->fields);
@@ -1141,7 +1142,7 @@ void build_TypeDestructure_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, 
 
 void build_TypeFunction_AstStatTypeFunction(Builder& b, AstStatTypeFunction* node, const void* key)
 {
-    b.begin(kClass_TypeFunction, key, node->location);
+    b.begin(kClass_TypeFunction, key, node->location, node, kSource_TypeFunction_AstStatTypeFunction);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->body);
@@ -1152,7 +1153,7 @@ void build_TypeFunction_AstStatTypeFunction(Builder& b, AstStatTypeFunction* nod
 
 void build_Function_AstExprFunction(Builder& b, AstExprFunction* node, const void* key)
 {
-    b.begin(kClass_Function, key, node->location);
+    b.begin(kClass_Function, key, node->location, node, kSource_Function_AstExprFunction);
     receiver(b, node->self, node->args);
     b.set(kFirstFieldSlot + 0);
     params(b, node, node->args, node->argsDefaults);
@@ -1173,7 +1174,7 @@ void build_Function_AstExprFunction(Builder& b, AstExprFunction* node, const voi
 
 void build_Generic_AstGenericType(Builder& b, AstGenericType* node, const void* key)
 {
-    b.begin(kClass_Generic, key, node->location);
+    b.begin(kClass_Generic, key, genericlocation(*b.state, node), node, kSource_Generic_AstGenericType);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->defaultValue);
@@ -1184,7 +1185,7 @@ void build_Generic_AstGenericType(Builder& b, AstGenericType* node, const void* 
 
 void build_Generic_AstGenericTypePack(Builder& b, AstGenericTypePack* node, const void* key)
 {
-    b.begin(kClass_Generic, key, node->location);
+    b.begin(kClass_Generic, key, genericlocation(*b.state, node), node, kSource_Generic_AstGenericTypePack);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->defaultValue);
@@ -1195,7 +1196,7 @@ void build_Generic_AstGenericTypePack(Builder& b, AstGenericTypePack* node, cons
 
 void build_Call_AstExprCall(Builder& b, AstExprCall* node, const void* key)
 {
-    b.begin(kClass_Call, key, node->location);
+    b.begin(kClass_Call, key, node->location, node, kSource_Call_AstExprCall);
     pushValue(b, node->func);
     b.set(kFirstFieldSlot + 0);
     b.list(node->args, kTrait_Expr, false);
@@ -1206,7 +1207,7 @@ void build_Call_AstExprCall(Builder& b, AstExprCall* node, const void* key)
 
 void build_MethodCall_AstExprCall(Builder& b, AstExprCall* node, const void* key)
 {
-    b.begin(kClass_MethodCall, key, node->location);
+    b.begin(kClass_MethodCall, key, node->location, node, kSource_MethodCall_AstExprCall);
     pushValue(b, node->func->as<AstExprIndexName>()->expr);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->func->as<AstExprIndexName>()->index);
@@ -1219,7 +1220,7 @@ void build_MethodCall_AstExprCall(Builder& b, AstExprCall* node, const void* key
 
 void build_Property_AstExprIndexName(Builder& b, AstExprIndexName* node, const void* key)
 {
-    b.begin(kClass_Property, key, node->location);
+    b.begin(kClass_Property, key, node->location, node, kSource_Property_AstExprIndexName);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->index);
@@ -1232,7 +1233,7 @@ void build_Property_AstExprIndexName(Builder& b, AstExprIndexName* node, const v
 
 void build_Index_AstExprIndexExpr(Builder& b, AstExprIndexExpr* node, const void* key)
 {
-    b.begin(kClass_Index, key, node->location);
+    b.begin(kClass_Index, key, node->location, node, kSource_Index_AstExprIndexExpr);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->index);
@@ -1241,7 +1242,7 @@ void build_Index_AstExprIndexExpr(Builder& b, AstExprIndexExpr* node, const void
 
 void build_Instantiate_AstExprInstantiate(Builder& b, AstExprInstantiate* node, const void* key)
 {
-    b.begin(kClass_Instantiate, key, node->location);
+    b.begin(kClass_Instantiate, key, node->location, node, kSource_Instantiate_AstExprInstantiate);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
     b.list(node->typeArguments, kTrait_Node, false);
@@ -1250,7 +1251,7 @@ void build_Instantiate_AstExprInstantiate(Builder& b, AstExprInstantiate* node, 
 
 void build_Binary_AstExprBinary(Builder& b, AstExprBinary* node, const void* key)
 {
-    b.begin(kClass_Binary, key, node->location);
+    b.begin(kClass_Binary, key, node->location, node, kSource_Binary_AstExprBinary);
     pushValue(b, node->op);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->left);
@@ -1261,7 +1262,7 @@ void build_Binary_AstExprBinary(Builder& b, AstExprBinary* node, const void* key
 
 void build_Unary_AstExprUnary(Builder& b, AstExprUnary* node, const void* key)
 {
-    b.begin(kClass_Unary, key, node->location);
+    b.begin(kClass_Unary, key, node->location, node, kSource_Unary_AstExprUnary);
     pushValue(b, node->op);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->expr);
@@ -1270,14 +1271,14 @@ void build_Unary_AstExprUnary(Builder& b, AstExprUnary* node, const void* key)
 
 void build_Group_AstExprGroup(Builder& b, AstExprGroup* node, const void* key)
 {
-    b.begin(kClass_Group, key, node->location);
+    b.begin(kClass_Group, key, node->location, node, kSource_Group_AstExprGroup);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_Cast_AstExprTypeAssertion(Builder& b, AstExprTypeAssertion* node, const void* key)
 {
-    b.begin(kClass_Cast, key, node->location);
+    b.begin(kClass_Cast, key, node->location, node, kSource_Cast_AstExprTypeAssertion);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->annotation);
@@ -1286,7 +1287,7 @@ void build_Cast_AstExprTypeAssertion(Builder& b, AstExprTypeAssertion* node, con
 
 void build_IfStat_AstStatIf(Builder& b, AstStatIf* node, const void* key)
 {
-    b.begin(kClass_IfStat, key, node->location);
+    b.begin(kClass_IfStat, key, node->location, node, kSource_IfStat_AstStatIf);
     conditions(b, node, node->condition, node->clauses);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->thenbody);
@@ -1299,7 +1300,7 @@ void build_IfStat_AstStatIf(Builder& b, AstStatIf* node, const void* key)
 
 void build_Guard_AstStatIf(Builder& b, AstStatIf* node, const void* key)
 {
-    b.begin(kClass_Guard, key, node->location);
+    b.begin(kClass_Guard, key, node->location, node, kSource_Guard_AstStatIf);
     conditions(b, node, node->condition, node->clauses);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->thenbody->body.data[0]);
@@ -1308,7 +1309,7 @@ void build_Guard_AstStatIf(Builder& b, AstStatIf* node, const void* key)
 
 void build_IfExpr_AstExprIfElse(Builder& b, AstExprIfElse* node, const void* key)
 {
-    b.begin(kClass_IfExpr, key, node->location);
+    b.begin(kClass_IfExpr, key, node->location, node, kSource_IfExpr_AstExprIfElse);
     conditions(b, node, node->condition, node->clauses);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->trueExpr);
@@ -1321,7 +1322,7 @@ void build_IfExpr_AstExprIfElse(Builder& b, AstExprIfElse* node, const void* key
 
 void build_WhileStat_AstStatWhile(Builder& b, AstStatWhile* node, const void* key)
 {
-    b.begin(kClass_WhileStat, key, node->location);
+    b.begin(kClass_WhileStat, key, node->location, node, kSource_WhileStat_AstStatWhile);
     conditions(b, node, node->condition, node->clauses);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->body);
@@ -1330,7 +1331,7 @@ void build_WhileStat_AstStatWhile(Builder& b, AstStatWhile* node, const void* ke
 
 void build_RepeatStat_AstStatRepeat(Builder& b, AstStatRepeat* node, const void* key)
 {
-    b.begin(kClass_RepeatStat, key, node->location);
+    b.begin(kClass_RepeatStat, key, node->location, node, kSource_RepeatStat_AstStatRepeat);
     pushValue(b, node->body);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->condition);
@@ -1339,7 +1340,7 @@ void build_RepeatStat_AstStatRepeat(Builder& b, AstStatRepeat* node, const void*
 
 void build_ForStat_AstStatFor(Builder& b, AstStatFor* node, const void* key)
 {
-    b.begin(kClass_ForStat, key, node->location);
+    b.begin(kClass_ForStat, key, node->location, node, kSource_ForStat_AstStatFor);
     forrange(b, node, node->var, node->from, node->to, node->step);
     b.set(kFirstFieldSlot + 0);
     loopconditions(b, node->whenGuard);
@@ -1350,7 +1351,7 @@ void build_ForStat_AstStatFor(Builder& b, AstStatFor* node, const void* key)
 
 void build_ForStat_AstStatForIn(Builder& b, AstStatForIn* node, const void* key)
 {
-    b.begin(kClass_ForStat, key, node->location);
+    b.begin(kClass_ForStat, key, node->location, node, kSource_ForStat_AstStatForIn);
     forin(b, node, node->vars, node->destructure, node->values);
     b.set(kFirstFieldSlot + 0);
     loopconditions(b, node->whenGuard);
@@ -1361,38 +1362,38 @@ void build_ForStat_AstStatForIn(Builder& b, AstStatForIn* node, const void* key)
 
 void build_Return_AstStatReturn(Builder& b, AstStatReturn* node, const void* key)
 {
-    b.begin(kClass_Return, key, node->location);
+    b.begin(kClass_Return, key, node->location, node, kSource_Return_AstStatReturn);
     b.list(node->list, kTrait_Expr, false);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_Break_AstStatBreak(Builder& b, AstStatBreak* node, const void* key)
 {
-    b.begin(kClass_Break, key, node->location);
+    b.begin(kClass_Break, key, node->location, node, kSource_Break_AstStatBreak);
 }
 
 void build_Continue_AstStatContinue(Builder& b, AstStatContinue* node, const void* key)
 {
-    b.begin(kClass_Continue, key, node->location);
+    b.begin(kClass_Continue, key, node->location, node, kSource_Continue_AstStatContinue);
 }
 
 void build_ExprStat_AstStatExpr(Builder& b, AstStatExpr* node, const void* key)
 {
-    b.begin(kClass_ExprStat, key, node->location);
+    b.begin(kClass_ExprStat, key, node->location, node, kSource_ExprStat_AstStatExpr);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_Table_AstExprTable(Builder& b, AstExprTable* node, const void* key)
 {
-    b.begin(kClass_Table, key, node->location);
+    b.begin(kClass_Table, key, node->location, node, kSource_Table_AstExprTable);
     b.list(node->items, kTrait_TableEntry, false);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_TableItem_AstExprTable_Item(Builder& b, AstExprTable::Item* node, const void* key)
 {
-    b.begin(kClass_TableItem, key, node->value->location);
+    b.begin(kClass_TableItem, key, node->value->location, node, kSource_TableItem_AstExprTable_Item);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
     b.list(node->attributes, kClass_Attribute, true);
@@ -1401,7 +1402,7 @@ void build_TableItem_AstExprTable_Item(Builder& b, AstExprTable::Item* node, con
 
 void build_TableProperty_AstExprTable_Item(Builder& b, AstExprTable::Item* node, const void* key)
 {
-    b.begin(kClass_TableProperty, key, Location(node->key->location, node->value->location));
+    b.begin(kClass_TableProperty, key, tablepropertyspan(*b.state, node).value_or(Location(node->key->location, node->value->location)), node, kSource_TableProperty_AstExprTable_Item);
     pushValue(b, node->key);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->value);
@@ -1414,7 +1415,7 @@ void build_TableProperty_AstExprTable_Item(Builder& b, AstExprTable::Item* node,
 
 void build_String_AstExprConstantString(Builder& b, AstExprConstantString* node, const void* key)
 {
-    b.begin(kClass_String, key, node->location);
+    b.begin(kClass_String, key, node->location, node, kSource_String_AstExprConstantString);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
     quotestyle(b, node, node->quoteStyle);
@@ -1423,7 +1424,7 @@ void build_String_AstExprConstantString(Builder& b, AstExprConstantString* node,
 
 void build_InterpString_AstExprInterpString(Builder& b, AstExprInterpString* node, const void* key)
 {
-    b.begin(kClass_InterpString, key, node->location);
+    b.begin(kClass_InterpString, key, node->location, node, kSource_InterpString_AstExprInterpString);
     b.strings(node->strings);
     b.set(kFirstFieldSlot + 0);
     b.list(node->expressions, kTrait_Expr, false);
@@ -1432,14 +1433,14 @@ void build_InterpString_AstExprInterpString(Builder& b, AstExprInterpString* nod
 
 void build_Number_AstExprConstantNumber(Builder& b, AstExprConstantNumber* node, const void* key)
 {
-    b.begin(kClass_Number, key, node->location);
+    b.begin(kClass_Number, key, node->location, node, kSource_Number_AstExprConstantNumber);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_Integer_AstExprConstantInteger(Builder& b, AstExprConstantInteger* node, const void* key)
 {
-    b.begin(kClass_Integer, key, node->location);
+    b.begin(kClass_Integer, key, node->location, node, kSource_Integer_AstExprConstantInteger);
     integertext(b, node, node->stringValue);
     b.set(kFirstFieldSlot + 0);
     integersuffix(b, node, node->stringValue);
@@ -1452,38 +1453,38 @@ void build_Integer_AstExprConstantInteger(Builder& b, AstExprConstantInteger* no
 
 void build_Boolean_AstExprConstantBool(Builder& b, AstExprConstantBool* node, const void* key)
 {
-    b.begin(kClass_Boolean, key, node->location);
+    b.begin(kClass_Boolean, key, node->location, node, kSource_Boolean_AstExprConstantBool);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_Nil_AstExprConstantNil(Builder& b, AstExprConstantNil* node, const void* key)
 {
-    b.begin(kClass_Nil, key, node->location);
+    b.begin(kClass_Nil, key, node->location, node, kSource_Nil_AstExprConstantNil);
 }
 
 void build_Varargs_AstExprVarargs(Builder& b, AstExprVarargs* node, const void* key)
 {
-    b.begin(kClass_Varargs, key, node->location);
+    b.begin(kClass_Varargs, key, node->location, node, kSource_Varargs_AstExprVarargs);
 }
 
 void build_ErrorStat_AstStatError(Builder& b, AstStatError* node, const void* key)
 {
-    b.begin(kClass_ErrorStat, key, node->location);
+    b.begin(kClass_ErrorStat, key, node->location, node, kSource_ErrorStat_AstStatError);
     errorparts(b, node, node->expressions, node->statements);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_ErrorExpr_AstExprError(Builder& b, AstExprError* node, const void* key)
 {
-    b.begin(kClass_ErrorExpr, key, node->location);
+    b.begin(kClass_ErrorExpr, key, node->location, node, kSource_ErrorExpr_AstExprError);
     b.list(node->expressions, kTrait_Expr, false);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_ErrorType_AstTypeError(Builder& b, AstTypeError* node, const void* key)
 {
-    b.begin(kClass_ErrorType, key, node->location);
+    b.begin(kClass_ErrorType, key, node->location, node, kSource_ErrorType_AstTypeError);
     b.list(node->types, kTrait_Type, false);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->isMissing);
@@ -1492,7 +1493,7 @@ void build_ErrorType_AstTypeError(Builder& b, AstTypeError* node, const void* ke
 
 void build_DeclareGlobal_AstStatDeclareGlobal(Builder& b, AstStatDeclareGlobal* node, const void* key)
 {
-    b.begin(kClass_DeclareGlobal, key, node->location);
+    b.begin(kClass_DeclareGlobal, key, node->location, node, kSource_DeclareGlobal_AstStatDeclareGlobal);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->type);
@@ -1501,7 +1502,7 @@ void build_DeclareGlobal_AstStatDeclareGlobal(Builder& b, AstStatDeclareGlobal* 
 
 void build_DeclareFunction_AstStatDeclareFunction(Builder& b, AstStatDeclareFunction* node, const void* key)
 {
-    b.begin(kClass_DeclareFunction, key, node->location);
+    b.begin(kClass_DeclareFunction, key, node->location, node, kSource_DeclareFunction_AstStatDeclareFunction);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     declaredsignature(b, node, node->attributes, node->generics, node->genericPacks, node->params, node->paramNames, node->vararg, node->retTypes, node->errorHint);
@@ -1510,7 +1511,7 @@ void build_DeclareFunction_AstStatDeclareFunction(Builder& b, AstStatDeclareFunc
 
 void build_DeclareExternType_AstStatDeclareExternType(Builder& b, AstStatDeclareExternType* node, const void* key)
 {
-    b.begin(kClass_DeclareExternType, key, node->location);
+    b.begin(kClass_DeclareExternType, key, node->location, node, kSource_DeclareExternType_AstStatDeclareExternType);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->superName);
@@ -1527,7 +1528,7 @@ void build_DeclareExternType_AstStatDeclareExternType(Builder& b, AstStatDeclare
 
 void build_TypeReference_AstTypeReference(Builder& b, AstTypeReference* node, const void* key)
 {
-    b.begin(kClass_TypeReference, key, node->location);
+    b.begin(kClass_TypeReference, key, node->location, node, kSource_TypeReference_AstTypeReference);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     moduleidentifier(b, node, node->prefix, node->prefixLocal, node->prefixLocation);
@@ -1538,7 +1539,7 @@ void build_TypeReference_AstTypeReference(Builder& b, AstTypeReference* node, co
 
 void build_TableType_AstTypeTable(Builder& b, AstTypeTable* node, const void* key)
 {
-    b.begin(kClass_TableType, key, node->location);
+    b.begin(kClass_TableType, key, node->location, node, kSource_TableType_AstTypeTable);
     b.list(node->props, kClass_TypeProperty, false);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->indexer);
@@ -1549,7 +1550,7 @@ void build_TableType_AstTypeTable(Builder& b, AstTypeTable* node, const void* ke
 
 void build_TypeProperty_AstTableProp(Builder& b, AstTableProp* node, const void* key)
 {
-    b.begin(kClass_TypeProperty, key, node->location);
+    b.begin(kClass_TypeProperty, key, Location(node->accessLocation.value_or(node->location).begin, node->type ? node->type->location.end : node->location.end), node, kSource_TypeProperty_AstTableProp);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->type);
@@ -1564,7 +1565,7 @@ void build_TypeProperty_AstTableProp(Builder& b, AstTableProp* node, const void*
 
 void build_TypeProperty_AstDeclaredExternTypeProperty(Builder& b, AstDeclaredExternTypeProperty* node, const void* key)
 {
-    b.begin(kClass_TypeProperty, key, node->location);
+    b.begin(kClass_TypeProperty, key, Location(accessbefore(*b.state, node->nameLocation.begin).value_or(node->location).begin, node->location.end), node, kSource_TypeProperty_AstDeclaredExternTypeProperty);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->ty);
@@ -1577,7 +1578,7 @@ void build_TypeProperty_AstDeclaredExternTypeProperty(Builder& b, AstDeclaredExt
 
 void build_TypeIndexer_AstTableIndexer(Builder& b, AstTableIndexer* node, const void* key)
 {
-    b.begin(kClass_TypeIndexer, key, node->location);
+    b.begin(kClass_TypeIndexer, key, node->location, node, kSource_TypeIndexer_AstTableIndexer);
     pushValue(b, node->indexType);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->resultType);
@@ -1590,7 +1591,7 @@ void build_TypeIndexer_AstTableIndexer(Builder& b, AstTableIndexer* node, const 
 
 void build_FunctionType_AstTypeFunction(Builder& b, AstTypeFunction* node, const void* key)
 {
-    b.begin(kClass_FunctionType, key, node->location);
+    b.begin(kClass_FunctionType, key, node->location, node, kSource_FunctionType_AstTypeFunction);
     generics(b, node->generics, node->genericPacks);
     b.set(kFirstFieldSlot + 0);
     typeparams(b, node, node->argTypes, node->argNames);
@@ -1607,7 +1608,7 @@ void build_FunctionType_AstTypeFunction(Builder& b, AstTypeFunction* node, const
 
 void build_UnionType_AstTypeUnion(Builder& b, AstTypeUnion* node, const void* key)
 {
-    b.begin(kClass_UnionType, key, node->location);
+    b.begin(kClass_UnionType, key, node->location, node, kSource_UnionType_AstTypeUnion);
     uniontypes(b, node, node->types);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, hasoptional(node->types));
@@ -1616,49 +1617,49 @@ void build_UnionType_AstTypeUnion(Builder& b, AstTypeUnion* node, const void* ke
 
 void build_OptionalType_AstTypeUnion(Builder& b, AstTypeUnion* node, const void* key)
 {
-    b.begin(kClass_OptionalType, key, node->location);
+    b.begin(kClass_OptionalType, key, node->location, node, kSource_OptionalType_AstTypeUnion);
     pushValue(b, node->types.data[0]);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_IntersectionType_AstTypeIntersection(Builder& b, AstTypeIntersection* node, const void* key)
 {
-    b.begin(kClass_IntersectionType, key, node->location);
+    b.begin(kClass_IntersectionType, key, node->location, node, kSource_IntersectionType_AstTypeIntersection);
     b.list(node->types, kTrait_Type, false);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_TypeofType_AstTypeTypeof(Builder& b, AstTypeTypeof* node, const void* key)
 {
-    b.begin(kClass_TypeofType, key, node->location);
+    b.begin(kClass_TypeofType, key, node->location, node, kSource_TypeofType_AstTypeTypeof);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_SingletonType_AstTypeSingletonString(Builder& b, AstTypeSingletonString* node, const void* key)
 {
-    b.begin(kClass_SingletonType, key, node->location);
+    b.begin(kClass_SingletonType, key, node->location, node, kSource_SingletonType_AstTypeSingletonString);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_SingletonType_AstTypeSingletonBool(Builder& b, AstTypeSingletonBool* node, const void* key)
 {
-    b.begin(kClass_SingletonType, key, node->location);
+    b.begin(kClass_SingletonType, key, node->location, node, kSource_SingletonType_AstTypeSingletonBool);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_GroupType_AstTypeGroup(Builder& b, AstTypeGroup* node, const void* key)
 {
-    b.begin(kClass_GroupType, key, node->location);
+    b.begin(kClass_GroupType, key, node->location, node, kSource_GroupType_AstTypeGroup);
     pushValue(b, node->type);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_TypeList_AstTypePackExplicit(Builder& b, AstTypePackExplicit* node, const void* key)
 {
-    b.begin(kClass_TypeList, key, node->location);
+    b.begin(kClass_TypeList, key, node->location, node, kSource_TypeList_AstTypePackExplicit);
     b.list(node->typeList.types, kTrait_Type, false);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->typeList.tailType);
@@ -1667,21 +1668,21 @@ void build_TypeList_AstTypePackExplicit(Builder& b, AstTypePackExplicit* node, c
 
 void build_VariadicType_AstTypePackVariadic(Builder& b, AstTypePackVariadic* node, const void* key)
 {
-    b.begin(kClass_VariadicType, key, node->location);
+    b.begin(kClass_VariadicType, key, node->location, node, kSource_VariadicType_AstTypePackVariadic);
     pushValue(b, node->variadicType);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_GenericPack_AstTypePackGeneric(Builder& b, AstTypePackGeneric* node, const void* key)
 {
-    b.begin(kClass_GenericPack, key, node->location);
+    b.begin(kClass_GenericPack, key, node->location, node, kSource_GenericPack_AstTypePackGeneric);
     pushValue(b, node->genericName);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_Destructure_AstDestructurePattern(Builder& b, AstDestructurePattern* node, const void* key)
 {
-    b.begin(kClass_Destructure, key, node->location.value_or(node->local ? node->local->location : Location()));
+    b.begin(kClass_Destructure, key, node->location.value_or(node->local ? node->local->location : Location()), node, kSource_Destructure_AstDestructurePattern);
     patternbinding(b, node->local, node->placeholder);
     b.set(kFirstFieldSlot + 0);
     destructurekind(b, node->positional, node->array);
@@ -1692,7 +1693,7 @@ void build_Destructure_AstDestructurePattern(Builder& b, AstDestructurePattern* 
 
 void build_DestructureEntry_AstDestructureField(Builder& b, AstDestructureField* node, const void* key)
 {
-    b.begin(kClass_DestructureEntry, key, Location(node->keyLocation, node->target.location.value_or(node->target.local ? node->target.local->location : node->keyLocation)));
+    b.begin(kClass_DestructureEntry, key, Location(node->keyLocation, node->target.location.value_or(node->target.local ? node->target.local->location : node->keyLocation)), node, kSource_DestructureEntry_AstDestructureField);
     pushValue(b, node->key);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->keyExpr);
@@ -1705,14 +1706,14 @@ void build_DestructureEntry_AstDestructureField(Builder& b, AstDestructureField*
 
 void build_DoExpr_AstExprDo(Builder& b, AstExprDo* node, const void* key)
 {
-    b.begin(kClass_DoExpr, key, node->location);
+    b.begin(kClass_DoExpr, key, Location(node->location, node->body->location), node, kSource_DoExpr_AstExprDo);
     pushValue(b, node->body);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_Give_AstStatGive(Builder& b, AstStatGive* node, const void* key)
 {
-    b.begin(kClass_Give, key, node->location);
+    b.begin(kClass_Give, key, node->location, node, kSource_Give_AstStatGive);
     pushValue(b, node->item ? node->item->value : node->value);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->item ? node->item->key : nullptr);
@@ -1723,7 +1724,7 @@ void build_Give_AstStatGive(Builder& b, AstStatGive* node, const void* key)
 
 void build_MatchStat_AstStatMatch(Builder& b, AstStatMatch* node, const void* key)
 {
-    b.begin(kClass_MatchStat, key, node->location);
+    b.begin(kClass_MatchStat, key, node->location, node, kSource_MatchStat_AstStatMatch);
     matchsubject(b, node->subject);
     b.set(kFirstFieldSlot + 0);
     b.list(node->arms, kClass_MatchStatArm, false);
@@ -1732,7 +1733,7 @@ void build_MatchStat_AstStatMatch(Builder& b, AstStatMatch* node, const void* ke
 
 void build_MatchExpr_AstExprMatch(Builder& b, AstExprMatch* node, const void* key)
 {
-    b.begin(kClass_MatchExpr, key, node->location);
+    b.begin(kClass_MatchExpr, key, node->location, node, kSource_MatchExpr_AstExprMatch);
     matchsubject(b, node->subject);
     b.set(kFirstFieldSlot + 0);
     b.list(node->arms, kClass_MatchExprArm, false);
@@ -1743,7 +1744,7 @@ void build_MatchExpr_AstExprMatch(Builder& b, AstExprMatch* node, const void* ke
 
 void build_MatchStatArm_AstMatchArm(Builder& b, AstMatchArm* node, const void* key)
 {
-    b.begin(kClass_MatchStatArm, key, Location(node->keywordLocation, node->body->location));
+    b.begin(kClass_MatchStatArm, key, Location(node->keywordLocation, node->body->location), node, kSource_MatchStatArm_AstMatchArm);
     pushValue(b, node->kind);
     b.set(kFirstFieldSlot + 0);
     armpattern(b, node, node->binding);
@@ -1756,7 +1757,7 @@ void build_MatchStatArm_AstMatchArm(Builder& b, AstMatchArm* node, const void* k
 
 void build_MatchExprArm_AstMatchArm(Builder& b, AstMatchArm* node, const void* key)
 {
-    b.begin(kClass_MatchExprArm, key, Location(node->keywordLocation, node->value->location));
+    b.begin(kClass_MatchExprArm, key, Location(node->keywordLocation, node->value->location), node, kSource_MatchExprArm_AstMatchArm);
     pushValue(b, node->kind);
     b.set(kFirstFieldSlot + 0);
     armpattern(b, node, node->binding);
@@ -1769,7 +1770,7 @@ void build_MatchExprArm_AstMatchArm(Builder& b, AstMatchArm* node, const void* k
 
 void build_Is_AstExprMatchPattern(Builder& b, AstExprMatchPattern* node, const void* key)
 {
-    b.begin(kClass_Is, key, node->location);
+    b.begin(kClass_Is, key, node->location, node, kSource_Is_AstExprMatchPattern);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
     ispattern(b, node, node->subject, node->alternatives);
@@ -1780,7 +1781,7 @@ void build_Is_AstExprMatchPattern(Builder& b, AstExprMatchPattern* node, const v
 
 void build_Implements_AstExprMatchPattern(Builder& b, AstExprMatchPattern* node, const void* key)
 {
-    b.begin(kClass_Implements, key, node->location);
+    b.begin(kClass_Implements, key, node->location, node, kSource_Implements_AstExprMatchPattern);
     pushValue(b, node->value);
     b.set(kFirstFieldSlot + 0);
     implementedtraits(b, node, node->alternatives);
@@ -1791,7 +1792,7 @@ void build_Implements_AstExprMatchPattern(Builder& b, AstExprMatchPattern* node,
 
 void build_Comprehension_AstExprTableComprehension(Builder& b, AstExprTableComprehension* node, const void* key)
 {
-    b.begin(kClass_Comprehension, key, node->location);
+    b.begin(kClass_Comprehension, key, node->location, node, kSource_Comprehension_AstExprTableComprehension);
     clauses(b, node, node->loop, node->clauseCount);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->item);
@@ -1800,7 +1801,7 @@ void build_Comprehension_AstExprTableComprehension(Builder& b, AstExprTableCompr
 
 void build_ComprehensionItem_AstStatComprehensionItem(Builder& b, AstStatComprehensionItem* node, const void* key)
 {
-    b.begin(kClass_ComprehensionItem, key, node->location);
+    b.begin(kClass_ComprehensionItem, key, node->value && node->value->is<AstExprDo>() ? Location(node->location, node->value->as<AstExprDo>()->body->location) : node->location, node, kSource_ComprehensionItem_AstStatComprehensionItem);
     pushValue(b, node->key);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->value);
@@ -1811,7 +1812,7 @@ void build_ComprehensionItem_AstStatComprehensionItem(Builder& b, AstStatCompreh
 
 void build_OkTest_AstExprOkTest(Builder& b, AstExprOkTest* node, const void* key)
 {
-    b.begin(kClass_OkTest, key, node->location);
+    b.begin(kClass_OkTest, key, node->location, node, kSource_OkTest_AstExprOkTest);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
     lua_pushboolean(b.L, false);
@@ -1820,7 +1821,7 @@ void build_OkTest_AstExprOkTest(Builder& b, AstExprOkTest* node, const void* key
 
 void build_OkTest_AstExprOkStep(Builder& b, AstExprOkStep* node, const void* key)
 {
-    b.begin(kClass_OkTest, key, node->location);
+    b.begin(kClass_OkTest, key, node->location, node, kSource_OkTest_AstExprOkStep);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, true);
@@ -1829,7 +1830,7 @@ void build_OkTest_AstExprOkStep(Builder& b, AstExprOkStep* node, const void* key
 
 void build_OkCoalesce_AstExprOkCoalesce(Builder& b, AstExprOkCoalesce* node, const void* key)
 {
-    b.begin(kClass_OkCoalesce, key, node->location);
+    b.begin(kClass_OkCoalesce, key, node->location, node, kSource_OkCoalesce_AstExprOkCoalesce);
     pushValue(b, node->left);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->right);
@@ -1838,7 +1839,7 @@ void build_OkCoalesce_AstExprOkCoalesce(Builder& b, AstExprOkCoalesce* node, con
 
 void build_OkAssignment_AstStatOkAssign(Builder& b, AstStatOkAssign* node, const void* key)
 {
-    b.begin(kClass_OkAssignment, key, node->location);
+    b.begin(kClass_OkAssignment, key, node->location, node, kSource_OkAssignment_AstStatOkAssign);
     pushValue(b, node->var);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->value);
@@ -1847,7 +1848,7 @@ void build_OkAssignment_AstStatOkAssign(Builder& b, AstStatOkAssign* node, const
 
 void build_Push_AstStatPush(Builder& b, AstStatPush* node, const void* key)
 {
-    b.begin(kClass_Push, key, node->location);
+    b.begin(kClass_Push, key, node->location, node, kSource_Push_AstStatPush);
     pushValue(b, node->target);
     b.set(kFirstFieldSlot + 0);
     b.list(node->values, kTrait_Expr, false);
@@ -1856,14 +1857,14 @@ void build_Push_AstStatPush(Builder& b, AstStatPush* node, const void* key)
 
 void build_Pop_AstExprPop(Builder& b, AstExprPop* node, const void* key)
 {
-    b.begin(kClass_Pop, key, node->location);
+    b.begin(kClass_Pop, key, node->location, node, kSource_Pop_AstExprPop);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
 }
 
 void build_Class_AstStatClass(Builder& b, AstStatClass* node, const void* key)
 {
-    b.begin(kClass_Class, key, node->location);
+    b.begin(kClass_Class, key, node->location, node, kSource_Class_AstStatClass);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->exported);
@@ -1888,7 +1889,7 @@ void build_Class_AstStatClass(Builder& b, AstStatClass* node, const void* key)
 
 void build_Trait_AstStatClass(Builder& b, AstStatClass* node, const void* key)
 {
-    b.begin(kClass_Trait, key, node->location);
+    b.begin(kClass_Trait, key, node->location, node, kSource_Trait_AstStatClass);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->exported);
@@ -1909,7 +1910,7 @@ void build_Trait_AstStatClass(Builder& b, AstStatClass* node, const void* key)
 
 void build_TraitRef_AstClassTraitRef(Builder& b, AstClassTraitRef* node, const void* key)
 {
-    b.begin(kClass_TraitRef, key, node->location);
+    b.begin(kClass_TraitRef, key, node->location, node, kSource_TraitRef_AstClassTraitRef);
     pushValue(b, node->trait);
     b.set(kFirstFieldSlot + 0);
     traitargs(b, node->args, node->hasArgs);
@@ -1920,7 +1921,7 @@ void build_TraitRef_AstClassTraitRef(Builder& b, AstClassTraitRef* node, const v
 
 void build_DeclareClass_AstStatDeclareClass(Builder& b, AstStatDeclareClass* node, const void* key)
 {
-    b.begin(kClass_DeclareClass, key, node->location);
+    b.begin(kClass_DeclareClass, key, node->location, node, kSource_DeclareClass_AstStatDeclareClass);
     pushValue(b, node->shape);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->declareLocation.has_value());
@@ -1929,7 +1930,7 @@ void build_DeclareClass_AstStatDeclareClass(Builder& b, AstStatDeclareClass* nod
 
 void build_Try_AstExprTry(Builder& b, AstExprTry* node, const void* key)
 {
-    b.begin(kClass_Try, key, node->location);
+    b.begin(kClass_Try, key, node->location, node, kSource_Try_AstExprTry);
     pushValue(b, node->expr);
     b.set(kFirstFieldSlot + 0);
 }
@@ -2888,6 +2889,962 @@ void buildNode(Builder& b, AstNode* node)
     else
         lua_pushnil(b.L);
 }
+
+std::string spell_localkeyword(Printer& printer, LuauObject* node, const std::string& path);
+static const char* const kWords_CompoundAssignment_op[] = {"add", "+=", "concat", "..=", "div", "/=", "idiv", "//=", "mod", "%=", "mul", "*=", "pow", "^=", "sub", "-="};
+static const char* const kWords_FunctionDeclaration_isconst[] = {"false", "local", "true", "const"};
+static const char* const kWords_TypeAlias_isexported[] = {"false", "", "true", "export"};
+static const char* const kWords_TypeDestructure_isexported[] = {"false", "", "true", "export"};
+static const char* const kWords_TypeFunction_isexported[] = {"false", "", "true", "export"};
+static const char* const kWords_Param_access[] = {"default", "", "nil", "", "private", "private", "public", "public"};
+static const char* const kWords_Param_isconst[] = {"false", "", "true", "const"};
+static const char* const kWords_Generic_ispack[] = {"false", "", "true", "..."};
+static const char* const kWords_Binary_op[] = {"add", "+", "and", "and", "concat", "..", "div", "/", "eq", "==", "ge", ">=", "gt", ">", "idiv", "//", "le", "<=", "lt", "<", "mod", "%", "mul", "*", "ne", "~=", "or", "or", "pow", "^", "sub", "-"};
+static const char* const kWords_Unary_op[] = {"len", "#", "not", "not ", "unm", "-"};
+std::string spell_tablepropertysyntax(Printer& printer, LuauObject* node, const std::string& path);
+std::string spell_stringliteral(Printer& printer, LuauObject* node, const std::string& path);
+std::string spell_numberliteral(Printer& printer, LuauObject* node, const std::string& path);
+std::string spell_integerliteral(Printer& printer, LuauObject* node, const std::string& path);
+static const char* const kWords_Boolean_value[] = {"false", "false", "true", "true"};
+static const char* const kWords_DeclareExternType_isexported[] = {"false", "", "true", "export"};
+std::string spell_tabletype(Printer& printer, LuauObject* node, const std::string& path);
+static const char* const kWords_TypeProperty_access[] = {"read", "read", "readwrite", "", "write", "write"};
+static const char* const kWords_UnionType_isoptional[] = {"false", "", "true", "?"};
+std::string spell_singletonliteral(Printer& printer, LuauObject* node, const std::string& path);
+std::string spell_destructurekey(Printer& printer, LuauObject* node, const std::string& path);
+static const char* const kWords_Give_op[] = {"add", "+=", "concat", "..=", "div", "/=", "idiv", "//=", "mod", "%=", "mul", "*=", "nil", "=", "pow", "^=", "sub", "-="};
+static const char* const kWords_Is_negated[] = {"false", "is", "true", "is not"};
+static const char* const kWords_ComprehensionItem_op[] = {"add", "+=", "concat", "..=", "div", "/=", "idiv", "//=", "mod", "%=", "mul", "*=", "nil", "=", "pow", "^=", "sub", "-="};
+static const char* const kWords_Class_isexported[] = {"false", "", "true", "export"};
+static const char* const kWords_Class_constructoraccess[] = {"default", "", "nil", "", "private", "private", "public", "public"};
+static const char* const kWords_Class_isopen[] = {"false", "", "true", "open"};
+static const char* const kWords_Trait_isexported[] = {"false", "", "true", "export"};
+static const char* const kWords_Trait_constructoraccess[] = {"default", "", "nil", "", "private", "private", "public", "public"};
+static const char* const kWords_Field_access[] = {"default", "", "private", "private", "public", "public"};
+static const char* const kWords_Field_isscoped[] = {"false", "", "true", "scoped"};
+static const char* const kWords_Field_isconst[] = {"false", "", "true", "const"};
+static const char* const kWords_Field_isfinal[] = {"false", "", "true", "final"};
+static const char* const kWords_ClassFunction_access[] = {"default", "", "private", "private", "public", "public"};
+static const char* const kWords_ClassFunction_isscoped[] = {"false", "", "true", "scoped"};
+static const char* const kWords_ClassFunction_isfinal[] = {"false", "", "true", "final"};
+static const char* const kWords_Method_access[] = {"default", "", "private", "private", "public", "public"};
+static const char* const kWords_Method_isscoped[] = {"false", "", "true", "scoped"};
+static const char* const kWords_Method_isfinal[] = {"false", "", "true", "final"};
+static const char* const kWords_SelfMethod_access[] = {"default", "", "private", "private", "public", "public"};
+static const char* const kWords_SelfMethod_isscoped[] = {"false", "", "true", "scoped"};
+static const char* const kWords_SelfMethod_isfinal[] = {"false", "", "true", "final"};
+static const char* const kWords_ExpectedField_access[] = {"default", "", "private", "private", "public", "public"};
+static const char* const kWords_ExpectedField_isscoped[] = {"false", "", "true", "scoped"};
+static const char* const kWords_ExpectedField_isconst[] = {"false", "", "true", "const"};
+static const char* const kWords_ExpectedClassFunction_access[] = {"default", "", "private", "private", "public", "public"};
+static const char* const kWords_ExpectedClassFunction_isscoped[] = {"false", "", "true", "scoped"};
+static const char* const kWords_ExpectedClassFunction_isoptional[] = {"false", "", "true", "?"};
+static const char* const kWords_ExpectedMethod_access[] = {"default", "", "private", "private", "public", "public"};
+static const char* const kWords_ExpectedMethod_isscoped[] = {"false", "", "true", "scoped"};
+static const char* const kWords_ExpectedMethod_isoptional[] = {"false", "", "true", "?"};
+static const char* const kWords_ExpectedSelfMethod_access[] = {"default", "", "private", "private", "public", "public"};
+static const char* const kWords_ExpectedSelfMethod_isscoped[] = {"false", "", "true", "scoped"};
+static const char* const kWords_ExpectedSelfMethod_isoptional[] = {"false", "", "true", "?"};
+
+static WriteSite write_Binding_AstLocal_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstLocal* node = static_cast<AstLocal*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Identifier_AstExprLocal_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprLocal* node = static_cast<AstExprLocal*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Identifier_AstExprGlobal_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprGlobal* node = static_cast<AstExprGlobal*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Identifier_AstExprSelfClass_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprSelfClass* node = static_cast<AstExprSelfClass*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Identifier_AstTypeReference_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstTypeReference* node = static_cast<AstTypeReference*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->prefixLocation);
+    return site;
+}
+
+static WriteSite write_Attribute_AstAttr_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstAttr* node = static_cast<AstAttr*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(attributename(state, node));
+    return site;
+}
+
+static WriteSite write_LocalDeclaration_AstStatLocal_isconst([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatLocal* node = static_cast<AstStatLocal*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(localkeyword(state, node));
+    return site;
+}
+
+static WriteSite write_LocalDeclaration_AstStatLocal_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatLocal* node = static_cast<AstStatLocal*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(localkeyword(state, node));
+    return site;
+}
+
+static WriteSite write_CompoundAssignment_AstStatCompoundAssign_op([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatCompoundAssign* node = static_cast<AstStatCompoundAssign*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(cstposition(state, node, &CstStatCompoundAssign::opPosition));
+    return site;
+}
+
+static WriteSite write_FunctionDeclaration_AstStatLocalFunction_isconst([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatLocalFunction* node = static_cast<AstStatLocalFunction*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->name->isExported ? std::optional<Location>() : std::optional<Location>(node->keywordLocation));
+    return site;
+}
+
+static WriteSite write_TypeAlias_AstStatTypeAlias_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatTypeAlias* node = static_cast<AstStatTypeAlias*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_TypeAlias_AstStatTypeAlias_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatTypeAlias* node = static_cast<AstStatTypeAlias*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(wordbefore(state, node->typeLocation.begin, "export"));
+    site.insertat(node->typeLocation.begin);
+    return site;
+}
+
+static WriteSite write_TypeDestructure_AstStatTypeAlias_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatTypeAlias* node = static_cast<AstStatTypeAlias*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(wordbefore(state, node->typeLocation.begin, "export"));
+    site.insertat(node->typeLocation.begin);
+    return site;
+}
+
+static WriteSite write_TypeFunction_AstStatTypeFunction_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatTypeFunction* node = static_cast<AstStatTypeFunction*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_TypeFunction_AstStatTypeFunction_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatTypeFunction* node = static_cast<AstStatTypeFunction*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(wordbefore(state, typefunctionkeyword(state, node), "export"));
+    site.insertat(typefunctionkeyword(state, node));
+    return site;
+}
+
+static WriteSite write_Param_ClassParam_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] ClassParam* node = static_cast<ClassParam*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifiers->qualifierLocation);
+    site.insertat(paraminsert(*node, true));
+    return site;
+}
+
+static WriteSite write_Param_ClassParam_isconst([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] ClassParam* node = static_cast<ClassParam*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifiers->constLocation);
+    site.insertat(paraminsert(*node, false));
+    return site;
+}
+
+static WriteSite write_Generic_AstGenericType_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstGenericType* node = static_cast<AstGenericType*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location.begin);
+    return site;
+}
+
+static WriteSite write_Generic_AstGenericType_ispack([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstGenericType* node = static_cast<AstGenericType*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(std::optional<Location>());
+    site.insertat(nameend(node->location.begin, node->name));
+    return site;
+}
+
+static WriteSite write_Generic_AstGenericTypePack_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstGenericTypePack* node = static_cast<AstGenericTypePack*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location.begin);
+    return site;
+}
+
+static WriteSite write_Generic_AstGenericTypePack_ispack([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstGenericTypePack* node = static_cast<AstGenericTypePack*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(cstposition(state, node, &CstGenericTypePack::ellipsisPosition));
+    return site;
+}
+
+static WriteSite write_MethodCall_AstExprCall_method([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprCall* node = static_cast<AstExprCall*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->func->as<AstExprIndexName>()->indexLocation);
+    return site;
+}
+
+static WriteSite write_Property_AstExprIndexName_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprIndexName* node = static_cast<AstExprIndexName*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->indexLocation);
+    return site;
+}
+
+static WriteSite write_Binary_AstExprBinary_op([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprBinary* node = static_cast<AstExprBinary*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(cstposition(state, node, &CstExprOp::opPosition));
+    return site;
+}
+
+static WriteSite write_Unary_AstExprUnary_op([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprUnary* node = static_cast<AstExprUnary*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(Location(node->location.begin, node->expr->location.begin));
+    return site;
+}
+
+static WriteSite write_TableProperty_AstExprTable_Item_syntax([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprTable::Item* node = static_cast<AstExprTable::Item*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(tablepropertyspan(state, node));
+    return site;
+}
+
+static WriteSite write_String_AstExprConstantString_value([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprConstantString* node = static_cast<AstExprConstantString*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_String_AstExprConstantString_quotestyle([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprConstantString* node = static_cast<AstExprConstantString*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Number_AstExprConstantNumber_value([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprConstantNumber* node = static_cast<AstExprConstantNumber*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Integer_AstExprConstantInteger_text([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprConstantInteger* node = static_cast<AstExprConstantInteger*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Integer_AstExprConstantInteger_suffix([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprConstantInteger* node = static_cast<AstExprConstantInteger*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Integer_AstExprConstantInteger_value([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprConstantInteger* node = static_cast<AstExprConstantInteger*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Integer_AstExprConstantInteger_mode([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprConstantInteger* node = static_cast<AstExprConstantInteger*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_Boolean_AstExprConstantBool_value([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprConstantBool* node = static_cast<AstExprConstantBool*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_DeclareGlobal_AstStatDeclareGlobal_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatDeclareGlobal* node = static_cast<AstStatDeclareGlobal*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_DeclareFunction_AstStatDeclareFunction_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatDeclareFunction* node = static_cast<AstStatDeclareFunction*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_DeclareExternType_AstStatDeclareExternType_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatDeclareExternType* node = static_cast<AstStatDeclareExternType*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_DeclareExternType_AstStatDeclareExternType_base([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatDeclareExternType* node = static_cast<AstStatDeclareExternType*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->superNameLocation);
+    return site;
+}
+
+static WriteSite write_DeclareExternType_AstStatDeclareExternType_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatDeclareExternType* node = static_cast<AstStatDeclareExternType*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->exportLocation);
+    site.insertat(node->declareLocation.begin);
+    return site;
+}
+
+static WriteSite write_TypeReference_AstTypeReference_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstTypeReference* node = static_cast<AstTypeReference*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_TableType_AstTypeTable_isarray([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstTypeTable* node = static_cast<AstTypeTable*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_TypeProperty_AstTableProp_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstTableProp* node = static_cast<AstTableProp*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(tablepropertyname(state, *node));
+    return site;
+}
+
+static WriteSite write_TypeProperty_AstTableProp_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstTableProp* node = static_cast<AstTableProp*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->accessLocation);
+    site.insertat(node->location.begin);
+    return site;
+}
+
+static WriteSite write_TypeProperty_AstDeclaredExternTypeProperty_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstDeclaredExternTypeProperty* node = static_cast<AstDeclaredExternTypeProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_TypeProperty_AstDeclaredExternTypeProperty_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstDeclaredExternTypeProperty* node = static_cast<AstDeclaredExternTypeProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(accessbefore(state, node->nameLocation.begin));
+    site.insertat(node->nameLocation.begin);
+    return site;
+}
+
+static WriteSite write_TypeParam_AstArgumentName_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstArgumentName* node = static_cast<AstArgumentName*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->second);
+    return site;
+}
+
+static WriteSite write_UnionType_AstTypeUnion_isoptional([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstTypeUnion* node = static_cast<AstTypeUnion*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(unionoptional(node));
+    site.insertat(node->location.end);
+    return site;
+}
+
+static WriteSite write_SingletonType_AstTypeSingletonString_value([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstTypeSingletonString* node = static_cast<AstTypeSingletonString*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_SingletonType_AstTypeSingletonBool_value([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstTypeSingletonBool* node = static_cast<AstTypeSingletonBool*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location);
+    return site;
+}
+
+static WriteSite write_GenericPack_AstTypePackGeneric_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstTypePackGeneric* node = static_cast<AstTypePackGeneric*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->location.begin);
+    return site;
+}
+
+static WriteSite write_DestructureEntry_AstDestructureField_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstDestructureField* node = static_cast<AstDestructureField*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->key.value ? std::optional<Location>(node->keyLocation) : std::nullopt);
+    return site;
+}
+
+static WriteSite write_Give_AstStatGive_op([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatGive* node = static_cast<AstStatGive*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(itemoperator(state, node->item));
+    return site;
+}
+
+static WriteSite write_Is_AstExprMatchPattern_negated([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstExprMatchPattern* node = static_cast<AstExprMatchPattern*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->keywordLocation);
+    return site;
+}
+
+static WriteSite write_Pattern_AstPatternAlternative_tag([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstPatternAlternative* node = static_cast<AstPatternAlternative*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->kind == AstPatternAlternative::Tag ? std::optional<Location>(node->location) : std::nullopt);
+    return site;
+}
+
+static WriteSite write_DestructuringPattern_AstDestructureField_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstDestructureField* node = static_cast<AstDestructureField*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->key.value ? std::optional<Location>(node->keyLocation) : std::nullopt);
+    return site;
+}
+
+static WriteSite write_ComprehensionItem_AstStatComprehensionItem_op([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatComprehensionItem* node = static_cast<AstStatComprehensionItem*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(itemoperator(state, node));
+    return site;
+}
+
+static WriteSite write_Class_AstStatClass_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatClass* node = static_cast<AstStatClass*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(classexport(state, node));
+    site.insertat(classexportinsert(state, node));
+    return site;
+}
+
+static WriteSite write_Class_AstStatClass_constructoraccess([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatClass* node = static_cast<AstStatClass*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt);
+    site.insertat(node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt);
+    return site;
+}
+
+static WriteSite write_Class_AstStatClass_isopen([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatClass* node = static_cast<AstStatClass*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->openLocation);
+    site.insertat(node->keywordLocation.begin);
+    return site;
+}
+
+static WriteSite write_Trait_AstStatClass_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatClass* node = static_cast<AstStatClass*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(classexport(state, node));
+    site.insertat(classexportinsert(state, node));
+    return site;
+}
+
+static WriteSite write_Trait_AstStatClass_constructoraccess([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstStatClass* node = static_cast<AstStatClass*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->primaryConstructor ? node->primaryConstructor->qualifierLocation : std::nullopt);
+    site.insertat(node->primaryConstructor ? std::optional<Position>(node->primaryConstructor->argLocation.begin) : std::nullopt);
+    return site;
+}
+
+static WriteSite write_Field_AstClassProperty_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassProperty* node = static_cast<AstClassProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_Field_AstClassProperty_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassProperty* node = static_cast<AstClassProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifierLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Access));
+    return site;
+}
+
+static WriteSite write_Field_AstClassProperty_isscoped([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassProperty* node = static_cast<AstClassProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->scopedLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Scoped));
+    return site;
+}
+
+static WriteSite write_Field_AstClassProperty_isconst([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassProperty* node = static_cast<AstClassProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->constLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Const));
+    return site;
+}
+
+static WriteSite write_Field_AstClassProperty_isfinal([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassProperty* node = static_cast<AstClassProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->finalLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Final));
+    return site;
+}
+
+static WriteSite write_ClassFunction_AstClassMethod_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_ClassFunction_AstClassMethod_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifierLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Access));
+    return site;
+}
+
+static WriteSite write_ClassFunction_AstClassMethod_isscoped([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->scopedLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Scoped));
+    return site;
+}
+
+static WriteSite write_ClassFunction_AstClassMethod_isfinal([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->finalLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Final));
+    return site;
+}
+
+static WriteSite write_Method_AstClassMethod_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_Method_AstClassMethod_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifierLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Access));
+    return site;
+}
+
+static WriteSite write_Method_AstClassMethod_isscoped([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->scopedLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Scoped));
+    return site;
+}
+
+static WriteSite write_Method_AstClassMethod_isfinal([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->finalLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Final));
+    return site;
+}
+
+static WriteSite write_SelfMethod_AstClassMethod_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_SelfMethod_AstClassMethod_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifierLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Access));
+    return site;
+}
+
+static WriteSite write_SelfMethod_AstClassMethod_isscoped([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->scopedLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Scoped));
+    return site;
+}
+
+static WriteSite write_SelfMethod_AstClassMethod_isfinal([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->finalLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Final));
+    return site;
+}
+
+static WriteSite write_ExpectedField_AstClassProperty_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassProperty* node = static_cast<AstClassProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_ExpectedField_AstClassProperty_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassProperty* node = static_cast<AstClassProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifierLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Access));
+    return site;
+}
+
+static WriteSite write_ExpectedField_AstClassProperty_isscoped([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassProperty* node = static_cast<AstClassProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->scopedLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Scoped));
+    return site;
+}
+
+static WriteSite write_ExpectedField_AstClassProperty_isconst([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassProperty* node = static_cast<AstClassProperty*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->constLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Const));
+    return site;
+}
+
+static WriteSite write_ExpectedClassFunction_AstClassMethod_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_ExpectedClassFunction_AstClassMethod_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifierLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Access));
+    return site;
+}
+
+static WriteSite write_ExpectedClassFunction_AstClassMethod_isscoped([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->scopedLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Scoped));
+    return site;
+}
+
+static WriteSite write_ExpectedClassFunction_AstClassMethod_isoptional([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(functionoptional(state, *node));
+    site.insertat(node->nameLocation.end);
+    return site;
+}
+
+static WriteSite write_ExpectedMethod_AstClassMethod_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_ExpectedMethod_AstClassMethod_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifierLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Access));
+    return site;
+}
+
+static WriteSite write_ExpectedMethod_AstClassMethod_isscoped([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->scopedLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Scoped));
+    return site;
+}
+
+static WriteSite write_ExpectedMethod_AstClassMethod_isoptional([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(functionoptional(state, *node));
+    site.insertat(node->nameLocation.end);
+    return site;
+}
+
+static WriteSite write_ExpectedSelfMethod_AstClassMethod_name([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->nameLocation);
+    return site;
+}
+
+static WriteSite write_ExpectedSelfMethod_AstClassMethod_access([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->qualifierLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Access));
+    return site;
+}
+
+static WriteSite write_ExpectedSelfMethod_AstClassMethod_isscoped([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(node->scopedLocation);
+    site.insertat(modifierinsert(*node, ModifierRank::Scoped));
+    return site;
+}
+
+static WriteSite write_ExpectedSelfMethod_AstClassMethod_isoptional([[maybe_unused]] const DocumentState& state, const void* subject)
+{
+    [[maybe_unused]] AstClassMethod* node = static_cast<AstClassMethod*>(const_cast<void*>(subject));
+    WriteSite site;
+    site.token(functionoptional(state, *node));
+    site.insertat(node->nameLocation.end);
+    return site;
+}
+
+const FieldWrite kFieldWrites[] = {
+    {kClass_Binding, kSlot_Binding_name, kSource_Binding_AstLocal, write_Binding_AstLocal_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Identifier, kSlot_Identifier_name, kSource_Identifier_AstExprLocal, write_Identifier_AstExprLocal_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Identifier, kSlot_Identifier_name, kSource_Identifier_AstExprGlobal, write_Identifier_AstExprGlobal_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Identifier, kSlot_Identifier_name, kSource_Identifier_AstExprSelfClass, write_Identifier_AstExprSelfClass_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Identifier, kSlot_Identifier_name, kSource_Identifier_AstTypeReference, write_Identifier_AstTypeReference_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Attribute, kSlot_Attribute_name, kSource_Attribute_AstAttr, write_Attribute_AstAttr_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_LocalDeclaration, kSlot_LocalDeclaration_isconst, kSource_LocalDeclaration_AstStatLocal, write_LocalDeclaration_AstStatLocal_isconst, SpellKind::Helper, NULL, 0, spell_localkeyword, Spacing::After, NULL},
+    {kClass_LocalDeclaration, kSlot_LocalDeclaration_isexported, kSource_LocalDeclaration_AstStatLocal, write_LocalDeclaration_AstStatLocal_isexported, SpellKind::Helper, NULL, 0, spell_localkeyword, Spacing::After, NULL},
+    {kClass_CompoundAssignment, kSlot_CompoundAssignment_op, kSource_CompoundAssignment_AstStatCompoundAssign, write_CompoundAssignment_AstStatCompoundAssign_op, SpellKind::Words, kWords_CompoundAssignment_op, 8, NULL, Spacing::After, NULL},
+    {kClass_FunctionDeclaration, kSlot_FunctionDeclaration_isconst, kSource_FunctionDeclaration_AstStatLocalFunction, write_FunctionDeclaration_AstStatLocalFunction_isconst, SpellKind::Words, kWords_FunctionDeclaration_isconst, 2, NULL, Spacing::After, "an exported value is always const, so it has no keyword to change"},
+    {kClass_TypeAlias, kSlot_TypeAlias_name, kSource_TypeAlias_AstStatTypeAlias, write_TypeAlias_AstStatTypeAlias_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_TypeAlias, kSlot_TypeAlias_isexported, kSource_TypeAlias_AstStatTypeAlias, write_TypeAlias_AstStatTypeAlias_isexported, SpellKind::Words, kWords_TypeAlias_isexported, 2, NULL, Spacing::After, NULL},
+    {kClass_TypeDestructure, kSlot_TypeDestructure_isexported, kSource_TypeDestructure_AstStatTypeAlias, write_TypeDestructure_AstStatTypeAlias_isexported, SpellKind::Words, kWords_TypeDestructure_isexported, 2, NULL, Spacing::After, NULL},
+    {kClass_TypeFunction, kSlot_TypeFunction_name, kSource_TypeFunction_AstStatTypeFunction, write_TypeFunction_AstStatTypeFunction_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_TypeFunction, kSlot_TypeFunction_isexported, kSource_TypeFunction_AstStatTypeFunction, write_TypeFunction_AstStatTypeFunction_isexported, SpellKind::Words, kWords_TypeFunction_isexported, 2, NULL, Spacing::After, NULL},
+    {kClass_Param, kSlot_Param_access, kSource_Param_ClassParam, write_Param_ClassParam_access, SpellKind::Words, kWords_Param_access, 4, NULL, Spacing::After, NULL},
+    {kClass_Param, kSlot_Param_isconst, kSource_Param_ClassParam, write_Param_ClassParam_isconst, SpellKind::Words, kWords_Param_isconst, 2, NULL, Spacing::After, NULL},
+    {kClass_Generic, kSlot_Generic_name, kSource_Generic_AstGenericType, write_Generic_AstGenericType_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Generic, kSlot_Generic_ispack, kSource_Generic_AstGenericType, write_Generic_AstGenericType_ispack, SpellKind::Words, kWords_Generic_ispack, 2, NULL, Spacing::None, NULL},
+    {kClass_Generic, kSlot_Generic_name, kSource_Generic_AstGenericTypePack, write_Generic_AstGenericTypePack_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Generic, kSlot_Generic_ispack, kSource_Generic_AstGenericTypePack, write_Generic_AstGenericTypePack_ispack, SpellKind::Words, kWords_Generic_ispack, 2, NULL, Spacing::None, NULL},
+    {kClass_MethodCall, kSlot_MethodCall_method, kSource_MethodCall_AstExprCall, write_MethodCall_AstExprCall_method, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Property, kSlot_Property_name, kSource_Property_AstExprIndexName, write_Property_AstExprIndexName_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Binary, kSlot_Binary_op, kSource_Binary_AstExprBinary, write_Binary_AstExprBinary_op, SpellKind::Words, kWords_Binary_op, 16, NULL, Spacing::After, NULL},
+    {kClass_Unary, kSlot_Unary_op, kSource_Unary_AstExprUnary, write_Unary_AstExprUnary_op, SpellKind::Words, kWords_Unary_op, 3, NULL, Spacing::After, NULL},
+    {kClass_TableProperty, kSlot_TableProperty_syntax, kSource_TableProperty_AstExprTable_Item, write_TableProperty_AstExprTable_Item_syntax, SpellKind::Helper, NULL, 0, spell_tablepropertysyntax, Spacing::After, NULL},
+    {kClass_String, kSlot_String_value, kSource_String_AstExprConstantString, write_String_AstExprConstantString_value, SpellKind::Helper, NULL, 0, spell_stringliteral, Spacing::After, NULL},
+    {kClass_String, kSlot_String_quotestyle, kSource_String_AstExprConstantString, write_String_AstExprConstantString_quotestyle, SpellKind::Helper, NULL, 0, spell_stringliteral, Spacing::After, NULL},
+    {kClass_Number, kSlot_Number_value, kSource_Number_AstExprConstantNumber, write_Number_AstExprConstantNumber_value, SpellKind::Helper, NULL, 0, spell_numberliteral, Spacing::After, NULL},
+    {kClass_Integer, kSlot_Integer_text, kSource_Integer_AstExprConstantInteger, write_Integer_AstExprConstantInteger_text, SpellKind::Helper, NULL, 0, spell_integerliteral, Spacing::After, NULL},
+    {kClass_Integer, kSlot_Integer_suffix, kSource_Integer_AstExprConstantInteger, write_Integer_AstExprConstantInteger_suffix, SpellKind::Helper, NULL, 0, spell_integerliteral, Spacing::After, NULL},
+    {kClass_Integer, kSlot_Integer_value, kSource_Integer_AstExprConstantInteger, write_Integer_AstExprConstantInteger_value, SpellKind::Helper, NULL, 0, spell_integerliteral, Spacing::After, NULL},
+    {kClass_Integer, kSlot_Integer_mode, kSource_Integer_AstExprConstantInteger, write_Integer_AstExprConstantInteger_mode, SpellKind::Helper, NULL, 0, spell_integerliteral, Spacing::After, NULL},
+    {kClass_Boolean, kSlot_Boolean_value, kSource_Boolean_AstExprConstantBool, write_Boolean_AstExprConstantBool_value, SpellKind::Words, kWords_Boolean_value, 2, NULL, Spacing::After, NULL},
+    {kClass_DeclareGlobal, kSlot_DeclareGlobal_name, kSource_DeclareGlobal_AstStatDeclareGlobal, write_DeclareGlobal_AstStatDeclareGlobal_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_DeclareFunction, kSlot_DeclareFunction_name, kSource_DeclareFunction_AstStatDeclareFunction, write_DeclareFunction_AstStatDeclareFunction_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_DeclareExternType, kSlot_DeclareExternType_name, kSource_DeclareExternType_AstStatDeclareExternType, write_DeclareExternType_AstStatDeclareExternType_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_DeclareExternType, kSlot_DeclareExternType_base, kSource_DeclareExternType_AstStatDeclareExternType, write_DeclareExternType_AstStatDeclareExternType_base, SpellKind::Name, NULL, 0, NULL, Spacing::After, "adding `extends` to an extern type isn't supported yet"},
+    {kClass_DeclareExternType, kSlot_DeclareExternType_isexported, kSource_DeclareExternType_AstStatDeclareExternType, write_DeclareExternType_AstStatDeclareExternType_isexported, SpellKind::Words, kWords_DeclareExternType_isexported, 2, NULL, Spacing::After, NULL},
+    {kClass_TypeReference, kSlot_TypeReference_name, kSource_TypeReference_AstTypeReference, write_TypeReference_AstTypeReference_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_TableType, kSlot_TableType_isarray, kSource_TableType_AstTypeTable, write_TableType_AstTypeTable_isarray, SpellKind::Helper, NULL, 0, spell_tabletype, Spacing::After, NULL},
+    {kClass_TypeProperty, kSlot_TypeProperty_name, kSource_TypeProperty_AstTableProp, write_TypeProperty_AstTableProp_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_TypeProperty, kSlot_TypeProperty_access, kSource_TypeProperty_AstTableProp, write_TypeProperty_AstTableProp_access, SpellKind::Words, kWords_TypeProperty_access, 3, NULL, Spacing::After, NULL},
+    {kClass_TypeProperty, kSlot_TypeProperty_name, kSource_TypeProperty_AstDeclaredExternTypeProperty, write_TypeProperty_AstDeclaredExternTypeProperty_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_TypeProperty, kSlot_TypeProperty_access, kSource_TypeProperty_AstDeclaredExternTypeProperty, write_TypeProperty_AstDeclaredExternTypeProperty_access, SpellKind::Words, kWords_TypeProperty_access, 3, NULL, Spacing::After, NULL},
+    {kClass_TypeParam, kSlot_TypeParam_name, kSource_TypeParam_AstArgumentName, write_TypeParam_AstArgumentName_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_UnionType, kSlot_UnionType_isoptional, kSource_UnionType_AstTypeUnion, write_UnionType_AstTypeUnion_isoptional, SpellKind::Words, kWords_UnionType_isoptional, 2, NULL, Spacing::None, NULL},
+    {kClass_SingletonType, kSlot_SingletonType_value, kSource_SingletonType_AstTypeSingletonString, write_SingletonType_AstTypeSingletonString_value, SpellKind::Helper, NULL, 0, spell_singletonliteral, Spacing::After, NULL},
+    {kClass_SingletonType, kSlot_SingletonType_value, kSource_SingletonType_AstTypeSingletonBool, write_SingletonType_AstTypeSingletonBool_value, SpellKind::Helper, NULL, 0, spell_singletonliteral, Spacing::After, NULL},
+    {kClass_GenericPack, kSlot_GenericPack_name, kSource_GenericPack_AstTypePackGeneric, write_GenericPack_AstTypePackGeneric_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_DestructureEntry, kSlot_DestructureEntry_name, kSource_DestructureEntry_AstDestructureField, write_DestructureEntry_AstDestructureField_name, SpellKind::Helper, NULL, 0, spell_destructurekey, Spacing::After, "naming an entry that has no name isn't supported yet"},
+    {kClass_Give, kSlot_Give_op, kSource_Give_AstStatGive, write_Give_AstStatGive_op, SpellKind::Words, kWords_Give_op, 9, NULL, Spacing::After, "only `give [key] = value` has an operator to change"},
+    {kClass_Is, kSlot_Is_negated, kSource_Is_AstExprMatchPattern, write_Is_AstExprMatchPattern_negated, SpellKind::Words, kWords_Is_negated, 2, NULL, Spacing::After, NULL},
+    {kClass_Pattern, kSlot_Pattern_tag, kSource_Pattern_AstPatternAlternative, write_Pattern_AstPatternAlternative_tag, SpellKind::Name, NULL, 0, NULL, Spacing::After, "only a tag pattern (`is string`) has a tag to change"},
+    {kClass_DestructuringPattern, kSlot_DestructuringPattern_name, kSource_DestructuringPattern_AstDestructureField, write_DestructuringPattern_AstDestructureField_name, SpellKind::Helper, NULL, 0, spell_destructurekey, Spacing::After, "naming an entry that has no name isn't supported yet"},
+    {kClass_ComprehensionItem, kSlot_ComprehensionItem_op, kSource_ComprehensionItem_AstStatComprehensionItem, write_ComprehensionItem_AstStatComprehensionItem_op, SpellKind::Words, kWords_ComprehensionItem_op, 9, NULL, Spacing::After, "only a `give [key] = value` item has an operator to change"},
+    {kClass_Class, kSlot_Class_isexported, kSource_Class_AstStatClass, write_Class_AstStatClass_isexported, SpellKind::Words, kWords_Class_isexported, 2, NULL, Spacing::After, NULL},
+    {kClass_Class, kSlot_Class_constructoraccess, kSource_Class_AstStatClass, write_Class_AstStatClass_constructoraccess, SpellKind::Words, kWords_Class_constructoraccess, 4, NULL, Spacing::After, "only a class or trait with a parameter list has a constructor access specifier"},
+    {kClass_Class, kSlot_Class_isopen, kSource_Class_AstStatClass, write_Class_AstStatClass_isopen, SpellKind::Words, kWords_Class_isopen, 2, NULL, Spacing::After, NULL},
+    {kClass_Trait, kSlot_Trait_isexported, kSource_Trait_AstStatClass, write_Trait_AstStatClass_isexported, SpellKind::Words, kWords_Trait_isexported, 2, NULL, Spacing::After, NULL},
+    {kClass_Trait, kSlot_Trait_constructoraccess, kSource_Trait_AstStatClass, write_Trait_AstStatClass_constructoraccess, SpellKind::Words, kWords_Trait_constructoraccess, 4, NULL, Spacing::After, "only a class or trait with a parameter list has a constructor access specifier"},
+    {kClass_Field, kSlot_Field_name, kSource_Field_AstClassProperty, write_Field_AstClassProperty_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Field, kSlot_Field_access, kSource_Field_AstClassProperty, write_Field_AstClassProperty_access, SpellKind::Words, kWords_Field_access, 3, NULL, Spacing::After, NULL},
+    {kClass_Field, kSlot_Field_isscoped, kSource_Field_AstClassProperty, write_Field_AstClassProperty_isscoped, SpellKind::Words, kWords_Field_isscoped, 2, NULL, Spacing::After, NULL},
+    {kClass_Field, kSlot_Field_isconst, kSource_Field_AstClassProperty, write_Field_AstClassProperty_isconst, SpellKind::Words, kWords_Field_isconst, 2, NULL, Spacing::After, NULL},
+    {kClass_Field, kSlot_Field_isfinal, kSource_Field_AstClassProperty, write_Field_AstClassProperty_isfinal, SpellKind::Words, kWords_Field_isfinal, 2, NULL, Spacing::After, NULL},
+    {kClass_ClassFunction, kSlot_ClassFunction_name, kSource_ClassFunction_AstClassMethod, write_ClassFunction_AstClassMethod_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_ClassFunction, kSlot_ClassFunction_access, kSource_ClassFunction_AstClassMethod, write_ClassFunction_AstClassMethod_access, SpellKind::Words, kWords_ClassFunction_access, 3, NULL, Spacing::After, NULL},
+    {kClass_ClassFunction, kSlot_ClassFunction_isscoped, kSource_ClassFunction_AstClassMethod, write_ClassFunction_AstClassMethod_isscoped, SpellKind::Words, kWords_ClassFunction_isscoped, 2, NULL, Spacing::After, NULL},
+    {kClass_ClassFunction, kSlot_ClassFunction_isfinal, kSource_ClassFunction_AstClassMethod, write_ClassFunction_AstClassMethod_isfinal, SpellKind::Words, kWords_ClassFunction_isfinal, 2, NULL, Spacing::After, NULL},
+    {kClass_Method, kSlot_Method_name, kSource_Method_AstClassMethod, write_Method_AstClassMethod_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_Method, kSlot_Method_access, kSource_Method_AstClassMethod, write_Method_AstClassMethod_access, SpellKind::Words, kWords_Method_access, 3, NULL, Spacing::After, NULL},
+    {kClass_Method, kSlot_Method_isscoped, kSource_Method_AstClassMethod, write_Method_AstClassMethod_isscoped, SpellKind::Words, kWords_Method_isscoped, 2, NULL, Spacing::After, NULL},
+    {kClass_Method, kSlot_Method_isfinal, kSource_Method_AstClassMethod, write_Method_AstClassMethod_isfinal, SpellKind::Words, kWords_Method_isfinal, 2, NULL, Spacing::After, NULL},
+    {kClass_SelfMethod, kSlot_SelfMethod_name, kSource_SelfMethod_AstClassMethod, write_SelfMethod_AstClassMethod_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_SelfMethod, kSlot_SelfMethod_access, kSource_SelfMethod_AstClassMethod, write_SelfMethod_AstClassMethod_access, SpellKind::Words, kWords_SelfMethod_access, 3, NULL, Spacing::After, NULL},
+    {kClass_SelfMethod, kSlot_SelfMethod_isscoped, kSource_SelfMethod_AstClassMethod, write_SelfMethod_AstClassMethod_isscoped, SpellKind::Words, kWords_SelfMethod_isscoped, 2, NULL, Spacing::After, NULL},
+    {kClass_SelfMethod, kSlot_SelfMethod_isfinal, kSource_SelfMethod_AstClassMethod, write_SelfMethod_AstClassMethod_isfinal, SpellKind::Words, kWords_SelfMethod_isfinal, 2, NULL, Spacing::After, NULL},
+    {kClass_ExpectedField, kSlot_ExpectedField_name, kSource_ExpectedField_AstClassProperty, write_ExpectedField_AstClassProperty_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_ExpectedField, kSlot_ExpectedField_access, kSource_ExpectedField_AstClassProperty, write_ExpectedField_AstClassProperty_access, SpellKind::Words, kWords_ExpectedField_access, 3, NULL, Spacing::After, NULL},
+    {kClass_ExpectedField, kSlot_ExpectedField_isscoped, kSource_ExpectedField_AstClassProperty, write_ExpectedField_AstClassProperty_isscoped, SpellKind::Words, kWords_ExpectedField_isscoped, 2, NULL, Spacing::After, NULL},
+    {kClass_ExpectedField, kSlot_ExpectedField_isconst, kSource_ExpectedField_AstClassProperty, write_ExpectedField_AstClassProperty_isconst, SpellKind::Words, kWords_ExpectedField_isconst, 2, NULL, Spacing::After, NULL},
+    {kClass_ExpectedClassFunction, kSlot_ExpectedClassFunction_name, kSource_ExpectedClassFunction_AstClassMethod, write_ExpectedClassFunction_AstClassMethod_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_ExpectedClassFunction, kSlot_ExpectedClassFunction_access, kSource_ExpectedClassFunction_AstClassMethod, write_ExpectedClassFunction_AstClassMethod_access, SpellKind::Words, kWords_ExpectedClassFunction_access, 3, NULL, Spacing::After, NULL},
+    {kClass_ExpectedClassFunction, kSlot_ExpectedClassFunction_isscoped, kSource_ExpectedClassFunction_AstClassMethod, write_ExpectedClassFunction_AstClassMethod_isscoped, SpellKind::Words, kWords_ExpectedClassFunction_isscoped, 2, NULL, Spacing::After, NULL},
+    {kClass_ExpectedClassFunction, kSlot_ExpectedClassFunction_isoptional, kSource_ExpectedClassFunction_AstClassMethod, write_ExpectedClassFunction_AstClassMethod_isoptional, SpellKind::Words, kWords_ExpectedClassFunction_isoptional, 2, NULL, Spacing::None, NULL},
+    {kClass_ExpectedMethod, kSlot_ExpectedMethod_name, kSource_ExpectedMethod_AstClassMethod, write_ExpectedMethod_AstClassMethod_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_ExpectedMethod, kSlot_ExpectedMethod_access, kSource_ExpectedMethod_AstClassMethod, write_ExpectedMethod_AstClassMethod_access, SpellKind::Words, kWords_ExpectedMethod_access, 3, NULL, Spacing::After, NULL},
+    {kClass_ExpectedMethod, kSlot_ExpectedMethod_isscoped, kSource_ExpectedMethod_AstClassMethod, write_ExpectedMethod_AstClassMethod_isscoped, SpellKind::Words, kWords_ExpectedMethod_isscoped, 2, NULL, Spacing::After, NULL},
+    {kClass_ExpectedMethod, kSlot_ExpectedMethod_isoptional, kSource_ExpectedMethod_AstClassMethod, write_ExpectedMethod_AstClassMethod_isoptional, SpellKind::Words, kWords_ExpectedMethod_isoptional, 2, NULL, Spacing::None, NULL},
+    {kClass_ExpectedSelfMethod, kSlot_ExpectedSelfMethod_name, kSource_ExpectedSelfMethod_AstClassMethod, write_ExpectedSelfMethod_AstClassMethod_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
+    {kClass_ExpectedSelfMethod, kSlot_ExpectedSelfMethod_access, kSource_ExpectedSelfMethod_AstClassMethod, write_ExpectedSelfMethod_AstClassMethod_access, SpellKind::Words, kWords_ExpectedSelfMethod_access, 3, NULL, Spacing::After, NULL},
+    {kClass_ExpectedSelfMethod, kSlot_ExpectedSelfMethod_isscoped, kSource_ExpectedSelfMethod_AstClassMethod, write_ExpectedSelfMethod_AstClassMethod_isscoped, SpellKind::Words, kWords_ExpectedSelfMethod_isscoped, 2, NULL, Spacing::After, NULL},
+    {kClass_ExpectedSelfMethod, kSlot_ExpectedSelfMethod_isoptional, kSource_ExpectedSelfMethod_AstClassMethod, write_ExpectedSelfMethod_AstClassMethod_isoptional, SpellKind::Words, kWords_ExpectedSelfMethod_isoptional, 2, NULL, Spacing::None, NULL},
+    {kClass_Binding, kSlot_Binding_isconst, -1, NULL, SpellKind::Unprinted, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_Binding, kSlot_Binding_isexported, -1, NULL, SpellKind::Unprinted, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_Condition, kSlot_Condition_iswhen, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_ErrorType, kSlot_ErrorType_ismissing, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_Destructure, kSlot_Destructure_kind, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_MatchStatArm, kSlot_MatchStatArm_kind, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_MatchExprArm, kSlot_MatchExprArm_kind, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_Implements, kSlot_Implements_negated, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_OkTest, kSlot_OkTest_ischainstep, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
+    {kClass_DeclareClass, kSlot_DeclareClass_hasvalue, -1, NULL, SpellKind::ReadOnly, NULL, 0, NULL, Spacing::None, NULL},
+};
+const int kFieldWriteCount = int(sizeof(kFieldWrites) / sizeof(kFieldWrites[0]));
 
 const ReferenceSlot kReferenceSlots[] = {
     {kClass_Binding, kSlot_Binding_shadows},

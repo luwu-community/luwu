@@ -89,10 +89,13 @@ struct DocumentState
     // What the library built from each C++ node or struct, by its address: where it is in the source, and the class of
     // the object built from it (-1 for a comment or a syntax error). Methods read a C++ origin only when this says they
     // built it for the object's class, so a node Luwu code made with its private fields written reads nothing.
+    // Printing finds a changed field's token from `subject`, the C++ node or struct the schema source `source` read.
     struct Origin
     {
         Location location;
         int id = -1;
+        const void* subject = nullptr;
+        int source = -1;
     };
     std::unordered_map<const void*, Origin> origins;
     // The origins that are syntax tree nodes, the only ones methods may turn back into an AstNode
@@ -101,6 +104,9 @@ struct DocumentState
     void retain();
     void release();
 };
+
+// The byte offset of `position` in the source, clamped to its end
+size_t byteoffset(const DocumentState& state, const Position& position);
 
 // The ids of the library's classes and traits: the generated tables list them in this order (kNodeClasses, then
 // kNodeTraits), and NodeList, Document, Comments, Comment, Location, SyntaxError and Fragment follow
@@ -180,8 +186,9 @@ public:
 
     // Pushes the object for `key` and returns true when it was built before
     bool reuse(const void* key);
-    // Pushes a new object of class `id` for `key` and records it, with its comments and location
-    void begin(ClassId id, const void* key, const Location& location);
+    // Pushes a new object of class `id` for `key` and records it, with its comments and location. `subject` and `source`
+    // say which schema source's writes print its fields (Origin): the C++ struct and the source's id (kSource_...).
+    void begin(ClassId id, const void* key, const Location& location, const void* subject = nullptr, int source = -1);
     // Pops the value on top into slot `slot` of the object under it, recording the object as the value's parent when
     // the value is a node or a NodeList
     void set(int slot);
@@ -211,6 +218,98 @@ private:
     LibraryState* library;
     int documentindex;
 };
+
+/*
+** Writing changed fields when printing (Printer in AstLibrary.cpp). The schema says where each field's token is
+** (`write` on a source) and how its values are spelled (`spell` on a field); the generator turns that into kFieldWrites.
+*/
+
+struct Printer;
+
+// How printing spells a changed field (schema.luwu, SpellKind)
+enum class SpellKind
+{
+    Name,
+    Words,
+    Helper,
+    ReadOnly,
+    Unprinted,
+};
+
+// Whether printing adds and removes a space after a token: `export type` has one (After), `T?` and `T...` don't (None)
+enum class Spacing
+{
+    After,
+    None,
+};
+
+// Where a field's token is in the source
+struct WriteSite
+{
+    // the token, or nullopt when the source left it out
+    std::optional<Location> at;
+    // `at` holds only the token's start: the token ends where the old value's spelling does
+    bool startonly = false;
+    // where a left-out token is inserted, or nullopt when it can't be
+    std::optional<Position> insert;
+
+    void token(const Location& location)
+    {
+        at = location;
+    }
+    void token(const std::optional<Location>& location)
+    {
+        at = location;
+    }
+    void token(const Position& position)
+    {
+        if (position == Position::missing())
+            return;
+        at = Location(position, position);
+        startonly = true;
+    }
+    void token(const std::optional<Position>& position)
+    {
+        if (position)
+            token(*position);
+    }
+    void insertat(const Position& position)
+    {
+        if (position != Position::missing())
+            insert = position;
+    }
+    void insertat(const std::optional<Position>& position)
+    {
+        if (position)
+            insertat(*position);
+    }
+};
+
+typedef WriteSite (*FindSite)(const DocumentState& state, const void* subject);
+// A speller a field names with `spell = "@name"`: the text for the field's current value. Raises through `printer` when
+// the value can't be written.
+typedef std::string (*SpellField)(Printer& printer, LuauObject* node, const std::string& path);
+
+// How printing writes field `slot` of class `id` built from source `source` (-1: from any source)
+struct FieldWrite
+{
+    ClassId id;
+    int slot;
+    int source;
+    FindSite find;
+    SpellKind kind;
+    // pairs of a value as a string (`true`, `nil`, `add`) and its text, for Words
+    const char* const* words;
+    int wordcount;
+    SpellField speller;
+    Spacing spacing;
+    // what printing says when the source left the token out and it can't be added, or NULL
+    const char* absent;
+};
+
+// Generated (AstNodes.gen.cpp)
+extern const FieldWrite kFieldWrites[];
+extern const int kFieldWriteCount;
 
 // The value pushers the generated code calls through Builder: one per C++ type a schema field reads
 void pushValue(Builder& b, AstNode* node);

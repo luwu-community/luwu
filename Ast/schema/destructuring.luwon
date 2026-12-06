@@ -11,7 +11,7 @@ return {
             doc = "`.{ x, y }`, `.(a, b)` or `.[a, b]`, and `p.{ x }` when the whole value is bound to a name too",
             fields = {
                 { name = "binding", type = "Binding?", doc = "the name the whole value is bound to: `p` in `p.{ x }`" },
-                { name = "kind", type = "DestructureKind" },
+                { name = "kind", type = "DestructureKind", readonly = true },
                 { name = "entries", type = "NodeList<DestructureEntry>" },
             },
             sources = {
@@ -31,7 +31,12 @@ return {
             implements = { "Node" },
             doc = "`x`, `position as spawn`, `[key] as value` or a nested `left.{ value }` in a Destructure",
             fields = {
-                { name = "name", type = "string?", doc = "the key's name; nil for a positional entry or a `[key]`" },
+                {
+                    name = "name",
+                    type = "string?",
+                    spell = "@destructurekey",
+                    doc = "the key's name; nil for a positional entry or a `[key]`. Renaming `x` in `.{ x }` keeps its binding: `.{ y as x }`.",
+                },
                 { name = "key", type = "Expr?", doc = "the `[key]` of `[key] as name`, or the position of `5 as name`" },
                 { name = "isposition", type = "boolean", doc = "`key` is a position: `5 as name`" },
                 { name = "target", type = "Binding | Destructure", doc = "the name it's bound to, or the nested pattern" },
@@ -46,6 +51,10 @@ return {
                         target = "@destructuretarget(&node->target)",
                     },
                     location = "Location(node->keyLocation, node->target.location.value_or(node->target.local ? node->target.local->location : node->keyLocation))",
+                    write = { name = {
+                            at = "node->key.value ? std::optional<Location>(node->keyLocation) : std::nullopt",
+                            absent = "naming an entry that has no name isn't supported yet",
+                        } },
                 },
             },
         },

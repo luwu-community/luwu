@@ -368,6 +368,7 @@ class type Binding implements Rule<Binding>, Node
     public name: string
     public annotation: Type?
     public attributes: NodeList<Attribute>?
+    --- follows its declaration: change the declaration's `isconst` to change the keyword
     public isconst: boolean
     --- declared by `export name = value`
     public isexported: boolean
@@ -431,6 +432,7 @@ class type LocalDeclaration implements Rule<LocalDeclaration>, Declaration
     --- end
     --- ```
     public isconst: boolean
+    --- `export name = value`. Exports are always const: set `isconst` too.
     public isexported: boolean
     public attributes: NodeList<Attribute>?
 end
@@ -727,7 +729,7 @@ class type TableProperty implements Rule<TableProperty>, TableEntry
     --- a String for `name = v` and `.{ name }`; any Expr for `[k] = v`
     public key: Expr
     public value: Expr
-    --- how the source wrote it, so printing gives it back
+    --- how the source wrote it; changing it rewrites the key (`.{ name }` only in a `.{ }` table)
     public syntax: TablePropertySyntax
     public attributes: NodeList<Attribute>?
 end
@@ -735,6 +737,7 @@ end
 --- `"text"`, `'text'`, `[[text]]`, or a record key's name
 class type String implements Rule<String>, Literal
     public value: string
+    --- changing it rewrites the quotes
     public quotestyle: QuoteStyle
 end
 
@@ -758,6 +761,7 @@ class type Integer implements Rule<Integer>, Literal
     public suffix: string
     --- the value as a number, which loses precision past 2^53
     public value: number
+    --- changing it writes the mode as the suffix
     public mode: IntegerMode
 end
 
@@ -827,7 +831,7 @@ end
 class type TableType implements Rule<TableType>, Type
     public props: NodeList<TypeProperty>
     public indexer: TypeIndexer?
-    --- written `{ T }`, which is `{ [number]: T }`
+    --- written `{ T }`, which is `{ [number]: T }`; only a table type with no properties can change it
     public isarray: boolean
 end
 
@@ -924,7 +928,7 @@ end
 
 --- `x`, `position as spawn`, `[key] as value` or a nested `left.{ value }` in a Destructure
 class type DestructureEntry implements Rule<DestructureEntry>, Node
-    --- the key's name; nil for a positional entry or a `[key]`
+    --- the key's name; nil for a positional entry or a `[key]`. Renaming `x` in `.{ x }` keeps its binding: `.{ y as x }`.
     public name: string?
     --- the `[key]` of `[key] as name`, or the position of `5 as name`
     public key: Expr?
@@ -996,6 +1000,7 @@ end
 class type Implements implements Rule<Implements>, Expr
     public value: Expr
     public traits: NodeList<Expr>
+    --- always false: no syntax negates `implements`
     public negated: boolean
 end
 
@@ -1025,7 +1030,7 @@ end
 
 --- `x`, `x as name` or `x is P` inside `Pod { ... }`
 class type DestructuringPattern implements Rule<DestructuringPattern>, Node
-    --- the key's name; nil for `[key] as name`
+    --- the key's name; nil for `[key] as name`. Renaming `x` in `Pod { x }` keeps its binding: `Pod { y as x }`.
     public name: string?
     --- the `[key]` of `[key] as name`
     public key: Expr?
