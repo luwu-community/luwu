@@ -66,7 +66,7 @@ typedef struct lua_TValue
 #define ttisnil(o) (ttype(o) == LUA_TNIL)
 #define ttissymnone(o) (ttype(o) == LUA_TSYMNONE)
 #define ttisnumber(o) (ttype(o) == LUA_TNUMBER)
-#define ttisinteger(o) (ttype(o) == LUA_TINTEGER)
+#define ttisinteger(o) (ttype(o) == LUA_TINTEGER || ttype(o) == LUA_THEAPINTEGER)
 #define ttisstring(o) (ttype(o) == LUA_TSTRING)
 #define ttistable(o) (ttype(o) == LUA_TTABLE)
 #define ttisfunction(o) (ttype(o) == LUA_TFUNCTION)
@@ -128,6 +128,7 @@ typedef struct lua_TValue
         TValue* i_o = (obj); \
         i_o->value.l = (x); \
         i_o->tt = LUA_TINTEGER; \
+        i_o->extra[0] = 0; \
     }
 
 #if LUA_VECTOR_DOUBLE == 1
@@ -351,6 +352,32 @@ typedef struct LuauBuffer
     alignas(8) char inline_data[1];
 } Buffer;
 
+// Luwu Integers (rfcs/integers.md): a dynamically-sized integer that doesn't fit in 64 bits, as a sign and the 64-bit
+// digits of its absolute value, lowest first, without zero digits at the top
+typedef struct HeapInteger
+{
+    CommonHeader;
+    bool isNegative;
+    uint32_t size;
+    uint32_t capacity;
+    uint64_t* digits;
+} HeapInteger;
+
+// Luwu Integers (rfcs/integers.md): an inline integer, `value` already in the range of `mode`
+inline void setintegersmi(TValue* obj, int64_t value, IntegerMode mode)
+{
+    obj->value.l = value;
+    obj->tt = LUA_TINTEGER;
+    obj->extra[0] = mode;
+}
+
+inline void setintegerheap(TValue* obj, HeapInteger* heap, IntegerMode mode)
+{
+    obj->value.gc = (GCObject*)heap;
+    obj->tt = LUA_THEAPINTEGER;
+    obj->extra[0] = mode;
+}
+
 typedef struct LuauVector
 {
     CommonHeader;
@@ -573,8 +600,8 @@ typedef struct TKey
 {
     ::Value value;
     int extra[LUA_EXTRA_SIZE];
-    unsigned tt : 4;
-    int next : 28; // for chaining
+    unsigned tt : 5;
+    int next : 27; // for chaining
 } TKey;
 
 typedef struct LuaNode
@@ -962,14 +989,16 @@ typedef struct LuauStorage
     uint32_t capacity;
     // A ring's front slot; always 0 for a `Vec`, so the ring's formula finds a `Vec`'s entries too
     uint32_t head;
-    // The log2 of a slot's size in bytes: LUAR_SLOT_TVALUE when each entry is a TValue, or LUAR_SLOT_PAYLOAD when each
-    // is the `value` of a TValue whose tag is `elementtag` (luaR_slotshiftfor). Native code reads it with `elementtag`
-    // and `elementenum` as one uint32.
+    // The log2 of a slot's size in bytes: LUAR_SLOT_TVALUE when each entry is a TValue, LUAR_SLOT_PAYLOAD when each is
+    // the `value` of a TValue whose tag is `elementtag` (luaR_slotshiftfor), or the width of an unboxed integer
+    // (luaR_slotshiftof). Native code reads it with `elementtag` and `elementenum` as one uint32.
     uint8_t slotshift;
-    // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has, or LUAR_STORAGE_ENUM when the
-    // entries are the values of a builtin enum. Entries tagged LUA_TOBJECT are objects of `elementclass`.
+    // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has, LUAR_STORAGE_ENUM when the
+    // entries are the values of a builtin enum, or LUAR_STORAGE_INTEGER for integers. Entries tagged LUA_TOBJECT are
+    // objects of `elementclass`.
     uint8_t elementtag;
-    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM; 0 otherwise
+    // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM, the IntegerMode when it is LUAR_STORAGE_INTEGER, and 0
+    // otherwise
     uint8_t elementenum;
     // Always 0: native code reads it with `elementenum`
     uint8_t padding;
@@ -981,12 +1010,9 @@ typedef struct LuauStorage
     // The memory category the block was allocated in, for the view that frees it
     uint8_t memcat;
     struct LuauClass* elementclass;
-    // `capacity` TValues, or `capacity` payloads of 1 << slotshift bytes each
+    // `capacity` TValues, or `capacity` payloads or integers of 1 << slotshift bytes each
     TValue items[1];
 } LuauStorage;
-
-// Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
-#define LUAR_STORAGE_ENUM 0xff
 
 // Luwu collections: LuauStorage::slotshift when every slot is a TValue
 #define LUAR_SLOT_TVALUE 4
@@ -995,17 +1021,50 @@ typedef struct LuauStorage
 // the block's `elementtag` is the tag of every entry.
 #define LUAR_SLOT_PAYLOAD 3
 
+// Luwu Integers (rfcs/integers.md): LuauStorage::slotshift for integers of `mode`. Every sized mode is stored unboxed
+// at its width. An `int` can grow into a bigint, so its slots are TValues.
+inline uint8_t luaR_slotshiftof(IntegerMode mode)
+{
+    switch (mode)
+    {
+    case IntegerMode_I8:
+    case IntegerMode_U8:
+        return 0;
+    case IntegerMode_I16:
+    case IntegerMode_U16:
+        return 1;
+    case IntegerMode_I32:
+    case IntegerMode_U32:
+        return 2;
+    case IntegerMode_I64:
+    case IntegerMode_U64:
+        return 3;
+    default:
+        return LUAR_SLOT_TVALUE;
+    }
+}
+
+// Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
+#define LUAR_STORAGE_ENUM 0xff
+
 // Luwu collections: the slotshift of a block whose entries have the tag `tag`
 inline uint8_t luaR_slotshiftfortag(uint8_t tag)
 {
     return tag == LUA_TNUMBER || tag == LUA_TSTRING ? LUAR_SLOT_PAYLOAD : LUAR_SLOT_TVALUE;
 }
 
-// Luwu collections: the slotshift of a block whose first value is `value`
+// Luwu collections: the slotshift of a block whose first value is `value`. Luwu Integers (rfcs/integers.md): an
+// integer's mode, kept in `extra`, gives the width (luaR_slotshiftof).
 inline uint8_t luaR_slotshiftfor(const TValue* value)
 {
+    if (ttisinteger(value))
+        return luaR_slotshiftof(IntegerMode(value->extra[0]));
     return luaR_slotshiftfortag(uint8_t(ttype(value)));
 }
+
+// Luwu Integers (rfcs/integers.md): LuauStorage::elementtag for integers of one mode, which no value's tag matches, so
+// native code's tag check sends every integer to the C method, which checks the mode too
+#define LUAR_STORAGE_INTEGER 0xfe
 
 // Luwu collections: the member of a builtin container that points to its LuauStorage
 #define LUAR_STORAGE_MEMBER 0

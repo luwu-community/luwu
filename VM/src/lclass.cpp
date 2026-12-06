@@ -7,6 +7,7 @@
 #include "ldo.h"
 #include "lfunc.h"
 #include "lgc.h"
+#include "linteger.h"
 #include "lmem.h"
 #include "lobject.h"
 #include "lstate.h"
@@ -4052,6 +4053,9 @@ static unsigned int keyvaluehash(const TValue* value)
         uint64_t bits = uint64_t(lvalue(value));
         return unsigned(bits) ^ unsigned(bits >> 32);
     }
+    case LUA_THEAPINTEGER:
+        // equal bigints are separate objects, so the hash comes from the value
+        return luaZ_hash(value);
     case LUA_TBOOLEAN:
         return unsigned(bvalue(value));
     case LUA_TSTRING:
