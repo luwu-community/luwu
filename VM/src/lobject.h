@@ -288,10 +288,19 @@ typedef TValue* StkId; // index to stack elements
 /*
 ** String headers for string table
 */
+// Luwu Unicode text handling: what a string's bytes are, worked out the first time a Unicode function reads it.
+#define LUAU_TEXT_UNKNOWN 0
+#define LUAU_TEXT_ASCII 1
+// valid UTF-8 with at least one non-ASCII codepoint
+#define LUAU_TEXT_UTF8 2
+#define LUAU_TEXT_INVALID 3
+
 typedef struct TString
 {
     CommonHeader;
-    // 1 byte padding
+    // Luwu Unicode text handling: one of LUAU_TEXT_*, in what was padding. Strings are immutable, so it never goes
+    // stale.
+    uint8_t textstate;
 
     int16_t atom;
     uint8_t is_external;
