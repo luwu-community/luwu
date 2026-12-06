@@ -829,25 +829,67 @@ static std::optional<std::pair<size_t, size_t>> literalRange(const AstExprCall* 
     return std::make_pair(first, last);
 }
 
-// Luwu bundles: the known positions left when a call (`b:sub(2)`, `bundle.unpack(b, 2)`) drops positions from the front
-// of a bundle with a rest. `.(number, T...)` sliced from 2 leaves none, so the result is `.(T...)`. nullopt for a range
-// with an end, which a rest makes unknowable, or a start that isn't a literal within the known positions.
-static std::optional<std::vector<TypeId>> sliceBundleWithRest(const AstExprCall* call, size_t firstArg, const BundleShape& shape)
+// Luwu bundles: the types of the positions a call's literal arguments `first` and `last` pick out of a bundle with a rest
+// (`b:sub(2)`, `bundle.unpack(b, 2, 3)`). A range without an end keeps the rest: `.(number, T...)` from 2 is `T...`, and
+// `.(number, ...string)` from 5 is `...string`. A range with an end has a size, and a generic pack's positions in it
+// are `unknown`. nullopt when an argument isn't a literal, or a range without an end starts inside a generic pack.
+static std::optional<TypePack> sliceBundleWithRest(
+    NotNull<BuiltinTypes> builtinTypes,
+    const AstExprCall* call,
+    size_t firstArg,
+    const BundleShape& shape
+)
 {
-    if (call->args.size > firstArg + 1)
-        return std::nullopt;
-
     size_t first = 1;
     if (call->args.size > firstArg)
     {
         std::optional<size_t> position = literalPosition(call->args.data[firstArg]);
-        if (!position)
+        if (!position || *position < 1)
             return std::nullopt;
         first = *position;
     }
-    if (first < 1 || first > shape.head.size() + 1)
+
+    if (call->args.size <= firstArg + 1)
+    {
+        if (first <= shape.head.size() + 1)
+            return TypePack{std::vector<TypeId>(shape.head.begin() + (first - 1), shape.head.end()), shape.rest};
+        if (shape.rest && get<VariadicTypePack>(follow(*shape.rest)))
+            return TypePack{{}, shape.rest};
         return std::nullopt;
-    return std::vector<TypeId>(shape.head.begin() + (first - 1), shape.head.end());
+    }
+
+    std::optional<size_t> last = literalPosition(call->args.data[firstArg + 1]);
+    if (!last || *last + 1 < first)
+        return std::nullopt;
+
+    std::vector<TypeId> positions;
+    for (size_t position = first; position <= *last; position++)
+        positions.push_back(shape.at(builtinTypes, position - 1).value_or(builtinTypes->unknownType));
+    return TypePack{std::move(positions), std::nullopt};
+}
+
+// Luwu bundles: the positions a call's literal arguments `first` and `last` pick out of a bundle (`b:sub(2, 3)`), or
+// nullopt when an argument isn't a literal or the range is out of bounds
+static std::optional<TypePack> sliceBundle(
+    NotNull<BuiltinTypes> builtinTypes,
+    const AstExprCall* call,
+    size_t firstArg,
+    const BundleShape& shape
+)
+{
+    if (shape.rest)
+        return sliceBundleWithRest(builtinTypes, call, firstArg, shape);
+
+    std::optional<std::pair<size_t, size_t>> range = literalRange(call, firstArg, shape.head.size());
+    if (!range)
+        return std::nullopt;
+    return TypePack{std::vector<TypeId>(shape.head.begin() + (range->first - 1), shape.head.begin() + range->second), std::nullopt};
+}
+
+// Luwu bundles: the union of the positions of a bundle that's only its rest, or nullopt for a generic pack
+static std::optional<TypeId> anyRestPosition(NotNull<TypeArena> arena, TypePackId rest)
+{
+    return BundleShape{{}, rest}.anyPosition(arena);
 }
 
 namespace
@@ -880,7 +922,7 @@ struct MagicBundle final : MagicFunction
     bool infer(const MagicFunctionCallContext& context) override
     {
         const auto& [argTypes, argTail] = flatten(context.arguments);
-        const Scope* scope = context.constraint->scope.get();
+        NotNull<BuiltinTypes> builtinTypes = context.solver->builtinTypes;
         TypeArena* arena = context.solver->arena;
 
         std::optional<TypePackId> result;
@@ -897,15 +939,33 @@ struct MagicBundle final : MagicFunction
         {
             if (argTail)
                 return false;
-            std::vector<TypeId> positions;
+            std::vector<TypeId> head;
+            std::optional<TypePackId> rest;
             for (TypeId arg : argTypes)
             {
-                std::optional<std::vector<TypeId>> part = bundlePositions(scope, arg);
+                std::optional<BundleShape> part = bundleShapeOf(arg);
                 if (!part)
                     return false;
-                positions.insert(positions.end(), part->begin(), part->end());
+                if (!rest)
+                {
+                    head.insert(head.end(), part->head.begin(), part->head.end());
+                    rest = part->rest;
+                    continue;
+                }
+
+                // Positions after a rest have no index the checker knows, so they join it: `.(...string)` then
+                // `.(number)` is `.(...string | number)`. Past a generic pack, they could be anything.
+                bool empty = part->head.empty() && !part->rest;
+                if (empty)
+                    continue;
+                std::optional<TypeId> before = anyRestPosition(NotNull{arena}, *rest);
+                std::optional<TypeId> after = part->anyPosition(NotNull{arena});
+                TypeId joined = builtinTypes->unknownType;
+                if (before && after)
+                    joined = simplifyUnion(builtinTypes, NotNull{arena}, *before, *after).result;
+                rest = arena->addTypePack(VariadicTypePack{joined});
             }
-            if (std::optional<TypeId> bundle = bundleType(context, std::move(positions)))
+            if (std::optional<TypeId> bundle = bundleType(context, std::move(head), rest))
                 result = arena->addTypePack({*bundle});
             break;
         }
@@ -920,27 +980,19 @@ struct MagicBundle final : MagicFunction
 
             // `b:sub(i, j)` doesn't list `b` among the call's arguments; `bundle.unpack(b, i, j)` does
             size_t firstArg = context.callSite->self ? 0 : 1;
-            if (shape->rest)
+            std::optional<TypePack> slice = sliceBundle(builtinTypes, context.callSite, firstArg, *shape);
+            if (!slice)
             {
-                std::optional<std::vector<TypeId>> slice = sliceBundleWithRest(context.callSite, firstArg, *shape);
-                if (!slice)
+                // a range that isn't literal can hold any of the positions, as many times as the bundle has values
+                std::optional<TypeId> anyPosition = shape->anyPosition(NotNull{arena});
+                if (!anyPosition)
                     return false;
-                if (operation == Operation::Unpack)
-                    result = arena->addTypePack(TypePack{std::move(*slice), shape->rest});
-                else if (std::optional<TypeId> bundle = bundleType(context, std::move(*slice), shape->rest))
-                    result = arena->addTypePack({*bundle});
-                break;
+                slice = TypePack{{}, arena->addTypePack(VariadicTypePack{*anyPosition})};
             }
 
-            const std::vector<TypeId>* positions = &shape->head;
-            std::optional<std::pair<size_t, size_t>> range = literalRange(context.callSite, firstArg, positions->size());
-            if (!range)
-                return false;
-
-            std::vector<TypeId> slice(positions->begin() + (range->first - 1), positions->begin() + range->second);
             if (operation == Operation::Unpack)
-                result = arena->addTypePack(std::move(slice));
-            else if (std::optional<TypeId> bundle = bundleType(context, std::move(slice)))
+                result = arena->addTypePack(std::move(*slice));
+            else if (std::optional<TypeId> bundle = bundleType(context, std::move(slice->head), slice->tail))
                 result = arena->addTypePack({*bundle});
             break;
         }
@@ -948,29 +1000,43 @@ struct MagicBundle final : MagicFunction
         {
             if (argTypes.size() < 3)
                 return false;
-            std::optional<std::vector<TypeId>> positions = bundlePositions(scope, argTypes[0]);
-            if (!positions)
+            std::optional<BundleShape> shape = bundleShapeOf(argTypes[0]);
+            if (!shape)
                 return false;
 
-            // a literal position takes the value's type; any other position could be any of them
+            // A literal position takes the value's type. A literal position past the head is somewhere in the rest, and
+            // any other position could be any of them.
             size_t positionArg = context.callSite->self ? 0 : 1;
             std::optional<size_t> position;
             if (context.callSite->args.size > positionArg)
                 position = literalPosition(context.callSite->args.data[positionArg]);
 
+            std::vector<TypeId>& head = shape->head;
             TypeId value = argTypes[2];
-            bool exact = position && *position >= 1 && *position <= positions->size();
+            bool exact = position && *position >= 1 && *position <= head.size();
             if (exact)
             {
-                (*positions)[*position - 1] = value;
+                head[*position - 1] = value;
             }
             else
             {
-                for (TypeId& slot : *positions)
-                    slot = simplifyUnion(context.solver->builtinTypes, NotNull{arena}, slot, value).result;
+                bool inRest = position && *position > head.size() && shape->rest;
+                if (!inRest)
+                {
+                    for (TypeId& slot : head)
+                        slot = simplifyUnion(builtinTypes, NotNull{arena}, slot, value).result;
+                }
+                if (shape->rest)
+                {
+                    std::optional<TypeId> anyPosition = anyRestPosition(NotNull{arena}, *shape->rest);
+                    if (!anyPosition)
+                        return false;
+                    TypeId joined = simplifyUnion(builtinTypes, NotNull{arena}, *anyPosition, value).result;
+                    shape->rest = arena->addTypePack(VariadicTypePack{joined});
+                }
             }
 
-            if (std::optional<TypeId> bundle = bundleType(context, std::move(*positions)))
+            if (std::optional<TypeId> bundle = bundleType(context, std::move(head), shape->rest))
                 result = arena->addTypePack({*bundle});
             break;
         }

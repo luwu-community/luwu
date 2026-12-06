@@ -1421,6 +1421,10 @@ struct BundleShape
     // The type of the value at 0-based `index`, or nullopt past the end of a bundle without a rest. A rest gives its
     // variadic type, or `unknown` when it's a generic pack.
     std::optional<TypeId> at(NotNull<BuiltinTypes> builtinTypes, size_t index) const;
+
+    // The union of every position's type: the type any position can hold. nullopt for a bundle without positions, and
+    // for a rest that's a generic pack, whose types the checker doesn't know.
+    std::optional<TypeId> anyPosition(NotNull<TypeArena> arena) const;
 };
 
 // Luwu bundles: the positions of the bundle `etv`, or nullopt when it isn't one
