@@ -2483,8 +2483,15 @@ struct Query
     // A node matches when it's an object of one of these classes or implements one of these traits
     std::vector<LuauClass*> kinds;
     // or when it's an object of a rule's class whose path equals the rule's (`ast.Call:to(path)`). A rule with no class is
-    // a Path itself, which finds the expressions and bindings that refer to it.
+    // a Path itself, which finds each reference to the path or to something under it: the outermost expression of a
+    // chain like `fs.path.join`, and the bindings that refer to it.
     std::vector<std::pair<LuauClass*, PathValue>> pathrules;
+    // The path of the reference a Path rule found that the walk is under. The expressions it reads through (`fs.path` in
+    // `fs.path.join`, `x` in `(x :: any)`) are part of that reference, so they don't match.
+    const PathValue* reference = nullptr;
+    // set by `matches`: whether the node is a reference a Path rule found, or part of one
+    bool inreference = false;
+    PathValue referencepath;
     // or when it's a Table with a property whose key is statically one of these (`ast.Table:with(name)`)
     std::vector<std::string> properties;
     // the indexes paths read, one per parse
@@ -2573,8 +2580,26 @@ struct Query
         return expr && exprpath(index, expr, path);
     }
 
+    // Whether a node reads its path through its children: `object.name`, `object[key]`, `(expr)` and `expr :: T`. An
+    // `if` or `do` expression's branches are references of their own.
+    bool readsthrough(LuauClass* lclass) const
+    {
+        return lclass == classof(library, kClass_Property) || lclass == classof(library, kClass_Index)
+            || lclass == classof(library, kClass_Group) || lclass == classof(library, kClass_Cast);
+    }
+
+    static bool startswith(const PathValue& path, const PathValue& prefix)
+    {
+        if (path.kind != prefix.kind || path.name != prefix.name || path.local != prefix.local)
+            return false;
+        if (path.steps.size() < prefix.steps.size())
+            return false;
+        return std::equal(prefix.steps.begin(), prefix.steps.end(), path.steps.begin());
+    }
+
     bool matches(LuauObject* object)
     {
+        inreference = false;
         if (covers(object->lclass))
             return true;
         if (!findsclass(object->lclass))
@@ -2604,8 +2629,16 @@ struct Query
                 read = true;
                 known = pathof(object, bycallee, path);
             }
-            if (known && rule.second == path)
+            if (!known)
+                continue;
+            if (rule.first && rule.second == path)
                 return true;
+            if (rule.first || !startswith(path, rule.second))
+                continue;
+
+            inreference = true;
+            referencepath = path;
+            return !(reference && startswith(*reference, path));
         }
         return false;
     }
@@ -2658,11 +2691,21 @@ struct Query
         if (!seen.insert(node).second)
             return;
         anchorobject(L, node);
+        const PathValue* outer = reference;
+        inreference = false;
         if (comments)
             addcomments(node);
         else if (matches(node))
             add(value);
+
+        // a reference's inner expressions pass the reference they're part of down; a new reference passes its own path
+        PathValue found;
+        const bool partof = inreference && outer && startswith(*outer, referencepath);
+        if (inreference && !partof)
+            found = referencepath;
+        reference = !inreference || !readsthrough(node->lclass) ? nullptr : partof ? outer : &found;
         children(node, depth);
+        reference = outer;
         lua_pop(L, 1);
     }
 

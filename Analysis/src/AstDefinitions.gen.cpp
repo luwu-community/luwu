@@ -26,13 +26,21 @@ class type Query<T>
 end
 
 --- What an expression refers to: a module, a global or a local, then the names read from it. Every static way of
---- writing the same thing gives an equal Path, so code compares Paths instead of names. A Path is a rule too: it finds the
---- expressions and bindings that refer to it.
+--- writing the same thing gives an equal Path, so code compares Paths instead of names.
+---
+--- A Path is a rule too. It finds each reference to the path or to something under it as the whole reference:
+--- `fs.path.join` in `fs.path.join(a, b)`, not the `fs.path` inside it. Bindings that refer to it count too. Compare a
+--- reference's `path()` to see what it reads, and use `ast.Call:to` for calls to exactly one path.
 ---
 --- ```luwu
---- const spawn = doc:requires("@std/thread"):join("spawn")
+--- const thread = doc:requires("@std/thread")
+--- for reference in doc:query(thread) do
+---     if reference:path() == thread:join("spawn") then
+---         print("spawn at", reference:location())
+---     end
+--- end
 --- -- thread.spawn(f), t.spawn(f), and spawn(f) after `const .{ spawn } = require("@std/thread")`
---- for call in doc:query(ast.Call:to(spawn)) do
+--- for call in doc:query(ast.Call:to(thread:join("spawn"))) do
 ---     print(call:source())
 --- end
 --- ```
