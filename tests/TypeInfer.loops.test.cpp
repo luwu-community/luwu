@@ -1681,4 +1681,142 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_a_union_of_indexed_tables")
     CHECK_EQ("R | S", toString(mismatch->givenType));
 }
 
+// Luwu: a loop binding more variables than its iteratee produces names the code it iterates over and the counts,
+// instead of upstream's "next() does not return enough values".
+static std::string loopVariablesMessage(const CheckResult& result)
+{
+    REQUIRE(result.errors.size() == 1);
+    const GenericError* error = get<GenericError>(result.errors[0]);
+    REQUIRE(error);
+    return error->message;
+}
+
+static bool contains(const std::string& message, const std::string& part)
+{
+    return message.find(part) != std::string::npos;
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_names_the_iterator_call")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        type Stream = { messages: (Stream) -> () -> (number, string) }
+        local function go(stream: Stream)
+            for index, key, value in stream:messages() do
+            end
+        end
+    )");
+
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "binds an extra value"));
+    CHECK(contains(message, "'stream:messages()' produces only 2 values but you bound 3"));
+    CHECK_EQ(result.errors[0].location, Location{{3, 28}, {3, 33}});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_values_counts_them")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local function each(path: string): () -> string?
+            return nil :: any
+        end
+        for a, b, c in each("log.txt") do
+        end
+    )");
+
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "binds 2 extra values"));
+    CHECK(contains(message, "'each(\"log.txt\")' produces only 1 value but you bound 3"));
+    CHECK_EQ(result.errors[0].location, Location{{4, 15}, {4, 19}});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_suggests_dropping_it")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        type Pipe = { lines: (Pipe) -> () -> string? }
+        local function go(stdout: Pipe)
+            for _, line in stdout:lines() do
+            end
+        end
+    )");
+
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "Did you mean 'for line in stdout:lines()' without the placeholder?"));
+    CHECK(contains(message, "'stdout:lines()' only produces 1 value but you bound 2"));
+    CHECK_EQ(result.errors[0].location, Location{{3, 12}, {3, 41}});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholders_keep_the_named_variables")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local t: { [string]: number } = {}
+        for _, _, k, v in next, t do
+        end
+    )");
+
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "Did you mean 'for k, v in next, t' without the placeholders?"));
+    CHECK(contains(message, "'next, t' only produces 2 values but you bound 4"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_over_a_table_with_an_indexer")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        type Scores = { [string]: number }
+        local scores: Scores = {}
+        for name, score, rank in scores do
+        end
+    )");
+
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "binds an extra value"));
+    CHECK(contains(message, "table 'Scores' produces only 2 values but you bound 3"));
+    CHECK_EQ(result.errors[0].location, Location{{3, 25}, {3, 29}});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_through_iter_metamethod")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local bag = setmetatable({}, { __iter = function(self): () -> number?
+            return nil :: any
+        end })
+        for _, item in bag do
+        end
+    )");
+
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "Did you mean 'for item in bag' without the placeholder?"));
+    CHECK(contains(message, "only produces 1 value but you bound 2"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_from_unquotable_iteratee")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        for a, b in (function(): () -> number? return nil :: any end)() do
+        end
+    )");
+
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "binds an extra value. Its iterator produces only 1 value but you bound 2."));
+}
+
 TEST_SUITE_END();
