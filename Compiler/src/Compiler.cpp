@@ -608,8 +608,14 @@ struct Compiler
         if (tableCid < 0)
             CompileError::raise(locNode->location, "Exceeded constant limit; simplify the code to compile");
 
-        uint32_t iid = BytecodeBuilder::getImportId(tableCid, freezeCid);
-        int32_t cid = bytecode.addImport(iid);
+        // GETIMPORT encodes each constant index in 10 bits; past that, read `table.freeze` with a global lookup
+        int32_t cid = -1;
+        uint32_t iid = 0;
+        if (tableCid < 1024 && freezeCid < 1024)
+        {
+            iid = BytecodeBuilder::getImportId(tableCid, freezeCid);
+            cid = bytecode.addImport(iid);
+        }
 
         if (cid >= 0 && cid < 32768)
         {
@@ -618,7 +624,10 @@ struct Compiler
         }
         else
         {
-            CompileError::raise(locNode->location, "Exceeded constant limit; simplify the code to compile");
+            bytecode.emitABC(LOP_GETGLOBAL, freezeReg, 0, uint8_t(BytecodeBuilder::getStringHash(sref(tableName))));
+            bytecode.emitAux(tableCid);
+            bytecode.emitABC(LOP_GETTABLEKS, freezeReg, freezeReg, uint8_t(BytecodeBuilder::getStringHash(sref(freezeName))));
+            bytecode.emitAux(freezeCid);
         }
 
         bytecode.emitABC(LOP_MOVE, uint8_t(freezeReg + 1), tableReg, 0);
