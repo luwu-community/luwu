@@ -412,6 +412,16 @@ thread.spawn(8)
     assert(not table.find(children, "thread") and not table.find(children, "run"))
     assert(#doc:query(thread:join("pool"):children()):all() == 2)
     assert(tostring(thread:children()) == `require("@std/thread"):children()`)
+
+    -- `descendants()` finds every read under the module as the whole read: `thread.spawn`, not the `thread` inside it
+    const descendants = {
+        for node in doc:query(thread:descendants())
+            give node:source()
+    }
+    assert(table.find(descendants, "thread.spawn") and table.find(descendants, "(thread :: any).spawn"))
+    assert(table.find(descendants, "run") and table.find(descendants, "pool") and table.find(descendants, 'thread["spawn"]'))
+    assert(not table.find(descendants, "thread") and not table.find(descendants, "(thread :: any)"))
+    assert(tostring(thread:descendants()) == `require("@std/thread"):descendants()`)
     assert(class.implements(ast.Comment, ast.Rule))
 end
 

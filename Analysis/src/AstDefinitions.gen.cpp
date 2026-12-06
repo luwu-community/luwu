@@ -28,8 +28,8 @@ end
 --- What an expression refers to: a module, a global or a local, then the names read from it. Every static way of
 --- writing the same thing gives an equal Path, so code compares Paths instead of names.
 ---
---- A Path is a rule too: it finds the expressions and bindings that refer to it. `children()` finds the ones that read
---- one name from it.
+--- A Path is a rule too: it finds the expressions and bindings that refer to it. `children()` and `descendants()` find
+--- the ones that read names from it.
 ---
 --- ```luwu
 --- const spawn = doc:requires("@std/thread"):join("spawn")
@@ -53,12 +53,21 @@ class type Path implements Rule<Expr | Binding>
     --- end
     --- ```
     public function children(self): PathRule<Expr | Binding>
+    --- A rule finding the expressions and bindings that read one or more names from this path, each as the whole read:
+    --- `fs.path.join` in `fs.path.join(a, b)` for `fs`, not the `fs.path` inside it.
+    ---
+    --- ```luwu
+    --- for read in doc:query(doc:requires("@std/fs"):descendants()) do
+    ---     print(read, read:path())
+    --- end
+    --- ```
+    public function descendants(self): PathRule<Expr | Binding>
     public function __eq(self, other: Path): boolean
     public function __tostring(self): string
 end
 
---- A rule `ast.Call:to(path)`, `ast.Binding:to(path)` or `path:children()` makes: the calls whose callee or the bindings
---- whose value refer to the path, or the expressions and bindings that read one name from it
+--- A rule `ast.Call:to(path)`, `ast.Binding:to(path)`, `path:children()` or `path:descendants()` makes: the calls whose
+--- callee or the bindings whose value refer to the path, or the expressions and bindings that read names from it
 class type PathRule<T> implements Rule<T>
 end
 

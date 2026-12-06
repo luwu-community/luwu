@@ -61,12 +61,14 @@ enum PathSlot
     kPathStepsSlot,
 };
 
-// The private members of a rule `ast.Call:to(path)` makes
+// The private members of a rule `ast.Call:to(path)`, `path:children()` or `path:descendants()` makes
 enum PathRuleSlot
 {
-    // the node class it finds
+    // the node class it finds, or nil for `children` and `descendants`
     kPathRuleKindSlot,
     kPathRulePathSlot,
+    // true for `descendants`
+    kPathRuleDeepSlot,
 };
 
 // The private member of a rule `ast.Table:with(name)` makes: the property's key
@@ -2489,6 +2491,15 @@ struct Query
     std::vector<std::pair<LuauClass*, PathValue>> pathrules;
     // or when it's an expression or binding whose path reads one name from one of these (`path:children()`)
     std::vector<PathValue> childrules;
+    // or when it's an expression or binding whose path reads names from one of these (`path:descendants()`) and isn't
+    // part of a longer read that does
+    std::vector<PathValue> descendantrules;
+    // The path of the read a descendants rule found that the walk is under. The expressions it reads through (`fs.path`
+    // in `fs.path.join`, `x` in `(x :: any)`) are part of that read, so they don't match.
+    const PathValue* reading = nullptr;
+    // set by `matches`: the path of a node a descendants rule found, or that's part of a read one found
+    bool indescendant = false;
+    PathValue descendantpath;
     // or when it's a Table with a property whose key is statically one of these (`ast.Table:with(name)`)
     std::vector<std::string> properties;
     // the indexes paths read, one per parse
@@ -2533,7 +2544,15 @@ struct Query
             if (rule.first == lclass || (!rule.first && refersto(lclass)))
                 return true;
         }
-        return !childrules.empty() && refersto(lclass);
+        return (!childrules.empty() || !descendantrules.empty()) && refersto(lclass);
+    }
+
+    // Whether a node reads its path through its children: `object.name`, `object[key]`, `(expr)` and `expr :: T`. An
+    // `if` or `do` expression's branches are reads of their own.
+    bool readsthrough(LuauClass* lclass) const
+    {
+        return lclass == classof(library, kClass_Property) || lclass == classof(library, kClass_Index)
+            || lclass == classof(library, kClass_Group) || lclass == classof(library, kClass_Cast);
     }
 
     // Whether objects of `lclass` can have a path: expressions and bindings
@@ -2577,18 +2596,19 @@ struct Query
         return expr && exprpath(index, expr, path);
     }
 
-    // Whether `path` reads exactly one name from `parent`
-    static bool childof(const PathValue& path, const PathValue& parent)
+    // Whether `path` starts with `prefix`'s root and names, and reads `extra` more names after them (any number with -1)
+    static bool extends(const PathValue& path, const PathValue& prefix, int extra)
     {
-        if (path.kind != parent.kind || path.name != parent.name || path.local != parent.local)
+        if (path.kind != prefix.kind || path.name != prefix.name || path.local != prefix.local)
             return false;
-        if (path.steps.size() != parent.steps.size() + 1)
-            return false;
-        return std::equal(parent.steps.begin(), parent.steps.end(), path.steps.begin());
+        size_t count = prefix.steps.size();
+        bool longer = extra < 0 ? path.steps.size() >= count : path.steps.size() == count + size_t(extra);
+        return longer && std::equal(prefix.steps.begin(), prefix.steps.end(), path.steps.begin());
     }
 
     bool matches(LuauObject* object)
     {
+        indescendant = false;
         if (covers(object->lclass))
             return true;
         if (!findsclass(object->lclass))
@@ -2621,15 +2641,29 @@ struct Query
             if (known && rule.second == path)
                 return true;
         }
-        if (childrules.empty() || !refersto(object->lclass))
+        if ((childrules.empty() && descendantrules.empty()) || !refersto(object->lclass))
             return false;
 
         if (!ownread)
             ownknown = pathof(object, false, own);
+        if (!ownknown)
+            return false;
+
         for (const PathValue& parent : childrules)
         {
-            if (ownknown && childof(own, parent))
+            if (extends(own, parent, 1))
                 return true;
+        }
+        for (const PathValue& ancestor : descendantrules)
+        {
+            if (!extends(own, ancestor, -1))
+                continue;
+
+            // the walk reaches a read before the expressions it reads through, and those carry a prefix of its path
+            indescendant = true;
+            descendantpath = own;
+            const bool partof = reading && extends(*reading, own, -1);
+            return own.steps.size() > ancestor.steps.size() && !partof;
         }
         return false;
     }
@@ -2682,11 +2716,21 @@ struct Query
         if (!seen.insert(node).second)
             return;
         anchorobject(L, node);
+        const PathValue* outer = reading;
+        indescendant = false;
         if (comments)
             addcomments(node);
         else if (matches(node))
             add(value);
+
+        // a read passes its path to the expressions it reads through, which pass the outermost read's path on
+        PathValue found;
+        const bool partof = indescendant && outer && extends(*outer, descendantpath, -1);
+        if (indescendant && !partof)
+            found = descendantpath;
+        reading = !indescendant || !readsthrough(node->lclass) ? nullptr : partof ? outer : &found;
         children(node, depth);
+        reading = outer;
         lua_pop(L, 1);
     }
 
@@ -3001,16 +3045,31 @@ static int path_tostring(lua_State* L)
     return 1;
 }
 
-// `path:children()`: a rule finding the expressions and bindings whose path reads one name from `path`. It's a PathRule
-// without a class.
-static int path_children(lua_State* L)
+// Pushes a PathRule without a class: `path:children()`, or with `deep`, `path:descendants()`
+static int pushreadsrule(lua_State* L, const char* method, bool deep)
 {
     LibraryState* library = librarystate(L);
     TValue path;
-    setobjectvalue(L, &path, checkpath(L, 1, "Path:children"));
+    TValue isdeep;
+    setobjectvalue(L, &path, checkpath(L, 1, method));
+    setbvalue(&isdeep, deep);
     LuauObject* rule = pushnewobject(L, classof(library, extraclass(kExtraPathRule)));
     setmember(L, rule, kPathRulePathSlot, &path);
+    setmember(L, rule, kPathRuleDeepSlot, &isdeep);
     return 1;
+}
+
+// `path:children()`: a rule finding the expressions and bindings whose path reads one name from `path`
+static int path_children(lua_State* L)
+{
+    return pushreadsrule(L, "Path:children", false);
+}
+
+// `path:descendants()`: a rule finding the expressions and bindings that read one or more names from `path`, each as the
+// whole read: `fs.path.join` in `fs.path.join(a)` for `fs`, not the `fs.path` inside it
+static int path_descendants(lua_State* L)
+{
+    return pushreadsrule(L, "Path:descendants", true);
 }
 
 // `ast.Call:to(path)` and `ast.Binding:to(path)`: a rule finding the calls whose callee, or the bindings whose value,
@@ -3094,6 +3153,8 @@ static void startquery(lua_State* L, Query& query, const char* method)
             const TValue* kind = member(rule, kPathRuleKindSlot);
             if (ttisclass(kind))
                 query.pathrules.push_back({classvalue(kind), path});
+            else if (ttisboolean(member(rule, kPathRuleDeepSlot)) && bvalue(member(rule, kPathRuleDeepSlot)))
+                query.descendantrules.push_back(path);
             else
                 query.childrules.push_back(path);
             continue;
@@ -3890,7 +3951,7 @@ static int query_tostring(lua_State* L)
     return pushstring(L, "Query (" + plural(left > 0 ? left : 0, "node") + " left)");
 }
 
-// `ast.Call:to(require("@std/thread").spawn)` or `require("@std/fs").path:children()`
+// `ast.Call:to(require("@std/thread").spawn)`, `require("@std/fs").path:children()` or `:descendants()`
 static int pathrule_tostring(lua_State* L)
 {
     LibraryState* library = librarystate(L);
@@ -3898,8 +3959,9 @@ static int pathrule_tostring(lua_State* L)
     const TValue* kind = member(rule, kPathRuleKindSlot);
     pushtvalue(L, member(rule, kPathRulePathSlot));
     std::string path = luaL_tolstring(L, -1, NULL);
+    const TValue* deep = member(rule, kPathRuleDeepSlot);
     if (!ttisclass(kind))
-        return pushstring(L, path + ":children()");
+        return pushstring(L, path + (ttisboolean(deep) && bvalue(deep) ? ":descendants()" : ":children()"));
     return pushstring(L, std::string("ast.") + getstr(classvalue(kind)->name) + ":to(" + path + ")");
 }
 
@@ -4068,6 +4130,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"steps", NULL, kPrivate, NULL, false},
         {"join", path_join, 0, NULL, false},
         {"children", path_children, 0, NULL, false},
+        {"descendants", path_descendants, 0, NULL, false},
         {"__eq", path_eq, 0, NULL, false},
         {"__tostring", path_tostring, 0, NULL, false},
     };
@@ -4077,6 +4140,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
     static const luaR_NativeMember kPathRuleMembers[] = {
         {"kind", NULL, kPrivate, NULL, false},
         {"path", NULL, kPrivate, NULL, false},
+        {"deep", NULL, kPrivate, NULL, false},
         {"__tostring", pathrule_tostring, 0, NULL, false},
     };
     LuauClass* pathrule = luaR_newnativeclass(L, "PathRule", kPathRuleMembers, membercount(kPathRuleMembers), refuseconstruction);
