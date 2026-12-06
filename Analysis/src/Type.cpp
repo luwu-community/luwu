@@ -1389,6 +1389,33 @@ std::optional<TypeId> BundleShape::at(NotNull<BuiltinTypes> builtinTypes, size_t
     return builtinTypes->unknownType;
 }
 
+std::optional<TypeId> BundleShape::anyPosition(NotNull<TypeArena> arena) const
+{
+    std::vector<TypeId> members;
+    auto add = [&members](TypeId ty)
+    {
+        ty = follow(ty);
+        if (std::find(members.begin(), members.end(), ty) == members.end())
+            members.push_back(ty);
+    };
+
+    for (TypeId position : head)
+        add(position);
+    if (rest)
+    {
+        const VariadicTypePack* variadic = get<VariadicTypePack>(follow(*rest));
+        if (!variadic)
+            return std::nullopt;
+        add(variadic->ty);
+    }
+
+    if (members.empty())
+        return std::nullopt;
+    if (members.size() == 1)
+        return members[0];
+    return arena->addType(UnionType{std::move(members)});
+}
+
 std::optional<BundleShape> bundleShape(const ExternType* etv)
 {
     if (!isBundle(etv))
