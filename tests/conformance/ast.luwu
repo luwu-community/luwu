@@ -207,6 +207,13 @@ assert(tostring(declaration):startswith("Local at 2:1: local name"))
 -- parents and neighbours
 assert(declaration:parent() == root)
 assert(use:parent() == call)
+const above = use:ancestors():all()
+assert(#above == 2 and above[1] == call and above[2] == root)
+assert(root:ancestors():next() == nil)
+const nested = ast.parse("fs.path.join(a)"):expect("parses")
+const inner = nested:query(ast.Property):all()[2]
+const holders = { for holder in inner:ancestors() give class.name(holder) }
+assert(table.concat(holders, " ") == "Property Call Block")
 assert(declaration:next() == call)
 assert(call:previous() == declaration)
 assert(body:at(4):next() == nil)

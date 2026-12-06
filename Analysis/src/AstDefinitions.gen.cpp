@@ -234,6 +234,14 @@ trait type Node needs Rule<Node>
     public function location(self): (Location, Location)
     --- the node whose field or list holds this one
     public function parent(self): Node?
+    --- The node's parent, then that node's parent, up to the root. Print them to see what holds a node:
+    ---
+    --- ```luwu
+    --- for holder in node:ancestors() do
+    ---     print(holder)
+    --- end
+    --- ```
+    public function ancestors(self): Query<Node>
     --- the list holding this node and its position there, or nil when a field holds it
     public function siblings(self): (NodeList<Node>?, number?)
     --- the node's code as it is now, with every change made to it

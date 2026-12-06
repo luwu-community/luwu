@@ -1191,6 +1191,24 @@ static int node_parent(lua_State* L)
     return 1;
 }
 
+// `Node:ancestors()`: a query producing the node's parent, then its parent, up to the root
+static int node_ancestors(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    LuauObject* node = checknode(L, library, "ancestors");
+    lua_settop(L, 0);
+    lua_newtable(L);
+    int count = 0;
+    for (LuauObject* parent = parentof(L, library, node); parent; parent = parentof(L, library, parent))
+    {
+        TValue value;
+        setobjectvalue(L, &value, parent);
+        pushtvalue(L, &value);
+        lua_rawseti(L, 1, ++count);
+    }
+    return pushquery(L);
+}
+
 // Pushes the NodeList holding `node` and its position there, or two nils
 static int pushsiblings(lua_State* L, LibraryState* library, LuauObject* node)
 {
@@ -3133,6 +3151,7 @@ static lua_CFunction nodemethod(const char* name)
     static const luaL_Reg kMethods[] = {
         {"location", node_location},
         {"parent", node_parent},
+        {"ancestors", node_ancestors},
         {"siblings", node_siblings},
         {"source", node_source},
         {"original", node_original},
