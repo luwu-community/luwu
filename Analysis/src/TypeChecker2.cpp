@@ -2441,6 +2441,58 @@ static std::string extraRequiredParameterMessage(const Name& function, const std
     );
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the first parameter of `traitFunction` (`self` aside) that `function` doesn't take,
+// as "name: type". Luau's subtyping lets a function that takes fewer parameters stand in for one called with more, but a
+// class leaving out a parameter of the trait's signature has the wrong signature.
+std::optional<std::string> TypeChecker2::missingParameter(TypeId function, TypeId traitFunction)
+{
+    const FunctionType* fn = get<FunctionType>(follow(withoutSelfParameter(function)));
+    const FunctionType* traitFn = get<FunctionType>(follow(withoutSelfParameter(traitFunction)));
+    if (!fn || !traitFn)
+        return std::nullopt;
+
+    // A method's signature ends in an implicit `...any`; only a `...` the function writes takes the rest
+    auto [params, tail] = flatten(fn->argTypes);
+    bool writesVararg = fn->definition && fn->definition->varargLocation;
+    bool takesAnyMore = tail && (writesVararg || get<GenericTypePack>(follow(*tail)));
+    auto [traitParams, _] = flatten(traitFn->argTypes);
+    if (takesAnyMore || params.size() >= traitParams.size())
+        return std::nullopt;
+
+    size_t i = params.size();
+    bool named = i < traitFn->argNames.size() && traitFn->argNames[i];
+    std::string name = named ? traitFn->argNames[i]->name : "#" + std::to_string(i + 1);
+    return name + ": " + toString(traitParams[i]);
+}
+
+static std::string missingParameterMessage(const Name& function, const std::string& parameter, const std::string& trait)
+{
+    return format("'%s' must take parameter '%s' that trait '%s' passes to it", function.c_str(), parameter.c_str(), trait.c_str());
+}
+
+// Luwu Traits (rfcs/classes/traits.md): checks a class's or trait's version of `name` against trait `traitName`'s version
+void TypeChecker2::checkTraitFunctionSignature(
+    const Name& name,
+    TypeId function,
+    TypeId traitFunction,
+    const std::string& traitName,
+    Location location
+)
+{
+    if (std::optional<std::string> extra = requiredExtraParameter(function, traitFunction))
+    {
+        reportError(GenericError{extraRequiredParameterMessage(name, *extra, traitName)}, location);
+        return;
+    }
+
+    // a wrong parameter type is reported before a missing parameter
+    if (!testIsSubtype(withoutSelfParameter(function), withoutSelfParameter(traitFunction), location))
+        return;
+
+    if (std::optional<std::string> missing = missingParameter(function, traitFunction))
+        reportError(GenericError{missingParameterMessage(name, *missing, traitName)}, location);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): traits whose versions of a function can't be called each other's way, which no
 // function in the class can stand in for
 static std::string conflictingTraitFunctionsMessage(
@@ -2517,6 +2569,19 @@ static const Property* classValueMember(const ExternType* objectType, const Name
     const Klass* klass = objectType->relation ? get_if<Klass>(&*objectType->relation) : nullptr;
     const ExternType* classValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
     return classValue ? findNominalMember(classValue, name) : nullptr;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the static member `name` of trait `traitType`. An expected one, or one only
+// implementing classes' values have (`static`), isn't on the trait's value but is on `class<Trait>`.
+static const Property* traitStaticMember(const ExternType* traitType, const Name& name)
+{
+    if (const Property* onValue = classValueMember(traitType, name))
+        return onValue;
+    if (!traitType->traitInfo || !traitType->traitInfo->implementorClass)
+        return nullptr;
+
+    const ExternType* implementor = get<ExternType>(follow(*traitType->traitInfo->implementorClass));
+    return implementor ? findNominalMember(implementor, name) : nullptr;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether a trait `classType` implements, other than `expecting`, defines `name` as its own
@@ -2627,7 +2692,7 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
             const Property* expected = findNominalMember(traitType, name);
             bool isStatic = !expected && name != "__init";
             if (isStatic)
-                expected = classValueMember(traitType, name);
+                expected = traitStaticMember(traitType, name);
             const Property* found = isStatic ? classValueMember(classType, name) : findNominalMember(classType, name);
             // a static field's type is the only thing that tells it from a static function
             bool isStaticField = isStatic && expected && expected->readTy && !get<FunctionType>(follow(*expected->readTy));
@@ -2653,7 +2718,7 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat)
             TypeId expectedFunction = expectedTraitFunction(*expected->readTy);
             bool bothFunctions = get<FunctionType>(expectedFunction) && get<FunctionType>(follow(*found->readTy));
             if (bothFunctions && !containsErrorType(expectedFunction))
-                testIsSubtype(withoutSelfParameter(*found->readTy), withoutSelfParameter(expectedFunction), location);
+                checkTraitFunctionSignature(name, *found->readTy, expectedFunction, traitType->name, location);
         }
     }
 
@@ -2772,7 +2837,7 @@ void TypeChecker2::checkTraitFunctionOverride(
     std::vector<const OverriddenTraitFunction*> unfit;
     for (const OverriddenTraitFunction& version : versions)
     {
-        if (!worksAsTraitFunction(override, version.function, scope))
+        if (!worksAsTraitFunction(override, version.function, scope) || missingParameter(override, version.function))
             unfit.push_back(&version);
     }
     if (unfit.empty())
@@ -2814,10 +2879,7 @@ void TypeChecker2::checkTraitFunctionOverride(
             continue;
         reported.push_back(version->function);
 
-        if (std::optional<std::string> extra = requiredExtraParameter(override, version->function))
-            reportError(GenericError{extraRequiredParameterMessage(name, *extra, version->trait->name)}, location);
-        else
-            testIsSubtype(withoutSelfParameter(override), withoutSelfParameter(version->function), location);
+        checkTraitFunctionSignature(name, override, version->function, version->trait->name, location);
     }
 }
 
@@ -3205,7 +3267,7 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat)
             else if (mine.isField && myProp && myProp->readTy && theirs->readTy && !containsErrorType(*theirs->readTy))
                 testIsSubtype(*myProp->readTy, *theirs->readTy, mine.location);
             else if (!mine.isField && myProp && myProp->readTy && theirs->readTy && !containsErrorType(*theirs->readTy))
-                testIsSubtype(withoutSelfParameter(*myProp->readTy), withoutSelfParameter(*theirs->readTy), mine.location);
+                checkTraitFunctionSignature(mine.name, *myProp->readTy, *theirs->readTy, other->name, mine.location);
         }
     }
 }
@@ -3242,9 +3304,9 @@ void TypeChecker2::addMissingTraitMember(
     // the member as the trait declares it: `name: type` for a field, a signature for a function, on the trait's value for
     // a static one
     const Property* expected = findNominalMember(traitType, name);
-    bool isStatic = !expected && classValueMember(traitType, name);
+    bool isStatic = !expected && traitStaticMember(traitType, name);
     if (isStatic)
-        expected = classValueMember(traitType, name);
+        expected = traitStaticMember(traitType, name);
     std::optional<TypeId> expectedTy = expected ? expected->readTy : std::nullopt;
     const FunctionType* expectedFn = expectedTy ? get<FunctionType>(follow(*expectedTy)) : nullptr;
 

@@ -841,21 +841,48 @@ int lua_isyieldable(lua_State* L)
 // What a run restores when it resumes at a handler
 struct TryRun
 {
-    // the first frame the run owns (saveci)
-    ptrdiff_t start;
     unsigned short nCcalls;
     unsigned short baseCcalls;
     bool isactive;
 };
 
-// The first frame of the run starting at L->ci: the frame a C caller entered (flagged LUA_CALLINFO_RETURN), or, when
-// the run resumes a coroutine's frames, the lowest Lua frame above a C one
-static CallInfo* runstart(lua_State* L)
+// The first frame of the run that owns the Lua frame ci: the frame a C caller entered (flagged LUA_CALLINFO_RETURN), or
+// the lowest Lua frame above a C one
+static CallInfo* runstart(lua_State* L, CallInfo* ci)
 {
-    CallInfo* ci = L->ci;
     while (!(ci->flags & LUA_CALLINFO_RETURN) && ci - 1 > L->base_ci && isLua(ci - 1))
         ci--;
     return ci;
+}
+
+// The frames the catching run owns: the topmost Lua frames whose first frame is flagged LUA_CALLINFO_TRYRUN. A run
+// flags its first frame when it starts and clears the flag when it rethrows. Frames above the catching run's belong to
+// runs that rethrew or to a run that hasn't started yet. A run resuming a coroutine starts at the coroutine's top frame,
+// and searching down to its first frame on every resume would cost time linear in the stack depth. The search happens
+// here instead, when an error reaches the catch.
+static bool findrunframes(lua_State* L, CallInfo** start, CallInfo** last)
+{
+    CallInfo* ci = L->ci;
+    while (ci > L->base_ci)
+    {
+        if (!isLua(ci))
+        {
+            ci--;
+            continue;
+        }
+
+        CallInfo* first = runstart(L, ci);
+        if (first->flags & LUA_CALLINFO_TRYRUN)
+        {
+            *start = first;
+            *last = ci;
+            return true;
+        }
+
+        ci = first - 1;
+    }
+
+    return false;
 }
 
 // The innermost protected range around pc
@@ -945,14 +972,10 @@ static bool catchintry(lua_State* L, const TryRun& run, int status)
     if (status != LUA_ERRRUN)
         return false;
 
-    CallInfo* start = restoreci(L, run.start);
-    if (start > L->ci)
+    CallInfo* start = NULL;
+    CallInfo* last = NULL;
+    if (!findrunframes(L, &start, &last))
         return false;
-
-    // the run owns the frames up to the first one another run or a C function owns
-    CallInfo* last = start;
-    while (last < L->ci && isLua(last + 1) && !((last + 1)->flags & LUA_CALLINFO_RETURN))
-        last++;
 
     for (CallInfo* ci = last; ci >= start; ci--)
     {
@@ -965,6 +988,8 @@ static bool catchintry(lua_State* L, const TryRun& run, int status)
         }
     }
 
+    // the catch below this run skips its frames once the flag is gone
+    start->flags &= ~LUA_CALLINFO_TRYRUN;
     return false;
 }
 
@@ -982,7 +1007,11 @@ static void runexecute(lua_State* L, void* ud)
 
 void luaD_executetry(lua_State* L, void (*execute)(lua_State* L))
 {
-    TryRun run = {saveci(L, runstart(L)), L->nCcalls, L->baseCcalls, L->isactive};
+    // A run a C caller entered starts at its first frame. A run resuming a coroutine finds the flag its first run set.
+    if (L->ci->flags & LUA_CALLINFO_RETURN)
+        L->ci->flags |= LUA_CALLINFO_TRYRUN;
+
+    TryRun run = {L->nCcalls, L->baseCcalls, L->isactive};
 
     for (;;)
     {

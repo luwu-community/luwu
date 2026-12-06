@@ -128,6 +128,63 @@ do
     assert(string.find(tostring(raised), "attempt to perform arithmetic", 1, true))
 end
 
+-- a resumed coroutine's run catches in frames below the one it resumed at, past a metamethod's run that rethrows
+do
+    const angry = setmetatable({}, {
+        __index = function()
+            error("no fields")
+        end,
+    })
+    local function deep(d: number): unknown
+        if d == 0 then
+            coroutine.yield()
+            return angry.anything
+        end
+        return deep(d - 1)
+    end
+    const co = coroutine.create(function()
+        const r = try deep(200)
+        return r.error
+    end)
+    assert(coroutine.resume(co))
+    const ok, raised = coroutine.resume(co)
+    assert(ok and string.find(raised, "no fields", 1, true))
+end
+
+-- a `pcall` inside a coroutine runs its function in a run of its own, and the coroutine's frames still catch after it
+do
+    local function deep(d: number): unknown
+        if d == 0 then
+            pcall(function()
+                coroutine.yield()
+            end)
+            coroutine.yield()
+            error("after pcall")
+        end
+        return deep(d - 1)
+    end
+    const co = coroutine.create(function()
+        const r = try deep(200)
+        return r.error
+    end)
+    assert(coroutine.resume(co))
+    assert(coroutine.resume(co))
+    const ok, raised = coroutine.resume(co)
+    assert(ok and string.find(raised, "after pcall", 1, true))
+end
+
+-- an `xpcall` handler runs above the frames whose runs rethrew, and a `try` in it catches
+do
+    const ok, handled = xpcall(function()
+        const r = try error("inner")
+        error(`outer after {r.error}`)
+    end, function(message)
+        const r = try error("in handler")
+        return `{message} / {r.error}`
+    end)
+    assert(not ok and string.find(handled, "outer after", 1, true) and string.find(handled, "in handler", 1, true))
+end
+
 -- many catches in a loop
 do
     local total = 0
@@ -203,7 +260,7 @@ do
     const holder = Ok(1)
     tostring("an unrelated call, which leaves an older position saved")
     const missing = try holder.error
-    assert(missing.line == 205 and string.find(tostring(missing.error), "objects of class 'Ok'", 1, true))
+    assert(missing.line == 262 and string.find(tostring(missing.error), "objects of class 'Ok'", 1, true))
 end
 
 -- a Luau-style `try` function is still a function
