@@ -25,6 +25,11 @@ endif()
 cmake_policy(SET CMP0054 NEW)
 cmake_policy(SET CMP0091 NEW)
 
+# Luwu: the targets' `cxx_std_17` only sets a minimum standard. GCC 16 defaults to C++20, so without this pin it built
+# the project as C++20 and miscompiled the parser's attribute table.
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 if(LUAU_STATIC_CRT)
     cmake_minimum_required(VERSION 3.15)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
