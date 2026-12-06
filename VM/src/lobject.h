@@ -295,6 +295,11 @@ typedef TValue* StkId; // index to stack elements
 #define LUAU_TEXT_UTF8 2
 #define LUAU_TEXT_INVALID 3
 
+// Luwu Text: whether a string has a carriage return (TString::carriagereturn), worked out the first time Text reads it
+#define LUAU_CR_UNKNOWN 0
+#define LUAU_CR_NONE 1
+#define LUAU_CR_SOME 2
+
 typedef struct TString
 {
     CommonHeader;
@@ -305,7 +310,8 @@ typedef struct TString
     int16_t atom;
     uint8_t is_external;
 
-    // 1 byte padding
+    // Luwu Text: one of LUAU_CR_*, in what was padding
+    uint8_t carriagereturn;
 
     TString* next; // next string in the hash table bucket
 
@@ -964,10 +970,16 @@ enum LuwuStorageKind
     // Luwu Native Classes (rfcs/native-classes.md): no storage block. A LuauNativeData header follows the members in the
     // same allocation, and the embedder's bytes follow it (luaR_objectdata).
     LUAR_STORAGE_NATIVE = 8,
+    // Luwu Text: a block of UTF-8 bytes like a `Vec<u8>`'s. It isn't in LUAR_STORAGE_CONTAINER: Vec's fast paths must
+    // not write bytes that break the UTF-8.
+    LUAR_STORAGE_TEXT = 16,
 };
 
-// Luwu collections: the kinds that own a storage block
+// Luwu collections: the kinds that Vec and VecDeque methods and their fast paths take
 #define LUAR_STORAGE_CONTAINER (LUAR_STORAGE_VEC | LUAR_STORAGE_RING)
+
+// Luwu collections: the kinds that own a storage block
+#define LUAR_STORAGE_BLOCK (LUAR_STORAGE_CONTAINER | LUAR_STORAGE_TEXT)
 
 // Luwu bundles: what a bundle's key compares by, computed once when the bundle is built. Its values can't change, and
 // each one hashes by identity or by a value that can't change either.
@@ -1077,6 +1089,11 @@ inline uint8_t luaR_slotshiftfor(const TValue* value)
 
 // Luwu collections: the member of a builtin container that points to its LuauStorage
 #define LUAR_STORAGE_MEMBER 0
+
+// Luwu Text: the members after a Text's storage. `simple` is true while every byte is ASCII without a carriage return,
+// and `clusters` is the number of grapheme clusters, or -1 when it isn't known.
+#define LUAR_TEXT_SIMPLE_MEMBER 1
+#define LUAR_TEXT_CLUSTERS_MEMBER 4
 
 // Luwu Classes (rfcs/classes): an object's members are allocated inline, immediately after its
 // header (luaR_objectsize, luaR_newobject, luaR_newobjectuninit). Native code addresses them from the
