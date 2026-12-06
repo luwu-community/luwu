@@ -197,7 +197,7 @@ end
 ]=]
 const function used_as_directory(call: ast.Call): boolean
     const declaration = call:parent()
-    return true if declaration is not ast.LocalDeclaration
+    return true if declaration is not ast.Local
 
     for _, use in declaration.bindings:at(1):uses() do
         if not works_as_path(use) then
@@ -311,7 +311,7 @@ end
 ]=]
 const function path_or_string(call: ast.Expr, path: ast.Expr): ast.Expr
     const declaration = call:parent()
-    if declaration is ast.LocalDeclaration and used_as_string(declaration.bindings:at(1)) then
+    if declaration is ast.Local and used_as_string(declaration.bindings:at(1)) then
         return ast.expr(`tostring({path})`):expect(BUILT)
     end
     return path
@@ -356,7 +356,7 @@ end
 const function rewrite_try_read(plan: Plan, call: ast.Call, root: ast.Expr): boolean
     const declaration = call:parent()
     const is_two_value_local =
-        declaration is ast.LocalDeclaration
+        declaration is ast.Local
         and #declaration.bindings == 2
         and #declaration.values == 1
     return false if not is_two_value_local

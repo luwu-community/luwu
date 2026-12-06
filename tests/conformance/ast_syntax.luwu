@@ -12,7 +12,7 @@ end
 -- functions: params, the receiver, varargs, returns and generics
 do
     const declaration = first("local function f<T, U...>(a: number, b: string?, ...: T): (number, ...U) return a end")
-    assert(declaration is ast.FunctionDeclaration)
+    assert(declaration is ast.LocalFunction)
     const func = declaration.func
     assert(#func.params == 2)
     assert(func.params:at(1).binding.name == "a")
@@ -32,7 +32,7 @@ do
     const ifstat = first("if const x = f() when x > 1 then a() elseif b then c() else d() end")
     assert(ifstat is ast.IfStat)
     assert(#ifstat.conditions == 2)
-    assert(ifstat.conditions:at(1).test is ast.LocalDeclaration and not ifstat.conditions:at(1).iswhen)
+    assert(ifstat.conditions:at(1).test is ast.Local and not ifstat.conditions:at(1).iswhen)
     assert(ifstat.conditions:at(2).iswhen)
     assert(ifstat.elseifs and #ifstat.elseifs == 1)
     assert(ifstat.elsebody is ast.Block)
@@ -47,7 +47,7 @@ do
     assert(guard is ast.Guard and guard.stat is ast.Continue)
 
     const value = first("local v = if a then 1 elseif b then 2 else 3")
-    assert(value is ast.LocalDeclaration)
+    assert(value is ast.Local)
     const ifexpr = value.values:at(1)
     assert(ifexpr is ast.IfExpr and ifexpr.elseifs and #ifexpr.elseifs == 1 and ifexpr.elsevalue is ast.Number)
 end
@@ -64,7 +64,7 @@ do
     assert(#loop.body.body == 1)
 
     const whileloop = first("while const item = next() do end")
-    assert(whileloop is ast.WhileStat and whileloop.conditions:at(1).test is ast.LocalDeclaration)
+    assert(whileloop is ast.WhileStat and whileloop.conditions:at(1).test is ast.Local)
 
     const repeatloop = first("repeat x += 1 until x > 3")
     assert(repeatloop is ast.RepeatStat and repeatloop.body.body:at(1) is ast.CompoundAssignment)
@@ -75,7 +75,7 @@ do
     const block = parse("const .{ x, y as z } = point print(x)")
     assert(#block.body == 2)
     const declaration = block.body:at(1)
-    assert(declaration is ast.LocalDeclaration)
+    assert(declaration is ast.Local)
     assert(#declaration.bindings == 2 and declaration.bindings:at(2).name == "z")
     const pattern = declaration.pattern
     assert(pattern and pattern.kind == "keys" and #pattern.entries == 2)
@@ -85,14 +85,14 @@ end
 -- `do` expressions and their exits
 do
     const declaration = first("const v = do if a then return 1 end for _ = 1, 2 do break end give 2")
-    assert(declaration is ast.LocalDeclaration)
+    assert(declaration is ast.Local)
     const doexpr = declaration.values:at(1)
     assert(doexpr is ast.DoExpr)
     const exits = doexpr:exits()
     assert(#exits == 2 and exits[1] is ast.Return and exits[2] is ast.Give)
 
     const shorthand = first("const w = x or return nil")
-    assert(shorthand is ast.LocalDeclaration)
+    assert(shorthand is ast.Local)
     const orexpr = shorthand.values:at(1)
     assert(orexpr is ast.Binary and orexpr.right is ast.Return)
 end
@@ -109,7 +109,7 @@ const label = match items[1]
     when count == 1 then "one"
     else "some"
 ]])
-    assert(declaration is ast.LocalDeclaration)
+    assert(declaration is ast.Local)
     const m = declaration.values:at(1)
     assert(m is ast.MatchExpr and m.subject is ast.Index and #m.arms == 7)
 
@@ -147,7 +147,7 @@ end
 -- comprehensions
 do
     const declaration = first("const evens = { for _, row in grid for _, x in row when x % 2 == 0 give x }")
-    assert(declaration is ast.LocalDeclaration)
+    assert(declaration is ast.Local)
     const comp = declaration.values:at(1)
     assert(comp is ast.Comprehension)
     assert(#comp.clauses == 2 and comp.clauses:at(2).conditions)
@@ -257,29 +257,29 @@ local c = a ? b
 x ?= 1
 ]])
     const s = block.body:at(1)
-    assert(s is ast.LocalDeclaration)
+    assert(s is ast.Local)
     const str = s.values:at(1)
     assert(str is ast.String and str.quotestyle == "single")
 
     const t = block.body:at(2)
-    assert(t is ast.LocalDeclaration and t.values:at(1) is ast.Try)
+    assert(t is ast.Local and t.values:at(1) is ast.Try)
     const n = block.body:at(3)
-    assert(n is ast.LocalDeclaration and n.values:at(1) is ast.Pop)
+    assert(n is ast.Local and n.values:at(1) is ast.Pop)
     assert(block.body:at(4) is ast.Push)
 
     const o = block.body:at(5)
-    assert(o is ast.LocalDeclaration)
+    assert(o is ast.Local)
     const chain = o.values:at(1)
     assert(chain is ast.Property and chain.object is ast.OkTest and chain.object.ischainstep)
     const c = block.body:at(6)
-    assert(c is ast.LocalDeclaration and c.values:at(1) is ast.OkCoalesce)
+    assert(c is ast.Local and c.values:at(1) is ast.OkCoalesce)
     assert(block.body:at(7) is ast.OkAssignment)
 end
 
 -- integers
 do
     const declaration = first("local big = 255u8")
-    assert(declaration is ast.LocalDeclaration)
+    assert(declaration is ast.Local)
     const integer = declaration.values:at(1)
     assert(integer is ast.Integer and integer.mode == "u8" and integer.value == 255 and integer.text == "255u8")
 end
@@ -481,12 +481,12 @@ count += 1
     assert(options:property("missing") == nil)
 
     const countdecl = doc.root.body:at(7)
-    assert(countdecl is ast.LocalDeclaration)
+    assert(countdecl is ast.Local)
     const countbinding = countdecl.bindings:at(1)
     assert(#countbinding:assignments():all() == 1 and countbinding:initializer():constant() == -1)
 
     const otherdecl = doc.root.body:at(2)
-    assert(otherdecl is ast.LocalDeclaration and #otherdecl.bindings:at(1):assignments():all() == 1)
+    assert(otherdecl is ast.Local and #otherdecl.bindings:at(1):assignments():all() == 1)
 
     const strings = doc.root.body:query(ast.String)
     assert(#strings:all() == 6)
@@ -505,13 +505,13 @@ local text: fs.Text = files.readfile("a")
     const body = doc.root.body
 
     const fsdecl = body:at(1)
-    assert(fsdecl is ast.LocalDeclaration)
+    assert(fsdecl is ast.Local)
     const fsbinding = fsdecl.bindings:at(1)
     -- `files = fs`, and `fs` in `fs.Text`
     assert(#fsbinding:uses():all() == 2)
 
     const textdecl = body:at(4)
-    assert(textdecl is ast.LocalDeclaration)
+    assert(textdecl is ast.Local)
     const annotation = textdecl.bindings:at(1).annotation
     assert(annotation is ast.TypeReference and annotation.name == "Text")
     assert(annotation.module and annotation.module.binding == fsbinding)
@@ -523,7 +523,7 @@ local text: fs.Text = files.readfile("a")
     assert(callee:module() == nil)
 
     const destructured = body:at(3)
-    assert(destructured is ast.LocalDeclaration)
+    assert(destructured is ast.Local)
     const destructuredbindings = destructured.bindings
     assert(#destructuredbindings == 2)
     assert(destructuredbindings:at(1).name == "readfile" and destructuredbindings:at(2).name == "writefile")
@@ -543,7 +543,7 @@ end
 class Point(x: number) end
 ]]):expect("parses")
     const outer = doc.root.body:at(1)
-    assert(outer is ast.FunctionDeclaration)
+    assert(outer is ast.LocalFunction)
     assert(outer.binding:declaration() == outer)
 
     const params = outer.func.params
@@ -560,7 +560,7 @@ class Point(x: number) end
 
     const branch = loops:at(3)
     const link = branch.conditions:at(1)
-    assert(link.test is ast.LocalDeclaration and link.test.bindings:at(1):declaration() == link.test)
+    assert(link.test is ast.Local and link.test.bindings:at(1):declaration() == link.test)
 
     const point = doc.root.body:at(2)
     assert(point is ast.Class and point.binding:declaration() == point)
@@ -666,7 +666,7 @@ local function f()
 end
 ]]):expect("parses")
     const declaration = doc.root.body:at(1)
-    assert(declaration is ast.LocalDeclaration)
+    assert(declaration is ast.Local)
     const x = declaration.bindings:at(1)
     const uses = x:uses():all()
     assert(#uses == 2)
@@ -724,7 +724,7 @@ do
         const parsed = ast.parse(`local n = {source}`)
         const doc = if parsed is Ok(ok) then ok elseif parsed is Err(broken) then broken else error("unreachable")
         const declaration = doc.root.body:at(1)
-        assert(declaration is ast.LocalDeclaration)
+        assert(declaration is ast.Local)
         const literal = declaration.values:at(1)
         assert(literal is ast.Integer)
         return literal.suffix

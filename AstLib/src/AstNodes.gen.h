@@ -16,10 +16,10 @@ enum : ClassId
     kClass_Binding,
     kClass_Identifier,
     kClass_Attribute,
-    kClass_LocalDeclaration,
+    kClass_Local,
     kClass_Assignment,
     kClass_CompoundAssignment,
-    kClass_FunctionDeclaration,
+    kClass_LocalFunction,
     kClass_FunctionAssignment,
     kClass_TypeAlias,
     kClass_TypeDestructure,
@@ -154,21 +154,21 @@ enum : int
     kSlot_Identifier_builtin = kFirstFieldSlot + 2,
     kSlot_Attribute_name = kFirstFieldSlot + 0,
     kSlot_Attribute_args = kFirstFieldSlot + 1,
-    kSlot_LocalDeclaration_bindings = kFirstFieldSlot + 0,
-    kSlot_LocalDeclaration_pattern = kFirstFieldSlot + 1,
-    kSlot_LocalDeclaration_values = kFirstFieldSlot + 2,
-    kSlot_LocalDeclaration_isconst = kFirstFieldSlot + 3,
-    kSlot_LocalDeclaration_isexported = kFirstFieldSlot + 4,
-    kSlot_LocalDeclaration_attributes = kFirstFieldSlot + 5,
+    kSlot_Local_bindings = kFirstFieldSlot + 0,
+    kSlot_Local_pattern = kFirstFieldSlot + 1,
+    kSlot_Local_values = kFirstFieldSlot + 2,
+    kSlot_Local_isconst = kFirstFieldSlot + 3,
+    kSlot_Local_isexported = kFirstFieldSlot + 4,
+    kSlot_Local_attributes = kFirstFieldSlot + 5,
     kSlot_Assignment_targets = kFirstFieldSlot + 0,
     kSlot_Assignment_values = kFirstFieldSlot + 1,
     kSlot_Assignment_attributes = kFirstFieldSlot + 2,
     kSlot_CompoundAssignment_op = kFirstFieldSlot + 0,
     kSlot_CompoundAssignment_target = kFirstFieldSlot + 1,
     kSlot_CompoundAssignment_value = kFirstFieldSlot + 2,
-    kSlot_FunctionDeclaration_binding = kFirstFieldSlot + 0,
-    kSlot_FunctionDeclaration_func = kFirstFieldSlot + 1,
-    kSlot_FunctionDeclaration_isconst = kFirstFieldSlot + 2,
+    kSlot_LocalFunction_binding = kFirstFieldSlot + 0,
+    kSlot_LocalFunction_func = kFirstFieldSlot + 1,
+    kSlot_LocalFunction_isconst = kFirstFieldSlot + 2,
     kSlot_FunctionAssignment_target = kFirstFieldSlot + 0,
     kSlot_FunctionAssignment_func = kFirstFieldSlot + 1,
     kSlot_TypeAlias_name = kFirstFieldSlot + 0,
@@ -493,10 +493,10 @@ enum : int
     kSource_Identifier_AstExprSelfClass,
     kSource_Identifier_AstTypeReference,
     kSource_Attribute_AstAttr,
-    kSource_LocalDeclaration_AstStatLocal,
+    kSource_Local_AstStatLocal,
     kSource_Assignment_AstStatAssign,
     kSource_CompoundAssignment_AstStatCompoundAssign,
-    kSource_FunctionDeclaration_AstStatLocalFunction,
+    kSource_LocalFunction_AstStatLocalFunction,
     kSource_FunctionAssignment_AstStatFunction,
     kSource_TypeAlias_AstStatTypeAlias,
     kSource_TypeDestructure_AstStatTypeAlias,
@@ -649,10 +649,10 @@ void build_Identifier_AstExprLocal(Builder& b, AstExprLocal* node, const void* k
 void build_Identifier_AstExprGlobal(Builder& b, AstExprGlobal* node, const void* key);
 void build_Identifier_AstExprSelfClass(Builder& b, AstExprSelfClass* node, const void* key);
 void build_Attribute_AstAttr(Builder& b, AstAttr* node, const void* key);
-void build_LocalDeclaration_AstStatLocal(Builder& b, AstStatLocal* node, const void* key);
+void build_Local_AstStatLocal(Builder& b, AstStatLocal* node, const void* key);
 void build_Assignment_AstStatAssign(Builder& b, AstStatAssign* node, const void* key);
 void build_CompoundAssignment_AstStatCompoundAssign(Builder& b, AstStatCompoundAssign* node, const void* key);
-void build_FunctionDeclaration_AstStatLocalFunction(Builder& b, AstStatLocalFunction* node, const void* key);
+void build_LocalFunction_AstStatLocalFunction(Builder& b, AstStatLocalFunction* node, const void* key);
 void build_FunctionAssignment_AstStatFunction(Builder& b, AstStatFunction* node, const void* key);
 void build_TypeAlias_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, const void* key);
 void build_TypeDestructure_AstStatTypeAlias(Builder& b, AstStatTypeAlias* node, const void* key);

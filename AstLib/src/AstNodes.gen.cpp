@@ -46,7 +46,7 @@ static const luaR_NativeMember kAttributeFields[] = {
     {"args", NULL, 0},
 };
 static const ClassId kAttributeTraits[] = {kTrait_Node};
-static const luaR_NativeMember kLocalDeclarationFields[] = {
+static const luaR_NativeMember kLocalFields[] = {
     {"bindings", NULL, 0},
     {"pattern", NULL, 0},
     {"values", NULL, 0},
@@ -54,7 +54,7 @@ static const luaR_NativeMember kLocalDeclarationFields[] = {
     {"isexported", NULL, 0},
     {"attributes", NULL, 0},
 };
-static const ClassId kLocalDeclarationTraits[] = {kTrait_Declaration};
+static const ClassId kLocalTraits[] = {kTrait_Declaration};
 static const luaR_NativeMember kAssignmentFields[] = {
     {"targets", NULL, 0},
     {"values", NULL, 0},
@@ -67,12 +67,12 @@ static const luaR_NativeMember kCompoundAssignmentFields[] = {
     {"value", NULL, 0},
 };
 static const ClassId kCompoundAssignmentTraits[] = {kTrait_Stat};
-static const luaR_NativeMember kFunctionDeclarationFields[] = {
+static const luaR_NativeMember kLocalFunctionFields[] = {
     {"binding", NULL, 0},
     {"func", NULL, 0},
     {"isconst", NULL, 0},
 };
-static const ClassId kFunctionDeclarationTraits[] = {kTrait_Declaration};
+static const ClassId kLocalFunctionTraits[] = {kTrait_Declaration};
 static const luaR_NativeMember kFunctionAssignmentFields[] = {
     {"target", NULL, 0},
     {"func", NULL, 0},
@@ -728,10 +728,10 @@ const NodeClassInfo kNodeClasses[] = {
     {"Binding", kBindingFields, 6, kBindingTraits, 1, kBindingMethods, 5, NULL, 0, kBindingClassMethods, 1},
     {"Identifier", kIdentifierFields, 3, kIdentifierTraits, 1, kIdentifierMethods, 1, NULL, 0, NULL, 0},
     {"Attribute", kAttributeFields, 2, kAttributeTraits, 1, NULL, 0, NULL, 0, NULL, 0},
-    {"LocalDeclaration", kLocalDeclarationFields, 6, kLocalDeclarationTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"Local", kLocalFields, 6, kLocalTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"Assignment", kAssignmentFields, 3, kAssignmentTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"CompoundAssignment", kCompoundAssignmentFields, 3, kCompoundAssignmentTraits, 1, NULL, 0, kCompoundAssignmentStatics, 1, NULL, 0},
-    {"FunctionDeclaration", kFunctionDeclarationFields, 3, kFunctionDeclarationTraits, 1, NULL, 0, NULL, 0, NULL, 0},
+    {"LocalFunction", kLocalFunctionFields, 3, kLocalFunctionTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"FunctionAssignment", kFunctionAssignmentFields, 2, kFunctionAssignmentTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"TypeAlias", kTypeAliasFields, 5, kTypeAliasTraits, 1, NULL, 0, NULL, 0, NULL, 0},
     {"TypeDestructure", kTypeDestructureFields, 3, kTypeDestructureTraits, 1, NULL, 0, NULL, 0, NULL, 0},
@@ -1055,9 +1055,9 @@ void build_Attribute_AstAttr(Builder& b, AstAttr* node, const void* key)
     b.set(kFirstFieldSlot + 1);
 }
 
-void build_LocalDeclaration_AstStatLocal(Builder& b, AstStatLocal* node, const void* key)
+void build_Local_AstStatLocal(Builder& b, AstStatLocal* node, const void* key)
 {
-    b.begin(kClass_LocalDeclaration, key, node->location, node, kSource_LocalDeclaration_AstStatLocal);
+    b.begin(kClass_Local, key, node->location, node, kSource_Local_AstStatLocal);
     localbindings(b, node, node->vars, node->destructure);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->destructure);
@@ -1094,9 +1094,9 @@ void build_CompoundAssignment_AstStatCompoundAssign(Builder& b, AstStatCompoundA
     b.set(kFirstFieldSlot + 2);
 }
 
-void build_FunctionDeclaration_AstStatLocalFunction(Builder& b, AstStatLocalFunction* node, const void* key)
+void build_LocalFunction_AstStatLocalFunction(Builder& b, AstStatLocalFunction* node, const void* key)
 {
-    b.begin(kClass_FunctionDeclaration, key, node->location, node, kSource_FunctionDeclaration_AstStatLocalFunction);
+    b.begin(kClass_LocalFunction, key, node->location, node, kSource_LocalFunction_AstStatLocalFunction);
     pushValue(b, node->name);
     b.set(kFirstFieldSlot + 0);
     pushValue(b, node->func);
@@ -1976,7 +1976,7 @@ static void build_AstAttr(Builder& b, AstAttr* node)
 
 static void build_AstStatLocal(Builder& b, AstStatLocal* node)
 {
-    build_LocalDeclaration_AstStatLocal(b, node, node);
+    build_Local_AstStatLocal(b, node, node);
 }
 
 static void build_AstStatAssign(Builder& b, AstStatAssign* node)
@@ -1991,7 +1991,7 @@ static void build_AstStatCompoundAssign(Builder& b, AstStatCompoundAssign* node)
 
 static void build_AstStatLocalFunction(Builder& b, AstStatLocalFunction* node)
 {
-    build_FunctionDeclaration_AstStatLocalFunction(b, node, node);
+    build_LocalFunction_AstStatLocalFunction(b, node, node);
 }
 
 static void build_AstStatFunction(Builder& b, AstStatFunction* node)
@@ -2892,7 +2892,7 @@ void buildNode(Builder& b, AstNode* node)
 
 std::string spell_localkeyword(Printer& printer, LuauObject* node, const std::string& path);
 static const char* const kWords_CompoundAssignment_op[] = {"add", "+=", "concat", "..=", "div", "/=", "idiv", "//=", "mod", "%=", "mul", "*=", "pow", "^=", "sub", "-="};
-static const char* const kWords_FunctionDeclaration_isconst[] = {"false", "local", "true", "const"};
+static const char* const kWords_LocalFunction_isconst[] = {"false", "local", "true", "const"};
 static const char* const kWords_TypeAlias_isexported[] = {"false", "", "true", "export"};
 static const char* const kWords_TypeDestructure_isexported[] = {"false", "", "true", "export"};
 static const char* const kWords_TypeFunction_isexported[] = {"false", "", "true", "export"};
@@ -2994,7 +2994,7 @@ static WriteSite write_Attribute_AstAttr_name([[maybe_unused]] const DocumentSta
     return site;
 }
 
-static WriteSite write_LocalDeclaration_AstStatLocal_isconst([[maybe_unused]] const DocumentState& state, const void* subject)
+static WriteSite write_Local_AstStatLocal_isconst([[maybe_unused]] const DocumentState& state, const void* subject)
 {
     [[maybe_unused]] AstStatLocal* node = static_cast<AstStatLocal*>(const_cast<void*>(subject));
     WriteSite site;
@@ -3002,7 +3002,7 @@ static WriteSite write_LocalDeclaration_AstStatLocal_isconst([[maybe_unused]] co
     return site;
 }
 
-static WriteSite write_LocalDeclaration_AstStatLocal_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
+static WriteSite write_Local_AstStatLocal_isexported([[maybe_unused]] const DocumentState& state, const void* subject)
 {
     [[maybe_unused]] AstStatLocal* node = static_cast<AstStatLocal*>(const_cast<void*>(subject));
     WriteSite site;
@@ -3018,7 +3018,7 @@ static WriteSite write_CompoundAssignment_AstStatCompoundAssign_op([[maybe_unuse
     return site;
 }
 
-static WriteSite write_FunctionDeclaration_AstStatLocalFunction_isconst([[maybe_unused]] const DocumentState& state, const void* subject)
+static WriteSite write_LocalFunction_AstStatLocalFunction_isconst([[maybe_unused]] const DocumentState& state, const void* subject)
 {
     [[maybe_unused]] AstStatLocalFunction* node = static_cast<AstStatLocalFunction*>(const_cast<void*>(subject));
     WriteSite site;
@@ -3745,10 +3745,10 @@ const FieldWrite kFieldWrites[] = {
     {kClass_Identifier, kSlot_Identifier_name, kSource_Identifier_AstExprSelfClass, write_Identifier_AstExprSelfClass_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
     {kClass_Identifier, kSlot_Identifier_name, kSource_Identifier_AstTypeReference, write_Identifier_AstTypeReference_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
     {kClass_Attribute, kSlot_Attribute_name, kSource_Attribute_AstAttr, write_Attribute_AstAttr_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
-    {kClass_LocalDeclaration, kSlot_LocalDeclaration_isconst, kSource_LocalDeclaration_AstStatLocal, write_LocalDeclaration_AstStatLocal_isconst, SpellKind::Helper, NULL, 0, spell_localkeyword, Spacing::After, NULL},
-    {kClass_LocalDeclaration, kSlot_LocalDeclaration_isexported, kSource_LocalDeclaration_AstStatLocal, write_LocalDeclaration_AstStatLocal_isexported, SpellKind::Helper, NULL, 0, spell_localkeyword, Spacing::After, NULL},
+    {kClass_Local, kSlot_Local_isconst, kSource_Local_AstStatLocal, write_Local_AstStatLocal_isconst, SpellKind::Helper, NULL, 0, spell_localkeyword, Spacing::After, NULL},
+    {kClass_Local, kSlot_Local_isexported, kSource_Local_AstStatLocal, write_Local_AstStatLocal_isexported, SpellKind::Helper, NULL, 0, spell_localkeyword, Spacing::After, NULL},
     {kClass_CompoundAssignment, kSlot_CompoundAssignment_op, kSource_CompoundAssignment_AstStatCompoundAssign, write_CompoundAssignment_AstStatCompoundAssign_op, SpellKind::Words, kWords_CompoundAssignment_op, 8, NULL, Spacing::After, NULL},
-    {kClass_FunctionDeclaration, kSlot_FunctionDeclaration_isconst, kSource_FunctionDeclaration_AstStatLocalFunction, write_FunctionDeclaration_AstStatLocalFunction_isconst, SpellKind::Words, kWords_FunctionDeclaration_isconst, 2, NULL, Spacing::After, "an exported value is always const, so it has no keyword to change"},
+    {kClass_LocalFunction, kSlot_LocalFunction_isconst, kSource_LocalFunction_AstStatLocalFunction, write_LocalFunction_AstStatLocalFunction_isconst, SpellKind::Words, kWords_LocalFunction_isconst, 2, NULL, Spacing::After, "an exported value is always const, so it has no keyword to change"},
     {kClass_TypeAlias, kSlot_TypeAlias_name, kSource_TypeAlias_AstStatTypeAlias, write_TypeAlias_AstStatTypeAlias_name, SpellKind::Name, NULL, 0, NULL, Spacing::After, NULL},
     {kClass_TypeAlias, kSlot_TypeAlias_isexported, kSource_TypeAlias_AstStatTypeAlias, write_TypeAlias_AstStatTypeAlias_isexported, SpellKind::Words, kWords_TypeAlias_isexported, 2, NULL, Spacing::After, NULL},
     {kClass_TypeDestructure, kSlot_TypeDestructure_isexported, kSource_TypeDestructure_AstStatTypeAlias, write_TypeDestructure_AstStatTypeAlias_isexported, SpellKind::Words, kWords_TypeDestructure_isexported, 2, NULL, Spacing::After, NULL},
@@ -3858,10 +3858,10 @@ const bool kQueryableClasses[] = {
     false, // Binding
     true, // Identifier
     true, // Attribute
-    true, // LocalDeclaration
+    true, // Local
     true, // Assignment
     true, // CompoundAssignment
-    true, // FunctionDeclaration
+    true, // LocalFunction
     true, // FunctionAssignment
     true, // TypeAlias
     true, // TypeDestructure
@@ -3986,13 +3986,13 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstExprIfElse::ClassIndex(), kClass_Condition});
     out.push_back({AstExprIfElse::ClassIndex(), kClass_ElseIfExpr});
     out.push_back({AstExprIfElse::ClassIndex(), kClass_IfExpr});
-    out.push_back({AstExprIfElse::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstExprIfElse::ClassIndex(), kClass_Local});
     out.push_back({AstExprIndexExpr::ClassIndex(), kClass_Index});
     out.push_back({AstExprIndexName::ClassIndex(), kClass_Property});
     out.push_back({AstExprInstantiate::ClassIndex(), kClass_Instantiate});
     out.push_back({AstExprInterpString::ClassIndex(), kClass_InterpString});
     out.push_back({AstExprLocal::ClassIndex(), kClass_Identifier});
-    out.push_back({AstExprMatch::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstExprMatch::ClassIndex(), kClass_Local});
     out.push_back({AstExprMatch::ClassIndex(), kClass_MatchExpr});
     out.push_back({AstExprMatchPattern::ClassIndex(), kClass_Binding});
     out.push_back({AstExprMatchPattern::ClassIndex(), kClass_DestructuringPattern});
@@ -4012,7 +4012,7 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstExprTableComprehension::ClassIndex(), kClass_ForClause});
     out.push_back({AstExprTableComprehension::ClassIndex(), kClass_ForIn});
     out.push_back({AstExprTableComprehension::ClassIndex(), kClass_ForRange});
-    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstExprTableComprehension::ClassIndex(), kClass_Local});
     out.push_back({AstExprTry::ClassIndex(), kClass_Try});
     out.push_back({AstExprTypeAssertion::ClassIndex(), kClass_Cast});
     out.push_back({AstExprUnary::ClassIndex(), kClass_Unary});
@@ -4046,7 +4046,7 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstStatFor::ClassIndex(), kClass_ForIn});
     out.push_back({AstStatFor::ClassIndex(), kClass_ForRange});
     out.push_back({AstStatFor::ClassIndex(), kClass_ForStat});
-    out.push_back({AstStatFor::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatFor::ClassIndex(), kClass_Local});
     out.push_back({AstStatForIn::ClassIndex(), kClass_Binding});
     out.push_back({AstStatForIn::ClassIndex(), kClass_Block});
     out.push_back({AstStatForIn::ClassIndex(), kClass_Condition});
@@ -4054,7 +4054,7 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstStatForIn::ClassIndex(), kClass_ForIn});
     out.push_back({AstStatForIn::ClassIndex(), kClass_ForRange});
     out.push_back({AstStatForIn::ClassIndex(), kClass_ForStat});
-    out.push_back({AstStatForIn::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatForIn::ClassIndex(), kClass_Local});
     out.push_back({AstStatFunction::ClassIndex(), kClass_FunctionAssignment});
     out.push_back({AstStatGive::ClassIndex(), kClass_Give});
     out.push_back({AstStatIf::ClassIndex(), kClass_Block});
@@ -4062,11 +4062,11 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstStatIf::ClassIndex(), kClass_ElseIfStat});
     out.push_back({AstStatIf::ClassIndex(), kClass_Guard});
     out.push_back({AstStatIf::ClassIndex(), kClass_IfStat});
-    out.push_back({AstStatIf::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatIf::ClassIndex(), kClass_Local});
     out.push_back({AstStatLocal::ClassIndex(), kClass_Binding});
-    out.push_back({AstStatLocal::ClassIndex(), kClass_LocalDeclaration});
-    out.push_back({AstStatLocalFunction::ClassIndex(), kClass_FunctionDeclaration});
-    out.push_back({AstStatMatch::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatLocal::ClassIndex(), kClass_Local});
+    out.push_back({AstStatLocalFunction::ClassIndex(), kClass_LocalFunction});
+    out.push_back({AstStatMatch::ClassIndex(), kClass_Local});
     out.push_back({AstStatMatch::ClassIndex(), kClass_MatchStat});
     out.push_back({AstStatOkAssign::ClassIndex(), kClass_OkAssignment});
     out.push_back({AstStatPush::ClassIndex(), kClass_Push});
@@ -4077,7 +4077,7 @@ void listProducers(std::vector<Producer>& out)
     out.push_back({AstStatTypeAlias::ClassIndex(), kClass_TypeDestructure});
     out.push_back({AstStatTypeFunction::ClassIndex(), kClass_TypeFunction});
     out.push_back({AstStatWhile::ClassIndex(), kClass_Condition});
-    out.push_back({AstStatWhile::ClassIndex(), kClass_LocalDeclaration});
+    out.push_back({AstStatWhile::ClassIndex(), kClass_Local});
     out.push_back({AstStatWhile::ClassIndex(), kClass_WhileStat});
     out.push_back({AstTypeError::ClassIndex(), kClass_ErrorType});
     out.push_back({AstTypeFunction::ClassIndex(), kClass_FunctionType});

@@ -392,8 +392,8 @@ class type Binding implements Rule<Binding>, Node
     --- local function's function. Nil when there is none, or when it comes from a call or `...` that gives
     --- several values.
     public function initializer(self): Expr?
-    --- The node that declares the binding: its LocalDeclaration (an `if const` link's included),
-    --- FunctionDeclaration, ForStat, Class or Trait, the Function whose parameter or receiver it is,
+    --- The node that declares the binding: its Local (an `if const` link's included),
+    --- LocalFunction, ForStat, Class or Trait, the Function whose parameter or receiver it is,
     --- or the Pattern that binds it in an `is` pattern or a `case` arm
     public function declaration(self): Node?
     --- Every Identifier in the document that reads the binding: `#binding:uses():all()` counts them
@@ -424,7 +424,7 @@ class type Attribute implements Rule<Attribute>, Node
 end
 
 --- `local a: number, b = f()`, `const .{ x, y } = point`
-class type LocalDeclaration implements Rule<LocalDeclaration>, Declaration
+class type Local implements Rule<Local>, Declaration
     --- every name it declares, those a destructuring pattern declares included, in source order
     public bindings: NodeList<Binding>
     --- set for a destructuring declaration
@@ -434,7 +434,7 @@ class type LocalDeclaration implements Rule<LocalDeclaration>, Declaration
     --- `#binding:assignments():all() == 0` for each binding first.
     --- 
     --- ```luwu
-    --- for declaration in doc:query(ast.LocalDeclaration) do
+    --- for declaration in doc:query(ast.Local) do
     ---     const reassigned = {
     ---         for _, binding in declaration.bindings
     ---         when #binding:assignments():all() > 0
@@ -468,7 +468,7 @@ class type CompoundAssignment implements Rule<CompoundAssignment>, Stat
 end
 
 --- `local function f() end`, `const function f() end`
-class type FunctionDeclaration implements Rule<FunctionDeclaration>, Declaration
+class type LocalFunction implements Rule<LocalFunction>, Declaration
     public binding: Binding
     public func: Function
     public isconst: boolean
@@ -624,7 +624,7 @@ end
 
 --- One link of a condition chain: `x > 1`, `when x > 1`, or `const x = f()`, which declares names and passes when the first one is truthy.
 class type Condition implements Rule<Condition>, Node
-    public test: Expr | LocalDeclaration
+    public test: Expr | Local
     --- written after `when`
     public iswhen: boolean
 end
@@ -974,14 +974,14 @@ end
 --- `match` as a statement: its arms run blocks
 class type MatchStat implements Rule<MatchStat>, Stat, Branching
     --- the value, or the declaration of `match const x = v`
-    public subject: Expr | LocalDeclaration
+    public subject: Expr | Local
     public arms: NodeList<MatchStatArm>
 end
 
 --- `match` as an expression: its arms give values
 class type MatchExpr implements Rule<MatchExpr>, Expr, Branching
     --- the value, or the declaration of `match const x = v`
-    public subject: Expr | LocalDeclaration
+    public subject: Expr | Local
     public arms: NodeList<MatchExprArm>
     --- `match value ? case ...`: an ok value skips the arms and is the match's value
     public skipsok: boolean
@@ -1243,10 +1243,10 @@ declare ast: {
     Binding: class<Binding>,
     Identifier: class<Identifier>,
     Attribute: class<Attribute>,
-    LocalDeclaration: class<LocalDeclaration>,
+    Local: class<Local>,
     Assignment: class<Assignment>,
     CompoundAssignment: class<CompoundAssignment>,
-    FunctionDeclaration: class<FunctionDeclaration>,
+    LocalFunction: class<LocalFunction>,
     FunctionAssignment: class<FunctionAssignment>,
     TypeAlias: class<TypeAlias>,
     TypeDestructure: class<TypeDestructure>,

@@ -55,10 +55,10 @@ assert(inner == 1)
 -- the classes and the document's nodes survive collections
 collectgarbage()
 collectgarbage()
-assert(body:at(1) is ast.LocalDeclaration)
+assert(body:at(1) is ast.Local)
 
 const declaration = body:at(1)
-assert(declaration is ast.LocalDeclaration)
+assert(declaration is ast.Local)
 assert(declaration implements ast.Declaration)
 assert(not declaration.isconst)
 const binding = declaration.bindings:at(1)
@@ -106,7 +106,7 @@ assert(shape == "if over ==")
 
 -- tables
 const tabledecl = body:at(3)
-assert(tabledecl is ast.LocalDeclaration and tabledecl.isconst)
+assert(tabledecl is ast.Local and tabledecl.isconst)
 const tbl = tabledecl.values:at(1)
 assert(tbl is ast.Table)
 assert(#tbl.items == 2)
@@ -202,7 +202,7 @@ assert(declaration:source() == `local name = "Nyla"`)
 const begin, finish = declaration:location()
 assert(begin.line == 2 and begin.column == 1)
 assert(finish.line == 2)
-assert(tostring(declaration):startswith("LocalDeclaration at 2:1: local name"))
+assert(tostring(declaration):startswith("Local at 2:1: local name"))
 
 -- parents and neighbours
 assert(declaration:parent() == root)
@@ -259,9 +259,9 @@ const looping = looped.root.body:at(1)
 looping.values = ast.NodeList(looping)
 assert(not pcall(looping.inspect, looping))
 
-local chain = ast.LocalDeclaration()
+local chain = ast.Local()
 for _ = 1, 5000 do
-    const next = ast.LocalDeclaration()
+    const next = ast.Local()
     next.values = ast.NodeList(chain)
     chain = next
 end

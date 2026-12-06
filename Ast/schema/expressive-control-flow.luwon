@@ -70,7 +70,7 @@ return {
             implements = { "Stat", "Branching" },
             doc = "`match` as a statement: its arms run blocks",
             fields = {
-                { name = "subject", type = "Expr | LocalDeclaration", doc = "the value, or the declaration of `match const x = v`" },
+                { name = "subject", type = "Expr | Local", doc = "the value, or the declaration of `match const x = v`" },
                 { name = "arms", type = "NodeList<MatchStatArm>" },
             },
             sources = {
@@ -82,7 +82,7 @@ return {
             implements = { "Expr", "Branching" },
             doc = "`match` as an expression: its arms give values",
             fields = {
-                { name = "subject", type = "Expr | LocalDeclaration", doc = "the value, or the declaration of `match const x = v`" },
+                { name = "subject", type = "Expr | Local", doc = "the value, or the declaration of `match const x = v`" },
                 { name = "arms", type = "NodeList<MatchExprArm>" },
                 { name = "skipsok", type = "boolean", doc = "`match value ? case ...`: an ok value skips the arms and is the match's value" },
             },

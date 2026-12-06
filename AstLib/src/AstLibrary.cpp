@@ -2268,7 +2268,7 @@ static const char* classnameof(LibraryState* library, const TValue* value)
     return isnode(library, value) ? getstr(objectvalue(value)->lclass->name) : "";
 }
 
-// LocalDeclaration's `isconst` and `isexported` share its keyword: `export`, `const` or `local`
+// Local's `isconst` and `isexported` share its keyword: `export`, `const` or `local`
 std::string spell_localkeyword(Printer& printer, LuauObject* node, const std::string& path)
 {
     bool exported = !l_isfalse(printer.field(node, "isexported"));

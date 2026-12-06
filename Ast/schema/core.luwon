@@ -201,8 +201,8 @@ return {
                 "--- local function's function. Nil when there is none, or when it comes from a call or `...` that gives",
                 "--- several values.",
                 "initializer(self): Expr?",
-                "--- The node that declares the binding: its LocalDeclaration (an `if const` link's included),",
-                "--- FunctionDeclaration, ForStat, Class or Trait, the Function whose parameter or receiver it is,",
+                "--- The node that declares the binding: its Local (an `if const` link's included),",
+                "--- LocalFunction, ForStat, Class or Trait, the Function whose parameter or receiver it is,",
                 "--- or the Pattern that binds it in an `is` pattern or a `case` arm",
                 "declaration(self): Node?",
                 "--- Every Identifier in the document that reads the binding: `#binding:uses():all()` counts them",
@@ -283,7 +283,7 @@ return {
         -- Declarations and assignments
 
         {
-            name = "LocalDeclaration",
+            name = "Local",
             implements = { "Declaration" },
             doc = "`local a: number, b = f()`, `const .{ x, y } = point`",
             fields = {
@@ -298,7 +298,7 @@ return {
                     name = "isconst",
                     type = "boolean",
                     spell = "@localkeyword",
-                    doc = "`const` rather than `local`. Setting it changes the keyword when printed. A `const` can't be reassigned, so check\n`#binding:assignments():all() == 0` for each binding first.\n\n```luwu\nfor declaration in doc:query(ast.LocalDeclaration) do\n    const reassigned = {\n        for _, binding in declaration.bindings\n        when #binding:assignments():all() > 0\n            give binding\n    }\n    if #reassigned == 0 then\n        declaration.isconst = true\n    end\nend\n```",
+                    doc = "`const` rather than `local`. Setting it changes the keyword when printed. A `const` can't be reassigned, so check\n`#binding:assignments():all() == 0` for each binding first.\n\n```luwu\nfor declaration in doc:query(ast.Local) do\n    const reassigned = {\n        for _, binding in declaration.bindings\n        when #binding:assignments():all() > 0\n            give binding\n    }\n    if #reassigned == 0 then\n        declaration.isconst = true\n    end\nend\n```",
                 },
                 {
                     name = "isexported",
@@ -361,7 +361,7 @@ return {
             },
         },
         {
-            name = "FunctionDeclaration",
+            name = "LocalFunction",
             implements = { "Declaration" },
             doc = "`local function f() end`, `const function f() end`",
             fields = {
@@ -778,7 +778,7 @@ return {
             implements = { "Node" },
             doc = "One link of a condition chain: `x > 1`, `when x > 1`, or `const x = f()`, which declares names and passes when the first one is truthy.",
             fields = {
-                { name = "test", type = "Expr | LocalDeclaration" },
+                { name = "test", type = "Expr | Local" },
                 { name = "iswhen", type = "boolean", readonly = true, doc = "written after `when`" },
             },
         },
