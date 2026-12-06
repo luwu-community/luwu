@@ -2611,7 +2611,8 @@ AstDestructurePattern Parser::desugarDestructureFields(const DestructureTarget& 
     {
         const DestructureField& field = target.fields[i];
         Location keyLocation = field.key.location;
-        AstExpr* object = allocator.alloc<AstExprLocal>(keyLocation, local, /* upvalue= */ false);
+        // `local` is an upvalue when a pattern tests a local of an enclosing function
+        AstExpr* object = allocator.alloc<AstExprLocal>(keyLocation, local, local->functionDepth != functionStack.size() - 1);
         AstExpr* read = nullptr;
 
         if (target.positional || target.array)
