@@ -106,7 +106,7 @@ std::optional<IntegerModeSet> integerModesNamedBy(TypeId modeTy)
 
 bool isIntegerModeClass(const ExternType* type)
 {
-    return type->name == "Mode" && type->definitionModuleName == "@luau";
+    return type->name == "Mode" && type->definitionModuleName == "@luau/integer";
 }
 
 std::optional<IntegerModeSet> integerModesOf(TypeId ty)
