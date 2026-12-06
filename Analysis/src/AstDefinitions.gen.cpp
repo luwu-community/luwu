@@ -73,7 +73,7 @@ class type Document
     --- for call in doc:query(ast.Call:to(doc:requires("@std/fs"):join("readfile"))) do
     ---     call.callee = ast.expr("fs.readtext"):expect("parses")
     --- end
-    --- fs.writefile(path, doc:print())
+    --- print(doc:print())
     --- ```
     public function print(self): string
     --- Every node in the document that one of the rules finds, in tree order. A rule is a node class or trait
