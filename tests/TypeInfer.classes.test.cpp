@@ -5863,6 +5863,30 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_an_object_without_iter_names_the_m
     CHECK_EQ("Cannot iterate over class 'Bag' itself; only objects can be iterated, when their class defines '__iter'", toString(result.errors[2]));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "binding_too_many_loop_variables_over_an_object_names_its_class")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    ScopedFastFlag classGlobal{FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true};
+
+    CheckResult result = check(R"(
+        class Lines(text: string)
+            function __iter(self): () -> string?
+                return nil :: any
+            end
+        end
+
+        local function f(lines: Lines)
+            for _, line in lines do end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(
+        "Did you mean 'for line in lines' without the placeholder? Iterating over an object of class 'Lines' only produces 1 value but you bound 2.",
+        toString(result.errors[0])
+    );
+}
+
 // Luwu Traits (rfcs/classes/traits.md): `Self` in a trait method is the class it is called on
 TEST_CASE_FIXTURE(ClassesFixture, "trait_self_is_the_implementing_class")
 {
