@@ -3,6 +3,10 @@
 #include "lualib.h"
 
 #include "lcommon.h"
+#include "lstate.h"
+#include "lunicode.h"
+
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 #define MAXUNICODE 0x10FFFF
 
@@ -276,6 +280,163 @@ static int iter_codes(lua_State* L)
 // pattern to match a single UTF-8 character
 #define UTF8PATT "[\0-\x7F\xC2-\xF4][\x80-\xBF]*"
 
+// Luwu Unicode text handling: grapheme clusters, normalization and codepoint slicing.
+
+// The iterator utf8.graphemes returns. Its upvalues are the text and the byte offset of the next cluster, read and
+// written directly: going through lua_upvalueindex and lua_replace cost a quarter of a loop over short strings.
+static int graphemes_aux(lua_State* L)
+{
+    Closure* cl = curr_func(L);
+    TString* ts = tsvalue(&cl->c.upvals[0]);
+    const char* text = getstr(ts);
+    size_t length = ts->len;
+    // strings are shorter than INT_MAX, and int converts to and from double in one instruction
+    size_t start = size_t(int(nvalue(&cl->c.upvals[1])));
+    if (start >= length)
+        return 0;
+
+    // in ASCII text, every byte but a carriage return is a cluster of its own
+    bool asciiByte = ts->textstate == LUAU_TEXT_ASCII && text[start] != '\r';
+    size_t end = asciiByte ? start + 1 : Luau::Unicode::nextGraphemeBoundary(text, length, start);
+    setnvalue(&cl->c.upvals[1], double(int(end)));
+
+    lua_pushinteger(L, int(start + 1));
+    lua_pushlstring(L, text + start, end - start);
+    return 2;
+}
+
+// An iterator over the extended grapheme clusters of the text, giving each one's byte offset and the cluster.
+static int utf8_graphemes(lua_State* L)
+{
+    size_t length;
+    luaU_checkutf8(L, 1, &length);
+    lua_settop(L, 1);
+    lua_pushinteger(L, 0);
+    lua_pushcclosure(L, graphemes_aux, NULL, 2);
+    return 1;
+}
+
+static int utf8_normalize(lua_State* L)
+{
+    static const char* const forms[] = {"nfc", "nfd", "nfkc", "nfkd", NULL};
+
+    size_t length;
+    bool ascii;
+    const char* text = luaU_checkutf8(L, 1, &length, &ascii);
+    Luau::Unicode::NormalizationForm form = Luau::Unicode::NormalizationForm(luaL_checkoption(L, 2, "nfc", forms));
+
+    // text that's already normalized is returned as it is, so normalize(s) == s is a cheap check. ASCII is in every
+    // form.
+    if (ascii)
+    {
+        lua_settop(L, 1);
+        return 1;
+    }
+    if (!Luau::Unicode::kFullUnicode)
+        luaU_nofullunicode(L, "utf8.normalize");
+    if (Luau::Unicode::isNormalized(text, length, form))
+    {
+        lua_settop(L, 1);
+        return 1;
+    }
+
+    std::string result;
+    Luau::Unicode::normalize(result, text, length, form);
+    luaU_pushstdstring(L, result);
+    return 1;
+}
+
+// The byte offset of the codepoint after the one at offset `pos`. An invalid sequence counts as one codepoint.
+static size_t nextcodepoint(const char* text, size_t length, size_t pos)
+{
+    Luau::Unicode::decodeUtf8(text, length, pos);
+    return pos;
+}
+
+static int countcodepoints(const char* text, size_t length)
+{
+    int count = 0;
+    for (size_t pos = 0; pos < length; count++)
+        pos = nextcodepoint(text, length, pos);
+    return count;
+}
+
+// Like string.sub, counting codepoints instead of bytes.
+static int utf8_sub(lua_State* L)
+{
+    size_t length;
+    bool ascii;
+    const char* text = luaU_checktext(L, 1, &length, &ascii);
+    int first = luaL_checkinteger(L, 2);
+    int last = luaL_optinteger(L, 3, -1);
+
+    // negative positions count from the end, which needs the length first
+    if (first < 0 || last < 0)
+    {
+        int count = ascii ? int(length) : countcodepoints(text, length);
+        first = u_posrelat(first, count);
+        last = u_posrelat(last, count);
+    }
+    if (first < 1)
+        first = 1;
+    if (first > last)
+    {
+        lua_pushliteral(L, "");
+        return 1;
+    }
+
+    if (ascii)
+    {
+        luaU_pushbytesub(L, text, length, first, last);
+        return 1;
+    }
+
+    size_t start = length;
+    size_t end = length;
+    size_t pos = 0;
+    for (int index = 1; pos < length; index++)
+    {
+        if (index == first)
+            start = pos;
+        pos = nextcodepoint(text, length, pos);
+        if (index == last)
+        {
+            end = pos;
+            break;
+        }
+    }
+
+    lua_pushlstring(L, text + start, end - start);
+    return 1;
+}
+
+// Reverses the extended grapheme clusters of the text, so accents stay on their letters and emoji stay whole.
+static int utf8_reverse(lua_State* L)
+{
+    size_t length;
+    const char* text = luaU_checkutf8(L, 1, &length);
+
+    luaL_Strbuf b;
+    char* out = luaL_buffinitsize(L, &b, length);
+    size_t pos = 0;
+    while (pos < length)
+    {
+        size_t end = Luau::Unicode::nextGraphemeBoundary(text, length, pos);
+        memcpy(out + length - end, text + pos, end - pos);
+        pos = end;
+    }
+    luaL_pushresultsize(&b, length);
+    return 1;
+}
+
+static const luaL_Reg unicodefuncs[] = {
+    {"graphemes", utf8_graphemes},
+    {"normalize", utf8_normalize},
+    {"sub", utf8_sub},
+    {"reverse", utf8_reverse},
+    {NULL, NULL},
+};
+
 static const luaL_Reg funcs[] = {
     {"offset", byteoffset},
     {"codepoint", codepoint},
@@ -291,6 +452,13 @@ int luaopen_utf8(lua_State* L)
 
     lua_pushlstring(L, UTF8PATT, sizeof(UTF8PATT) / sizeof(char) - 1);
     lua_setfield(L, -2, "charpattern");
+
+    if (FFlag::DebugLuwuUnicodeText)
+    {
+        luaL_register(L, NULL, unicodefuncs);
+        lua_pushstring(L, Luau::Unicode::version());
+        lua_setfield(L, -2, "unicodeversion");
+    }
 
     return 1;
 }
