@@ -1495,6 +1495,13 @@ struct Printer
         return ttistable(found) ? hvalue(found) : NULL;
     }
 
+    // The value field `slot` started with. A node built from the parse with no fields set has no snapshot: all of its
+    // fields started nil.
+    static const TValue* originalof(LuaTable* originals, int slot)
+    {
+        return originals ? luaH_getnum(originals, slot) : luaO_nilobject;
+    }
+
     // Where `node` is in its document's source, when that document built it
     bool placeof(LuauObject* node, DocumentState** state, size_t* begin, size_t* end)
     {
@@ -1556,7 +1563,7 @@ struct Printer
         size_t begin = 0;
         size_t end = 0;
         LuaTable* originals = originalsof(node, kDocumentSlot);
-        if (!placeof(node, &state, &begin, &end) || !originals)
+        if (!placeof(node, &state, &begin, &end))
             return false;
 
         for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
@@ -1564,7 +1571,7 @@ struct Printer
             if (isreference(library, node->lclass, slot))
                 continue;
             const TValue* now = member(node, int(slot));
-            bool same = luaO_rawequalObj(now, luaH_getnum(originals, int(slot)));
+            bool same = luaO_rawequalObj(now, originalof(originals, int(slot)));
             if (!same || !isclean(now))
                 return false;
         }
@@ -1576,7 +1583,7 @@ struct Printer
         for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
         {
             bool skipped = isreference(library, node->lclass, slot);
-            if (!skipped && !luaO_rawequalObj(member(node, int(slot)), luaH_getnum(originals, int(slot))))
+            if (!skipped && !luaO_rawequalObj(member(node, int(slot)), originalof(originals, int(slot))))
                 return true;
         }
         return false;
@@ -1687,8 +1694,6 @@ struct Printer
             return state.source.substr(begin, end - begin);
 
         LuaTable* originals = originalsof(node, kDocumentSlot);
-        if (!originals)
-            fail(path, kNewNodeMessage);
 
         std::vector<Edit> edits;
         for (uint32_t slot = kFirstFieldSlot; slot < node->lclass->numberofinstancemembers; ++slot)
@@ -1697,7 +1702,7 @@ struct Printer
                 continue;
 
             const TValue* now = member(node, int(slot));
-            const TValue* then = luaH_getnum(originals, int(slot));
+            const TValue* then = originalof(originals, int(slot));
             if (luaO_rawequalObj(now, then) && isclean(now))
                 continue;
 
@@ -1958,7 +1963,7 @@ struct Printer
     {
         int slot = fieldslot(L, node->lclass, name);
         LuaTable* originals = originalsof(node, kDocumentSlot);
-        return slot >= 0 && originals && !luaO_rawequalObj(member(node, slot), luaH_getnum(originals, slot));
+        return slot >= 0 && !luaO_rawequalObj(member(node, slot), originalof(originals, slot));
     }
 
     // The C++ node or struct `node` was built from, where printing finds its fields' tokens

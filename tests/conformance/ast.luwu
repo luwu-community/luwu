@@ -678,4 +678,10 @@ do
     doc:update()
     assert(doc.original == "warn(\"hi\")\nlocal y = 1\nprint(z)\n")
 end
+-- a node with no fields (`nil`, `...`) prints after a change around it, inside an `is` pattern too
+do
+    const doc = ast.parse("local z = nil\nif x is nil then\n    print(1)\nend\n"):expect("parses")
+    doc.root.body:at(2).body.body:at(1).args:at(1).value = 2
+    assert(doc:source() == "local z = nil\nif x is nil then\n    print(2)\nend\n")
+end
 return "OK"
