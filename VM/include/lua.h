@@ -703,7 +703,7 @@ LUA_API void lua_newclass(
 );
 // Luwu Native Classes (rfcs/native-classes.md): lua_newclass for a trait, which classes written in Luwu or C implement.
 // The members' placements say which values get them, as in a trait body. `__implemented`, an OWN FUNCTION, is called with
-// each implementing class once it's built. `__needs`, an OWN FUNCTION, returns the traits it needs.
+// each implementing class once it's built. lua_traitneeds says which traits it needs.
 LUA_API void lua_newtrait(
     lua_State* L,
     const char* namespacename,
@@ -711,6 +711,10 @@ LUA_API void lua_newtrait(
     const lua_ClassMember* members,
     int count
 );
+// Luwu Native Classes (rfcs/native-classes.md): pops `n` traits, written in Luwu or C, and makes the trait at `idx`, which
+// lua_newtrait built, need them, as a trait's `needs` list does. Call it once, before anything implements or needs the
+// trait.
+LUA_API void lua_traitneeds(lua_State* L, int idx, int n);
 // Luwu Native Classes (rfcs/native-classes.md): pops a value into the field `name` of the class or trait at `idx`. A field
 // each object holds gets it as its default, copied into each object as it's constructed. A field with OWN or CLASSES gets
 // it as its one value. Call it before anything constructs or implements the class or trait.
