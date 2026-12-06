@@ -3285,15 +3285,18 @@ std::map<Name, TypeId> ConstraintGenerator::implementTraits(const ScopePtr& scop
         Location location = traitEntry.second;
 
         auto instantiation = instantiations.find(trait);
-        classType->implementedTraits.push_back(instantiation != instantiations.end() ? instantiation->second.instantiated : trait);
+        TypeId implemented = instantiation != instantiations.end() ? instantiation->second.instantiated : trait;
+        classType->implementedTraits.push_back(implemented);
 
         const ExternType* traitType = get<ExternType>(trait);
         const ExternType::TraitInfo& info = *traitType->traitInfo;
         std::set<Name>* traitFields = fieldNamesOf(traitType);
 
-        // the class's value is a `class<Trait>`
+        // the class's value is a `class<Trait>`, and implements the trait itself when nothing in it needs an object
         if (classValueType && info.implementorClass)
             classValueType->implementedTraits.push_back(*info.implementorClass);
+        if (classValueType && traitDescribesClassValues(traitType))
+            classValueType->implementedTraits.push_back(implemented);
 
         auto isTraitField = [&](const Name& name)
         {

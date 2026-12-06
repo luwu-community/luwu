@@ -627,6 +627,10 @@ assert(class.implements(Everything(), Rule))
 The standard library function `class.implements` participates in refinement. A value that passes is an object of the trait, or `Trait | class<Trait>`
 when class values can implement it.
 
+The class value of such a class is a `Trait` to the type checker too. A parameter typed with a generic trait infers its type argument from whatever
+implements an instantiation of it: `find(Call)` and `find(Finder<Call>())` both give `T = Call` for `find<T>(rule: Rule<T>): T` when `Call`
+implements `Rule<Call>` and `Finder<T>` implements `Rule<T>`.
+
 The magic type function `class<Trait>` refers to the class value of any class that implements `Trait`. This is useful for factory functions
 (and `__create`) that live on traits and need to create objects of a concrete class.
 
