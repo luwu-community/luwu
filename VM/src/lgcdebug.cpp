@@ -654,9 +654,9 @@ static void dumpoptref(FILE* f, GCObject* o)
 static void dumpclass(FILE* f, LuauClass* lco)
 {
     fprintf(f, R"({"type":"class","cat":%d,"size":%d)", lco->memcat, int(luaR_classsize(lco)));
-    fprintf(f, R"(,"name":)");
+    fprintf(f, R"(,"name":")");
     dumpstringdata(f, lco->name->data, lco->name->len);
-    fprintf(f, R"(,"membernames":[)");
+    fprintf(f, R"(","membernames":[)");
     if (lco->offsettomember)
     {
         for (uint32_t i = 0; i < lco->numberofallmembers; i++)
