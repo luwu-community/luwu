@@ -5853,6 +5853,33 @@ return f
 )").empty());
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsLuwuGlobalsInLuauFiles")
+{
+    // A local named `collections` is the module's own
+    fileResolver.source["game/a"] = R"(
+local map = collections.OrderedMap()
+local function shadowed(collections: { Pair: () -> () })
+    collections.Pair()
+end
+local function count(list: collections.Vec<number>): number return #list end
+local point = bundle.pack(1, 2)
+return map, shadowed, count, point
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 3);
+    CHECK_EQ(found[0].text, "'collections' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+    CHECK_EQ(found[0].location, Location({1, 12}, {1, 23}));
+    CHECK_EQ(found[1].text, "'collections.Vec' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+    // `bundle` is a Luwu library too
+    CHECK_EQ(found[2].location, Location({6, 14}, {6, 20}));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsLuwuFunctionsInLuauFiles")
 {
     const std::string source = R"(
@@ -5929,6 +5956,21 @@ return a, b, c, d, e
 
     CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 3);
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
+}
+
+// Luwu opaque values: `class.Opaque` is a Luwu trait
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsClassOpaqueInLuauFiles")
+{
+    fileResolver.source["game/a"] = "local opaque = class.Opaque\nreturn opaque\n";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].text, "'class.Opaque' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
 }
 
 // Luwu: `--@[nolint(...)]` is the attribute as a comment, for Luau and Lua files, which upstream couldn't parse with

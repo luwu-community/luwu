@@ -22,6 +22,11 @@ LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuLiteralTypes)
 LUAU_FASTFLAG(LuwuDestructuring)
@@ -1508,6 +1513,28 @@ local k = s.
     auto inside = autocomplete("Module/A", Position{5, 43});
     CHECK(inside.entryMap.count("id"));
     CHECK(inside.entryMap.count("key"));
+}
+
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_primary_constructor_parameters_in_field_defaults")
+{
+    ScopedFastFlag sff{FFlag::LuwuClasses, true};
+
+    check(R"(
+local function clamp(n: number): number return n end
+class Size(
+    bytes: number
+)
+    private stored = clamp(byt@1)
+    private copy = byt@2
+    private function f(self) return byt@3 end
+end
+    )");
+
+    CHECK(autocomplete('1').entryMap.count("bytes"));
+    // a cursor right after the default's last character
+    CHECK(autocomplete('2').entryMap.count("bytes"));
+    // methods can't read the parameters
+    CHECK_FALSE(autocomplete('3').entryMap.count("bytes"));
 }
 
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_expected_type_of_an_overloaded_call_starts_at_its_first_argument")
@@ -3666,6 +3693,96 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_string_singletons")
     CHECK_EQ(ac.context, AutocompleteContext::String);
 }
 
+// Luwu collections: `concat` and `buffer` are marked as the wrong kind of member on a container whose elements aren't
+// strings or numbers, since a declaration limits their `self`
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_marks_methods_whose_self_rejects_the_receiver")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    check(R"(
+        local words = collections.Vec<<string>>()
+        local flags = collections.Vec<<boolean>>()
+        local a = words:@1
+        local b = flags:@2
+    )");
+
+    auto words = autocomplete('1');
+    REQUIRE(words.entryMap.count("concat"));
+    CHECK_FALSE(words.entryMap["concat"].wrongIndexType);
+    CHECK_FALSE(words.entryMap["buffer"].wrongIndexType);
+
+    auto flags = autocomplete('2');
+    REQUIRE(flags.entryMap.count("concat"));
+    CHECK(flags.entryMap["concat"].wrongIndexType);
+    CHECK(flags.entryMap["buffer"].wrongIndexType);
+    CHECK_FALSE(flags.entryMap["push"].wrongIndexType);
+}
+
+// Luwu bundles: a string in a bundle literal completes the singletons its position's expected type allows
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_string_singletons_in_bundle_literals")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    check(R"(
+        type ItemId = "torch" | "coal"
+        local one: bundle.Bundle2<ItemId, number> = bundle.pack("@1", 1)
+        local listed: { bundle.Bundle2<ItemId, number> } = { bundle.pack("@2", 1) }
+    )");
+
+    auto ac = autocomplete('1');
+    CHECK(ac.entryMap.count("torch"));
+    CHECK(ac.entryMap.count("coal"));
+    CHECK_EQ(ac.context, AutocompleteContext::String);
+
+    ac = autocomplete('2');
+    CHECK(ac.entryMap.count("torch"));
+    CHECK(ac.entryMap.count("coal"));
+}
+
+// Luwu bundles: a literal where a union of bundles goes completes the singletons of the bundles its other values fit
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_bundle_literals_against_unions_of_bundles")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    check(R"(
+        type Event = bundle.Bundle2<"join", number> | bundle.Bundle2<"leave", string> | bundle.Bundle2<"kick", string>
+        local any: Event = bundle.pack("@1", 1)
+        local named: Event = bundle.pack("@2", "spam")
+    )");
+
+    auto ac = autocomplete('1');
+    CHECK(ac.entryMap.count("join"));
+    CHECK(ac.entryMap.count("leave"));
+    CHECK(ac.entryMap.count("kick"));
+
+    ac = autocomplete('2');
+    CHECK(ac.entryMap.count("leave"));
+    CHECK(ac.entryMap.count("kick"));
+    CHECK(!ac.entryMap.count("join"));
+}
+
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_string_singletons_in_trait_arguments")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -5693,6 +5810,36 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_lint_names_in_attribute_comments")
     CHECK_EQ(ac.entryMap.count("LocalShadow"), 0);
     // directive names belong after `--!`, not here
     CHECK_EQ(ac.entryMap.count("strict"), 0);
+}
+
+// Luwu: a Luau or Lua module isn't offered a global only Luwu has, but a local of that name is still offered
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_leaves_luwu_only_globals_out_of_luau_modules")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    check("local m = coll@1");
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("collections"), 1);
+
+    configResolver.defaultConfig.language = Language::Luau;
+    check("local m = coll@1");
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("collections"), 0);
+    CHECK_EQ(ac.entryMap.count("table"), 1);
+
+    check(R"(
+        local collections = {}
+        local m = coll@1
+    )");
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("collections"), 1);
 }
 
 // Luwu: inside `@[nolint(...)]` and `@[lint(...)]`, the lint names, without the ones the attribute already lists
