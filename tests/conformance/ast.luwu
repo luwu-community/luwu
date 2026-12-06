@@ -210,6 +210,8 @@ assert(use:parent() == call)
 const above = use:ancestors():all()
 assert(#above == 2 and above[1] == call and above[2] == root)
 assert(root:ancestors():next() == nil)
+assert(#use:ancestors(1):all() == 1 and use:ancestors(1):next() == call)
+assert(not pcall(function() return use:ancestors(0) end))
 const nested = ast.parse("fs.path.join(a)"):expect("parses")
 const inner = nested:query(ast.Property):all()[2]
 const holders = { for holder in inner:ancestors() give class.name(holder) }

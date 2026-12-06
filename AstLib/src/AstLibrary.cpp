@@ -1191,15 +1191,17 @@ static int node_parent(lua_State* L)
     return 1;
 }
 
-// `Node:ancestors()`: a query producing the node's parent, then its parent, up to the root
+// `Node:ancestors(depth)`: a query producing the node's parent, then its parent, up to the root or `depth` nodes up
 static int node_ancestors(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* node = checknode(L, library, "ancestors");
+    int depth = lua_isnoneornil(L, 2) ? INT_MAX : luaL_checkinteger(L, 2);
+    luaL_argcheck(L, depth >= 1, 2, "expected a depth of at least 1");
     lua_settop(L, 0);
     lua_newtable(L);
     int count = 0;
-    for (LuauObject* parent = parentof(L, library, node); parent; parent = parentof(L, library, parent))
+    for (LuauObject* parent = parentof(L, library, node); parent && count < depth; parent = parentof(L, library, parent))
     {
         TValue value;
         setobjectvalue(L, &value, parent);
@@ -2483,15 +2485,10 @@ struct Query
     // A node matches when it's an object of one of these classes or implements one of these traits
     std::vector<LuauClass*> kinds;
     // or when it's an object of a rule's class whose path equals the rule's (`ast.Call:to(path)`). A rule with no class is
-    // a Path itself, which finds each reference to the path or to something under it: the outermost expression of a
-    // chain like `fs.path.join`, and the bindings that refer to it.
+    // a Path itself, which finds the expressions and bindings that refer to it.
     std::vector<std::pair<LuauClass*, PathValue>> pathrules;
-    // The path of the reference a Path rule found that the walk is under. The expressions it reads through (`fs.path` in
-    // `fs.path.join`, `x` in `(x :: any)`) are part of that reference, so they don't match.
-    const PathValue* reference = nullptr;
-    // set by `matches`: whether the node is a reference a Path rule found, or part of one
-    bool inreference = false;
-    PathValue referencepath;
+    // or when it's an expression or binding whose path reads one name from one of these (`path:children()`)
+    std::vector<PathValue> childrules;
     // or when it's a Table with a property whose key is statically one of these (`ast.Table:with(name)`)
     std::vector<std::string> properties;
     // the indexes paths read, one per parse
@@ -2536,7 +2533,7 @@ struct Query
             if (rule.first == lclass || (!rule.first && refersto(lclass)))
                 return true;
         }
-        return false;
+        return !childrules.empty() && refersto(lclass);
     }
 
     // Whether objects of `lclass` can have a path: expressions and bindings
@@ -2580,26 +2577,18 @@ struct Query
         return expr && exprpath(index, expr, path);
     }
 
-    // Whether a node reads its path through its children: `object.name`, `object[key]`, `(expr)` and `expr :: T`. An
-    // `if` or `do` expression's branches are references of their own.
-    bool readsthrough(LuauClass* lclass) const
+    // Whether `path` reads exactly one name from `parent`
+    static bool childof(const PathValue& path, const PathValue& parent)
     {
-        return lclass == classof(library, kClass_Property) || lclass == classof(library, kClass_Index)
-            || lclass == classof(library, kClass_Group) || lclass == classof(library, kClass_Cast);
-    }
-
-    static bool startswith(const PathValue& path, const PathValue& prefix)
-    {
-        if (path.kind != prefix.kind || path.name != prefix.name || path.local != prefix.local)
+        if (path.kind != parent.kind || path.name != parent.name || path.local != parent.local)
             return false;
-        if (path.steps.size() < prefix.steps.size())
+        if (path.steps.size() != parent.steps.size() + 1)
             return false;
-        return std::equal(prefix.steps.begin(), prefix.steps.end(), path.steps.begin());
+        return std::equal(parent.steps.begin(), parent.steps.end(), path.steps.begin());
     }
 
     bool matches(LuauObject* object)
     {
-        inreference = false;
         if (covers(object->lclass))
             return true;
         if (!findsclass(object->lclass))
@@ -2629,16 +2618,18 @@ struct Query
                 read = true;
                 known = pathof(object, bycallee, path);
             }
-            if (!known)
-                continue;
-            if (rule.first && rule.second == path)
+            if (known && rule.second == path)
                 return true;
-            if (rule.first || !startswith(path, rule.second))
-                continue;
+        }
+        if (childrules.empty() || !refersto(object->lclass))
+            return false;
 
-            inreference = true;
-            referencepath = path;
-            return !(reference && startswith(*reference, path));
+        if (!ownread)
+            ownknown = pathof(object, false, own);
+        for (const PathValue& parent : childrules)
+        {
+            if (ownknown && childof(own, parent))
+                return true;
         }
         return false;
     }
@@ -2691,21 +2682,11 @@ struct Query
         if (!seen.insert(node).second)
             return;
         anchorobject(L, node);
-        const PathValue* outer = reference;
-        inreference = false;
         if (comments)
             addcomments(node);
         else if (matches(node))
             add(value);
-
-        // a reference's inner expressions pass the reference they're part of down; a new reference passes its own path
-        PathValue found;
-        const bool partof = inreference && outer && startswith(*outer, referencepath);
-        if (inreference && !partof)
-            found = referencepath;
-        reference = !inreference || !readsthrough(node->lclass) ? nullptr : partof ? outer : &found;
         children(node, depth);
-        reference = outer;
         lua_pop(L, 1);
     }
 
@@ -3020,6 +3001,18 @@ static int path_tostring(lua_State* L)
     return 1;
 }
 
+// `path:children()`: a rule finding the expressions and bindings whose path reads one name from `path`. It's a PathRule
+// without a class.
+static int path_children(lua_State* L)
+{
+    LibraryState* library = librarystate(L);
+    TValue path;
+    setobjectvalue(L, &path, checkpath(L, 1, "Path:children"));
+    LuauObject* rule = pushnewobject(L, classof(library, extraclass(kExtraPathRule)));
+    setmember(L, rule, kPathRulePathSlot, &path);
+    return 1;
+}
+
 // `ast.Call:to(path)` and `ast.Binding:to(path)`: a rule finding the calls whose callee, or the bindings whose value,
 // refers to `path`
 static int node_to(lua_State* L)
@@ -3098,7 +3091,11 @@ static void startquery(lua_State* L, Query& query, const char* method)
             LuauObject* rule = objectvalue(value);
             PathValue path;
             readpath(L, objectvalue(member(rule, kPathRulePathSlot)), path);
-            query.pathrules.push_back({classvalue(member(rule, kPathRuleKindSlot)), path});
+            const TValue* kind = member(rule, kPathRuleKindSlot);
+            if (ttisclass(kind))
+                query.pathrules.push_back({classvalue(kind), path});
+            else
+                query.childrules.push_back(path);
             continue;
         }
         if (value && ttisobject(value) && objectvalue(value)->lclass == classof(query.library, extraclass(kExtraPath)))
@@ -3893,16 +3890,17 @@ static int query_tostring(lua_State* L)
     return pushstring(L, "Query (" + plural(left > 0 ? left : 0, "node") + " left)");
 }
 
-// `ast.Call:to(require("@std/thread").spawn)`
+// `ast.Call:to(require("@std/thread").spawn)` or `require("@std/fs").path:children()`
 static int pathrule_tostring(lua_State* L)
 {
     LibraryState* library = librarystate(L);
     LuauObject* rule = luaR_checknativeself(L, classof(library, extraclass(kExtraPathRule)), "__tostring");
     const TValue* kind = member(rule, kPathRuleKindSlot);
-    std::string classname = ttisclass(kind) ? getstr(classvalue(kind)->name) : "?";
     pushtvalue(L, member(rule, kPathRulePathSlot));
     std::string path = luaL_tolstring(L, -1, NULL);
-    return pushstring(L, "ast." + classname + ":to(" + path + ")");
+    if (!ttisclass(kind))
+        return pushstring(L, path + ":children()");
+    return pushstring(L, std::string("ast.") + getstr(classvalue(kind)->name) + ":to(" + path + ")");
 }
 
 // `ast.Table:with("path")`
@@ -4069,6 +4067,7 @@ static void addextraclasses(lua_State* L, LibraryState* library)
         {"binding", NULL, kPrivate, NULL, false},
         {"steps", NULL, kPrivate, NULL, false},
         {"join", path_join, 0, NULL, false},
+        {"children", path_children, 0, NULL, false},
         {"__eq", path_eq, 0, NULL, false},
         {"__tostring", path_tostring, 0, NULL, false},
     };

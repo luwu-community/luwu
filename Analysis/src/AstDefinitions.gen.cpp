@@ -28,31 +28,37 @@ end
 --- What an expression refers to: a module, a global or a local, then the names read from it. Every static way of
 --- writing the same thing gives an equal Path, so code compares Paths instead of names.
 ---
---- A Path is a rule too. It finds each reference to the path or to something under it as the whole reference:
---- `fs.path.join` in `fs.path.join(a, b)`, not the `fs.path` inside it. Bindings that refer to it count too. Compare a
---- reference's `path()` to see what it reads, and use `ast.Call:to` for calls to exactly one path.
+--- A Path is a rule too: it finds the expressions and bindings that refer to it. `children()` finds the ones that read
+--- one name from it.
 ---
 --- ```luwu
---- const thread = doc:requires("@std/thread")
---- for reference in doc:query(thread) do
----     if reference:path() == thread:join("spawn") then
----         print("spawn at", reference:location())
----     end
---- end
+--- const spawn = doc:requires("@std/thread"):join("spawn")
 --- -- thread.spawn(f), t.spawn(f), and spawn(f) after `const .{ spawn } = require("@std/thread")`
---- for call in doc:query(ast.Call:to(thread:join("spawn"))) do
+--- for call in doc:query(ast.Call:to(spawn)) do
 ---     print(call:source())
 --- end
 --- ```
 class type Path implements Rule<Expr | Binding>
     --- The path that reads `name`, then each name after it: `thread:join("pool", "run")` is `thread.pool.run`
     public function join(self, name: string, ...: string): Path
+    --- A rule finding the expressions and bindings that read one name from this path: `fs.path.join` and the `cwd` in
+    --- `const .{ cwd } = fs.path` for `fs.path`. Compare their `path()` to see which name they read.
+    ---
+    --- ```luwu
+    --- const fs_path = doc:requires("@std/fs"):join("path")
+    --- for read in doc:query(fs_path:children()) do
+    ---     if read:path() == fs_path:join("join") then
+    ---         print(read:location())
+    ---     end
+    --- end
+    --- ```
+    public function children(self): PathRule<Expr | Binding>
     public function __eq(self, other: Path): boolean
     public function __tostring(self): string
 end
 
---- A rule `ast.Call:to(path)` or `ast.Binding:to(path)` makes: the calls whose callee, or the bindings whose value,
---- refer to the path
+--- A rule `ast.Call:to(path)`, `ast.Binding:to(path)` or `path:children()` makes: the calls whose callee or the bindings
+--- whose value refer to the path, or the expressions and bindings that read one name from it
 class type PathRule<T> implements Rule<T>
 end
 
@@ -242,14 +248,15 @@ trait type Node needs Rule<Node>
     public function location(self): (Location, Location)
     --- the node whose field or list holds this one
     public function parent(self): Node?
-    --- The node's parent, then that node's parent, up to the root. Print them to see what holds a node:
+    --- The node's parent, then that node's parent, up to the root or `depth` nodes up. Print them to see what
+    --- holds a node:
     ---
     --- ```luwu
-    --- for holder in node:ancestors() do
+    --- for holder in node:ancestors(3) do
     ---     print(holder)
     --- end
     --- ```
-    public function ancestors(self): Query<Node>
+    public function ancestors(self, depth: number?): Query<Node>
     --- the list holding this node and its position there, or nil when a field holds it
     public function siblings(self): (NodeList<Node>?, number?)
     --- the node's code as it is now, with every change made to it
