@@ -260,6 +260,12 @@ TypeId instantiateGenericNominal(
         etv->indexer->indexType = applyTemplate(substitution, result, etv->indexer->indexType, copiedReferences);
         etv->indexer->indexResultType =
             withoutRepeatedMembers(arena, applyTemplate(substitution, result, etv->indexer->indexResultType, copiedReferences));
+
+        // Luwu bundles: `b[n]` on a `BigBundle` reads any of its positions. Its class can't spell their union, so the
+        // instance gets it here: `.(...string)` indexes to `string`.
+        std::optional<BundleShape> shape = etv->instantiatedTypePackParams.empty() ? std::nullopt : bundleShape(etv);
+        if (std::optional<TypeId> anyPosition = shape ? shape->anyPosition(NotNull{arena}) : std::nullopt)
+            etv->indexer->indexResultType = *anyPosition;
     }
 
     for (TypeId& trait : etv->implementedTraits)
