@@ -1544,7 +1544,9 @@ bool isTraitLike(const ExternType* ty)
     return ty->traitInfo.has_value() || !ty->traitIntersection.empty();
 }
 
-bool traitDescribesClassValues(const ExternType* trait)
+// Whether no trait in `trait`'s needs graph, `trait` included, has a member `missing` says a value lacks
+template<typename Missing>
+static bool traitDescribesValues(const ExternType* trait, Missing missing)
 {
     // `needs` can't form a cycle, but a type can be cyclic while it's being built
     std::vector<const ExternType*> queue{trait};
@@ -1552,7 +1554,7 @@ bool traitDescribesClassValues(const ExternType* trait)
     for (size_t i = 0; i < queue.size(); ++i)
     {
         const ExternType* current = queue[i];
-        if (!current || !current->traitInfo || current->traitInfo->needsObject)
+        if (!current || !current->traitInfo || missing(*current->traitInfo))
             return false;
 
         for (TypeId needed : current->implementedTraits)
@@ -1563,6 +1565,28 @@ bool traitDescribesClassValues(const ExternType* trait)
         }
     }
     return true;
+}
+
+bool traitDescribesClassValues(const ExternType* trait)
+{
+    return traitDescribesValues(
+        trait,
+        [](const ExternType::TraitInfo& info)
+        {
+            return info.needsObject;
+        }
+    );
+}
+
+bool traitDescribesTraitValues(const ExternType* trait)
+{
+    return traitDescribesValues(
+        trait,
+        [](const ExternType::TraitInfo& info)
+        {
+            return info.notOnTraitValues;
+        }
+    );
 }
 
 const Property* findNominalMember(const ExternType* type, const Name& name)

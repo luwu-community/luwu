@@ -1931,7 +1931,7 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
 
     const TValue* o = index2addr(L, idx);
     if (ttisclass(o))
-        return luaR_classvalueimplements(L, classvalue(o), classvalue(trait));
+        return luaR_valueimplements(L, classvalue(o), classvalue(trait));
     return ttisobject(o) && luaR_implements(objectvalue(o)->lclass, classvalue(trait));
 }
 
