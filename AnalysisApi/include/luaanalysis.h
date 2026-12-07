@@ -225,3 +225,9 @@ LUAANALYSIS_API size_t luwu_analysis_completioncount(luwu_Analysis* analysis);
 // Fills `out` with suggestion `index` of the last autocomplete. Returns 0, or nonzero when the index is out of range.
 // The strings are valid until the next query.
 LUAANALYSIS_API int luwu_analysis_getcompletion(luwu_Analysis* analysis, size_t index, luwu_Completion* out);
+
+// Luwu runtime types library: adds `types.register`, `types.definitions`, `types.analyze`, `types.at`,
+// `types.completions` and `types.modules` to L's `types` library, over a checker L owns and frees. Returns that checker,
+// so the host can register definitions or set a resolver before the first analysis, or NULL when the
+// DebugLuwuRuntimeAnalysis fast flag is off or L has no `types` library (DebugLuwuRuntimeTypesLibrary).
+LUAANALYSIS_API luwu_Analysis* luwu_analysis_extendtypes(lua_State* L);
