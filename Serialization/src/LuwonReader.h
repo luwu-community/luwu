@@ -64,6 +64,10 @@ namespace Serialization
 // How deep tables, objects and bundles in a data file can nest. It bounds the recursion of everything that walks a value.
 inline constexpr size_t kLuwonMaxDepth = 200;
 
+// How deep expressions and patterns in a data file can nest, counting what tables don't: `((1))`, `- -1`, `t[t[1]]`
+// and `const .{ a as .{ b } } = t`. It bounds the reader's recursion.
+inline constexpr size_t kLuwonMaxNesting = 1000;
+
 // How many bytes string building (`..` and interpolation) can produce in one file. Doubling a string through a chain of
 // consts grows it exponentially in the file's length.
 inline constexpr size_t kLuwonMaxBuiltBytes = 256 * 1024 * 1024;
@@ -236,6 +240,8 @@ private:
     size_t depth = 0;
     // The deepest nesting reached since the value being read began
     size_t deepest = 0;
+    // How many readExpression and readPattern calls are running
+    size_t nesting = 0;
     size_t builtBytes = 0;
     // The end of the last lexeme that isn't a comment, for positional reads that must touch it
     Position previousEnd{0, 0};
@@ -342,6 +348,29 @@ private:
             fail(here(), format("Expected '%c' %s, got %s", type, what, current().toString().c_str()));
         next();
     }
+
+    // Counts one level of `nesting` while it's alive
+    class Nested
+    {
+    public:
+        Nested(LuwonReader& reader, const char* where)
+            : reader(reader)
+        {
+            if (++reader.nesting > kLuwonMaxNesting)
+                reader.fail(where, format("Expressions in a data file can't nest more than %zu deep", kLuwonMaxNesting));
+        }
+
+        ~Nested()
+        {
+            reader.nesting--;
+        }
+
+        Nested(const Nested&) = delete;
+        Nested& operator=(const Nested&) = delete;
+
+    private:
+        LuwonReader& reader;
+    };
 
     void enter(const char* where)
     {
@@ -513,6 +542,7 @@ private:
 
     Pattern readPattern()
     {
+        Nested nested(*this, here());
         Pattern pattern;
         pattern.at = here();
         if (current().type == Lexeme::Name)
@@ -592,7 +622,10 @@ private:
         else if (current().type == Lexeme::Number)
         {
             part.read = PatternPart::Read::Position;
-            part.position = size_t(readNumber().number);
+            // a position that isn't a whole number from 1 is 0, which nothing has
+            double number = readNumber().number;
+            bool whole = number >= 1 && number <= double(INT_MAX) && number == floor(number);
+            part.position = whole ? size_t(number) : 0;
         }
         else if (current().type == Lexeme::Name)
         {
@@ -1024,6 +1057,7 @@ private:
 
     Operand readExpression(int limit = 0)
     {
+        Nested nested(*this, here());
         Operand left;
         const char* start = here();
         if (current().type == '-')
@@ -1285,6 +1319,7 @@ private:
         const char* kind = nullptr;
         check(handler.readField(key, where, result.scalar, kind));
         result.kind = kind;
+        keepRead(result.scalar);
         return result;
     }
 
@@ -1304,7 +1339,15 @@ private:
         const char* kind = nullptr;
         check(handler.readPosition(position, where, result.scalar, kind));
         result.kind = kind;
+        keepRead(result.scalar);
         return result;
+    }
+
+    // A string read out of a table is a copy: a class's code or a GC step can free the string before the reader is done
+    void keepRead(LuwonScalar& scalar)
+    {
+        if (scalar.kind == LuwonScalar::Kind::String)
+            scalar = LuwonScalar::viewing(keep(std::string(scalar.text())));
     }
 
     // `.1.2`, which the lexer reads as one number
@@ -1616,9 +1659,11 @@ private:
             fail(key.at, "A table key can't be NaN");
         if (!valid)
             fail(key.at, format("A table key in a data file must be a string, number or boolean, not a %s", key.scalar.kindName()));
-        if (key.scalar.kind == LuwonScalar::Kind::String)
+        // the name table can't hold an empty name or a NUL byte, so those keys go to the handler as they are
+        std::string_view text = key.scalar.kind == LuwonScalar::Kind::String ? key.scalar.text() : std::string_view();
+        bool nameable = !text.empty() && text.find('\0') == std::string_view::npos;
+        if (nameable)
         {
-            std::string_view text = key.scalar.text();
             stringKey(names.getOrAdd(text.data(), text.size()).value, start, keys);
         }
         else

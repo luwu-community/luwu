@@ -540,10 +540,12 @@ public:
         if (!positioned)
             return failAt(at, std::string("A ") + kindOf(value) + " has no positions; read its item with '[" + std::to_string(position) + "]' or '.[...]'");
 
+        // a position past INT_MAX is 0, which nothing has
+        int index = position <= size_t(INT_MAX) ? int(position) : 0;
         if (tagged != 0 && lua_classis(L, value, tagged))
         {
             lua_getfield(L, value, "args");
-            lua_rawgeti(L, -1, int(position));
+            lua_rawgeti(L, -1, index);
             lua_replace(L, value);
             lua_settop(L, value);
             return takeRead(scalar, kind);
@@ -552,8 +554,9 @@ public:
         int values = lua_unpackbundle(L, value);
         if (values >= 0)
         {
-            if (int(position) <= values)
-                lua_pushvalue(L, value + int(position));
+            bool inbundle = index >= 1 && index <= values;
+            if (inbundle)
+                lua_pushvalue(L, value + index);
             else
                 lua_pushnil(L);
             lua_replace(L, value);
@@ -561,7 +564,7 @@ public:
             return takeRead(scalar, kind);
         }
 
-        int slot = lua_getpositionalslot(L, value, int(position));
+        int slot = lua_getpositionalslot(L, value, index);
         if (slot == 0)
             return failAt(at, "'" + std::string(lua_getclassname(L, value)) + "' has no position " + std::to_string(position));
         lua_getfieldslot(L, value, slot);
@@ -812,7 +815,7 @@ private:
             size_t length = 0;
             const char* text = lua_tolstring(L, -1, &length);
             scalar.kind = LuwonScalar::Kind::String;
-            // the table the field was read from holds the string while the reader uses it
+            // only valid until the next GC step: the reader copies it
             scalar.view = std::string_view(text, length);
             break;
         }
