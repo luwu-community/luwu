@@ -3060,7 +3060,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 functionStack.pop_back();
             }
 
-            if (strncmp(propName->name.value, "__", 2) == 0)
+            // Luwu Declare Statements (rfcs/declare-statements.md): a declaration may say what `typeof` gives for its objects
+            // with `__type = "namespace.Name"`, as an embedder's class reports it (rfcs/native-classes.md). A class or trait
+            // with a body can't set it.
+            bool typeName = declared && propName->name == "__type";
+            if (strncmp(propName->name.value, "__", 2) == 0 && !typeName)
                 report(propName->location, "Class fields cannot start with '__'");
 
             // Luwu Declare Statements (rfcs/declare-statements.md): a declaration writes every type out
