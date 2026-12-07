@@ -1992,6 +1992,12 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
     return shape;
 }
 
+const char* lua_getclasstypeof(lua_State* L, int idx)
+{
+    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    return classdef && classdef->typeofname ? getstr(classdef->typeofname) : NULL;
+}
+
 int lua_classof(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
