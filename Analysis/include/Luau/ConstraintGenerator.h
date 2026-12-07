@@ -337,6 +337,7 @@ private:
     );
 
     LUAU_NOINLINE void prototypeTypeDefinitions(const ScopePtr& scope, AstStatBlock* block);
+    void checkDeclaredTypeName(const AstClassProperty& property, const Name& className);
     void prototypeClass(
         const ScopePtr& scope,
         AstStatClass* classDecl,
