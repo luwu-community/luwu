@@ -1633,6 +1633,15 @@ private:
         return writeString(found->second.data(), found->second.size());
     }
 
+    // Whether the value at `idx` is the type `types` or `integer` names `name`, like "integer.u8"
+    bool isTypeNamed(int idx, std::string_view name)
+    {
+        if (!typeNamesFound)
+            findTypeNames();
+        auto found = typeNames.find(lua_topointer(L, idx));
+        return found != typeNames.end() && found->second == name;
+    }
+
     // Which of `collections`' data structures the value at `idx` is, if any
     Collection collectionOf(int idx)
     {
@@ -1762,6 +1771,21 @@ private:
         if (luwon)
         {
             std::string name = std::string("collections.") + collectionName(collection);
+            // Luwu Integers (rfcs/integers.md): a container of u8 integers is built from a string of its bytes
+            if (typed && isTypeNamed(type, "integer.u8"))
+            {
+                lua_getfield(L, idx, "buffer");
+                lua_pushvalue(L, idx);
+                lua_call(L, 1, 1);
+                size_t length = 0;
+                const char* bytes = static_cast<const char*>(lua_tobuffer(L, -1, &length));
+                out += name + ".from(";
+                if (!writeString(bytes, length))
+                    return false;
+                out.push_back(')');
+                return true;
+            }
+
             if (empty)
             {
                 out += name + (writesType ? ".of(" : "(");

@@ -110,6 +110,19 @@ expectfail("unknown trait", "Unknown name 'Shape': a data file can only use cons
 expectfail("unknown json trait", "Unknown name 'Shape'", Json.decode, Json.encode(shapes, { lossless = true }), { classes = { Square } })
 expectfail("not a class", "options.classes holds a number where a class or trait goes", Json.decode, "1", { classes = { 1 } })
 
+-- a container of u8 integers is the string of its bytes
+if integer then
+    local bytes = Vec.from("hé\0\255")
+    local text = Luwon.encode(bytes)
+    assert(string.sub(text, 1, 30) == 'return collections.Vec.from("h', text)
+    local back = Luwon.decode(text)
+    assert(back.type == integer.u8 and buffer.tostring(back:buffer()) == "hé\0\255")
+    assert(Luwon.encode(Vec.from("")) == 'return collections.Vec.from("")\n')
+    assert(Luwon.decode('return collections.Vec.from("")').type == integer.u8)
+    local deque = Luwon.decode(Luwon.encode(VecDeque.from("ab")))
+    assert(typeof(deque) == "vecdeque" and deque.type == integer.u8 and #deque == 2)
+end
+
 -- a data file builds a Vec any way Luwu code does
 assert(Luwon.decode("return collections.Vec(1, 2)"):at(2) == 2)
 assert(#Luwon.decode("return collections.VecDeque.of(types.number, 1, 2)") == 2)
