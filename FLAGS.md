@@ -27,14 +27,14 @@ holds every flag of the presets above it:
 | Preset | Name | What it turns on |
 | --- | --- | --- |
 | Fixes | `fixes` | Correctness and safety fixes: upstream's that upstream has made permanent, and Luwu's own. |
-| Recommended | `recommended` | Fixes, speedups and finished upstream changes, plus Luwu's small, stable improvements: error messages and lints, small library additions, `none`, and embedder APIs that only add functions. |
+| Recommended | `recommended` | Fixes and every other upstream flag that does something, plus Luwu's small, stable improvements: error messages and lints, small library additions, `none`, and embedder APIs that only add functions. |
 | New | `new` | The `Luwu` flags of Luwu's newer features, such as classes, traits and destructuring. Luwu treats them as on by default, but they may still change until Luwu 0.1.0. |
 | WorkInProgress | `workinprogress` | The `DebugLuwu` flags the rest of the language needs, such as `match` and `try`. |
 
-No preset has debug flags, integer limits, upstream flags upstream reverted, upstream's experimental type solver flags,
-or the features still under heavy work: integers, builtin classes and bundles, the `ast` library, buffer comparison,
-batched buffer reads and writes, and luwon. A flag that only exists on a branch joins its preset when the branch lands.
-The Preset column below says which preset it will join.
+No preset has debug flags, integer limits, upstream flags upstream reverted or that nothing reads, upstream's experimental
+type solver flags, or the features still under heavy work: integers, builtin classes and bundles, the `ast` library,
+buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
+a build of `integration` has every preset flag of every branch.
 
 ## Luwu's flags (65)
 
@@ -169,12 +169,12 @@ upstream hasn't taken.
 | `LuauCompileLoopUnrollThreshold` | FInt = 25 | Compiler | Limit | 0.535 |  | master | Base cost threshold for unrolling constant-range numeric `for` loops at `-O2` (default 25). |
 | `LuauCompileLoopUnrollThresholdMaxBoost` | FInt = 300 | Compiler | Limit | 0.535 |  | master | Maximum percentage by which the loop unroll threshold may be boosted when unrolling enables constant folding (default 300). |
 | `LuauConstraintGeneratorRecursionLimit` | FInt = 300 | Analysis | Limit | 0.710 |  | master | Recursion depth at which constraint generation reports "code too complex" (default 300). |
-| `LuauCyclicRequireShortCircuit` | FFlag | Require | Feature | 0.725 |  | master | Passes a module placeholder into a required module, so a cyclic require gets the partially initialized module instead of an error. |
+| `LuauCyclicRequireShortCircuit` | FFlag | Require | Feature | 0.725 | Recommended | master | Passes a module placeholder into a required module, so a cyclic require gets the partially initialized module instead of an error. |
 | `LuauDisallowRedefiningBuiltinTypes` | FFlag | Analysis | Fix | 0.710 | Recommended | master | Reports a duplicate type definition error when a type alias reuses a builtin type name such as `string`. |
-| `LuauExportValueSyntax` | FFlag | Parser | Feature | 0.723 |  | master | Enables `export` on values and functions (`export x = v`, `export function f`) in the parser, printer and autocomplete. |
-| `LuauExportValueTypecheck` | FFlag | Analysis | Feature | 0.723 |  | master | Synthesizes a module's return type from its exported values, so export value syntax type checks for requirers. |
+| `LuauExportValueSyntax` | FFlag | Parser | Feature | 0.723 | Recommended | master | Enables `export` on values and functions (`export x = v`, `export function f`) in the parser, printer and autocomplete. |
+| `LuauExportValueTypecheck` | FFlag | Analysis | Feature | 0.723 | Recommended | master | Synthesizes a module's return type from its exported values, so export value syntax type checks for requirers. |
 | `LuauFixIndexerSubtypingOrdering` | FFlag | Analysis | Fix | 0.602 |  | master | Makes the old solver unify a table property against a supertype's indexer in the right direction (property <: indexer result). |
-| `LuauGcTraceUdata` | FFlag | VM | Feature | 0.731 |  | master | Adds per-tag userdata mark callbacks and a weak registry, so userdata can tell the GC which Lua values they reference. |
+| `LuauGcTraceUdata` | FFlag | VM | Feature | 0.731 | Recommended | master | Adds per-tag userdata mark callbacks and a weak registry, so userdata can tell the GC which Lua values they reference. |
 | `LuauImproveUniqueTableWidthSubtyping` | FFlag | Analysis | Fix | 0.728 | Recommended | master | Checks properties missing from a fresh table literal against the expected type as `nil` with the right variance, improving width subtyping for literals. |
 | `LuauIndentTypeMismatchMaxTypeLength` | FInt = 10 | Analysis | Limit | 0.602 |  | master | Type mismatch errors put the given and wanted types on separate indented lines when either is longer than this (default 10). |
 | `LuauInlineHitsThreshold` | FInt = 32 | VM | Limit | 0.721 |  | master | Number of hits a call-feedback slot needs before the VM asks the JIT inliner to inline that call target (default 32). |
@@ -189,7 +189,7 @@ upstream hasn't taken.
 | `LuauNormalizerInitialFuel` | FInt = 3000 | Analysis | Limit | 0.710 |  | master | Work budget the normalizer starts with for one operation before giving up as too complex (default 3000). |
 | `LuauParseErrorLimit` | FInt = 100 | Parser | Limit | 0.501 |  | master | Maximum number of parse errors reported before stopping with "Reached error limit", where 1 disables error recovery (default 100). |
 | `LuauPrimitiveInferenceInTableLimit` | FInt = 500 | Analysis | Limit | 0.710 |  | master | Table literals with more items than this stop inferring singleton types for their primitive entries, with 0 meaning no limit (default 500). |
-| `LuauPromoteProto` | FFlag | VM | Perf | 0.727 |  | master | Makes `getproto` switch a closure to its JIT-optimized `Proto` (following `Proto::optimized`) the next time the closure is called. |
+| `LuauPromoteProto` | FFlag | VM | Perf | 0.727 | Recommended | master | Makes `getproto` switch a closure to its JIT-optimized `Proto` (following `Proto::optimized`) the next time the closure is called. |
 | `LuauRecursionLimit` | FInt = 1000 | Parser | Limit | 0.501 |  | master | Maximum parser recursion depth before it reports "Exceeded allowed recursion depth" (default 1000). |
 | `LuauSimplificationComplexityLimit` | FInt = 8 | Analysis | Limit | 0.656 |  | master | Maximum union or intersection size the type simplifier will distribute over before leaving the intersection unsimplified (default 8). |
 | `LuauSolverConstraintLimit` | FInt = 1000 | Analysis | Limit | 0.710 |  | master | Maximum number of constraints the new solver dispatches per module before stopping, with 0 meaning unlimited (default 1000). |
@@ -255,7 +255,7 @@ Upstream removed each of these flags in a later release. Luwu can remove them to
 | `LuauCodegenBufferInteger` | FFlag | CodeGen | Other | 0.719 | 0.747 | Reverted |  | master | No effect in Luwu: nothing reads it (upstream used it to lower the `buffer.readinteger` and `buffer.writeinteger` fastcalls to native loads and stores). |
 | `LuauCodegenBuilinDeadRange` | FFlag | CodeGen | Fix | 0.730 | 0.734 | Permanent | Fixes | master | After a builtin fastcall, marks registers dead starting past its actual results instead of one past the first result. |
 | `LuauCodegenConstVectorBufferRead` | FFlag | CodeGen | Perf | 0.731 | 0.740 | Permanent | Recommended | master | Forwards component reads from a vector constant loaded through a pointer, instead of loading them from memory again. |
-| `LuauCodegenDseRestoreHints` | FFlag | CodeGen | Perf | 0.723 | 0.738 | Permanent |  | master | Lets dead store elimination leave lazy restore hints, so a removed store can be written back on spill. |
+| `LuauCodegenDseRestoreHints` | FFlag | CodeGen | Perf | 0.723 | 0.738 | Permanent | Recommended | master | Lets dead store elimination leave lazy restore hints, so a removed store can be written back on spill. |
 | `LuauCodegenFixBufferLenCheck` | FFlag | CodeGen | Fix | 0.719 | 0.737 | Permanent | Fixes | master | Fixes native buffer bounds checks to use the access's maximum end offset and the right comparison, so out-of-range accesses are caught. |
 | `LuauCodegenFixTwoResA64Builtin` | FFlag | CodeGen | Fix | 0.730 | 0.734 | Permanent | Fixes | master | Fixes arm64 lowering of two-result builtins, so the second integer result is loaded into a fresh temporary register before conversion. |
 | `LuauCodegenNoEcbData` | FFlag | CodeGen | Other | 0.725 | 0.733 | Permanent | Recommended | master | Drops the x64 extra spill slots kept in execution callback data and uses a larger fixed spill area on the native stack instead. |
