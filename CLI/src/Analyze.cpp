@@ -105,6 +105,8 @@ static void reportError(const Luau::Frontend& frontend, ReportFormat format, con
 static void reportWarning(ReportFormat format, const char* name, const Luau::LintWarning& warning)
 {
     report(format, name, warning.location, Luau::LintWarning::getName(warning.code), warning.text.c_str());
+    if (warning.noteLocation)
+        report(format, name, *warning.noteLocation, "Note", warning.noteText.c_str());
 }
 
 static bool reportModuleResult(Luau::Frontend& frontend, const Luau::ModuleName& name, ReportFormat format, bool annotate)
