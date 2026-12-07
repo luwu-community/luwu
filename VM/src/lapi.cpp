@@ -1941,6 +1941,12 @@ const char* lua_getclassname(lua_State* L, int idx)
     return classdef ? getstr(classdef->name) : NULL;
 }
 
+const char* lua_getclasstypeof(lua_State* L, int idx)
+{
+    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    return classdef && classdef->typeofname ? getstr(classdef->typeofname) : NULL;
+}
+
 int lua_classof(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
