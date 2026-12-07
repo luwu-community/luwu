@@ -200,6 +200,8 @@ NavigationStatus VfsNavigator::resetToPath(const std::string& path)
     return updateRealPaths();
 }
 
+// Luwu: navigation climbs to the root directory, so a config there applies to every module. Upstream stops one level
+// below the root and never reads a config there.
 NavigationStatus VfsNavigator::toParent()
 {
     if (absoluteModulePath == "/")
@@ -212,9 +214,6 @@ NavigationStatus VfsNavigator::toParent()
             numSlashes++;
     }
     LUAU_ASSERT(numSlashes > 0);
-
-    if (numSlashes == 1)
-        return NavigationStatus::NotFound;
 
     modulePath = normalizePath(modulePath + "/..");
     absoluteModulePath = normalizePath(absoluteModulePath + "/..");

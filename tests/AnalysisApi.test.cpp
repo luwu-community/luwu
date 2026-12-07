@@ -561,6 +561,19 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "a_config_luau_gives_its_aliases_too")
     CHECK(found[0].beginline == 1);
 }
 
+TEST_CASE_FIXTURE(AnalysisApiFixture, "a_config_at_the_root_applies_to_every_module")
+{
+    registerConfig("/.config", "{ \"aliases\": { \"lib\": \"/shared/lib\" } }", LUWU_CONFIG_LUAURC);
+    registerModule("/shared/lib/util", "return { count = 1 }\n");
+    std::string main = (root / "main").string();
+    registerModule(main, "local util = require(\"@lib/util\")\nlocal count: string = util.count\nreturn count\n");
+
+    std::vector<Diagnostic> found = check({main});
+
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].beginline == 1);
+}
+
 TEST_CASE_FIXTURE(AnalysisApiFixture, "lists_the_registered_modules")
 {
     write("main.luau", "return nil\n");

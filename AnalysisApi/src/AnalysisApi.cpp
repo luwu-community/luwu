@@ -52,7 +52,8 @@ struct RegisteredFiles : VfsFiles
 
     bool isDirectory(const std::string& path) const override
     {
-        std::string prefix = normalizePath(path) + "/";
+        std::string normalized = normalizePath(path);
+        std::string prefix = !normalized.empty() && normalized.back() == '/' ? normalized : normalized + "/";
         auto it = registered.lower_bound(prefix);
         return it != registered.end() && it->first.compare(0, prefix.size(), prefix) == 0;
     }
@@ -65,6 +66,19 @@ struct RegisteredFiles : VfsFiles
         return it->second;
     }
 };
+
+// The last component of `path`: its file or directory name
+static std::string_view lastComponent(std::string_view path)
+{
+    size_t slash = path.find_last_of('/');
+    return slash == std::string_view::npos ? path : path.substr(slash + 1);
+}
+
+// `directory` with a trailing slash, which the root already has
+static std::string withTrailingSlash(const std::string& directory)
+{
+    return !directory.empty() && directory.back() == '/' ? directory : directory + "/";
+}
 
 // A module path's last component that names its directory's config instead of a module: `.config.luau` is the config
 // file, so no module is named `.config`
@@ -741,7 +755,7 @@ struct luwu_Analysis
 
         std::string modulePath = fileResolver.moduleNameForPath(path);
         std::optional<std::string> directory = getParentPath(modulePath);
-        bool namesConfig = directory && modulePath.substr(directory->size() + 1) == kConfigModuleName;
+        bool namesConfig = directory && lastComponent(modulePath) == kConfigModuleName;
         int config = options ? options->config : LUWU_CONFIG_NONE;
         if (namesConfig || config != LUWU_CONFIG_NONE)
             return registerConfig(path, *directory, namesConfig, source, length, config);
@@ -830,7 +844,7 @@ struct luwu_Analysis
     int registerConfig(const std::string& path, const std::string& directory, bool namesConfig, const char* source, size_t length, int format)
     {
         if (!namesConfig)
-            return fail(Luau::format("Register a config at '%s/.config', not '%s'", directory.c_str(), path.c_str()));
+            return fail(Luau::format("Register a config at '%s.config', not '%s'", withTrailingSlash(directory).c_str(), path.c_str()));
 
         // A NULL source removes the config, whichever syntax it had
         std::string luaurc = joinPaths(directory, Luau::kConfigName);
@@ -861,7 +875,7 @@ struct luwu_Analysis
         configResolver.configCache.clear();
         configResolver.languageConfigCache.clear();
 
-        std::string prefix = directory + "/";
+        std::string prefix = withTrailingSlash(directory);
         std::vector<Luau::ModuleName> affected;
         for (const auto& [moduleName, node] : frontend.sourceNodes)
         {
@@ -886,7 +900,8 @@ struct luwu_Analysis
         for (const auto& [name, source] : files.registered)
         {
             std::optional<std::string> directory = getParentPath(name);
-            bool config = directory && (name.substr(directory->size() + 1) == Luau::kConfigName || name.substr(directory->size() + 1) == Luau::kLuauConfigName);
+            std::string_view filename = lastComponent(name);
+            bool config = directory && (filename == Luau::kConfigName || filename == Luau::kLuauConfigName);
             std::string modulePath = config ? joinPaths(*directory, kConfigModuleName) : withoutModuleExtension(name);
             modulePaths.push_back(fileResolver.CliFileResolver::getHumanReadableModuleName(modulePath));
         }
