@@ -87,3 +87,61 @@ LUAANALYSIS_API const char* luwu_analysis_legend(luwu_Analysis* analysis);
 
 // Why the last failing call failed, or NULL. Valid until the next call.
 LUAANALYSIS_API const char* luwu_analysis_lasterror(luwu_Analysis* analysis);
+
+// Checks `source` in place of the file at `path`, the way an editor checks a buffer it hasn't saved, until it's set
+// again or cleared with a NULL source. The file and every module that requires it are checked again on their next
+// check or query.
+LUAANALYSIS_API void luwu_analysis_setsource(luwu_Analysis* analysis, const char* path, const char* source, size_t length);
+
+// The type of what's at a zero-based position in a file: the expression there, or the binding a declaration there
+// introduces. The file is checked first unless its last check kept its types. Returns NULL when nothing there has a
+// type, and also when the call failed, which `luwu_analysis_lasterror` tells apart. Valid until the next query.
+//
+// The first query makes the checker keep the types of every module it checks from then on, which costs memory.
+LUAANALYSIS_API const char* luwu_analysis_typeat(luwu_Analysis* analysis, const char* path, int line, int column);
+
+enum luwu_CompletionKind
+{
+    LUWU_COMPLETION_PROPERTY,
+    LUWU_COMPLETION_BINDING,
+    LUWU_COMPLETION_KEYWORD,
+    LUWU_COMPLETION_STRING,
+    LUWU_COMPLETION_TYPE,
+    LUWU_COMPLETION_MODULE,
+    // A function written out for the user to fill in, like a callback's signature
+    LUWU_COMPLETION_GENERATEDFUNCTION,
+    LUWU_COMPLETION_REQUIREPATH,
+    LUWU_COMPLETION_HOTCOMMENT,
+};
+
+enum luwu_CompletionMatch
+{
+    LUWU_COMPLETION_ANYTYPE,
+    // The suggestion has the type expected where it goes
+    LUWU_COMPLETION_EXPECTEDTYPE,
+    // Calling the suggestion gives the type expected where it goes
+    LUWU_COMPLETION_EXPECTEDCALL,
+};
+
+typedef struct luwu_Completion
+{
+    const char* label;
+    int kind;  // luwu_CompletionKind
+    int match; // luwu_CompletionMatch
+    int deprecated;
+    // The suggestion's type, or NULL when it has none (a keyword)
+    const char* type;
+    // What to insert in place of the label, or NULL to insert the label
+    const char* inserttext;
+} luwu_Completion;
+
+// Lists what can be written at a zero-based position in a file, checking it first like `luwu_analysis_typeat`. Returns
+// 0, or nonzero when the call failed. The list puts the suggestions that match the expected type first, then sorts
+// by label.
+LUAANALYSIS_API int luwu_analysis_autocomplete(luwu_Analysis* analysis, const char* path, int line, int column);
+
+LUAANALYSIS_API size_t luwu_analysis_completioncount(luwu_Analysis* analysis);
+
+// Fills `out` with suggestion `index` of the last autocomplete. Returns 0, or nonzero when the index is out of range.
+// The strings are valid until the next query.
+LUAANALYSIS_API int luwu_analysis_getcompletion(luwu_Analysis* analysis, size_t index, luwu_Completion* out);
