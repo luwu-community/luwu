@@ -19,6 +19,7 @@ namespace fs = std::filesystem;
 
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuInLuwuDocs)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
 
@@ -938,6 +939,20 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_path_with_an_ex
 
     CHECK(error.find("types.register") != std::string::npos);
     CHECK(error.find("without the extension") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_lists_the_modules_its_doc_comments_require")
+{
+    ScopedFastFlag docs{FFlag::LuwuInLuwuDocs, true};
+    std::string main = (root / "main").string();
+    registerModule(main, "--- Formats with [require(\"./format\").pretty]\nlocal function show() end\nreturn show\n");
+
+    std::vector<luwu_MissingModule> needed = missingModules();
+
+    REQUIRE(needed.size() == 1);
+    CHECK(std::string(needed[0].require) == "./format");
+    REQUIRE(needed[0].path);
+    CHECK(std::string(needed[0].path).find("format") != std::string::npos);
 }
 
 TEST_CASE("the_analysis_api_gives_no_checker_without_its_flag")

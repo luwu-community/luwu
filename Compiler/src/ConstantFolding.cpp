@@ -765,7 +765,7 @@ struct TableMutationTracker : AstVisitor
     bool visit(AstStatOkAssign* node) override
     {
         markEscaped(node->value);
-        markEscapedTableIndex(node->var, true);
+        markEscapedTableIndex(node->var);
         return true;
     }
 
