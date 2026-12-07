@@ -13,6 +13,7 @@
 #include "Luau/Frontend.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
+#include "Luau/LuwonSyntax.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
 #include "Luau/Subtyping.h"
@@ -2468,6 +2469,13 @@ static void autocompleteMissingFunctions(
     const ClassMemberName* init = findClassMemberName("__init");
     if (!classStat->isTrait && !classStat->primaryConstructor)
         add(init->name, init->signature, nullptr, "function ");
+
+    // Luwu object notation: how a data file holds a class that implements `luwon.data`
+    if (!classStat->isTrait && !final && implementsLuwonData(classStat->implements))
+    {
+        add("__todata", "(self)", nullptr, "function ");
+        add("__fromdata", "(...)", nullptr, "function ");
+    }
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's factory, and its hook for each implementing class, which is always final
     const ClassMemberName* create = findClassMemberName("__create");

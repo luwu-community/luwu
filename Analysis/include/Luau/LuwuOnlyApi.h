@@ -21,6 +21,9 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     // Luwu try expressions
     if (library == "types")
         return member == "raises";
+    // Luwu object notation: a library of its own, which upstream doesn't have at all
+    if (library == "luwon")
+        return true;
     return false;
 }
 

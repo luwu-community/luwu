@@ -870,6 +870,10 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         if (sourcePos != std::string::npos)
             luwonSrc.insert(sourcePos + sourceEntry.size(), "    tagged: class,\n");
 
+        // Luwu Traits (rfcs/classes/traits.md): `luwon.data` is a trait
+        if (FFlag::LuwuTraits && sourcePos != std::string::npos)
+            luwonSrc.insert(sourcePos + sourceEntry.size(), "    data: trait,\n");
+
         // A reader holds classes
         const std::string readerEntry = "    reader: @checked (classes: { unknown }) -> {\n        read classes: { [string]: unknown },";
         size_t readerPos = luwonSrc.find(readerEntry);

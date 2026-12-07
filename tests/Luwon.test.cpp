@@ -18,6 +18,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
+LUAU_FASTFLAG(LuwuDeclareStatements)
 
 using namespace Luau;
 
@@ -640,6 +641,31 @@ local text: string = luwon.encode<<Config>>(config)
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK(result.errors[0].location.begin.line == 5);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_declarations_type_a_data_file")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    const std::string source = R"(
+declare class Semver(public const major: number, public const minor: number, public const patch: number)
+end
+
+return { version = Semver(0, 2, 0), wrong = Semver("a", 2, 0) }
+)";
+
+    // The reader skips declarations: they're types only
+    CHECK(readLuwon(source).errors.empty());
+
+    fileResolver.source["game/package.luwon"] = source;
+    CheckResult result = getFrontend().check("game/package.luwon");
+
+    // The constructor's arguments are checked through the declaration
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(result.errors[0].location.begin.line == 4);
 }
 
 // `luwon.reader`'s check is attached when the builtins are registered, so classes are on before the fixture is built
