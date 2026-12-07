@@ -1,0 +1,594 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Serialization (rfcs/serialization.md): serialization.Luwon
+--!nocheck
+print("testing serialization.Luwon")
+
+local Luwon = serialization.Luwon
+local Tagged = serialization.Tagged
+
+local function expectfail(s, expected, f, ...)
+    local ok, err = pcall(f, ...)
+    assert(not ok, `{s}: succeeded`)
+    assert(string.find(tostring(err), expected, 1, true), `{s} expected:\n\t{expected}\nActual:\n\t{err}`)
+end
+
+-- plain values
+assert(Luwon.decode("return 1") == 1 and Luwon.decode("return -0.5") == -0.5)
+assert(Luwon.decode("return none") == none and Luwon.decode("return nil") == nil)
+assert(Luwon.decode('return "a\\"b\\n"') == 'a"b\n')
+assert(Luwon.decode("return vector.create(1, 2, 3)") == vector.create(1, 2, 3))
+assert(buffer.tostring(Luwon.decode('return buffer.fromstring("hi")')) == "hi")
+assert(Luwon.decode("const x = 2\nreturn { x * 3, `{x}px` }")[2] == "2px")
+
+-- a const used twice is one table, as running the file would give
+local shared = Luwon.decode("const s = { 1 }\nreturn { a = s, b = s }")
+assert(shared.a == shared.b)
+
+-- writing: positional items, then keys in order (numbers, strings, booleans), on one line when they fit
+assert(Luwon.encode({ b = 2, a = { 1, 2 }, [true] = 0, [3] = "x" }) == 'return { [3] = "x", a = { 1, 2 }, b = 2, [true] = 0 }\n')
+assert(Luwon.encode({}) == "return {}\n")
+assert(Luwon.encode(0 / 0) == "return 0 / 0\n" and Luwon.encode(-math.huge) == "return -1 / 0\n")
+assert(Luwon.encode(1e15) == "return 1000000000000000\n" and Luwon.encode(0.1) == "return 0.1\n" and Luwon.encode(1e22) == "return 1e+22\n")
+assert(Luwon.encode("a\0b\t\"") == 'return "a\\000b\\t\\""\n')
+assert(Luwon.encode({ ["not a name"] = 1, ["end"] = 2 }) == 'return { ["end"] = 2, ["not a name"] = 1 }\n')
+assert(Luwon.encode(vector.create(1, 2, 3)) == "return vector.create(1, 2, 3)\n")
+assert(Luwon.encode(buffer.fromstring("hi")) == 'return buffer.fromstring("hi")\n')
+assert(Luwon.encode({ empty = none }) == "return { empty = none }\n")
+
+local long = {}
+for i = 1, 30 do
+    long[i] = i * 1000
+end
+local wrapped = Luwon.encode({ numbers = long, short = { 1, 2 } })
+assert(string.find(wrapped, "return {\n    numbers = {\n        1000,\n", 1, true), wrapped)
+assert(string.find(wrapped, "\n    },\n    short = { 1, 2 },\n}\n", 1, true), wrapped)
+local roundtrip = Luwon.decode(wrapped)
+assert(#roundtrip.numbers == 30 and roundtrip.short[2] == 2)
+
+expectfail("function", "can't write a function as Luwon (at value.f)", Luwon.encode, { f = print })
+expectfail("cycle", "a table can't contain itself", function()
+    local t = {}
+    t.t = t
+    return Luwon.encode(t)
+end)
+
+-- a table with many keys sorts them the same way
+local many = {}
+for i = 100, 1, -1 do
+    many[string.format("k%03d", i)] = i
+end
+many[2.5] = "n"
+many[true] = "b"
+local manytext = Luwon.encode(many)
+assert(string.find(manytext, 'return {\n    [2.5] = "n",\n    k001 = 1,\n    k002 = 2,\n', 1, true), manytext)
+assert(string.find(manytext, '    k100 = 100,\n    [true] = "b",\n}\n', 1, true), manytext)
+local manyback = Luwon.decode(manytext)
+assert(manyback.k050 == 50 and manyback[2.5] == "n" and manyback[true] == "b")
+
+-- text the direct reader leaves to the value tree reader reads the same
+local direct = Luwon.decode('return { a = { 1, 2 }, b = "x\\ty", c = -1.5, d = vector.create(1, 2, 3), [3] = true }')
+local tree = Luwon.decode('const two = 2\nreturn { a = { 1, two }, b = "x\\ty", c = -1.5, d = vector.create(1, 2, 3), [3] = true }')
+for _, key in { "b", "c", "d", 3 } do
+    assert(direct[key] == tree[key], tostring(key))
+end
+assert(direct.a[2] == tree.a[2])
+assert(Luwon.decode("return 0x10") == 16 and Luwon.decode("return { 1 / 0 }")[1] == math.huge)
+assert(Luwon.decode("return [[\nraw]]") == "raw")
+expectfail("duplicate key", "This key is already in the table", Luwon.decode, "return { a = 1, a = 2 }")
+expectfail("positional and keyed", "Index 1 is already a positional item of this table", Luwon.decode, 'return { [1] = "a", "b" }')
+assert(Luwon.decode("return { 1, nil, 3 }")[3] == 3)
+
+-- a class's code runs once even when the text needs the value tree reader
+local built = 0
+class Counted(public const n: number) implements serialization.Luwon
+    public function Luwon.deserialize(Self, options, input)
+        built += 1
+        return Counted(input:number())
+    end
+end
+
+Luwon.decode("const n = 1\nreturn { Counted(n), Counted(2) }", { classes = { Counted } })
+assert(built == 2, built)
+Luwon.decode("return { Counted(1), Counted(2), x = 0x10 }", { classes = { Counted } })
+assert(built == 4, built)
+
+-- errors say where
+expectfail("call", "line 2, column 8: Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file", Luwon.decode, "const x = 1\nreturn string.rep(x)")
+
+-- comments travel with their tables
+local config = Luwon.decode("-- settings\nreturn {\n    -- workers\n    threads = 4, -- per core\n}\n")
+local info = Luwon.comments(config, "threads")
+assert(info.above[1] == "-- workers" and info.after == "-- per core")
+assert(Luwon.comments(config, "missing") == nil and Luwon.comments({}, "threads") == nil)
+assert(getmetatable(config).header[1] == "-- settings")
+info.above[1] = "changed"
+assert(Luwon.comments(config, "threads").above[1] == "-- workers")
+
+-- encoding a table a file returned writes its comments, consts and declarations back, with the edits
+local edited = Luwon.decode([[-- settings
+type Settings = { threads: number }
+
+-- where the code is
+const root = "./src" -- relative
+const shared = { cache = true }
+return {
+    -- workers
+    threads = 4, -- per core
+    lib = `{root}/lib`,
+    src = root,
+    first = shared,
+    second = shared,
+}
+]])
+edited.threads = 8
+edited.debug = true
+Luwon.setcomments(edited, "threads", { above = { "how many workers" }, after = "per core, at most 64" })
+Luwon.setcomments(edited, "debug", { above = { "-- off in releases" } })
+local editedText = Luwon.encode(edited)
+assert(editedText == [[-- settings
+type Settings = { threads: number }
+-- where the code is
+const root = "./src" -- relative
+const shared = { cache = true }
+
+return {
+    -- off in releases
+    debug = true,
+    first = shared,
+    lib = "./src/lib",
+    second = shared,
+    src = root,
+    -- how many workers
+    threads = 8, -- per core, at most 64
+}
+]], editedText)
+local reread = Luwon.decode(editedText)
+assert(reread.first == reread.second and reread.src == "./src" and reread.threads == 8)
+
+-- an item written as a const's name is written as its value once it no longer holds it
+reread.src = "./lib"
+assert(string.find(Luwon.encode(reread), '    src = "./lib",\n', 1, true))
+
+-- a part of a file's value, saved somewhere else, still has its comments
+local nested = Luwon.decode("return {\n    deps = {\n        -- pinned\n        json = \"1.0.0\",\n    },\n}\n")
+assert(Luwon.encode({ dependencies = nested.deps }) == "return {\n    dependencies = {\n        -- pinned\n        json = \"1.0.0\",\n    },\n}\n")
+
+-- and data that never came from a file can carry them
+local package = { name = "chimera" }
+Luwon.setcomments(package, "name", { above = { "the registry's name for it" }, after = "lowercase" })
+assert(Luwon.encode(package) == "return {\n    -- the registry's name for it\n    name = \"chimera\", -- lowercase\n}\n")
+expectfail("setcomments on a metatable", "can't store comments on a table that has a metatable", Luwon.setcomments, setmetatable({}, {}), "a", {})
+expectfail("after with a line break", "no line break in 'after'", Luwon.setcomments, {}, "a", { after = "a\nb" })
+
+-- a comment that ends before its text does would leave the rest of its text in the file as entries
+local injected = {
+    function(t) Luwon.setcomments(t, "name", { after = "--[[x]] admin = true, --" }) end,
+    function(t) Luwon.setcomments(t, "name", { above = { "--[==[x]==] admin = true," } }) end,
+    function(t) Luwon.setcomments(t, "name", { after = "-- x\radmin = true," }) end,
+    function(t) Luwon.setcomments(t, "name", { after = "-- x\0admin = true," }) end,
+    function(t)
+        Luwon.setcomments(t, "name", {})
+        getmetatable(t).fields.name = { above = { "-- x\nadmin = true," } }
+    end,
+}
+for i, inject in injected do
+    local fresh = { name = "guest" }
+    if pcall(inject, fresh) then
+        expectfail(`injected comment {i}`, "can't write a comment that isn't one whole comment", Luwon.encode, fresh)
+    end
+    local decoded = Luwon.decode('return { name = "guest" }')
+    if pcall(inject, decoded) then
+        expectfail(`injected comment {i} in a decoded table`, "can't write a comment that isn't one whole comment", Luwon.encode, decoded)
+    end
+end
+
+-- the comments above a value checked the same way, whichever format they came from
+for i, header in { "-- x\nreturn { admin = true }\n--", "--[[x]] return { admin = true } --[[", "// x\0admin" } do
+    local headed = serialization.Jsonc.decode('// hi\n{"a": 1}')
+    getmetatable(headed).header = { header }
+    expectfail(`injected header {i}`, "can't write a comment that isn't one whole comment", Luwon.encode, headed)
+end
+local jsoncheader = serialization.Jsonc.decode('// hi\n{"a": 1}')
+assert(Luwon.encode(jsoncheader) == "-- hi\nreturn { a = 1 }\n")
+
+-- whole comments are still written, block comments included
+local blocks = { name = "guest" }
+Luwon.setcomments(blocks, "name", { above = { "--[==[ a ]] b ]==]" }, after = "--[[ c ]]" })
+assert(Luwon.encode(blocks) == "return {\n    --[==[ a ]] b ]==]\n    name = \"guest\", --[[ c ]]\n}\n")
+
+-- a call no class was given for reads as a Tagged, and writes back as it was read
+local tagged = Luwon.decode("return { version = Semver(0, 2, 0), size = Size { w = 1 } }")
+assert(class.isinstance(tagged.version, Tagged) and tagged.version.name == "Semver" and tagged.version.args[2] == 2)
+assert(tostring(tagged.version) == "Semver(0, 2, 0)")
+assert(Luwon.encode(tagged) == "return { size = Size { w = 1 }, version = Semver(0, 2, 0) }\n", Luwon.encode(tagged))
+assert(Luwon.encode({ size = tagged.size, version = tagged.version }) == "return { size = Size { w = 1 }, version = Semver(0, 2, 0) }\n")
+tagged.version.args[2] = 3
+assert(Luwon.encode(tagged.version) == "return Semver(0, 3, 0)\n")
+assert(Luwon.encode(Tagged("Hex", { "ff00ff" })) == 'return Hex("ff00ff")\n')
+-- a namespaced tag's text starts with the declaration that names it, so tostring writes the whole text
+local namespaced = tostring(Tagged("ns.Point", { 1, 2 }))
+assert(string.find(namespaced, "^declare class Point implements serialization.Luwon\n") and string.find(namespaced, "\nreturn Point%(1, 2%)$"), namespaced)
+expectfail("tagged name", "'x({}), admin = true, y' can't be the name of a Luwon call", Luwon.encode, { thing = Tagged("x({}), admin = true, y", {}) })
+
+-- classes: a primary constructor's parameters are a call's arguments, and other classes take a table of their fields
+class Point(public const x: number, public const y: number) implements serialization.Luwon
+end
+
+class Size implements serialization.Luwon
+    public width: number
+    public height: number
+end
+
+local spawn = Luwon.decode("return { origin = Point(1, 2), size = Size { width = 3, height = 4 } }", { classes = { Point, Size } })
+assert(class.isinstance(spawn.origin, Point) and spawn.origin.y == 2)
+assert(class.isinstance(spawn.size, Size) and spawn.size.height == 4)
+spawn.origin = Point(3, 4)
+spawn.size = Size { width = 5, height = 6 }
+assert(Luwon.encode(spawn) == "return { origin = Point(3, 4), size = Size { width = 5, height = 6 } }\n")
+assert(Point:Luwon:decode("return Point(7, 8)").x == 7)
+expectfail("arguments", "'Point' takes 2 values, but got 1", Luwon.decode, "return Point(1)", { classes = { Point } })
+expectfail("positional without a constructor", "Write Size { ... } here: 'Size' has no primary constructor, so it takes a table of its fields", Luwon.decode, "return Size(1, 2)", { classes = { Size } })
+expectfail("listed twice", "'Point' is in options.classes twice; remove one", Luwon.decode, "return 1", { classes = { Point, Point } })
+class OtherPoint(public const z: number) implements serialization.Luwon
+    public static __tag = "Point"
+end
+
+expectfail("one tag twice", "Two classes in options.classes have the tag 'Point', so a decode couldn't tell them apart", Luwon.decode, "return 1", { classes = { Point, OtherPoint } })
+
+-- a body that restates the parameters in another order doesn't change the order they're written in
+class Frame(name, position) implements serialization.Luwon
+    public position: number
+    public name: string
+end
+
+local frame = Luwon.decode('return Frame("f", 3)', { classes = { Frame } })
+assert(frame.name == "f" and frame.position == 3)
+assert(Luwon.encode(frame) == 'return Frame("f", 3)\n')
+
+-- one table field is written by name, since `Wrap { ... }` reads as the table of fields
+class Wrap(public const items: { number }) implements serialization.Luwon
+end
+
+assert(Luwon.encode(Wrap({ 1, 2 })) == "return Wrap { items = { 1, 2 } }\n")
+assert(Luwon.decode(Luwon.encode(Wrap({ 1, 2 })), { classes = { Wrap } }).items[2] == 2)
+
+-- a class's __tag names its calls, and its config renames and skips fields
+class User(public const name: string, private session: string = "s") implements serialization.Luwon
+    public static __tag = "Account"
+
+    public function Luwon.config()
+        return { rename = { name = "login" }, skip = { "session" } }
+    end
+end
+
+assert(Luwon.encode(User("ada")) == 'return Account { login = "ada" }\n')
+assert(Luwon.decode('return Account { login = "ada" }', { classes = { User } }).name == "ada")
+
+-- a class's own serialize is written inside a call to its tag, and its deserialize reads the call's argument
+class Hex(public const value: number) implements serialization.Luwon
+    public function Luwon.serialize(self, options, out)
+        out:value(string.format("%06x", self.value))
+    end
+
+    public function Luwon.deserialize(Self, options, input)
+        return Hex(tonumber(input:string(), 16))
+    end
+end
+
+class Palette(public const colors: { Hex }) implements serialization.Luwon
+    public function Luwon.serialize(self, options, out)
+        out:map()
+        out:entry("count", #self.colors)
+        out:entry("colors", self.colors)
+        out:close()
+    end
+
+    public function Luwon.deserialize(Self, options, input)
+        return Palette(input:value().colors)
+    end
+end
+
+local palette = Palette({ Hex(0xff00ff), Hex(0x00ff00) })
+local text = Luwon.encode(palette)
+assert(text == 'return Palette { count = 2, colors = { Hex("ff00ff"), Hex("00ff00") } }\n', text)
+local back = Luwon.decode(text, { classes = { Hex, Palette } })
+assert(class.isinstance(back, Palette) and class.isinstance(back.colors[1], Hex) and back.colors[2].value == 0x00ff00)
+
+-- classes a call doesn't name are found by their detect
+class Range(public const low: number, public const high: number) implements serialization.Luwon
+    public function Luwon.detect(input)
+        return input:value().low ~= nil
+    end
+end
+
+assert(Luwon.encode(Range(1, 5)) == "return Range(1, 5)\n")
+assert(class.isinstance(Luwon.decode("return { low = 1, high = 5 }", { classes = { Range } }), Range))
+
+-- a tag with a namespace: the call uses the class name, and the file declares the whole tag
+class Pathy(public const raw: string) implements serialization.Luwon, serialization.Json
+    public static __tag = "my_cute_lib.Pathy"
+end
+
+local pathytext = Luwon.encode({ root = Pathy("src") })
+assert(pathytext == 'declare class Pathy implements serialization.Luwon\n    static __tag = "my_cute_lib.Pathy"\nend\n\nreturn { root = Pathy("src") }\n', pathytext)
+local pathyback = Luwon.decode(pathytext, { classes = { Pathy } })
+assert(class.isinstance(pathyback.root, Pathy) and pathyback.root.raw == "src")
+assert(serialization.Json.encode(Pathy("src")) == '{"$tag":"my_cute_lib.Pathy","fields":{"raw":"src"}}')
+
+-- the tree reader reads the declaration too
+local withconst = 'declare class Pathy implements serialization.Luwon\n    static __tag = "my_cute_lib.Pathy"\nend\n\nconst dir = "src"\nreturn { root = Pathy(dir) }\n'
+assert(class.isinstance(Luwon.decode(withconst, { classes = { Pathy } }).root, Pathy))
+
+-- without the declaration a call names the class whose tag ends in its name
+assert(class.isinstance(Luwon.decode('return Pathy("src")', { classes = { Pathy } }), Pathy))
+
+-- a call whose declared tag no class has reads as a Tagged holding the whole tag, and writes back the same way
+local unknown = Luwon.decode(pathytext)
+assert(unknown.root.name == "my_cute_lib.Pathy")
+assert(Luwon.encode({ root = unknown.root }) == pathytext)
+
+-- two classes named alike from two namespaces are told apart by their declarations
+class OtherPathy(public const raw: string) implements serialization.Luwon
+    public static __tag = "other_lib.Pathy"
+end
+
+expectfail("one name twice", "two classes in this value are named 'Pathy' ('my_cute_lib.Pathy' and 'other_lib.Pathy')", Luwon.encode, { Pathy("a"), OtherPathy("b") })
+local other = Luwon.decode('declare class Pathy implements serialization.Luwon\n    static __tag = "other_lib.Pathy"\nend\n\nreturn Pathy("b")', { classes = { Pathy, OtherPathy } })
+assert(class.isinstance(other, OtherPathy))
+
+-- a format's config doesn't give tags
+class OldTag(public const n: number) implements serialization.Luwon
+    public function Luwon.config()
+        return { tag = "Old" }
+    end
+end
+
+expectfail("config tag", "Luwon.config of 'OldTag' gives a 'tag'; give the class a 'static __tag = \"...\"' instead", Luwon.encode, OldTag(1))
+
+-- objects of classes that don't implement Luwon can't be written
+class Opaqueish(public const x: number)
+end
+
+expectfail("not implemented", "can't write an object of class 'Opaqueish' as Luwon; implement serialization.Luwon", Luwon.encode, { o = Opaqueish(1) })
+
+class Secret(public const x: number) implements serialization.Luwon, class.Opaque
+end
+
+expectfail("opaque", "can't write an object of class 'Secret' as Luwon: it's opaque", Luwon.encode, Secret(1))
+
+-- objects inside a table with comments are written the same way
+local commented = { origin = Point(1, 2) }
+Luwon.setcomments(commented, "origin", { after = "spawn" })
+assert(Luwon.encode(commented) == "return {\n    origin = Point(1, 2), -- spawn\n}\n")
+
+-- a Vec is a table of its items
+if collections then
+    assert(Luwon.encode(collections.Vec(1, 2, 3)) == "return { 1, 2, 3 }\n")
+end
+
+-- a key is checked as a name each time it's written, even when a freed key's string was at the same address
+class Setting(public const name: string, public const value: string) implements serialization.Luwon
+    public function Luwon.serialize(self, options, out)
+        collectgarbage("collect")
+        out:map()
+        out:entry(string.lower(self.name), self.value)
+        out:close()
+    end
+end
+local settings = Luwon.decode(Luwon.encode({ Setting("THEME_NAME_COLOR", "dark"), Setting("ADMIN = TRUE, XY", "y") }))
+assert(settings[2].args[1].admin == nil and settings[2].args[1]["admin = true, xy"] == "y")
+
+-- a Tagged that holds itself, or one nested past the depth limit, is refused instead of overflowing the C stack
+local selfargs = {}
+selfargs[1] = Tagged("A", selfargs)
+expectfail("tagged cycle", "a serialization.Tagged can't contain itself", Luwon.encode, selfargs[1])
+local nested = Tagged("A", {})
+for _ = 1, 3000 do
+    nested = Tagged("A", { 1, nested })
+end
+expectfail("tagged depth", "tables nest too deeply to write", Luwon.encode, nested)
+
+-- every use of a const is the same value, as in code, so a chain of consts that each use the one before 40 times
+-- decodes to six objects instead of 40^6
+local arguments = string.rep("x, ", 39) .. "x"
+local chain = { "const a0 = Foo(1)" }
+for i = 1, 6 do
+    table.insert(chain, `const a{i} = Foo({string.gsub(arguments, "x", `a{i - 1}`)})`)
+end
+table.insert(chain, "return a6")
+local shared = Luwon.decode(table.concat(chain, "\n"))
+assert(shared.args[1] == shared.args[40] and shared.args[1].args[1] == shared.args[40].args[40])
+
+-- a file of many rows that use the same consts decodes each const once
+local rows = { "const kg = Unit(\"kg\")", "return {" }
+for i = 1, 100000 do
+    table.insert(rows, `    \{ id = {i}, weight = {i / 10}, unit = kg },`)
+end
+table.insert(rows, "}")
+local decoded = Luwon.decode(table.concat(rows, "\n"))
+assert(#decoded == 100000 and decoded[1].unit == decoded[100000].unit)
+
+-- a const keeps the depth of the value it holds, so a chain of consts can't nest past the limit
+local deep = { "const d0 = Foo(1)" }
+for i = 1, 300 do
+    table.insert(deep, `const d{i} = Foo(d{i - 1})`)
+end
+table.insert(deep, "return d300")
+expectfail("const depth", "can't nest more than 200 deep", Luwon.decode, table.concat(deep, "\n"))
+local deeptables = { "const t0 = {}" }
+for i = 1, 300 do
+    table.insert(deeptables, `const t{i} = \{ t{i - 1} }`)
+end
+table.insert(deeptables, "return t300")
+expectfail("const table depth", "can't nest more than 200 deep", Luwon.decode, table.concat(deeptables, "\n"))
+
+-- a write that raises from a nested serialize function writes nothing, so one that catches the error keeps writing
+class HalfWrittenLuwon implements serialization.Luwon
+    public function Luwon.serialize(self, options, out)
+        out:map()
+        out:key("half")
+        error("half written")
+    end
+end
+class CatchesNestedLuwon(public const inner: HalfWrittenLuwon) implements serialization.Luwon
+    public function Luwon.serialize(self, options, out)
+        out:map()
+        out:key("a")
+        assert(not pcall(out.value, out, self.inner))
+        out:value(1)
+        out:close()
+    end
+end
+local caught = Luwon.encode(CatchesNestedLuwon(HalfWrittenLuwon()))
+assert(not string.find(caught, "half", 1, true), caught)
+assert(Luwon.decode(caught, { classes = { CatchesNestedLuwon } }) ~= nil, caught)
+
+-- encoding writes a table or object held in several places once, as a const named after its key or its class
+local kg = { name = "kg", factor = 1 }
+local measured = { default = kg, rows = { { id = 1, unit = kg }, { id = 2, unit = kg } } }
+local withconsts = Luwon.encode(measured)
+assert(string.find(withconsts, "^const default = { factor = 1, name = \"kg\" }\n\nreturn {"), withconsts)
+local back = Luwon.decode(withconsts)
+assert(back.default == back.rows[1].unit and back.rows[2].unit.name == "kg")
+local inline = Luwon.encode(measured, { consts = false })
+assert(not string.find(inline, "const", 1, true) and select(2, string.gsub(inline, "factor", "")) == 3, inline)
+
+-- a const never takes a name the text calls or reads
+class Spot(public const x: number, public const y: number) implements serialization.Luwon
+    public static __tag = "Spot"
+end
+local origin = Spot(0, 0)
+local named = Luwon.encode({ Spot = origin, vector = origin, at = vector.create(1, 2, 3) })
+assert(string.find(named, "const Spot_2 = Spot(0, 0)", 1, true), named)
+local spots = Luwon.decode(named, { classes = { Spot } })
+assert(spots.Spot == spots.vector and spots.Spot.y == 0)
+
+-- an object with no key is named after its class, and a cycle is still refused
+local foo = Luwon.decode("return Foo(1)")
+assert(Luwon.encode({ foo, foo }) == "const foo = Foo(1)\n\nreturn { foo, foo }\n", Luwon.encode({ foo, foo }))
+local cycle = {}
+cycle.self = cycle
+expectfail("const cycle", "can't contain itself", Luwon.encode, { cycle, cycle })
+
+-- consts read the same whether a file's values are all literals or not
+local plainconsts = Luwon.decode("const t = { 1 }\nconst n = nil\nconst s = \"x\";\nreturn { a = t, b = t, n = n, s = s, Box(t) }")
+assert(plainconsts.a == plainconsts.b and plainconsts.n == nil and plainconsts.s == "x" and plainconsts[1].args[1] == plainconsts.a)
+local built = Luwon.decode("const s = \"x\" .. \"y\"\nconst t = { s }\nreturn { t, t, s }")
+assert(built[1] == built[2] and built[3] == "xy")
+expectfail("calling a const", "Only 'vector.create', 'buffer.fromstring' and classes can be called", Luwon.decode, "const Foo = 1\nreturn Foo(1)")
+local commented = Luwon.decode("-- the unit\nconst kg = { name = \"kg\" }\nreturn { a = kg, b = kg } -- shared")
+assert(commented.a == commented.b)
+
+-- the notation: consts, string building, arithmetic and types, which the reader skips
+local evaluated = Luwon.decode([[
+type Settings = {
+    threads: number,
+    aliases: { [string]: string },
+}
+
+const num_threads = 123
+const root = "./src"
+const paths = { cache = `{root}/.cache`, logs = root .. "/logs" }
+const offset = vector.create(1, 2, 3)
+
+return {
+    threads = num_threads // 16,
+    aliases = {
+        lib = `{root}/lib`,
+        cache = paths.cache,
+        logs = paths["logs"],
+    },
+    position = offset * 2 + vector.create(0, 0, 1),
+    x = offset.x,
+    bytes = buffer.fromstring("\0ab"),
+    power = 2 ^ 10,
+    remainder = -7 % 3,
+    empty = none,
+    gone = nil,
+    hex = 0x1_0,
+    binary = 0b101,
+} :: Settings
+]])
+assert(evaluated.threads == 7 and evaluated.aliases.lib == "./src/lib" and evaluated.aliases.cache == "./src/.cache")
+assert(evaluated.aliases.logs == "./src/logs" and evaluated.position == vector.create(2, 4, 7) and evaluated.x == 1)
+assert(buffer.tostring(evaluated.bytes) == "\0ab" and evaluated.power == 1024 and evaluated.remainder == 2)
+assert(evaluated.empty == none and evaluated.gone == nil and evaluated.hex == 16 and evaluated.binary == 5)
+
+-- destructuring by name, by position and by index
+local destructured = Luwon.decode([[
+const root = "./src"
+const .{ cache, logs as log_dir } = { cache = `{root}/.cache`, logs = root .. "/logs" }
+const .[first, second] = { "a", "b" }
+const .(x, y) = Point(1, 2)
+const point = Point(3, 4)
+const whole.{ inner } = { inner = { 5 } }
+return { cache = cache, logs = log_dir, first = first, second = second, x = x, y = y, z = point.2, whole = whole, five = inner[1] }
+]])
+assert(destructured.cache == "./src/.cache" and destructured.logs == "./src/logs")
+assert(destructured.first == "a" and destructured.second == "b" and destructured.x == 1 and destructured.y == 2 and destructured.z == 4)
+assert(destructured.whole.inner[1] == 5 and destructured.five == 5)
+
+-- what a data file can't do, and where it says so
+local rejected = {
+    { "local x = 1\nreturn x", "Declare 'x' with 'const': data files have no 'local' bindings" },
+    { "local .{ a } = { a = 1 }\nreturn a", "Destructure with 'const': data files have no 'local' bindings" },
+    { "return string.rep('a', 3)", "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file" },
+    { "return vector.zero", "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file" },
+    { "return function() end", "Data files can't define functions" },
+    { "return if true then 1 else 2", "Data files can't branch: if-else expressions aren't allowed" },
+    { "return true and 1", "Data files can't branch: 'and' isn't allowed" },
+    { "return not true", "Data files can't branch: 'not' isn't allowed" },
+    { "return 1 == 1", "Data files can't branch: '==' isn't allowed" },
+    { "return #'abc'", "'#' isn't allowed in a data file" },
+    { "return math.pi", "Unknown name 'math': a data file can only use consts declared above" },
+    { "for i = 1, 2 do end\nreturn 1", "Data files can't loop" },
+    { "if true then end\nreturn 1", "Data files can't branch: 'if' statements aren't allowed" },
+    { "y = 2\nreturn 1", "Data files can't reassign anything: every binding is const" },
+    { "vector.create(1, 2, 3)\nreturn 1", "A data file can only call 'vector.create', 'buffer.fromstring' and classes, and only to give a const" },
+    { "print(1)\nreturn 1", "A data file can only call 'vector.create', 'buffer.fromstring' and classes, and only to give a const" },
+    { "return 1, 2", "Return exactly one value from a data file" },
+    { "const x = 1", "End the data file with 'return <value>'" },
+    { "export const x = 1\nreturn x", "Remove 'export': a data file's value is what it returns" },
+    { "class Foo end\nreturn 1", "Data files can't define classes" },
+    { "const t = {}\n\nreturn 'x' .. t", "line 3, column 15: '..' needs strings or numbers, but got a table" },
+    { "return { [0 / 0] = 1 }", "A table key can't be NaN" },
+    { "return { [{}] = 1 }", "A table key in a data file must be a string, number or boolean, not a table" },
+    { "return 1 + 'a'", "'+' needs numbers, but got a number and a string" },
+    { "return vector.create(1, 2)", "vector.create takes 3 or 4 numbers, but got 2" },
+    { "return buffer.fromstring(1)", "buffer.fromstring takes one string" },
+    { "return (1).x", "Can't read a field from a number" },
+    { "const .(first) = { \"a\" }\nreturn first", "A table has no positions; read its item with '[1]' or '.[...]'" },
+    { "return { a = 1 } { b = 2 }", "line 1, column 18: Only 'vector.create', 'buffer.fromstring' and classes can be called" },
+    { "return 1 2", "Expected <eof> after the data file's 'return', got '2'" },
+}
+for _, case in rejected do
+    expectfail(case[1], case[2], Luwon.decode, case[1])
+end
+
+-- comments above an item on lines of their own, and the one after it on its line, even with no comma
+local commented = Luwon.decode("return {\n    -- how many workers\n    -- at most 64\n    threads = 4, -- per core\n    name = \"main\" -- last\n}\n")
+local threads = Luwon.comments(commented, "threads")
+assert(#threads.above == 2 and threads.above[2] == "-- at most 64" and threads.after == "-- per core")
+assert(Luwon.comments(commented, "name").above == nil or #Luwon.comments(commented, "name").above == 0)
+assert(Luwon.comments(commented, "name").after == "-- last")
+
+-- rows that use the same consts share what encoding needs to write them back, and a comment on one changes only that row
+local units = Luwon.decode('const kg = "kg"\nreturn { { w = 1, unit = kg }, { w = 2, unit = kg } }')
+assert(getmetatable(units[1]) == getmetatable(units[2]))
+Luwon.setcomments(units[1], "w", { above = { "-- first" } })
+assert(getmetatable(units[1]) ~= getmetatable(units[2]) and Luwon.comments(units[2], "w") == nil)
+local unitsText = Luwon.encode(units)
+assert(string.find(unitsText, 'const kg = "kg"\n', 1, true) and select(2, string.gsub(unitsText, "unit = kg", "")) == 2, unitsText)
+assert(string.find(unitsText, "-- first\n", 1, true), unitsText)
+
+-- bundles read and write as `.(...)`, and destructure by position
+local bundled = Luwon.decode("const .(low, high) = .(1, 10)\nreturn { range = .(low, high), empty = .(), one = .(nil) }")
+local low, high = bundle.unpack(bundled.range)
+assert(low == 1 and high == 10 and select("#", bundle.unpack(bundled.empty)) == 0)
+assert(Luwon.encode({ range = bundled.range }) == "return { range = .(1, 10) }\n", Luwon.encode({ range = bundled.range }))
+
+-- a number or boolean key written twice
+expectfail("number key twice", "This key is already in the table", Luwon.decode, "return { [5] = 1, [true] = 2, [5] = 3 }")
+expectfail("boolean key twice", "This key is already in the table", Luwon.decode, "return { [true] = 1, [true] = 2 }")
+
+return "OK"
