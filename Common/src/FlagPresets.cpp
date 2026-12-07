@@ -13,8 +13,8 @@ namespace
 
 // Each flag is listed under the first preset that has it. Recommended has every upstream flag except the ones upstream
 // reverted, upstream's experimental type solver flags and the ones nothing reads. Integer limits and Debug flags never
-// appear, except the DebugLuwu flags under WorkInProgress. A branch lists the flags it defines here, since a test requires every name to be a flag of the
-// build.
+// appear, except the DebugLuwu flags under WorkInProgress. A branch lists the flags it defines here, since a test
+// requires every name to be a flag of the build.
 const FlagPresetEntry kEntries[] = {
     // Upstream fixes upstream has made permanent, and Luwu's fixes
     {"LuauAllowIntersectionOfOneTableWithExtern", FlagPreset::Fixes},
