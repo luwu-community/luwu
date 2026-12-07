@@ -21,7 +21,50 @@ struct ResolvedRealPath
     std::string realPath;
 };
 
-static ResolvedRealPath getRealPath(std::string modulePath)
+bool VfsFiles::isFile(const std::string& path) const
+{
+    return ::isFile(path);
+}
+
+bool VfsFiles::isDirectory(const std::string& path) const
+{
+    return ::isDirectory(path);
+}
+
+std::optional<std::string> VfsFiles::readFile(const std::string& path) const
+{
+    return ::readFile(path);
+}
+
+bool VfsFiles::reachesRoot() const
+{
+    return false;
+}
+
+bool VfsFiles::withinTop(const std::string& directory) const
+{
+    if (!top)
+        return true;
+
+    std::string normalized = normalizePath(directory);
+    if (normalized == *top)
+        return true;
+    std::string prefix = !top->empty() && top->back() == '/' ? *top : *top + "/";
+    return normalized.compare(0, prefix.size(), prefix) == 0;
+}
+
+const VfsFiles& VfsFiles::disk()
+{
+    static const VfsFiles files;
+    return files;
+}
+
+VfsNavigator::VfsNavigator(const VfsFiles& files)
+    : files(&files)
+{
+}
+
+static ResolvedRealPath getRealPath(const VfsFiles& files, std::string modulePath)
 {
     bool found = false;
     std::string suffix;
@@ -34,7 +77,7 @@ static ResolvedRealPath getRealPath(std::string modulePath)
     {
         for (std::string_view potentialSuffix : kSuffixes)
         {
-            if (isFile(modulePath + std::string(potentialSuffix)))
+            if (files.isFile(modulePath + std::string(potentialSuffix)))
             {
                 if (found)
                     return {NavigationStatus::Ambiguous};
@@ -44,14 +87,14 @@ static ResolvedRealPath getRealPath(std::string modulePath)
             }
         }
     }
-    if (isDirectory(modulePath))
+    if (files.isDirectory(modulePath))
     {
         if (found)
             return {NavigationStatus::Ambiguous};
 
         for (std::string_view potentialSuffix : kInitSuffixes)
         {
-            if (isFile(modulePath + std::string(potentialSuffix)))
+            if (files.isFile(modulePath + std::string(potentialSuffix)))
             {
                 if (found)
                     return {NavigationStatus::Ambiguous};
@@ -114,8 +157,8 @@ static std::string getModulePath(std::string filePath)
 
 NavigationStatus VfsNavigator::updateRealPaths()
 {
-    ResolvedRealPath result = getRealPath(modulePath);
-    ResolvedRealPath absoluteResult = getRealPath(absoluteModulePath);
+    ResolvedRealPath result = getRealPath(*files, modulePath);
+    ResolvedRealPath absoluteResult = getRealPath(*files, absoluteModulePath);
     if (result.status != NavigationStatus::Success || absoluteResult.status != NavigationStatus::Success)
         return result.status;
 
@@ -173,6 +216,8 @@ NavigationStatus VfsNavigator::resetToPath(const std::string& path)
     return updateRealPaths();
 }
 
+// Luwu: how far up navigation goes is up to `files`: the root only when it allows that, and never above its `top`.
+// Upstream always stops one level below the root.
 NavigationStatus VfsNavigator::toParent()
 {
     if (absoluteModulePath == "/")
@@ -186,11 +231,15 @@ NavigationStatus VfsNavigator::toParent()
     }
     LUAU_ASSERT(numSlashes > 0);
 
-    if (numSlashes == 1)
+    if (numSlashes == 1 && !files->reachesRoot())
+        return NavigationStatus::NotFound;
+
+    std::string parent = normalizePath(absoluteModulePath + "/..");
+    if (!files->withinTop(absolutePathPrefix + parent))
         return NavigationStatus::NotFound;
 
     modulePath = normalizePath(modulePath + "/..");
-    absoluteModulePath = normalizePath(absoluteModulePath + "/..");
+    absoluteModulePath = parent;
 
     // There is no ambiguity when navigating up in a tree.
     NavigationStatus status = updateRealPaths();
@@ -244,8 +293,8 @@ std::string VfsNavigator::getConfigPath(const std::string& filename) const
 
 VfsNavigator::ConfigStatus VfsNavigator::getConfigStatus() const
 {
-    bool luaurcExists = isFile(getConfigPath(Luau::kConfigName));
-    bool luauConfigExists = isFile(getConfigPath(Luau::kLuauConfigName));
+    bool luaurcExists = files->isFile(getConfigPath(Luau::kConfigName));
+    bool luauConfigExists = files->isFile(getConfigPath(Luau::kLuauConfigName));
 
     if (luaurcExists && luauConfigExists)
         return ConfigStatus::Ambiguous;
@@ -263,9 +312,9 @@ std::optional<std::string> VfsNavigator::getConfig() const
     LUAU_ASSERT(status == ConfigStatus::PresentJson || status == ConfigStatus::PresentLuau);
 
     if (status == ConfigStatus::PresentJson)
-        return readFile(getConfigPath(Luau::kConfigName));
+        return files->readFile(getConfigPath(Luau::kConfigName));
     else if (status == ConfigStatus::PresentLuau)
-        return readFile(getConfigPath(Luau::kLuauConfigName));
+        return files->readFile(getConfigPath(Luau::kLuauConfigName));
 
     LUAU_UNREACHABLE();
 }
