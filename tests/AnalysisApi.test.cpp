@@ -642,14 +642,30 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_checks_with_the_fast_flags_it
     CHECK(check({point}).empty());
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_checks_with_the_default_flags_and_restores_the_process_flags")
+TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_checks_with_the_preset_it_names_and_restores_the_process_flags")
 {
     ScopedFastFlag classes{FFlag::LuwuClasses, false};
     std::string point = write("point.luwu", "class Point\nend\nreturn Point\n");
+    luwu_AnalyzeOptions options{0, nullptr, nullptr, 0, "new"};
 
-    REQUIRE(luwu_analysis_analyzemodule(analysis.get(), point.c_str(), nullptr) == 0);
+    REQUIRE(luwu_analysis_analyzemodule(analysis.get(), point.c_str(), &options) == 0);
     CHECK(diagnostics().empty());
     CHECK(!FFlag::LuwuClasses);
+
+    // The "recommended" preset doesn't have classes
+    std::vector<Diagnostic> found = check({point});
+    REQUIRE(!found.empty());
+    CHECK(found[0].kind == "SyntaxError");
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_with_an_unknown_fast_flag_preset_fails")
+{
+    std::string main = write("main.luau", "return nil\n");
+    luwu_AnalyzeOptions options{0, nullptr, nullptr, 0, "everything"};
+
+    CHECK(luwu_analysis_analyzemodule(analysis.get(), main.c_str(), &options) != 0);
+    REQUIRE(luwu_analysis_lasterror(analysis.get()) != nullptr);
+    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find("everything") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_with_an_unknown_fast_flag_fails")
@@ -895,6 +911,17 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_checks_with_the_fflags_it_
         local ok, found = types.analyze("/v/point", { fflags = { LuwuClasses = false } })
         assert(ok == false and found[1].kind == "SyntaxError")
         assert(types.analyze("/v/point") == true)
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_checks_with_the_fflag_preset_it_is_given")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, false};
+    CHECK(run(R"(
+        types.register({ { kind = "Module", path = "/v/point", src = "class Point\nend\nreturn Point\n" } })
+        assert(types.analyze("/v/point", { fflagpreset = "new" }) == true)
+        local ok, found = types.analyze("/v/point")
+        assert(ok == false and found[1].kind == "SyntaxError")
     )") == "");
 }
 

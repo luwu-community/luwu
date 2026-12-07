@@ -484,6 +484,8 @@ export type AnalyzeOptions = {
     moduletimelimit: number?,
     --- Fast flags to check with, by name (`debug.fflags()` lists them). They're set only while the analysis runs.
     fflags: { [string]: boolean }?,
+    --- The preset whose flags the analysis turns on, `"recommended"` when left out. Flags the runtime has on stay on.
+    fflagpreset: ("fixes" | "recommended" | "new" | "workinprogress")?,
 }
 
 export type Completion = {
