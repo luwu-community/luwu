@@ -646,6 +646,29 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_missing_module_rechecks_the
     CHECK(found[0].beginline == 1);
 }
 
+TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_lists_the_modules_it_needs")
+{
+    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
+    std::string main = (root / "main").string();
+    registerModule(main, "local util = require(\"./lib/util\")\nreturn util\n");
+
+    std::vector<luwu_MissingModule> needed = missingModules();
+    REQUIRE(needed.size() == 1);
+    REQUIRE(needed[0].path);
+    std::string util = needed[0].path;
+    CHECK(util.size() >= 8);
+    CHECK(util.compare(util.size() - 8, 8, "lib/util") == 0);
+
+    registerModule(util, "local shared = require(\"./shared\")\nreturn { shared }\n");
+    needed = missingModules();
+    REQUIRE(needed.size() == 1);
+    std::string shared = needed[0].path;
+
+    registerModule(shared, "return {}\n");
+    CHECK(missingModules().empty());
+    CHECK(check({main}).empty());
+}
+
 TEST_CASE("the_analysis_api_gives_no_checker_without_its_flag")
 {
     ScopedFastFlag runtimeAnalysis{FFlag::DebugLuwuRuntimeAnalysis, false};

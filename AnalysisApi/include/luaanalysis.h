@@ -81,6 +81,10 @@ LUAANALYSIS_API int luwu_analysis_registeredonly(luwu_Analysis* analysis, int re
 // mean Luwu, as in luwu_compile. A NULL source removes the module. The module, every module that requires it and every
 // module whose require found nothing at this path are checked again on their next analysis or query. Returns 0, or
 // nonzero when `path` has an extension or the language is unknown.
+//
+// Registering traces the module's requires: the missing modules (luwu_analysis_getmissingmodule) are then the ones it
+// requires that no registered module answers. Registering each of those in turn, until none are missing, registers
+// everything a program needs from its entry point.
 LUAANALYSIS_API int luwu_analysis_registermodule(
     luwu_Analysis* analysis,
     const char* path,
@@ -104,7 +108,8 @@ LUAANALYSIS_API size_t luwu_analysis_diagnosticcount(luwu_Analysis* analysis);
 // when the index is out of range. The strings are valid until the next analysis or load.
 LUAANALYSIS_API int luwu_analysis_getdiagnostic(luwu_Analysis* analysis, size_t index, luwu_Diagnostic* out);
 
-// A require in the last analysis that found no module: in the analyzed module, or in a module it requires
+// A require that found no module: in the module the last registration registered, or in the last analysis's module
+// and the modules it requires
 typedef struct luwu_MissingModule
 {
     // The module with the require
@@ -121,8 +126,8 @@ typedef struct luwu_MissingModule
 
 LUAANALYSIS_API size_t luwu_analysis_missingmodulecount(luwu_Analysis* analysis);
 
-// Fills `out` with missing module `index` of the last analysis. Returns 0, or nonzero when the index is out of range.
-// The strings are valid until the next analysis.
+// Fills `out` with missing module `index` of the last registration or analysis. Returns 0, or nonzero when the index
+// is out of range. The strings are valid until the next registration or analysis.
 LUAANALYSIS_API int luwu_analysis_getmissingmodule(luwu_Analysis* analysis, size_t index, luwu_MissingModule* out);
 
 // The legend for the path notation the last analysis's type mismatches use, to print after them, or NULL when they

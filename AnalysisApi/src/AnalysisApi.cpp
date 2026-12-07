@@ -600,6 +600,8 @@ struct luwu_Analysis
         if (!knownLanguage)
             return fail(Luau::format("Register '%s' with a lua_Language, not %d", path.c_str(), language));
 
+        missingModules.clear();
+
         // A module has one file: registering it again replaces the one registered before, whatever its language
         std::string modulePath = fileResolver.moduleNameForPath(path);
         for (const char* extension : kModuleExtensions)
@@ -609,11 +611,12 @@ struct luwu_Analysis
                 forgetModule(name);
         }
 
+        std::optional<Luau::ModuleName> registeredName;
         if (source)
         {
-            Luau::ModuleName name = modulePath + kModuleExtensions[language];
-            registerFile(name, source, length);
-            forgetModule(name);
+            registeredName = modulePath + kModuleExtensions[language];
+            registerFile(*registeredName, source, length);
+            forgetModule(*registeredName);
         }
 
         // Modules whose requires found nothing at this path find it now
@@ -624,6 +627,13 @@ struct luwu_Analysis
                 if (entry.path == modulePath)
                     frontend.markDirty(requirer);
             }
+        }
+
+        // Tracing the module's requires finds the ones no registered module answers, for the embedder to register next
+        if (registeredName)
+        {
+            frontend.parse(*registeredName);
+            addMissingModules(*registeredName);
         }
         return 0;
     }
