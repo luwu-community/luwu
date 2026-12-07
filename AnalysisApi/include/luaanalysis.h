@@ -60,10 +60,17 @@ LUAANALYSIS_API void luwu_analysis_enabledefaultflags(void);
 LUAANALYSIS_API luwu_Analysis* luwu_analysis_new(void);
 LUAANALYSIS_API void luwu_analysis_free(luwu_Analysis* analysis);
 
-// Registers definitions (`declare` statements) whose globals and types every checked module sees. `name` names them in
-// their diagnostics, which replace the current ones. Returns 0 when they loaded, or nonzero when they don't parse or
-// type check. Definitions must be registered before the first analysis.
-LUAANALYSIS_API int luwu_analysis_registerdefinitions(luwu_Analysis* analysis, const char* name, const char* source, size_t length);
+// Registers definitions (`declare` statements) whose globals and types every checked module sees. `name` is the
+// namespace users see them under: "seal" shows as `@seal`. `options->language` is the language they're written in, Luwu
+// for NULL options. Their diagnostics replace the current ones. Returns 0 when they loaded, or nonzero when they don't
+// parse or type check. Definitions must be registered before the first analysis.
+LUAANALYSIS_API int luwu_analysis_registerdefinitions(
+    luwu_Analysis* analysis,
+    const char* name,
+    const char* source,
+    size_t length,
+    const luwu_CompileOptions* options
+);
 
 // Resolves requires with a Lua function instead of the Luau require-by-string rules.
 //
@@ -225,3 +232,9 @@ LUAANALYSIS_API size_t luwu_analysis_completioncount(luwu_Analysis* analysis);
 // Fills `out` with suggestion `index` of the last autocomplete. Returns 0, or nonzero when the index is out of range.
 // The strings are valid until the next query.
 LUAANALYSIS_API int luwu_analysis_getcompletion(luwu_Analysis* analysis, size_t index, luwu_Completion* out);
+
+// Luwu runtime types library: adds `types.register`, `types.definitions`, `types.analyze`, `types.at`,
+// `types.completions` and `types.modules` to L's `types` library, over a checker L owns and frees. Returns that checker,
+// so the host can register definitions or set a resolver before the first analysis, or NULL when the
+// DebugLuwuRuntimeAnalysis fast flag is off or L has no `types` library (DebugLuwuRuntimeTypesLibrary).
+LUAANALYSIS_API luwu_Analysis* luwu_analysis_extendtypes(lua_State* L);

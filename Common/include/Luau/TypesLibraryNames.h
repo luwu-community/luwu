@@ -47,6 +47,11 @@ inline bool isRuntimeTypesName(const char* name)
         "function",
         "userdata",
         "class",
+        "register",
+        "analyze",
+        "at",
+        "completions",
+        "modules",
     };
 
     for (const char* candidate : names)
