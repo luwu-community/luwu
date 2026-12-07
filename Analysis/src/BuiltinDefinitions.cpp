@@ -37,6 +37,7 @@
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuBufferBatched)
@@ -1331,6 +1332,9 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
 
     if (classLibraryModule)
         registerBuiltinModule(frontend, globals, "class", getClassDefinitionSource(), typeCheckForAutocomplete);
+
+    if (FFlag::DebugLuwuRuntimeTypesLibrary)
+        registerBuiltinModule(frontend, globals, "types", getTypesLibraryDefinitionSource(), typeCheckForAutocomplete);
 
     TypeId genericK = arena.addType(GenericType{globalScope, "K", Polarity::Mixed});
     TypeId genericV = arena.addType(GenericType{globalScope, "V", Polarity::Mixed});

@@ -19,7 +19,6 @@ LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
-LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 LUAU_FASTFLAG(DebugLuwuSerialization)
 
@@ -934,7 +933,9 @@ declare Error: {
 )BUILTIN_SRC";
 
 
-// Luwu runtime types library: `types` at runtime. Type functions get the other `types` (kBuiltinDefinitionTypesLibSrc).
+// Luwu runtime types library: `types` at runtime, loaded as the library's own scope (getTypesLibraryDefinitionSource), so
+// its types are `types.PrimitiveType` and the like instead of globals. Type functions get the other `types`
+// (kBuiltinDefinitionTypesLibSrc).
 static constexpr const char* kBuiltinDefinitionRuntimeTypesSrc = R"BUILTIN_SRC(
 
 declare extern type PrimitiveType with
@@ -956,10 +957,10 @@ declare types: {
 )BUILTIN_SRC";
 
 // Luwu runtime types library: the types of `types.register`, `types.analyze` and the queries, which a host with Analysis
-// adds (luwu_analysis_extendtypes). Positions are one-based.
+// adds (luwu_analysis_extendtypes), named as `types.Diagnostic` and the like. Positions are one-based.
 static constexpr const char* kBuiltinDefinitionRuntimeAnalysisSrc = R"BUILTIN_SRC(
 
-export type AnalysisNote = {
+export type Note = {
     module: string,
     message: string,
     line: number,
@@ -968,7 +969,7 @@ export type AnalysisNote = {
     endcolumn: number,
 }
 
-export type AnalysisSyntaxError = {
+export type SyntaxError = {
     kind: "SyntaxError",
     module: string,
     message: string,
@@ -976,10 +977,10 @@ export type AnalysisSyntaxError = {
     column: number,
     endline: number,
     endcolumn: number,
-    notes: { AnalysisNote },
+    notes: { Note },
 }
 
-export type AnalysisTypeError = {
+export type TypeError = {
     kind: "TypeError",
     --- "TypeError", "RequireError", "ReadError", "ConfigError", "TimeLimit", "InternalCompilerError" and the like
     code: string,
@@ -989,10 +990,10 @@ export type AnalysisTypeError = {
     column: number,
     endline: number,
     endcolumn: number,
-    notes: { AnalysisNote },
+    notes: { Note },
 }
 
-export type AnalysisLint = {
+export type Lint = {
     kind: "Lint",
     --- The lint's name ("LocalUnused")
     name: string,
@@ -1003,23 +1004,23 @@ export type AnalysisLint = {
     column: number,
     endline: number,
     endcolumn: number,
-    notes: { AnalysisNote },
+    notes: { Note },
 }
 
-export type AnalysisDiagnostic = AnalysisSyntaxError | AnalysisTypeError | AnalysisLint
+export type Diagnostic = SyntaxError | TypeError | Lint
 
-export type AnalysisModuleOptions = {
+export type ModuleOptions = {
     language: ("luwu" | "luau" | "lua")?,
     --- For a config, registered at its directory's module path then `.config`
     config: (".luaurc" | ".config.luau")?,
 }
 
-export type AnalysisOptions = {
+export type AnalyzeOptions = {
     --- The longest one module's check may take, in seconds
     moduletimelimit: number?,
 }
 
-export type AnalysisCompletion = {
+export type Completion = {
     label: string,
     kind: "property" | "binding" | "keyword" | "string" | "type" | "module" | "generatedfunction" | "requirepath" | "hotcomment",
     match: "anytype" | "expectedtype" | "expectedcall",
@@ -1038,11 +1039,11 @@ static void addDeclaredFields(std::string& declaration, const char* fields)
 }
 
 // The fields of `types` that luwu_analysis_extendtypes adds
-static constexpr const char* kBuiltinDefinitionRuntimeAnalysisFields = R"BUILTIN_SRC(    register: (path: string, source: string?, options: AnalysisModuleOptions?) -> { string }?,
-    definitions: (name: string, source: string) -> (boolean, { AnalysisDiagnostic }?),
-    analyze: (path: string, options: AnalysisOptions?) -> (boolean, { AnalysisDiagnostic }?),
+static constexpr const char* kBuiltinDefinitionRuntimeAnalysisFields = R"BUILTIN_SRC(    register: (path: string, source: string?, options: ModuleOptions?) -> { string }?,
+    definitions: (name: string, source: string) -> (boolean, { Diagnostic }?),
+    analyze: (path: string, options: AnalyzeOptions?) -> (boolean, { Diagnostic }?),
     at: (path: string, line: number, column: number) -> string?,
-    completions: (path: string, line: number, column: number) -> { AnalysisCompletion },
+    completions: (path: string, line: number, column: number) -> { Completion },
     modules: () -> { string },
 )BUILTIN_SRC";
 
@@ -1131,23 +1132,24 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         result += kBuiltinDefinitionClassTraitsEnd;
     }
 
-    if (FFlag::DebugLuwuRuntimeTypesLibrary)
+    return result;
+}
+
+std::string getTypesLibraryDefinitionSource()
+{
+    std::string result;
+    std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
+    if (FFlag::DebugLuwuRuntimeAnalysis)
     {
-        std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
-        if (FFlag::DebugLuwuRuntimeAnalysis)
-        {
-            result += kBuiltinDefinitionRuntimeAnalysisSrc;
-            addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
-        }
-
-        // Luwu try expressions: the collections library adds the types of containers of options and of results
-        if (FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuTryExpressions)
-            addDeclaredFields(runtimeTypes, "    read option: PrimitiveType,\n    read result: PrimitiveType,\n");
-
-        result += runtimeTypes;
+        result += kBuiltinDefinitionRuntimeAnalysisSrc;
+        addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
     }
 
-    return result;
+    // Luwu try expressions: the collections library adds the types of containers of options and of results
+    if (FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuTryExpressions)
+        addDeclaredFields(runtimeTypes, "    read option: PrimitiveType,\n    read result: PrimitiveType,\n");
+
+    return result + runtimeTypes;
 }
 
 // Luwu Serialization (rfcs/serialization.md): the `serialization` library (Serialization/src/Serialization.cpp). Its traits

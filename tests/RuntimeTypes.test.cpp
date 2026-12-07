@@ -57,7 +57,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "runtime_types_holds_the_primitive_types")
     };
 
     CheckResult result = check(R"(
-        local number: PrimitiveType = types.number
+        local number: types.PrimitiveType = types.number
         local same = types.number == types.string
     )");
 
@@ -106,7 +106,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "runtime_types_declares_the_analysis_function
         local needed: { string }? = types.register("src/main", "return nil", { language = "luau" })
         local ok, found = types.analyze("src/main", { moduletimelimit = 1 })
         if found then
-            local first: AnalysisDiagnostic = found[1]
+            local first: types.Diagnostic = found[1]
             if first.kind == "Lint" then
                 local name: string = first.name
             end
@@ -117,6 +117,24 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "runtime_types_declares_the_analysis_function
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "runtime_types_names_its_types_through_types_only")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuauForceOldSolver, false},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
+        {FFlag::DebugLuwuRuntimeAnalysis, true},
+    };
+
+    CheckResult result = check(R"(
+        local primitive: PrimitiveType = types.number
+        local diagnostic: Diagnostic? = nil
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<UnknownSymbol>(result.errors[0]));
+    CHECK(get<UnknownSymbol>(result.errors[1]));
 }
 
 TEST_SUITE_END();
