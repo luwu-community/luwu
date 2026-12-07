@@ -799,6 +799,28 @@ ParseResult Parser::finishParse(Parser& p, AstStatBlock* root, const char* buffe
 // file. Upstream reports those errors. When a file has errors and an `end` looked extra while parsing (noteEndClosing),
 // Luwu parses it again without that `end` and keeps that parse unless it has more errors. Skipping an `end` that was
 // needed leaves its block unclosed, which adds an error, so code without errors keeps its parse however it's indented.
+// Luwu Unicode (rfcs/utf8-source.md): a byte in a Luwu module that isn't part of a UTF-8 character
+static const char* const kInvalidUtf8SourceError =
+    "Byte 0x%02x isn't part of a UTF-8 character; Luwu code is UTF-8 text, so write a byte that isn't text as an escape like "
+    "'\\%u' in a string, or use a .luau file";
+
+// Luwu Unicode (rfcs/utf8-source.md): where the byte at `offset` of `buffer` is
+static Location locationOfOffset(const char* buffer, size_t offset)
+{
+    unsigned int line = 0;
+    size_t lineStart = 0;
+    for (size_t i = 0; i < offset; i++)
+    {
+        if (buffer[i] == '\n')
+        {
+            line++;
+            lineStart = i + 1;
+        }
+    }
+    Position position{line, unsigned(offset - lineStart)};
+    return Location(position, Position{line, position.column + 1});
+}
+
 ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& names, Allocator& allocator, ParseOptions options)
 {
     LUAU_TIMETRACE_SCOPE("Parser::parse", "Parser");
@@ -812,6 +834,18 @@ ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& n
         bool noMoreErrors = recovered.root && recovered.errors.size() <= result.errors.size();
         if (noMoreErrors)
             result = std::move(recovered);
+    }
+
+    // Luwu Unicode (rfcs/utf8-source.md): a Luwu module is UTF-8 text. A Luau or Lua module can hold any bytes, which
+    // Roblox code relies on.
+    if (FFlag::DebugLuwuUnicodeIdentifiers && options.language == Language::Luwu)
+    {
+        size_t invalid = Unicode::findInvalidUtf8(buffer, bufferSize);
+        if (invalid != bufferSize)
+        {
+            unsigned byte = (unsigned char)buffer[invalid];
+            result.errors.insert(result.errors.begin(), ParseError(locationOfOffset(buffer, invalid), format(kInvalidUtf8SourceError, byte, byte)));
+        }
     }
 
     return result;

@@ -5,6 +5,7 @@
 #include "Comments.h"
 #include "LuwonReader.h"
 #include "TreeWriter.h"
+#include "Utf8.h"
 #include "ValueBuilder.h"
 
 #include "Luau/Common.h"
@@ -39,39 +40,6 @@ static const char* const kTaggedClassKey = "serialization_tagged";
 namespace
 {
 
-// Raises `Error.CannotBeParsed(excerpt, "line L, column C: message")` for the text at `at`, or the message alone when the
-// error variant at `variant` is nil
-[[noreturn]] void raiseParseError(lua_State* L, int variant, std::string_view source, const char* at, const std::string& message)
-{
-    int line = 1;
-    const char* lineStart = source.data();
-    for (const char* c = source.data(); at && c < at; c++)
-    {
-        if (*c == '\n')
-        {
-            line++;
-            lineStart = c + 1;
-        }
-    }
-    int column = at ? int(at - lineStart) + 1 : 1;
-    std::string excerpt = at ? excerptAt(at, source.data() + source.size()) : std::string();
-
-    if (lua_isnil(L, variant))
-    {
-        lua_pushfstring(L, "line %d, column %d: %s", line, column, message.c_str());
-        lua_error(L);
-    }
-
-    lua_pushvalue(L, variant);
-    if (excerpt.empty())
-        lua_pushnil(L);
-    else
-        lua_pushlstring(L, excerpt.data(), excerpt.size());
-    lua_pushfstring(L, "line %d, column %d: %s", line, column, message.c_str());
-    lua_call(L, 2, 1);
-    lua_error(L);
-}
-
 // Pushes the value of a data file's text, or sets `problem` and where the text holds it and returns false with the stack
 // as it was. `recognizer`, which may be null, builds the classes of a decode. With `keepComments`, the tables carry their
 // comments and the root table what encoding needs to write the file back.
@@ -85,6 +53,19 @@ bool pushLuwon(
     const char*& problemAt
 )
 {
+    // Luwon text is UTF-8: a byte that isn't text is written as an escape inside a string
+    size_t invalid = findInvalidUtf8(source.data(), source.size());
+    if (invalid != source.size())
+    {
+        problem = format(
+            "byte 0x%02x isn't part of a UTF-8 character; a data file is UTF-8 text, so write a byte that isn't text as an escape like '\\%u'",
+            unsigned((unsigned char)source[invalid]),
+            unsigned((unsigned char)source[invalid])
+        );
+        problemAt = source.data() + invalid;
+        return false;
+    }
+
     int top = lua_gettop(L);
     LuaValueBuilder builder(L, 0, recognizer, keepComments, tagged);
     builder.startLuwon();

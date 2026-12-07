@@ -621,4 +621,12 @@ for _, special in { "\0", "\31", "\"", "\\", "\n", "\127", "é" } do
 end
 assert(Luwon.encode(string.rep("x", 20) .. "\127") == 'return "' .. string.rep("x", 20) .. '\\127"\n')
 
+-- Luwon text is UTF-8: a byte that isn't part of a character is written as an escape, and raw ones can't be read
+local binary = "a\xffb\xc3(\xe2\x82\xac"
+assert(Luwon.encode(binary) == 'return "a\\255b\\195(€"\n', Luwon.encode(binary))
+assert(Luwon.decode(Luwon.encode(binary)) == binary)
+assert(Luwon.decode('return "\\xff"') == "\xff")
+expectfail("raw invalid utf8", "line 1, column 10: byte 0xff isn't part of a UTF-8 character; a data file is UTF-8 text, so write a byte that isn't text as an escape like '\\255'", Luwon.decode, 'return "a\xffb"')
+expectfail("raw invalid utf8 in a comment", "isn't part of a UTF-8 character", Luwon.decode, '-- \xfe\nreturn 1')
+
 return "OK"

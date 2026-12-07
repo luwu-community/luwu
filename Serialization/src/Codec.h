@@ -903,5 +903,9 @@ private:
     }
 };
 
+// Raises `Error.CannotBeParsed(excerpt, "line L, column C: message")` for the text at `at`, or the message alone when the
+// error variant at `variant` is nil
+[[noreturn]] void raiseParseError(lua_State* L, int variant, std::string_view source, const char* at, const std::string& message);
+
 } // namespace Serialization
 } // namespace Luau
