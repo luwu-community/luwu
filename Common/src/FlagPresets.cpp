@@ -83,6 +83,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuInLuwuDocs", FlagPreset::New},
     {"LuwuLiteralTypes", FlagPreset::New},
     {"LuwuStringExtensions", FlagPreset::New},
+    {"LuwuStringFormatFastcall", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
