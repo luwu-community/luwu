@@ -16,6 +16,7 @@ option(LUAU_WERROR "Warnings as errors" OFF)
 option(LUAU_STATIC_CRT "Link with the static CRT (/MT)" OFF)
 option(LUAU_EXTERN_C "Use extern C for all APIs" OFF)
 option(LUAU_BUILD_SHARED "Build as a shared library" OFF)
+option(LUWU_FULL_UNICODE "Include the Unicode case mapping, normalization and word break tables (about 120 KB)" ON)
 
 if(LUAU_BUILD_SHARED AND NOT LUAU_EXTERN_C)
     message(FATAL_ERROR "LUAU_BUILD_SHARED requires LUAU_EXTERN_C to be ON")
@@ -211,6 +212,11 @@ target_compile_options(Luwu.CodeGen PRIVATE ${LUAU_OPTIONS})
 target_compile_options(Luwu.VM PRIVATE ${LUAU_OPTIONS})
 target_compile_options(Luwu.Serialization PRIVATE ${LUAU_OPTIONS})
 target_compile_options(isocline PRIVATE ${LUAU_OPTIONS} ${ISOCLINE_OPTIONS})
+
+if(NOT LUWU_FULL_UNICODE)
+    # Luwu Unicode text handling: functions that need the tables raise, and names in source are kept as written
+    target_compile_definitions(Luwu.Common PUBLIC LUWU_NO_FULL_UNICODE)
+endif()
 
 if(LUAU_EXTERN_C)
     # enable extern "C" for VM (lua.h, lualib.h) and Compiler (luacode.h) to make Luau friendlier to use from non-C++ languages
