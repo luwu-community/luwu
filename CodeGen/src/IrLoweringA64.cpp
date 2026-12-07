@@ -25,6 +25,8 @@ namespace A64
 
 // Luwu collections: where a `Vec`'s or `VecDeque`'s storage member is in the object
 static const int kStorageMemberOffset = int(LUAR_OBJECT_MEMBERS_OFFSET + LUAR_STORAGE_MEMBER * sizeof(TValue));
+static const int kTextSimpleOffset = int(LUAR_OBJECT_MEMBERS_OFFSET + LUAR_TEXT_SIMPLE_MEMBER * sizeof(TValue));
+static const int kTextClustersOffset = int(LUAR_OBJECT_MEMBERS_OFFSET + LUAR_TEXT_CLUSTERS_MEMBER * sizeof(TValue));
 
 inline ConditionA64 getConditionFP(IrCondition cond)
 {
@@ -3326,6 +3328,103 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.add(address, storage, uint16_t(offsetof(LuauStorage, items)));
         build.add(address, address, slot, LUAR_SLOT_PAYLOAD); // implicit uxtw
         build.str(castReg(KindA64::d, regOp(OP_C(inst))), mem(address));
+        break;
+    }
+    case IrCmd::TEXT_PUSH:
+    {
+        // Luwu Text: see the X64 lowering
+        RegisterA64 object = regOp(OP_A(inst));
+        int first = vmRegOp(OP_B(inst));
+        int count = intOp(OP_C(inst));
+        Label fresh;
+        Label& fail = getTargetLabel(OP_D(inst), index, fresh);
+        RegisterA64 storage = regs.allocTemp(KindA64::x);
+        RegisterA64 total = regs.allocTemp(KindA64::x);
+        RegisterA64 str = regs.allocTemp(KindA64::x);
+        RegisterA64 tmp = regs.allocTemp(KindA64::x);
+        RegisterA64 out = regs.allocTemp(KindA64::x);
+        RegisterA64 tmpw = castReg(KindA64::w, tmp);
+        RegisterA64 simplew = castReg(KindA64::w, out);
+
+        build.ldr(storage, mem(object, kStorageMemberOffset + offsetof(TValue, value)));
+        build.ldr(simplew, mem(object, kTextSimpleOffset + offsetof(TValue, value)));
+        build.mov(total, 0);
+        for (int i = 0; i < count; i++)
+        {
+            build.ldr(tmpw, mem(rBase, (first + i) * sizeof(TValue) + offsetof(TValue, tt)));
+            build.cmp(tmpw, uint16_t(LUA_TSTRING));
+            build.b(ConditionA64::NotEqual, fail);
+            build.ldr(str, mem(rBase, (first + i) * sizeof(TValue) + offsetof(TValue, value)));
+            build.ldrb(tmpw, mem(str, offsetof(TString, is_external)));
+            build.cbnz(tmpw, fail);
+
+            build.ldrb(tmpw, mem(str, offsetof(TString, textstate)));
+            build.sub(tmpw, tmpw, uint16_t(LUAU_TEXT_ASCII));
+            build.cmp(tmpw, uint16_t(LUAU_TEXT_UTF8 - LUAU_TEXT_ASCII));
+            build.b(ConditionA64::UnsignedGreater, fail);
+
+            Label fits;
+            build.cbz(simplew, fits);
+            build.cbnz(tmpw, fail);
+            build.ldrb(tmpw, mem(str, offsetof(TString, carriagereturn)));
+            build.cmp(tmpw, uint16_t(LUAU_CR_NONE));
+            build.b(ConditionA64::NotEqual, fail);
+            build.setLabel(fits);
+
+            build.ldr(tmpw, mem(str, offsetof(TString, len)));
+            build.add(total, total, tmp);
+        }
+        build.ldr(tmpw, mem(storage, offsetof(LuauStorage, views)));
+        build.cbnz(tmpw, fail);
+        build.ldr(tmpw, mem(storage, offsetof(LuauStorage, capacity)));
+        build.ldr(simplew, mem(storage, offsetof(LuauStorage, count)));
+        build.sub(tmpw, tmpw, simplew);
+        build.cmp(total, tmp);
+        build.b(ConditionA64::UnsignedGreater, fail);
+
+        // `out` holds where the next byte goes, and `total` how many of the piece are left
+        build.ldr(castReg(KindA64::w, out), mem(storage, offsetof(LuauStorage, count)));
+        build.add(out, storage, out);
+        build.add(out, out, uint16_t(offsetof(LuauStorage, items)));
+        for (int i = 0; i < count; i++)
+        {
+            Label words;
+            Label bytes;
+            Label copied;
+            build.ldr(str, mem(rBase, (first + i) * sizeof(TValue) + offsetof(TValue, value)));
+            build.ldr(castReg(KindA64::w, total), mem(str, offsetof(TString, len)));
+            build.add(str, str, uint16_t(offsetof(TString, data)));
+            build.setLabel(words);
+            build.cmp(total, uint16_t(8));
+            build.b(ConditionA64::CarryClear, bytes);
+            build.ldr(tmp, mem(str, 0));
+            build.str(tmp, mem(out, 0));
+            build.add(str, str, uint16_t(8));
+            build.add(out, out, uint16_t(8));
+            build.sub(total, total, uint16_t(8));
+            build.b(words);
+            build.setLabel(bytes);
+            build.cbz(total, copied);
+            build.ldrb(tmpw, mem(str, 0));
+            build.strb(tmpw, mem(out, 0));
+            build.add(str, str, uint16_t(1));
+            build.add(out, out, uint16_t(1));
+            build.sub(total, total, uint16_t(1));
+            build.b(bytes);
+            build.setLabel(copied);
+        }
+        build.sub(out, out, storage);
+        build.sub(out, out, uint16_t(offsetof(LuauStorage, items)));
+        build.str(castReg(KindA64::w, out), mem(storage, offsetof(LuauStorage, count)));
+
+        Label counted;
+        build.ldr(tmpw, mem(object, kTextSimpleOffset + offsetof(TValue, value)));
+        build.cbnz(tmpw, counted);
+        RegisterA64 minusone = regs.allocTemp(KindA64::d);
+        build.fmov(minusone, -1.0);
+        build.str(minusone, mem(object, kTextClustersOffset + offsetof(TValue, value)));
+        build.setLabel(counted);
+        finalizeTargetLabel(OP_D(inst), index, fresh);
         break;
     }
     case IrCmd::CHECK_STORAGE_ELEMENT:

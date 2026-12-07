@@ -95,6 +95,7 @@ LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuTableComprehensions)
+LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -119,7 +120,7 @@ LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
-LUAU_FASTFLAG(LuwuBufferBatched)
+LUAU_FASTFLAG(DebugLuwuBufferBatched)
 LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
 
@@ -1313,7 +1314,7 @@ TEST_CASE("Buffers")
 // Luwu Batched Buffer Read/Write (rfcs/buffer-batched.md)
 TEST_CASE("BufferBatched")
 {
-    ScopedFastFlag bufferBatched{FFlag::LuwuBufferBatched, true};
+    ScopedFastFlag bufferBatched{FFlag::DebugLuwuBufferBatched, true};
 
     runConformance(
         "buffer_batched.luwu",
@@ -1327,7 +1328,7 @@ TEST_CASE("BufferBatched")
 // the whole library addition disappears with the flag off, so an embedder that turns it off gets upstream shapes
 TEST_CASE("BufferBatchedFlagDisabled")
 {
-    ScopedFastFlag bufferBatched{FFlag::LuwuBufferBatched, false};
+    ScopedFastFlag bufferBatched{FFlag::DebugLuwuBufferBatched, false};
 
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
@@ -3585,7 +3586,7 @@ TEST_CASE("ApiPcallMulti")
     CHECK_EQ(std::string(lua_tostring(L, -2)), "traceback2");
     CHECK_EQ(std::string(lua_tostring(L, -1)), "test error");
     lua_pop(L, 3); // pop results
-
+    
     // Test multiple returns where we pass nresults = LUA_MULTRET
     lua_getglobal(L, "errorfunc");
     status = lua_pcallmulti(L, 0, LUA_MULTRET, handler_idx);
@@ -5471,6 +5472,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuauIntegerType2, true},
         {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuUnicodeText, true},
     };
 
     Luau::NullFileResolver fileResolver;
@@ -5551,6 +5553,23 @@ TEST_CASE("Collections")
     runConformance("collections.luwu");
 }
 
+// Luwu Text: `collections.Text`, UTF-8 text stored as `u8` integers
+TEST_CASE("Text")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuUnicodeText, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    runConformance("text.luwu");
+}
+
 // Luwu Serialization (rfcs/serialization.md): serialization.Json, opened as luaopen_require would
 TEST_CASE("SerializationJson")
 {
@@ -5573,6 +5592,25 @@ TEST_CASE("SerializationJson")
             lua_pop(L, luaopen_serialization(L));
         }
     );
+}
+
+// Luwu try expressions: `try e case ...`, which needs match expressions and destructuring's patterns
+TEST_CASE("TryExpressionsWithCaseArms")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    runConformance("try_match.luwu");
+    runConformance("try_match_registers.luwu");
 }
 
 TEST_CASE("TryExpressions")
@@ -5610,6 +5648,23 @@ TEST_CASE("Integers")
     runConformance("integer_library.luwu");
 }
 
+TEST_CASE("IntegerPatterns")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    runConformance("integer_patterns.luwu");
+}
+
 TEST_CASE("OkOperators")
 {
     ScopedFastFlag sffs[] = {
@@ -5622,6 +5677,51 @@ TEST_CASE("OkOperators")
     };
 
     runConformance("ok_operators.luwu");
+}
+// Luwu ok operators: `? return`, `? break`, `? continue`, and `case` and `when` arms after `?`
+TEST_CASE("OkOperatorGuardsAndArms")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    runConformance("ok_guards.luwu");
+}
+
+// Luwu try expressions: ranges around `do` expressions, which can write locals before they raise and leave the range
+// early
+TEST_CASE("TryExpressionsWithDoExpressions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuTableComprehensions, true},
+    };
+
+    runConformance("try_do.luwu");
+}
+
+// Luwu try expressions: results bound by `if const` and the other `when` chains, which are kept in registers
+TEST_CASE("TryExpressionsInWhenChains")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+    };
+
+    runConformance("try_when.luwu");
 }
 
 TEST_CASE("OptionAndResult")
@@ -8913,10 +9013,27 @@ TEST_CASE("PositionalSlotsFromC")
     CHECK(lua_getpositionalcount(L, -1) == -1);
 }
 
+TEST_CASE("CollectionsUnfolding")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+    };
+
+    runConformance("collections_unfolding.luwu");
+}
+
 TEST_CASE("IfLocal")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuNonePrimitive, true},
     };
 
@@ -8928,6 +9045,7 @@ TEST_CASE("LoopWhenChains")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuTableComprehensions, true},
         {FFlag::LuwuDoExpr, true},
     };
@@ -8967,9 +9085,21 @@ TEST_CASE("MatchExpressions")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuBundles, true},
     };
 
     runConformance("match.luwu");
+}
+
+TEST_CASE("PushPopOperators")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuPoperators, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    runConformance("push_pop.luwu");
 }
 
 TEST_CASE("TableFunctionFields")
@@ -9564,6 +9694,44 @@ TEST_CASE("CollectionsHostCApi")
         lua_releasevecview(L, &empty);
         CHECK(!lua_vecview(L, -1, LUA_VECNUMBER, &empty));
     }
+}
+
+// Luwu Text: a host makes a `Text` from its UTF-8 bytes and appends more without making a string per piece
+TEST_CASE("TextHostCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuUnicodeText, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    REQUIRE(lua_newtext(L, "caf\xC3\xA9", 5) == 1);
+    CHECK(lua_textpush(L, -1, " e\xCC\x81", 4) == 1);
+    CHECK(lua_textpush(L, -1, "", 0) == 1);
+    lua_setglobal(L, "text");
+
+    REQUIRE(runNativeClassSource(L, "return typeof(text), tostring(text), #text, text:at(6)", 4) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -4), "text") == 0);
+    CHECK(strcmp(lua_tostring(L, -3), "caf\xC3\xA9 e\xCC\x81") == 0);
+    CHECK(lua_tonumber(L, -2) == 6);
+    CHECK(strcmp(lua_tostring(L, -1), "e\xCC\x81") == 0);
+    lua_settop(L, 0);
+
+    // invalid UTF-8 and values that aren't Texts change nothing
+    lua_getglobal(L, "text");
+    CHECK(lua_textpush(L, -1, "\xFF", 1) == 0);
+    CHECK(lua_newtext(L, "a\xC3", 2) == 0);
+    CHECK(lua_gettop(L) == 1);
+    lua_pushstring(L, "plain");
+    CHECK(lua_textpush(L, -1, "x", 1) == 0);
+    REQUIRE(runNativeClassSource(L, "return tostring(text)", 1) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -1), "caf\xC3\xA9 e\xCC\x81") == 0);
 }
 
 TEST_CASE("TablePresizingLearnsFromTheLastTableOfASite")
