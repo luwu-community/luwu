@@ -591,4 +591,19 @@ assert(Luwon.encode({ range = bundled.range }) == "return { range = .(1, 10) }\n
 expectfail("number key twice", "This key is already in the table", Luwon.decode, "return { [5] = 1, [true] = 2, [5] = 3 }")
 expectfail("boolean key twice", "This key is already in the table", Luwon.decode, "return { [true] = 1, [true] = 2 }")
 
+-- a serialize function that changes the table being written: the writer reads each entry as it writes it
+local holder = {}
+class Mutator implements serialization.Luwon
+    public function Luwon.serialize(self, options, out)
+        holder.b = nil
+        holder.c = string.rep("y", 100)
+        out:value(1)
+    end
+end
+holder.a = Mutator()
+holder.b = string.rep("x", 100)
+holder.c = "z"
+local mutatedOk, mutated = pcall(Luwon.encode, holder)
+assert(mutatedOk or string.find(tostring(mutated), "the table changed while it was written", 1, true), mutated)
+
 return "OK"
