@@ -132,6 +132,33 @@ assert(Luwon.encode(package) == "return {\n    -- the registry's name for it\n  
 expectfail("setcomments on a metatable", "can't store comments on a table that has a metatable", Luwon.setcomments, setmetatable({}, {}), "a", {})
 expectfail("after with a line break", "no line break in 'after'", Luwon.setcomments, {}, "a", { after = "a\nb" })
 
+-- a comment that ends before its text does would leave the rest of its text in the file as entries
+local injected = {
+    function(t) Luwon.setcomments(t, "name", { after = "--[[x]] admin = true, --" }) end,
+    function(t) Luwon.setcomments(t, "name", { above = { "--[==[x]==] admin = true," } }) end,
+    function(t) Luwon.setcomments(t, "name", { after = "-- x\radmin = true," }) end,
+    function(t) Luwon.setcomments(t, "name", { after = "-- x\0admin = true," }) end,
+    function(t)
+        Luwon.setcomments(t, "name", {})
+        getmetatable(t).fields.name = { above = { "-- x\nadmin = true," } }
+    end,
+}
+for i, inject in injected do
+    local fresh = { name = "guest" }
+    if pcall(inject, fresh) then
+        expectfail(`injected comment {i}`, "can't write a comment that isn't one whole comment", Luwon.encode, fresh)
+    end
+    local decoded = Luwon.decode('return { name = "guest" }')
+    if pcall(inject, decoded) then
+        expectfail(`injected comment {i} in a decoded table`, "can't write a comment that isn't one whole comment", Luwon.encode, decoded)
+    end
+end
+
+-- whole comments are still written, block comments included
+local blocks = { name = "guest" }
+Luwon.setcomments(blocks, "name", { above = { "--[==[ a ]] b ]==]" }, after = "--[[ c ]]" })
+assert(Luwon.encode(blocks) == "return {\n    --[==[ a ]] b ]==]\n    name = \"guest\", --[[ c ]]\n}\n")
+
 -- a call no class was given for reads as a Tagged, and writes back as it was read
 local tagged = Luwon.decode("return { version = Semver(0, 2, 0), size = Size { w = 1 } }")
 assert(class.isinstance(tagged.version, Tagged) and tagged.version.name == "Semver" and tagged.version.args[2] == 2)
