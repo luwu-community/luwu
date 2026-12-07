@@ -145,7 +145,7 @@ target_link_libraries(Luwu.Require PUBLIC Luwu.Config Luwu.VM)
 target_compile_features(Luwu.AnalysisApi PUBLIC cxx_std_17)
 target_include_directories(Luwu.AnalysisApi PUBLIC AnalysisApi/include CLI/include)
 target_link_libraries(Luwu.AnalysisApi PUBLIC Luwu.Analysis Luwu.VM)
-target_link_libraries(Luwu.AnalysisApi PRIVATE Luwu.Require Luwu.CLI.lib)
+target_link_libraries(Luwu.AnalysisApi PRIVATE Luwu.Require Luwu.CLI.lib Luwu.Compiler)
 
 target_include_directories(isocline PUBLIC extern/isocline/include)
 
