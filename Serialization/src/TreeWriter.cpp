@@ -1,0 +1,1850 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+#include "TreeWriter.h"
+
+#include "Codec.h"
+#include "Comments.h"
+
+#include "Luau/JsoncReader.h"
+#include "Luau/Lexer.h"
+#include "Luau/Luwon.h"
+#include "Luau/NativeNames.h"
+
+#include <algorithm>
+#include <deque>
+#include <unordered_map>
+#include <charconv>
+#include <math.h>
+#include <optional>
+#include <stdint.h>
+#include <string.h>
+#include <string>
+#include <vector>
+
+// Luwu Serialization (rfcs/serialization.md): the writer of the nested text formats, JSON and Luwon. It writes into one
+// growing string, reads objects' fields by slot through their class's plan, and hands a class's own `serialize` a writer
+// object that writes into the same string.
+
+namespace Luau
+{
+namespace Serialization
+{
+
+namespace
+{
+
+// What a character needs to be written inside a JSON string: 0 for itself, 'u' for a \u escape, or the letter of its
+// short escape
+struct EscapeTable
+{
+    char escapes[256];
+
+    EscapeTable()
+    {
+        memset(escapes, 0, sizeof(escapes));
+        for (int c = 0; c < 0x20; c++)
+            escapes[c] = 'u';
+        escapes[int('"')] = '"';
+        escapes[int('\\')] = '\\';
+        escapes[int('\b')] = 'b';
+        escapes[int('\f')] = 'f';
+        escapes[int('\n')] = 'n';
+        escapes[int('\r')] = 'r';
+        escapes[int('\t')] = 't';
+    }
+};
+
+static const EscapeTable kEscapes;
+
+// What a byte needs to be written inside a Luwon string: 0 for itself, 'd' for a three-digit decimal escape, or the letter
+// of its short escape. Bytes past ASCII are written as they are.
+struct LuwonEscapeTable
+{
+    char escapes[256];
+
+    LuwonEscapeTable()
+    {
+        memset(escapes, 0, sizeof(escapes));
+        for (int c = 0; c < 0x20; c++)
+            escapes[c] = 'd';
+        escapes[0x7f] = 'd';
+        escapes[int('"')] = '"';
+        escapes[int('\\')] = '\\';
+        escapes[int('\n')] = 'n';
+        escapes[int('\r')] = 'r';
+        escapes[int('\t')] = 't';
+    }
+};
+
+static const LuwonEscapeTable kLuwonEscapes;
+
+// A Luwon table holding this many columns or fewer, its indentation included, is written on one line
+static constexpr size_t kLuwonLineWidth = 100;
+static constexpr size_t kLuwonIndentWidth = 4;
+
+static const char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+class TreeWriter;
+
+// The native data of a `serialization.TreeWriter` object: the writer a class's `Fmt.serialize` writes into, or null once
+// the encode that made it has ended
+struct TreeWriterData
+{
+    TreeWriter* writer;
+};
+
+class TreeWriter
+{
+public:
+    // Called from an encode closure: the caller's options table is at `optionsidx`, and the values the closure keeps are
+    // its upvalues. They're held by reference, since a class's `serialize` writes from frames of its own.
+    TreeWriter(lua_State* L, WriteOptions options, int optionsidx)
+        : L(L)
+        , options(options)
+        , luwon(options.syntax == TreeSyntax::Luwon)
+    {
+        optionsRef = lua_ref(L, optionsidx);
+        for (int i = 0; i < kEncodeUpvalues; i++)
+            upvalueRefs[i] = lua_ref(L, lua_upvalueindex(i + 1));
+        plans.emplace(L, upvalueRefs[FormatTrait], upvalueRefs[PlanCache], luwon);
+    }
+
+    ~TreeWriter()
+    {
+        // a serialize function may have kept the writer object
+        if (writerData)
+            writerData->writer = nullptr;
+
+        lua_unref(L, optionsRef);
+        lua_unref(L, writerRef);
+        for (int ref : upvalueRefs)
+            lua_unref(L, ref);
+    }
+
+    TreeWriter(const TreeWriter&) = delete;
+    TreeWriter& operator=(const TreeWriter&) = delete;
+
+    friend TreeWriteResult Luau::Serialization::writeTree(lua_State* L, int valueidx, int optionsidx, const WriteOptions& options);
+
+    std::string out;
+
+    // Why the value couldn't be written, and where in it, written as the path from the top (`value.handler[2]`)
+    std::string problem;
+    std::string problemPath;
+    // Luwon: the value holds a table that carries comments, which this writer doesn't write
+    bool hasComments = false;
+
+    // Writes the value at `idx`, an absolute index, or sets `problem` and returns false
+    bool writeValue(int idx)
+    {
+        switch (lua_type(L, idx))
+        {
+        case LUA_TNIL:
+            out += luwon ? "nil" : "null";
+            return true;
+        case LUA_TSYMNONE:
+            out += luwon ? "none" : "null";
+            return true;
+        case LUA_TBOOLEAN:
+            out += lua_toboolean(L, idx) ? "true" : "false";
+            return true;
+        case LUA_TNUMBER:
+            writeNumber(lua_tonumber(L, idx));
+            return true;
+        case LUA_TINTEGER:
+        {
+            if (luwon)
+                return fail("Luwon can't hold integers yet");
+            char buffer[24];
+            std::to_chars_result result = std::to_chars(buffer, buffer + sizeof(buffer), lua_tointeger64(L, idx, nullptr));
+            out.append(buffer, result.ptr);
+            return true;
+        }
+        case LUA_TSTRING:
+        {
+            size_t length = 0;
+            const char* text = lua_tolstring(L, idx, &length);
+            writeString(text, length);
+            return true;
+        }
+        case LUA_TVECTOR:
+            writeVector(lua_tovector(L, idx));
+            return true;
+        case LUA_TBUFFER:
+        {
+            size_t length = 0;
+            const unsigned char* bytes = static_cast<const unsigned char*>(lua_tobuffer(L, idx, &length));
+            if (luwon)
+            {
+                out += "buffer.fromstring(";
+                writeString(reinterpret_cast<const char*>(bytes), length);
+                out.push_back(')');
+            }
+            else
+                writeBase64(bytes, length);
+            return true;
+        }
+        case LUA_TTABLE:
+            return luwon ? writeLuwonTable(idx) : writeTable(idx);
+        default:
+            return writeOther(idx);
+        }
+    }
+
+    // Luwu Serialization (rfcs/serialization.md): the writes a class's `Fmt.serialize` makes through its writer object.
+    // Each call writes exactly one value at its level, a map or an array holding several when it needs more.
+
+    // Before a value: the separator and the check that a value may go here
+    bool streamBeforeValue()
+    {
+        if (calls.empty())
+            return fail("this writer only writes while a serialize function runs");
+
+        Call& call = calls.back();
+        if (stream.size() == call.frameBase)
+        {
+            if (call.wrote)
+                return fail("a serialize function writes one value; open a map or an array to write several");
+            call.wrote = true;
+            return true;
+        }
+
+        StreamFrame& frame = stream.back();
+        if (frame.object)
+        {
+            if (!frame.keyWritten)
+                return fail("write a key before each value of a map");
+            frame.keyWritten = false;
+            return true;
+        }
+
+        beforeItem(frame.first);
+        frame.first = false;
+        return true;
+    }
+
+    bool streamValue(int idx)
+    {
+        return streamBeforeValue() && writeValue(idx);
+    }
+
+    bool streamOpen(bool object)
+    {
+        if (!streamBeforeValue())
+            return false;
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth))
+            return fail("tables nest too deeply to write");
+
+        openContainer(object ? '{' : '[');
+        stream.push_back({object, true, false});
+        // a placeholder, so the indentation counts the open map or array
+        open.push_back(nullptr);
+        return true;
+    }
+
+    bool streamKey(int idx)
+    {
+        bool inMap = !calls.empty() && stream.size() > calls.back().frameBase && stream.back().object;
+        if (!inMap)
+            return fail("only a map has keys; open one with map()");
+
+        StreamFrame& frame = stream.back();
+        if (frame.keyWritten)
+            return fail("write the value of the last key before the next key");
+        beforeItem(frame.first);
+        frame.first = false;
+        frame.keyWritten = true;
+        return writeKey(idx);
+    }
+
+    bool streamClose()
+    {
+        if (calls.empty() || stream.size() == calls.back().frameBase)
+            return fail("nothing is open to close");
+
+        StreamFrame frame = stream.back();
+        if (frame.keyWritten)
+            return fail("the last key of the map has no value");
+
+        closeContainer(frame.object ? '}' : ']', !frame.first);
+        stream.pop_back();
+        open.pop_back();
+        return true;
+    }
+
+    // Writes the fields of the object at `idx`, for `Fmt.serialize`'s default
+    bool streamFields(int idx)
+    {
+        bool running = !calls.empty() && calls.back().object == lua_topointer(L, idx);
+        return streamBeforeValue() && writeFields(idx, running);
+    }
+
+private:
+    lua_State* L;
+    WriteOptions options;
+    bool luwon;
+
+    // The encode closure's upvalues (EncodeUpvalue), counted from 0
+    enum Upvalue
+    {
+        VecClass,
+        VecDequeClass,
+        FormatTrait,
+        WriterClass,
+        PlanCache,
+        TaggedClass,
+    };
+    int upvalueRefs[kEncodeUpvalues] = {};
+    int optionsRef = LUA_NOREF;
+    std::optional<FieldPlans> plans;
+    // The tables being written, outermost first, which a table can't contain. A map or array that a serialize function
+    // opened is a null entry.
+    std::vector<const void*> open;
+    // How many bundles are being written, which count toward kJsonMaxDepth without indenting what's in them
+    size_t openBundles = 0;
+
+    // A map or array a serialize function opened
+    struct StreamFrame
+    {
+        bool object;
+        bool first;
+        bool keyWritten;
+    };
+
+    // A class's `Fmt.serialize` that is running: where its maps and arrays start in `stream`, whether it wrote its
+    // value, and the object it writes
+    struct Call
+    {
+        size_t frameBase;
+        bool wrote;
+        const void* object;
+    };
+
+    std::vector<StreamFrame> stream;
+    std::vector<Call> calls;
+
+    // JSONC: the stack index of the comments of the items of the table being written (Comments.h), or 0
+    int itemComments = 0;
+    // Luwon: the tags with a namespace written so far, by class name
+    std::map<std::string, std::string> declaredTags;
+
+    // Sets `itemComments` to 0 for a scope, and back when it ends
+    struct CommentsOff
+    {
+        int& comments;
+        int saved;
+
+        explicit CommentsOff(int& comments)
+            : comments(comments)
+            , saved(comments)
+        {
+            comments = 0;
+        }
+
+        ~CommentsOff()
+        {
+            comments = saved;
+        }
+    };
+    // JSONC: the comment after the item just written, which goes after the comma that follows it
+    std::string pendingAfter;
+    // JSONC: the comment after the item being written, until its value is
+    std::string afterItem;
+
+    // A Luwon table being written: where its `{` is in `out`, where its items' starts begin in `itemStarts`, and whether
+    // an item spans lines. It's written on one line, and moves each item to a line of its own when it closes if they don't
+    // fit.
+    struct LuwonLayout
+    {
+        size_t start;
+        size_t firstItem;
+        bool multiline;
+    };
+    std::vector<LuwonLayout> layouts;
+    // Where each item of the open Luwon tables starts in `out`, the innermost table's last. A table's items are all
+    // written before the next item of the table holding it starts.
+    std::vector<size_t> itemStarts;
+    // Whether each string key seen is a name, by the key's string, which the table being written keeps alive
+    std::unordered_map<const char*, bool> namedKeys;
+
+
+    // The writer object serialize functions get, once it's made
+    int writerRef = LUA_NOREF;
+    TreeWriterData* writerData = nullptr;
+
+    // Pushes one of the encode closure's upvalues
+    void pushUpvalue(Upvalue upvalue)
+    {
+        lua_getref(L, upvalueRefs[upvalue]);
+    }
+
+    bool fail(std::string message)
+    {
+        problem = std::move(message);
+        return false;
+    }
+
+    // How deep the value being written is: the open tables, maps and arrays, but not the objects whose serialize
+    // functions are running, which write their own maps and arrays
+    size_t indentLevel() const
+    {
+        return open.size() - calls.size();
+    }
+
+    void newline()
+    {
+        if (!options.pretty)
+            return;
+        out.push_back('\n');
+        out.append(indentLevel() * 4, ' ');
+    }
+
+    // Opens a table, array or map. JSON writes `bracket`, and Luwon starts a layout.
+    void openContainer(char bracket)
+    {
+        if (!luwon)
+        {
+            out.push_back(bracket);
+            return;
+        }
+
+        layouts.push_back({out.size(), itemStarts.size(), false});
+        out.push_back('{');
+    }
+
+    // Before an item or entry of the innermost open container: the separator, unless it's the first
+    void beforeItem(bool first)
+    {
+        if (!luwon)
+        {
+            if (!first)
+                out.push_back(',');
+            flushAfter();
+            newline();
+            return;
+        }
+
+        out += first ? " " : ", ";
+        itemStarts.push_back(out.size());
+    }
+
+    // Closes the innermost open container
+    void closeContainer(char bracket, bool hadItems)
+    {
+        if (luwon)
+            closeLuwonLayout();
+        else
+            closeWith(bracket, hadItems);
+    }
+
+    // Closes the innermost Luwon table: `{}` when it's empty, `{ a, b }` when it fits on one line, and each item on a
+    // line of its own, one level in, otherwise
+    void closeLuwonLayout()
+    {
+        LuwonLayout layout = layouts.back();
+        layouts.pop_back();
+        size_t items = itemStarts.size() - layout.firstItem;
+        if (items == 0)
+        {
+            out.push_back('}');
+            return;
+        }
+
+        // `{ a, b }` is the text so far and ` }`, at the table's indentation
+        size_t depth = layouts.size();
+        size_t width = depth * kLuwonIndentWidth + (out.size() - layout.start) + 2;
+        bool fits = !layout.multiline && width <= kLuwonLineWidth;
+        if (fits)
+        {
+            out += " }";
+            itemStarts.resize(layout.firstItem);
+            return;
+        }
+
+        std::string lines = "{\n";
+        for (size_t i = layout.firstItem; i < itemStarts.size(); i++)
+        {
+            size_t end = i + 1 < itemStarts.size() ? itemStarts[i + 1] - 2 : out.size();
+            lines.append((depth + 1) * kLuwonIndentWidth, ' ');
+            lines.append(out, itemStarts[i], end - itemStarts[i]);
+            lines += ",\n";
+        }
+        lines.append(depth * kLuwonIndentWidth, ' ');
+        lines.push_back('}');
+
+        out.replace(layout.start, std::string::npos, lines);
+        itemStarts.resize(layout.firstItem);
+        if (!layouts.empty())
+            layouts.back().multiline = true;
+    }
+
+    void writeNumber(double value)
+    {
+        if (luwon)
+        {
+            if (isnan(value))
+                out += "0 / 0";
+            else if (isinf(value))
+                out += value < 0 ? "-1 / 0" : "1 / 0";
+            else
+                appendLuwonNumber(out, value);
+            return;
+        }
+
+        if (!isfinite(value))
+        {
+            out += "null";
+            return;
+        }
+
+        char buffer[32];
+        // the range check runs first: converting a double past int64_t's range is undefined behavior
+        bool exact = fabs(value) < 9007199254740992.0 && value == double(int64_t(value)) && !(value == 0.0 && signbit(value));
+        std::to_chars_result result = exact ? std::to_chars(buffer, buffer + sizeof(buffer), int64_t(value))
+                                            : std::to_chars(buffer, buffer + sizeof(buffer), value);
+        out.append(buffer, result.ptr);
+    }
+
+    void writeVector(const float* v)
+    {
+        if (luwon)
+        {
+            // a fourth component that's 0 isn't written, as `vector.create` takes three
+            int count = LUA_VECTOR_SIZE == 4 && v[LUA_VECTOR_SIZE - 1] != 0.0f ? 4 : 3;
+            out += "vector.create(";
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0)
+                    out += ", ";
+                writeNumber(double(v[i]));
+            }
+            out.push_back(')');
+            return;
+        }
+
+        out.push_back('[');
+        for (int i = 0; i < LUA_VECTOR_SIZE; i++)
+        {
+            if (i > 0)
+                out += options.pretty ? ", " : ",";
+            writeNumber(double(v[i]));
+        }
+        out.push_back(']');
+    }
+
+    void writeString(const char* text, size_t length)
+    {
+        if (luwon)
+        {
+            writeLuwonString(text, length);
+            return;
+        }
+
+        out.push_back('"');
+        size_t start = 0;
+        for (size_t i = 0; i < length; i++)
+        {
+            char escape = kEscapes.escapes[(unsigned char)text[i]];
+            if (escape == 0)
+                continue;
+
+            out.append(text + start, i - start);
+            start = i + 1;
+            out.push_back('\\');
+            if (escape == 'u')
+            {
+                static const char hex[] = "0123456789abcdef";
+                unsigned char c = (unsigned char)text[i];
+                out += "u00";
+                out.push_back(hex[c >> 4]);
+                out.push_back(hex[c & 15]);
+            }
+            else
+            {
+                out.push_back(escape);
+            }
+        }
+        out.append(text + start, length - start);
+        out.push_back('"');
+    }
+
+    void writeLuwonString(const char* text, size_t length)
+    {
+        out.push_back('"');
+        size_t start = 0;
+        for (size_t i = 0; i < length; i++)
+        {
+            char escape = kLuwonEscapes.escapes[(unsigned char)text[i]];
+            if (escape == 0)
+                continue;
+
+            out.append(text + start, i - start);
+            start = i + 1;
+            out.push_back('\\');
+            if (escape == 'd')
+            {
+                unsigned char c = (unsigned char)text[i];
+                out.push_back(char('0' + c / 100));
+                out.push_back(char('0' + c / 10 % 10));
+                out.push_back(char('0' + c % 10));
+            }
+            else
+            {
+                out.push_back(escape);
+            }
+        }
+        out.append(text + start, length - start);
+        out.push_back('"');
+    }
+
+    void writeBase64(const unsigned char* bytes, size_t length)
+    {
+        out.push_back('"');
+        size_t i = 0;
+        for (; i + 3 <= length; i += 3)
+        {
+            uint32_t chunk = (uint32_t(bytes[i]) << 16) | (uint32_t(bytes[i + 1]) << 8) | bytes[i + 2];
+            out.push_back(kBase64[(chunk >> 18) & 63]);
+            out.push_back(kBase64[(chunk >> 12) & 63]);
+            out.push_back(kBase64[(chunk >> 6) & 63]);
+            out.push_back(kBase64[chunk & 63]);
+        }
+        if (i < length)
+        {
+            uint32_t chunk = uint32_t(bytes[i]) << 16;
+            if (i + 1 < length)
+                chunk |= uint32_t(bytes[i + 1]) << 8;
+            out.push_back(kBase64[(chunk >> 18) & 63]);
+            out.push_back(kBase64[(chunk >> 12) & 63]);
+            out.push_back(i + 1 < length ? kBase64[(chunk >> 6) & 63] : '=');
+            out.push_back('=');
+        }
+        out.push_back('"');
+    }
+
+    // The syntax's name in errors
+    const char* syntaxName() const
+    {
+        return luwon ? "Luwon" : "JSON";
+    }
+
+    // An object, userdata or anything else that isn't data. JSON writes it as its `__tostring` when it has one.
+    bool writeOther(int idx)
+    {
+        // room for the class lookups below: a bundle's values were pushed right up to the frame's limit
+        if (!lua_checkstack(L, 4))
+            return fail("tables nest too deeply to write");
+
+        int type = lua_type(L, idx);
+        if (type == LUA_TOBJECT && lua_isopaque(L, idx))
+            return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as " + syntaxName() + ": it's opaque");
+        if (isSequence(idx))
+            return writeSequence(idx);
+        if (type == LUA_TOBJECT && implementsFormat(idx))
+            return writeSerialized(idx);
+        if (luwon && isTagged(idx))
+            return writeTagged(idx);
+        int base = lua_gettop(L);
+        int bundled = type == LUA_TOBJECT ? lua_unpackbundle(L, idx) : -1;
+        if (bundled >= 0)
+            return writeBundle(base, bundled);
+
+        bool printable = !luwon && (type == LUA_TOBJECT || type == LUA_TUSERDATA) && luaL_getmetafield(L, idx, "__tostring");
+        if (!printable)
+        {
+            std::string format = "serialization." + plans->formatName;
+            if (type == LUA_TOBJECT && luwon)
+                return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as Luwon; implement " + format);
+            if (type == LUA_TOBJECT)
+                return fail(
+                    std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as JSON; implement " + format +
+                    " or give the class a __tostring"
+                );
+            return fail(std::string("can't write a ") + lua_typename(L, type) + " as " + syntaxName());
+        }
+
+        lua_pop(L, 1);
+        size_t length = 0;
+        const char* text = luaL_tolstring(L, idx, &length);
+        writeString(text, length);
+        lua_pop(L, 1);
+        return true;
+    }
+
+    // Whether the object at `idx` implements the format
+    bool implementsFormat(int idx)
+    {
+        pushUpvalue(FormatTrait);
+        bool implements = lua_istrait(L, -1) && lua_classimplements(L, idx, -1);
+        lua_pop(L, 1);
+        return implements;
+    }
+
+    // Writes the object at `idx`, whose class implements the format, through its `Fmt.serialize`. The default writes the
+    // fields directly; a class's own version gets the writer object. Luwon writes the class's tag around what a class's
+    // version writes: `Hex("ff00ff")`, or `Cat { ... }` for a map.
+    bool writeSerialized(int idx)
+    {
+        pushUpvalue(FormatTrait);
+        lua_getqualified(L, idx, -1, "serialize");
+        lua_remove(L, -2);
+        if (lua_tocfunction(L, -1) == codecSerializeFields)
+        {
+            lua_pop(L, 1);
+            return writeFields(idx);
+        }
+
+        const void* object = lua_topointer(L, idx);
+        if (std::find(open.begin(), open.end(), object) != open.end())
+            return fail("an object can't contain itself");
+        if (!lua_checkstack(L, 4))
+            return fail("tables nest too deeply to write");
+
+        int fn = lua_gettop(L);
+        size_t valueStart = 0;
+        bool wrapped = false;
+        if (luwon)
+        {
+            if (!plans->pushPlan(idx))
+                return fail(plans->problem);
+            wrapped = lua_rawgetfield(L, -1, "tag") == LUA_TSTRING;
+            if (wrapped && !writeTag(-1))
+                return false;
+            lua_settop(L, fn);
+            if (wrapped)
+                out.push_back('(');
+            valueStart = out.size();
+        }
+
+        pushWriterObject();
+        open.push_back(object);
+        calls.push_back({stream.size(), false, object});
+
+        lua_pushvalue(L, fn);
+        lua_pushvalue(L, idx);
+        lua_getref(L, optionsRef);
+        lua_getref(L, writerRef);
+        lua_call(L, 3, 0);
+        lua_settop(L, fn - 1);
+
+        // One table argument is written as `Cat { ... }`
+        if (wrapped && valueStart < out.size() && out[valueStart] == '{')
+            out[valueStart - 1] = ' ';
+        else if (wrapped)
+            out.push_back(')');
+
+        Call call = calls.back();
+        calls.pop_back();
+        open.pop_back();
+
+        const char* name = lua_getclassname(L, idx);
+        if (stream.size() != call.frameBase)
+            return fail(plans->member("serialize") + name + "' left a map or an array open; close it with close()");
+        if (!call.wrote)
+            return fail(plans->member("serialize") + name + "' wrote nothing; write its value with value()");
+        return true;
+    }
+
+    // Makes the writer object serialize functions get, once per encode
+    void pushWriterObject()
+    {
+        if (writerRef != LUA_NOREF)
+            return;
+
+        pushUpvalue(WriterClass);
+        lua_newobject(L, -1);
+        writerData = static_cast<TreeWriterData*>(lua_tonativeobject(L, -1));
+        writerData->writer = this;
+        writerRef = lua_ref(L, -1);
+        lua_pop(L, 1);
+    }
+
+    // Writes the object at `idx` as its named fields, in the order of their plan: the default for a class that implements
+    // the format. Implementing it lets the format hold the private fields too. `selfSerializing` is set when the object's
+    // own serialize function asked for its fields, so it's already in `open`.
+    bool writeFields(int idx, bool selfSerializing = false)
+    {
+        // an object's fields carry no comments, whatever table holds it
+        CommentsOff noComments{itemComments};
+        // `obj:Json:serialize(...)` reaches here without writeOther, which refuses opaque objects
+        if (lua_isopaque(L, idx))
+            return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as " + syntaxName() + ": it's opaque");
+
+        const void* object = lua_topointer(L, idx);
+        if (!selfSerializing && std::find(open.begin(), open.end(), object) != open.end())
+            return fail("an object can't contain itself");
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
+            return fail("tables nest too deeply to write");
+
+        int top = lua_gettop(L);
+        if (!plans->pushPlan(idx))
+            return fail(plans->problem);
+        int plan = lua_gettop(L);
+        int entries = lua_objlen(L, plan) / 2;
+        if (luwon)
+        {
+            open.push_back(object);
+            bool written = writeLuwonFields(idx, plan, entries);
+            open.pop_back();
+            lua_settop(L, top);
+            return written;
+        }
+
+        // A class with a tag is written as `{ "$tag": tag, "fields": { ... } }`, which decoding recognizes it by
+        bool tagged = lua_rawgetfield(L, plan, "tag") == LUA_TSTRING;
+        if (tagged)
+        {
+            size_t length = 0;
+            const char* tag = lua_tolstring(L, -1, &length);
+            open.push_back(nullptr);
+            out.push_back('{');
+            newline();
+            writeString("$tag", 4);
+            out += options.pretty ? ": " : ":";
+            writeString(tag, length);
+            out.push_back(',');
+            newline();
+            writeString("fields", 6);
+            out += options.pretty ? ": " : ":";
+        }
+        lua_settop(L, plan);
+
+        open.push_back(object);
+        out.push_back('{');
+        for (int i = 0; i < entries; i++)
+        {
+            lua_rawgeti(L, plan, 2 * i + 1);
+            int slot = int(lua_tonumber(L, -1));
+            lua_rawgeti(L, plan, 2 * i + 2);
+            int key = lua_gettop(L);
+            lua_getfieldslot(L, idx, slot);
+            bool written = writeEntry(key, key + 1, i == 0);
+            lua_settop(L, plan);
+            if (!written)
+            {
+                open.pop_back();
+                lua_settop(L, top);
+                return false;
+            }
+        }
+        closeWith('}', entries > 0);
+        open.pop_back();
+        if (tagged)
+        {
+            closeWith('}', true);
+            open.pop_back();
+        }
+        lua_settop(L, top);
+        return true;
+    }
+
+    // Writes a bundle's `count` values, which lua_unpackbundle pushed above `base`, as an array on one line
+    bool writeBundle(int base, int count)
+    {
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth))
+        {
+            lua_settop(L, base);
+            return fail("tables nest too deeply to write");
+        }
+
+        openBundles++;
+        out += luwon ? ".(" : "[";
+        for (int i = 1; i <= count; i++)
+        {
+            if (i > 1)
+                out += options.pretty || luwon ? ", " : ",";
+            if (!writeValue(base + i))
+            {
+                problemPath = "[" + std::to_string(i) + "]" + problemPath;
+                lua_settop(L, base);
+                openBundles--;
+                return false;
+            }
+        }
+        out.push_back(luwon ? ')' : ']');
+        lua_settop(L, base);
+        openBundles--;
+        return true;
+    }
+
+    // Whether the object at `idx` is a `collections.Vec` or `collections.VecDeque`
+    bool isSequence(int idx)
+    {
+        for (Upvalue upvalue : {VecClass, VecDequeClass})
+        {
+            pushUpvalue(upvalue);
+            bool sequence = !lua_isnil(L, -1) && lua_classis(L, idx, -1);
+            lua_pop(L, 1);
+            if (sequence)
+                return true;
+        }
+        return false;
+    }
+
+    // Writes the `Vec` or `VecDeque` at `idx` as an array of its items, read through its `__len` and `at`
+    bool writeSequence(int idx)
+    {
+        const void* sequence = lua_topointer(L, idx);
+        if (std::find(open.begin(), open.end(), sequence) != open.end())
+            return fail("a Vec can't contain itself");
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
+            return fail("tables nest too deeply to write");
+
+        luaL_callmeta(L, idx, "__len");
+        int length = int(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, idx, "at");
+        int at = lua_gettop(L);
+
+        open.push_back(sequence);
+        openContainer('[');
+        for (int i = 1; i <= length; i++)
+        {
+            beforeItem(i == 1);
+
+            lua_pushvalue(L, at);
+            lua_pushvalue(L, idx);
+            lua_pushinteger(L, i);
+            lua_call(L, 2, 1);
+            bool written = writeValue(lua_gettop(L));
+            lua_pop(L, 1);
+            if (!written)
+            {
+                open.pop_back();
+                lua_settop(L, at - 1);
+                problemPath = "[" + std::to_string(i) + "]" + problemPath;
+                return false;
+            }
+        }
+        closeContainer(']', length > 0);
+        open.pop_back();
+        lua_settop(L, at - 1);
+        return true;
+    }
+
+    // Whether the table at `idx` is written as an array, and its length when it is: a table whose keys are exactly 1 to
+    // its length, or an empty one whose metatable says it's an array
+    bool isArray(int idx, int& length)
+    {
+        length = lua_objlen(L, idx);
+        if (length == 0)
+        {
+            int top = lua_gettop(L);
+            bool marked = false;
+            if (lua_getmetatable(L, idx))
+            {
+                lua_rawgetfield(L, -1, kArrayField);
+                marked = lua_toboolean(L, -1);
+            }
+            lua_settop(L, top);
+            return marked && isEmpty(idx);
+        }
+
+        int count = 0;
+        for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+        {
+            bool item = lua_type(L, -2) == LUA_TNUMBER && lua_tonumber(L, -2) >= 1 && lua_tonumber(L, -2) <= length &&
+                        lua_tonumber(L, -2) == double(int(lua_tonumber(L, -2)));
+            lua_pop(L, 2);
+            if (!item)
+                return false;
+            count++;
+        }
+        return count == length;
+    }
+
+    bool isEmpty(int idx)
+    {
+        int iter = lua_rawiter(L, idx, 0);
+        if (iter >= 0)
+            lua_pop(L, 2);
+        return iter < 0;
+    }
+
+    bool writeTable(int idx)
+    {
+        const void* table = lua_topointer(L, idx);
+        if (std::find(open.begin(), open.end(), table) != open.end())
+            return fail("a table can't contain itself");
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth))
+            return fail("tables nest too deeply to write");
+        if (!lua_checkstack(L, 4))
+            return fail("tables nest too deeply to write");
+
+        int top = lua_gettop(L);
+        int length = 0;
+        bool array = isArray(idx, length);
+        lua_settop(L, top);
+
+        int saved = itemComments;
+        itemComments = options.comments ? pushItemComments(idx) : 0;
+        open.push_back(table);
+        bool written = array ? writeArray(idx, length) : writeObject(idx);
+        open.pop_back();
+        itemComments = saved;
+        lua_settop(L, top);
+        return written;
+    }
+
+    // Pushes the table of comments of the items of the table at `idx` and returns its index, or returns 0 with nothing
+    // pushed when they have none
+    int pushItemComments(int idx)
+    {
+        bool foreign = false;
+        if (!pushCommentMetatable(L, idx, foreign))
+            return 0;
+        if (lua_rawgetfield(L, -1, "fields") != LUA_TTABLE)
+        {
+            lua_pop(L, 2);
+            return 0;
+        }
+        lua_remove(L, -2);
+        return lua_gettop(L);
+    }
+
+    // Writes the comments above the item whose key is at `key`, and keeps the one after it for after its value. Returns
+    // false for a comment JSONC can't hold.
+    bool writeCommentsAbove(int key)
+    {
+        if (itemComments == 0)
+            return true;
+
+        int top = lua_gettop(L);
+        lua_pushvalue(L, key);
+        if (lua_rawget(L, itemComments) != LUA_TTABLE)
+        {
+            lua_settop(L, top);
+            return true;
+        }
+
+        LuwonComments comments;
+        bool read = readCommentInfo(L, -1, comments);
+        lua_settop(L, top);
+        if (!read)
+            return fail("the comments stored for an item must be { above = { string }?, after = string? }");
+
+        for (const LuwonComment& comment : comments.above)
+        {
+            std::optional<std::string> text = jsoncCommentText(comment.text, !options.pretty);
+            if (!text)
+                return fail("can't write a comment that isn't one whole comment: " + comment.text);
+            out += *text;
+            if (options.pretty)
+                newline();
+        }
+
+        if (comments.after)
+        {
+            std::optional<std::string> text = jsoncCommentText(comments.after->text, !options.pretty);
+            if (!text)
+                return fail("can't write a comment that isn't one whole comment: " + comments.after->text);
+            afterItem = std::move(*text);
+        }
+        return true;
+    }
+
+    // Puts the comment after the item just written after it: right after its value when compact, and after the comma
+    // that follows it when pretty
+    void endItem()
+    {
+        if (afterItem.empty())
+            return;
+        if (options.pretty)
+        {
+            pendingAfter = std::move(afterItem);
+        }
+        else
+        {
+            out += afterItem;
+        }
+        afterItem.clear();
+    }
+
+    void flushAfter()
+    {
+        if (pendingAfter.empty())
+            return;
+        out.push_back(' ');
+        out += pendingAfter;
+        pendingAfter.clear();
+    }
+
+    // Writes the comments above the value at `idx`, a table a text returned, before it
+    bool writeHeader(int idx)
+    {
+        int top = lua_gettop(L);
+        bool foreign = false;
+        if (!lua_istable(L, idx) || !pushCommentMetatable(L, idx, foreign) || lua_rawgetfield(L, -1, "header") != LUA_TTABLE)
+        {
+            lua_settop(L, top);
+            return true;
+        }
+
+        int header = lua_gettop(L);
+        int count = lua_objlen(L, header);
+        for (int i = 1; i <= count; i++)
+        {
+            lua_rawgeti(L, header, i);
+            size_t length = 0;
+            const char* raw = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : "";
+            std::optional<std::string> text = jsoncCommentText(std::string_view(raw, length), !options.pretty);
+            lua_pop(L, 1);
+            if (!text)
+            {
+                lua_settop(L, top);
+                return fail("can't write a comment that isn't one whole comment: " + std::string(raw, length));
+            }
+            out += *text;
+            out.push_back(options.pretty ? '\n' : ' ');
+        }
+        lua_settop(L, top);
+        return true;
+    }
+
+    bool writeArray(int idx, int length)
+    {
+        out.push_back('[');
+        for (int i = 1; i <= length; i++)
+        {
+            beforeItem(i == 1);
+            if (itemComments != 0)
+            {
+                lua_pushinteger(L, i);
+                bool commented = writeCommentsAbove(lua_gettop(L));
+                lua_pop(L, 1);
+                if (!commented)
+                    return false;
+            }
+
+            lua_rawgeti(L, idx, i);
+            bool written = writeValue(lua_gettop(L));
+            lua_pop(L, 1);
+            if (!written)
+            {
+                problemPath = "[" + std::to_string(i) + "]" + problemPath;
+                return false;
+            }
+            endItem();
+        }
+
+        closeWith(']', length > 0);
+        return true;
+    }
+
+    void closeWith(char bracket, bool hadItems)
+    {
+        flushAfter();
+        if (hadItems && options.pretty)
+        {
+            out.push_back('\n');
+            out.append((indentLevel() - 1) * 4, ' ');
+        }
+        out.push_back(bracket);
+    }
+
+    // Writes the key at `idx` with its colon (JSON) or `=` (Luwon), or fails for a key the format can't hold
+    bool writeKey(int idx)
+    {
+        if (luwon)
+            return writeLuwonKey(idx);
+
+        int type = lua_type(L, idx);
+        if (type == LUA_TSTRING)
+        {
+            size_t length = 0;
+            const char* text = lua_tolstring(L, idx, &length);
+            writeString(text, length);
+        }
+        else if (type == LUA_TNUMBER)
+        {
+            out.push_back('"');
+            writeNumber(lua_tonumber(L, idx));
+            out.push_back('"');
+        }
+        else
+        {
+            return fail(std::string("JSON keys are strings, so a ") + lua_typename(L, type) + " key can't be written");
+        }
+
+        out += options.pretty ? ": " : ":";
+        return true;
+    }
+
+    // `.key` or `["key"]` for an error's path
+    std::string describeKey(int idx)
+    {
+        if (lua_type(L, idx) == LUA_TSTRING)
+            return std::string(".") + lua_tostring(L, idx);
+        if (lua_type(L, idx) == LUA_TNUMBER)
+            return "[" + std::string(luaL_tolstring(L, idx, nullptr)) + "]";
+        return "[" + std::string(lua_typename(L, lua_type(L, idx))) + "]";
+    }
+
+    bool writeEntry(int keyidx, int valueidx, bool first)
+    {
+        beforeItem(first);
+        if (!writeCommentsAbove(keyidx))
+            return false;
+
+        if (!writeKey(keyidx) || !writeValue(valueidx))
+        {
+            int top = lua_gettop(L);
+            problemPath = describeKey(keyidx) + problemPath;
+            lua_settop(L, top);
+            return false;
+        }
+        endItem();
+        return true;
+    }
+
+    bool writeObject(int idx)
+    {
+        out.push_back('{');
+        bool first = true;
+
+        if (options.sorted)
+        {
+            if (!writeSortedEntries(idx, first))
+                return false;
+        }
+        else
+        {
+            for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+            {
+                int top = lua_gettop(L);
+                bool written = writeEntry(top - 1, top, first);
+                lua_settop(L, top - 2);
+                if (!written)
+                    return false;
+                first = false;
+            }
+        }
+
+        closeWith('}', !first);
+        return true;
+    }
+
+    // The entries of the table at `idx` in the order of their keys as JSON writes them
+    bool writeSortedEntries(int idx, bool& first)
+    {
+        struct Key
+        {
+            std::string text;
+            int position;
+        };
+
+        std::vector<Key> keys;
+        lua_newtable(L);
+        int keytable = lua_gettop(L);
+        for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+        {
+            lua_pop(L, 1);
+            int position = int(keys.size()) + 1;
+            size_t length = 0;
+            const char* text = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : nullptr;
+            keys.push_back({text ? std::string(text, length) : std::string(), position});
+            lua_rawseti(L, keytable, position);
+        }
+
+        std::stable_sort(
+            keys.begin(),
+            keys.end(),
+            [](const Key& a, const Key& b)
+            {
+                return a.text < b.text;
+            }
+        );
+
+        for (const Key& key : keys)
+        {
+            lua_rawgeti(L, keytable, key.position);
+            lua_pushvalue(L, -1);
+            lua_rawget(L, idx);
+            int top = lua_gettop(L);
+            bool written = writeEntry(top - 1, top, first);
+            lua_settop(L, keytable);
+            if (!written)
+                return false;
+            first = false;
+        }
+
+        lua_settop(L, keytable - 1);
+        return true;
+    }
+
+    // Luwon's key: a name as it is (`name = `), and any other key in brackets (`["a b"] = `, `[1] = `)
+    bool writeLuwonKey(int idx)
+    {
+        int type = lua_type(L, idx);
+        if (type == LUA_TSTRING)
+        {
+            size_t length = 0;
+            const char* text = lua_tolstring(L, idx, &length);
+            auto [found, added] = namedKeys.try_emplace(text, false);
+            if (added)
+                found->second = isLuwonName(std::string_view(text, length));
+            if (found->second)
+            {
+                out.append(text, length);
+                out += " = ";
+                return true;
+            }
+        }
+        else if (type == LUA_TNUMBER)
+        {
+            if (isnan(lua_tonumber(L, idx)))
+                return fail("a table key in Luwon can't be NaN");
+        }
+        else if (type != LUA_TBOOLEAN)
+        {
+            return fail(std::string("a table key in Luwon must be a string, number or boolean, not a ") + lua_typename(L, type));
+        }
+
+        out.push_back('[');
+        if (!writeValue(idx))
+            return false;
+        out += "] = ";
+        return true;
+    }
+
+    // Whether `name` can be written without quotes: an identifier that isn't a keyword
+    static bool isLuwonName(std::string_view name)
+    {
+        if (name.empty() || isdigit((unsigned char)name[0]))
+            return false;
+        for (char c : name)
+        {
+            if (!isalnum((unsigned char)c) && c != '_')
+                return false;
+        }
+        return name.size() > kLongestKeyword || !Lexer::isReserved(std::string(name));
+    }
+
+    // The length of the longest keyword, `function`: a longer name is never one
+    static constexpr size_t kLongestKeyword = 8;
+
+    // Writes the tag at `idx` as the name of a Luwon call. A tag with a namespace is written as its class name, and the
+    // file declares the class with the whole tag as its `__tag`. Fails for a tag that isn't a name or a namespaced name,
+    // and for two tags with one class name.
+    bool writeTag(int idx)
+    {
+        size_t length = 0;
+        const char* tag = lua_tolstring(L, idx, &length);
+        if (isLuwonName(std::string_view(tag, length)))
+        {
+            out.append(tag, length);
+            return true;
+        }
+
+        size_t nameStart = 0;
+        if (!isValidNativeTypeName(tag, length, nameStart))
+            return fail(std::string("'") + tag + "' can't be the name of a Luwon call; use a name like 'Point', or a namespace, '.' and a name");
+
+        std::string name(tag + nameStart, length - nameStart);
+        auto [found, added] = declaredTags.try_emplace(name, tag, length);
+        if (!added && found->second != std::string_view(tag, length))
+            return fail(
+                "two classes in this value are named '" + name + "' ('" + found->second + "' and '" + tag +
+                "'); give one of them a tag with another name"
+            );
+        out += name;
+        return true;
+    }
+
+    // The order Luwon writes a table's keys in after its positional items: numbers, then strings, then booleans
+    struct LuwonKey
+    {
+        int rank;
+        double number;
+        // a string key's bytes, which the stack or the key table keeps alive
+        std::string_view text;
+        bool boolean;
+        // the key's stack slot, or its position in the key table
+        int position;
+
+        bool operator<(const LuwonKey& other) const
+        {
+            if (rank != other.rank)
+                return rank < other.rank;
+            if (rank == 0)
+                return number < other.number;
+            if (rank == 1)
+                return text < other.text;
+            return !boolean && other.boolean;
+        }
+    };
+
+    // The sorted keys of each open Luwon table, reused by the tables written at the same depth. A deque keeps the open
+    // tables' buffers in place while deeper ones are added.
+    std::deque<std::vector<LuwonKey>> keyBuffers;
+
+    // How many keys of a table are sorted with them and their values on the stack. A table with more keeps its keys in a
+    // table instead.
+    static constexpr int kSortedOnStack = 64;
+
+    // Moves the keys kept on the stack above `top`, and the key on top of the stack after them, into a new table at
+    // `top + 1`, dropping their values, and points `keys` at their positions in it. Returns the table's stack index.
+    int moveKeysToTable(int top, std::vector<LuwonKey>& keys)
+    {
+        int current = lua_gettop(L);
+        lua_createtable(L, int(keys.size()) * 2, 0);
+        int keytable = lua_gettop(L);
+        for (size_t i = 0; i < keys.size(); i++)
+        {
+            lua_pushvalue(L, keys[i].position);
+            lua_rawseti(L, keytable, int(i) + 1);
+            keys[i].position = int(i) + 1;
+        }
+        lua_pushvalue(L, current);
+        lua_rawseti(L, keytable, int(keys.size()) + 1);
+        lua_replace(L, top + 1);
+        lua_settop(L, top + 1);
+        return top + 1;
+    }
+
+    // Whether the key at `idx` is one of the positional items, 1 to `length`
+    bool isPositionalKey(int idx, int length)
+    {
+        if (lua_type(L, idx) != LUA_TNUMBER)
+            return false;
+        double number = lua_tonumber(L, idx);
+        return number >= 1 && number <= length && number == double(int(number));
+    }
+
+    // The sort key of the table key at `idx`, kept at `position`
+    LuwonKey keyAt(int idx, int position)
+    {
+        int type = lua_type(L, idx);
+        LuwonKey key{2, 0.0, {}, false, position};
+        if (type == LUA_TNUMBER)
+        {
+            key.rank = 0;
+            key.number = lua_tonumber(L, idx);
+        }
+        else if (type == LUA_TSTRING)
+        {
+            size_t keyLength = 0;
+            const char* text = lua_tolstring(L, idx, &keyLength);
+            key.rank = 1;
+            key.text = std::string_view(text, keyLength);
+        }
+        else if (type == LUA_TBOOLEAN)
+        {
+            key.boolean = lua_toboolean(L, idx);
+        }
+        return key;
+    }
+
+    // A Luwon table: its positional items from 1 up to the first absent one, then its other entries in key order
+    bool writeLuwonTable(int idx)
+    {
+        const void* table = lua_topointer(L, idx);
+        if (std::find(open.begin(), open.end(), table) != open.end())
+            return fail("a table can't contain itself");
+        if (open.size() + openBundles >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 6))
+            return fail("tables nest too deeply to write");
+        if (!options.ignoreComments && carriesComments(L, idx))
+        {
+            hasComments = true;
+            return fail("a table carries comments");
+        }
+
+        open.push_back(table);
+        openContainer('{');
+        int top = lua_gettop(L);
+        int length = 0;
+        for (;; length++)
+        {
+            if (lua_rawgeti(L, idx, length + 1) == LUA_TNIL)
+                break;
+            beforeItem(length == 0);
+            bool written = writeValue(top + 1);
+            lua_settop(L, top);
+            if (!written)
+            {
+                open.pop_back();
+                problemPath = "[" + std::to_string(length + 1) + "]" + problemPath;
+                return false;
+            }
+        }
+        lua_settop(L, top);
+
+        // The other keys are sorted. A table with a few of them keeps them and their values on the stack, and a bigger one
+        // keeps its keys in a table.
+        size_t level = open.size();
+        if (keyBuffers.size() < level)
+            keyBuffers.resize(level);
+        std::vector<LuwonKey>& keys = keyBuffers[level - 1];
+        keys.clear();
+        bool onStack = true;
+        int keytable = 0;
+        for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+        {
+            if (isPositionalKey(-2, length))
+            {
+                lua_pop(L, 2);
+                continue;
+            }
+
+            if (onStack && keys.size() < size_t(kSortedOnStack) && lua_checkstack(L, 4))
+            {
+                keys.push_back(keyAt(lua_gettop(L) - 1, lua_gettop(L) - 1));
+                continue;
+            }
+
+            // the value is read again from the table; its key goes in the key table
+            lua_pop(L, 1);
+            if (onStack)
+                keytable = moveKeysToTable(top, keys);
+            else
+                lua_rawseti(L, keytable, int(keys.size()) + 1);
+            onStack = false;
+            lua_rawgeti(L, keytable, int(keys.size()) + 1);
+            keys.push_back(keyAt(lua_gettop(L), int(keys.size()) + 1));
+            lua_pop(L, 1);
+        }
+        std::stable_sort(keys.begin(), keys.end());
+
+        int sortedTop = lua_gettop(L);
+        bool first = length == 0;
+        for (const LuwonKey& key : keys)
+        {
+            bool written = false;
+            if (onStack)
+            {
+                written = writeEntry(key.position, key.position + 1, first);
+            }
+            else
+            {
+                lua_rawgeti(L, keytable, key.position);
+                lua_pushvalue(L, -1);
+                lua_rawget(L, idx);
+                written = writeEntry(sortedTop + 1, sortedTop + 2, first);
+            }
+            lua_settop(L, sortedTop);
+            if (!written)
+            {
+                open.pop_back();
+                lua_settop(L, top);
+                return false;
+            }
+            first = false;
+        }
+        lua_settop(L, top);
+
+        closeContainer('}', length > 0 || !keys.empty());
+        open.pop_back();
+        return true;
+    }
+
+    // Writes the object at `idx`, whose plan is at `plan`, as Luwon's call to its tag: `Point(1, 2)` when its fields are
+    // its primary constructor's parameters, and `Point { x = 1, y = 2 }` otherwise. One table field is written by name
+    // too, since `Point { ... }` would read as the table of fields. A class whose config sets no tag is written as a table.
+    bool writeLuwonFields(int idx, int plan, int entries)
+    {
+        int top = lua_gettop(L);
+        bool tagged = lua_rawgetfield(L, plan, "tag") == LUA_TSTRING;
+        if (tagged && !writeTag(-1))
+            return false;
+        lua_rawgetfield(L, plan, "positions");
+        int positions = int(lua_tonumber(L, -1));
+        lua_settop(L, top);
+
+        bool positional = tagged && positions == entries && lua_getpositionalcount(L, idx) == entries;
+        if (positional && entries == 1)
+        {
+            lua_rawgeti(L, plan, 1);
+            lua_getfieldslot(L, idx, int(lua_tonumber(L, -1)));
+            positional = !lua_istable(L, -1);
+            lua_settop(L, top);
+        }
+
+        if (positional)
+        {
+            out.push_back('(');
+            for (int i = 0; i < entries; i++)
+            {
+                if (i > 0)
+                    out += ", ";
+                lua_rawgeti(L, plan, 2 * i + 1);
+                lua_getfieldslot(L, idx, int(lua_tonumber(L, -1)));
+                bool written = writeValue(lua_gettop(L));
+                if (!written)
+                {
+                    lua_rawgeti(L, plan, 2 * i + 2);
+                    problemPath = describeKey(lua_gettop(L)) + problemPath;
+                }
+                lua_settop(L, top);
+                if (!written)
+                    return false;
+            }
+            out.push_back(')');
+            return true;
+        }
+
+        if (tagged)
+            out.push_back(' ');
+        openContainer('{');
+        for (int i = 0; i < entries; i++)
+        {
+            lua_rawgeti(L, plan, 2 * i + 1);
+            int slot = int(lua_tonumber(L, -1));
+            lua_rawgeti(L, plan, 2 * i + 2);
+            int key = lua_gettop(L);
+            lua_getfieldslot(L, idx, slot);
+            bool written = writeEntry(key, key + 1, i == 0);
+            lua_settop(L, top);
+            if (!written)
+                return false;
+        }
+        closeContainer('}', entries > 0);
+        return true;
+    }
+
+    // Whether the object at `idx` is a `serialization.Tagged`
+    bool isTagged(int idx)
+    {
+        pushUpvalue(TaggedClass);
+        bool tagged = !lua_isnil(L, -1) && lua_classis(L, idx, -1);
+        lua_pop(L, 1);
+        return tagged;
+    }
+
+    // Writes a `serialization.Tagged` as the call it holds: `name(args...)`, or `name { ... }` for one table argument
+    bool writeTagged(int idx)
+    {
+        int top = lua_gettop(L);
+        lua_getfield(L, idx, "name");
+        lua_getfield(L, idx, "args");
+        bool shaped = lua_type(L, top + 1) == LUA_TSTRING && lua_istable(L, top + 2);
+        if (!shaped)
+        {
+            lua_settop(L, top);
+            return fail("a serialization.Tagged needs a string name and a table of args");
+        }
+        if (!writeTag(top + 1))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+
+        int args = top + 2;
+        int count = lua_objlen(L, args);
+        lua_rawgeti(L, args, 1);
+        bool tableArgument = count == 1 && lua_istable(L, -1);
+        lua_settop(L, args);
+        out.push_back(tableArgument ? ' ' : '(');
+        for (int i = 1; i <= count; i++)
+        {
+            if (i > 1)
+                out += ", ";
+            lua_rawgeti(L, args, i);
+            bool written = writeValue(lua_gettop(L));
+            lua_settop(L, args);
+            if (!written)
+            {
+                problemPath = "(argument " + std::to_string(i) + ")" + problemPath;
+                lua_settop(L, top);
+                return false;
+            }
+        }
+        if (!tableArgument)
+            out.push_back(')');
+        lua_settop(L, top);
+        return true;
+    }
+};
+
+static bool optionalFlag(lua_State* L, int options, const char* name)
+{
+    lua_getfield(L, options, name);
+    bool set = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return set;
+}
+
+// The writer of the `serialization.TreeWriter` at `idx`, or raises once its encode has ended
+static TreeWriter* checkWriter(lua_State* L, int idx = 1)
+{
+    TreeWriterData* data = static_cast<TreeWriterData*>(luaL_checknativeobject(L, idx, kNamespace, "TreeWriter"));
+    if (!data->writer)
+        luaL_error(L, "this writer is finished; a serialize function can only write while it runs");
+    return data->writer;
+}
+
+// Raises the problem `writer` stopped on
+static l_noret raiseProblem(lua_State* L, TreeWriter* writer)
+{
+    if (writer->problemPath.empty())
+        lua_pushstring(L, writer->problem.c_str());
+    else
+        lua_pushfstring(L, "%s (at value%s)", writer->problem.c_str(), writer->problemPath.c_str());
+    writer->problem.clear();
+    writer->problemPath.clear();
+    lua_error(L);
+}
+
+static int writerValue(lua_State* L)
+{
+    TreeWriter* writer = checkWriter(L);
+    luaL_checkany(L, 2);
+    if (!writer->streamValue(2))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerMap(lua_State* L)
+{
+    TreeWriter* writer = checkWriter(L);
+    if (!writer->streamOpen(true))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerArray(lua_State* L)
+{
+    TreeWriter* writer = checkWriter(L);
+    if (!writer->streamOpen(false))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerKey(lua_State* L)
+{
+    TreeWriter* writer = checkWriter(L);
+    luaL_checkany(L, 2);
+    if (!writer->streamKey(2))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerEntry(lua_State* L)
+{
+    TreeWriter* writer = checkWriter(L);
+    luaL_checkany(L, 2);
+    if (!writer->streamKey(2) || !writer->streamValue(3))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+static int writerClose(lua_State* L)
+{
+    TreeWriter* writer = checkWriter(L);
+    if (!writer->streamClose())
+        raiseProblem(L, writer);
+    return 0;
+}
+
+} // namespace
+
+int codecSerializeFields(lua_State* L)
+{
+    // (self, options, out)
+    luaL_checktype(L, 1, LUA_TOBJECT);
+    TreeWriter* writer = checkWriter(L, 3);
+    if (!writer->streamFields(1))
+        raiseProblem(L, writer);
+    return 0;
+}
+
+void pushTreeWriterClass(lua_State* L, int writertrait)
+{
+    const lua_ClassMember members[] = {
+        {"value", LUA_CLASSMEMBER_METHOD},
+        {"map", LUA_CLASSMEMBER_METHOD},
+        {"array", LUA_CLASSMEMBER_METHOD},
+        {"key", LUA_CLASSMEMBER_METHOD},
+        {"entry", LUA_CLASSMEMBER_METHOD},
+        {"close", LUA_CLASSMEMBER_METHOD},
+    };
+
+    lua_pushcfunction(L, writerValue, "value");
+    lua_pushcfunction(L, writerMap, "map");
+    lua_pushcfunction(L, writerArray, "array");
+    lua_pushcfunction(L, writerKey, "key");
+    lua_pushcfunction(L, writerEntry, "entry");
+    lua_pushcfunction(L, writerClose, "close");
+    lua_newclass(L, kNamespace, "TreeWriter", members, int(sizeof(members) / sizeof(members[0])), sizeof(TreeWriterData));
+
+    lua_pushvalue(L, writertrait);
+    lua_implementtraits(L, -2, 1);
+}
+
+TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const WriteOptions& options)
+{
+    TreeWriteResult result;
+    TreeWriter writer(L, options, optionsidx);
+    if (options.statement)
+        writer.out = "return ";
+    bool header = !options.comments || writer.writeHeader(lua_absindex(L, valueidx));
+    if (header && writer.writeValue(lua_absindex(L, valueidx)))
+    {
+        if (options.statement)
+            writer.out.push_back('\n');
+        if (options.statement && !writer.declaredTags.empty())
+            writer.out.insert(0, luwonTagDeclarations(writer.declaredTags));
+        result.text = std::move(writer.out);
+        result.declaredTags = std::move(writer.declaredTags);
+        return result;
+    }
+
+    result.hasComments = writer.hasComments;
+    result.problem = writer.problem;
+    if (!writer.problemPath.empty())
+        result.problem += " (at value" + writer.problemPath + ")";
+    return result;
+}
+
+// Encodes the value at 1 with the options at 2 as JSON, writing the comments tables carry when `comments` is set
+static int encodeJson(lua_State* L, bool comments)
+{
+    luaL_checkany(L, 1);
+    WriteOptions options;
+    options.comments = comments;
+    if (lua_isnoneornil(L, 2))
+    {
+        lua_settop(L, 1);
+        lua_newtable(L);
+    }
+    else
+    {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        options.pretty = optionalFlag(L, 2, "pretty");
+        options.sorted = optionalFlag(L, 2, "sorted");
+    }
+    lua_settop(L, 2);
+
+    std::string problem;
+    {
+        TreeWriteResult written = writeTree(L, 1, 2, options);
+        if (written.problem.empty())
+        {
+            lua_pushlstring(L, written.text.data(), written.text.size());
+            return 1;
+        }
+        problem = std::move(written.problem);
+    }
+
+    lua_pushlstring(L, problem.data(), problem.size());
+    lua_error(L);
+}
+
+std::string luwonTagDeclarations(const std::map<std::string, std::string>& tags)
+{
+    std::string text;
+    for (const auto& [name, tag] : tags)
+        text += "declare class " + name + " implements serialization.Luwon\n    static __tag = \"" + tag + "\"\nend\n\n";
+    return text;
+}
+
+int jsonEncode(lua_State* L)
+{
+    return encodeJson(L, /* comments= */ false);
+}
+
+int jsoncEncode(lua_State* L)
+{
+    return encodeJson(L, /* comments= */ true);
+}
+
+} // namespace Serialization
+} // namespace Luau
