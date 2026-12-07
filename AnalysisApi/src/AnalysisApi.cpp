@@ -15,6 +15,7 @@
 #include "Luau/ToString.h"
 
 #include "lua.h"
+#include "luacode.h"
 
 #include <algorithm>
 #include <exception>
@@ -70,21 +71,152 @@ struct RegisteredFiles : VfsFiles
     }
 };
 
+// The extensions of a module's file, which a registered module's path leaves out: `luwu_CompileOptions::language` says
+// which one it has
+static const char* const kModuleExtensions[] = {".luwu", ".luau", ".lua"}; // by lua_Language
+
+static bool hasModuleExtension(std::string_view path)
+{
+    for (std::string_view extension : kModuleExtensions)
+    {
+        if (path.size() > extension.size() && path.substr(path.size() - extension.size()) == extension)
+            return true;
+    }
+    return false;
+}
+
+// The module path of a module's file: its path without the extension
+static std::string withoutModuleExtension(const std::string& name)
+{
+    for (std::string_view extension : kModuleExtensions)
+    {
+        if (name.size() > extension.size() && name.compare(name.size() - extension.size(), extension.size(), extension) == 0)
+            return name.substr(0, name.size() - extension.size());
+    }
+    return name;
+}
+
+// A require that found no module
+struct MissingRequire
+{
+    Luau::Location location;
+    std::string require;
+    // The module path the require names (absolute, no extension), or nullopt when it names none (an unknown alias)
+    std::optional<std::string> path;
+};
+
 // Resolves requires through a host's Lua function when it has one, and by the Luau require-by-string rules otherwise
 struct LuaFileResolver : CliFileResolver
 {
     lua_State* L = nullptr;
     int ref = LUA_NOREF;
 
+    const RegisteredFiles* registered = nullptr;
+    const CliConfigResolver* configs = nullptr;
+
     // Each requirer's failed requires, kept across checks: a module checked once isn't traced again until it changes
     std::unordered_map<Luau::ModuleName, std::vector<ResolveFailure>> failures;
+
+    // Each requirer's requires that found no module, kept across checks for the same reason
+    std::unordered_map<Luau::ModuleName, std::vector<MissingRequire>> missing;
 
     std::optional<Luau::ModuleInfo> resolveModule(const Luau::ModuleInfo* context, Luau::AstExpr* node, const Luau::TypeCheckLimits& limits)
         override
     {
+        std::optional<Luau::ModuleInfo> resolved;
         if (L && ref != LUA_NOREF)
-            return resolveWithLua(context, node);
-        return CliFileResolver::resolveModule(context, node, limits);
+            resolved = resolveWithLua(context, node);
+        else
+            resolved = CliFileResolver::resolveModule(context, node, limits);
+
+        recordMissing(context, node, resolved);
+        return resolved;
+    }
+
+    // A registered module is shown by the path it was registered under, without the extension its language gives it
+    std::string getHumanReadableModuleName(const Luau::ModuleName& name) const override
+    {
+        std::string shown = CliFileResolver::getHumanReadableModuleName(name);
+        if (registered && registered->registered.count(name))
+            return withoutModuleExtension(shown);
+        return shown;
+    }
+
+    void recordMissing(const Luau::ModuleInfo* context, Luau::AstExpr* node, const std::optional<Luau::ModuleInfo>& resolved)
+    {
+        Luau::AstExprConstantString* expr = node->as<Luau::AstExprConstantString>();
+        if (!context || !expr)
+            return;
+
+        std::vector<MissingRequire>& entries = missing[context->name];
+        entries.erase(
+            std::remove_if(
+                entries.begin(),
+                entries.end(),
+                [&](const MissingRequire& entry)
+                {
+                    return entry.location == expr->location;
+                }
+            ),
+            entries.end()
+        );
+
+        bool found = resolved && files->isFile(resolved->name);
+        if (found)
+            return;
+
+        std::string require(expr->value.data, expr->value.size);
+        std::optional<std::string> path = resolved ? withoutModuleExtension(resolved->name) : expectedPath(context->name, require);
+        entries.push_back({expr->location, std::move(require), std::move(path)});
+    }
+
+    // The absolute module path a require names by the require-by-string rules: relative to the requirer, or to an alias
+    // from its config. nullopt when it names none.
+    std::optional<std::string> expectedPath(const Luau::ModuleName& requirer, const std::string& require) const
+    {
+        std::optional<std::string> directory = getParentPath(requirer);
+        if (!directory)
+            return std::nullopt;
+
+        // `init` modules stand for their directory, so their siblings are one level up
+        std::string requirerModule = withoutModuleExtension(requirer);
+        bool isInit = requirerModule.size() >= 5 && requirerModule.compare(requirerModule.size() - 5, 5, "/init") == 0;
+        std::string self = isInit ? *directory : requirerModule;
+
+        bool relative = require.rfind("./", 0) == 0 || require.rfind("../", 0) == 0;
+        if (relative)
+        {
+            std::optional<std::string> base = isInit ? getParentPath(*directory) : directory;
+            return base ? std::optional(normalizePath(joinPaths(*base, require))) : std::nullopt;
+        }
+
+        if (require.empty() || require[0] != '@' || !configs)
+            return std::nullopt;
+
+        size_t slash = require.find('/');
+        std::string alias = require.substr(1, slash == std::string::npos ? std::string::npos : slash - 1);
+        std::string rest = slash == std::string::npos ? "" : require.substr(slash + 1);
+        for (char& c : alias)
+            c = char(tolower(c));
+
+        std::string target;
+        if (alias == "self")
+        {
+            target = self;
+        }
+        else
+        {
+            const Luau::Config& config = configs->getConfig(requirer, Luau::TypeCheckLimits{});
+            const Luau::Config::AliasInfo* info = config.aliases.find(alias);
+            if (!info)
+                return std::nullopt;
+
+            std::optional<std::string> configDirectory = getParentPath(std::string(info->configLocation));
+            bool absolute = isAbsolutePath(info->value);
+            target = absolute || !configDirectory ? info->value : joinPaths(*configDirectory, info->value);
+        }
+
+        return normalizePath(rest.empty() ? target : joinPaths(target, rest));
     }
 
     std::optional<Luau::ModuleInfo> resolveWithLua(const Luau::ModuleInfo* context, Luau::AstExpr* node)
@@ -157,6 +289,15 @@ struct LuaFileResolver : CliFileResolver
         }
         return nullptr;
     }
+};
+
+// A require of the last analysis that found no module, with the strings luwu_MissingModule points into
+struct MissingModule
+{
+    std::string requirer;
+    std::string require;
+    std::optional<std::string> path;
+    Luau::Location location;
 };
 
 // One autocomplete suggestion, with the strings luwu_Completion points into
@@ -232,6 +373,7 @@ struct luwu_Analysis
 
     std::vector<AnalyzeDiagnostic> diagnostics;
     std::string legend;
+    std::vector<MissingModule> missingModules;
 
     // The modules whose last check kept their types, which queries read
     std::unordered_set<Luau::ModuleName> typedModules;
@@ -244,6 +386,8 @@ struct luwu_Analysis
         : frontend(Luau::SolverMode::New, &fileResolver, &configResolver, frontendOptions())
     {
         fileResolver.files = &files;
+        fileResolver.registered = &files;
+        fileResolver.configs = &configResolver;
         configResolver.files = &files;
         Luau::registerBuiltinGlobals(frontend, frontend.globals);
     }
@@ -358,8 +502,9 @@ struct luwu_Analysis
         freezeGlobals();
         diagnostics.clear();
         legend.clear();
+        missingModules.clear();
 
-        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        Luau::ModuleName name = moduleNameOf(path);
         try
         {
             frontend.queueModuleCheck(name);
@@ -372,7 +517,60 @@ struct luwu_Analysis
         }
 
         collectDiagnostics(name);
+        collectMissingModules(name);
         return 0;
+    }
+
+    // The requires that found no module in `name` and the modules it requires
+    void collectMissingModules(const Luau::ModuleName& name)
+    {
+        std::vector<Luau::ModuleName> pending{name};
+        std::unordered_set<Luau::ModuleName> visited{name};
+        while (!pending.empty())
+        {
+            Luau::ModuleName current = std::move(pending.back());
+            pending.pop_back();
+            addMissingModules(current);
+
+            auto node = frontend.sourceNodes.find(current);
+            if (node == frontend.sourceNodes.end())
+                continue;
+
+            for (const Luau::ModuleName& required : node->second->requireSet)
+            {
+                if (visited.insert(required).second)
+                    pending.push_back(required);
+            }
+        }
+    }
+
+    void addMissingModules(const Luau::ModuleName& requirer)
+    {
+        auto it = fileResolver.missing.find(requirer);
+        if (it == fileResolver.missing.end())
+            return;
+
+        // In the order they're written
+        std::vector<MissingRequire> entries = it->second;
+        std::sort(
+            entries.begin(),
+            entries.end(),
+            [](const MissingRequire& a, const MissingRequire& b)
+            {
+                return a.location.begin < b.location.begin;
+            }
+        );
+
+        for (const MissingRequire& entry : entries)
+        {
+            MissingModule module;
+            module.requirer = fileResolver.getHumanReadableModuleName(requirer);
+            module.require = entry.require;
+            if (entry.path)
+                module.path = fileResolver.CliFileResolver::getHumanReadableModuleName(*entry.path);
+            module.location = entry.location;
+            missingModules.push_back(std::move(module));
+        }
     }
 
     int setRegisteredOnly(bool registeredOnly)
@@ -392,11 +590,65 @@ struct luwu_Analysis
             files.registered.erase(name);
     }
 
-    void registerModule(const std::string& path, const char* source, size_t length)
+    int registerModule(const std::string& path, const char* source, size_t length, const luwu_CompileOptions* options)
+    {
+        if (hasModuleExtension(path))
+            return fail(Luau::format("Register '%s' by its module path, without the extension: its options give its language", path.c_str()));
+
+        int language = options ? options->language : LUA_LANGUAGE_LUWU;
+        bool knownLanguage = language == LUA_LANGUAGE_LUWU || language == LUA_LANGUAGE_LUAU || language == LUA_LANGUAGE_LUA;
+        if (!knownLanguage)
+            return fail(Luau::format("Register '%s' with a lua_Language, not %d", path.c_str(), language));
+
+        // A module has one file: registering it again replaces the one registered before, whatever its language
+        std::string modulePath = fileResolver.moduleNameForPath(path);
+        for (const char* extension : kModuleExtensions)
+        {
+            Luau::ModuleName name = modulePath + extension;
+            if (files.registered.erase(name))
+                forgetModule(name);
+        }
+
+        if (source)
+        {
+            Luau::ModuleName name = modulePath + kModuleExtensions[language];
+            registerFile(name, source, length);
+            forgetModule(name);
+        }
+
+        // Modules whose requires found nothing at this path find it now
+        for (const auto& [requirer, entries] : fileResolver.missing)
+        {
+            for (const MissingRequire& entry : entries)
+            {
+                if (entry.path == modulePath)
+                    frontend.markDirty(requirer);
+            }
+        }
+        return 0;
+    }
+
+    // Marks `name` and its dependents for checking again, and drops what its requires found last time
+    void forgetModule(const Luau::ModuleName& name)
+    {
+        frontend.markDirty(name);
+        fileResolver.missing.erase(name);
+        fileResolver.failures.erase(name);
+    }
+
+    // The module `path` names: a registered module's path has no extension, and a file's has one
+    Luau::ModuleName moduleNameOf(const std::string& path) const
     {
         Luau::ModuleName name = fileResolver.moduleNameForPath(path);
-        registerFile(name, source, length);
-        frontend.markDirty(name);
+        if (hasModuleExtension(name))
+            return name;
+
+        for (const char* extension : kModuleExtensions)
+        {
+            if (files.isFile(name + extension))
+                return name + extension;
+        }
+        return name;
     }
 
     int registerConfig(const std::string& path, const char* source, size_t length)
@@ -490,7 +742,7 @@ struct luwu_Analysis
 
     const char* typeAt(const std::string& path, Luau::Position position)
     {
-        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        Luau::ModuleName name = moduleNameOf(path);
         Luau::ModulePtr module = typedModule(name);
         const Luau::SourceModule& source = *frontend.getSourceModule(name);
 
@@ -506,7 +758,7 @@ struct luwu_Analysis
     {
         completions.clear();
 
-        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        Luau::ModuleName name = moduleNameOf(path);
         typedModule(name);
 
         auto noStringCompletions = [](std::string, std::optional<const Luau::ExternType*>, std::optional<std::string>)
@@ -624,14 +876,19 @@ int luwu_analysis_registeredonly(luwu_Analysis* analysis, int registeredonly)
     );
 }
 
-void luwu_analysis_registermodule(luwu_Analysis* analysis, const char* path, const char* source, size_t length)
+int luwu_analysis_registermodule(
+    luwu_Analysis* analysis,
+    const char* path,
+    const char* source,
+    size_t length,
+    const luwu_CompileOptions* options
+)
 {
-    guarded(
+    return guarded(
         analysis,
         [&]
         {
-            analysis->registerModule(path, source, length);
-            return 0;
+            return analysis->registerModule(path, source, length, options);
         }
     );
 }
@@ -729,6 +986,25 @@ int luwu_analysis_completemodule(luwu_Analysis* analysis, const char* path, int 
             return analysis->complete(path, Luau::Position(unsigned(line), unsigned(column)));
         }
     );
+}
+
+size_t luwu_analysis_missingmodulecount(luwu_Analysis* analysis)
+{
+    return analysis->missingModules.size();
+}
+
+int luwu_analysis_getmissingmodule(luwu_Analysis* analysis, size_t index, luwu_MissingModule* out)
+{
+    if (index >= analysis->missingModules.size())
+        return 1;
+
+    const MissingModule& module = analysis->missingModules[index];
+    out->requirer = module.requirer.c_str();
+    out->require = module.require.c_str();
+    out->path = module.path ? module.path->c_str() : nullptr;
+    out->line = int(module.location.begin.line);
+    out->column = int(module.location.begin.column);
+    return 0;
 }
 
 size_t luwu_analysis_completioncount(luwu_Analysis* analysis)

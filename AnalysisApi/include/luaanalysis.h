@@ -15,6 +15,7 @@
 #endif
 
 typedef struct lua_State lua_State;
+typedef struct luwu_CompileOptions luwu_CompileOptions;
 
 // A checker: the globals it checks against, its require resolver and every module it has checked. Modules are cached
 // across checks, so a second check of an unchanged project is cheap.
@@ -75,9 +76,18 @@ LUAANALYSIS_API void luwu_analysis_setresolver(luwu_Analysis* analysis, lua_Stat
 LUAANALYSIS_API int luwu_analysis_registeredonly(luwu_Analysis* analysis, int registeredonly);
 
 // Registers `source` as the module at `path`, in place of any file there: an editor's unsaved buffer, or a module that
-// exists only in memory. A NULL source removes the module. The module and every module that requires it are checked
-// again on their next check or query.
-LUAANALYSIS_API void luwu_analysis_registermodule(luwu_Analysis* analysis, const char* path, const char* source, size_t length);
+// exists only in memory. `path` is a module path like a require's, without the file's extension (`src/main`, or
+// `src/util/init` for a folder's module). `options->language` says whether it's a Luwu, Luau or Lua module; NULL options
+// mean Luwu, as in luwu_compile. A NULL source removes the module. The module, every module that requires it and every
+// module whose require found nothing at this path are checked again on their next analysis or query. Returns 0, or
+// nonzero when `path` has an extension or the language is unknown.
+LUAANALYSIS_API int luwu_analysis_registermodule(
+    luwu_Analysis* analysis,
+    const char* path,
+    const char* source,
+    size_t length,
+    const luwu_CompileOptions* options
+);
 
 // Registers `source` as the config file at `path`, which names a `.luaurc` or `.config.luau`, in place of any file
 // there. It applies to the modules under its directory as a file there would: their mode, lints and require aliases.
@@ -93,6 +103,27 @@ LUAANALYSIS_API size_t luwu_analysis_diagnosticcount(luwu_Analysis* analysis);
 // Fills `out` with diagnostic `index` of the last analysis, in the order luwu-analyze prints them. Returns 0, or nonzero
 // when the index is out of range. The strings are valid until the next analysis or load.
 LUAANALYSIS_API int luwu_analysis_getdiagnostic(luwu_Analysis* analysis, size_t index, luwu_Diagnostic* out);
+
+// A require in the last analysis that found no module: in the analyzed module, or in a module it requires
+typedef struct luwu_MissingModule
+{
+    // The module with the require
+    const char* requirer;
+    // The string passed to require
+    const char* require;
+    // The module path the require names, to register or create, or NULL when it names none (an unknown alias)
+    const char* path;
+
+    // Zero-based, of the require's string
+    int line;
+    int column;
+} luwu_MissingModule;
+
+LUAANALYSIS_API size_t luwu_analysis_missingmodulecount(luwu_Analysis* analysis);
+
+// Fills `out` with missing module `index` of the last analysis. Returns 0, or nonzero when the index is out of range.
+// The strings are valid until the next analysis.
+LUAANALYSIS_API int luwu_analysis_getmissingmodule(luwu_Analysis* analysis, size_t index, luwu_MissingModule* out);
 
 // The legend for the path notation the last analysis's type mismatches use, to print after them, or NULL when they
 // use none. Valid until the next analysis.
