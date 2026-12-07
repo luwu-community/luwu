@@ -61,7 +61,7 @@ LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuauCyclicRequireTypeInference)
 LUAU_FASTFLAG(DebugLuwuUserDefinedRefinements)
 // Luwu literal types: `literal<B>` in parameter and local annotations, and `V<literal<B>>` validators (in progress)
-LUAU_FASTFLAGVARIABLE(LuwuLiteralTypes)
+LUAU_FASTFLAGVARIABLE(DebugLuwuLiteralTypes)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 
@@ -402,7 +402,7 @@ static AstTypeReference* findLiteralReference(const Scope& scope, AstType* annot
 
 std::optional<ConstraintGenerator::ResolvedLiteral> ConstraintGenerator::literalOfType(TypeId ty)
 {
-    if (!FFlag::LuwuLiteralTypes)
+    if (!FFlag::DebugLuwuLiteralTypes)
         return std::nullopt;
 
     ty = follow(ty);
@@ -4389,7 +4389,7 @@ ConstraintGenerator::ResolvedAnnotation ConstraintGenerator::resolveLocalAnnotat
         return *resolved;
 
     polarity = Polarity::Positive;
-    if (FFlag::LuwuLiteralTypes)
+    if (FFlag::DebugLuwuLiteralTypes)
         return resolveLiteralCheckAnnotation(scope, local->annotation, /* inTypeArguments */ false, /* replaceErrorWithFresh */ false);
     return ResolvedAnnotation{resolveType(scope, local->annotation, /* inTypeArguments */ false), std::nullopt};
 }
@@ -5893,7 +5893,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatTypeAlias* 
     // Luwu literal types: `type Alias = V<literal<B>>` (or `literal<B>`, or a union with one of those as a member) names a
     // literal annotation
     TypeId ty = nullptr;
-    if (FFlag::LuwuLiteralTypes && hasLiteralMember(*defnScope, alias->type))
+    if (FFlag::DebugLuwuLiteralTypes && hasLiteralMember(*defnScope, alias->type))
     {
         polarity = Polarity::Positive;
         ty = resolveLiteralAliasBody(defnScope, alias->type);
@@ -9576,7 +9576,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
     if (fn->vararg)
     {
         // Luwu literal types: also an alias of one, which only resolving it tells apart, so any `...: T` goes this way
-        AstType* variadicAnnotation = FFlag::LuwuLiteralTypes ? variadicParameterAnnotation(fn->varargAnnotation) : nullptr;
+        AstType* variadicAnnotation = FFlag::DebugLuwuLiteralTypes ? variadicParameterAnnotation(fn->varargAnnotation) : nullptr;
         if (variadicAnnotation)
         {
             // The polarity resolveTypePack gives the variadic annotation below
@@ -10488,7 +10488,7 @@ TypeId ConstraintGenerator::resolveTableType(const ScopePtr& scope, AstType* ty,
         polarity = polarityOfAccess(prop.access, p);
 
         TypeId propTy;
-        if (FFlag::LuwuLiteralTypes)
+        if (FFlag::DebugLuwuLiteralTypes)
         {
             ResolvedAnnotation resolved = resolveLiteralCheckAnnotation(scope, prop.type, inTypeArguments, /* replaceErrorWithFresh */ false);
             propTy = resolved.type;
@@ -10615,7 +10615,7 @@ TypeId ConstraintGenerator::resolveFunctionType(
     std::vector<FunctionType::LiteralParameter> literalParameters;
     TypePackId argTypes = nullptr;
     // Luwu literal types: a parameter annotated as one, or as an alias of one, which only resolving it tells apart
-    if (FFlag::LuwuLiteralTypes)
+    if (FFlag::DebugLuwuLiteralTypes)
         argTypes = resolveParameterAnnotations(signatureScope, fn->argTypes, literalParameters, inTypeArguments, replaceErrorWithFresh);
     else
         argTypes = resolveTypePack_(signatureScope, &tempArgTypes, inTypeArguments, replaceErrorWithFresh);

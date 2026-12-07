@@ -24,7 +24,7 @@ LUAU_FASTINT(LuwuTypeFunctionTimeLimitMs)
 LUAU_FASTINT(LuwuTypeFunctionMemoryLimitMb)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuTraits)
-LUAU_FASTFLAG(LuwuLiteralTypes)
+LUAU_FASTFLAG(DebugLuwuLiteralTypes)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauUdtfReuseTypeUserdatas)
 
@@ -4409,7 +4409,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "an_error_inside_a_type_functions_argument_is
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_run_the_validator_on_each_argument")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 type function ShortFlag(alias: type): type
@@ -4448,7 +4448,7 @@ aliases(s)
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_rejected_by_never")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 type function NoDashes(s: type): type
@@ -4480,7 +4480,7 @@ generic(1, "n-o")
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_on_class_methods")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
 
     CheckResult result = check(R"(
@@ -4509,7 +4509,7 @@ local bad = Flag("verbose"):alias("--verbose")
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_locals_keep_the_literal")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalTypes{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalTypes{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 local a: literal<string> = "a"
@@ -4530,7 +4530,7 @@ local wrong: "b" = a
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_generics_infer_the_literal")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalTypes{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalTypes{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 type Symbol<S> = { name: S }
@@ -4560,7 +4560,7 @@ name(s)
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_outside_parameters_locals_and_fields")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalTypes{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalTypes{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 local function ret(): literal<string> return "a" end
@@ -4579,7 +4579,7 @@ local function many(): { literal<string> } return {} end
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_through_type_aliases")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalTypes{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalTypes{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 type function NoDashes(alias: type): type
@@ -4617,7 +4617,7 @@ fn("-x")
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_in_primary_constructors")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalTypes{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalTypes{FFlag::DebugLuwuLiteralTypes, true};
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
 
     CheckResult result = check(R"(
@@ -4650,7 +4650,7 @@ Tagged(s)
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_forward")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalTypes{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalTypes{FFlag::DebugLuwuLiteralTypes, true};
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
 
     CheckResult result = check(R"(
@@ -4695,7 +4695,7 @@ return { same = same, bare = bare, other = other, plainString = plainString }
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_casts_pass_as_literals")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalTypes{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalTypes{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 type function NoDashes(alias: type): type
@@ -4738,7 +4738,7 @@ local x: Id<Nope> = 1
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_yield_to_a_type_named_literal")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 type literal<T> = T
@@ -4759,7 +4759,7 @@ f(s)
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_need_a_type_with_literals")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 type function Id(s: type): type
@@ -4779,7 +4779,7 @@ local function numbers(n: Id<literal<number>>) end
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_validators_from_another_module")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
 
     fileResolver.source["game/A"] = R"(
@@ -4821,7 +4821,7 @@ A.from_hex("ff")
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_can_be_optional")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
     // A literal argument for a generic stays a singleton type (`B` is `"b"`)
     ScopedFastFlag removePrimitiveTypeConstraint{FFlag::LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier, true};
 
@@ -4860,7 +4860,7 @@ flag("--verbose")
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_validator_verdicts_are_reported_at_each_literal")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(R"(
 type function Short(s: type): type
@@ -4888,7 +4888,7 @@ flag("--verbose")
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_parameters_in_nonstrict_files")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
 
     CheckResult result = check(Mode::Nonstrict, R"(
 local function name<N>(n: literal<N>) end
@@ -4917,7 +4917,7 @@ end
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_fields_are_checked_where_values_flow_in")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
     // `rule(raw)`'s read/write mismatch for `padding`
     ScopedFastFlag missingPropertiesAsNil{FFlag::LuauSubtypingMissingPropertiesAsNil, true};
 
@@ -4980,7 +4980,7 @@ rule(raw)
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_fields_from_another_module")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
 
     fileResolver.source["game/A"] = std::string(kLengthValidator) + R"(
 export type CssLength = Length<literal<string>>
@@ -5012,7 +5012,7 @@ local l: A.CssLength = "z!"
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_union_members")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
 
     CheckResult result = check(std::string(kLengthValidator) + R"(
@@ -5052,7 +5052,7 @@ type Two = { x: CssLength | Length<literal<string>> }
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_union_aliases")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
 
     fileResolver.source["game/A"] = std::string(kLengthValidator) + R"(
@@ -5098,7 +5098,7 @@ type Bad = A.CssLength | Length<literal<string>>
 TEST_CASE_FIXTURE(BuiltinsFixture, "literal_fields_of_a_record_in_a_union")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
 
     CheckResult result = check(std::string(kLengthValidator) + R"(
@@ -5127,7 +5127,7 @@ rule({ padding = "3rx!" })
 TEST_CASE_FIXTURE(BuiltinsFixture, "typing_literal_fields")
 {
     ScopedFastFlag newSolver{FFlag::DebugLuauForceOldSolver, false};
-    ScopedFastFlag literalParameters{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalParameters{FFlag::DebugLuwuLiteralTypes, true};
 
     std::string before = std::string(kLengthValidator) + "type Props = { padding: Length<literal<string>>? }\nlocal function rule(_p: Props) end\n";
     const char* after = "\nlocal unrelated = 1\nprint(unrelated + 1)\n";

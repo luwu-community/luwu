@@ -82,7 +82,6 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuGenericNominals", FlagPreset::New},
     {"LuwuIfLocal", FlagPreset::New},
     {"LuwuInLuwuDocs", FlagPreset::New},
-    {"LuwuLiteralTypes", FlagPreset::New},
     {"LuwuNoinlineAttribute", FlagPreset::New},
     {"LuwuOctalLiterals", FlagPreset::New},
     {"LuwuStringExtensions", FlagPreset::New},
@@ -93,6 +92,7 @@ const FlagPresetEntry kEntries[] = {
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
+    {"DebugLuwuLiteralTypes", FlagPreset::WorkInProgress},
     {"DebugLuwuMatchExpressions", FlagPreset::WorkInProgress},
     {"DebugLuwuOkOperators", FlagPreset::WorkInProgress},
     {"DebugLuwuPoperators", FlagPreset::WorkInProgress},
