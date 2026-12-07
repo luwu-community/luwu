@@ -484,4 +484,61 @@ expectfail("frozen", "readonly", function()
     serialization.Json = nil
 end)
 
+-- Jsonc keeps comments: the ones on lines of their own above an item, and the one after it on its line
+local commented = Jsonc.decode([[
+// the project
+{
+    // how many
+    "threads": 4, // per core
+    "list": [
+        1, // first
+        // second
+        2
+    ],
+    /* block */ "name": "x"
+}
+]])
+assert(Jsonc.comments(commented, "threads").above[1] == "// how many" and Jsonc.comments(commented, "threads").after == "// per core")
+assert(Jsonc.comments(commented.list, 1).after == "// first" and Jsonc.comments(commented.list, 2).above[1] == "// second")
+assert(Jsonc.comments(commented, "name").above[1] == "/* block */" and Jsonc.comments(commented, "missing") == nil)
+assert(not pcall(function() return Json.comments end))
+-- `comments` and `setcomments` come from the Commented trait, which Jsonc and Luwon need
+assert(Jsonc.comments == serialization.Luwon.comments and Jsonc.setcomments == serialization.Luwon.setcomments)
+assert(not pcall(function() return serialization.Commented.comments end))
+
+-- and writes them back, edited
+commented.threads = 8
+Jsonc.setcomments(commented, "threads", { above = { "how many workers" }, after = "at most 64" })
+local pretty = Jsonc.encode(commented, { pretty = true, sorted = true })
+assert(pretty == [[// the project
+{
+    "list": [
+        1, // first
+        // second
+        2
+    ],
+    /* block */
+    "name": "x",
+    // how many workers
+    "threads": 8 // at most 64
+}]], pretty)
+local again = Jsonc.decode(pretty)
+assert(again.threads == 8 and Jsonc.comments(again, "threads").after == "// at most 64")
+local compact = Jsonc.encode({ a = commented.list })
+assert(compact == '{"a":[1/* first */,/* second */2]}', compact)
+assert(Json.encode(commented, { sorted = true }) == '{"list":[1,2],"name":"x","threads":8}')
+
+-- comments move between formats in each one's syntax
+local luwon = serialization.Luwon.encode(commented)
+assert(string.find(luwon, "-- the project\nreturn {\n", 1, true), luwon)
+assert(string.find(luwon, "    --[[ block ]]\n    name = \"x\",\n", 1, true), luwon)
+assert(string.find(luwon, "    threads = 8, -- at most 64\n", 1, true), luwon)
+local fromluwon = serialization.Luwon.decode("return {\n    -- workers\n    threads = 4, --[[ per core ]]\n}\n")
+assert(Jsonc.encode(fromluwon, { pretty = true }) == "{\n    // workers\n    \"threads\": 4 /* per core */\n}")
+expectfail("comment that would end early", "can't write a comment that isn't one whole comment", Jsonc.encode, (function()
+    local t = { a = 1 }
+    Jsonc.setcomments(t, "a", { after = "/* x */ admin */" })
+    return t
+end)())
+
 return "OK"

@@ -2,6 +2,7 @@
 #include "Json.h"
 
 #include "Codec.h"
+#include "Comments.h"
 
 #include "Luau/JsoncReader.h"
 
@@ -41,16 +42,46 @@ namespace
 static bool recognizeObject(ClassRecognizer& recognizer, int idx, const char* start, const char*& problem);
 
 // Builds the values a JsoncReader reads on the Lua stack. Each unfinished array or object keeps its items on the stack
-// until it ends, and then moves them into a table created at its final size.
+// until it ends, and then moves them into a table created at its final size. With `keepComments`, a table whose items
+// have comments carries them (Comments.h): the comments on lines of their own above an item, and the one after it on its
+// last line.
 class LuaValueBuilder
 {
 public:
     // `recognizer` turns finished maps into objects of the classes a decode was given, or is null
-    LuaValueBuilder(lua_State* L, int arraymeta, ClassRecognizer* recognizer)
+    LuaValueBuilder(lua_State* L, int arraymeta, ClassRecognizer* recognizer, bool keepComments)
         : L(L)
         , arraymeta(arraymeta)
         , recognizer(recognizer)
+        , keepComments(keepComments)
     {
+    }
+
+    // The comments above the whole text's value
+    std::vector<std::string> header;
+
+    bool comment(std::string_view text, bool ownLine)
+    {
+        if (!keepComments)
+            return true;
+
+        if (frames.empty())
+        {
+            if (!rootStarted)
+                header.emplace_back(text);
+            return true;
+        }
+
+        Frame& frame = frames.back();
+        bool after = !ownLine && frame.lastFinished && !frame.comments.empty() && frame.comments.back().item == frame.items;
+        bool afterNew = !ownLine && frame.lastFinished && !after;
+        if (afterNew)
+            frame.comments.push_back({frame.items, frame.lastKey, {}, {}});
+        if ((after || afterNew) && frame.comments.back().after.empty())
+            frame.comments.back().after = std::string(text);
+        else
+            pendingAbove.emplace_back(text);
+        return true;
     }
 
     const char* problem()
@@ -80,6 +111,8 @@ public:
             return false;
         lua_pushlstring(L, key.data(), key.size());
         frames.back().keyPushed = true;
+        if (keepComments)
+            startItem(key);
         return true;
     }
 
@@ -87,6 +120,7 @@ public:
     {
         if (!roomForValue())
             return false;
+        startValue();
         lua_pushlstring(L, value.data(), value.size());
         return valueDone();
     }
@@ -95,6 +129,7 @@ public:
     {
         if (!roomForValue())
             return false;
+        startValue();
         lua_pushnumber(L, value);
         return valueDone();
     }
@@ -103,6 +138,7 @@ public:
     {
         if (!roomForValue())
             return false;
+        startValue();
         lua_pushboolean(L, value);
         return valueDone();
     }
@@ -111,6 +147,7 @@ public:
     {
         if (!roomForValue())
             return false;
+        startValue();
         lua_pushsymnone(L);
         return valueDone();
     }
@@ -119,6 +156,7 @@ public:
     {
         Frame& frame = frames.back();
         flushItems(frame, frame.count + frame.pending);
+        setComments(frame);
 
         // An empty array keeps saying it's an array when it's written back
         if (frame.count == 0)
@@ -133,6 +171,7 @@ public:
     {
         Frame& frame = frames.back();
         flushEntries(frame, frame.pending);
+        setComments(frame);
 
         // Luwu Serialization (rfcs/serialization.md): decoding runs inside out, so the map's contents are objects already
         if (recognizer && !recognizeObject(*recognizer, frame.table, frame.start, stopped))
@@ -141,6 +180,15 @@ public:
     }
 
 private:
+    // The comments of an item: its position among the items (from 1), its key in an object, and its comments
+    struct ItemComments
+    {
+        int item;
+        std::string key;
+        std::vector<std::string> above;
+        std::string after;
+    };
+
     // An array or object being read
     struct Frame
     {
@@ -155,11 +203,21 @@ private:
         bool keyPushed = false;
         // where the text holds it, from its opening bracket
         const char* start = nullptr;
+        // the items started so far, whether the last one's value is read, and its key in an object
+        int items = 0;
+        bool lastFinished = false;
+        std::string lastKey;
+        // the items that have comments, in order
+        std::vector<ItemComments> comments;
     };
 
     lua_State* L;
     int arraymeta;
     ClassRecognizer* recognizer;
+    bool keepComments;
+    // The comments read since the last item, which go above the next
+    std::vector<std::string> pendingAbove;
+    bool rootStarted = false;
     const JsoncReader<LuaValueBuilder>* reader = nullptr;
     std::vector<Frame> frames;
     const char* stopped = nullptr;
@@ -176,6 +234,7 @@ private:
     {
         if (!roomForValue())
             return false;
+        startValue();
 
         Frame frame;
         frame.object = object;
@@ -184,6 +243,65 @@ private:
         frame.start = reader ? reader->position() - 1 : nullptr;
         frames.push_back(frame);
         return true;
+    }
+
+    // Before a value: an array's item starts, or the whole text's value does
+    void startValue()
+    {
+        if (!keepComments)
+            return;
+        if (frames.empty())
+        {
+            rootStarted = true;
+            for (std::string& comment : pendingAbove)
+                header.push_back(std::move(comment));
+            pendingAbove.clear();
+            return;
+        }
+        if (!frames.back().object)
+            startItem({});
+    }
+
+    // An item of the innermost container starts, under `key` in an object; the comments read since the last one go above it
+    void startItem(std::string_view key)
+    {
+        Frame& frame = frames.back();
+        frame.items++;
+        frame.lastFinished = false;
+        frame.lastKey = std::string(key);
+        if (pendingAbove.empty())
+            return;
+        frame.comments.push_back({frame.items, frame.lastKey, std::move(pendingAbove), {}});
+        pendingAbove.clear();
+    }
+
+    // Gives the finished container `frame` a metatable holding its items' comments. Comments after its last item and
+    // before its closing bracket have no item to go with.
+    void setComments(Frame& frame)
+    {
+        pendingAbove.clear();
+        if (frame.comments.empty())
+            return;
+
+        pushOwnCommentMetatable(L, frame.table);
+        lua_createtable(L, 0, int(frame.comments.size()));
+        for (const ItemComments& item : frame.comments)
+        {
+            if (frame.object)
+                lua_pushlstring(L, item.key.data(), item.key.size());
+            else
+                lua_pushinteger(L, item.item);
+
+            LuwonComments comments;
+            for (const std::string& text : item.above)
+                comments.above.push_back({text, std::nullopt});
+            if (!item.after.empty())
+                comments.after = LuwonComment{item.after, std::nullopt};
+            pushCommentInfo(L, comments);
+            lua_rawset(L, -3);
+        }
+        lua_rawsetfield(L, -2, "fields");
+        lua_pop(L, 1);
     }
 
     bool endContainer()
@@ -202,6 +320,7 @@ private:
         Frame& frame = frames.back();
         frame.pending++;
         frame.keyPushed = false;
+        frame.lastFinished = true;
         return true;
     }
 
@@ -290,6 +409,22 @@ private:
     }
 };
 
+// Puts the comments above the text's value on the metatable of the value at `idx`, when it's a table
+static void setHeader(lua_State* L, int idx, const std::vector<std::string>& header)
+{
+    if (header.empty() || !lua_istable(L, idx) || !pushOwnCommentMetatable(L, idx))
+        return;
+
+    lua_createtable(L, int(header.size()), 0);
+    for (size_t i = 0; i < header.size(); i++)
+    {
+        lua_pushlstring(L, header[i].data(), header[i].size());
+        lua_rawseti(L, -2, int(i + 1));
+    }
+    lua_rawsetfield(L, -2, "header");
+    lua_pop(L, 1);
+}
+
 static bool recognizeObject(ClassRecognizer& recognizer, int idx, const char* start, const char*& problem)
 {
     if (recognizer.recognize(idx, start))
@@ -342,12 +477,13 @@ static int decodeText(lua_State* L, int rootcls)
         }
         int base = lua_gettop(L);
 
-        LuaValueBuilder builder(L, lua_upvalueindex(DecodeArrayMeta), recognizer.empty() ? nullptr : &recognizer);
         bool strict = lua_toboolean(L, lua_upvalueindex(DecodeStrict));
+        LuaValueBuilder builder(L, lua_upvalueindex(DecodeArrayMeta), recognizer.empty() ? nullptr : &recognizer, !strict);
         JsoncReader<LuaValueBuilder> reader(builder, text, size, strict);
         builder.track(&reader);
         if (reader.read())
         {
+            setHeader(L, base + 1, builder.header);
             if (rootcls != 0 && !recognizer.coerceRoot(base + 1, rootcls))
             {
                 lua_pushstring(L, recognizer.problem.c_str());

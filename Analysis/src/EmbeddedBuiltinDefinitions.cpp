@@ -886,8 +886,9 @@ export type LuwonRead = {
     classes: { read class }?,
 }
 
---- The comments on an item of a table: the lines right above it, and the comment after it on its last line
-export type LuwonComments = {
+--- The comments on an item of a table: the lines right above it, and the comment after it on its last line. Each keeps the
+--- delimiters its text wrote it with; a format writes one from another format, or one without delimiters, in its own syntax.
+export type ItemComments = {
     above: { string },
     after: string?,
 }
@@ -903,6 +904,15 @@ end
 --- Nested text formats, whose engine walks the text inside out and hands a cursor to each class's `detect` and
 --- `deserialize`
 trait type TreeParser needs Codec
+end
+
+--- Nested text formats that keep comments. Decoding gives each table whose items have comments a metatable holding them,
+--- and encoding writes them back, from any format that keeps them.
+trait type Commented needs TreeParser
+    --- The comments of `t[key]`, or nil when it has none
+    inherit(traits) function comments(t: {}, key: string | number | boolean): ItemComments?
+    --- Replaces the comments of `t[key]`. A text without `--`, `//` or a block comment's delimiters becomes a line comment.
+    inherit(traits) function setcomments(t: {}, key: string | number | boolean, comments: { above: { string }?, after: string? })
 end
 
 --- A view of a decoded value, which the objects inside it are built in already. A `detect` or `deserialize` function
@@ -944,17 +954,13 @@ end
 
 $JSON_FORMATS
 --- Luwu's data notation: a static subset of Luwu, read without running it
-trait type Luwon needs TreeParser
+trait type Luwon needs Commented
     --- A data file returning `value`. A table decoded from a file is written back into that file's text, keeping its
     --- comments, consts and layout.
     own function encode(value: unknown, options: {}?): string
     --- The value a data file returns. A call builds the class in `options.classes` whose tag it names, or a `Tagged`.
     --- Tables that have comments carry them.
     own function decode(text: string | buffer, options: LuwonRead?): unknown
-    --- The comments of `t[key]`, or nil when it has none
-    own function comments(t: {}, key: string | number | boolean): LuwonComments?
-    --- Replaces the comments of `t[key]`. A string that doesn't start with `--` becomes a line comment.
-    own function setcomments(t: {}, key: string | number | boolean, comments: { above: { string }?, after: string? })
     --- The text the table a file returned was decoded from, or nil
     own function source(t: {}): string?
     --- How an object is written. The default writes a call to its tag: its primary constructor's arguments, or a table of
@@ -973,6 +979,7 @@ end
 declare serialization: {
     Codec: trait<Codec>,
     TreeParser: trait<TreeParser>,
+    Commented: trait<Commented>,
     Cursor: class<Cursor>,
     Json: trait<Json>,
     Jsonc: trait<Jsonc>,
@@ -983,10 +990,11 @@ declare serialization: {
 }
 )BUILTIN_SRC";
 
+
 // Luwu Serialization (rfcs/serialization.md): `Json` and `Jsonc`, which share a codec. $NAME is the trait, and $READS says
 // what its decode reads.
 static const char* kBuiltinDefinitionJsonFormatSrc = R"BUILTIN_SRC(
-trait type $NAME needs TreeParser
+trait type $NAME needs $NEEDS
     --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
     own function encode(value: unknown, options: JsonWrite?): string
     --- $READS `null` is `none`, and an empty array remembers it's an array.
@@ -1015,7 +1023,9 @@ static std::string replaceAll(std::string text, const std::string& key, const st
 std::string getSerializationDefinitionSource()
 {
     std::string json = replaceAll(replaceAll(kBuiltinDefinitionJsonFormatSrc, "$NAME", "Json"), "$READS", "The value JSON text holds. Comments and trailing commas are errors; `Jsonc` reads them.");
-    std::string jsonc = replaceAll(replaceAll(kBuiltinDefinitionJsonFormatSrc, "$NAME", "Jsonc"), "$READS", "The value JSONC text holds: JSON with comments and trailing commas.");
+    json = replaceAll(json, "$NEEDS", "TreeParser");
+    std::string jsonc = replaceAll(replaceAll(kBuiltinDefinitionJsonFormatSrc, "$NAME", "Jsonc"), "$READS", "The value JSONC text holds: JSON with comments and trailing commas. Tables that have comments carry them.");
+    jsonc = replaceAll(jsonc, "$NEEDS", "Commented");
     return replaceAll(kBuiltinDefinitionSerializationSrc, "$JSON_FORMATS", json + jsonc);
 }
 

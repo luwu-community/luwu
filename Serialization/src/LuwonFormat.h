@@ -38,10 +38,7 @@ int luwonDecodeAs(lua_State* L);
 // EncodeUpvalue's (TreeWriter.h).
 int luwonEncode(lua_State* L);
 
-// Luwu Serialization (rfcs/serialization.md): `Luwon.comments(t, key)`, `Luwon.setcomments(t, key, comments)` and
-// `Luwon.source(t)`
-int luwonComments(lua_State* L);
-int luwonSetComments(lua_State* L);
+// Luwu Serialization (rfcs/serialization.md): `Luwon.source(t)`, the text the table a file returned was decoded from
 int luwonSource(lua_State* L);
 
 // Pushes `serialization.Tagged`, the class of a call no class was given for, and keeps it in the registry for `require`.

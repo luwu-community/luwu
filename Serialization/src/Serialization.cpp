@@ -2,6 +2,7 @@
 #include "luwuserialization.h"
 
 #include "Codec.h"
+#include "Comments.h"
 #include "Json.h"
 #include "LuwonFormat.h"
 #include "TreeWriter.h"
@@ -46,6 +47,22 @@ void pushTreeParser(lua_State* L, int codec)
     lua_pushvalue(L, codec);
     lua_pushcclosure(L, pushNeed, "__needs", 1);
     lua_newtrait(L, kNamespace, "TreeParser", members, 1);
+}
+
+// Pushes `Commented`, the trait of formats that keep comments, which needs the trait at `treeparser`. Every trait that
+// needs it gets `comments` and `setcomments` (`inherit(traits)`).
+void pushCommented(lua_State* L, int treeparser)
+{
+    const lua_ClassMember members[] = {
+        {"comments", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_TRAITS},
+        {"setcomments", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_TRAITS},
+        {"__needs", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
+    };
+    lua_pushcfunction(L, Luau::Serialization::codecComments, "comments");
+    lua_pushcfunction(L, Luau::Serialization::codecSetComments, "setcomments");
+    lua_pushvalue(L, treeparser);
+    lua_pushcclosure(L, pushNeed, "__needs", 1);
+    lua_newtrait(L, kNamespace, "Commented", members, int(sizeof(members) / sizeof(members[0])));
 }
 
 // Pushes the shared metatable that marks a table as an array, which an empty JSON array gets so it's written back as one
@@ -164,12 +181,13 @@ constexpr int kFormatMemberCount = int(sizeof(kFormatMembers) / sizeof(kFormatMe
 
 // Pushes the format trait `name`, `Json` or `Jsonc`, given the trait it needs at `treeparser`, the array metatable at
 // `arraymeta`, the class of writer objects at `writerclass`, the cursor class at `cursorclass` and the Tagged class at
-// `taggedclass`. The two share one codec: `strict` makes decoding refuse comments and trailing commas.
+// `taggedclass`. The two share one codec: `strict` makes decoding refuse comments and trailing commas. `needed` is the
+// trait the format needs: TreeParser for `Json`, and Commented for `Jsonc`, which keeps comments.
 void pushJsonFormat(
     lua_State* L,
     const char* name,
     bool strict,
-    int treeparser,
+    int needed,
     int arraymeta,
     int writerclass,
     int cursorclass,
@@ -184,7 +202,8 @@ void pushJsonFormat(
     int traitbox = lua_gettop(L);
 
     pushEncodeUpvalues(L, writerclass, plans, taggedclass);
-    lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", Luau::Serialization::kEncodeUpvalues);
+    lua_CFunction encode = strict ? Luau::Serialization::jsonEncode : Luau::Serialization::jsoncEncode;
+    lua_pushcclosure(L, encode, "encode", Luau::Serialization::kEncodeUpvalues);
 
     pushDecodeUpvalues(L, strict, arraymeta, traitbox, plans, cursorclass);
     lua_pushcclosure(L, Luau::Serialization::jsonDecode, "decode", 6);
@@ -196,7 +215,7 @@ void pushJsonFormat(
     lua_pushcfunction(L, Luau::Serialization::codecDefaultDetect, "detect");
     lua_pushcfunction(L, Luau::Serialization::codecDefaultConfig, "config");
 
-    lua_pushvalue(L, treeparser);
+    lua_pushvalue(L, needed);
     lua_pushcclosure(L, pushNeed, "__needs", 1);
 
     lua_newtrait(L, kNamespace, name, kFormatMembers, kFormatMemberCount);
@@ -216,14 +235,12 @@ void pushLuwonDecodeUpvalues(lua_State* L, int traitbox, int plans, int cursorcl
     lua_pushvalue(L, taggedclass);
 }
 
-// Pushes `Luwon`, given the trait it needs at `treeparser` and the classes as pushJsonFormat takes them
-void pushLuwonFormat(lua_State* L, int treeparser, int writerclass, int cursorclass, int taggedclass)
+// Pushes `Luwon`, given the trait it needs at `commented` and the classes as pushJsonFormat takes them
+void pushLuwonFormat(lua_State* L, int commented, int writerclass, int cursorclass, int taggedclass)
 {
-    lua_ClassMember members[kFormatMemberCount + 3];
+    lua_ClassMember members[kFormatMemberCount + 1];
     std::copy(kFormatMembers, kFormatMembers + kFormatMemberCount, members);
-    members[kFormatMemberCount] = {"comments", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN};
-    members[kFormatMemberCount + 1] = {"setcomments", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN};
-    members[kFormatMemberCount + 2] = {"source", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN};
+    members[kFormatMemberCount] = {"source", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN};
 
     pushWeakKeyedTable(L);
     int plans = lua_gettop(L);
@@ -243,14 +260,12 @@ void pushLuwonFormat(lua_State* L, int treeparser, int writerclass, int cursorcl
     lua_pushcfunction(L, Luau::Serialization::codecDefaultDetect, "detect");
     lua_pushcfunction(L, Luau::Serialization::codecDefaultConfig, "config");
 
-    lua_pushvalue(L, treeparser);
+    lua_pushvalue(L, commented);
     lua_pushcclosure(L, pushNeed, "__needs", 1);
 
-    lua_pushcfunction(L, Luau::Serialization::luwonComments, "comments");
-    lua_pushcfunction(L, Luau::Serialization::luwonSetComments, "setcomments");
     lua_pushcfunction(L, Luau::Serialization::luwonSource, "source");
 
-    lua_newtrait(L, kNamespace, "Luwon", members, kFormatMemberCount + 3);
+    lua_newtrait(L, kNamespace, "Luwon", members, kFormatMemberCount + 1);
     finishFormat(L, traitbox);
 
     lua_remove(L, traitbox);
@@ -314,11 +329,14 @@ int luaopen_serialization(lua_State* L)
     Luau::Serialization::pushCursorClass(L);
     int cursorclass = lua_gettop(L);
 
-    pushJsonFormat(L, "Jsonc", /* strict= */ false, treeparser, arraymeta, writerclass, cursorclass, taggedclass);
+    pushCommented(L, treeparser);
+    int commented = lua_gettop(L);
+
+    pushJsonFormat(L, "Jsonc", /* strict= */ false, commented, arraymeta, writerclass, cursorclass, taggedclass);
     lua_setfield(L, library, "Jsonc");
     pushJsonFormat(L, "Json", /* strict= */ true, treeparser, arraymeta, writerclass, cursorclass, taggedclass);
     lua_setfield(L, library, "Json");
-    pushLuwonFormat(L, treeparser, writerclass, cursorclass, taggedclass);
+    pushLuwonFormat(L, commented, writerclass, cursorclass, taggedclass);
     lua_getfield(L, -1, "encode");
     lua_rawseti(L, taggedbox, 1);
     lua_setfield(L, library, "Luwon");
@@ -328,6 +346,9 @@ int luaopen_serialization(lua_State* L)
 
     lua_pushvalue(L, treeparser);
     lua_setfield(L, library, "TreeParser");
+
+    lua_pushvalue(L, commented);
+    lua_setfield(L, library, "Commented");
 
     lua_pushvalue(L, cursorclass);
     lua_setfield(L, library, "Cursor");
