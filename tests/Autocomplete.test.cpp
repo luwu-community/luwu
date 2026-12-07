@@ -23,7 +23,7 @@ LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuTraits)
-LUAU_FASTFLAG(LuwuLiteralTypes)
+LUAU_FASTFLAG(DebugLuwuLiteralTypes)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuTableComprehensions)
@@ -3551,7 +3551,7 @@ type A<T = @1> = () -> T
 // Luwu literal types: `literal` is resolved by name rather than bound in a scope, so it is offered on its own
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_literal_in_types")
 {
-    ScopedFastFlag literalTypes{FFlag::LuwuLiteralTypes, true};
+    ScopedFastFlag literalTypes{FFlag::DebugLuwuLiteralTypes, true};
 
     check(R"(
 local function f(name: @1) end
