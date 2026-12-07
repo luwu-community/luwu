@@ -17,6 +17,8 @@ LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
+LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 
 namespace Luau
 {
@@ -908,6 +910,118 @@ declare Error: {
 )BUILTIN_SRC";
 
 
+// Luwu runtime types library: `types` at runtime. Type functions get the other `types` (kBuiltinDefinitionTypesLibSrc).
+static constexpr const char* kBuiltinDefinitionRuntimeTypesSrc = R"BUILTIN_SRC(
+
+declare extern type PrimitiveType with
+end
+
+declare types: {
+    read boolean: PrimitiveType,
+    read lightuserdata: PrimitiveType,
+    read number: PrimitiveType,
+    read vector: PrimitiveType,
+    read string: PrimitiveType,
+    read table: PrimitiveType,
+    read ["function"]: PrimitiveType,
+    read userdata: PrimitiveType,
+    read thread: PrimitiveType,
+    read buffer: PrimitiveType,
+    read ["class"]: PrimitiveType,
+}
+)BUILTIN_SRC";
+
+// Luwu runtime types library: the types of `types.register`, `types.analyze` and the queries, which a host with Analysis
+// adds (luwu_analysis_extendtypes). Positions are one-based.
+static constexpr const char* kBuiltinDefinitionRuntimeAnalysisSrc = R"BUILTIN_SRC(
+
+export type AnalysisNote = {
+    module: string,
+    message: string,
+    line: number,
+    column: number,
+    endline: number,
+    endcolumn: number,
+}
+
+export type AnalysisSyntaxError = {
+    kind: "SyntaxError",
+    module: string,
+    message: string,
+    line: number,
+    column: number,
+    endline: number,
+    endcolumn: number,
+    notes: { AnalysisNote },
+}
+
+export type AnalysisTypeError = {
+    kind: "TypeError",
+    --- "TypeError", "RequireError", "ReadError", "ConfigError", "TimeLimit", "InternalCompilerError" and the like
+    code: string,
+    module: string,
+    message: string,
+    line: number,
+    column: number,
+    endline: number,
+    endcolumn: number,
+    notes: { AnalysisNote },
+}
+
+export type AnalysisLint = {
+    kind: "Lint",
+    --- The lint's name ("LocalUnused")
+    name: string,
+    severity: "warning" | "error",
+    module: string,
+    message: string,
+    line: number,
+    column: number,
+    endline: number,
+    endcolumn: number,
+    notes: { AnalysisNote },
+}
+
+export type AnalysisDiagnostic = AnalysisSyntaxError | AnalysisTypeError | AnalysisLint
+
+export type AnalysisModuleOptions = {
+    language: ("luwu" | "luau" | "lua")?,
+    --- For a config, registered at its directory's module path then `.config`
+    config: (".luaurc" | ".config.luau")?,
+}
+
+export type AnalysisOptions = {
+    --- The longest one module's check may take, in seconds
+    moduletimelimit: number?,
+}
+
+export type AnalysisCompletion = {
+    label: string,
+    kind: "property" | "binding" | "keyword" | "string" | "type" | "module" | "generatedfunction" | "requirepath" | "hotcomment",
+    match: "anytype" | "expectedtype" | "expectedcall",
+    deprecated: boolean,
+    type: string?,
+    inserttext: string?,
+}
+)BUILTIN_SRC";
+
+// Adds `fields` to the table a `declare` statement's source declares, before its closing brace
+static void addDeclaredFields(std::string& declaration, const char* fields)
+{
+    size_t end = declaration.rfind("}");
+    LUAU_ASSERT(end != std::string::npos);
+    declaration.insert(end, fields);
+}
+
+// The fields of `types` that luwu_analysis_extendtypes adds
+static constexpr const char* kBuiltinDefinitionRuntimeAnalysisFields = R"BUILTIN_SRC(    register: (path: string, source: string?, options: AnalysisModuleOptions?) -> { string }?,
+    definitions: (name: string, source: string) -> (boolean, { AnalysisDiagnostic }?),
+    analyze: (path: string, options: AnalysisOptions?) -> (boolean, { AnalysisDiagnostic }?),
+    at: (path: string, line: number, column: number) -> string?,
+    completions: (path: string, line: number, column: number) -> { AnalysisCompletion },
+    modules: () -> { string },
+)BUILTIN_SRC";
+
 std::string getBuiltinDefinitionSource(bool classLibraryModule)
 {
     std::string result = kBuiltinDefinitionBaseSrc;
@@ -980,6 +1094,17 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     // Luwu class reflection (rfcs/classes): `Member` holds an `Option`, so it and the class library come after it
     if (classes && classReflectionEnabled() && !classLibraryModule)
         result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + kBuiltinDefinitionClassTraitsEnd;
+
+    if (FFlag::DebugLuwuRuntimeTypesLibrary)
+    {
+        std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
+        if (FFlag::DebugLuwuRuntimeAnalysis)
+        {
+            result += kBuiltinDefinitionRuntimeAnalysisSrc;
+            addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
+        }
+        result += runtimeTypes;
+    }
 
     return result;
 }
