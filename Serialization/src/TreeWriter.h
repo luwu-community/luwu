@@ -23,6 +23,8 @@ struct WriteOptions
     // JSON only: one entry per line, and objects' keys in byte order
     bool pretty = false;
     bool sorted = false;
+    // JSON only: write the comments tables carry, as JSONC
+    bool comments = false;
     // Luwon only: write tables that carry comments without them, instead of stopping so the caller can write them
     bool ignoreComments = false;
     // Luwon only: write a data file, `return <value>` and a newline, instead of the value alone
@@ -60,8 +62,11 @@ struct TreeWriteResult
 // encode closure, whose upvalues are in EncodeUpvalue's order.
 TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const WriteOptions& options);
 
-// `Json.encode(value, options?)` and `Jsonc.encode`, the JSON text of a value, with EncodeUpvalue's upvalues
+// `Json.encode(value, options?)`, the JSON text of a value, with EncodeUpvalue's upvalues
 int jsonEncode(lua_State* L);
+
+// `Jsonc.encode(value, options?)`: the JSON text of a value with the comments its tables carry
+int jsoncEncode(lua_State* L);
 
 // `Fmt.serialize(self, options, out)`'s default, which writes the object's named fields. A format's encode writes them
 // directly when a class doesn't write its own.

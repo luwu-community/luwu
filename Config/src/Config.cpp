@@ -316,6 +316,12 @@ public:
         return fail("expected a string or a boolean");
     }
 
+    // Comments in a `.luaurc` are skipped
+    bool comment(std::string_view, bool)
+    {
+        return true;
+    }
+
     bool null()
     {
         return fail("expected a string or a boolean");

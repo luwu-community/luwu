@@ -18,7 +18,9 @@
 //     bool beginArray();             bool endArray();
 //     bool beginObject();            bool key(std::string_view key);    bool endObject();
 //     bool string(std::string_view value);    bool number(double value);    bool boolean(bool value);    bool null();
-//     const char* problem();
+//     bool comment(std::string_view text, bool ownLine);    const char* problem();
+//
+// `comment` gets each comment with its `//` or `/* */`, and whether nothing but space comes before it on its line.
 
 namespace Luau
 {
@@ -119,22 +121,42 @@ private:
             }
             else if (c == '/' && at + 1 < end && at[1] == '/')
             {
-                while (at < end && *at != '\n')
+                const char* start = at;
+                while (at < end && *at != '\n' && *at != '\r')
                     at++;
+                if (!handled(handler.comment(std::string_view(start, size_t(at - start)), startsLine(start))))
+                    return false;
             }
             else if (c == '/' && at + 1 < end && at[1] == '*')
             {
+                const char* start = at;
                 const char* close = at + 2;
                 while (close + 1 < end && !(close[0] == '*' && close[1] == '/'))
                     close++;
                 if (close + 1 >= end)
                     return fail("a /* comment isn't closed");
                 at = close + 2;
+                if (!handled(handler.comment(std::string_view(start, size_t(at - start)), startsLine(start))))
+                    return false;
             }
             else
             {
                 break;
             }
+        }
+        return true;
+    }
+
+    // Whether only spaces and tabs come before `position` on its line
+    bool startsLine(const char* position) const
+    {
+        for (const char* c = position; c > begin; c--)
+        {
+            char before = c[-1];
+            if (before == '\n' || before == '\r')
+                return true;
+            if (before != ' ' && before != '\t')
+                return false;
         }
         return true;
     }

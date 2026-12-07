@@ -2,6 +2,7 @@
 #include "LuwonFormat.h"
 
 #include "Codec.h"
+#include "Comments.h"
 #include "TreeWriter.h"
 
 #include "Luau/Common.h"
@@ -28,15 +29,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 // data file into its value tree without running it (Config/src/Luwon.cpp), then pushes the tree onto the stack, building
 // classes inside out through the same recognizer as JSON. Encoding writes through TreeWriter, except for tables that carry
 // comments or were decoded from a text, which go through the notation's own writer and editor so the comments, consts and
-// layout stay.
-//
-// A table that has comments carries them in a metatable that has no metamethods, so the table behaves like any other:
-//
-//     {
-//         __luwon = true,
-//         fields = { [key] = { above = { string }, after = string? } },   -- positional items under their index
-//         source = string,       -- only on the table a file returns: the file's text
-//     }
+// layout stay. Comments.h says how tables carry their comments.
 
 namespace Luau
 {
@@ -45,9 +38,6 @@ namespace Serialization
 
 // The registry key of `serialization.Tagged`, which `luwon_load` builds unknown calls with
 static const char* const kTaggedClassKey = "serialization_tagged";
-
-// The field of a metatable that holds a table's comments
-static const char* const kLuwonField = "__luwon";
 
 namespace
 {
@@ -80,67 +70,10 @@ bool hasComments(const std::optional<LuwonComments>& comments)
     return comments && (!comments->above.empty() || comments->after);
 }
 
-// Pushes the metatable of the table at `idx` when it's Luwon's and returns true. Returns false with nothing pushed
-// otherwise, and sets `foreign` when the table has a metatable that isn't Luwon's.
-bool pushLuwonMetatable(lua_State* L, int idx, bool& foreign)
-{
-    foreign = false;
-    if (!lua_getmetatable(L, idx))
-        return false;
-
-    lua_rawgetfield(L, -1, kLuwonField);
-    bool isLuwon = lua_toboolean(L, -1) != 0;
-    lua_pop(L, 1);
-    if (isLuwon)
-        return true;
-
-    lua_pop(L, 1);
-    foreign = true;
-    return false;
-}
-
-// Gives the table at `idx` a Luwon metatable unless it has one, and pushes it. Returns false with nothing pushed when the
-// table has another metatable.
-bool pushOwnLuwonMetatable(lua_State* L, int idx)
-{
-    idx = lua_absindex(L, idx);
-    bool foreign = false;
-    if (pushLuwonMetatable(L, idx, foreign))
-        return true;
-    if (foreign)
-        return false;
-
-    lua_createtable(L, 0, 2);
-    lua_pushboolean(L, 1);
-    lua_rawsetfield(L, -2, kLuwonField);
-    lua_pushvalue(L, -1);
-    lua_setmetatable(L, idx);
-    return true;
-}
-
-// Pushes `{ above = { string }, after = string? }`
-void pushCommentInfo(lua_State* L, const LuwonComments& comments)
-{
-    lua_createtable(L, 0, 2);
-    lua_createtable(L, int(comments.above.size()), 0);
-    for (size_t i = 0; i < comments.above.size(); i++)
-    {
-        lua_pushlstring(L, comments.above[i].text.data(), comments.above[i].text.size());
-        lua_rawseti(L, -2, int(i + 1));
-    }
-    lua_rawsetfield(L, -2, "above");
-
-    if (comments.after)
-    {
-        lua_pushlstring(L, comments.after->text.data(), comments.after->text.size());
-        lua_rawsetfield(L, -2, "after");
-    }
-}
-
 // Puts the text on the metatable of the value on top of the stack when it's a table, so encoding it edits the text
 void markRoot(lua_State* L, std::string_view source)
 {
-    if (!lua_istable(L, -1) || !pushOwnLuwonMetatable(L, -1))
+    if (!lua_istable(L, -1) || !pushOwnCommentMetatable(L, -1))
         return;
 
     lua_pushlstring(L, source.data(), source.size());
@@ -290,7 +223,7 @@ private:
     // Gives the table at `idx` a metatable holding the comments of its items
     void setComments(int idx, const LuwonTable& table)
     {
-        pushOwnLuwonMetatable(L, idx);
+        pushOwnCommentMetatable(L, idx);
         lua_newtable(L);
         for (size_t i = 0; i < table.array.size(); i++)
         {
@@ -1026,52 +959,6 @@ int decodeText(lua_State* L, int rootcls)
     raiseParseError(L, lua_upvalueindex(LuwonParseError), source, problemAt, problem);
 }
 
-// A comment's text as a file holds it: a string that doesn't start with `--` becomes a line comment
-std::string commentText(const char* text, size_t length)
-{
-    std::string result(text, length);
-    if (result.rfind("--", 0) == 0)
-        return result;
-    return "-- " + result;
-}
-
-// Reads `{ above = { string }?, after = string? }` at `idx`. Returns false when its shape is wrong.
-bool readCommentInfo(lua_State* L, int idx, LuwonComments& out)
-{
-    idx = lua_absindex(L, idx);
-    if (!lua_istable(L, idx))
-        return false;
-
-    lua_rawgetfield(L, idx, "above");
-    bool aboveOk = lua_isnil(L, -1) || lua_istable(L, -1);
-    if (lua_istable(L, -1))
-    {
-        int length = lua_objlen(L, -1);
-        for (int i = 1; i <= length && aboveOk; i++)
-        {
-            lua_rawgeti(L, -1, i);
-            size_t size = 0;
-            const char* text = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &size) : nullptr;
-            if (text)
-                out.above.push_back({commentText(text, size), std::nullopt});
-            aboveOk = text != nullptr;
-            lua_pop(L, 1);
-        }
-    }
-    lua_pop(L, 1);
-
-    lua_rawgetfield(L, idx, "after");
-    bool afterOk = lua_isnil(L, -1) || lua_type(L, -1) == LUA_TSTRING;
-    if (lua_type(L, -1) == LUA_TSTRING)
-    {
-        size_t size = 0;
-        const char* text = lua_tolstring(L, -1, &size);
-        out.after = LuwonComment{commentText(text, size), std::nullopt};
-    }
-    lua_pop(L, 1);
-    return aboveOk && afterOk;
-}
-
 // Converts a Lua value to the notation's value tree with the comments its tables carry, for the notation's writer and
 // editor. Anything but a plain value or a table is written by TreeWriter and read back, so objects are written the
 // same way on both paths.
@@ -1171,7 +1058,7 @@ private:
         int top = lua_gettop(L);
         int fields = 0;
         bool foreign = false;
-        if (pushLuwonMetatable(L, idx, foreign))
+        if (pushCommentMetatable(L, idx, foreign))
         {
             lua_rawgetfield(L, -1, "fields");
             if (lua_istable(L, -1))
@@ -1212,7 +1099,29 @@ private:
                 out = std::move(comments);
         }
         lua_pop(L, 1);
-        return ok || fail("the comments stored for " + path + " must be { above = { string }?, after = string? }");
+        if (!ok)
+            return fail("the comments stored for " + path + " must be { above = { string }?, after = string? }");
+        return !out || inLuwonSyntax(*out);
+    }
+
+    // Writes each comment in Luwon's syntax, whichever format it came from
+    bool inLuwonSyntax(LuwonComments& comments)
+    {
+        for (LuwonComment& comment : comments.above)
+        {
+            if (!convertComment(comment))
+                return false;
+        }
+        return !comments.after || convertComment(*comments.after);
+    }
+
+    bool convertComment(LuwonComment& comment)
+    {
+        std::optional<std::string> text = luwonCommentText(comment.text);
+        if (!text)
+            return fail("can't write a comment that isn't one whole comment: " + comment.text);
+        comment.text = std::move(*text);
+        return true;
     }
 
     bool convertItems(int idx, int fields, LuwonTable& table, const std::string& path)
@@ -1329,53 +1238,32 @@ private:
     }
 };
 
-// Pushes a copy of the table at `idx`, nested tables included, so changing what Luwon.comments returns changes nothing
-// until Luwon.setcomments
-void pushCopy(lua_State* L, int idx)
+// The comments above the value at `idx`, a table a text returned, one per line in Luwon's syntax. nullopt with `problem`
+// set when one isn't a whole comment.
+std::optional<std::string> headerOf(lua_State* L, int idx, std::string& problem)
 {
-    idx = lua_absindex(L, idx);
-    lua_createtable(L, 0, 2);
-    for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+    int top = lua_gettop(L);
+    bool foreign = false;
+    std::string header;
+    bool listed = lua_istable(L, idx) && pushCommentMetatable(L, idx, foreign) && lua_rawgetfield(L, -1, "header") == LUA_TTABLE;
+    int count = listed ? lua_objlen(L, -1) : 0;
+    for (int i = 1; i <= count; i++)
     {
-        if (lua_istable(L, -1))
+        lua_rawgeti(L, -1, i);
+        size_t length = 0;
+        const char* raw = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : "";
+        std::optional<std::string> text = luwonCommentText(std::string_view(raw, length));
+        lua_pop(L, 1);
+        if (!text)
         {
-            pushCopy(L, -1);
-            lua_remove(L, -2);
+            problem = "can't write a comment that isn't one whole comment: " + std::string(raw, length);
+            lua_settop(L, top);
+            return std::nullopt;
         }
-        lua_rawset(L, -3);
+        header += *text + "\n";
     }
-}
-
-// Builds `{ above = { string }, after = string? }` from what Luwon.setcomments was given: each `above` line is a comment,
-// and a string that doesn't start with `--` becomes a line comment. Returns false when its shape is wrong.
-bool pushNewCommentInfo(lua_State* L, int given)
-{
-    LuwonComments comments;
-    if (!readCommentInfo(L, given, comments))
-        return false;
-
-    // a line comment's lines each become a comment; a block comment's are kept together
-    LuwonComments split;
-    for (const LuwonComment& comment : comments.above)
-    {
-        bool block = comment.text.rfind("--[", 0) == 0;
-        size_t start = 0;
-        while (start <= comment.text.size())
-        {
-            size_t end = block ? std::string::npos : comment.text.find('\n', start);
-            if (end == std::string::npos)
-                end = comment.text.size();
-            std::string line = start == 0 ? comment.text.substr(0, end) : commentText(comment.text.data() + start, end - start);
-            split.above.push_back({std::move(line), std::nullopt});
-            start = end + 1;
-        }
-    }
-    split.after = comments.after;
-    if (split.after && split.after->text.find_first_of("\r\n") != std::string::npos)
-        return false;
-
-    pushCommentInfo(L, split);
-    return true;
+    lua_settop(L, top);
+    return header;
 }
 
 } // namespace
@@ -1412,7 +1300,7 @@ int luwonEncode(lua_State* L)
     // The text a decoded table was read from, which encoding edits
     std::optional<std::string> source;
     bool foreign = false;
-    if (lua_istable(L, 1) && pushLuwonMetatable(L, 1, foreign))
+    if (lua_istable(L, 1) && pushCommentMetatable(L, 1, foreign))
     {
         if (lua_rawgetfield(L, -1, "source") == LUA_TSTRING)
         {
@@ -1449,12 +1337,15 @@ int luwonEncode(lua_State* L)
             else
             {
                 LuwonWriteResult written = source ? editLuwon(*source, value) : writeLuwon(value);
-                if (!written.error)
+                std::optional<std::string> header = source ? std::string() : headerOf(L, 1, problem);
+                if (!written.error && header)
                 {
-                    lua_pushlstring(L, written.text.data(), written.text.size());
+                    std::string text = *header + written.text;
+                    lua_pushlstring(L, text.data(), text.size());
                     return 1;
                 }
-                problem = std::move(*written.error);
+                if (written.error)
+                    problem = std::move(*written.error);
             }
         }
     }
@@ -1463,70 +1354,12 @@ int luwonEncode(lua_State* L)
     lua_error(L);
 }
 
-int luwonComments(lua_State* L)
-{
-    luaL_checktype(L, 1, LUA_TTABLE);
-    luaL_checkany(L, 2);
-
-    bool foreign = false;
-    if (!pushLuwonMetatable(L, 1, foreign))
-    {
-        lua_pushnil(L);
-        return 1;
-    }
-
-    if (lua_rawgetfield(L, -1, "fields") != LUA_TTABLE)
-    {
-        lua_pushnil(L);
-        return 1;
-    }
-    lua_pushvalue(L, 2);
-    if (lua_rawget(L, -2) == LUA_TTABLE)
-        pushCopy(L, -1);
-    else
-        lua_pushnil(L);
-    return 1;
-}
-
-int luwonSetComments(lua_State* L)
-{
-    luaL_checktype(L, 1, LUA_TTABLE);
-    luaL_checkany(L, 2);
-    luaL_checktype(L, 3, LUA_TTABLE);
-
-    int keyType = lua_type(L, 2);
-    bool validKey = keyType == LUA_TSTRING || keyType == LUA_TBOOLEAN || (keyType == LUA_TNUMBER && lua_tonumber(L, 2) == lua_tonumber(L, 2));
-    if (!validKey)
-        luaL_argerror(L, 2, "a key in Luwon must be a string, a number other than NaN, or a boolean");
-
-    if (!pushOwnLuwonMetatable(L, 1))
-        luaL_error(L, "Luwon.setcomments: can't store comments on a table that has a metatable");
-    int metatable = lua_gettop(L);
-
-    if (lua_rawgetfield(L, metatable, "fields") != LUA_TTABLE)
-    {
-        lua_pop(L, 1);
-        lua_newtable(L);
-        lua_pushvalue(L, -1);
-        lua_rawsetfield(L, metatable, "fields");
-    }
-    int fields = lua_gettop(L);
-
-    if (!pushNewCommentInfo(L, 3))
-        luaL_argerror(L, 3, "comments must be { above = { string }?, after = string? } with no line break in 'after'");
-
-    lua_pushvalue(L, 2);
-    lua_insert(L, -2);
-    lua_rawset(L, fields);
-    return 0;
-}
-
 int luwonSource(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
 
     bool foreign = false;
-    if (!pushLuwonMetatable(L, 1, foreign))
+    if (!pushCommentMetatable(L, 1, foreign))
     {
         lua_pushnil(L);
         return 1;

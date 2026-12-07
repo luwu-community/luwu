@@ -2,6 +2,7 @@
 #include "TreeWriter.h"
 
 #include "Codec.h"
+#include "Comments.h"
 
 #include "Luau/JsoncReader.h"
 #include "Luau/Lexer.h"
@@ -120,6 +121,8 @@ public:
 
     TreeWriter(const TreeWriter&) = delete;
     TreeWriter& operator=(const TreeWriter&) = delete;
+
+    friend TreeWriteResult Luau::Serialization::writeTree(lua_State* L, int valueidx, int optionsidx, const WriteOptions& options);
 
     std::string out;
 
@@ -318,6 +321,32 @@ private:
     std::vector<StreamFrame> stream;
     std::vector<Call> calls;
 
+    // JSONC: the stack index of the comments of the items of the table being written (Comments.h), or 0
+    int itemComments = 0;
+
+    // Sets `itemComments` to 0 for a scope, and back when it ends
+    struct CommentsOff
+    {
+        int& comments;
+        int saved;
+
+        explicit CommentsOff(int& comments)
+            : comments(comments)
+            , saved(comments)
+        {
+            comments = 0;
+        }
+
+        ~CommentsOff()
+        {
+            comments = saved;
+        }
+    };
+    // JSONC: the comment after the item just written, which goes after the comma that follows it
+    std::string pendingAfter;
+    // JSONC: the comment after the item being written, until its value is
+    std::string afterItem;
+
     // A Luwon table being written: where its `{` is in `out`, where its items' starts begin in `itemStarts`, and whether
     // an item spans lines. It's written on one line, and moves each item to a line of its own when it closes if they don't
     // fit.
@@ -386,6 +415,7 @@ private:
         {
             if (!first)
                 out.push_back(',');
+            flushAfter();
             newline();
             return;
         }
@@ -730,6 +760,8 @@ private:
     // own serialize function asked for its fields, so it's already in `open`.
     bool writeFields(int idx, bool selfSerializing = false)
     {
+        // an object's fields carry no comments, whatever table holds it
+        CommentsOff noComments{itemComments};
         // `obj:Json:serialize(...)` reaches here without writeOther, which refuses opaque objects
         if (lua_isopaque(L, idx))
             return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as " + syntaxName() + ": it's opaque");
@@ -940,10 +972,129 @@ private:
         bool array = isArray(idx, length);
         lua_settop(L, top);
 
+        int saved = itemComments;
+        itemComments = options.comments ? pushItemComments(idx) : 0;
         open.push_back(table);
         bool written = array ? writeArray(idx, length) : writeObject(idx);
         open.pop_back();
+        itemComments = saved;
+        lua_settop(L, top);
         return written;
+    }
+
+    // Pushes the table of comments of the items of the table at `idx` and returns its index, or returns 0 with nothing
+    // pushed when they have none
+    int pushItemComments(int idx)
+    {
+        bool foreign = false;
+        if (!pushCommentMetatable(L, idx, foreign))
+            return 0;
+        if (lua_rawgetfield(L, -1, "fields") != LUA_TTABLE)
+        {
+            lua_pop(L, 2);
+            return 0;
+        }
+        lua_remove(L, -2);
+        return lua_gettop(L);
+    }
+
+    // Writes the comments above the item whose key is at `key`, and keeps the one after it for after its value. Returns
+    // false for a comment JSONC can't hold.
+    bool writeCommentsAbove(int key)
+    {
+        if (itemComments == 0)
+            return true;
+
+        int top = lua_gettop(L);
+        lua_pushvalue(L, key);
+        if (lua_rawget(L, itemComments) != LUA_TTABLE)
+        {
+            lua_settop(L, top);
+            return true;
+        }
+
+        LuwonComments comments;
+        bool read = readCommentInfo(L, -1, comments);
+        lua_settop(L, top);
+        if (!read)
+            return fail("the comments stored for an item must be { above = { string }?, after = string? }");
+
+        for (const LuwonComment& comment : comments.above)
+        {
+            std::optional<std::string> text = jsoncCommentText(comment.text, !options.pretty);
+            if (!text)
+                return fail("can't write a comment that isn't one whole comment: " + comment.text);
+            out += *text;
+            if (options.pretty)
+                newline();
+        }
+
+        if (comments.after)
+        {
+            std::optional<std::string> text = jsoncCommentText(comments.after->text, !options.pretty);
+            if (!text)
+                return fail("can't write a comment that isn't one whole comment: " + comments.after->text);
+            afterItem = std::move(*text);
+        }
+        return true;
+    }
+
+    // Puts the comment after the item just written after it: right after its value when compact, and after the comma
+    // that follows it when pretty
+    void endItem()
+    {
+        if (afterItem.empty())
+            return;
+        if (options.pretty)
+        {
+            pendingAfter = std::move(afterItem);
+        }
+        else
+        {
+            out += afterItem;
+        }
+        afterItem.clear();
+    }
+
+    void flushAfter()
+    {
+        if (pendingAfter.empty())
+            return;
+        out.push_back(' ');
+        out += pendingAfter;
+        pendingAfter.clear();
+    }
+
+    // Writes the comments above the value at `idx`, a table a text returned, before it
+    bool writeHeader(int idx)
+    {
+        int top = lua_gettop(L);
+        bool foreign = false;
+        if (!lua_istable(L, idx) || !pushCommentMetatable(L, idx, foreign) || lua_rawgetfield(L, -1, "header") != LUA_TTABLE)
+        {
+            lua_settop(L, top);
+            return true;
+        }
+
+        int header = lua_gettop(L);
+        int count = lua_objlen(L, header);
+        for (int i = 1; i <= count; i++)
+        {
+            lua_rawgeti(L, header, i);
+            size_t length = 0;
+            const char* raw = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : "";
+            std::optional<std::string> text = jsoncCommentText(std::string_view(raw, length), !options.pretty);
+            lua_pop(L, 1);
+            if (!text)
+            {
+                lua_settop(L, top);
+                return fail("can't write a comment that isn't one whole comment: " + std::string(raw, length));
+            }
+            out += *text;
+            out.push_back(options.pretty ? '\n' : ' ');
+        }
+        lua_settop(L, top);
+        return true;
     }
 
     bool writeArray(int idx, int length)
@@ -951,9 +1102,15 @@ private:
         out.push_back('[');
         for (int i = 1; i <= length; i++)
         {
-            if (i > 1)
-                out.push_back(',');
-            newline();
+            beforeItem(i == 1);
+            if (itemComments != 0)
+            {
+                lua_pushinteger(L, i);
+                bool commented = writeCommentsAbove(lua_gettop(L));
+                lua_pop(L, 1);
+                if (!commented)
+                    return false;
+            }
 
             lua_rawgeti(L, idx, i);
             bool written = writeValue(lua_gettop(L));
@@ -963,6 +1120,7 @@ private:
                 problemPath = "[" + std::to_string(i) + "]" + problemPath;
                 return false;
             }
+            endItem();
         }
 
         closeWith(']', length > 0);
@@ -971,6 +1129,7 @@ private:
 
     void closeWith(char bracket, bool hadItems)
     {
+        flushAfter();
         if (hadItems && options.pretty)
         {
             out.push_back('\n');
@@ -1020,6 +1179,8 @@ private:
     bool writeEntry(int keyidx, int valueidx, bool first)
     {
         beforeItem(first);
+        if (!writeCommentsAbove(keyidx))
+            return false;
 
         if (!writeKey(keyidx) || !writeValue(valueidx))
         {
@@ -1028,6 +1189,7 @@ private:
             lua_settop(L, top);
             return false;
         }
+        endItem();
         return true;
     }
 
@@ -1252,20 +1414,6 @@ private:
         return key;
     }
 
-    // Whether the table at `idx` carries comments in its Luwon metatable
-    bool carriesComments(int idx)
-    {
-        int top = lua_gettop(L);
-        bool comments = false;
-        if (lua_getmetatable(L, idx) && lua_rawgetfield(L, -1, "__luwon") != LUA_TNIL)
-        {
-            lua_rawgetfield(L, top + 1, "fields");
-            comments = lua_istable(L, -1) && lua_rawiter(L, -1, 0) >= 0;
-        }
-        lua_settop(L, top);
-        return comments;
-    }
-
     // A Luwon table: its positional items from 1 up to the first absent one, then its other entries in key order
     bool writeLuwonTable(int idx)
     {
@@ -1274,7 +1422,7 @@ private:
             return fail("a table can't contain itself");
         if (open.size() + openBundles >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 6))
             return fail("tables nest too deeply to write");
-        if (!options.ignoreComments && carriesComments(idx))
+        if (!options.ignoreComments && carriesComments(L, idx))
         {
             hasComments = true;
             return fail("a table carries comments");
@@ -1607,7 +1755,8 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
     TreeWriter writer(L, options, optionsidx);
     if (options.statement)
         writer.out = "return ";
-    if (writer.writeValue(lua_absindex(L, valueidx)))
+    bool header = !options.comments || writer.writeHeader(lua_absindex(L, valueidx));
+    if (header && writer.writeValue(lua_absindex(L, valueidx)))
     {
         if (options.statement)
             writer.out.push_back('\n');
@@ -1622,10 +1771,12 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
     return result;
 }
 
-int jsonEncode(lua_State* L)
+// Encodes the value at 1 with the options at 2 as JSON, writing the comments tables carry when `comments` is set
+static int encodeJson(lua_State* L, bool comments)
 {
     luaL_checkany(L, 1);
     WriteOptions options;
+    options.comments = comments;
     if (lua_isnoneornil(L, 2))
     {
         lua_settop(L, 1);
@@ -1652,6 +1803,16 @@ int jsonEncode(lua_State* L)
 
     lua_pushlstring(L, problem.data(), problem.size());
     lua_error(L);
+}
+
+int jsonEncode(lua_State* L)
+{
+    return encodeJson(L, /* comments= */ false);
+}
+
+int jsoncEncode(lua_State* L)
+{
+    return encodeJson(L, /* comments= */ true);
 }
 
 } // namespace Serialization

@@ -788,12 +788,14 @@ if(TARGET Luwu.Serialization)
 
     # Internal headers
     Serialization/src/Codec.h
+    Serialization/src/Comments.h
     Serialization/src/Json.h
     Serialization/src/LuwonFormat.h
     Serialization/src/TreeWriter.h
 
     # Source files
     Serialization/src/Codec.cpp
+    Serialization/src/Comments.cpp
     Serialization/src/Json.cpp
     Serialization/src/Luwon.cpp
     Serialization/src/Serialization.cpp
