@@ -12,7 +12,8 @@ enum class FlagPreset
 {
     // Correctness and safety fixes: upstream's that upstream has made permanent, and Luwu's own
     Fixes,
-    // Fixes, speedups and finished upstream changes, plus Luwu's small, stable improvements. No large Luwu features.
+    // Fixes and every other upstream flag that does something, plus Luwu's small, stable improvements. No large Luwu
+    // features.
     Recommended,
     // Recommended, plus the Luwu flags of Luwu's newer features, such as classes, traits and destructuring. Luwu considers
     // them on by default, but they may still change until Luwu 0.1.0.

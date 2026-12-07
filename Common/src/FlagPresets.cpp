@@ -11,9 +11,9 @@ namespace Luau
 namespace
 {
 
-// Each flag is listed under the first preset that has it. Upstream flags upstream still has behind a flag only appear
-// once they're fixes. Integer limits, flags upstream reverted and Debug flags never appear, except the DebugLuwu flags
-// under WorkInProgress. A branch lists the flags it defines here, since a test requires every name to be a flag of the
+// Each flag is listed under the first preset that has it. Recommended has every upstream flag except the ones upstream
+// reverted, upstream's experimental type solver flags and the ones nothing reads. Integer limits and Debug flags never
+// appear, except the DebugLuwu flags under WorkInProgress. A branch lists the flags it defines here, since a test requires every name to be a flag of the
 // build.
 const FlagPresetEntry kEntries[] = {
     // Upstream fixes upstream has made permanent, and Luwu's fixes
@@ -26,7 +26,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuExportedClassIsNilWorkaround", FlagPreset::Fixes},
     {"LuwuExternTypeUseDefinitionScope", FlagPreset::Fixes},
 
-    // Upstream fixes still behind a flag upstream, upstream speedups and finished upstream changes
+    // Upstream's other flags: fixes still behind a flag upstream, speedups and features
     {"FixMathNoisePrecision", FlagPreset::Recommended},
     {"LuauAddRecursionCounterToNonStrictTypeChecker", FlagPreset::Recommended},
     {"LuauAllowGlobalDeclarationToBeCalledClass", FlagPreset::Recommended},
@@ -34,14 +34,20 @@ const FlagPresetEntry kEntries[] = {
     {"LuauCallFeedback", FlagPreset::Recommended},
     {"LuauCheckFunctionStatementTypes", FlagPreset::Recommended},
     {"LuauCIProto", FlagPreset::Recommended},
+    {"LuauCodegenDseRestoreHints", FlagPreset::Recommended},
     {"LuauCompileStringInterpTargetTop", FlagPreset::Recommended},
     {"LuauCstAttr", FlagPreset::Recommended},
+    {"LuauCyclicRequireShortCircuit", FlagPreset::Recommended},
     {"LuauDirectFieldGet", FlagPreset::Recommended},
     {"LuauDisallowRedefiningBuiltinTypes", FlagPreset::Recommended},
     {"LuauDropUnionSubtypeReasoning", FlagPreset::Recommended},
     {"LuauEmitCallFeedback", FlagPreset::Recommended},
+    {"LuauExportValueSyntax", FlagPreset::Recommended},
+    {"LuauExportValueTypecheck", FlagPreset::Recommended},
+    {"LuauGcTraceUdata", FlagPreset::Recommended},
     {"LuauHigherOrderGenericInference", FlagPreset::Recommended},
     {"LuauImproveUniqueTableWidthSubtyping", FlagPreset::Recommended},
+    {"LuauPromoteProto", FlagPreset::Recommended},
     {"LuauRelaxConstraintOrderingForFunctionCheck", FlagPreset::Recommended},
     {"LuauSubtypingMissingPropertiesAsNil", FlagPreset::Recommended},
     {"LuauSubtypingSkipUnreadReasoning", FlagPreset::Recommended},
