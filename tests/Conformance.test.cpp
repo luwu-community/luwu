@@ -6266,6 +6266,17 @@ TEST_CASE("ClassesNativeData")
 
     int destroyed = 0;
 
+    SUBCASE("lua_getclasstypeof gives typeof of a native class's objects")
+    {
+        lua_getglobal(L, "Handle");
+        CHECK(strcmp(lua_getclasstypeof(L, -1), "@test/data.Handle") == 0);
+        newNativeDataObject(L, "Handle");
+        CHECK(strcmp(lua_getclasstypeof(L, -1), "@test/data.Handle") == 0);
+        lua_pushnumber(L, 1);
+        CHECK(lua_getclasstypeof(L, -1) == nullptr);
+        lua_pop(L, 3);
+    }
+
     SUBCASE("New objects get zeroed data and keep it through collections")
     {
         newNativeDataObject(L, "Handle");
