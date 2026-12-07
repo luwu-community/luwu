@@ -584,4 +584,8 @@ local low, high = bundle.unpack(bundled.range)
 assert(low == 1 and high == 10 and select("#", bundle.unpack(bundled.empty)) == 0)
 assert(Luwon.encode({ range = bundled.range }) == "return { range = .(1, 10) }\n", Luwon.encode({ range = bundled.range }))
 
+-- a number or boolean key written twice
+expectfail("number key twice", "This key is already in the table", Luwon.decode, "return { [5] = 1, [true] = 2, [5] = 3 }")
+expectfail("boolean key twice", "This key is already in the table", Luwon.decode, "return { [true] = 1, [true] = 2 }")
+
 return "OK"

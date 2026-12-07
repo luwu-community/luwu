@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <deque>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -82,15 +83,16 @@ struct LuwonScalar
     Kind kind = Kind::Nil;
     bool boolean = false;
     double number = 0.0;
-    // A string's bytes: `view` when they're written in the text as they are (or are a name), and `string` otherwise
-    std::string string;
+    // A string's bytes: in the text when they're written there as they are, in the lexer's names for a name, and in the
+    // reader's strings otherwise. They stay put while the reader reads.
     std::string_view view;
-    bool viewed = false;
+    // the bytes are a name the lexer interned, so two names are the same exactly when their pointers are
+    bool interned = false;
     float vector[4] = {};
 
     std::string_view text() const
     {
-        return viewed ? view : std::string_view(string);
+        return view;
     }
 
     static LuwonScalar viewing(std::string_view text)
@@ -98,7 +100,13 @@ struct LuwonScalar
         LuwonScalar value;
         value.kind = Kind::String;
         value.view = text;
-        value.viewed = true;
+        return value;
+    }
+
+    static LuwonScalar name(const char* name)
+    {
+        LuwonScalar value = viewing(name);
+        value.interned = true;
         return value;
     }
 
@@ -235,6 +243,8 @@ private:
         std::string_view text;
         bool ownLine;
     };
+    // The strings the reader made, which the scalars it gives view; a deque doesn't move them as it grows
+    std::deque<std::string> madeStrings;
     // The comments read but not given to the handler yet
     std::vector<QueuedComment> comments;
 
@@ -585,7 +595,7 @@ private:
         }
         else if (current().type == Lexeme::Name)
         {
-            part.key = LuwonScalar::viewing(current().name);
+            part.key = LuwonScalar::name(current().name);
             Pattern target;
             target.name = current().name;
             target.at = part.at;
@@ -1208,7 +1218,7 @@ private:
                 next();
                 if (current().type != Lexeme::Name)
                     fail(here(), format("Expected a field's name after '.', got %s", current().toString().c_str()));
-                LuwonScalar key = LuwonScalar::viewing(current().name);
+                LuwonScalar key = LuwonScalar::name(current().name);
                 next();
                 value = readFieldOf(value, key, start);
                 break;
@@ -1518,7 +1528,7 @@ private:
     {
         if (!keys.insert(name))
             fail(at, "This key is already in the table");
-        check(handler.key(LuwonScalar::viewing(name), at));
+        check(handler.key(LuwonScalar::name(name), at));
     }
 
     void readTableItem(bool shorthand, TableKeys& keys)
@@ -1673,10 +1683,14 @@ private:
             return LuwonScalar::viewing(raw);
         }
 
-        LuwonScalar value;
-        value.kind = LuwonScalar::Kind::String;
-        value.string = readStringToken();
-        return value;
+        return LuwonScalar::viewing(keep(readStringToken()));
+    }
+
+    // Keeps a string the reader made for as long as it reads, and gives a view of it
+    std::string_view keep(std::string text)
+    {
+        madeStrings.push_back(std::move(text));
+        return madeStrings.back();
     }
 
     std::string readStringToken()
@@ -1730,10 +1744,7 @@ private:
         if (builtBytes > kLuwonMaxBuiltBytes)
             fail(where, format("Strings built in a data file can't add up to more than %zu bytes", kLuwonMaxBuiltBytes));
 
-        LuwonScalar value;
-        value.kind = LuwonScalar::Kind::String;
-        value.string = std::move(text);
-        return value;
+        return LuwonScalar::viewing(keep(std::move(text)));
     }
 
     // A string or number as the text `..` and interpolation give it
