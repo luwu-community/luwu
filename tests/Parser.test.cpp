@@ -2287,6 +2287,34 @@ TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_in_a_luau_module")
     CHECK_EQ(result.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: Unicode names");
 }
 
+TEST_CASE_FIXTURE(Fixture, "luwu_source_is_utf8")
+{
+    ScopedFastFlag unicodeNames{FFlag::DebugLuwuUnicodeIdentifiers, true};
+
+    // a Luwu module is UTF-8 text, in its strings and comments too
+    const char* invalid = "local s = \"a\xff\"\n-- fine\nprint(s)";
+    ParseResult result = tryParse(invalid);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(
+        result.errors[0].getMessage(),
+        "Byte 0xff isn't part of a UTF-8 character; Luwu code is UTF-8 text, so write a byte that isn't text as an escape like '\\255' "
+        "in a string, or use a .luau file"
+    );
+    CHECK_EQ(result.errors[0].getLocation(), Location{{0, 12}, {0, 13}});
+    CHECK_EQ(tryParse("print(1)\n-- \xc0\xaf").errors.size(), 1);
+
+    // escapes still make any bytes, and valid UTF-8 is fine
+    CHECK(tryParse("local s = \"a\\255 \\xff \xc3\xa9 \xf0\x9f\x98\x80\"").errors.empty());
+
+    // a Luau or Lua module can hold any bytes
+    for (Language language : {Language::Luau, Language::Lua})
+    {
+        ParseOptions options;
+        options.language = language;
+        CHECK(tryParse(invalid, options).errors.empty());
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "luwu_unicode_names_flag_off")
 {
     ScopedFastFlag unicodeNames{FFlag::DebugLuwuUnicodeIdentifiers, false};
