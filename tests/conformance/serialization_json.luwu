@@ -359,6 +359,47 @@ end
 local settings = Json.decode('{"threads": 8}', { classes = { Settings } })
 assert(class.isinstance(settings, Settings) and settings.threads == 8 and settings.verbose == false)
 
+-- the default deserialize can't call a custom __init, so a class with one needs its own Json.deserialize
+class Token implements serialization.Json
+    public amount: number
+
+    private function __init(self, amount)
+        self.amount = amount
+    end
+end
+local unbuildable = "Implement Json.deserialize of 'Token': the default one can't call the class's __init"
+expectfail("custom __init in classes", unbuildable, Json.decode, '{"amount": 5}', { classes = { Token } })
+expectfail("custom __init decode", unbuildable, function()
+    return Token:Json:decode('{"amount": 5}')
+end)
+class Purse implements serialization.Json
+    public function Json.deserialize(Self, options, input)
+        return Token:Json:deserialize(options, input)
+    end
+end
+expectfail("custom __init default deserialize", unbuildable, function()
+    return Purse:Json:decode('{"amount": 5}')
+end)
+
+class Coin implements serialization.Json
+    public amount: number
+
+    private function __init(self, amount)
+        self.amount = amount
+    end
+
+    public function Json.deserialize(Self, options, input)
+        local amount = 0
+        for key in input:map() do
+            if key == "amount" then
+                amount = input:number()
+            end
+        end
+        return Self(amount)
+    end
+end
+assert(Json.decode('{"amount": 5}', { classes = { Coin } }).amount == 5)
+
 expectfail("not a class", "options.classes holds a number where a class goes", Json.decode, "1", { classes = { 1 } })
 
 -- a class's Json.deserialize reads its value through the cursor; Cls:Json:decode decodes text whose top value is one

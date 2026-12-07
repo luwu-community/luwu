@@ -414,6 +414,24 @@ inline void releaseCandidate(lua_State* L, const DecodeCandidate& candidate)
     lua_unref(L, candidate.planRef);
 }
 
+// Why the default `deserialize` can't build the class at `cls`, or an empty string when it can. A class whose `__init` is
+// its own and that has no primary constructor takes arguments the default can't know.
+inline std::string defaultDeserializeProblem(lua_State* L, int cls, const FieldPlans& plans)
+{
+    if (lua_getpositionalcount(L, cls) >= 0)
+        return std::string();
+
+    int hasmethods = 0;
+    if (lua_getclassdatashape(L, cls, &hasmethods) != LUA_CLASSDATA_NONE)
+    {
+        lua_pop(L, 1);
+        return std::string();
+    }
+
+    std::string name = lua_getclassname(L, cls);
+    return "Implement " + plans.member("deserialize") + name + "': the default one can't call the class's __init";
+}
+
 // Frees a candidate's references however the scope ends
 struct CandidateGuard
 {
@@ -580,6 +598,13 @@ public:
         lua_getref(L, traitRef);
         DecodeCandidate candidate = makeCandidate(L, cls, cls + 1, cls + 2);
         lua_settop(L, cls);
+
+        std::string unbuildable = candidate.hasDeserialize ? std::string() : defaultDeserializeProblem(L, cls, plans);
+        if (!unbuildable.empty())
+        {
+            releaseCandidate(L, candidate);
+            return fail(unbuildable);
+        }
 
         const DecodeCandidate* same = candidate.tag.empty() ? nullptr : findTagged(candidate.tag);
         if (same)
