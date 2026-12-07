@@ -2514,6 +2514,19 @@ end
 assert(StaticBox.empty.value == 0 and StaticBox.one.value == 1)
 assert(StaticBox.one:double().value == 2 and StaticBox.empty:label() == "box 0")
 
+-- a trait's reflected operator works on the objects of every class implementing it
+trait Scalable
+    expect x: number
+    function __rmul(self, other)
+        return other * self.x
+    end
+end
+
+class Scaled(public x: number) implements Scalable
+end
+
+assert(3 * Scaled(4) == 12)
+
 -- a class's value of a trait's scoped field on the class is computed with its other fields on the class value, in
 -- declaration order, so it can read them; one read before its value is computed is nil
 trait Shelved
