@@ -1,11 +1,16 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "luwuserialization.h"
 
+#include "Codec.h"
 #include "Json.h"
+#include "LuwonFormat.h"
+#include "TreeWriter.h"
 
 #include "Luau/Common.h"
 
 #include "lualib.h"
+
+#include <algorithm>
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
@@ -17,8 +22,7 @@ LUAU_FASTFLAG(DebugLuwuSerialization)
 namespace
 {
 
-// The namespace of the library's native traits and classes, which `typeof` of their objects starts with
-const char* const kNamespace = "serialization";
+using Luau::Serialization::kNamespace;
 
 int pushNeed(lua_State* L)
 {
@@ -112,9 +116,55 @@ void pushDecodeUpvalues(lua_State* L, bool strict, int arraymeta, int traitbox, 
     lua_pushvalue(L, cursorclass);
 }
 
+// Pushes the upvalues of a format's encode, in EncodeUpvalue's order (TreeWriter.h). The format trait is set once it's
+// built (finishFormat).
+void pushEncodeUpvalues(lua_State* L, int writerclass, int plans, int taggedclass)
+{
+    pushCollectionClass(L, "Vec");
+    pushCollectionClass(L, "VecDeque");
+    lua_pushnil(L);
+    lua_pushvalue(L, writerclass);
+    lua_pushvalue(L, plans);
+    lua_pushvalue(L, taggedclass);
+}
+
+// Pushes the default `deserialize`, given the format's plans at `plans` and whether the format names classes
+void pushDefaultDeserialize(lua_State* L, int plans, bool namesClasses)
+{
+    lua_pushvalue(L, plans);
+    lua_pushboolean(L, namesClasses);
+    lua_pushcclosure(L, Luau::Serialization::codecDeserializeFields, "deserialize", 2);
+}
+
+// Gives the format trait on top of the stack to its encode closure and to the box its decode closures read it from
+void finishFormat(lua_State* L, int traitbox)
+{
+    lua_getfield(L, -1, "encode");
+    lua_pushvalue(L, -2);
+    lua_setupvalue(L, -2, Luau::Serialization::EncodeFormatTrait);
+    lua_pop(L, 1);
+
+    lua_pushvalue(L, -1);
+    lua_rawseti(L, traitbox, 1);
+}
+
+// The members every format declares. A scoped member is the slot of the trait that declares it, and each format declaring
+// them lets a class give `Json`, `Jsonc` and `Luwon` different ones. A format's member list starts with these.
+const lua_ClassMember kFormatMembers[] = {
+    {"encode", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
+    {"decode", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
+    {"serialize", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
+    {"deserialize", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SCOPED},
+    {"decode", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SCOPED},
+    {"detect", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_SCOPED},
+    {"config", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_SCOPED},
+    {"__needs", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
+};
+constexpr int kFormatMemberCount = int(sizeof(kFormatMembers) / sizeof(kFormatMembers[0]));
+
 // Pushes the format trait `name`, `Json` or `Jsonc`, given the trait it needs at `treeparser`, the array metatable at
-// `arraymeta`, the class of writer objects at `writerclass` and the cursor class at `cursorclass`. The two share one
-// codec: `strict` makes decoding refuse comments and trailing commas.
+// `arraymeta`, the class of writer objects at `writerclass`, the cursor class at `cursorclass` and the Tagged class at
+// `taggedclass`. The two share one codec: `strict` makes decoding refuse comments and trailing commas.
 void pushJsonFormat(
     lua_State* L,
     const char* name,
@@ -122,22 +172,10 @@ void pushJsonFormat(
     int treeparser,
     int arraymeta,
     int writerclass,
-    int cursorclass
+    int cursorclass,
+    int taggedclass
 )
 {
-    // Each format declares the scoped hooks itself: a scoped member is the slot of the trait declaring it, so a class can
-    // give `Json` and `Jsonc` different ones
-    const lua_ClassMember members[] = {
-        {"encode", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
-        {"decode", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
-        {"serialize", LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_SCOPED},
-        {"deserialize", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SCOPED},
-        {"decode", LUA_CLASSMEMBER_CLASSMETHOD | LUA_CLASSMEMBER_SCOPED},
-        {"detect", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_SCOPED},
-        {"config", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_SCOPED},
-        {"__needs", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN},
-    };
-
     // each class's plan, which encoding and decoding share
     pushWeakKeyedTable(L);
     int plans = lua_gettop(L);
@@ -145,37 +183,75 @@ void pushJsonFormat(
     lua_createtable(L, 1, 0);
     int traitbox = lua_gettop(L);
 
-    pushCollectionClass(L, "Vec");
-    pushCollectionClass(L, "VecDeque");
-    // the trait itself, set once it's built
-    lua_pushnil(L);
-    lua_pushvalue(L, writerclass);
-    lua_pushvalue(L, plans);
-    lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", 5);
+    pushEncodeUpvalues(L, writerclass, plans, taggedclass);
+    lua_pushcclosure(L, Luau::Serialization::jsonEncode, "encode", Luau::Serialization::kEncodeUpvalues);
 
     pushDecodeUpvalues(L, strict, arraymeta, traitbox, plans, cursorclass);
     lua_pushcclosure(L, Luau::Serialization::jsonDecode, "decode", 6);
 
-    lua_pushcfunction(L, Luau::Serialization::jsonSerializeFields, "serialize");
-    lua_pushvalue(L, plans);
-    lua_pushcclosure(L, Luau::Serialization::jsonDeserializeFields, "deserialize", 1);
+    lua_pushcfunction(L, Luau::Serialization::codecSerializeFields, "serialize");
+    pushDefaultDeserialize(L, plans, /* namesClasses= */ false);
     pushDecodeUpvalues(L, strict, arraymeta, traitbox, plans, cursorclass);
     lua_pushcclosure(L, Luau::Serialization::jsonDecodeAs, "decode", 6);
-    lua_pushcfunction(L, Luau::Serialization::jsonDefaultDetect, "detect");
-    lua_pushcfunction(L, Luau::Serialization::jsonDefaultConfig, "config");
+    lua_pushcfunction(L, Luau::Serialization::codecDefaultDetect, "detect");
+    lua_pushcfunction(L, Luau::Serialization::codecDefaultConfig, "config");
 
     lua_pushvalue(L, treeparser);
     lua_pushcclosure(L, pushNeed, "__needs", 1);
 
-    lua_newtrait(L, kNamespace, name, members, int(sizeof(members) / sizeof(members[0])));
+    lua_newtrait(L, kNamespace, name, kFormatMembers, kFormatMemberCount);
+    finishFormat(L, traitbox);
 
-    lua_getfield(L, -1, "encode");
-    lua_pushvalue(L, -2);
-    lua_setupvalue(L, -2, 3);
-    lua_pop(L, 1);
+    lua_remove(L, traitbox);
+    lua_remove(L, plans);
+}
 
-    lua_pushvalue(L, -1);
-    lua_rawseti(L, traitbox, 1);
+// Pushes the upvalues `Luwon.decode` and `Cls:Luwon:decode` share, in LuwonDecodeUpvalue's order
+void pushLuwonDecodeUpvalues(lua_State* L, int traitbox, int plans, int cursorclass, int taggedclass)
+{
+    pushParseError(L);
+    lua_pushvalue(L, traitbox);
+    lua_pushvalue(L, plans);
+    lua_pushvalue(L, cursorclass);
+    lua_pushvalue(L, taggedclass);
+}
+
+// Pushes `Luwon`, given the trait it needs at `treeparser` and the classes as pushJsonFormat takes them
+void pushLuwonFormat(lua_State* L, int treeparser, int writerclass, int cursorclass, int taggedclass)
+{
+    lua_ClassMember members[kFormatMemberCount + 3];
+    std::copy(kFormatMembers, kFormatMembers + kFormatMemberCount, members);
+    members[kFormatMemberCount] = {"comments", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN};
+    members[kFormatMemberCount + 1] = {"setcomments", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN};
+    members[kFormatMemberCount + 2] = {"source", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN};
+
+    pushWeakKeyedTable(L);
+    int plans = lua_gettop(L);
+    lua_createtable(L, 1, 0);
+    int traitbox = lua_gettop(L);
+
+    pushEncodeUpvalues(L, writerclass, plans, taggedclass);
+    lua_pushcclosure(L, Luau::Serialization::luwonEncode, "encode", Luau::Serialization::kEncodeUpvalues);
+
+    pushLuwonDecodeUpvalues(L, traitbox, plans, cursorclass, taggedclass);
+    lua_pushcclosure(L, Luau::Serialization::luwonDecode, "decode", 5);
+
+    lua_pushcfunction(L, Luau::Serialization::codecSerializeFields, "serialize");
+    pushDefaultDeserialize(L, plans, /* namesClasses= */ true);
+    pushLuwonDecodeUpvalues(L, traitbox, plans, cursorclass, taggedclass);
+    lua_pushcclosure(L, Luau::Serialization::luwonDecodeAs, "decode", 5);
+    lua_pushcfunction(L, Luau::Serialization::codecDefaultDetect, "detect");
+    lua_pushcfunction(L, Luau::Serialization::codecDefaultConfig, "config");
+
+    lua_pushvalue(L, treeparser);
+    lua_pushcclosure(L, pushNeed, "__needs", 1);
+
+    lua_pushcfunction(L, Luau::Serialization::luwonComments, "comments");
+    lua_pushcfunction(L, Luau::Serialization::luwonSetComments, "setcomments");
+    lua_pushcfunction(L, Luau::Serialization::luwonSource, "source");
+
+    lua_newtrait(L, kNamespace, "Luwon", members, kFormatMemberCount + 3);
+    finishFormat(L, traitbox);
 
     lua_remove(L, traitbox);
     lua_remove(L, plans);
@@ -211,7 +287,7 @@ int luaopen_serialization(lua_State* L)
     if (!FFlag::DebugLuwuSerialization || !FFlag::LuwuClasses || !FFlag::LuwuTraits)
         return 0;
 
-    lua_createtable(L, 0, 8);
+    lua_createtable(L, 0, 10);
     int library = lua_gettop(L);
 
     pushArrayMetatable(L);
@@ -223,8 +299,14 @@ int luaopen_serialization(lua_State* L)
     pushWriter(L);
     int writer = lua_gettop(L);
 
-    Luau::Serialization::pushJsonWriterClass(L, writer);
+    Luau::Serialization::pushTreeWriterClass(L, writer);
     int writerclass = lua_gettop(L);
+
+    // `Luwon.encode` goes in this box once `Luwon` is built, for `Tagged`'s `__tostring`
+    lua_createtable(L, 1, 0);
+    int taggedbox = lua_gettop(L);
+    Luau::Serialization::pushTaggedClass(L, taggedbox);
+    int taggedclass = lua_gettop(L);
 
     pushTreeParser(L, codec);
     int treeparser = lua_gettop(L);
@@ -232,10 +314,17 @@ int luaopen_serialization(lua_State* L)
     Luau::Serialization::pushCursorClass(L);
     int cursorclass = lua_gettop(L);
 
-    pushJsonFormat(L, "Jsonc", /* strict= */ false, treeparser, arraymeta, writerclass, cursorclass);
+    pushJsonFormat(L, "Jsonc", /* strict= */ false, treeparser, arraymeta, writerclass, cursorclass, taggedclass);
     lua_setfield(L, library, "Jsonc");
-    pushJsonFormat(L, "Json", /* strict= */ true, treeparser, arraymeta, writerclass, cursorclass);
+    pushJsonFormat(L, "Json", /* strict= */ true, treeparser, arraymeta, writerclass, cursorclass, taggedclass);
     lua_setfield(L, library, "Json");
+    pushLuwonFormat(L, treeparser, writerclass, cursorclass, taggedclass);
+    lua_getfield(L, -1, "encode");
+    lua_rawseti(L, taggedbox, 1);
+    lua_setfield(L, library, "Luwon");
+
+    lua_pushvalue(L, taggedclass);
+    lua_setfield(L, library, "Tagged");
 
     lua_pushvalue(L, treeparser);
     lua_setfield(L, library, "TreeParser");

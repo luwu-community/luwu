@@ -627,22 +627,6 @@ return { y = print(x), origin = Point(1, 2) }
     CHECK(reportsPointAsUnknown);
 }
 
-TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_decode_takes_the_type_to_give_its_value")
-{
-    CheckResult result = check(R"(
-type Config = { threads: number }
-
-local config = luwon.decode<<Config>>("return { threads = 4 }")
-local threads: number = config.threads
-local name: string = config.threads
-
-local text: string = luwon.encode<<Config>>(config)
-)");
-
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK(result.errors[0].location.begin.line == 5);
-}
-
 TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_declarations_type_a_data_file")
 {
     ScopedFastFlag flags[] = {
@@ -666,53 +650,6 @@ return { version = Semver(0, 2, 0), wrong = Semver("a", 2, 0) }
     // The constructor's arguments are checked through the declaration
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK(result.errors[0].location.begin.line == 4);
-}
-
-// `luwon.reader`'s check is attached when the builtins are registered, so classes are on before the fixture is built
-struct LuwonClassesFlags
-{
-    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
-};
-
-struct LuwonClassesFixture
-    : LuwonClassesFlags
-    , BuiltinsFixture
-{
-};
-
-TEST_CASE_FIXTURE(LuwonClassesFixture, "luwon_reader_names_each_class_once")
-{
-    CheckResult result = check(R"LUA(
-class Point(public x: number, public y: number)
-end
-local Other = Point
-
-local reader = luwon.reader({ Point, Other })
-local point: Point = reader:decode<<Point>>("return Point(1, 2)")
-)LUA");
-
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK(result.errors[0].location.begin.line == 5);
-    CHECK_EQ(toString(result.errors[0]), "'Point' is in this reader twice; remove this one");
-}
-
-TEST_CASE_FIXTURE(LuwonClassesFixture, "luwon_reader_tells_classes_apart_by_name")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuauExportValueSyntax, true},
-        {FFlag::LuauExportValueTypecheck, true},
-    };
-
-    fileResolver.source["game/A"] = "export class Tag(public name: string)\nend\n";
-    fileResolver.source["game/B"] = "export class Tag(public label: string)\nend\n";
-    fileResolver.source["game/C"] = "local reader = luwon.reader({ require(game.A).Tag, require(game.B).Tag })\n";
-
-    CheckResult result = getFrontend().check("game/C");
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ(
-        toString(result.errors[0]),
-        "Two classes in this reader are named 'Tag' (the first is on line 1), so a data file couldn't tell them apart"
-    );
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_typewriting")

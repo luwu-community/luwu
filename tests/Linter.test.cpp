@@ -4380,20 +4380,6 @@ return missing, check
 }
 
 // Luwu Serialization (rfcs/serialization.md): `serialization` is a Luwu-only library
-TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsTheLuwonLibrary")
-{
-    fileResolver.source["game/a"] = "local doc = luwon.decode(\"return 1\")\nreturn doc\n";
-    configResolver.configFiles["game/a"].language = Language::Luau;
-
-    std::vector<LintWarning> found;
-    for (const LintWarning& warning : lintModule("game/a").warnings)
-        if (warning.code == LintWarning::Code_LuwuOnlyApi)
-            found.push_back(warning);
-
-    REQUIRE_EQ(found.size(), 1);
-    CHECK_EQ(found[0].text, "'luwon.decode' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
-}
-
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsSerializationInLuauFiles")
 {
     ScopedFastFlag sffs[] = {

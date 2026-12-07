@@ -189,4 +189,7 @@ LuwonDocument readLuwonJson(std::string_view json);
 // Formats a number the way Luwu's `tostring` does, so string building in a data file gives the runtime's text.
 std::string formatLuwonNumber(double number);
 
+// Appends formatLuwonNumber's text for a finite number to `out`
+void appendLuwonNumber(std::string& out, double number);
+
 } // namespace Luau

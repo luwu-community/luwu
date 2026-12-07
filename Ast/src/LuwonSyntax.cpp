@@ -296,17 +296,4 @@ void checkLuwonSyntax(AstStatBlock* root, std::vector<ParseError>& errors)
     checker.checkChunk(root);
 }
 
-bool implementsLuwonData(const AstArray<AstClassTraitRef>& implements)
-{
-    for (const AstClassTraitRef& ref : implements)
-    {
-        AstExprIndexName* index = ref.trait->as<AstExprIndexName>();
-        AstExprGlobal* library = index ? index->expr->as<AstExprGlobal>() : nullptr;
-        if (library && library->name == "luwon" && index->index == "data")
-            return true;
-    }
-
-    return false;
-}
-
 } // namespace Luau

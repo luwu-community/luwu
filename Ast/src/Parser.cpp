@@ -5742,13 +5742,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     if (!takesSelf && body->argLocation)
                         report(name.location, "'__init' must take 'self' as its first parameter");
                 }
-                // Luwu object notation: how a data file writes the class's objects and builds them back, for
-                // classes that implement `luwon.data`. The names are placeholders.
-                else if (name.name == "__todata" || name.name == "__fromdata")
-                {
-                    if (!implementsLuwonData(implements))
-                        report(name.location, "'%s' is only for classes that implement luwon.data", name.name.value);
-                }
                 else if (special && special->kind == ClassMemberNameKind::ForbiddenMetamethod)
                     report(name.location, "%s cannot define '%s' as a metamethod", isTrait ? "Traits" : "Classes", name.name.value);
                 // Luwu: not while the parameter list is missing, which is how a special name being typed (`__ini`) reads
