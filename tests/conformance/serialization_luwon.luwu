@@ -188,6 +188,14 @@ assert(Luwon.encode(spawn) == "return { origin = Point(3, 4), size = Size { widt
 assert(Point:Luwon:decode("return Point(7, 8)").x == 7)
 expectfail("arguments", "'Point' takes 2 values, but got 1", Luwon.decode, "return Point(1)", { classes = { Point } })
 expectfail("positional without a constructor", "Write Size { ... } here: 'Size' has no primary constructor, so it takes a table of its fields", Luwon.decode, "return Size(1, 2)", { classes = { Size } })
+expectfail("listed twice", "'Point' is in options.classes twice; remove one", Luwon.decode, "return 1", { classes = { Point, Point } })
+class OtherPoint(public const z: number) implements serialization.Luwon
+    public function Luwon.config()
+        return { tag = "Point" }
+    end
+end
+
+expectfail("one tag twice", "Two classes in options.classes have the tag 'Point', so a decode couldn't tell them apart", Luwon.decode, "return 1", { classes = { Point, OtherPoint } })
 
 -- a body that restates the parameters in another order doesn't change the order they're written in
 class Frame(name, position) implements serialization.Luwon

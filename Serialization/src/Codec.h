@@ -549,14 +549,29 @@ public:
         return true;
     }
 
-    // Adds the class at `cls`
+    // Adds the class at `cls`. Two classes can't share a tag, since the tag says which one a value is.
     bool add(int cls)
     {
         if (!plans.pushPlan(cls))
             return fail(plans.problem);
         lua_getref(L, traitRef);
-        candidates.push_back(makeCandidate(L, cls, cls + 1, cls + 2));
+        DecodeCandidate candidate = makeCandidate(L, cls, cls + 1, cls + 2);
         lua_settop(L, cls);
+
+        const DecodeCandidate* same = candidate.tag.empty() ? nullptr : findTagged(candidate.tag);
+        if (same)
+        {
+            lua_getref(L, same->classRef);
+            bool twice = lua_rawequal(L, -1, cls);
+            lua_pop(L, 1);
+            std::string tag = candidate.tag;
+            releaseCandidate(L, candidate);
+            if (twice)
+                return fail("'" + std::string(lua_getclassname(L, cls)) + "' is in options.classes twice; remove one");
+            return fail("Two classes in options.classes have the tag '" + tag + "', so a decode couldn't tell them apart");
+        }
+
+        candidates.push_back(std::move(candidate));
         return true;
     }
 
