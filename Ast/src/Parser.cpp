@@ -4,6 +4,7 @@
 #include "Luau/Ast.h"
 #include "Luau/ClassMemberNames.h"
 #include "Luau/Common.h"
+#include "Luau/LuwonSyntax.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
 
@@ -699,6 +700,9 @@ ParseResult Parser::parseOnce(
     try
     {
         AstStatBlock* root = p.parseChunk();
+        if (options.luwon)
+            checkLuwonSyntax(root, p.parseErrors);
+
         size_t lines = p.lexer.current().location.end.line + (bufferSize > 0 && buffer[bufferSize - 1] != '\n');
 
         if (extraEndSuspects)
