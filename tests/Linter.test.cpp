@@ -36,6 +36,7 @@ LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
+LUAU_FASTFLAG(DebugLuwuUnicodeText)
 
 using namespace Luau;
 
@@ -2007,6 +2008,58 @@ setfenv(h :: any, {})
     CHECK_EQ(result.warnings[2].location.begin.line + 1, 9);
     CHECK_EQ(result.warnings[3].text, "Function 'setfenv' is deprecated");
     CHECK_EQ(result.warnings[3].location.begin.line + 1, 11);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedApiLuwuStringFunctions")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    LintResult result = lint(R"(
+local s = "ÉCOLE"
+print(s:lower(), string.upper(s), s:reverse())
+print(s:lowercase(), s:len())
+)");
+
+    REQUIRE(3 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_DeprecatedApi);
+    CHECK(result.warnings[0].text.find("'lowercase'") != std::string::npos);
+    CHECK_EQ(result.warnings[0].location, Location({2, 8}, {2, 13}));
+    CHECK(result.warnings[1].text.find("'uppercase'") != std::string::npos);
+    CHECK(result.warnings[2].text.find("'utf8.reverse'") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedApiLuwuStringFunctionsNotInLuau")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    fileResolver.source["game/a"] = R"(
+local s = "ÉCOLE"
+print(s:lower(), string.upper(s), s:reverse(), s:lower() == s:upper())
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    LintResult result = lintModule("game/a");
+    CHECK(result.warnings.empty());
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DeprecatedApiLuwuCaseComparison")
+{
+    ScopedFastFlag unicodeText{FFlag::DebugLuwuUnicodeText, true};
+
+    LintResult result = lint(R"(
+local a, b = "José", "JOSÉ"
+print(a:lower() == b:lower())
+print(string.upper(a) ~= string.upper(b))
+print(a:lower() == b)
+)");
+
+    // the two comparisons get the casefold suggestion; the last line only the deprecation
+    REQUIRE(3 == result.warnings.size());
+    CHECK(result.warnings[0].text.find("'casefold'") != std::string::npos);
+    CHECK_EQ(result.warnings[0].location, Location({2, 6}, {2, 28}));
+    CHECK(result.warnings[1].text.find("'casefold'") != std::string::npos);
+    CHECK(result.warnings[2].text.find("'lowercase'") != std::string::npos);
+    CHECK_EQ(result.warnings[2].location.begin.line, 4);
 }
 
 static void checkDeprecatedWarning(const Luau::LintWarning& warning, const Luau::Position& begin, const Luau::Position& end, const char* msg)
