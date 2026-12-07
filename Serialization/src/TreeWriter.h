@@ -30,6 +30,9 @@ struct WriteOptions
     bool ignoreComments = false;
     // Luwon only: write a data file, `return <value>` and a newline, instead of the value alone
     bool statement = false;
+    // Luwon data files only: write a table or object the value holds in more than one place once, as a const above the
+    // `return`, and its name in each place
+    bool consts = true;
 };
 
 // The upvalues of an encode closure, which the writer reads, in this order

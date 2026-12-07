@@ -47,13 +47,19 @@ struct LuwonValue
     float vector[4] = {};
     // Every reference to the same const shares it the way code shares a table.
     std::shared_ptr<const LuwonTable> table;
-    // An object's constructor arguments, or a bundle's values.
-    std::vector<LuwonValue> args;
+    // An object's constructor arguments, or a bundle's values. Every reference to the same const shares them, like a
+    // table.
+    std::shared_ptr<const std::vector<LuwonValue>> args;
     // How deep a table or object read from a file nests, itself included. Set by readLuwon, which bounds it by
     // kLuwonMaxDepth.
     size_t depth = 0;
-    // How many bytes copying an object read from a file takes, its arguments included. Set by readLuwon.
-    size_t copyBytes = 0;
+
+    // An object's constructor arguments or a bundle's values, or none
+    const std::vector<LuwonValue>& arguments() const
+    {
+        static const std::vector<LuwonValue> kNone;
+        return args ? *args : kNone;
+    }
 };
 
 struct LuwonComment

@@ -237,6 +237,43 @@ TEST_CASE("luwon_bounds_nesting")
     CHECK(firstError(source) == "Tables in a data file can't nest more than 200 deep");
 }
 
+// Builds `const a0 = Foo(1)`, then consts that each pass the one before to Foo `uses` times, and returns the last
+static std::string constChain(int length, int uses)
+{
+    std::string source = "const a0 = Foo(1)\n";
+    for (int i = 1; i <= length; i++)
+    {
+        std::string previous = "a" + std::to_string(i - 1);
+        std::string args = previous;
+        for (int use = 1; use < uses; use++)
+            args += ", " + previous;
+        source += "const a" + std::to_string(i) + " = Foo(" + args + ")\n";
+    }
+    return source + "return a" + std::to_string(length);
+}
+
+TEST_CASE("luwon_consts_share_their_value")
+{
+    // Every use of a const is the same value, so 40 uses of each of six consts make six objects, not 40^6
+    LuwonValue value = evaluate(constChain(6, 40));
+    REQUIRE(value.kind == LuwonValue::Kind::Object);
+    REQUIRE(value.arguments().size() == 40);
+    CHECK(value.arguments()[0].args == value.arguments()[39].args);
+
+    // JSON can't share a value, so writing every use out in full is refused past a limit
+    LuwonWriteResult json = writeLuwonJson(value, /* lossless= */ false);
+    REQUIRE(json.error);
+    CHECK(json.error->find("consts expand to more than 512 MB of JSON") != std::string::npos);
+
+    // A const used by many items is written in full each time
+    std::string rows = "const unit = Unit(\"kg\")\nreturn {\n";
+    for (int i = 0; i < 1000; i++)
+        rows += "    Row(" + std::to_string(i) + ", unit),\n";
+    LuwonWriteResult written = writeLuwonJson(evaluate(rows + "}"), /* lossless= */ false);
+    REQUIRE(!written.error);
+    CHECK(written.text.find("[999, \"kg\"]") != std::string::npos);
+}
+
 TEST_CASE("luwon_reads_class_constructors_as_objects")
 {
     LuwonValue value = evaluate("return { origin = Point(1, 2) }");
@@ -244,8 +281,8 @@ TEST_CASE("luwon_reads_class_constructors_as_objects")
     const LuwonValue& origin = field(value, "origin");
     REQUIRE(origin.kind == LuwonValue::Kind::Object);
     CHECK(origin.bytes == "Point");
-    REQUIRE(origin.args.size() == 2);
-    CHECK(origin.args[1].number == 2);
+    REQUIRE(origin.arguments().size() == 2);
+    CHECK(origin.arguments()[1].number == 2);
 }
 
 LUAU_FASTFLAG(DebugLuwuBundles)
@@ -259,8 +296,8 @@ TEST_CASE("luwon_reads_bundles")
 
     const LuwonValue& range = field(value, "range");
     REQUIRE(range.kind == LuwonValue::Kind::Bundle);
-    REQUIRE(range.args.size() == 2);
-    CHECK(range.args[1].number == 10);
+    REQUIRE(range.arguments().size() == 2);
+    CHECK(range.arguments()[1].number == 10);
 
     CHECK(writeLuwon(value).text == "return { range = .(1, 10), color = .(255, 128, 0, 255) }\n");
     CHECK(firstError("return bundle.pack(1, 2)") == "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file");

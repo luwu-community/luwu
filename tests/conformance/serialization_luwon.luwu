@@ -357,15 +357,25 @@ for _ = 1, 3000 do
 end
 expectfail("tagged depth", "tables nest too deeply to write", Luwon.encode, nested)
 
--- every read of an object const copies it, and the copies a file makes are limited, so a chain of consts that each
--- read the one before many times fails instead of using gigabytes
+-- every use of a const is the same value, as in code, so a chain of consts that each use the one before 40 times
+-- decodes to six objects instead of 40^6
 local arguments = string.rep("x, ", 39) .. "x"
 local chain = { "const a0 = Foo(1)" }
 for i = 1, 6 do
     table.insert(chain, `const a{i} = Foo({string.gsub(arguments, "x", `a{i - 1}`)})`)
 end
 table.insert(chain, "return a6")
-expectfail("const copies", "The consts a data file reads can't add up to more than", Luwon.decode, table.concat(chain, "\n"))
+local shared = Luwon.decode(table.concat(chain, "\n"))
+assert(shared.args[1] == shared.args[40] and shared.args[1].args[1] == shared.args[40].args[40])
+
+-- a file of many rows that use the same consts decodes each const once
+local rows = { "const kg = Unit(\"kg\")", "return {" }
+for i = 1, 100000 do
+    table.insert(rows, `    \{ id = {i}, weight = {i / 10}, unit = kg },`)
+end
+table.insert(rows, "}")
+local decoded = Luwon.decode(table.concat(rows, "\n"))
+assert(#decoded == 100000 and decoded[1].unit == decoded[100000].unit)
 
 -- a const keeps the depth of the value it holds, so a chain of consts can't nest past the limit
 local deep = { "const d0 = Foo(1)" }
@@ -401,5 +411,41 @@ end
 local caught = Luwon.encode(CatchesNestedLuwon(HalfWrittenLuwon()))
 assert(not string.find(caught, "half", 1, true), caught)
 assert(Luwon.decode(caught, { classes = { CatchesNestedLuwon } }) ~= nil, caught)
+
+-- encoding writes a table or object held in several places once, as a const named after its key or its class
+local kg = { name = "kg", factor = 1 }
+local measured = { default = kg, rows = { { id = 1, unit = kg }, { id = 2, unit = kg } } }
+local withconsts = Luwon.encode(measured)
+assert(string.find(withconsts, "^const default = { factor = 1, name = \"kg\" }\n\nreturn {"), withconsts)
+local back = Luwon.decode(withconsts)
+assert(back.default == back.rows[1].unit and back.rows[2].unit.name == "kg")
+local inline = Luwon.encode(measured, { consts = false })
+assert(not string.find(inline, "const", 1, true) and select(2, string.gsub(inline, "factor", "")) == 3, inline)
+
+-- a const never takes a name the text calls or reads
+class Spot(public const x: number, public const y: number) implements serialization.Luwon
+    public static __tag = "Spot"
+end
+local origin = Spot(0, 0)
+local named = Luwon.encode({ Spot = origin, vector = origin, at = vector.create(1, 2, 3) })
+assert(string.find(named, "const Spot_2 = Spot(0, 0)", 1, true), named)
+local spots = Luwon.decode(named, { classes = { Spot } })
+assert(spots.Spot == spots.vector and spots.Spot.y == 0)
+
+-- an object with no key is named after its class, and a cycle is still refused
+local foo = Luwon.decode("return Foo(1)")
+assert(Luwon.encode({ foo, foo }) == "const foo = Foo(1)\n\nreturn { foo, foo }\n", Luwon.encode({ foo, foo }))
+local cycle = {}
+cycle.self = cycle
+expectfail("const cycle", "can't contain itself", Luwon.encode, { cycle, cycle })
+
+-- consts read the same whether a file's values are all literals or not
+local plainconsts = Luwon.decode("const t = { 1 }\nconst n = nil\nconst s = \"x\";\nreturn { a = t, b = t, n = n, s = s, Box(t) }")
+assert(plainconsts.a == plainconsts.b and plainconsts.n == nil and plainconsts.s == "x" and plainconsts[1].args[1] == plainconsts.a)
+local built = Luwon.decode("const s = \"x\" .. \"y\"\nconst t = { s }\nreturn { t, t, s }")
+assert(built[1] == built[2] and built[3] == "xy")
+expectfail("calling a const", "Only 'vector.create', 'buffer.fromstring' and classes can be called", Luwon.decode, "const Foo = 1\nreturn Foo(1)")
+local commented = Luwon.decode("-- the unit\nconst kg = { name = \"kg\" }\nreturn { a = kg, b = kg } -- shared")
+assert(commented.a == commented.b)
 
 return "OK"

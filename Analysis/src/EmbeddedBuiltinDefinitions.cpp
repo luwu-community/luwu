@@ -1150,6 +1150,11 @@ export type JsonRead = {
     classes: { read class }?,
 }
 
+export type LuwonWrite = {
+    --- false writes a table or object the value holds in several places in full in each place, instead of once as a const
+    consts: boolean?,
+}
+
 export type LuwonRead = {
     --- The classes the decode builds from the calls that name their tags, and from the maps they recognize
     classes: { read class }?,
@@ -1224,9 +1229,9 @@ end
 $JSON_FORMATS
 --- Luwu's data notation: a static subset of Luwu, read without running it
 trait type Luwon needs Commented
-    --- A data file returning `value`. A table decoded from a file is written back into that file's text, keeping its
-    --- comments, consts and layout.
-    own function encode(value: unknown, options: {}?): string
+    --- A data file returning `value`. A table or object the value holds in several places is written once, as a const.
+    --- A table decoded from a file is written back into that file's text, keeping its comments, consts and layout.
+    own function encode(value: unknown, options: LuwonWrite?): string
     --- The value a data file returns. A call builds the class in `options.classes` whose tag it names, or a `Tagged`.
     --- Tables that have comments carry them.
     own function decode(text: string | buffer, options: LuwonRead?): unknown

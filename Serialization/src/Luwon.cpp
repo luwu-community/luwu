@@ -200,7 +200,8 @@ private:
     const std::unordered_map<std::string, std::string>& classTags;
     ClassRecognizer* recognizer;
     int tagged;
-    // The values of the tables already pushed, keyed by the tree's table: a const used twice is one table
+    // The values of the tables and objects already pushed, keyed by the tree's table or arguments: a const used twice is
+    // one value
     int cache = 0;
 
     bool fail(std::string message, const char* at)
@@ -286,13 +287,31 @@ private:
     // A call: the class a decode was given under its name, a builtin class, or a `serialization.Tagged`
     bool pushCall(const LuwonValue& call, const char* start)
     {
+        // A const used twice is one object, as in code
+        lua_pushlightuserdata(L, const_cast<std::vector<LuwonValue>*>(call.args.get()));
+        if (lua_rawget(L, cache) != LUA_TNIL)
+            return true;
+        lua_pop(L, 1);
+
         int base = lua_gettop(L);
-        for (const LuwonValue& arg : call.args)
+        if (!pushCallValue(call, base, start))
+            return false;
+
+        lua_pushlightuserdata(L, const_cast<std::vector<LuwonValue>*>(call.args.get()));
+        lua_pushvalue(L, -2);
+        lua_rawset(L, cache);
+        return true;
+    }
+
+    // Builds the call's value from its arguments, which it pushes above `base`
+    bool pushCallValue(const LuwonValue& call, int base, const char* start)
+    {
+        for (const LuwonValue& arg : call.arguments())
         {
             if (!push(arg, start))
                 return false;
         }
-        int count = int(call.args.size());
+        int count = int(call.arguments().size());
 
         const DecodeCandidate* candidate = nullptr;
         std::string tag = callTag(call.bytes, classTags, recognizer, candidate);
@@ -312,16 +331,16 @@ private:
     // A bundle, `.(1, 2)`
     bool pushBundle(const LuwonValue& bundle, const char* start)
     {
-        if (!lua_checkstack(L, int(bundle.args.size())))
+        if (!lua_checkstack(L, int(bundle.arguments().size())))
             return fail("stack overflow", start);
 
-        for (const LuwonValue& value : bundle.args)
+        for (const LuwonValue& value : bundle.arguments())
         {
             if (!push(value, start))
                 return false;
         }
 
-        lua_packbundle(L, int(bundle.args.size()));
+        lua_packbundle(L, int(bundle.arguments().size()));
         return true;
     }
 
@@ -420,14 +439,37 @@ private:
     std::string scratch;
     // The tags the file's declarations give its calls
     std::unordered_map<std::string, std::string> classTags;
+    // The stack index of the table holding each const's value by name, or 0 before the first const
+    int constValues = 0;
+    // How deep each const's value nests
+    std::unordered_map<std::string, size_t> constDepths;
+    // The deepest nesting read since the const being read began, its consts' values included
+    size_t deepest = 0;
+
+    // Enters a table or a call's arguments. Returns false past kLuwonMaxDepth, which the value tree reader reports.
+    bool enter()
+    {
+        depth++;
+        deepest = std::max(deepest, depth);
+        return depth <= kLuwonMaxDepth;
+    }
 
     Result readFile()
     {
         next();
-        while (isName("declare"))
+        for (;;)
         {
-            if (!readTagDeclaration())
-                return Result::Elsewhere;
+            if (isName("declare"))
+            {
+                if (!readTagDeclaration())
+                    return Result::Elsewhere;
+                continue;
+            }
+            if (!isName("const"))
+                break;
+            Result result = readConst();
+            if (result != Result::Pushed)
+                return result;
         }
         if (lexer.current().type != Lexeme::ReservedReturn)
             return Result::Elsewhere;
@@ -438,7 +480,58 @@ private:
             return result;
         if (lexer.current().type == ';')
             next();
-        return lexer.current().type == Lexeme::Eof ? Result::Pushed : Result::Elsewhere;
+        if (lexer.current().type != Lexeme::Eof)
+            return Result::Elsewhere;
+        if (constValues != 0)
+            lua_remove(L, constValues);
+        return Result::Pushed;
+    }
+
+    // `const name = value`, whose value is read once: each use of the name is the same value. Destructuring, a type, or an
+    // expression the value is part of is left to the value tree reader.
+    Result readConst()
+    {
+        if (next().type != Lexeme::Name || lexer.lookahead().type != '=')
+            return Result::Elsewhere;
+        std::string name = lexer.current().name;
+        if (name == "none")
+            return Result::Elsewhere;
+        next();
+        next();
+
+        if (constValues == 0)
+        {
+            lua_newtable(L);
+            constValues = lua_gettop(L);
+        }
+        deepest = 0;
+        Result result = readValue();
+        if (result != Result::Pushed)
+            return result;
+
+        bool statementEnds = lexer.current().type == ';' || lexer.current().type == Lexeme::ReservedReturn || isName("const");
+        if (!statementEnds)
+            return Result::Elsewhere;
+        if (lexer.current().type == ';')
+            next();
+
+        lua_setfield(L, constValues, name.c_str());
+        constDepths[name] = deepest;
+        return Result::Pushed;
+    }
+
+    // A use of a const: its value. Calling or indexing one, or nesting it past kLuwonMaxDepth, is left to the value tree
+    // reader.
+    Result readConstUse(size_t constDepth, const std::string& name)
+    {
+        Lexeme::Type after = lexer.current().type;
+        bool plain = after != '(' && after != '{' && after != '.' && after != '[' && after != ':' && after != Lexeme::QuotedString;
+        if (!plain || depth + constDepth > kLuwonMaxDepth)
+            return Result::Elsewhere;
+
+        deepest = std::max(deepest, depth + constDepth);
+        lua_getfield(L, constValues, name.c_str());
+        return Result::Pushed;
     }
 
     const Lexeme& next()
@@ -587,6 +680,8 @@ private:
         const char* start = here();
         std::string name = lexer.current().name;
         const Lexeme& after = next();
+        if (auto found = constDepths.find(name); found != constDepths.end())
+            return readConstUse(found->second, name);
         if (name == "none" && after.type != '(' && after.type != '{' && after.type != '.')
         {
             if (!FFlag::LuwuNonePrimitive)
@@ -621,7 +716,7 @@ private:
     // `(a, b, ...)`, each pushed; the lexer is at `(`
     Result readArguments(int& count)
     {
-        if (++depth > kLuwonMaxDepth)
+        if (!enter())
             return Result::Elsewhere;
 
         count = 0;
@@ -719,7 +814,7 @@ private:
     // the table, created at its final size, when it ends
     Result readTable()
     {
-        if (++depth > kLuwonMaxDepth)
+        if (!enter())
             return Result::Elsewhere;
 
         const char* start = here();
@@ -1401,6 +1496,10 @@ int luwonEncode(lua_State* L)
             WriteOptions options;
             options.syntax = TreeSyntax::Luwon;
             options.statement = true;
+            // `consts = false` writes a shared value in full in each place
+            lua_getfield(L, 2, "consts");
+            options.consts = lua_isnil(L, -1) || lua_toboolean(L, -1);
+            lua_pop(L, 1);
             TreeWriteResult written = writeTree(L, 1, 2, options);
             if (written.problem.empty())
             {
@@ -1473,10 +1572,10 @@ static int taggedToString(lua_State* L)
     lua_pushvalue(L, 1);
     lua_call(L, 1, 1);
 
-    // `return <call>\n`
+    // `return <call>\n` is written as the call. A text with declarations or consts above its `return` is written whole.
     size_t length = 0;
     const char* text = lua_tolstring(L, -1, &length);
-    size_t prefix = strlen("return ");
+    size_t prefix = strncmp(text, "return ", 7) == 0 ? 7 : 0;
     lua_pushlstring(L, text + prefix, length - prefix - 1);
     return 1;
 }

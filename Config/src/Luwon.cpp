@@ -22,9 +22,6 @@ namespace Luau
 // of consts grows it exponentially in the file's length.
 static constexpr size_t kLuwonMaxBuiltBytes = 256 * 1024 * 1024;
 
-// How many bytes reading consts can copy in one file. An object const is copied each time it's read, so a chain of
-// consts that each read the one before several times grows exponentially in the file's length.
-static constexpr size_t kLuwonMaxCopiedBytes = 256 * 1024 * 1024;
 
 const char* luwonKindName(LuwonValue::Kind kind)
 {
@@ -208,9 +205,9 @@ bool luwonEquals(const LuwonValue& a, const LuwonValue& b)
     case LuwonValue::Kind::Table:
         return a.table == b.table || sameTables(*a.table, *b.table);
     case LuwonValue::Kind::Object:
-        return a.bytes == b.bytes && sameArgs(a.args, b.args);
+        return a.bytes == b.bytes && (a.args == b.args || sameArgs(a.arguments(), b.arguments()));
     case LuwonValue::Kind::Bundle:
-        return sameArgs(a.args, b.args);
+        return a.args == b.args || sameArgs(a.arguments(), b.arguments());
     }
 
     LUAU_UNREACHABLE();
@@ -416,7 +413,6 @@ private:
     std::unordered_map<AstLocal*, Location> bindings;
     std::unordered_map<AstLocal*, LuwonConstant> constants;
     size_t builtBytes = 0;
-    size_t copiedBytes = 0;
 
     LUAU_NORETURN void fail(const Location& location, std::string message)
     {
@@ -553,25 +549,7 @@ private:
         if (it == consts.end())
             fail(local->location, format("'%s' isn't a const declared above", local->local->name.value));
 
-        return copyOf(it->second, local->location);
-    }
-
-    // A copy of a value a const holds, counted against kLuwonMaxCopiedBytes
-    LuwonValue copyOf(const LuwonValue& value, const Location& location)
-    {
-        copiedBytes += copyBytesOf(value);
-        if (copiedBytes > kLuwonMaxCopiedBytes)
-            fail(location, format("The consts a data file reads can't add up to more than %zu bytes of values", kLuwonMaxCopiedBytes));
-
-        return value;
-    }
-
-    // What copying `value` costs. A table is shared, so copying one copies nothing it holds.
-    static size_t copyBytesOf(const LuwonValue& value)
-    {
-        if (value.kind == LuwonValue::Kind::Object || value.kind == LuwonValue::Kind::Bundle)
-            return value.copyBytes;
-        return sizeof(LuwonValue) + value.bytes.size();
+        return it->second;
     }
 
     static size_t depthOf(const LuwonValue& value)
@@ -691,7 +669,7 @@ private:
             fail(location, format("Can't read a field from a %s", luwonKindName(object.kind)));
 
         const LuwonValue* value = object.table->find(key);
-        return value ? copyOf(*value, location) : LuwonValue{};
+        return value ? *value : LuwonValue{};
     }
 
     // Luwu Destructuring (rfcs/destructuring.md): a position, `x.1` or an element of a positional pattern `.(a, b)`. Only
@@ -711,7 +689,8 @@ private:
         }
 
         size_t index = size_t(position.number) - 1;
-        return index < object.args.size() ? object.args[index] : LuwonValue{};
+        const std::vector<LuwonValue>& args = object.arguments();
+        return index < args.size() ? args[index] : LuwonValue{};
     }
 
     LuwonValue readVectorComponent(const LuwonValue& vector, const LuwonValue& key, const Location& location)
@@ -781,17 +760,13 @@ private:
     LuwonValue createObject(AstExprCall* call, std::vector<LuwonValue> args)
     {
         size_t depth = 1;
-        LuwonValue result{LuwonValue::Kind::Object};
-        result.bytes = luwonClassNameOf(call);
-        result.copyBytes = sizeof(LuwonValue) + result.bytes.size();
         for (const LuwonValue& arg : args)
-        {
             depth = std::max(depth, depthOf(arg) + 1);
-            result.copyBytes += copyBytesOf(arg);
-        }
         checkDepth(depth, call->location);
 
-        result.args = std::move(args);
+        LuwonValue result{LuwonValue::Kind::Object};
+        result.bytes = luwonClassNameOf(call);
+        result.args = std::make_shared<const std::vector<LuwonValue>>(std::move(args));
         result.depth = depth;
         return result;
     }

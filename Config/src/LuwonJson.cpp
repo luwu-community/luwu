@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unordered_set>
 
 // Luwu object notation: converts a data file's value to JSON and back, so tools that only read JSON can use data files.
 //
@@ -180,17 +181,54 @@ std::string keyText(const LuwonValue& key)
     return key.boolean ? "true" : "false";
 }
 
+// How many bytes of JSON the uses of a const after its first can write. JSON can't refer to a value, so each use of a
+// const is written in full, and consts that each use the one before several times grow exponentially in the file's
+// length.
+static constexpr size_t kMaxRepeatedJsonBytes = 512 * 1024 * 1024;
+
+// What a JsonWriter and the writers it measures items with share: the tables and objects written so far, keyed by the
+// tree's table or arguments, and the bytes their later uses wrote
+struct JsonRepeats
+{
+    std::unordered_set<const void*> written;
+    size_t bytes = 0;
+    bool writingRepeat = false;
+    bool tooLarge = false;
+};
+
 class JsonWriter
 {
 public:
-    explicit JsonWriter(bool lossless)
+    JsonWriter(bool lossless, JsonRepeats& repeats)
         : lossless(lossless)
+        , repeats(repeats)
     {
     }
 
     std::string out;
 
     void write(const LuwonValue& value, int depth)
+    {
+        if (repeats.tooLarge)
+            return;
+
+        const void* identity = value.kind == LuwonValue::Kind::Table    ? static_cast<const void*>(value.table.get())
+                               : value.kind == LuwonValue::Kind::Object ? static_cast<const void*>(value.args.get())
+                                                                        : nullptr;
+        bool repeat = identity && !repeats.written.insert(identity).second && !repeats.writingRepeat;
+        if (!repeat)
+            return writeValue(value, depth);
+
+        size_t start = out.size();
+        repeats.writingRepeat = true;
+        writeValue(value, depth);
+        repeats.writingRepeat = false;
+        repeats.bytes += out.size() - start;
+        repeats.tooLarge = repeats.bytes > kMaxRepeatedJsonBytes;
+    }
+
+private:
+    void writeValue(const LuwonValue& value, int depth)
     {
         switch (value.kind)
         {
@@ -237,8 +275,8 @@ public:
         }
     }
 
-private:
     bool lossless;
+    JsonRepeats& repeats;
 
     void newline(int depth)
     {
@@ -263,7 +301,7 @@ private:
         size_t width = size_t(depth) * 4 + 2;
         for (const LuwonValue* item : items)
         {
-            JsonWriter inner{lossless};
+            JsonWriter inner{lossless, repeats};
             inner.write(*item, depth + 1);
             width += inner.out.size() + 2;
             written.push_back(std::move(inner.out));
@@ -282,12 +320,13 @@ private:
             return;
         }
 
+        // each item is written at the same depth either way
         out += "[";
-        for (size_t i = 0; i < items.size(); i++)
+        for (size_t i = 0; i < written.size(); i++)
         {
             newline(depth + 1);
-            write(*items[i], depth + 1);
-            if (i + 1 < items.size())
+            out += written[i];
+            if (i + 1 < written.size())
                 out += ",";
         }
         newline(depth);
@@ -390,7 +429,7 @@ private:
     void writeObject(const LuwonValue& object, int depth)
     {
         std::vector<const LuwonValue*> args;
-        for (const LuwonValue& arg : object.args)
+        for (const LuwonValue& arg : object.arguments())
             args.push_back(&arg);
 
         if (!lossless)
@@ -417,7 +456,7 @@ private:
     void writeBundle(const LuwonValue& bundle, int depth)
     {
         std::vector<const LuwonValue*> values;
-        for (const LuwonValue& value : bundle.args)
+        for (const LuwonValue& value : bundle.arguments())
             values.push_back(&value);
 
         if (lossless)
@@ -810,9 +849,11 @@ private:
             if (values.size() > 1024)
                 return fail("'$bundle' holds at most 1024 values");
 
-            LuwonValue value{LuwonValue::Kind::Bundle};
+            std::vector<LuwonValue> arguments;
             for (const LuwonEntry& entry : values)
-                value.args.push_back(entry.value);
+                arguments.push_back(entry.value);
+            LuwonValue value{LuwonValue::Kind::Bundle};
+            value.args = std::make_shared<const std::vector<LuwonValue>>(std::move(arguments));
             return value;
         }
 
@@ -820,10 +861,12 @@ private:
         const LuwonValue* args = member(members, "$args");
         if (members.size() == 2 && name && name->kind == LuwonValue::Kind::String && isList(args))
         {
+            std::vector<LuwonValue> arguments;
+            for (const LuwonEntry& arg : args->table->array)
+                arguments.push_back(arg.value);
             LuwonValue value{LuwonValue::Kind::Object};
             value.bytes = name->bytes;
-            for (const LuwonEntry& arg : args->table->array)
-                value.args.push_back(arg.value);
+            value.args = std::make_shared<const std::vector<LuwonValue>>(std::move(arguments));
             return value;
         }
 
@@ -860,8 +903,17 @@ private:
 
 LuwonWriteResult writeLuwonJson(const LuwonValue& value, bool lossless)
 {
-    JsonWriter writer{lossless};
+    JsonRepeats repeats;
+    JsonWriter writer{lossless, repeats};
     writer.write(value, 0);
+    if (repeats.tooLarge)
+    {
+        std::string error = format(
+            "This file's consts expand to more than %zu MB of JSON: JSON can't refer to a const, so every use is written out in full",
+            kMaxRepeatedJsonBytes / (1024 * 1024)
+        );
+        return LuwonWriteResult{"", std::move(error)};
+    }
     return LuwonWriteResult{writer.out + "\n", std::nullopt};
 }
 
