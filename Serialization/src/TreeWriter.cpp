@@ -648,12 +648,12 @@ private:
     // the byte in strings, and it's never in a name.
     static constexpr char kConstMark = '\x01';
 
-    // How many places each table or object was found in, and the key it was first found under. The key is a string the
-    // value holds, and counting runs no code that could free it.
+    // How many places each table or object was found in, and the key it was first found under. The key is a copy: a
+    // class's `config` runs during counting and can delete the key and collect it.
     struct Reach
     {
         size_t count = 0;
-        std::string_view hint;
+        std::string hint;
     };
 
     // Finds the tables and objects the value at `idx` holds in more than one place and makes each a const. It follows
@@ -1633,6 +1633,40 @@ private:
         return writeString(found->second.data(), found->second.size());
     }
 
+    // The name of the type at `idx` in `types` or `integer`, like "integer.u8", or "" for any other value
+    std::string_view typeNameOf(int idx)
+    {
+        if (!typeNamesFound)
+            findTypeNames();
+        auto found = typeNames.find(lua_topointer(L, idx));
+        return found == typeNames.end() ? std::string_view() : std::string_view(found->second);
+    }
+
+    bool isTypeNamed(int idx, std::string_view name)
+    {
+        return typeNameOf(idx) == name;
+    }
+
+    // Replaces each integer in the list at `idx` with the same number when a double holds it exactly. A u64 past
+    // INT64_MAX reads as negative, so `unsigned64` keeps those.
+    void plainIntegers(int idx, bool unsigned64)
+    {
+        constexpr int64_t kExact = int64_t(1) << 53;
+        int length = lua_objlen(L, idx);
+        for (int i = 1; i <= length; i++)
+        {
+            lua_rawgeti(L, idx, i);
+            bool integer = lua_type(L, -1) == LUA_TINTEGER;
+            int64_t value = integer ? lua_tointeger64(L, -1, nullptr) : 0;
+            lua_pop(L, 1);
+            bool exact = integer && value <= kExact && value >= (unsigned64 ? 0 : -kExact);
+            if (!exact)
+                continue;
+            lua_pushnumber(L, double(value));
+            lua_rawseti(L, idx, i);
+        }
+    }
+
     // Which of `collections`' data structures the value at `idx` is, if any
     Collection collectionOf(int idx)
     {
@@ -1744,8 +1778,9 @@ private:
         return true;
     }
 
-    // A Vec or VecDeque with its element type: Luwon's `collections.Vec.from({ 1, 2 }, types.number)`, or JSON's
-    // `{ "$tag": "vec", "type": "types.number", "elements": [1, 2] }`
+    // A Vec or VecDeque as Luwon's `collections.Vec.from { 1, 2 }` or JSON's `{ "$tag": "vec", "elements": [1, 2] }`.
+    // The element type is written only when the first element doesn't give it: `collections.Vec.from({ 1 }, integer.u8)`,
+    // `collections.Vec.of(types.string)` when it's empty, and `collections.Vec()` without one.
     bool writeSequenceRecord(int idx, Collection collection)
     {
         CommentsOff noComments{itemComments};
@@ -1755,25 +1790,62 @@ private:
         pushCollectionData(L, idx, collection, CollectionData::Plain);
         markArray();
         int elements = lua_gettop(L);
+        bool empty = lua_objlen(L, elements) == 0;
+        bool writesType = typed && (empty || !elementTypeImplied(L, idx, type));
+
+        // Luwu Integers (rfcs/integers.md): a container of sized integers names its mode once and holds plain numbers,
+        // which `from(list, mode)` takes back
+        std::string_view typeName = typed ? typeNameOf(type) : std::string_view();
+        bool sizedIntegers = typeName.substr(0, 8) == "integer." && typeName != "integer.dynamic";
+        if (sizedIntegers)
+        {
+            writesType = true;
+            plainIntegers(elements, typeName == "integer.u64");
+        }
 
         if (luwon)
         {
-            out += collectionConstructor(collection);
-            out.push_back('(');
+            std::string name = std::string("collections.") + collectionName(collection);
+            // Luwu Integers (rfcs/integers.md): a container of u8 integers is built from a string of its bytes. An empty
+            // string gives no element type, so an empty one is `Vec.of(integer.u8)`.
+            if (typed && !empty && isTypeNamed(type, "integer.u8"))
+            {
+                lua_getfield(L, idx, "buffer");
+                lua_pushvalue(L, idx);
+                lua_call(L, 1, 1);
+                size_t length = 0;
+                const char* bytes = static_cast<const char*>(lua_tobuffer(L, -1, &length));
+                out += name + ".from(";
+                if (!writeString(bytes, length))
+                    return false;
+                out.push_back(')');
+                return true;
+            }
+
+            if (empty)
+            {
+                out += name + (writesType ? ".of(" : "(");
+                if (writesType && !writeValue(type))
+                    return false;
+                out.push_back(')');
+                return true;
+            }
+
+            out += name + (writesType ? ".from(" : ".from ");
             if (!writeValue(elements))
                 return false;
-            if (typed)
+            if (writesType)
             {
                 out += ", ";
                 if (!writeValue(type))
                     return false;
+                out.push_back(')');
             }
-            out.push_back(')');
             return true;
         }
 
         openCollectionRecord(collection);
-        if (typed)
+        if (writesType)
         {
             lua_pushvalue(L, type);
             if (!writeRecordEntry("type", false))

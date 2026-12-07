@@ -135,9 +135,11 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_builds_collections_with_the_calls_loss
 
     fileResolver.source["game/data.luwon"] = R"(
 return {
-    v = collections.Vec.from({ 1, 2 }, types.number),
-    d = collections.VecDeque.from { "x" },
-    p = collections.Vec.from({}, Point),
+    v = collections.Vec.from { 1, 2 },
+    d = collections.VecDeque(1, 2),
+    s = collections.Vec.of(types.string),
+    p = collections.Vec.of(Point),
+    q = collections.Vec.from({}, Point),
     t = collections.Text("hé"),
     o = collections.OrderedMap {},
 }
@@ -147,7 +149,7 @@ return {
     for (const TypeError& error : result.errors)
         CHECK_MESSAGE(!get<SyntaxError>(error), toString(error));
 
-    fileResolver.source["game/wrong.luwon"] = "return collections.Vec(1, 2)";
+    fileResolver.source["game/wrong.luwon"] = "return collections.Vec.presized(2)";
     CheckResult wrong = getFrontend().check("game/wrong.luwon");
     LUAU_REQUIRE_ERROR_COUNT(1, wrong);
     const SyntaxError* error = get<SyntaxError>(wrong.errors[0]);
@@ -157,7 +159,8 @@ return {
     fileResolver.luwonModules.insert("MainModule");
     const char* before = "const size = 4\n\nreturn {\n    value = ";
     const char* after = ",\n    size = size,\n}\n";
-    checkTypewriting(*this, before, "collections.Vec.from({ size, size }, types.number)", after);
+    checkTypewriting(*this, before, "collections.Vec.from { size, size }", after);
+    checkTypewriting(*this, before, "collections.Vec.of(types.number)", after);
 }
 
 TEST_SUITE_END();

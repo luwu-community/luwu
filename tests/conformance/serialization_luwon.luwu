@@ -366,7 +366,7 @@ assert(Luwon.encode(commented) == "return {\n    origin = Point(1, 2), -- spawn\
 
 -- a Vec is its constructor call, or a table of its items in a lossy encode
 if collections then
-    assert(Luwon.encode(collections.Vec(1, 2, 3)) == "return collections.Vec.from({ 1, 2, 3 }, types.number)\n")
+    assert(Luwon.encode(collections.Vec(1, 2, 3)) == "return collections.Vec.from { 1, 2, 3 }\n")
     assert(Luwon.encode(collections.Vec(1, 2, 3), { lossless = false }) == "return { 1, 2, 3 }\n")
 end
 
@@ -456,6 +456,21 @@ local back = Luwon.decode(withconsts)
 assert(back.default == back.rows[1].unit and back.rows[2].unit.name == "kg")
 local inline = Luwon.encode(measured, { consts = false })
 assert(not string.find(inline, "const", 1, true) and select(2, string.gsub(inline, "factor", "")) == 3, inline)
+-- a class's config can delete and collect the key a shared value was first found under while consts are found
+local holder = {}
+local held = { 1 }
+local long_key = string.rep("k", 3000) .. tostring(os.clock())
+class DropsKey(public const x: number) implements serialization.Luwon
+    public function Luwon.config()
+        holder[long_key] = nil
+        long_key = nil
+        collectgarbage()
+        return {}
+    end
+end
+holder[long_key] = held
+local dropped = Luwon.encode({ holder, DropsKey(1), held })
+assert(string.find(dropped, "^const shared = { 1 }"), dropped)
 
 -- a const never takes a name the text calls or reads
 class Spot(public const x: number, public const y: number) implements serialization.Luwon
@@ -632,5 +647,39 @@ assert(Luwon.decode(Luwon.encode(binary)) == binary)
 assert(Luwon.decode('return "\\xff"') == "\xff")
 expectfail("raw invalid utf8", "line 1, column 10: byte 0xff isn't part of a UTF-8 character; a data file is UTF-8 text, so write a byte that isn't text as an escape like '\\255'", Luwon.decode, 'return "a\xffb"')
 expectfail("raw invalid utf8 in a comment", "isn't part of a UTF-8 character", Luwon.decode, '-- \xfe\nreturn 1')
+
+-- a bundle position past INT_MAX reads nothing instead of wrapping to a stack index
+assert(Luwon.decode("const b = .(1, 2)\nreturn b.4294967295") == nil)
+assert(Luwon.decode("const b = .(1, 2)\nreturn b.4294967297") == nil)
+assert(Luwon.decode("const .{ 1e300 as x } = .(1)\nreturn x") == nil)
+
+-- expressions and patterns nest at most 1000 deep, so the reader can't overflow the C stack
+local deep = "Expressions in a data file can't nest more than 1000 deep"
+expectfail("deep parens", deep, Luwon.decode, "return " .. string.rep("(", 5000) .. "1" .. string.rep(")", 5000))
+expectfail("deep minus", deep, Luwon.decode, "return " .. string.rep("- ", 5000) .. "1")
+expectfail("deep power", deep, Luwon.decode, "return 2" .. string.rep(" ^ 2", 5000))
+expectfail("deep index", deep, Luwon.decode, "const t = { 1 }\nreturn t" .. string.rep("[t", 5000) .. "[1" .. string.rep("]", 5001))
+expectfail("deep pattern", deep, Luwon.decode, "const .{ " .. string.rep("[1] as .{ ", 5000) .. "a" .. string.rep(" }", 5001) .. " = 1\nreturn 1")
+
+-- an empty key and a key holding a NUL byte are keys like any other
+local odd = Luwon.decode('return { [""] = 1, ["a\\0b"] = 2, a = 3 }')
+assert(odd[""] == 1 and odd["a\0b"] == 2 and odd.a == 3)
+
+-- a string read out of a const is copied, so class code that empties the const can't free it
+class EmptiesInput(public const n: number) implements serialization.Luwon
+    public function Luwon.deserialize(Self, options, input)
+        table.clear(input:value())
+        collectgarbage()
+        return EmptiesInput(1)
+    end
+end
+local long_text = string.rep("A", 1000)
+expectfail(
+    "concat after clearing",
+    "needs strings or numbers",
+    Luwon.decode,
+    `const p = \{ s = "{long_text}" }\nreturn p.s .. EmptiesInput(p)`,
+    { classes = { EmptiesInput } }
+)
 
 return "OK"
