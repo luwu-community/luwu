@@ -787,10 +787,11 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_gives_the_modules_still_n
         local modules = types.modules()
         assert(#modules == 2 and modules[1] == "/v/main" and modules[2] == "/v/util")
 
-        -- a module another record in the same call registers isn't needed
+        -- a module another record in the same call registers isn't needed, a folder's `init` included
         assert(types.register({
-            { kind = "Module", path = "/v/a", src = "return require('./b')\n" },
+            { kind = "Module", path = "/v/a", src = "return require('./b') + require('./c')\n" },
             { kind = "Module", path = "/v/b", src = "return 1\n" },
+            { kind = "Module", path = "/v/c/init", src = "return 2\n" },
         }) == nil)
     )") == "");
 }

@@ -825,6 +825,17 @@ struct luwu_Analysis
             frontend.markDirty(name);
     }
 
+    // Whether a registered module answers a require of the module path `name`: a module there, or a folder's `init`
+    bool answersModulePath(const std::string& name) const
+    {
+        for (const char* extension : kModuleExtensions)
+        {
+            if (files.isFile(name + extension) || files.isFile(name + "/init" + extension))
+                return true;
+        }
+        return false;
+    }
+
     // The registered module at the module path `path`, which has no extension
     Luau::ModuleName moduleNameOf(const std::string& path) const
     {
@@ -1496,7 +1507,6 @@ static int typesRegister(lua_State* L)
     int count = lua_objlen(L, 1);
 
     std::vector<std::string> needed;
-    std::unordered_set<std::string> registered;
     for (RecordKind pass : {RecordKind::Definitions, RecordKind::Config, RecordKind::Module})
     {
         for (int index = 1; index <= count; ++index)
@@ -1508,8 +1518,6 @@ static int typesRegister(lua_State* L)
             if (recordKind(L, index) == pass)
             {
                 registerRecord(L, analysis, index, pass);
-                if (const char* path = pass == RecordKind::Module ? recordString(L, index, "path") : nullptr)
-                    registered.insert(analysis->fileResolver.moduleNameForPath(path));
                 for (const MissingModule& module : analysis->missingModules)
                 {
                     if (module.path)
@@ -1526,7 +1534,7 @@ static int typesRegister(lua_State* L)
     for (const std::string& path : needed)
     {
         std::string name = analysis->fileResolver.moduleNameForPath(path);
-        if (!registered.count(name) && seen.insert(name).second)
+        if (!analysis->answersModulePath(name) && seen.insert(name).second)
             remaining.push_back(path);
     }
     if (remaining.empty())
