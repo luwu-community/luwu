@@ -366,7 +366,7 @@ assert(Luwon.encode(commented) == "return {\n    origin = Point(1, 2), -- spawn\
 
 -- a Vec is its constructor call, or a table of its items in a lossy encode
 if collections then
-    assert(Luwon.encode(collections.Vec(1, 2, 3)) == "return collections.Vec.from { 1, 2, 3 }\n")
+    assert(Luwon.encode(collections.Vec(1, 2, 3)) == "return collections.Vec { type = types.number, elements = { 1, 2, 3 } }\n")
     assert(Luwon.encode(collections.Vec(1, 2, 3), { lossless = false }) == "return { 1, 2, 3 }\n")
 end
 

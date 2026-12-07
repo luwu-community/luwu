@@ -656,24 +656,19 @@ public:
         if (tagged)
         {
             const char* tag = lua_tostring(L, top + 1);
-            for (const DecodeCandidate& candidate : candidates)
-            {
-                bool named = candidate.tag.empty() && candidate.name == tag;
-                if (candidate.tag != tag && !named)
-                    continue;
-                if (fields == LUA_TTABLE)
-                    return buildInto(candidate, top + 2, idx, top, start);
+            const DecodeCandidate* candidate = findClass(tag);
+            if (candidate && fields == LUA_TTABLE)
+                return buildInto(*candidate, top + 2, idx, top, start);
 
-                lua_getref(L, candidate.classRef);
-                bool built = lua_classis(L, top + 2, -1);
+            bool built = false;
+            if (candidate)
+            {
+                lua_getref(L, candidate->classRef);
+                built = lua_classis(L, top + 2, -1);
                 lua_pop(L, 1);
-                if (built)
-                {
-                    lua_replace(L, idx);
-                    lua_settop(L, top);
-                    return true;
-                }
             }
+            if (built)
+                lua_replace(L, idx);
             lua_settop(L, top);
             return true;
         }
@@ -710,6 +705,18 @@ public:
         for (const DecodeCandidate& candidate : candidates)
         {
             if (candidate.tag == tag)
+                return &candidate;
+        }
+        return nullptr;
+    }
+
+    // The class a lossless encode names `tag`: its `__tag`, or its name when it has none
+    const DecodeCandidate* findClass(std::string_view tag) const
+    {
+        for (const DecodeCandidate& candidate : candidates)
+        {
+            bool named = candidate.tag.empty() && candidate.name == tag;
+            if (candidate.tag == tag || named)
                 return &candidate;
         }
         return nullptr;

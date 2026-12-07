@@ -24,20 +24,22 @@ local data = {
 assert(Json.encode(data, { sorted = true }) == '{"d":["x"],"e":[],"m":{"a":[1,2],"b":1},"v":[1,2,3]}')
 assert(Luwon.encode(data, { lossless = false }) == 'return { d = { "x" }, e = {}, m = { a = { 1, 2 }, b = 1 }, v = { 1, 2, 3 } }\n')
 
--- a lossless encode writes JSON's tag and value, and Luwon's constructor calls
+-- a lossless encode writes a Vec as a record of its element type and its elements, and an empty one without a type
+-- as its elements alone
 local json = Json.encode(data, { sorted = true, lossless = true })
 assert(
-    json == '{"d":{"$tag":"vecdeque","value":["x"]},"e":{"$tag":"vec","value":[]},'
-        .. '"m":{"$tag":"orderedmap","value":[["b",1],["a",{"$tag":"vec","value":[1,2]}]]},"v":{"$tag":"vec","value":[1,2,3]}}',
+    json == '{"d":{"$tag":"vecdeque","type":"types.string","elements":["x"]},"e":{"$tag":"vec","elements":[]},'
+        .. '"m":{"$tag":"orderedmap","value":[["b",1],["a",{"$tag":"vec","type":"types.number","elements":[1,2]}]]},'
+        .. '"v":{"$tag":"vec","type":"types.number","elements":[1,2,3]}}',
     json
 )
 local luwon = Luwon.encode(data)
 assert(
     luwon == 'return {\n'
-        .. '    d = collections.VecDeque.from { "x" },\n'
-        .. '    e = collections.Vec.from {},\n'
-        .. '    m = collections.OrderedMap { .("b", 1), .("a", collections.Vec.from { 1, 2 }) },\n'
-        .. '    v = collections.Vec.from { 1, 2, 3 },\n'
+        .. '    d = collections.VecDeque { type = types.string, elements = { "x" } },\n'
+        .. '    e = collections.Vec { elements = {} },\n'
+        .. '    m = collections.OrderedMap { .("b", 1), .("a", collections.Vec { type = types.number, elements = { 1, 2 } }) },\n'
+        .. '    v = collections.Vec { type = types.number, elements = { 1, 2, 3 } },\n'
         .. '}\n',
     luwon
 )
@@ -47,6 +49,9 @@ local function check(back)
     assert(typeof(back.v) == "vec" and #back.v == 3 and back.v:at(3) == 3)
     assert(typeof(back.d) == "vecdeque" and back.d:at(1) == "x")
     assert(typeof(back.e) == "vec" and #back.e == 0)
+    expectfail("typed", "expected 'value' to be a number", back.v.push, back.v, "x")
+    -- the empty Vec has no element type yet, so its first value gives it one
+    back.e:push("x")
     assert(typeof(back.m) == "orderedmap" and #back.m == 2)
     local first, one = back.m:at(1)
     local second, inner = back.m:at(2)
@@ -56,16 +61,55 @@ check(Json.decode(json))
 check(Jsonc.decode(Jsonc.encode(data, { lossless = true })))
 check(Luwon.decode(luwon))
 
--- a pretty encode indents the tag and value like any object
-assert(Json.encode(Vec(1), { pretty = true, lossless = true }) == '{\n    "$tag": "vec",\n    "value": [\n        1\n    ]\n}')
+-- a pretty encode indents the record like any object, and a long one is laid out over several lines
+assert(
+    Json.encode(Vec(1), { pretty = true, lossless = true })
+        == '{\n    "$tag": "vec",\n    "type": "types.number",\n    "elements": [\n        1\n    ]\n}'
+)
+local long = Vec("a long string to push the line over", "the width that Luwon lays out", "on a line")
+assert(
+    Luwon.encode({ long = long }) == 'return {\n'
+        .. '    long = collections.Vec {\n'
+        .. '        type = types.string,\n'
+        .. '        elements = { "a long string to push the line over", "the width that Luwon lays out", "on a line" },\n'
+        .. '    },\n'
+        .. '}\n'
+)
+
+-- a Vec of nones is a Vec of options, and a Vec of objects names their class, which the decode is given
+class Point(x: number, y: number) implements serialization.Json, serialization.Luwon
+end
+
+local nones = Vec(none, none)
+assert(Luwon.encode(nones) == "return collections.Vec { type = types.option, elements = { none, none } }\n")
+assert(Json.encode(nones, { lossless = true }) == '{"$tag":"vec","type":"types.option","elements":[null,null]}')
+local points = Vec(Point(1, 2))
+assert(Luwon.encode(points) == "return collections.Vec { type = Point, elements = { Point(1, 2) } }\n")
+assert(Json.encode(points, { lossless = true }) == '{"$tag":"vec","type":"Point","elements":[{"$tag":"Point","fields":{"x":1,"y":2}}]}')
+for _, text in { Luwon.encode(points), Json.encode(points, { lossless = true }) } do
+    local decode = if string.sub(text, 1, 1) == "{" then Json.decode else Luwon.decode
+    local back = decode(text, { classes = { Point } })
+    assert(class.isinstance(back:at(1), Point) and back:at(1).y == 2)
+    expectfail("typed points", "Point", back.push, back, 1)
+end
+expectfail("unknown class", "Unknown name 'Point': a data file can only use consts declared above and the classes the decode was given", Luwon.decode, Luwon.encode(points))
+expectfail("unknown json class", "Unknown name 'Point'", Json.decode, Json.encode(points, { lossless = true }))
+expectfail("unknown type", "'types.bogus' isn't a type in this runtime", Luwon.decode, "return collections.Vec { type = types.bogus, elements = {} }")
+expectfail("type not a string", "a Vec's type is a string like \"types.number\"", Json.decode, '{"$tag": "vec", "type": 1, "elements": []}')
+expectfail("record", "collections.Vec takes a table of its 'elements' and its element 'type'", Luwon.decode, "return collections.Vec(1)")
+
+-- a type value anywhere else in a data file is written and read the same way
+assert(Luwon.encode({ kind = types.number }) == "return { kind = types.number }\n")
+assert(Luwon.decode("return { kind = types.string }").kind == types.string)
+assert(Json.encode({ kind = types.number }) == '{"kind":"types.number"}')
 
 -- an object with other keys, or a tag that's no collection's, stays a table
 assert(type(Json.decode('{"$tag": "vec", "value": [], "other": 1}')) == "table")
 assert(type(Json.decode('{"$tag": "teapot", "value": []}')) == "table")
-expectfail("vec value", "a Vec's value is an array of its items", Json.decode, '{"$tag": "vec", "value": 1}')
+expectfail("vec elements", "a Vec's elements are an array", Json.decode, '{"$tag": "vec", "elements": 1}')
 expectfail("orderedmap value", "an OrderedMap's value is an array of [key, value] pairs", Json.decode, '{"$tag": "orderedmap", "value": [1]}')
 expectfail("other collection call", "'collections.Groups' isn't a collection a data file can build", Luwon.decode, "return collections.Groups { 1 }")
-expectfail("vec call", "'collections.Vec' isn't a collection a data file can build", Luwon.decode, "return collections.Vec(1, 2)")
+expectfail("vec from", "'collections.Vec.from' isn't a collection a data file can build", Luwon.decode, "return collections.Vec.from { 1, 2 }")
 
 -- a collection that holds itself can't be written
 local loop = OrderedMap()
@@ -75,7 +119,7 @@ expectfail("self lossy", "an OrderedMap can't contain itself", Luwon.encode, loo
 
 -- a shared collection is written once, as a const
 local shared = Vec(1)
-assert(Luwon.encode({ a = shared, b = shared }) == "const a = collections.Vec.from { 1 }\n\nreturn { a = a, b = a }\n")
+assert(Luwon.encode({ a = shared, b = shared }) == "const a = collections.Vec { type = types.number, elements = { 1 } }\n\nreturn { a = a, b = a }\n")
 
 -- a Text is a string, or its constructor call
 if collections.Text then
@@ -90,8 +134,6 @@ if collections.Text then
 end
 
 -- the default writes a class's fields, and a lossless encode tags them with the class's name
-class Point(x: number, y: number) implements serialization.Json, serialization.Luwon
-end
 
 assert(Json.encode(Point(1, 2)) == '{"x":1,"y":2}')
 assert(Json.encode(Point(1, 2), { lossless = true }) == '{"$tag":"Point","fields":{"x":1,"y":2}}')

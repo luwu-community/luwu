@@ -307,9 +307,10 @@ public:
         setComments(frame);
 
         // Luwu Serialization (rfcs/serialization.md): decoding runs inside out, so the map's contents are objects already
-        if (frame.tagKey && !buildCollection(frame))
+        bool built = false;
+        if (frame.tagKey && !buildCollection(frame, built))
             return false;
-        if (recognizer && !recognize(frame.table, frame.start))
+        if (!built && recognizer && !recognize(frame.table, frame.start))
             return false;
         return endContainer();
     }
@@ -344,6 +345,18 @@ public:
             return false;
         startValue();
         pushScalar(L, value);
+        return valueDone();
+    }
+
+    // `types.number`, `integer.u8`, or the tag of a class the decode was given
+    bool typeValue(const std::string& name, const char* at)
+    {
+        if (!roomForValue())
+            return false;
+        startValue();
+        std::string problem;
+        if (!pushTypeNamed(name, problem))
+            return failAt(at, problem);
         return valueDone();
     }
 
@@ -868,24 +881,77 @@ private:
         lua_pop(L, 1);
     }
 
-    // Replaces an object that's exactly `{ "$tag": tag, "value": data }` with the `collections` data structure whose tag it
-    // names, which a lossless encode wrote (Collections.h)
-    bool buildCollection(Frame& frame)
+    // Replaces an object a lossless encode wrote for a `collections` data structure with the structure (Collections.h):
+    // `{ "$tag": "vec", "type": "types.number", "elements": [...] }` or `{ "$tag": "text", "value": "hé" }`
+    bool buildCollection(Frame& frame, bool& built)
     {
         int top = lua_gettop(L);
-        bool shaped = frame.count == 2 && lua_rawgetfield(L, frame.table, "$tag") == LUA_TSTRING && lua_rawgetfield(L, frame.table, "value") != LUA_TNIL;
-        Collection collection = shaped ? collectionTagged(lua_tostring(L, top + 1)) : Collection::None;
-        if (collection == Collection::None)
-        {
-            lua_settop(L, top);
+        Collection collection = lua_rawgetfield(L, frame.table, "$tag") == LUA_TSTRING ? collectionTagged(lua_tostring(L, -1)) : Collection::None;
+        lua_settop(L, top);
+        bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
+        bool typed = sequence && lua_rawgetfield(L, frame.table, "type") != LUA_TNIL;
+        bool data = lua_rawgetfield(L, frame.table, sequence ? "elements" : "value") != LUA_TNIL;
+        bool shaped = collection != Collection::None && data && frame.count == (typed ? 3 : 2);
+        lua_settop(L, top);
+        if (!shaped)
             return true;
-        }
 
         std::string problem;
-        if (!pushCollectionFromData(L, collection, top + 2, problem))
+        if (typed)
+        {
+            lua_rawgetfield(L, frame.table, "type");
+            bool named = lua_type(L, -1) == LUA_TSTRING;
+            std::string name = named ? lua_tostring(L, -1) : "";
+            lua_settop(L, top);
+            if (!named)
+                return failAt(frame.start, std::string("a ") + collectionName(collection) + "'s type is a string like \"types.number\"");
+            if (!pushTypeNamed(name, problem))
+                return failAt(frame.start, problem);
+            lua_rawsetfield(L, frame.table, "type");
+        }
+
+        if (!pushCollectionFromRecord(L, collection, frame.table, problem))
             return failAt(frame.start, problem);
         lua_replace(L, frame.table);
         lua_settop(L, top);
+        built = true;
+        return true;
+    }
+
+    // Pushes the type `name` names: a value of `types` or `integer`, or a class the decode was given, by its tag or name
+    bool pushTypeNamed(std::string_view name, std::string& problem)
+    {
+        for (std::string_view library : {"types", "integer"})
+        {
+            bool inLibrary = name.size() > library.size() + 1 && name.substr(0, library.size()) == library && name[library.size()] == '.';
+            if (!inLibrary)
+                continue;
+            std::string libraryName(library);
+            std::string member(name.substr(library.size() + 1));
+            int top = lua_gettop(L);
+            bool found = lua_getglobal(L, libraryName.c_str()) == LUA_TTABLE && lua_rawgetfield(L, -1, member.c_str()) != LUA_TNIL;
+            if (!found)
+            {
+                lua_settop(L, top);
+                problem = "'" + std::string(name) + "' isn't a type in this runtime";
+                return false;
+            }
+            lua_remove(L, -2);
+            return true;
+        }
+
+        std::string written(name);
+        auto declared = classTags.find(written);
+        std::string tag = declared == classTags.end() ? written : declared->second;
+        const DecodeCandidate* candidate = recognizer ? recognizer->findClass(tag) : nullptr;
+        if (!candidate && recognizer)
+            candidate = recognizer->findByName(written);
+        if (!candidate)
+        {
+            problem = "Unknown name '" + written + "': a data file can only use consts declared above and the classes the decode was given";
+            return false;
+        }
+        lua_getref(L, candidate->classRef);
         return true;
     }
 

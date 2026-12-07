@@ -6,6 +6,7 @@
 #include "lua.h"
 #include "lualib.h"
 
+#include <algorithm>
 #include <string.h>
 
 namespace Luau
@@ -63,12 +64,82 @@ bool pushConstructor(lua_State* L, Collection collection, std::string& problem)
         return false;
     }
 
-    bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
-    if (sequence)
+    return true;
+}
+
+// How many elements one `push` call takes while a typed sequence is built
+constexpr int kPushBatch = 64;
+
+// Pushes a Vec or VecDeque of the type at `type` (0 for none) holding the array at `elements`. Without a type, `from`
+// gives the elements' type, as it does in Luwu.
+bool pushSequence(lua_State* L, Collection collection, int type, int elements, std::string& problem)
+{
+    int top = lua_gettop(L);
+    if (!lua_istable(L, elements))
     {
-        lua_getfield(L, -1, "from");
-        lua_remove(L, -2);
+        problem = std::string("a ") + collectionName(collection) + "'s elements are an array";
+        return false;
     }
+    if (!pushConstructor(L, collection, problem))
+        return false;
+    int cls = lua_gettop(L);
+
+    if (type == 0)
+    {
+        lua_getfield(L, cls, "from");
+        lua_pushvalue(L, elements);
+        bool built = callForOne(L, 1, problem);
+        lua_remove(L, cls);
+        return built;
+    }
+
+    lua_getfield(L, cls, "of");
+    lua_pushvalue(L, type);
+    if (!callForOne(L, 1, problem))
+    {
+        lua_settop(L, top);
+        return false;
+    }
+    int sequence = lua_gettop(L);
+    lua_getfield(L, sequence, collection == Collection::Vec ? "push" : "pushback");
+    int push = lua_gettop(L);
+    int length = lua_objlen(L, elements);
+    for (int first = 1; first <= length; first += kPushBatch)
+    {
+        int last = std::min(length, first + kPushBatch - 1);
+        lua_pushvalue(L, push);
+        lua_pushvalue(L, sequence);
+        for (int i = first; i <= last; i++)
+            lua_rawgeti(L, elements, i);
+        if (lua_pcall(L, last - first + 2, 0, 0) != LUA_OK)
+        {
+            problem = lua_isstring(L, -1) ? lua_tostring(L, -1) : "the collection couldn't be built";
+            lua_settop(L, top);
+            return false;
+        }
+    }
+    lua_settop(L, sequence);
+    lua_replace(L, cls);
+    return true;
+}
+
+// Pushes a Vec or VecDeque from the record at `record`: its optional `type` and its `elements`
+bool pushSequenceFromRecord(lua_State* L, Collection collection, int record, std::string& problem)
+{
+    int top = lua_gettop(L);
+    bool hasType = lua_rawgetfield(L, record, "type") != LUA_TNIL;
+    int type = hasType ? lua_gettop(L) : 0;
+    if (!hasType)
+        lua_pop(L, 1);
+    lua_rawgetfield(L, record, "elements");
+    int elements = lua_gettop(L);
+    if (!pushSequence(L, collection, type, elements, problem))
+    {
+        lua_settop(L, top);
+        return false;
+    }
+    lua_replace(L, top + 1);
+    lua_settop(L, top + 1);
     return true;
 }
 
@@ -183,39 +254,79 @@ void pushCollectionData(lua_State* L, int idx, Collection collection, Collection
     lua_settop(L, data);
 }
 
+bool pushElementType(lua_State* L, int idx)
+{
+    lua_getfield(L, idx, "type");
+    // with the result library open, the type is an option
+    if (lua_getpayload(L, -1) != LUA_TNONE)
+    {
+        lua_remove(L, -2);
+        return true;
+    }
+    bool typed = !lua_isnil(L, -1) && !lua_issymnone(L, -1);
+    if (!typed)
+        lua_pop(L, 1);
+    return typed;
+}
+
 bool buildCollectionFromCall(lua_State* L, Collection collection, int base, int count, std::string& problem)
 {
+    bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
+    if (sequence)
+    {
+        bool record = count == 1 && lua_istable(L, base + 1);
+        if (!record)
+        {
+            problem = std::string(collectionConstructor(collection)) + " takes a table of its 'elements' and its element 'type'";
+            return false;
+        }
+        if (!pushSequenceFromRecord(L, collection, base + 1, problem))
+            return false;
+        lua_replace(L, base + 1);
+        lua_settop(L, base + 1);
+        return true;
+    }
+
     if (!pushConstructor(L, collection, problem))
         return false;
     lua_insert(L, base + 1);
-    if (!callForOne(L, count, problem))
-        return false;
-    return true;
+    return callForOne(L, count, problem);
 }
 
-bool pushCollectionFromData(lua_State* L, Collection collection, int data, std::string& problem)
+bool pushCollectionFromRecord(lua_State* L, Collection collection, int record, std::string& problem)
 {
-    data = lua_absindex(L, data);
+    record = lua_absindex(L, record);
+    if (collection == Collection::Vec || collection == Collection::VecDeque)
+        return pushSequenceFromRecord(L, collection, record, problem);
+
     int top = lua_gettop(L);
+    lua_rawgetfield(L, record, "value");
+    int data = top + 1;
     bool fits = collection == Collection::Text ? lua_type(L, data) == LUA_TSTRING : lua_istable(L, data);
     if (!fits)
     {
-        problem = collection == Collection::Text ? "a Text's value is a string"
-                  : collection == Collection::OrderedMap
-                      ? kPairsProblem
-                      : std::string("a ") + collectionName(collection) + "'s value is an array of its items";
+        lua_settop(L, top);
+        problem = collection == Collection::Text ? "a Text's value is a string" : kPairsProblem;
         return false;
     }
 
-    if (collection != Collection::OrderedMap)
+    if (collection == Collection::Text)
     {
         if (!pushConstructor(L, collection, problem))
+        {
+            lua_settop(L, top);
             return false;
-        lua_pushvalue(L, data);
-        return callForOne(L, 1, problem);
+        }
+        lua_insert(L, data);
+        if (!callForOne(L, 1, problem))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        return true;
     }
 
-    // the pairs become the bundles OrderedMap's constructor takes, in order
+    // an OrderedMap's pairs become the bundles its constructor takes, in order
     int length = lua_objlen(L, data);
     lua_createtable(L, length, 0);
     int bundles = lua_gettop(L);
@@ -247,6 +358,8 @@ bool pushCollectionFromData(lua_State* L, Collection collection, int data, std::
         lua_settop(L, top);
         return false;
     }
+    lua_replace(L, data);
+    lua_settop(L, data);
     return true;
 }
 

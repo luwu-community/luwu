@@ -37,6 +37,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 //     bool beginStatement(bool returns);     // a const, a declaration or the return starts
 //     bool scalar(const LuwonScalar& value); // a value of the item being read
 //     bool buffer(std::string_view bytes);
+//     bool typeValue(const std::string& name, const char* at); // `types.number`, `integer.u8`, or a name no const has
 //     bool beginTable(const char* at);       bool key(const LuwonScalar& key, const char* at);    bool endTable();
 //     bool beginCall(const char* at);        bool endCall(const std::string& name, const char* at);
 //     bool beginBundle(const char* at);      bool endBundle();
@@ -1170,7 +1171,19 @@ private:
         if (second == Lexeme::Name)
             return readLibraryCall(name, start);
 
-        fail(start, std::string("Unknown name '") + name + "': a data file can only use consts declared above");
+        // a class or trait the decode was given, as a container's element type
+        return readTypeValue(name, start);
+    }
+
+    // A type a container's elements can have: `types.number`, `integer.u8`, or a class's tag
+    Operand readTypeValue(const std::string& name, const char* start)
+    {
+        check(handler.typeValue(name, start));
+        Operand operand;
+        operand.kind = "type";
+        operand.built = true;
+        operand.at = start;
+        return readSuffixes(std::move(operand));
     }
 
     Operand constOperand(const char* name, const Const& binding, const char* where)
@@ -1341,6 +1354,8 @@ private:
 
         if (library == "vector" && function == "create" && calls)
             return readVectorCreate(start);
+        if ((library == "types" || library == "integer") && !calls)
+            return readTypeValue(library + "." + function, start);
 
         // `collections.Text("hé")`, `collections.Vec.from { 1, 2 }`
         if (library == "collections")
@@ -1358,8 +1373,8 @@ private:
                 if (callFollows && written == collection.constructor)
                     return readSuffixes(readCall(written, start));
             }
-            fail(start, "'" + written + "' isn't a collection a data file can build; write 'collections.Vec.from { ... }', "
-                        "'collections.VecDeque.from { ... }', 'collections.OrderedMap { ... }' or 'collections.Text(\"...\")'");
+            fail(start, "'" + written + "' isn't a collection a data file can build; write 'collections.Vec { ... }', "
+                        "'collections.VecDeque { ... }', 'collections.OrderedMap { ... }' or 'collections.Text(\"...\")'");
         }
         if (library == "buffer" && function == "fromstring" && calls)
             return readBufferFromString(start);
