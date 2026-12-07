@@ -36,7 +36,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (62)
+## Luwu's flags (65)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -50,12 +50,15 @@ upstream hasn't taken.
 | `DebugLuwuBundles` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-08 |  | `native-and-builtin-classes` | Opens the `bundle` library and enables `.(a, b)` bundle values, with the compiler's bundle fastcalls and unfolding (a prototype). |
 | `DebugLuwuCompilerTrustsTypeAnnotations` | FFlag | Compiler | Debug | Dev Chrysalis Dalal | 2026-09-21 |  | master | Permits the `--!trust` directive, so in trusted files class type annotations pick the methods to inline at `-O2` (guarded by runtime class checks). |
 | `DebugLuwuEncourageInline` | FFlag | Compiler | Feature | Dev Chrysalis Dalal | 2026-11-23 | WorkInProgress | `adjust-inlining-model` | Enables `@[inline(reason)]`, which weighs a function at a third of its size and makes a call that still can't be inlined a compile error. |
+| `DebugLuwuFFlagsReflection` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-06 |  | `types-at-runtime` | Adds `debug.fflags`, which lists the boolean fast flags that are on, off or all of them (a prototype). |
 | `DebugLuwuIntegers` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-24 |  | `integers` | Enables integer literals such as `7int` and `255u8`, integer arithmetic and the `integer` library (in progress). |
 | `DebugLuwuLiteralTypes` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-07 | WorkInProgress | `type-function-validators` | Enables `literal<T>` in parameter and local annotations, `literal` generics and `V<literal<T>>` validators (in progress). |
 | `DebugLuwuLuauClassCompat` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-12 |  | `luau-class-compat` | Lets `.luau` modules use upstream Luau's class syntax and `class.classof`, with Luwu classes running underneath. |
 | `DebugLuwuMatchExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-16 | WorkInProgress | `expressive-control-flow` | Enables `match` expressions and the `is`, `is not` and `implements` patterns, and emits WIP bytecode for their jumps (in progress). |
 | `DebugLuwuOkOperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-26 | WorkInProgress | `ok-operators` | Enables `a ? b`, `x ?= v`, the `?.`, `?:` and `?[` chain steps and the `x?` test, which read a value's `__ok`, using the WIP bytecode `OKTEST`. |
 | `DebugLuwuPoperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-10 | WorkInProgress | `push-pop-operators` | Enables the push operator `target <+ values` and the pop operator `<-container`, with `__push` and `__pop` metamethods (in progress). |
+| `DebugLuwuRuntimeAnalysis` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-12-06 |  | `types-at-runtime` | Turns on the Analysis C API (`luaanalysis.h`) for type checking and linting from a runtime (a prototype). |
+| `DebugLuwuRuntimeTypesLibrary` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-06 |  | `types-at-runtime` | Opens and declares the runtime `types` library: the values `v.type` gives for primitive types (a prototype). |
 | `DebugLuwuTryExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-30 | WorkInProgress | `try-expressions` | Enables `try` expressions, which give an `Ok` or an `Err`, and the `Ok`, `Err`, `Some` and `None` globals, using WIP bytecode protected ranges. |
 | `DebugLuwuUnicodeIdentifiers` | FFlag | Ast | Feature | Dev Chrysalis Dalal | 2026-12-01 | WorkInProgress | `full-unicode-support` | Lets names in .luwu files use letters from every script (`XID_Start`/`XID_Continue`), normalized to NFC. |
 | `DebugLuwuUnicodeText` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-01 | WorkInProgress | `full-unicode-support` | Adds `string.lowercase`, `uppercase`, `casefold`, `encoding`, `transcode`, `textlen` and `textsub`, and `utf8.graphemes`, `normalize`, `sub`, `reverse` and `unicodeversion`. |
