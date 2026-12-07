@@ -173,6 +173,62 @@ do
     assert(ok and string.find(raised, "after pcall", 1, true))
 end
 
+-- a generic `for` calls its iterator in a run of its own, and after the iterator yields, the frames below it have no run
+-- on the C stack. The coroutine's resume catches for them, and the frame continues past the handler.
+do
+    local function iter(_: nil, i: number): number?
+        if i == 2 then
+            coroutine.yield("iterating")
+            error("iter boom")
+        end
+        return i + 1
+    end
+    local function loop(): number
+        for _ in iter, nil, 0 do
+        end
+        return 1
+    end
+    const co = coroutine.create(function()
+        const r = try loop()
+        coroutine.yield(r.error)
+        return "done"
+    end)
+    const ok1, first = coroutine.resume(co)
+    assert(ok1 and first == "iterating")
+    const ok2, raised = coroutine.resume(co)
+    assert(ok2 and string.find(raised, "iter boom", 1, true))
+    const ok3, last = coroutine.resume(co)
+    assert(ok3 and last == "done" and coroutine.status(co) == "dead")
+
+    -- a `pcall` above the range catches first
+    local function guarded(): string
+        const ok = pcall(loop)
+        assert(not ok)
+        return "pcall caught"
+    end
+    const co2 = coroutine.create(function()
+        const r = try guarded()
+        return r.value
+    end)
+    assert(coroutine.resume(co2))
+    const ok4, value = coroutine.resume(co2)
+    assert(ok4 and value == "pcall caught")
+end
+
+-- an error an embedder raises into a yielded coroutine (lua_resumeerror) is caught by a range around the yield
+if resumeerror then
+    const co = coroutine.create(function()
+        const r = try coroutine.yield()
+        coroutine.yield()
+        return r.error
+    end)
+    coroutine.resume(co)
+    resumeerror(co, "raised into")
+    assert(coroutine.status(co) == "suspended")
+    const ok, raised = coroutine.resume(co)
+    assert(ok and raised == "raised into")
+end
+
 -- an `xpcall` handler runs above the frames whose runs rethrew, and a `try` in it catches
 do
     const ok, handled = xpcall(function()
@@ -260,7 +316,7 @@ do
     const holder = Ok(1)
     tostring("an unrelated call, which leaves an older position saved")
     const missing = try holder.error
-    assert(missing.line == 262 and string.find(tostring(missing.error), "objects of class 'Ok'", 1, true))
+    assert(missing.line == debug.info(1, "l") - 1 and string.find(tostring(missing.error), "objects of class 'Ok'", 1, true))
 end
 
 -- a Luau-style `try` function is still a function
