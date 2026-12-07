@@ -191,9 +191,19 @@ AttributeEntry kAttributeEntries[] = {
     {nullptr, AstAttr::Type::Checked, {}}
 };
 
-std::pair<AttributeEntry, Luau::FValue<bool>&> kDebugAttributeEntries[] = {
-    {{"debugnoinline", AstAttr::Type::DebugNoinline, {}}, FFlag::DebugLuauNoInline},
-    {{"inline", AstAttr::Type::Inline, inlineArgsValidator}, FFlag::DebugLuwuEncourageInline},
+// Luwu: an attribute that only parses while its Debug flag is on
+struct DebugAttributeEntry
+{
+    AttributeEntry entry;
+    Luau::FValue<bool>* flag;
+};
+
+// Luwu: upstream holds the flag in a `std::pair<AttributeEntry, Luau::FValue<bool>&>`. Built as C++20 (GCC 16's default,
+// which `cxx_std_17` doesn't override), GCC 16 never initializes the first entry of that array, so the parser read a null
+// name and crashed on any attribute. A plain struct with a pointer is initialized either way.
+DebugAttributeEntry kDebugAttributeEntries[] = {
+    {{"debugnoinline", AstAttr::Type::DebugNoinline, {}}, &FFlag::DebugLuauNoInline},
+    {{"inline", AstAttr::Type::Inline, inlineArgsValidator}, &FFlag::DebugLuwuEncourageInline},
 };
 
 ParseError::ParseError(const Location& location, std::string message)
@@ -1210,9 +1220,9 @@ std::optional<AstAttr::Type> Parser::validateAttribute(
         }
     }
 
-    for (const auto& [attributeEntry, fflagBool] : kDebugAttributeEntries)
+    for (const auto& [attributeEntry, flag] : kDebugAttributeEntries)
     {
-        if (fflagBool && strcmp(attributeName, attributeEntry.name) == 0)
+        if (*flag && strcmp(attributeName, attributeEntry.name) == 0)
         {
             type = attributeEntry.type;
             argsValidator = attributeEntry.argsValidator;
