@@ -710,6 +710,7 @@ if(TARGET Luwu.Serialization)
 
     # Internal headers
     Serialization/src/Codec.h
+    Serialization/src/Collections.h
     Serialization/src/Comments.h
     Serialization/src/Json.h
     Serialization/src/LuwonFormat.h
@@ -720,6 +721,7 @@ if(TARGET Luwu.Serialization)
 
     # Source files
     Serialization/src/Codec.cpp
+    Serialization/src/Collections.cpp
     Serialization/src/Comments.cpp
     Serialization/src/Json.cpp
     Serialization/src/Luwon.cpp

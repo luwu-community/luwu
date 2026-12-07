@@ -313,7 +313,10 @@ local pathytext = Luwon.encode({ root = Pathy("src") })
 assert(pathytext == 'declare class Pathy implements serialization.Luwon\n    static __tag = "my_cute_lib.Pathy"\nend\n\nreturn { root = Pathy("src") }\n', pathytext)
 local pathyback = Luwon.decode(pathytext, { classes = { Pathy } })
 assert(class.isinstance(pathyback.root, Pathy) and pathyback.root.raw == "src")
-assert(serialization.Json.encode(Pathy("src")) == '{"$tag":"my_cute_lib.Pathy","fields":{"raw":"src"}}')
+assert(serialization.Json.encode(Pathy("src"), { lossless = true }) == '{"$tag":"my_cute_lib.Pathy","fields":{"raw":"src"}}')
+assert(serialization.Json.encode(Pathy("src")) == '{"raw":"src"}')
+-- a lossy Luwon encode writes the fields as a table and needs no declaration
+assert(Luwon.encode({ root = Pathy("src") }, { lossless = false }) == 'return { root = { raw = "src" } }\n')
 
 -- the tree reader reads the declaration too
 local withconst = 'declare class Pathy implements serialization.Luwon\n    static __tag = "my_cute_lib.Pathy"\nend\n\nconst dir = "src"\nreturn { root = Pathy(dir) }\n'
@@ -361,9 +364,10 @@ local commented = { origin = Point(1, 2) }
 Luwon.setcomments(commented, "origin", { after = "spawn" })
 assert(Luwon.encode(commented) == "return {\n    origin = Point(1, 2), -- spawn\n}\n")
 
--- a Vec is a table of its items
+-- a Vec is its constructor call, or a table of its items in a lossy encode
 if collections then
-    assert(Luwon.encode(collections.Vec(1, 2, 3)) == "return { 1, 2, 3 }\n")
+    assert(Luwon.encode(collections.Vec(1, 2, 3)) == "return collections.Vec.from { 1, 2, 3 }\n")
+    assert(Luwon.encode(collections.Vec(1, 2, 3), { lossless = false }) == "return { 1, 2, 3 }\n")
 end
 
 -- a key is checked as a name each time it's written, even when a freed key's string was at the same address

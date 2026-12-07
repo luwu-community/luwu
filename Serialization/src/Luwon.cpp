@@ -180,6 +180,10 @@ int luwonEncode(lua_State* L)
     lua_getfield(L, 2, "consts");
     options.consts = lua_isnil(L, -1) || lua_toboolean(L, -1);
     lua_pop(L, 1);
+    // Luwon is lossless unless `lossless = false`
+    lua_getfield(L, 2, "lossless");
+    options.lossless = lua_isnil(L, -1) || lua_toboolean(L, -1);
+    lua_pop(L, 1);
 
     std::string problem;
     {

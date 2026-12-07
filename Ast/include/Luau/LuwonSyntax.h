@@ -22,6 +22,8 @@ enum class LuwonConstructor
     // A class named by a global, `Point(1, 2)`. Whoever builds runtime values from the file decides which classes it may
     // construct.
     Class,
+    // A `collections` data structure (LuwonCollection)
+    Collection,
 };
 
 // A class built into Luwu that a data file constructs by its library's name, `library.name(...)`, without the reader
@@ -35,6 +37,18 @@ struct LuwonBuiltinClass
 
 // The builtin classes the enabled features provide.
 std::vector<LuwonBuiltinClass> luwonBuiltinClasses();
+
+// A data structure of the `collections` library that a data file builds by calling `constructor` with one value:
+// `collections.Vec.from { 1, 2 }`, `collections.OrderedMap { ("a", 1) }` or `collections.Text("hé")`
+struct LuwonCollection
+{
+    // the class's name in `collections`, like "Vec"
+    const char* name;
+    // the call's name as the file writes it, like "collections.Vec.from"
+    const char* constructor;
+};
+
+const std::vector<LuwonCollection>& luwonCollections();
 
 LuwonConstructor luwonConstructorOf(const AstExprCall* call);
 

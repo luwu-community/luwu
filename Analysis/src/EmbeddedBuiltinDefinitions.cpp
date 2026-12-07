@@ -863,6 +863,9 @@ export type JsonWrite = {
     pretty: boolean?,
     --- Objects' keys in byte order instead of the table's
     sorted: boolean?,
+    --- Write what decoding needs to build every value back: classes' tags and `collections`' data structures as
+    --- themselves. A class's `serialize` sees it too. Off by default.
+    lossless: boolean?,
 }
 
 --- How a format writes a class's fields
@@ -881,6 +884,9 @@ export type JsonRead = {
 export type LuwonWrite = {
     --- false writes a table or object the value holds in several places in full in each place, instead of once as a const
     consts: boolean?,
+    --- false writes classes and `collections`' data structures as the plain data they hold, for a reader that doesn't
+    --- need them back. A class's `serialize` sees it too. On by default.
+    lossless: boolean?,
 }
 
 export type LuwonRead = {
@@ -965,7 +971,7 @@ trait type Luwon needs Commented
     own function decode(text: string | buffer, options: LuwonRead?): unknown
     --- How an object is written. The default writes a call to its tag: its primary constructor's arguments, or a table of
     --- its fields, private ones included.
-    scoped function serialize(self, options: {}, out: Writer)
+    scoped function serialize(self, options: LuwonWrite, out: Writer)
     --- How an object is built from the value `input` is at: a call's one argument, an array of its arguments, or a map
     scoped function deserialize(Self, options: LuwonRead?, input: Cursor): Self
     --- The object the text returns

@@ -354,6 +354,8 @@ struct DecodeCandidate
     int classRef = LUA_NOREF;
     int planRef = LUA_NOREF;
     std::string tag;
+    // the class's name, which lossless JSON tags a class without a `__tag` with
+    std::string name;
     bool hasDetect = false;
     bool hasDeserialize = false;
     std::vector<std::string> keys;
@@ -382,6 +384,7 @@ inline DecodeCandidate makeCandidate(lua_State* L, int cls, int plan, int trait)
     if (lua_rawgetfield(L, plan, "tag") == LUA_TSTRING)
         candidate.tag = lua_tostring(L, -1);
     lua_pop(L, 1);
+    candidate.name = lua_getclassname(L, cls);
 
     candidate.hasDetect = hasOwnMember(L, cls, trait, "detect", codecDefaultDetect);
     candidate.hasDeserialize = hasOwnMember(L, cls, trait, "deserialize", codecDeserializeFields);
@@ -647,15 +650,29 @@ public:
             return fail("the text nests too deeply to read");
 
         int top = lua_gettop(L);
-        bool tagged = mapTags && lua_rawgetfield(L, idx, "$tag") == LUA_TSTRING && lua_rawgetfield(L, idx, "fields") == LUA_TTABLE &&
-                      entryCount(idx) == 2;
+        // the fields of a class without a `__tag` were recognized by their keys already
+        int fields = mapTags && lua_rawgetfield(L, idx, "$tag") == LUA_TSTRING ? lua_rawgetfield(L, idx, "fields") : LUA_TNIL;
+        bool tagged = (fields == LUA_TTABLE || fields == LUA_TOBJECT) && entryCount(idx) == 2;
         if (tagged)
         {
             const char* tag = lua_tostring(L, top + 1);
             for (const DecodeCandidate& candidate : candidates)
             {
-                if (candidate.tag == tag)
+                bool named = candidate.tag.empty() && candidate.name == tag;
+                if (candidate.tag != tag && !named)
+                    continue;
+                if (fields == LUA_TTABLE)
                     return buildInto(candidate, top + 2, idx, top, start);
+
+                lua_getref(L, candidate.classRef);
+                bool built = lua_classis(L, top + 2, -1);
+                lua_pop(L, 1);
+                if (built)
+                {
+                    lua_replace(L, idx);
+                    lua_settop(L, top);
+                    return true;
+                }
             }
             lua_settop(L, top);
             return true;

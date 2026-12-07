@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Codec.h"
+#include "Collections.h"
 #include "Comments.h"
 #include "LuwonReader.h"
 
@@ -241,6 +242,8 @@ public:
             return false;
         lua_pushlstring(L, key.data(), key.size());
         frames.back().keyPushed = true;
+        if (key == "$tag")
+            frames.back().tagKey = true;
         if (keepComments)
             startItem(lua_gettop(L));
         return true;
@@ -304,6 +307,8 @@ public:
         setComments(frame);
 
         // Luwu Serialization (rfcs/serialization.md): decoding runs inside out, so the map's contents are objects already
+        if (frame.tagKey && !buildCollection(frame))
+            return false;
         if (recognizer && !recognize(frame.table, frame.start))
             return false;
         return endContainer();
@@ -652,6 +657,8 @@ private:
         int pending = 0;
         // a key is on the stack and its value isn't read yet
         bool keyPushed = false;
+        // JSON: the object has a "$tag" key, which a lossless encode writes (buildCollection)
+        bool tagKey = false;
         // where the text holds it, from its opening bracket
         const char* start = nullptr;
         // the items started so far, whether the last one's value is read, and its key
@@ -861,6 +868,27 @@ private:
         lua_pop(L, 1);
     }
 
+    // Replaces an object that's exactly `{ "$tag": tag, "value": data }` with the `collections` data structure whose tag it
+    // names, which a lossless encode wrote (Collections.h)
+    bool buildCollection(Frame& frame)
+    {
+        int top = lua_gettop(L);
+        bool shaped = frame.count == 2 && lua_rawgetfield(L, frame.table, "$tag") == LUA_TSTRING && lua_rawgetfield(L, frame.table, "value") != LUA_TNIL;
+        Collection collection = shaped ? collectionTagged(lua_tostring(L, top + 1)) : Collection::None;
+        if (collection == Collection::None)
+        {
+            lua_settop(L, top);
+            return true;
+        }
+
+        std::string problem;
+        if (!pushCollectionFromData(L, collection, top + 2, problem))
+            return failAt(frame.start, problem);
+        lua_replace(L, frame.table);
+        lua_settop(L, top);
+        return true;
+    }
+
     bool recognize(int idx, const char* start)
     {
         if (recognizer->recognize(idx, start))
@@ -872,6 +900,15 @@ private:
     // name can't replace. Returns nullopt for any other name.
     std::optional<bool> pushBuiltin(const std::string& name, int base, int count, const char* at)
     {
+        Collection collection = collectionCalled(name);
+        if (collection != Collection::None)
+        {
+            std::string problem;
+            if (!buildCollectionFromCall(L, collection, base, count, problem))
+                return failAt(at, problem);
+            return true;
+        }
+
         for (const LuwonBuiltinClass& builtin : luwonBuiltinClasses())
         {
             if (name != std::string(builtin.library) + "." + builtin.name)

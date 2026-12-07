@@ -170,8 +170,7 @@ static void displayHelp(const char* argv0)
     printf("  omitted: typecheck and lint input files\n");
     printf("  --annotate: typecheck input files and output source with type annotations\n");
     printf("  --json <file>: write a .luwon data file as JSON, approximating what JSON has no type for (or --luwon-to-json)\n");
-    printf("  --json=lossless <file>: write it as JSON that --luwon reads back to the same data\n");
-    printf("  --luwon <file>: write a JSON file as a .luwon data file (or --json-to-luwon; '-' reads stdin for all three)\n");
+    printf("  --luwon <file>: write a JSON file as a .luwon data file (or --json-to-luwon; '-' reads stdin for both)\n");
     printf("\n");
     printf("Available options:\n");
     printf("  --formatter=plain: report analysis errors in Luacheck-compatible format\n");

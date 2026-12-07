@@ -38,6 +38,17 @@ LuwonConstructor luwonConstructorOf(const AstExprCall* call)
     if (!index)
         return LuwonConstructor::None;
 
+    // `collections.Vec.from` reads `from` off `collections.Vec`
+    const AstExprIndexName* inner = index->expr->as<AstExprIndexName>();
+    for (const LuwonCollection& collection : luwonCollections())
+    {
+        std::string written = inner && isNamed(inner->expr, "collections")
+                                  ? std::string("collections.") + inner->index.value + "." + index->index.value
+                                  : std::string(nameOf(index->expr)) + "." + index->index.value;
+        if (written == collection.constructor)
+            return LuwonConstructor::Collection;
+    }
+
     if (isNamed(index->expr, "vector") && index->index == "create")
         return LuwonConstructor::VectorCreate;
     if (isNamed(index->expr, "buffer") && index->index == "fromstring")
@@ -55,6 +66,17 @@ LuwonConstructor luwonConstructorOf(const AstExprCall* call)
 std::vector<LuwonBuiltinClass> luwonBuiltinClasses()
 {
     return {};
+}
+
+const std::vector<LuwonCollection>& luwonCollections()
+{
+    static const std::vector<LuwonCollection> collections = {
+        {"Vec", "collections.Vec.from"},
+        {"VecDeque", "collections.VecDeque.from"},
+        {"OrderedMap", "collections.OrderedMap"},
+        {"Text", "collections.Text"},
+    };
+    return collections;
 }
 
 std::string luwonClassNameOf(const AstExprCall* call)

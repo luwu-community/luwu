@@ -2,6 +2,7 @@
 #include "TreeWriter.h"
 
 #include "Codec.h"
+#include "Collections.h"
 #include "Comments.h"
 #include "Utf8.h"
 #include "Luau/LuwonNotation.h"
@@ -375,6 +376,8 @@ private:
     {
         VecClass,
         VecDequeClass,
+        OrderedMapClass,
+        TextClass,
         FormatTrait,
         WriterClass,
         PlanCache,
@@ -382,6 +385,8 @@ private:
     };
     int upvalueRefs[kEncodeUpvalues] = {};
     int optionsRef = LUA_NOREF;
+    // Whether optionsRef holds the effective `lossless` yet (pushSerializeOptions)
+    bool serializeOptionsChecked = false;
     std::optional<FieldPlans> plans;
     // The tables being written, outermost first, which a table can't contain. A map or array that a serialize function
     // opened is a null entry.
@@ -685,7 +690,7 @@ private:
     )
     {
         int type = lua_type(L, idx);
-        bool shareable = type == LUA_TTABLE || (type == LUA_TOBJECT && (isTagged(idx) || isSequence(idx) || implementsFormat(idx)));
+        bool shareable = type == LUA_TTABLE || (type == LUA_TOBJECT && (isTagged(idx) || collectionOf(idx) != Collection::None || implementsFormat(idx)));
         if (!shareable)
             return;
 
@@ -851,7 +856,7 @@ private:
     // otherwise, with a number after it when it's taken
     std::vector<std::string> nameConsts()
     {
-        for (const char* name : {"vector", "buffer", "none", "const", "continue", "export", "type", "declare", "class", "trait"})
+        for (const char* name : {"vector", "buffer", "none", "const", "continue", "export", "type", "declare", "class", "trait", "collections"})
             takenNames.insert(name);
         for (const LuwonBuiltinClass& builtin : luwonBuiltinClasses())
             takenNames.insert(builtin.library);
@@ -1295,8 +1300,9 @@ private:
         int type = lua_type(L, idx);
         if (type == LUA_TOBJECT && lua_isopaque(L, idx))
             return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as " + syntaxName() + ": it's opaque");
-        if (isSequence(idx))
-            return writeSequence(idx);
+        Collection collection = collectionOf(idx);
+        if (collection != Collection::None)
+            return writeCollection(idx, collection);
         if (type == LUA_TOBJECT && implementsFormat(idx))
             return writeSerialized(idx);
         if (luwon && isTagged(idx))
@@ -1328,6 +1334,33 @@ private:
         bool written = writeString(text, length);
         lua_pop(L, 1);
         return written;
+    }
+
+    // Pushes the options a class's `serialize` gets: the caller's, with `lossless` set to what this encode does. A copy is
+    // made the first time a format's default makes them differ.
+    void pushSerializeOptions()
+    {
+        if (!serializeOptionsChecked)
+        {
+            lua_getref(L, optionsRef);
+            int caller = lua_gettop(L);
+            lua_getfield(L, caller, "lossless");
+            bool matches = lua_type(L, -1) == LUA_TBOOLEAN && bool(lua_toboolean(L, -1)) == options.lossless;
+            lua_pop(L, 1);
+            if (!matches)
+            {
+                lua_newtable(L);
+                for (int iter = 0; (iter = lua_rawiter(L, caller, iter)) >= 0;)
+                    lua_rawset(L, -3);
+                lua_pushboolean(L, options.lossless);
+                lua_setfield(L, -2, "lossless");
+                lua_unref(L, optionsRef);
+                optionsRef = lua_ref(L, -1);
+            }
+            lua_settop(L, caller - 1);
+            serializeOptionsChecked = true;
+        }
+        lua_getref(L, optionsRef);
     }
 
     // Whether the object at `idx` implements the format
@@ -1366,7 +1399,7 @@ private:
         {
             if (!plans->pushPlan(idx))
                 return fail(plans->problem);
-            wrapped = lua_rawgetfield(L, -1, "tag") == LUA_TSTRING;
+            wrapped = options.lossless && lua_rawgetfield(L, -1, "tag") == LUA_TSTRING;
             if (wrapped && !writeTag(-1))
                 return false;
             lua_settop(L, fn);
@@ -1381,7 +1414,7 @@ private:
 
         lua_pushvalue(L, fn);
         lua_pushvalue(L, idx);
-        lua_getref(L, optionsRef);
+        pushSerializeOptions();
         lua_getref(L, writerRef);
         lua_call(L, 3, 0);
         lua_settop(L, fn - 1);
@@ -1450,10 +1483,16 @@ private:
             return written;
         }
 
-        // A class with a tag is written as `{ "$tag": tag, "fields": { ... } }`, which decoding recognizes it by
-        bool tagged = lua_rawgetfield(L, plan, "tag") == LUA_TSTRING;
+        // A lossless encode writes `{ "$tag": tag, "fields": { ... } }`, which decoding recognizes the class by. A class
+        // without a `__tag` is tagged with its name.
+        bool tagged = options.lossless;
         if (tagged)
         {
+            if (lua_rawgetfield(L, plan, "tag") != LUA_TSTRING)
+            {
+                lua_pop(L, 1);
+                lua_pushstring(L, lua_getclassname(L, idx));
+            }
             size_t length = 0;
             const char* tag = lua_tolstring(L, -1, &length);
             open.push_back(nullptr);
@@ -1527,18 +1566,83 @@ private:
         return true;
     }
 
-    // Whether the object at `idx` is a `collections.Vec` or `collections.VecDeque`
-    bool isSequence(int idx)
+    // Which of `collections`' data structures the value at `idx` is, if any
+    Collection collectionOf(int idx)
     {
-        for (Upvalue upvalue : {VecClass, VecDequeClass})
+        if (lua_type(L, idx) != LUA_TOBJECT)
+            return Collection::None;
+        for (Collection collection : {Collection::Vec, Collection::VecDeque, Collection::OrderedMap, Collection::Text})
         {
-            pushUpvalue(upvalue);
-            bool sequence = !lua_isnil(L, -1) && lua_classis(L, idx, -1);
+            pushUpvalue(Upvalue(VecClass + int(collection) - int(Collection::Vec)));
+            bool is = !lua_isnil(L, -1) && lua_classis(L, idx, -1);
             lua_pop(L, 1);
-            if (sequence)
-                return true;
+            if (is)
+                return collection;
         }
-        return false;
+        return Collection::None;
+    }
+
+    // Writes one of `collections`' data structures: lossy, as the plain data it holds; lossless, as JSON's
+    // `{ "$tag": "vec", "value": [...] }` or Luwon's `collections.Vec.from { ... }`
+    bool writeCollection(int idx, Collection collection)
+    {
+        const void* object = lua_topointer(L, idx);
+        if (std::find(open.begin(), open.end(), object) != open.end())
+            return fail(std::string(collection == Collection::OrderedMap ? "an " : "a ") + collectionName(collection) + " can't contain itself");
+        bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
+        if (sequence && !options.lossless)
+            return writeSequence(idx);
+        if (depth() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 6))
+            return fail("tables nest too deeply to write");
+
+        int top = lua_gettop(L);
+        CollectionData layout = !options.lossless ? CollectionData::Plain : luwon ? CollectionData::Bundles : CollectionData::Pairs;
+        pushCollectionData(L, idx, collection, layout);
+        int data = top + 1;
+        // a list is written as an array even when it's empty
+        bool list = sequence || layout != CollectionData::Plain;
+        if (list && !luwon)
+        {
+            lua_createtable(L, 0, 1);
+            lua_pushboolean(L, 1);
+            lua_rawsetfield(L, -2, kArrayField);
+            lua_setmetatable(L, data);
+        }
+
+        open.push_back(object);
+        bool written = false;
+        if (!options.lossless)
+        {
+            written = writeValue(data);
+        }
+        else if (luwon)
+        {
+            out += collectionConstructor(collection);
+            bool string = collection == Collection::Text;
+            out.push_back(string ? '(' : ' ');
+            written = writeValue(data);
+            if (string)
+                out.push_back(')');
+        }
+        else
+        {
+            out.push_back('{');
+            newline();
+            writeString("$tag", 4);
+            out += keySeparator();
+            const char* tag = collectionTag(collection);
+            writeString(tag, strlen(tag));
+            out.push_back(',');
+            newline();
+            writeString("value", 5);
+            out += keySeparator();
+            written = writeValue(data);
+            if (written)
+                closeWith('}', true);
+        }
+        open.pop_back();
+        lua_settop(L, top);
+        return written;
     }
 
     // Writes the `Vec` or `VecDeque` at `idx` as an array of its items, read through its `__len` and `at`
@@ -2345,7 +2449,7 @@ private:
     bool writeLuwonFields(int idx, int plan, int entries)
     {
         int top = lua_gettop(L);
-        bool tagged = lua_rawgetfield(L, plan, "tag") == LUA_TSTRING;
+        bool tagged = options.lossless && lua_rawgetfield(L, plan, "tag") == LUA_TSTRING;
         if (tagged && !writeTag(-1))
             return false;
         lua_rawgetfield(L, plan, "positions");
@@ -2802,6 +2906,7 @@ static int encodeJson(lua_State* L, bool comments)
         luaL_checktype(L, 2, LUA_TTABLE);
         options.pretty = optionalFlag(L, 2, "pretty");
         options.sorted = optionalFlag(L, 2, "sorted");
+        options.lossless = optionalFlag(L, 2, "lossless");
     }
     lua_settop(L, 2);
 

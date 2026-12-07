@@ -4953,6 +4953,27 @@ TEST_CASE("SerializationJson")
     );
 }
 
+// Luwu Serialization (rfcs/serialization.md): `collections`' data structures, lossy and lossless, in every format
+TEST_CASE("SerializationCollections")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    runConformance(
+        "serialization_collections.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_serialization(L));
+        }
+    );
+}
+
 // Luwu Serialization (rfcs/serialization.md): serialization.Luwon
 TEST_CASE("SerializationLuwon")
 {
