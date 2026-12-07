@@ -2,6 +2,7 @@
 #include "Luau/Common.h"
 #include "Luau/Parser.h"
 #include "Luau/PrettyPrinter.h"
+#include "Luau/TypeAttach.h"
 
 #include "Fixture.h"
 #include "ScopedFlags.h"
@@ -3415,6 +3416,21 @@ local function f(v)
 end
 )";
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+// A union can reach itself through a negation without a table in between. Writing it as an annotation recursed until
+// the stack ran out.
+TEST_CASE_FIXTURE(Fixture, "rehydrating_a_cyclic_union_writes_a_cycle_marker")
+{
+    TypeArena arena;
+    TypeId u = arena.addType(BlockedType{});
+    TypeId negation = arena.addType(NegationType{u});
+    TypeId intersection = arena.addType(IntersectionType{{negation, getBuiltins()->stringType}});
+    asMutable(u)->ty.emplace<UnionType>(UnionType{{getBuiltins()->numberType, intersection}});
+
+    Allocator allocator;
+    AstType* annotation = rehydrateAnnotation(u, &allocator);
+    CHECK(toString(annotation).find("*CYCLE*") != std::string::npos);
 }
 
 TEST_SUITE_END();
