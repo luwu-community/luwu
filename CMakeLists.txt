@@ -364,6 +364,8 @@ if(LUAU_BUILD_TESTS)
     target_include_directories(Luwu.CLI.Test PRIVATE extern CLI)
     target_link_libraries(Luwu.CLI.Test PRIVATE Luwu.AnalysisApi Luwu.Analysis Luwu.Compiler Luwu.Inliner Luwu.Config Luwu.CodeGen Luwu.VM Luwu.Require Luwu.CLI.lib isocline)
     target_link_libraries(Luwu.CLI.Test PRIVATE osthreads)
+    # Luwu: Repl.cpp opens the `ast` library
+    target_link_libraries(Luwu.CLI.Test PRIVATE Luwu.AstLib)
 
     if(LUAU_BUILD_FUZZ)
         add_subdirectory(fuzz)
