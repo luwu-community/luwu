@@ -11,11 +11,13 @@
 #include "Luau/FileUtils.h"
 #include "Luau/Flags.h"
 #include "Luau/Frontend.h"
+#include "Luau/LinterConfig.h"
 #include "Luau/LuauConfig.h"
 #include "Luau/StringUtils.h"
 #include "Luau/ToString.h"
 
 #include "lua.h"
+#include "lualib.h"
 #include "luacode.h"
 
 #include <algorithm>
@@ -1174,4 +1176,385 @@ int luwu_analysis_getcompletion(luwu_Analysis* analysis, size_t index, luwu_Comp
     out->type = completion.type ? completion.type->c_str() : nullptr;
     out->inserttext = completion.insertText ? completion.insertText->c_str() : nullptr;
     return 0;
+}
+
+/*
+** Luwu runtime types library: `types.register`, `types.analyze` and the queries, over a checker the Lua state owns
+*/
+
+static luwu_Analysis* typesAnalysis(lua_State* L)
+{
+    return *static_cast<luwu_Analysis**>(lua_touserdata(L, lua_upvalueindex(1)));
+}
+
+// Raises the checker's last error as the error of the library function `name`
+[[noreturn]] static void raiseLastError(lua_State* L, const char* name)
+{
+    const char* error = luwu_analysis_lasterror(typesAnalysis(L));
+    luaL_error(L, "types.%s: %s", name, error ? error : "failed");
+    LUAU_UNREACHABLE();
+}
+
+// Pushes a one-based position as `line` and `column` fields, and the end as `endline` and `endcolumn`
+static void setLocationFields(lua_State* L, const Luau::Location& location)
+{
+    lua_pushinteger(L, int(location.begin.line) + 1);
+    lua_setfield(L, -2, "line");
+    lua_pushinteger(L, int(location.begin.column) + 1);
+    lua_setfield(L, -2, "column");
+    lua_pushinteger(L, int(location.end.line) + 1);
+    lua_setfield(L, -2, "endline");
+    lua_pushinteger(L, int(location.end.column) + 1);
+    lua_setfield(L, -2, "endcolumn");
+}
+
+static void setStringField(lua_State* L, const char* field, const std::string& value)
+{
+    lua_pushlstring(L, value.data(), value.size());
+    lua_setfield(L, -2, field);
+}
+
+// Pushes `diagnostic` as a SyntaxError, TypeError or Lint table, with an empty `notes` list
+static void pushDiagnostic(lua_State* L, const AnalyzeDiagnostic& diagnostic)
+{
+    bool syntax = diagnostic.kind == "SyntaxError" || diagnostic.kind == "DocSyntaxError";
+    bool lint = Luau::LintWarning::parseName(diagnostic.kind.c_str()) != Luau::LintWarning::Code_Unknown;
+
+    lua_createtable(L, 0, 10);
+    if (syntax)
+    {
+        setStringField(L, "kind", "SyntaxError");
+    }
+    else if (lint)
+    {
+        setStringField(L, "kind", "Lint");
+        setStringField(L, "name", diagnostic.kind);
+        setStringField(L, "severity", diagnostic.severity == DiagnosticSeverity::Error ? "error" : "warning");
+    }
+    else
+    {
+        setStringField(L, "kind", "TypeError");
+        setStringField(L, "code", diagnostic.kind);
+    }
+    setStringField(L, "module", diagnostic.moduleName);
+    setStringField(L, "message", diagnostic.message);
+    setLocationFields(L, diagnostic.location);
+    lua_newtable(L);
+    lua_setfield(L, -2, "notes");
+}
+
+// Pushes the diagnostics as a list, each note in the `notes` of the diagnostic before it. Returns whether any is an error.
+static bool pushDiagnostics(lua_State* L, const std::vector<AnalyzeDiagnostic>& diagnostics)
+{
+    bool hasErrors = false;
+    int count = 0;
+    lua_createtable(L, int(diagnostics.size()), 0);
+    for (const AnalyzeDiagnostic& diagnostic : diagnostics)
+    {
+        if (diagnostic.severity == DiagnosticSeverity::Note && count > 0)
+        {
+            lua_rawgeti(L, -1, count);
+            lua_getfield(L, -1, "notes");
+            lua_createtable(L, 0, 6);
+            setStringField(L, "module", diagnostic.moduleName);
+            setStringField(L, "message", diagnostic.message);
+            setLocationFields(L, diagnostic.location);
+            lua_rawseti(L, -2, lua_objlen(L, -2) + 1);
+            lua_pop(L, 2);
+            continue;
+        }
+
+        hasErrors = hasErrors || diagnostic.severity == DiagnosticSeverity::Error;
+        pushDiagnostic(L, diagnostic);
+        lua_rawseti(L, -2, ++count);
+    }
+    return hasErrors;
+}
+
+// Returns `(success, diagnostics)`: success is false when any diagnostic is an error, and the list is nil when empty
+static int returnDiagnostics(lua_State* L, const std::vector<AnalyzeDiagnostic>& diagnostics)
+{
+    bool hasErrors = pushDiagnostics(L, diagnostics);
+    if (diagnostics.empty())
+    {
+        lua_pop(L, 1);
+        lua_pushnil(L);
+    }
+    lua_pushboolean(L, !hasErrors);
+    lua_insert(L, -2);
+    return 2;
+}
+
+// The `lua_Language` an options table's `language` names
+static int languageOption(lua_State* L, int index, const char* function)
+{
+    lua_getfield(L, index, "language");
+    if (lua_isnil(L, -1))
+    {
+        lua_pop(L, 1);
+        return LUA_LANGUAGE_LUWU;
+    }
+
+    const char* name = lua_tostring(L, -1);
+    std::string_view language = name ? name : "";
+    lua_pop(L, 1);
+    if (language == "luwu")
+        return LUA_LANGUAGE_LUWU;
+    if (language == "luau")
+        return LUA_LANGUAGE_LUAU;
+    if (language == "lua")
+        return LUA_LANGUAGE_LUA;
+    luaL_error(L, "types.%s: expected options.language to be \"luwu\", \"luau\" or \"lua\"", function);
+    LUAU_UNREACHABLE();
+}
+
+// The luwu_ConfigFormat an options table's `config` names
+static int configOption(lua_State* L, int index, const char* function)
+{
+    lua_getfield(L, index, "config");
+    if (lua_isnil(L, -1))
+    {
+        lua_pop(L, 1);
+        return LUWU_CONFIG_NONE;
+    }
+
+    const char* name = lua_tostring(L, -1);
+    std::string_view config = name ? name : "";
+    lua_pop(L, 1);
+    if (config == Luau::kConfigName)
+        return LUWU_CONFIG_LUAURC;
+    if (config == Luau::kLuauConfigName)
+        return LUWU_CONFIG_LUAU;
+    luaL_error(L, "types.%s: expected options.config to be \".luaurc\" or \".config.luau\"", function);
+    LUAU_UNREACHABLE();
+}
+
+// `types.register(path, source, options)`: registers `source` as the module at the module path `path`, or with nil,
+// removes it. Gives the module paths the module requires that aren't registered, or nil when there are none.
+static int typesRegister(lua_State* L)
+{
+    const char* path = luaL_checkstring(L, 1);
+    bool removes = lua_isnoneornil(L, 2);
+    if (!removes && lua_type(L, 2) != LUA_TSTRING)
+        luaL_typeerrorL(L, 2, "string or nil");
+    if (!lua_isnoneornil(L, 3))
+        luaL_checktype(L, 3, LUA_TTABLE);
+
+    size_t length = 0;
+    const char* source = removes ? nullptr : lua_tolstring(L, 2, &length);
+
+    // The checker reads only `language`, whose zero is LUA_LANGUAGE_LUWU
+    luwu_CompileOptions compile = {};
+    luwu_ModuleOptions options{&compile, LUWU_CONFIG_NONE};
+    if (!lua_isnoneornil(L, 3))
+    {
+        compile.language = languageOption(L, 3, "register");
+        options.config = configOption(L, 3, "register");
+    }
+
+    luwu_Analysis* analysis = typesAnalysis(L);
+    if (luwu_analysis_registermodule(analysis, path, source, length, &options) != 0)
+        raiseLastError(L, "register");
+
+    std::vector<std::string> needed;
+    for (const MissingModule& module : analysis->missingModules)
+    {
+        if (module.path)
+            needed.push_back(*module.path);
+    }
+    if (needed.empty())
+        return 0;
+
+    lua_createtable(L, int(needed.size()), 0);
+    for (size_t i = 0; i < needed.size(); ++i)
+    {
+        lua_pushlstring(L, needed[i].data(), needed[i].size());
+        lua_rawseti(L, -2, int(i) + 1);
+    }
+    return 1;
+}
+
+// `types.definitions(name, source)`: registers definitions every module sees, giving `(success, diagnostics)`
+static int typesDefinitions(lua_State* L)
+{
+    const char* name = luaL_checkstring(L, 1);
+    size_t length = 0;
+    const char* source = luaL_checklstring(L, 2, &length);
+
+    luwu_Analysis* analysis = typesAnalysis(L);
+    bool loaded = luwu_analysis_registerdefinitions(analysis, name, source, length) == 0;
+    bool frozen = !loaded && analysis->diagnostics.empty();
+    if (frozen)
+        raiseLastError(L, "definitions");
+    return returnDiagnostics(L, analysis->diagnostics);
+}
+
+// `types.analyze(path, options)`: checks the module at `path` against the registered modules, giving
+// `(success, diagnostics)`
+static int typesAnalyze(lua_State* L)
+{
+    const char* path = luaL_checkstring(L, 1);
+    luwu_AnalyzeOptions options{0, nullptr};
+    if (!lua_isnoneornil(L, 2))
+    {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        lua_getfield(L, 2, "moduletimelimit");
+        options.moduletimelimit = luaL_optnumber(L, -1, 0);
+        lua_pop(L, 1);
+    }
+
+    luwu_Analysis* analysis = typesAnalysis(L);
+    if (luwu_analysis_analyzemodule(analysis, path, &options) != 0)
+        raiseLastError(L, "analyze");
+    return returnDiagnostics(L, analysis->diagnostics);
+}
+
+// `types.at(path, line, column)`: the type at a one-based position as text, or nil
+static int typesAt(lua_State* L)
+{
+    const char* path = luaL_checkstring(L, 1);
+    int line = luaL_checkinteger(L, 2);
+    int column = luaL_checkinteger(L, 3);
+
+    luwu_Analysis* analysis = typesAnalysis(L);
+    const char* type = luwu_analysis_typeat(analysis, path, line - 1, column - 1);
+    if (!type && luwu_analysis_lasterror(analysis))
+        raiseLastError(L, "at");
+    if (!type)
+        return 0;
+    lua_pushstring(L, type);
+    return 1;
+}
+
+static const char* completionKindName(luwu_CompletionKind kind)
+{
+    switch (kind)
+    {
+    case LUWU_COMPLETION_PROPERTY:
+        return "property";
+    case LUWU_COMPLETION_BINDING:
+        return "binding";
+    case LUWU_COMPLETION_KEYWORD:
+        return "keyword";
+    case LUWU_COMPLETION_STRING:
+        return "string";
+    case LUWU_COMPLETION_TYPE:
+        return "type";
+    case LUWU_COMPLETION_MODULE:
+        return "module";
+    case LUWU_COMPLETION_GENERATEDFUNCTION:
+        return "generatedfunction";
+    case LUWU_COMPLETION_REQUIREPATH:
+        return "requirepath";
+    case LUWU_COMPLETION_HOTCOMMENT:
+        return "hotcomment";
+    }
+    return "property";
+}
+
+static const char* completionMatchName(luwu_CompletionMatch match)
+{
+    switch (match)
+    {
+    case LUWU_COMPLETION_ANYTYPE:
+        return "anytype";
+    case LUWU_COMPLETION_EXPECTEDTYPE:
+        return "expectedtype";
+    case LUWU_COMPLETION_EXPECTEDCALL:
+        return "expectedcall";
+    }
+    return "anytype";
+}
+
+// `types.completions(path, line, column)`: what can be written at a one-based position
+static int typesCompletions(lua_State* L)
+{
+    const char* path = luaL_checkstring(L, 1);
+    int line = luaL_checkinteger(L, 2);
+    int column = luaL_checkinteger(L, 3);
+
+    luwu_Analysis* analysis = typesAnalysis(L);
+    if (luwu_analysis_completemodule(analysis, path, line - 1, column - 1) != 0)
+        raiseLastError(L, "completions");
+
+    lua_createtable(L, int(analysis->completions.size()), 0);
+    for (size_t i = 0; i < analysis->completions.size(); ++i)
+    {
+        const Completion& completion = analysis->completions[i];
+        lua_createtable(L, 0, 6);
+        setStringField(L, "label", completion.label);
+        setStringField(L, "kind", completionKindName(completion.kind));
+        setStringField(L, "match", completionMatchName(completion.match));
+        lua_pushboolean(L, completion.deprecated);
+        lua_setfield(L, -2, "deprecated");
+        if (completion.type)
+            setStringField(L, "type", *completion.type);
+        if (completion.insertText)
+            setStringField(L, "inserttext", *completion.insertText);
+        lua_rawseti(L, -2, int(i) + 1);
+    }
+    return 1;
+}
+
+// `types.modules()`: the module paths of the registered modules and configs, sorted
+static int typesModules(lua_State* L)
+{
+    luwu_Analysis* analysis = typesAnalysis(L);
+    size_t count = luwu_analysis_modulecount(analysis);
+    lua_createtable(L, int(count), 0);
+    for (size_t i = 0; i < count; ++i)
+    {
+        lua_pushstring(L, luwu_analysis_getmodule(analysis, i));
+        lua_rawseti(L, -2, int(i) + 1);
+    }
+    return 1;
+}
+
+static void freeTypesAnalysis(lua_State*, void* data)
+{
+    luwu_analysis_free(*static_cast<luwu_Analysis**>(data));
+}
+
+luwu_Analysis* luwu_analysis_extendtypes(lua_State* L)
+{
+    if (!FFlag::DebugLuwuRuntimeAnalysis)
+        return nullptr;
+
+    lua_getglobal(L, LUA_TYPESLIBNAME);
+    if (!lua_istable(L, -1))
+    {
+        lua_pop(L, 1);
+        return nullptr;
+    }
+
+    luwu_Analysis* analysis = luwu_analysis_new();
+    if (!analysis)
+    {
+        lua_pop(L, 1);
+        return nullptr;
+    }
+
+    // The state owns the checker: the functions hold it as an upvalue, and it's freed with them
+    luwu_Analysis** slot = static_cast<luwu_Analysis**>(lua_newuserdatadtor(L, sizeof(luwu_Analysis*), freeTypesAnalysis));
+    *slot = analysis;
+
+    const luaL_Reg functions[] = {
+        {"register", typesRegister},
+        {"definitions", typesDefinitions},
+        {"analyze", typesAnalyze},
+        {"at", typesAt},
+        {"completions", typesCompletions},
+        {"modules", typesModules},
+    };
+
+    lua_setreadonly(L, -2, false);
+    for (const luaL_Reg& function : functions)
+    {
+        lua_pushvalue(L, -1);
+        lua_pushcclosure(L, function.func, function.name, 1);
+        lua_setfield(L, -3, function.name);
+    }
+    lua_setreadonly(L, -2, true);
+    lua_pop(L, 2);
+    return analysis;
 }
