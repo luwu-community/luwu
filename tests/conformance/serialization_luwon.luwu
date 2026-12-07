@@ -335,4 +335,26 @@ if collections then
     assert(Luwon.encode(collections.Vec(1, 2, 3)) == "return { 1, 2, 3 }\n")
 end
 
+-- a key is checked as a name each time it's written, even when a freed key's string was at the same address
+class Setting(public const name: string, public const value: string) implements serialization.Luwon
+    public function Luwon.serialize(self, options, out)
+        collectgarbage("collect")
+        out:map()
+        out:entry(string.lower(self.name), self.value)
+        out:close()
+    end
+end
+local settings = Luwon.decode(Luwon.encode({ Setting("THEME_NAME_COLOR", "dark"), Setting("ADMIN = TRUE, XY", "y") }))
+assert(settings[2].args[1].admin == nil and settings[2].args[1]["admin = true, xy"] == "y")
+
+-- a Tagged that holds itself, or one nested past the depth limit, is refused instead of overflowing the C stack
+local selfargs = {}
+selfargs[1] = Tagged("A", selfargs)
+expectfail("tagged cycle", "a serialization.Tagged can't contain itself", Luwon.encode, selfargs[1])
+local nested = Tagged("A", {})
+for _ = 1, 3000 do
+    nested = Tagged("A", { 1, nested })
+end
+expectfail("tagged depth", "tables nest too deeply to write", Luwon.encode, nested)
+
 return "OK"

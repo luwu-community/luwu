@@ -231,7 +231,7 @@ public:
     {
         if (!streamBeforeValue())
             return false;
-        if (open.size() + openBundles >= size_t(kJsonMaxDepth))
+        if (depth() >= size_t(kJsonMaxDepth))
             return fail("tables nest too deeply to write");
 
         openContainer(object ? '{' : '[');
@@ -301,6 +301,15 @@ private:
     std::vector<const void*> open;
     // How many bundles are being written, which count toward kJsonMaxDepth without indenting what's in them
     size_t openBundles = 0;
+    // The args tables of the serialization.Tagged values being written, which can't contain their Tagged. They count
+    // toward kJsonMaxDepth without indenting what's in them.
+    std::vector<const void*> openTagged;
+
+    // How deeply the value being written is nested, for kJsonMaxDepth
+    size_t depth() const
+    {
+        return open.size() + openBundles + openTagged.size();
+    }
 
     // A map or array a serialize function opened
     struct StreamFrame
@@ -363,8 +372,6 @@ private:
     // Where each item of the open Luwon tables starts in `out`, the innermost table's last. A table's items are all
     // written before the next item of the table holding it starts.
     std::vector<size_t> itemStarts;
-    // Whether each string key seen is a name, by the key's string, which the table being written keeps alive
-    std::unordered_map<const char*, bool> namedKeys;
 
 
     // The writer object serialize functions get, once it's made
@@ -772,7 +779,7 @@ private:
         const void* object = lua_topointer(L, idx);
         if (!selfSerializing && std::find(open.begin(), open.end(), object) != open.end())
             return fail("an object can't contain itself");
-        if (open.size() + openBundles >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
+        if (depth() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
             return fail("tables nest too deeply to write");
 
         int top = lua_gettop(L);
@@ -840,7 +847,7 @@ private:
     // Writes a bundle's `count` values, which lua_unpackbundle pushed above `base`, as an array on one line
     bool writeBundle(int base, int count)
     {
-        if (open.size() + openBundles >= size_t(kJsonMaxDepth))
+        if (depth() >= size_t(kJsonMaxDepth))
         {
             lua_settop(L, base);
             return fail("tables nest too deeply to write");
@@ -886,7 +893,7 @@ private:
         const void* sequence = lua_topointer(L, idx);
         if (std::find(open.begin(), open.end(), sequence) != open.end())
             return fail("a Vec can't contain itself");
-        if (open.size() + openBundles >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
+        if (depth() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 4))
             return fail("tables nest too deeply to write");
 
         luaL_callmeta(L, idx, "__len");
@@ -965,7 +972,7 @@ private:
         const void* table = lua_topointer(L, idx);
         if (std::find(open.begin(), open.end(), table) != open.end())
             return fail("a table can't contain itself");
-        if (open.size() + openBundles >= size_t(kJsonMaxDepth))
+        if (depth() >= size_t(kJsonMaxDepth))
             return fail("tables nest too deeply to write");
         if (!lua_checkstack(L, 4))
             return fail("tables nest too deeply to write");
@@ -1279,10 +1286,7 @@ private:
         {
             size_t length = 0;
             const char* text = lua_tolstring(L, idx, &length);
-            auto [found, added] = namedKeys.try_emplace(text, false);
-            if (added)
-                found->second = isLuwonName(std::string_view(text, length));
-            if (found->second)
+            if (isLuwonName(std::string_view(text, length)))
             {
                 out.append(text, length);
                 out += " = ";
@@ -1440,7 +1444,7 @@ private:
         const void* table = lua_topointer(L, idx);
         if (std::find(open.begin(), open.end(), table) != open.end())
             return fail("a table can't contain itself");
-        if (open.size() + openBundles >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 6))
+        if (depth() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 6))
             return fail("tables nest too deeply to write");
         if (!options.ignoreComments && carriesComments(L, idx))
         {
@@ -1628,11 +1632,24 @@ private:
         }
 
         int args = top + 2;
+        const void* argsTable = lua_topointer(L, args);
+        if (std::find(openTagged.begin(), openTagged.end(), argsTable) != openTagged.end())
+        {
+            lua_settop(L, top);
+            return fail("a serialization.Tagged can't contain itself");
+        }
+        if (depth() >= size_t(kJsonMaxDepth))
+        {
+            lua_settop(L, top);
+            return fail("tables nest too deeply to write");
+        }
+
         int count = lua_objlen(L, args);
         lua_rawgeti(L, args, 1);
         bool tableArgument = count == 1 && lua_istable(L, -1);
         lua_settop(L, args);
         out.push_back(tableArgument ? ' ' : '(');
+        openTagged.push_back(argsTable);
         for (int i = 1; i <= count; i++)
         {
             if (i > 1)
@@ -1642,11 +1659,13 @@ private:
             lua_settop(L, args);
             if (!written)
             {
+                openTagged.pop_back();
                 problemPath = "(argument " + std::to_string(i) + ")" + problemPath;
                 lua_settop(L, top);
                 return false;
             }
         }
+        openTagged.pop_back();
         if (!tableArgument)
             out.push_back(')');
         lua_settop(L, top);
