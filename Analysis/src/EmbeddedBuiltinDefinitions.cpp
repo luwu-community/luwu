@@ -18,6 +18,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
+LUAU_FASTFLAG(DebugLuwuSerialization)
 
 namespace Luau
 {
@@ -1035,6 +1036,132 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         result += kBuiltinDefinitionRuntimeTypesSrc;
 
     return result;
+}
+
+// Luwu Serialization (rfcs/serialization.md): the `serialization` library (Serialization/src/Serialization.cpp). Its traits
+// are native ones the library builds, and their types are the module's exports.
+static const char* kBuiltinDefinitionSerializationSrc = R"BUILTIN_SRC(
+export type JsonWrite = {
+    --- One entry per line, indented four spaces
+    pretty: boolean?,
+    --- Objects' keys in byte order instead of the table's
+    sorted: boolean?,
+}
+
+--- How a format writes a class's fields
+export type FieldConfig = {
+    --- Field names mapped to the keys written instead
+    rename: { [string]: string }?,
+    --- Fields that aren't written
+    skip: { string }?,
+    --- The tag the class is written with and recognized by when decoding, or `true` for the class's name
+    tag: (string | true)?,
+}
+
+export type JsonRead = {
+    --- The classes the decode builds from the maps they recognize
+    classes: { read class }?,
+}
+
+trait type Codec
+end
+
+--- Nested text formats, whose engine walks the text inside out and hands a cursor to each class's `detect` and
+--- `deserialize`
+trait type TreeParser needs Codec
+end
+
+--- A view of a decoded value, which the objects inside it are built in already. A `detect` or `deserialize` function
+--- reads through it while its decode runs.
+class type Cursor
+    --- "map", "array", "string", "number", "boolean", "null" or "object"
+    public function kind(self): string
+    --- The current value as decoded
+    public function value(self): unknown
+    public function string(self): string
+    public function number(self): number
+    public function boolean(self): boolean
+    --- The keys of the current map; inside the loop the current value is each key's value
+    public function map(self): () -> string?
+    --- The indices of the current array; inside the loop the current value is each item
+    public function array(self): () -> number?
+    --- The current value as an object of `cls`, built through its `deserialize` when it isn't one yet
+    public function object(self, cls: class): unknown
+    --- Raises `Error.CannotBeParsed` at the value being recognized
+    public function fail(self, message: string): never
+end
+
+--- What a class's `serialize` writes its value with. Each call writes one value, which `map` or `array` and `close` hold
+--- several of.
+trait type Writer
+    --- Any value: a plain value, a table, or an object through its class's `serialize`
+    expect function value(self, value: unknown)
+    --- Opens a map, whose entries `key` or `entry` write
+    expect function map(self)
+    --- Opens an array, whose items `value` writes
+    expect function array(self)
+    --- The next key of the open map
+    expect function key(self, key: string | number)
+    --- `key(key)` then `value(value)`
+    expect function entry(self, key: string | number, value: unknown)
+    --- Closes the innermost open map or array
+    expect function close(self)
+end
+
+$JSON_FORMATS
+declare serialization: {
+    Codec: trait<Codec>,
+    TreeParser: trait<TreeParser>,
+    Cursor: class<Cursor>,
+    Json: trait<Json>,
+    Jsonc: trait<Jsonc>,
+    Writer: trait<Writer>,
+    array: <T>(t: { T }?) -> { T },
+}
+)BUILTIN_SRC";
+
+// Luwu Serialization (rfcs/serialization.md): `Json` and `Jsonc`, which share a codec. $NAME is the trait, and $READS says
+// what its decode reads.
+static const char* kBuiltinDefinitionJsonFormatSrc = R"BUILTIN_SRC(
+trait type $NAME needs TreeParser
+    --- The JSON text of `value`. An empty table is an object unless `serialization.array` marked it.
+    own function encode(value: unknown, options: JsonWrite?): string
+    --- $READS `null` is `none`, and an empty array remembers it's an array.
+    own function decode(text: string | buffer, options: JsonRead?): unknown
+    --- How an object is written. The default writes its fields, private ones included, as an object.
+    scoped function serialize(self, options: JsonWrite, out: Writer)
+    --- How an object is built from the value `input` is at. The default calls the primary constructor with the map's values.
+    scoped function deserialize(Self, options: JsonRead?, input: Cursor): Self
+    --- The object the text holds at its top
+    scoped function decode(Self, text: string | buffer, options: JsonRead?): Self
+    --- Whether the value `input` is at is one of the class's objects, for a class without a tag
+    scoped static function detect(input: Cursor): boolean
+    --- How the default `serialize` writes the class's fields. Called once per class.
+    scoped static function config(): FieldConfig
+end
+)BUILTIN_SRC";
+
+// `text` with each `$key` replaced by `value`
+static std::string replaceAll(std::string text, const std::string& key, const std::string& value)
+{
+    for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + value.size()))
+        text.replace(at, key.size(), value);
+    return text;
+}
+
+std::string getSerializationDefinitionSource()
+{
+    std::string json = replaceAll(replaceAll(kBuiltinDefinitionJsonFormatSrc, "$NAME", "Json"), "$READS", "The value JSON text holds. Comments and trailing commas are errors; `Jsonc` reads them.");
+    std::string jsonc = replaceAll(replaceAll(kBuiltinDefinitionJsonFormatSrc, "$NAME", "Jsonc"), "$READS", "The value JSONC text holds: JSON with comments and trailing commas.");
+    return replaceAll(kBuiltinDefinitionSerializationSrc, "$JSON_FORMATS", json + jsonc);
+}
+
+bool serializationLibraryEnabled(SolverMode solver)
+{
+    // LuwuGenericNominals types `Self` in its traits' class methods
+    bool flags = FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::LuwuGenericNominals && FFlag::LuwuDeclareStatements &&
+                 FFlag::DebugLuwuSerialization;
+    return flags && solver == SolverMode::New;
 }
 
 bool classReflectionEnabled()
