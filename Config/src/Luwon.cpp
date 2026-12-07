@@ -22,6 +22,10 @@ namespace Luau
 // of consts grows it exponentially in the file's length.
 static constexpr size_t kLuwonMaxBuiltBytes = 256 * 1024 * 1024;
 
+// How many bytes reading consts can copy in one file. An object const is copied each time it's read, so a chain of
+// consts that each read the one before several times grows exponentially in the file's length.
+static constexpr size_t kLuwonMaxCopiedBytes = 256 * 1024 * 1024;
+
 const char* luwonKindName(LuwonValue::Kind kind)
 {
     switch (kind)
@@ -407,9 +411,8 @@ private:
     // Where each const's value is written, for the consts declared with one.
     std::unordered_map<AstLocal*, Location> bindings;
     std::unordered_map<AstLocal*, LuwonConstant> constants;
-    // The nesting depth of each table and object built so far, by the address of its contents.
-    std::unordered_map<const void*, size_t> depths;
     size_t builtBytes = 0;
+    size_t copiedBytes = 0;
 
     LUAU_NORETURN void fail(const Location& location, std::string message)
     {
@@ -546,29 +549,37 @@ private:
         if (it == consts.end())
             fail(local->location, format("'%s' isn't a const declared above", local->local->name.value));
 
-        return it->second;
+        return copyOf(it->second, local->location);
     }
 
-    size_t depthOf(const LuwonValue& value) const
+    // A copy of a value a const holds, counted against kLuwonMaxCopiedBytes
+    LuwonValue copyOf(const LuwonValue& value, const Location& location)
     {
-        const void* identity = nullptr;
-        if (value.kind == LuwonValue::Kind::Table)
-            identity = value.table.get();
-        else if (value.kind == LuwonValue::Kind::Object)
-            identity = value.args.data();
-        else
-            return 0;
+        copiedBytes += copyBytesOf(value);
+        if (copiedBytes > kLuwonMaxCopiedBytes)
+            fail(location, format("The consts a data file reads can't add up to more than %zu bytes of values", kLuwonMaxCopiedBytes));
 
-        auto it = depths.find(identity);
-        return it == depths.end() ? 1 : it->second;
+        return value;
     }
 
-    void recordDepth(size_t depth, const void* identity, const Location& location)
+    // What copying `value` costs. A table is shared, so copying one copies nothing it holds.
+    static size_t copyBytesOf(const LuwonValue& value)
+    {
+        if (value.kind == LuwonValue::Kind::Object)
+            return value.copyBytes;
+        return sizeof(LuwonValue) + value.bytes.size();
+    }
+
+    static size_t depthOf(const LuwonValue& value)
+    {
+        bool nests = value.kind == LuwonValue::Kind::Table || value.kind == LuwonValue::Kind::Object;
+        return nests ? value.depth : 0;
+    }
+
+    void checkDepth(size_t depth, const Location& location)
     {
         if (depth > kLuwonMaxDepth)
             fail(location, format("Tables in a data file can't nest more than %zu deep", kLuwonMaxDepth));
-
-        depths[identity] = depth;
     }
 
     LuwonSite siteOf(AstExprTable* expr, size_t index)
@@ -631,10 +642,11 @@ private:
                 fail(location, format("Index %s is already a positional item of this table", formatLuwonNumber(key.number).c_str()));
         }
 
-        recordDepth(depth, table.get(), expr->location);
+        checkDepth(depth, expr->location);
 
         LuwonValue result{LuwonValue::Kind::Table};
         result.table = std::move(table);
+        result.depth = depth;
         return result;
     }
 
@@ -675,7 +687,7 @@ private:
             fail(location, format("Can't read a field from a %s", luwonKindName(object.kind)));
 
         const LuwonValue* value = object.table->find(key);
-        return value ? *value : LuwonValue{};
+        return value ? copyOf(*value, location) : LuwonValue{};
     }
 
     // Luwu Destructuring (rfcs/destructuring.md): a position, `x.1` or an element of a positional pattern `.(a, b)`. Only
@@ -762,13 +774,18 @@ private:
     LuwonValue createObject(AstExprCall* call, std::vector<LuwonValue> args)
     {
         size_t depth = 1;
-        for (const LuwonValue& arg : args)
-            depth = std::max(depth, depthOf(arg) + 1);
-
         LuwonValue result{LuwonValue::Kind::Object};
         result.bytes = luwonClassNameOf(call);
+        result.copyBytes = sizeof(LuwonValue) + result.bytes.size();
+        for (const LuwonValue& arg : args)
+        {
+            depth = std::max(depth, depthOf(arg) + 1);
+            result.copyBytes += copyBytesOf(arg);
+        }
+        checkDepth(depth, call->location);
+
         result.args = std::move(args);
-        recordDepth(depth, result.args.data(), call->location);
+        result.depth = depth;
         return result;
     }
 
