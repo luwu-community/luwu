@@ -216,6 +216,8 @@ public:
             return pushTable(*value.table, start);
         case LuwonValue::Kind::Object:
             return pushCall(value, start);
+        case LuwonValue::Kind::Bundle:
+            return pushBundle(value, start);
         }
 
         LUAU_UNREACHABLE();
@@ -340,6 +342,22 @@ private:
         lua_pushlstring(L, call.bytes.data(), call.bytes.size());
         lua_insert(L, base + 2);
         lua_newobject(L, base + 1);
+        return true;
+    }
+
+    // A bundle, `.(1, 2)`
+    bool pushBundle(const LuwonValue& bundle, const char* start)
+    {
+        if (!lua_checkstack(L, int(bundle.args.size())))
+            return fail("stack overflow", start);
+
+        for (const LuwonValue& value : bundle.args)
+        {
+            if (!push(value, start))
+                return false;
+        }
+
+        lua_packbundle(L, int(bundle.args.size()));
         return true;
     }
 
