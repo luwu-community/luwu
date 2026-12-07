@@ -6,7 +6,6 @@
 #include "lua.h"
 #include "lualib.h"
 
-#include <algorithm>
 #include <string.h>
 
 namespace Luau
@@ -64,82 +63,12 @@ bool pushConstructor(lua_State* L, Collection collection, std::string& problem)
         return false;
     }
 
-    return true;
-}
-
-// How many elements one `push` call takes while a typed sequence is built
-constexpr int kPushBatch = 64;
-
-// Pushes a Vec or VecDeque of the type at `type` (0 for none) holding the array at `elements`. Without a type, `from`
-// gives the elements' type, as it does in Luwu.
-bool pushSequence(lua_State* L, Collection collection, int type, int elements, std::string& problem)
-{
-    int top = lua_gettop(L);
-    if (!lua_istable(L, elements))
+    bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
+    if (sequence)
     {
-        problem = std::string("a ") + collectionName(collection) + "'s elements are an array";
-        return false;
+        lua_getfield(L, -1, "from");
+        lua_remove(L, -2);
     }
-    if (!pushConstructor(L, collection, problem))
-        return false;
-    int cls = lua_gettop(L);
-
-    if (type == 0)
-    {
-        lua_getfield(L, cls, "from");
-        lua_pushvalue(L, elements);
-        bool built = callForOne(L, 1, problem);
-        lua_remove(L, cls);
-        return built;
-    }
-
-    lua_getfield(L, cls, "of");
-    lua_pushvalue(L, type);
-    if (!callForOne(L, 1, problem))
-    {
-        lua_settop(L, top);
-        return false;
-    }
-    int sequence = lua_gettop(L);
-    lua_getfield(L, sequence, collection == Collection::Vec ? "push" : "pushback");
-    int push = lua_gettop(L);
-    int length = lua_objlen(L, elements);
-    for (int first = 1; first <= length; first += kPushBatch)
-    {
-        int last = std::min(length, first + kPushBatch - 1);
-        lua_pushvalue(L, push);
-        lua_pushvalue(L, sequence);
-        for (int i = first; i <= last; i++)
-            lua_rawgeti(L, elements, i);
-        if (lua_pcall(L, last - first + 2, 0, 0) != LUA_OK)
-        {
-            problem = lua_isstring(L, -1) ? lua_tostring(L, -1) : "the collection couldn't be built";
-            lua_settop(L, top);
-            return false;
-        }
-    }
-    lua_settop(L, sequence);
-    lua_replace(L, cls);
-    return true;
-}
-
-// Pushes a Vec or VecDeque from the record at `record`: its optional `type` and its `elements`
-bool pushSequenceFromRecord(lua_State* L, Collection collection, int record, std::string& problem)
-{
-    int top = lua_gettop(L);
-    bool hasType = lua_rawgetfield(L, record, "type") != LUA_TNIL;
-    int type = hasType ? lua_gettop(L) : 0;
-    if (!hasType)
-        lua_pop(L, 1);
-    lua_rawgetfield(L, record, "elements");
-    int elements = lua_gettop(L);
-    if (!pushSequence(L, collection, type, elements, problem))
-    {
-        lua_settop(L, top);
-        return false;
-    }
-    lua_replace(L, top + 1);
-    lua_settop(L, top + 1);
     return true;
 }
 
@@ -271,22 +200,6 @@ bool pushElementType(lua_State* L, int idx)
 
 bool buildCollectionFromCall(lua_State* L, Collection collection, int base, int count, std::string& problem)
 {
-    bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
-    if (sequence)
-    {
-        bool record = count == 1 && lua_istable(L, base + 1);
-        if (!record)
-        {
-            problem = std::string(collectionConstructor(collection)) + " takes a table of its 'elements' and its element 'type'";
-            return false;
-        }
-        if (!pushSequenceFromRecord(L, collection, base + 1, problem))
-            return false;
-        lua_replace(L, base + 1);
-        lua_settop(L, base + 1);
-        return true;
-    }
-
     if (!pushConstructor(L, collection, problem))
         return false;
     lua_insert(L, base + 1);
@@ -296,10 +209,33 @@ bool buildCollectionFromCall(lua_State* L, Collection collection, int base, int 
 bool pushCollectionFromRecord(lua_State* L, Collection collection, int record, std::string& problem)
 {
     record = lua_absindex(L, record);
-    if (collection == Collection::Vec || collection == Collection::VecDeque)
-        return pushSequenceFromRecord(L, collection, record, problem);
-
     int top = lua_gettop(L);
+    bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
+    if (sequence)
+    {
+        // `Vec.from(elements, type)`
+        lua_rawgetfield(L, record, "elements");
+        if (!lua_istable(L, -1))
+        {
+            lua_settop(L, top);
+            problem = std::string("a ") + collectionName(collection) + "'s elements are an array";
+            return false;
+        }
+        lua_rawgetfield(L, record, "type");
+        if (!pushConstructor(L, collection, problem))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        lua_insert(L, top + 1);
+        if (!callForOne(L, 2, problem))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        return true;
+    }
+
     lua_rawgetfield(L, record, "value");
     int data = top + 1;
     bool fits = collection == Collection::Text ? lua_type(L, data) == LUA_TSTRING : lua_istable(L, data);

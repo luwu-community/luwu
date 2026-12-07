@@ -3,7 +3,6 @@
 
 #include <string>
 #include <string.h>
-#include <string_view>
 
 namespace Luau
 {
@@ -72,8 +71,8 @@ std::vector<LuwonBuiltinClass> luwonBuiltinClasses()
 const std::vector<LuwonCollection>& luwonCollections()
 {
     static const std::vector<LuwonCollection> collections = {
-        {"Vec", "collections.Vec"},
-        {"VecDeque", "collections.VecDeque"},
+        {"Vec", "collections.Vec.from"},
+        {"VecDeque", "collections.VecDeque.from"},
         {"OrderedMap", "collections.OrderedMap"},
         {"Text", "collections.Text"},
     };
@@ -178,28 +177,12 @@ struct LuwonSyntaxChecker
             return;
         }
 
-        for (AstExpr* arg : call->args)
+        // `collections.Vec.from({ ... }, Point)`: the element type can name a class the reader is given
+        for (size_t i = 0; i < call->args.size; i++)
         {
-            AstExprTable* record = arg->as<AstExprTable>();
-            if (constructor == LuwonConstructor::Collection && record)
-                checkCollectionRecord(record);
-            else
-                checkExpr(arg);
-        }
-    }
-
-    // `collections.Vec { type = Point, elements = { ... } }`: the element type can name a class the reader is given
-    void checkCollectionRecord(AstExprTable* record)
-    {
-        for (const AstExprTable::Item& item : record->items)
-        {
-            if (item.key)
-                checkExpr(item.key);
-            const AstExprConstantString* key = item.key ? item.key->as<AstExprConstantString>() : nullptr;
-            bool typeKey = key && std::string_view(key->value.data, key->value.size) == "type";
-            if (typeKey && item.value->is<AstExprGlobal>())
-                continue;
-            checkExpr(item.value);
+            bool elementType = constructor == LuwonConstructor::Collection && i == 1 && call->args.data[i]->is<AstExprGlobal>();
+            if (!elementType)
+                checkExpr(call->args.data[i]);
         }
     }
 

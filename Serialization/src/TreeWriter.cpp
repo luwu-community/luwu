@@ -1707,17 +1707,9 @@ private:
         return true;
     }
 
-    // Opens JSON's `{ "$tag": tag` of a collection's record, or Luwon's `collections.Vec {`
+    // Opens JSON's `{ "$tag": tag` of a collection's record
     void openCollectionRecord(Collection collection)
     {
-        if (luwon)
-        {
-            out += collectionConstructor(collection);
-            out.push_back(' ');
-            openContainer('{');
-            return;
-        }
-
         openContainer('{');
         beforeItem(true);
         writeString("$tag", 4);
@@ -1752,24 +1744,43 @@ private:
         return true;
     }
 
-    // A Vec or VecDeque as a record of its element type and its elements: `collections.Vec { type = types.number,
-    // elements = { 1, 2 } }`, or JSON's `{ "$tag": "vec", "type": "types.number", "elements": [1, 2] }`
+    // A Vec or VecDeque with its element type: Luwon's `collections.Vec.from({ 1, 2 }, types.number)`, or JSON's
+    // `{ "$tag": "vec", "type": "types.number", "elements": [1, 2] }`
     bool writeSequenceRecord(int idx, Collection collection)
     {
         CommentsOff noComments{itemComments};
         CommentsOff noRefs{itemRefs};
-        openCollectionRecord(collection);
-        // JSON's tag is the record's first entry
-        bool first = luwon;
-        if (pushElementType(L, idx))
-        {
-            if (!writeRecordEntry("type", first))
-                return false;
-            first = false;
-        }
+        bool typed = pushElementType(L, idx);
+        int type = typed ? lua_gettop(L) : 0;
         pushCollectionData(L, idx, collection, CollectionData::Plain);
         markArray();
-        if (!writeRecordEntry("elements", first))
+        int elements = lua_gettop(L);
+
+        if (luwon)
+        {
+            out += collectionConstructor(collection);
+            out.push_back('(');
+            if (!writeValue(elements))
+                return false;
+            if (typed)
+            {
+                out += ", ";
+                if (!writeValue(type))
+                    return false;
+            }
+            out.push_back(')');
+            return true;
+        }
+
+        openCollectionRecord(collection);
+        if (typed)
+        {
+            lua_pushvalue(L, type);
+            if (!writeRecordEntry("type", false))
+                return false;
+        }
+        lua_pushvalue(L, elements);
+        if (!writeRecordEntry("elements", false))
             return false;
         closeContainer('}', true);
         return true;

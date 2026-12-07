@@ -8,11 +8,11 @@ struct lua_State;
 
 // Luwu Serialization (rfcs/serialization.md): the builtin data structures of the `collections` library in every format.
 // A lossy encode writes each as the plain data it holds: a Vec or VecDeque as an array, an OrderedMap as a map, and a Text
-// as a string. A lossless encode writes what decoding needs to build the same structure back. A Vec or VecDeque is a
-// record of its element type and its elements: Luwon's `collections.Vec { type = types.number, elements = { 1, 2 } }`
-// and JSON's `{ "$tag": "vec", "type": "types.number", "elements": [1, 2] }`. An empty one without an element type has
-// no `type`. The others are Luwon's constructor call (LuwonCollection) and JSON's `{ "$tag": "text", "value": "hé" }`.
-// Bundles aren't here: Luwon has syntax for them.
+// as a string. A lossless encode writes what decoding needs to build the same structure back: Luwon's constructor call
+// (LuwonCollection) and JSON's record. A Vec or VecDeque keeps its element type: `collections.Vec.from({ 1, 2 },
+// types.number)` and `{ "$tag": "vec", "type": "types.number", "elements": [1, 2] }`. An empty one without an element
+// type has none to write. The others are `collections.Text("hé")` and `{ "$tag": "text", "value": "hé" }`. Bundles aren't
+// here: Luwon has syntax for them.
 
 namespace Luau
 {
