@@ -36,7 +36,7 @@ or the features still under heavy work: integers, builtin classes and bundles, t
 batched buffer reads and writes, and luwon. A flag that only exists on a branch joins its preset when the branch lands.
 The Preset column below says which preset it will join.
 
-## Luwu's flags (64)
+## Luwu's flags (65)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -51,6 +51,7 @@ upstream hasn't taken.
 | `DebugLuwuBundles` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-08 |  | `native-and-builtin-classes` | Opens the `bundle` library and enables `.(a, b)` bundle values, with the compiler's bundle fastcalls and unfolding (a prototype). |
 | `DebugLuwuCompilerTrustsTypeAnnotations` | FFlag | Compiler | Debug | Dev Chrysalis Dalal | 2026-09-21 |  | master | Permits the `--!trust` directive, so in trusted files class type annotations pick the methods to inline at `-O2` (guarded by runtime class checks). |
 | `DebugLuwuEncourageInline` | FFlag | Compiler | Feature | Dev Chrysalis Dalal | 2026-11-23 | WorkInProgress | `adjust-inlining-model` | Enables `@[inline(reason)]`, which weighs a function at a third of its size and makes a call that still can't be inlined a compile error. |
+| `DebugLuwuFFlagsReflection` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-06 |  | `types-at-runtime` | Adds `debug.fflags`, which lists the boolean fast flags that are on, off or all of them (a prototype). |
 | `DebugLuwuIntegers` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-24 |  | `integers` | Enables integer literals such as `7int` and `255u8`, integer arithmetic and the `integer` library (in progress). |
 | `DebugLuwuLuauClassCompat` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-12 |  | `luau-class-compat` | Lets `.luau` modules use upstream Luau's class syntax and `class.classof`, with Luwu classes running underneath. |
 | `DebugLuwuMatchExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-16 | WorkInProgress | `expressive-control-flow` | Enables `match` expressions and the `is`, `is not` and `implements` patterns, and emits WIP bytecode for their jumps (in progress). |

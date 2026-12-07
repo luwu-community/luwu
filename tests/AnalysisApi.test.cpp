@@ -20,6 +20,7 @@ namespace fs = std::filesystem;
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
+LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
 
 // A checker and the modules registered with it, under a directory that exists only as their module paths
 struct AnalysisApiFixture
@@ -736,6 +737,7 @@ struct TypesLibraryFixture
 {
     ScopedFastFlag runtimeAnalysis{FFlag::DebugLuwuRuntimeAnalysis, true};
     ScopedFastFlag runtimeTypes{FFlag::DebugLuwuRuntimeTypesLibrary, true};
+    ScopedFastFlag fflagsReflection{FFlag::DebugLuwuFFlagsReflection, true};
     std::unique_ptr<lua_State, void (*)(lua_State*)> state{luaL_newstate(), lua_close};
 
     TypesLibraryFixture()

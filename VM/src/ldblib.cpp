@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
+LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
 
 static lua_State* getthread(lua_State* L, int* arg)
 {
@@ -136,7 +136,7 @@ static int db_traceback(lua_State* L)
     return 1;
 }
 
-// Luwu runtime types library: `debug.fflags(which)`, the sorted names of the boolean fast flags that are "enabled",
+// Luwu: `debug.fflags(which)`, the sorted names of the boolean fast flags that are "enabled",
 // "disabled", or "all" of them, for `types.analyze`'s `fflags` option
 static int db_fflags(lua_State* L)
 {
@@ -178,7 +178,7 @@ int luaopen_debug(lua_State* L)
 {
     luaL_register(L, LUA_DBLIBNAME, dblib);
 
-    if (FFlag::DebugLuwuRuntimeAnalysis)
+    if (FFlag::DebugLuwuFFlagsReflection)
     {
         lua_pushcfunction(L, db_fflags, "fflags");
         lua_setfield(L, -2, "fflags");

@@ -9,6 +9,7 @@ using namespace Luau;
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
+LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
 
 TEST_SUITE_BEGIN("RuntimeTypes");
 
@@ -100,6 +101,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "runtime_types_declares_the_analysis_function
         {FFlag::DebugLuauForceOldSolver, false},
         {FFlag::DebugLuwuRuntimeTypesLibrary, true},
         {FFlag::DebugLuwuRuntimeAnalysis, true},
+        {FFlag::DebugLuwuFFlagsReflection, true},
     };
 
     CheckResult result = check(R"(

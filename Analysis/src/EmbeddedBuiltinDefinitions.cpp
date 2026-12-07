@@ -20,6 +20,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
+LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
 LUAU_FASTFLAG(DebugLuwuSerialization)
 
 namespace Luau
@@ -1088,8 +1089,8 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     result += tableSrc;
 
     std::string debugSrc = kBuiltinDefinitionDebugSrc;
-    // Luwu runtime types library: the fast flags, for `types.analyze`'s `fflags` option
-    if (FFlag::DebugLuwuRuntimeAnalysis)
+    // Luwu: the fast flags, which `types.analyze`'s `fflags` option takes
+    if (FFlag::DebugLuwuFFlagsReflection)
         addDeclaredFields(debugSrc, "    fflags: (which: (\"all\" | \"enabled\" | \"disabled\")?) -> { string },\n");
     result += debugSrc;
     result += kBuiltinDefinitionUtf8SrcCore;
