@@ -9900,7 +9900,7 @@ TEST_CASE_FIXTURE(Fixture, "export_declare_is_for_types_only")
         REQUIRE_EQ(result.errors.size(), 1);
         CHECK_EQ(
             result.errors[0].getMessage(),
-            "'export declare' exports classes, traits and types only; to declare a global for several files, use a definitions file"
+            "'export declare' exports extern types only; to declare a global for several files, use a definitions file"
         );
         REQUIRE_EQ(result.root->body.size, 1);
         bool declaresValue = result.root->body.data[0]->is<AstStatDeclareGlobal>() || result.root->body.data[0]->is<AstStatDeclareFunction>();
@@ -9908,33 +9908,33 @@ TEST_CASE_FIXTURE(Fixture, "export_declare_is_for_types_only")
     }
 }
 
-TEST_CASE_FIXTURE(Fixture, "export_declare_class_exports_the_class_value")
+TEST_CASE_FIXTURE(Fixture, "export_declare_class_is_not_an_export")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::LuauExportValueSyntax, true},
     };
 
-    // The declaration, its global, then `export Semver = Semver`
-    AstStatBlock* block = parse("export declare class Semver(public major: number)\nend");
-    REQUIRE_EQ(block->body.size, 3);
-    CHECK(block->body.data[0]->is<AstStatDeclareClass>());
-    CHECK(block->body.data[1]->is<AstStatDeclareGlobal>());
-    AstStatLocal* exported = block->body.data[2]->as<AstStatLocal>();
-    REQUIRE(exported);
-    CHECK(exported->isExported);
-    CHECK(exported->vars.data[0]->isExported);
-    CHECK(exported->vars.data[0]->isConst);
-    CHECK(exported->values.data[0]->is<AstExprGlobal>());
+    // A declared class is a global, and globals can't be exported. The class is still declared.
+    Allocator allocator;
+    AstNameTable names(allocator);
+    ParseResult result = parseSource(allocator, names, "export declare class Semver\n    major: number\nend\nreturn 1");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getMessage(), "Globals can't be exported; to export the type, write 'export class type Semver'");
+    CHECK_EQ(result.errors[0].getLocation(), Location{{0, 0}, {0, 6}});
+    REQUIRE_EQ(result.root->body.size, 3);
+    CHECK(result.root->body.data[1]->is<AstStatDeclareGlobal>());
 
-    // Exported values are top-level statements
-    ParseResult nested = tryParse("do\n    export declare class Semver(public major: number)\n    end\nend");
-    REQUIRE_EQ(nested.errors.size(), 1);
-    CHECK_EQ(
-        nested.errors[0].getMessage(),
-        "Move this 'export declare class' statement outside the 'do' block into the module's top level"
-    );
+    // Luwu Traits (rfcs/classes/traits.md): a declared trait is a global too
+    ParseResult trait = parseSource(allocator, names, "export declare trait Named\n    name: string\nend");
+    REQUIRE_EQ(trait.errors.size(), 1);
+    CHECK_EQ(trait.errors[0].getMessage(), "Globals can't be exported; to export the type, write 'export trait type Named'");
+
+    // Exported class, trait and extern types are types, so a module that exports them can still return a value
+    const char* types = "export class type A\nend\nexport trait type B\nend\nexport declare extern type C\nend\nreturn 1";
+    CHECK(sourceParseErrors(types).empty());
 }
 
 TEST_CASE_FIXTURE(Fixture, "declare_extern_type_property_named_with")
@@ -10103,15 +10103,15 @@ TEST_CASE_FIXTURE(Fixture, "declare_trait_mistakes")
     onlyError("trait type A implements B\nend", "Traits can't implement traits; did you mean 'needs'?");
     onlyError("trait A extends B\nend", "Traits can't extend traits; did you mean 'needs'?");
 
-    // `export` goes first
+    // A declared trait is a global, wherever `export` goes, and the trait is still declared
     Allocator allocator;
     AstNameTable names(allocator);
     ParseResult result = parseSource(allocator, names, "declare export trait A\nend");
     REQUIRE_EQ(result.errors.size(), 1);
-    CHECK_EQ(result.errors[0].getMessage(), "'export' goes before 'declare': write 'export declare'");
+    CHECK_EQ(result.errors[0].getMessage(), "Globals can't be exported; to export the type, write 'export trait type A'");
     AstStatDeclareClass* trait = result.root->body.data[0]->as<AstStatDeclareClass>();
     REQUIRE(trait);
-    CHECK(trait->shape->exported);
+    CHECK(!trait->shape->exported);
 }
 
 // A declaration can annotate `self` to limit a method to some instantiations of a generic class. A class body can't.
@@ -10207,27 +10207,26 @@ TEST_CASE_FIXTURE(Fixture, "declare_export_is_written_export_declare")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuDeclareStatements, true}, {FFlag::LuwuClasses, true}};
 
-    for (const char* source : {"declare export extern type Path\nend", "declare export class Path\nend"})
     {
-        INFO(std::string(source));
+        // One error, and the declaration is still exported
         Allocator allocator;
         AstNameTable names(allocator);
-        ParseResult result = parseSource(allocator, names, source);
-
-        // One error, and the declaration is still exported
+        ParseResult result = parseSource(allocator, names, "declare export extern type Path\nend");
         REQUIRE_EQ(result.errors.size(), 1);
         CHECK_EQ(result.errors[0].getMessage(), "'export' goes before 'declare': write 'export declare'");
-        // A declared class is followed by the global holding it
-        REQUIRE(result.root->body.size >= 1);
-        AstStat* stat = result.root->body.data[0];
-        if (AstStatDeclareExternType* externType = stat->as<AstStatDeclareExternType>())
-            CHECK(externType->exportLocation);
-        else
-        {
-            AstStatDeclareClass* declaredClass = stat->as<AstStatDeclareClass>();
-            REQUIRE(declaredClass);
-            CHECK(declaredClass->shape->exported);
-        }
+        REQUIRE_EQ(result.root->body.size, 1);
+        AstStatDeclareExternType* externType = result.root->body.data[0]->as<AstStatDeclareExternType>();
+        REQUIRE(externType);
+        CHECK(externType->exportLocation);
+    }
+
+    {
+        // A declared class can't be exported at all, so its error is the one reported
+        Allocator allocator;
+        AstNameTable names(allocator);
+        ParseResult result = parseSource(allocator, names, "declare export class Path\nend");
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), "Globals can't be exported; to export the type, write 'export class type Path'");
     }
 
     // The statement starts at `export`
