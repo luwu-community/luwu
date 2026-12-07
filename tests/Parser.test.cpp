@@ -6604,6 +6604,24 @@ TEST_CASE_FIXTURE(Fixture, "ok_is_the_only_field_starting_with_underscores")
 
 // Luwu Classes (rfcs/classes): a name the language gives a meaning takes only the access specifier its registry entry allows.
 // Operators work wherever their object goes, so they're public, and `__ok` is private so only its class decides it.
+// Luwu opaque values: a class is opaque by implementing `class.Opaque`, never by declaring its mark
+TEST_CASE_FIXTURE(Fixture, "opaque_marks_come_from_the_builtin_trait")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        class Vault implements class.Opaque
+            private secret = "hidden"
+        end
+    )");
+    REQUIRE(block);
+
+    const char* message = "Implement the builtin trait 'class.Opaque' to mark this class as non-reflectable";
+    matchParseError("class C private const __opaque = true end", message);
+    matchParseError("trait T private final __opaque = true end", message);
+    matchParseError("class C __opaque = true end", message);
+}
+
 TEST_CASE_FIXTURE(Fixture, "special_names_take_only_the_access_they_allow")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
@@ -11643,6 +11661,17 @@ TEST_CASE_FIXTURE(Fixture, "declare_trait_mistakes")
     AstStatDeclareClass* trait = result.root->body.data[0]->as<AstStatDeclareClass>();
     REQUIRE(trait);
     CHECK(trait->shape->exported);
+}
+
+// A declaration can annotate `self` to limit a method to some instantiations of a generic class. A class body can't.
+TEST_CASE_FIXTURE(Fixture, "declared_methods_can_annotate_self")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuDeclareStatements, true}, {FFlag::LuwuClasses, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CHECK(sourceParseErrors("class type Box<T>\n    function describe(self: Box<string> | Box<number>): string\nend").empty());
+    std::vector<std::string> errors = sourceParseErrors("class Box\n    function describe(self: Box)\n    end\nend");
+    REQUIRE_EQ(errors.size(), 1);
+    CHECK_EQ(errors[0], "The 'self' parameter cannot have a type annotation");
 }
 
 TEST_CASE_FIXTURE(Fixture, "declare_class_mistakes")
