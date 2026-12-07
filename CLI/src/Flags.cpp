@@ -52,10 +52,15 @@ static void setLuauFlags(bool state)
             flag->value = state;
 }
 
+bool isDefaultAnalysisFlag(const char* name)
+{
+    return (strncmp(name, "Luau", 4) == 0 || strncmp(name, "Luwu", 4) == 0) && !Luau::isAnalysisFlagExperimental(name);
+}
+
 void setLuauFlagsDefault()
 {
     for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
-        if ((strncmp(flag->name, "Luau", 4) == 0 || strncmp(flag->name, "Luwu", 4) == 0) && !Luau::isAnalysisFlagExperimental(flag->name))
+        if (isDefaultAnalysisFlag(flag->name))
             flag->value = true;
 }
 
