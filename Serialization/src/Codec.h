@@ -659,7 +659,7 @@ public:
         int positions = lua_getpositionalcount(L, cls);
         std::string name = lua_getclassname(L, cls);
         if (positions < 0)
-            return fail("'" + name + "' has no primary constructor, so write its fields as a table: " + name + " { ... }");
+            return fail("Write " + name + " { ... } here: '" + name + "' has no primary constructor, so it takes a table of its fields");
         if (positions != count)
             return fail("'" + name + "' takes " + std::to_string(positions) + " values, but got " + std::to_string(count));
 

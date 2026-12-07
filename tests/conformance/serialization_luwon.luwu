@@ -187,7 +187,7 @@ spawn.size = Size { width = 5, height = 6 }
 assert(Luwon.encode(spawn) == "return { origin = Point(3, 4), size = Size { width = 5, height = 6 } }")
 assert(Point:Luwon:decode("return Point(7, 8)").x == 7)
 expectfail("arguments", "'Point' takes 2 values, but got 1", Luwon.decode, "return Point(1)", { classes = { Point } })
-expectfail("positional without a constructor", "'Size' has no primary constructor, so write its fields as a table: Size { ... }", Luwon.decode, "return Size(1, 2)", { classes = { Size } })
+expectfail("positional without a constructor", "Write Size { ... } here: 'Size' has no primary constructor, so it takes a table of its fields", Luwon.decode, "return Size(1, 2)", { classes = { Size } })
 
 -- a body that restates the parameters in another order doesn't change the order they're written in
 class Frame(name, position) implements serialization.Luwon
