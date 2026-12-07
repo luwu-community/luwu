@@ -606,4 +606,19 @@ holder.c = "z"
 local mutatedOk, mutated = pcall(Luwon.encode, holder)
 assert(mutatedOk or string.find(tostring(mutated), "the table changed while it was written", 1, true), mutated)
 
+-- every byte a Luwon string escapes is found wherever it sits, 0x7f included
+for _, special in { "\0", "\31", "\"", "\\", "\n", "\127", "é" } do
+    for position = 1, 40 do
+        local text = string.rep("a", position - 1) .. special .. string.rep("b", 40 - position)
+        local encoded = Luwon.encode(text)
+        assert(Luwon.decode(encoded) == text, encoded)
+        -- a control byte or 0x7f never appears as itself, and UTF-8 always does
+        local control = special == "\0" or special == "\31" or special == "\n" or special == "\127"
+        local literal = string.sub(encoded, 1, -2) -- the newline after the statement
+        assert(not control or string.find(literal, special, 1, true) == nil, encoded)
+        assert(special ~= "é" or string.find(literal, special, 1, true) ~= nil, encoded)
+    end
+end
+assert(Luwon.encode(string.rep("x", 20) .. "\127") == 'return "' .. string.rep("x", 20) .. '\\127"\n')
+
 return "OK"
