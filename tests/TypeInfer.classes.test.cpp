@@ -2954,7 +2954,7 @@ TEST_CASE_FIXTURE(ClassesFixture, "classes_with_bodies_cant_set_typeof")
     CHECK(get<SyntaxError>(result.errors[0]));
 }
 
-TEST_CASE_FIXTURE(ClassesFixture, "export_declare_class_exports_the_class_and_its_type")
+TEST_CASE_FIXTURE(ClassesFixture, "exported_class_types_coexist_with_return")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuDeclareStatements, true},
@@ -2964,22 +2964,27 @@ TEST_CASE_FIXTURE(ClassesFixture, "export_declare_class_exports_the_class_and_it
 
     fileResolver.source["game/A"] = R"(
         --!strict
-        export declare class Semver(public const major: number, public const minor: number)
+        export class type Semver(public const major: number, public const minor: number)
         end
 
-        export class type Path(public raw: string)
+        export class type Versioned
+            version: Semver
         end
+
+        declare Semver: class<Semver>
+
+        return { Semver = Semver }
     )";
 
-    // `export declare class` exports the class and its type; `export class type` only the type
+    // Exported class types are types, so the module returns a value alongside them
     fileResolver.source["game/B"] = R"(
         --!strict
         local versions = require(game.A)
         local version: versions.Semver = versions.Semver(1, 2)
         local major: number = version.major
-        local path: versions.Path? = nil
+        local item: versions.Versioned? = nil
         local wrong = versions.Semver("a", 2)
-        local missing = versions.Path
+        local missing = versions.Versioned
     )";
 
     CheckResult result = getFrontend().check("game/B");
