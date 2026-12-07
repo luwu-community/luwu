@@ -1,6 +1,9 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #pragma once
 
+#include "Luau/TypesLibraryNames.h"
+
+#include <string>
 #include <string_view>
 
 namespace Luau
@@ -54,6 +57,12 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     if (library == "string")
         return member == "trim" || member == "trimstart" || member == "trimend" || member == "startswith" || member == "endswith" ||
                member == "contains" || member == "replace" || member == "text";
+    // Luwu runtime types library: the runtime `types` library's members that type functions' `types` lacks, and
+    // `debug.fflags`
+    if (library == "types" && isRuntimeTypesName(std::string(member).c_str()))
+        return true;
+    if (library == "debug")
+        return member == "fflags";
     // Luwu try expressions
     if (library == "types")
         return member == "raises";

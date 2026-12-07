@@ -6162,6 +6162,26 @@ return map, shadowed, count, point
     CHECK_EQ(found[2].location, Location({6, 14}, {6, 20}));
 }
 
+// Luwu runtime types library: `types.analyze`, `debug.fflags` and the rest are Luwu-only in a Luau file
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsRuntimeTypesInLuauFiles")
+{
+    fileResolver.source["game/a"] = R"(
+local flags = debug.fflags()
+local ok = types.analyze("src/main")
+return flags, ok
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 2);
+    CHECK_EQ(found[0].location.begin.line, 1);
+    CHECK_EQ(found[1].location.begin.line, 2);
+}
+
 // Luwu try expressions: `Ok`, `Err`, `Some` and `None` are Luwu-only globals. A local with one of their names is the
 // module's own.
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsResultGlobalsInLuauFiles")
