@@ -454,6 +454,7 @@ private:
     // Luwu Traits (rfcs/classes/traits.md): the scoped functions the class's listed traits expect, which it implements as
     // `function Trait.name`, and the ones its needed traits expect, which a trait declares as `scoped function name`
     void checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls);
+    void checkDeclaredTypeName(const AstClassProperty& property, const Name& className);
     void prototypeClass(
         const ScopePtr& scope,
         AstStatClass* classDecl,
