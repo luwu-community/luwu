@@ -1497,6 +1497,15 @@ static int cxxthrow(lua_State* L)
 #endif
 }
 
+// Raises its second argument into the coroutine in its first
+static int resumeerror(lua_State* L)
+{
+    lua_State* co = lua_tothread(L, 1);
+    lua_xmove(L, co, 1);
+    lua_resumeerror(co, L);
+    return 0;
+}
+
 TEST_CASE("PCall")
 {
     runConformance(
@@ -1506,17 +1515,7 @@ TEST_CASE("PCall")
             lua_pushcfunction(L, cxxthrow, "cxxthrow");
             lua_setglobal(L, "cxxthrow");
 
-            lua_pushcfunction(
-                L,
-                [](lua_State* L) -> int
-                {
-                    lua_State* co = lua_tothread(L, 1);
-                    lua_xmove(L, co, 1);
-                    lua_resumeerror(co, L);
-                    return 0;
-                },
-                "resumeerror"
-            );
+            lua_pushcfunction(L, resumeerror, "resumeerror");
             lua_setglobal(L, "resumeerror");
         },
         nullptr,
@@ -4965,9 +4964,18 @@ TEST_CASE("TryExpressions")
         {FFlag::DebugLuwuTryExpressions, true},
         // an `Error.Context`'s argument can be a `.(name, position)` bundle
         {FFlag::DebugLuwuBundles, true},
+        // a generic `for` iterator yields
+        {FFlag::LuauYieldIter2, true},
     };
 
-    runConformance("try.luwu");
+    runConformance(
+        "try.luwu",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(L, resumeerror, "resumeerror");
+            lua_setglobal(L, "resumeerror");
+        }
+    );
     runConformance("try_variants.luwu");
     runConformance("try_inlined.luwu");
     runConformance("try_errors.luwu");

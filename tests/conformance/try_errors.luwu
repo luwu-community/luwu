@@ -1,7 +1,12 @@
 --!nocheck
+--!optimize 1
 -- Luwu structured runtime errors: the VM and the libraries record their errors as variants of `Error`. `try` gets an object
 -- of the variant, and `pcall` and the other protected calls get the message they always got, as a string with the
 -- position in front. Values raised with `error` stay what they were.
+
+-- The file is compiled at O1 because O2 inlines a function passed to `caught` into `try f()` but not into `pcall(f)`.
+-- An upvalue of the inlined function is a local of its caller, so the two errors would name the same variable
+-- differently. try_inlined.luwu tests `try` with inlining.
 
 -- Locals with a constant value are folded away, and only a register a named local holds can be named, so the cases
 -- below read parameters.
