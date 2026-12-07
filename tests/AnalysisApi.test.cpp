@@ -19,6 +19,7 @@ namespace fs = std::filesystem;
 
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 
 // A checker and the modules registered with it, under a directory that exists only as their module paths
 struct AnalysisApiFixture
@@ -700,6 +701,96 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_lists_the_modules_it
     registerModule(shared, "return {}\n");
     CHECK(missingModules().empty());
     CHECK(check({main}).empty());
+}
+
+// A Lua state with the runtime `types` library and the checker functions luwu_analysis_extendtypes adds
+struct TypesLibraryFixture
+{
+    ScopedFastFlag runtimeAnalysis{FFlag::DebugLuwuRuntimeAnalysis, true};
+    ScopedFastFlag runtimeTypes{FFlag::DebugLuwuRuntimeTypesLibrary, true};
+    std::unique_ptr<lua_State, void (*)(lua_State*)> state{luaL_newstate(), lua_close};
+
+    TypesLibraryFixture()
+    {
+        luaL_openlibs(state.get());
+        REQUIRE(luwu_analysis_extendtypes(state.get()));
+    }
+
+    // Runs `source` and gives the error it raised, or "" when it ran
+    std::string run(const char* source)
+    {
+        lua_State* L = state.get();
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "test", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+        if (lua_pcall(L, 0, 0, 0) == LUA_OK)
+            return "";
+        std::string error = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        return error;
+    }
+};
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_gives_the_modules_still_needed")
+{
+    CHECK(run(R"(
+        local needed = types.register("/v/main", "local util = require('./util')\nreturn util\n", { language = "luau" })
+        assert(needed and #needed == 1 and needed[1] == "/v/util")
+        assert(types.register("/v/util", "return { count = 1 }\n", { language = "luau" }) == nil)
+        local modules = types.modules()
+        assert(#modules == 2 and modules[1] == "/v/main" and modules[2] == "/v/util")
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_gives_success_and_the_diagnostics")
+{
+    CHECK(run(R"(
+        types.register("/v/util", "return { count = 1 }\n", { language = "luau" })
+        types.register("/v/main", "local util = require('./util')\nlocal n: string = util.count\nreturn n\n", { language = "luau" })
+        local ok, found = types.analyze("/v/main")
+        assert(ok == false)
+        assert(#found == 1 and found[1].kind == "TypeError" and found[1].code == "TypeError")
+        assert(found[1].module == "/v/main" and found[1].line == 2 and found[1].column == 19)
+
+        types.register("/v/clean", "local unused = 1\nreturn nil\n", { language = "luau" })
+        local clean, warnings = types.analyze("/v/clean")
+        assert(clean == true and #warnings == 1 and warnings[1].kind == "Lint" and warnings[1].name == "LocalUnused")
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_at_and_types_completions_take_one_based_positions")
+{
+    CHECK(run(R"(
+        types.register("/v/main", "local count = 1\nlocal point = { x = 1 }\nlocal _ = point.\n", { language = "luau" })
+        assert(types.at("/v/main", 1, 7) == "number")
+        local labels = {}
+        for _, completion in types.completions("/v/main", 3, 17) do
+            labels[completion.label] = completion.kind
+        end
+        assert(labels.x == "property")
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_definitions_and_configs_register_too")
+{
+    CHECK(run(R"(
+        assert(types.definitions("globals.d.luau", "declare function greet(name: string): string\n") == true)
+        types.register("/v/.config", '{ "aliases": { "lib": "./lib" } }', { config = ".luaurc" })
+        types.register("/v/lib/util", "return { greeting = greet('hi') }\n", { language = "luau" })
+        types.register("/v/main", "local util = require('@lib/util')\nlocal n: number = util.greeting\nreturn n\n", { language = "luau" })
+        local ok, found = types.analyze("/v/main")
+        assert(ok == false and #found == 1 and found[1].line == 2)
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_path_with_an_extension")
+{
+    std::string error = run(R"(types.register("/v/main.luau", "return nil\n"))");
+
+    CHECK(error.find("types.register") != std::string::npos);
+    CHECK(error.find("without the extension") != std::string::npos);
 }
 
 TEST_CASE("the_analysis_api_gives_no_checker_without_its_flag")

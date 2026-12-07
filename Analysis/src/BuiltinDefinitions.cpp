@@ -31,6 +31,7 @@
  */
 
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 
 namespace Luau
@@ -386,6 +387,23 @@ void makeVectorMetatable(NotNull<BuiltinTypes> builtinTypes)
     persist(*vectorCls->metatable);
 }
 
+// Luwu runtime types library: loads `types` into a scope of its own and imports its types under `types`, the way a
+// required module's are, so code names them `types.Diagnostic` and they stay out of every module's global types
+static void loadRuntimeTypesLibrary(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
+{
+    const std::string moduleName = "@luau/types";
+    ScopePtr library = std::make_shared<Scope>(globals.globalScope);
+    LoadDefinitionFileResult result = frontend.loadDefinitionFile(
+        globals, library, getTypesLibraryDefinitionSource(), moduleName, /* captureComments */ false, typeCheckForAutocomplete
+    );
+    LUAU_ASSERT(result.success);
+
+    globals.globalScope->importedTypeBindings["types"] = library->exportedTypeBindings;
+    globals.globalScope->importedModules["types"] = moduleName;
+    for (const auto& [symbol, binding] : library->bindings)
+        globals.globalScope->bindings[symbol] = binding;
+}
+
 void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
 {
     LUAU_ASSERT(!globals.globalTypes.types.isFrozen());
@@ -403,6 +421,9 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         globals, globals.globalScope, getBuiltinDefinitionSource(), "@luau", /* captureComments */ false, typeCheckForAutocomplete
     );
     LUAU_ASSERT(loadResult.success);
+
+    if (FFlag::DebugLuwuRuntimeTypesLibrary)
+        loadRuntimeTypesLibrary(frontend, globals, typeCheckForAutocomplete);
 
     TypeId genericK = arena.addType(GenericType{globalScope, "K", Polarity::Mixed});
     TypeId genericV = arena.addType(GenericType{globalScope, "V", Polarity::Mixed});
