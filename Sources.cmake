@@ -8,6 +8,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/ClassMemberNames.h
     Common/include/Luau/CollectionMethods.h
     Common/include/Luau/IntegerBuiltins.h
+    Common/include/Luau/StringHash.h
     Common/include/Luau/DenseHash.h
     Common/include/Luau/ExperimentalFlags.h
     Common/include/Luau/FlagPresets.h
