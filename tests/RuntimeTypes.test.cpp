@@ -103,7 +103,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "runtime_types_declares_the_analysis_function
     };
 
     CheckResult result = check(R"(
-        local needed: { string }? = types.register("src/main", "return nil", { language = "luau" })
+        local main: types.Module = { kind = "Module", path = "src/main", src = "return nil", language = "luau" }
+        local defs: types.Definitions = { kind = "Definitions", namespace = "app", src = "declare app: number" }
+        local needed: { string }? = types.register({ main, defs })
         local ok, found = types.analyze("src/main", { moduletimelimit = 1 })
         if found then
             local first: types.Diagnostic = found[1]

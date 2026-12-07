@@ -465,8 +465,13 @@ struct luwu_Analysis
         diagnostics.push_back(std::move(diagnostic));
     }
 
-    int registerDefinitions(const std::string& name, const char* source, size_t length)
+    int registerDefinitions(const std::string& name, const char* source, size_t length, const luwu_CompileOptions* options)
     {
+        int language = options ? options->language : LUA_LANGUAGE_LUWU;
+        bool knownLanguage = language == LUA_LANGUAGE_LUWU || language == LUA_LANGUAGE_LUAU || language == LUA_LANGUAGE_LUA;
+        if (!knownLanguage)
+            return fail(Luau::format("Register the definitions '%s' with a lua_Language, not %d", name.c_str(), language));
+
         if (globalsFrozen)
             return fail(Luau::format("Register the definitions '%s' before the first analysis; definitions can't change after it", name.c_str()));
 
@@ -475,7 +480,15 @@ struct luwu_Analysis
 
         std::string text(source, length);
         Luau::LoadDefinitionFileResult result =
-            frontend.loadDefinitionFile(frontend.globals, frontend.globals.globalScope, text, "@" + name, /* captureComments */ false);
+            frontend.loadDefinitionFile(
+                frontend.globals,
+                frontend.globals.globalScope,
+                text,
+                "@" + name,
+                /* captureComments */ false,
+                /* typeCheckForAutocomplete */ false,
+                Luau::Language(language)
+            );
 
         for (const Luau::ParseError& error : result.parseResult.errors)
             addFileDiagnostic(name, "SyntaxError", error.getMessage(), error.getLocation());
@@ -973,13 +986,19 @@ void luwu_analysis_free(luwu_Analysis* analysis)
     }
 }
 
-int luwu_analysis_registerdefinitions(luwu_Analysis* analysis, const char* name, const char* source, size_t length)
+int luwu_analysis_registerdefinitions(
+    luwu_Analysis* analysis,
+    const char* name,
+    const char* source,
+    size_t length,
+    const luwu_CompileOptions* options
+)
 {
     return guarded(
         analysis,
         [&]
         {
-            return analysis->registerDefinitions(name, source, length);
+            return analysis->registerDefinitions(name, source, length, options);
         }
     );
 }
@@ -1285,108 +1304,157 @@ static int returnDiagnostics(lua_State* L, const std::vector<AnalyzeDiagnostic>&
     return 2;
 }
 
-// The `lua_Language` an options table's `language` names
-static int languageOption(lua_State* L, int index, const char* function)
+// A string field of the record at the top of the stack, or nullptr when it's nil
+static const char* recordString(lua_State* L, int index, const char* field, size_t* length = nullptr)
 {
-    lua_getfield(L, index, "language");
-    if (lua_isnil(L, -1))
-    {
-        lua_pop(L, 1);
-        return LUA_LANGUAGE_LUWU;
-    }
-
-    const char* name = lua_tostring(L, -1);
-    std::string_view language = name ? name : "";
+    lua_getfield(L, -1, field);
+    const char* value = nullptr;
+    if (lua_type(L, -1) == LUA_TSTRING)
+        value = lua_tolstring(L, -1, length);
+    else if (!lua_isnil(L, -1))
+        luaL_error(L, "types.register: expected record %d's %s to be a string", index, field);
     lua_pop(L, 1);
+    return value;
+}
+
+// The `lua_Language` the record at the top of the stack names in `language`, Luwu by default
+static int recordLanguage(lua_State* L, int index)
+{
+    const char* name = recordString(L, index, "language");
+    std::string_view language = name ? name : "luwu";
     if (language == "luwu")
         return LUA_LANGUAGE_LUWU;
     if (language == "luau")
         return LUA_LANGUAGE_LUAU;
     if (language == "lua")
         return LUA_LANGUAGE_LUA;
-    luaL_error(L, "types.%s: expected options.language to be \"luwu\", \"luau\" or \"lua\"", function);
+    luaL_error(L, "types.register: expected record %d's language to be \"luwu\", \"luau\" or \"lua\"", index);
     LUAU_UNREACHABLE();
 }
 
-// The luwu_ConfigFormat an options table's `config` names
-static int configOption(lua_State* L, int index, const char* function)
+// The luwu_ConfigFormat the Config record at the top of the stack names in `schema`
+static int recordSchema(lua_State* L, int index)
 {
-    lua_getfield(L, index, "config");
-    if (lua_isnil(L, -1))
-    {
-        lua_pop(L, 1);
-        return LUWU_CONFIG_NONE;
-    }
-
-    const char* name = lua_tostring(L, -1);
-    std::string_view config = name ? name : "";
-    lua_pop(L, 1);
-    if (config == Luau::kConfigName)
+    const char* name = recordString(L, index, "schema");
+    std::string_view schema = name ? name : "";
+    if (schema == Luau::kConfigName)
         return LUWU_CONFIG_LUAURC;
-    if (config == Luau::kLuauConfigName)
+    if (schema == Luau::kLuauConfigName)
         return LUWU_CONFIG_LUAU;
-    luaL_error(L, "types.%s: expected options.config to be \".luaurc\" or \".config.luau\"", function);
+    luaL_error(L, "types.register: expected record %d's schema to be \".luaurc\" or \".config.luau\"", index);
     LUAU_UNREACHABLE();
 }
 
-// `types.register(path, source, options)`: registers `source` as the module at the module path `path`, or with nil,
-// removes it. Gives the module paths the module requires that aren't registered, or nil when there are none.
-static int typesRegister(lua_State* L)
+// The kinds of records `types.register` takes, in the order it registers them: definitions before the configs, and
+// configs before the modules whose requires they resolve
+enum class RecordKind
 {
-    const char* path = luaL_checkstring(L, 1);
-    bool removes = lua_isnoneornil(L, 2);
-    if (!removes && lua_type(L, 2) != LUA_TSTRING)
-        luaL_typeerrorL(L, 2, "string or nil");
-    if (!lua_isnoneornil(L, 3))
-        luaL_checktype(L, 3, LUA_TTABLE);
+    Definitions,
+    Config,
+    Module,
+};
 
+static RecordKind recordKind(lua_State* L, int index)
+{
+    const char* name = recordString(L, index, "kind");
+    std::string_view kind = name ? name : "";
+    if (kind == "Definitions")
+        return RecordKind::Definitions;
+    if (kind == "Config")
+        return RecordKind::Config;
+    if (kind == "Module")
+        return RecordKind::Module;
+    luaL_error(L, "types.register: expected record %d's kind to be \"Module\", \"Config\" or \"Definitions\"", index);
+    LUAU_UNREACHABLE();
+}
+
+// Registers the record at the top of the stack, `index` in the list
+static void registerRecord(lua_State* L, luwu_Analysis* analysis, int index, RecordKind kind)
+{
     size_t length = 0;
-    const char* source = removes ? nullptr : lua_tolstring(L, 2, &length);
+    const char* source = recordString(L, index, "src", &length);
 
     // The checker reads only `language`, whose zero is LUA_LANGUAGE_LUWU
     luwu_CompileOptions compile = {};
-    luwu_ModuleOptions options{&compile, LUWU_CONFIG_NONE};
-    if (!lua_isnoneornil(L, 3))
+    if (kind != RecordKind::Config)
+        compile.language = recordLanguage(L, index);
+
+    if (kind == RecordKind::Definitions)
     {
-        compile.language = languageOption(L, 3, "register");
-        options.config = configOption(L, 3, "register");
+        const char* name = recordString(L, index, "namespace");
+        if (!name)
+            luaL_error(L, "types.register: expected record %d's namespace to be a string", index);
+        if (!source)
+            luaL_error(L, "types.register: expected record %d's src to be a string", index);
+        if (luwu_analysis_registerdefinitions(analysis, name, source, length, &compile) != 0)
+        {
+            std::string first = analysis->diagnostics.empty() ? "" : ": " + analysis->diagnostics[0].message;
+            luaL_error(L, "types.register: %s%s", luwu_analysis_lasterror(analysis), first.c_str());
+        }
+        return;
     }
 
-    luwu_Analysis* analysis = typesAnalysis(L);
+    const char* path = recordString(L, index, "path");
+    if (!path)
+        luaL_error(L, "types.register: expected record %d's path to be a string", index);
+
+    luwu_ModuleOptions options{&compile, kind == RecordKind::Config ? recordSchema(L, index) : LUWU_CONFIG_NONE};
     if (luwu_analysis_registermodule(analysis, path, source, length, &options) != 0)
         raiseLastError(L, "register");
+}
+
+// `types.register(records)`: registers each Module, Config and Definitions record, then gives the module paths the
+// registered modules require that nothing registers, or nil when there are none
+static int typesRegister(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luwu_Analysis* analysis = typesAnalysis(L);
+    int count = lua_objlen(L, 1);
 
     std::vector<std::string> needed;
-    for (const MissingModule& module : analysis->missingModules)
+    std::unordered_set<std::string> registered;
+    for (RecordKind pass : {RecordKind::Definitions, RecordKind::Config, RecordKind::Module})
     {
-        if (module.path)
-            needed.push_back(*module.path);
+        for (int index = 1; index <= count; ++index)
+        {
+            lua_rawgeti(L, 1, index);
+            if (!lua_istable(L, -1))
+                luaL_error(L, "types.register: expected record %d to be a table", index);
+
+            if (recordKind(L, index) == pass)
+            {
+                registerRecord(L, analysis, index, pass);
+                if (const char* path = pass == RecordKind::Module ? recordString(L, index, "path") : nullptr)
+                    registered.insert(analysis->fileResolver.moduleNameForPath(path));
+                for (const MissingModule& module : analysis->missingModules)
+                {
+                    if (module.path)
+                        needed.push_back(*module.path);
+                }
+            }
+            lua_pop(L, 1);
+        }
     }
-    if (needed.empty())
+
+    // A module required by one record and registered by a later one isn't needed
+    std::vector<std::string> remaining;
+    std::unordered_set<std::string> seen;
+    for (const std::string& path : needed)
+    {
+        std::string name = analysis->fileResolver.moduleNameForPath(path);
+        if (!registered.count(name) && seen.insert(name).second)
+            remaining.push_back(path);
+    }
+    if (remaining.empty())
         return 0;
 
-    lua_createtable(L, int(needed.size()), 0);
-    for (size_t i = 0; i < needed.size(); ++i)
+    lua_createtable(L, int(remaining.size()), 0);
+    for (size_t i = 0; i < remaining.size(); ++i)
     {
-        lua_pushlstring(L, needed[i].data(), needed[i].size());
+        lua_pushlstring(L, remaining[i].data(), remaining[i].size());
         lua_rawseti(L, -2, int(i) + 1);
     }
     return 1;
-}
-
-// `types.definitions(name, source)`: registers definitions every module sees, giving `(success, diagnostics)`
-static int typesDefinitions(lua_State* L)
-{
-    const char* name = luaL_checkstring(L, 1);
-    size_t length = 0;
-    const char* source = luaL_checklstring(L, 2, &length);
-
-    luwu_Analysis* analysis = typesAnalysis(L);
-    bool loaded = luwu_analysis_registerdefinitions(analysis, name, source, length) == 0;
-    bool frozen = !loaded && analysis->diagnostics.empty();
-    if (frozen)
-        raiseLastError(L, "definitions");
-    return returnDiagnostics(L, analysis->diagnostics);
 }
 
 // `types.analyze(path, options)`: checks the module at `path` against the registered modules, giving
@@ -1540,7 +1608,6 @@ luwu_Analysis* luwu_analysis_extendtypes(lua_State* L)
 
     const luaL_Reg functions[] = {
         {"register", typesRegister},
-        {"definitions", typesDefinitions},
         {"analyze", typesAnalyze},
         {"at", typesAt},
         {"completions", typesCompletions},

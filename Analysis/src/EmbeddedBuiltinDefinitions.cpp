@@ -1009,11 +1009,31 @@ export type Lint = {
 
 export type Diagnostic = SyntaxError | TypeError | Lint
 
-export type ModuleOptions = {
+--- A module to register: its module path has no extension, and `language` defaults to "luwu". A nil `src` removes it.
+export type Module = {
+    kind: "Module",
+    path: string,
+    src: string?,
     language: ("luwu" | "luau" | "lua")?,
-    --- For a config, registered at its directory's module path then `.config`
-    config: (".luaurc" | ".config.luau")?,
 }
+
+--- A config to register at its directory's module path, then `.config` (`src/.config`). A nil `src` removes it.
+export type Config = {
+    kind: "Config",
+    path: string,
+    src: string?,
+    schema: ".luaurc" | ".config.luau",
+}
+
+--- Definitions (`declare` statements) every module sees, shown under `@namespace`. `language` defaults to "luwu".
+export type Definitions = {
+    kind: "Definitions",
+    namespace: string,
+    src: string,
+    language: ("luwu" | "luau" | "lua")?,
+}
+
+export type Registration = Module | Config | Definitions
 
 export type AnalyzeOptions = {
     --- The longest one module's check may take, in seconds
@@ -1039,8 +1059,7 @@ static void addDeclaredFields(std::string& declaration, const char* fields)
 }
 
 // The fields of `types` that luwu_analysis_extendtypes adds
-static constexpr const char* kBuiltinDefinitionRuntimeAnalysisFields = R"BUILTIN_SRC(    register: (path: string, source: string?, options: ModuleOptions?) -> { string }?,
-    definitions: (name: string, source: string) -> (boolean, { Diagnostic }?),
+static constexpr const char* kBuiltinDefinitionRuntimeAnalysisFields = R"BUILTIN_SRC(    register: (records: { Registration }) -> { string }?,
     analyze: (path: string, options: AnalyzeOptions?) -> (boolean, { Diagnostic }?),
     at: (path: string, line: number, column: number) -> string?,
     completions: (path: string, line: number, column: number) -> { Completion },

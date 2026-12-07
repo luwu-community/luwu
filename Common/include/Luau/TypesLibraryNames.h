@@ -53,7 +53,6 @@ inline bool isRuntimeTypesName(const char* name)
         "userdata",
         "class",
         "register",
-        "definitions",
         "analyze",
         "at",
         "completions",
