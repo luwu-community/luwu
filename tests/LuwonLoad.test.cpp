@@ -1,7 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 // Luwu object notation: loading `.luwon` data files into a Lua state with `luwon_load`. serialization_luwon.luwu tests
 // `serialization.Luwon`.
-#include "Luau/Luwon.h"
+#include "Luau/LuwonNotation.h"
 
 #include "ScopedFlags.h"
 
@@ -49,7 +49,7 @@ TEST_CASE("luwon_formats_numbers_like_the_vm")
         std::string vm = luaL_tolstring(L, -1, nullptr);
         lua_pop(L, 2);
 
-        CHECK_MESSAGE(formatLuwonNumber(number) == vm, "formatting " << vm);
+        CHECK_MESSAGE(Serialization::formatLuwonNumber(number) == vm, "formatting " << vm);
     }
 }
 

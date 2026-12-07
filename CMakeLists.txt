@@ -103,7 +103,7 @@ target_include_directories(Luwu.Common PUBLIC Common/include)
 
 target_compile_features(Luwu.CLI.lib PUBLIC cxx_std_17)
 target_include_directories(Luwu.CLI.lib PUBLIC CLI/include)
-target_link_libraries(Luwu.CLI.lib PRIVATE Luwu.Common Luwu.Config)
+target_link_libraries(Luwu.CLI.lib PRIVATE Luwu.Common Luwu.Config Luwu.Serialization)
 
 target_compile_features(Luwu.Ast PUBLIC cxx_std_17)
 target_include_directories(Luwu.Ast PUBLIC Ast/include)
@@ -148,11 +148,11 @@ target_compile_features(Luwu.Require PUBLIC cxx_std_17)
 target_include_directories(Luwu.Require PUBLIC Require/include)
 target_link_libraries(Luwu.Require PUBLIC Luwu.Config Luwu.VM Luwu.Serialization)
 
-# Luwu Serialization (rfcs/serialization.md): the `serialization` library, which needs the VM's public API and Config's
-# reader and writer of the Luwon notation
+# Luwu Serialization (rfcs/serialization.md): the `serialization` library, which needs the VM's public API and the lexer
+# its Luwon reader reads with
 target_compile_features(Luwu.Serialization PUBLIC cxx_std_17)
 target_include_directories(Luwu.Serialization PUBLIC Serialization/include)
-target_link_libraries(Luwu.Serialization PUBLIC Luwu.VM Luwu.Common Luwu.Config)
+target_link_libraries(Luwu.Serialization PUBLIC Luwu.VM Luwu.Common Luwu.Ast)
 
 target_include_directories(isocline PUBLIC extern/isocline/include)
 

@@ -238,10 +238,6 @@ void pushLuwonDecodeUpvalues(lua_State* L, int traitbox, int plans, int cursorcl
 // Pushes `Luwon`, given the trait it needs at `commented` and the classes as pushJsonFormat takes them
 void pushLuwonFormat(lua_State* L, int commented, int writerclass, int cursorclass, int taggedclass)
 {
-    lua_ClassMember members[kFormatMemberCount + 1];
-    std::copy(kFormatMembers, kFormatMembers + kFormatMemberCount, members);
-    members[kFormatMemberCount] = {"source", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_OWN};
-
     pushWeakKeyedTable(L);
     int plans = lua_gettop(L);
     lua_createtable(L, 1, 0);
@@ -263,9 +259,7 @@ void pushLuwonFormat(lua_State* L, int commented, int writerclass, int cursorcla
     lua_pushvalue(L, commented);
     lua_pushcclosure(L, pushNeed, "__needs", 1);
 
-    lua_pushcfunction(L, Luau::Serialization::luwonSource, "source");
-
-    lua_newtrait(L, kNamespace, "Luwon", members, kFormatMemberCount + 1);
+    lua_newtrait(L, kNamespace, "Luwon", kFormatMembers, kFormatMemberCount);
     finishFormat(L, traitbox);
 
     lua_remove(L, traitbox);

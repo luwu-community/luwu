@@ -957,14 +957,12 @@ end
 $JSON_FORMATS
 --- Luwu's data notation: a static subset of Luwu, read without running it
 trait type Luwon needs Commented
-    --- A data file returning `value`. A table or object the value holds in several places is written once, as a const.
-    --- A table decoded from a file is written back into that file's text, keeping its comments, consts and layout.
+    --- A data file returning `value`, with the comments its tables carry. A table or object the value holds in several
+    --- places is written once, as a const, and a table decoded from a file keeps its consts and declarations.
     own function encode(value: unknown, options: LuwonWrite?): string
     --- The value a data file returns. A call builds the class in `options.classes` whose tag it names, or a `Tagged`.
     --- Tables that have comments carry them.
     own function decode(text: string | buffer, options: LuwonRead?): unknown
-    --- The text the table a file returned was decoded from, or nil
-    own function source(t: {}): string?
     --- How an object is written. The default writes a call to its tag: its primary constructor's arguments, or a table of
     --- its fields, private ones included.
     scoped function serialize(self, options: {}, out: Writer)

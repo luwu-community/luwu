@@ -4966,6 +4966,7 @@ TEST_CASE("SerializationLuwon")
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuDestructuring, true},
     };
 
     runConformance(

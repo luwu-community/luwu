@@ -1,11 +1,12 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #pragma once
 
-#include "Luau/Luwon.h"
+#include "Luau/Location.h"
 
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 struct lua_State;
 
@@ -28,6 +29,23 @@ namespace Luau
 namespace Serialization
 {
 
+struct LuwonComment
+{
+    // The comment's text, its delimiters included
+    std::string text;
+    // Unset for a comment set by code rather than read from a text
+    std::optional<Location> location;
+};
+
+// The comments that belong to an item of a table
+struct LuwonComments
+{
+    // The ones on lines of their own right above the item
+    std::vector<LuwonComment> above;
+    // The one after the item on its last line
+    std::optional<LuwonComment> after;
+};
+
 // Pushes the comment metatable of the table at `idx` and returns true. Returns false with nothing pushed otherwise, and
 // sets `foreign` when the table has a metatable that isn't one.
 bool pushCommentMetatable(lua_State* L, int idx, bool& foreign);
@@ -36,8 +54,9 @@ bool pushCommentMetatable(lua_State* L, int idx, bool& foreign);
 // the table has another metatable.
 bool pushOwnCommentMetatable(lua_State* L, int idx);
 
-// Whether the table at `idx` carries comments for its items or above its value
-bool carriesComments(lua_State* L, int idx);
+// Pushes a new comment metatable marked shared, which several tables written alike can have: pushOwnCommentMetatable
+// gives a table that has it a copy before anything changes it
+void pushSharedCommentMetatable(lua_State* L);
 
 // Pushes `{ above = { string }, after = string? }`
 void pushCommentInfo(lua_State* L, const LuwonComments& comments);
