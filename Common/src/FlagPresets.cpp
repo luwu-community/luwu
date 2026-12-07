@@ -122,12 +122,15 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuTableRemoveFootgunLint", FlagPreset::Recommended},
 
     // Luwu's newer features
+    {"LuwuAttributesEverywhere", FlagPreset::New},
     {"LuwuClasses", FlagPreset::New},
+    {"LuwuDeclareStatements", FlagPreset::New},
     {"LuwuDefaultArguments", FlagPreset::New},
     {"LuwuDoExpr", FlagPreset::New},
     {"LuwuExternTypeGenericMethods", FlagPreset::New},
     {"LuwuGenericNominals", FlagPreset::New},
     {"LuwuIfLocal", FlagPreset::New},
+    {"LuwuNoinlineAttribute", FlagPreset::New},
     {"LuwuTableComprehensions", FlagPreset::New},
     {"LuwuTableFunctionFields", FlagPreset::New},
     {"LuwuTraits", FlagPreset::New},
