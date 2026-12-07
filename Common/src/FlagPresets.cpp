@@ -122,10 +122,13 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuTableRemoveFootgunLint", FlagPreset::Recommended},
 
     // Luwu's newer features
+    {"LuwuAttributesEverywhere", FlagPreset::New},
     {"LuwuClasses", FlagPreset::New},
+    {"LuwuDeclareStatements", FlagPreset::New},
     {"LuwuDefaultArguments", FlagPreset::New},
     {"LuwuExternTypeGenericMethods", FlagPreset::New},
     {"LuwuGenericNominals", FlagPreset::New},
+    {"LuwuNoinlineAttribute", FlagPreset::New},
     {"LuwuTraits", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
