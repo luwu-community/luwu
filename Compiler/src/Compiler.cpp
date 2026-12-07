@@ -14329,6 +14329,13 @@ struct Compiler
             return false;
         }
 
+        // Luwu Classes (rfcs/classes): a class's field defaults and members compile into functions of their own, so their
+        // upvalue reads aren't this function's. A class is only declared in the main function, which has no upvalues.
+        bool visit(AstStatClass* node) override
+        {
+            return false;
+        }
+
         Compiler* self;
         std::vector<AstLocal*> upvals;
     };
