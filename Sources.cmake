@@ -39,6 +39,7 @@ target_sources(Luwu.Ast PRIVATE
     Ast/include/Luau/Helpifier.h
     Ast/include/Luau/Lexer.h
     Ast/include/Luau/Location.h
+    Ast/include/Luau/LuwonSyntax.h
     Ast/include/Luau/ParseOptions.h
     Ast/include/Luau/Parser.h
     Ast/include/Luau/ParseResult.h
@@ -51,6 +52,7 @@ target_sources(Luwu.Ast PRIVATE
     Ast/src/Helpifier.cpp
     Ast/src/Lexer.cpp
     Ast/src/Location.cpp
+    Ast/src/LuwonSyntax.cpp
     Ast/src/Parser.cpp
     Ast/src/PrettyPrinter.cpp
 )
@@ -515,10 +517,12 @@ target_sources(isocline PRIVATE
 target_sources(Luwu.CLI.lib PRIVATE
     CLI/include/Luau/FileUtils.h
     CLI/include/Luau/Flags.h
+    CLI/include/Luau/LuwonJsonCommand.h
     CLI/include/Luau/VfsNavigator.h
 
     CLI/src/FileUtils.cpp
     CLI/src/Flags.cpp
+    CLI/src/LuwonJsonCommand.cpp
     CLI/src/VfsNavigator.cpp
 )
 
@@ -605,6 +609,7 @@ if(TARGET Luwu.UnitTest)
         tests/JsonEmitter.test.cpp
         tests/Lexer.test.cpp
         tests/Linter.test.cpp
+        tests/Luwon.test.cpp
         tests/LValue.test.cpp
         tests/MismatchExplanation.test.cpp
         tests/Module.test.cpp
@@ -697,6 +702,7 @@ if(TARGET Luwu.Conformance)
         tests/DirectFieldAccess.test.cpp
         tests/FeedbackVector.test.cpp
         tests/IrLowering.test.cpp
+        tests/LuwonLoad.test.cpp
         tests/SharedCodeAllocator.test.cpp
         tests/main.cpp)
 endif()
@@ -743,6 +749,36 @@ if(TARGET Luwu.Require)
     Require/src/Require.cpp
     Require/src/RequireImpl.cpp
     Require/src/RequireNavigator.cpp)
+endif()
+
+if(TARGET Luwu.Serialization)
+    # Luwu.Serialization Sources
+    target_sources(Luwu.Serialization PRIVATE
+    # Public headers
+    Serialization/include/luwuserialization.h
+    Serialization/include/luwon.h
+    Serialization/include/Luau/JsoncReader.h
+    Serialization/include/Luau/LuwonNotation.h
+
+    # Internal headers
+    Serialization/src/Codec.h
+    Serialization/src/Comments.h
+    Serialization/src/Json.h
+    Serialization/src/LuwonFormat.h
+    Serialization/src/LuwonReader.h
+    Serialization/src/TreeWriter.h
+    Serialization/src/Utf8.h
+    Serialization/src/ValueBuilder.h
+
+    # Source files
+    Serialization/src/Codec.cpp
+    Serialization/src/Comments.cpp
+    Serialization/src/Json.cpp
+    Serialization/src/Luwon.cpp
+    Serialization/src/LuwonNotation.cpp
+    Serialization/src/Utf8.cpp
+    Serialization/src/Serialization.cpp
+    Serialization/src/TreeWriter.cpp)
 endif()
 
 if(TARGET Luwu.Web)
