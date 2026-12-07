@@ -1341,6 +1341,26 @@ private:
 
         if (library == "vector" && function == "create" && calls)
             return readVectorCreate(start);
+
+        // `collections.Text("hé")`, `collections.Vec.from { 1, 2 }`
+        if (library == "collections")
+        {
+            std::string written = library + "." + function;
+            if (current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+            {
+                next();
+                written += std::string(".") + current().name;
+                next();
+            }
+            bool callFollows = current().type == '(' || current().type == '{';
+            for (const LuwonCollection& collection : luwonCollections())
+            {
+                if (callFollows && written == collection.constructor)
+                    return readSuffixes(readCall(written, start));
+            }
+            fail(start, "'" + written + "' isn't a collection a data file can build; write 'collections.Vec.from { ... }', "
+                        "'collections.VecDeque.from { ... }', 'collections.OrderedMap { ... }' or 'collections.Text(\"...\")'");
+        }
         if (library == "buffer" && function == "fromstring" && calls)
             return readBufferFromString(start);
 

@@ -31,14 +31,19 @@ struct WriteOptions
     // Luwon data files only: write a table or object the value holds in more than one place once, as a const above the
     // `return`, and its name in each place
     bool consts = true;
+    // Write what decoding needs to build every value back: classes' tags and the builtin data structures of `collections`
+    // (Collections.h). Every format's `serialize` gets it as `options.lossless`; Luwon's default is true.
+    bool lossless = false;
 };
 
 // The upvalues of an encode closure, which the writer reads, in this order
 enum EncodeUpvalue
 {
-    // `collections.Vec` and `collections.VecDeque`, or nil without the collections library
+    // `collections.Vec`, `VecDeque`, `OrderedMap` and `Text`, in Collection's order (Collections.h), or nil without them
     EncodeVecClass = 1,
     EncodeVecDequeClass,
+    EncodeOrderedMapClass,
+    EncodeTextClass,
     // the format trait
     EncodeFormatTrait,
     // the class of the writer objects a class's `serialize` gets (pushTreeWriterClass)

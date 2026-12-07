@@ -18,6 +18,11 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(DebugLuwuBundles)
 
 using namespace Luau;
 
@@ -114,6 +119,44 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_typewriting")
     checkTypewriting(*this, before, "{ cache = `{root}/.cache`, logs = root .. \"/logs\" }", after);
     checkTypewriting(*this, before, "vector.create(size, size * 2, 0)", after);
     checkTypewriting(*this, before, "buffer.fromstring(root)", after);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_builds_collections_with_the_calls_lossless_encodes_write")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    fileResolver.source["game/data.luwon"] = R"(
+return {
+    v = collections.Vec.from { 1, 2 },
+    d = collections.VecDeque.from { "x" },
+    t = collections.Text("hé"),
+    o = collections.OrderedMap {},
+}
+)";
+
+    CheckResult result = getFrontend().check("game/data.luwon");
+    for (const TypeError& error : result.errors)
+        CHECK_MESSAGE(!get<SyntaxError>(error), toString(error));
+
+    fileResolver.source["game/wrong.luwon"] = "return collections.Vec(1, 2)";
+    CheckResult wrong = getFrontend().check("game/wrong.luwon");
+    LUAU_REQUIRE_ERROR_COUNT(1, wrong);
+    const SyntaxError* error = get<SyntaxError>(wrong.errors[0]);
+    REQUIRE(error);
+    CHECK(error->message.find("can be called in a data file") != std::string::npos);
+
+    fileResolver.luwonModules.insert("MainModule");
+    const char* before = "const size = 4\n\nreturn {\n    value = ";
+    const char* after = ",\n    size = size,\n}\n";
+    checkTypewriting(*this, before, "collections.Vec.from { size, size }", after);
 }
 
 TEST_SUITE_END();

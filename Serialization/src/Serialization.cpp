@@ -2,6 +2,7 @@
 #include "luwuserialization.h"
 
 #include "Codec.h"
+#include "Collections.h"
 #include "Comments.h"
 #include "Json.h"
 #include "LuwonFormat.h"
@@ -84,19 +85,6 @@ void pushParseError(lua_State* L)
     lua_remove(L, -2);
 }
 
-// Pushes the class `collections.<name>`, which formats write as an array, or nil without the collections library
-void pushCollectionClass(lua_State* L, const char* name)
-{
-    if (lua_getglobal(L, "collections") != LUA_TTABLE)
-    {
-        lua_pop(L, 1);
-        lua_pushnil(L);
-        return;
-    }
-
-    lua_getfield(L, -1, name);
-    lua_remove(L, -2);
-}
 
 // Pushes a table whose keys don't keep their values alive
 void pushWeakKeyedTable(lua_State* L)
@@ -137,8 +125,9 @@ void pushDecodeUpvalues(lua_State* L, bool strict, int arraymeta, int traitbox, 
 // built (finishFormat).
 void pushEncodeUpvalues(lua_State* L, int writerclass, int plans, int taggedclass)
 {
-    pushCollectionClass(L, "Vec");
-    pushCollectionClass(L, "VecDeque");
+    for (Luau::Serialization::Collection collection : {Luau::Serialization::Collection::Vec, Luau::Serialization::Collection::VecDeque,
+                                                       Luau::Serialization::Collection::OrderedMap, Luau::Serialization::Collection::Text})
+        Luau::Serialization::pushCollectionClass(L, collection);
     lua_pushnil(L);
     lua_pushvalue(L, writerclass);
     lua_pushvalue(L, plans);

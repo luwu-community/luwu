@@ -1,0 +1,140 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Serialization (rfcs/serialization.md): `collections`' data structures and classes in lossy and lossless encodes.
+-- JSON is lossy unless `lossless = true`, and Luwon is lossless unless `lossless = false`.
+local Json, Jsonc, Luwon = serialization.Json, serialization.Jsonc, serialization.Luwon
+local Vec, VecDeque, OrderedMap = collections.Vec, collections.VecDeque, collections.OrderedMap
+
+local function expectfail(s, expected, f, ...)
+    local ok, err = pcall(f, ...)
+    assert(not ok, `{s}: succeeded`)
+    assert(string.find(tostring(err), expected, 1, true), `{s} expected:\n\t{expected}\nActual:\n\t{err}`)
+end
+
+local map = OrderedMap()
+map:set("b", 1)
+map:set("a", Vec(1, 2))
+local data = {
+    v = Vec(1, 2, 3),
+    d = VecDeque("x"),
+    m = map,
+    e = Vec(),
+}
+
+-- a lossy encode writes the plain data: arrays, and a map whose order is the format's
+assert(Json.encode(data, { sorted = true }) == '{"d":["x"],"e":[],"m":{"a":[1,2],"b":1},"v":[1,2,3]}')
+assert(Luwon.encode(data, { lossless = false }) == 'return { d = { "x" }, e = {}, m = { a = { 1, 2 }, b = 1 }, v = { 1, 2, 3 } }\n')
+
+-- a lossless encode writes JSON's tag and value, and Luwon's constructor calls
+local json = Json.encode(data, { sorted = true, lossless = true })
+assert(
+    json == '{"d":{"$tag":"vecdeque","value":["x"]},"e":{"$tag":"vec","value":[]},'
+        .. '"m":{"$tag":"orderedmap","value":[["b",1],["a",{"$tag":"vec","value":[1,2]}]]},"v":{"$tag":"vec","value":[1,2,3]}}',
+    json
+)
+local luwon = Luwon.encode(data)
+assert(
+    luwon == 'return {\n'
+        .. '    d = collections.VecDeque.from { "x" },\n'
+        .. '    e = collections.Vec.from {},\n'
+        .. '    m = collections.OrderedMap { .("b", 1), .("a", collections.Vec.from { 1, 2 }) },\n'
+        .. '    v = collections.Vec.from { 1, 2, 3 },\n'
+        .. '}\n',
+    luwon
+)
+
+-- both decode back to the same structures, an OrderedMap in its order
+local function check(back)
+    assert(typeof(back.v) == "vec" and #back.v == 3 and back.v:at(3) == 3)
+    assert(typeof(back.d) == "vecdeque" and back.d:at(1) == "x")
+    assert(typeof(back.e) == "vec" and #back.e == 0)
+    assert(typeof(back.m) == "orderedmap" and #back.m == 2)
+    local first, one = back.m:at(1)
+    local second, inner = back.m:at(2)
+    assert(first == "b" and one == 1 and second == "a" and typeof(inner) == "vec" and inner:at(2) == 2)
+end
+check(Json.decode(json))
+check(Jsonc.decode(Jsonc.encode(data, { lossless = true })))
+check(Luwon.decode(luwon))
+
+-- a pretty encode indents the tag and value like any object
+assert(Json.encode(Vec(1), { pretty = true, lossless = true }) == '{\n    "$tag": "vec",\n    "value": [\n        1\n    ]\n}')
+
+-- an object with other keys, or a tag that's no collection's, stays a table
+assert(type(Json.decode('{"$tag": "vec", "value": [], "other": 1}')) == "table")
+assert(type(Json.decode('{"$tag": "teapot", "value": []}')) == "table")
+expectfail("vec value", "a Vec's value is an array of its items", Json.decode, '{"$tag": "vec", "value": 1}')
+expectfail("orderedmap value", "an OrderedMap's value is an array of [key, value] pairs", Json.decode, '{"$tag": "orderedmap", "value": [1]}')
+expectfail("other collection call", "'collections.Groups' isn't a collection a data file can build", Luwon.decode, "return collections.Groups { 1 }")
+expectfail("vec call", "'collections.Vec' isn't a collection a data file can build", Luwon.decode, "return collections.Vec(1, 2)")
+
+-- a collection that holds itself can't be written
+local loop = OrderedMap()
+loop:set("me", loop)
+expectfail("self", "an OrderedMap can't contain itself", Json.encode, loop, { lossless = true })
+expectfail("self lossy", "an OrderedMap can't contain itself", Luwon.encode, loop, { lossless = false })
+
+-- a shared collection is written once, as a const
+local shared = Vec(1)
+assert(Luwon.encode({ a = shared, b = shared }) == "const a = collections.Vec.from { 1 }\n\nreturn { a = a, b = a }\n")
+
+-- a Text is a string, or its constructor call
+if collections.Text then
+    local text = collections.Text("hé")
+    assert(Json.encode({ t = text }) == '{"t":"hé"}')
+    assert(Json.encode(text, { lossless = true }) == '{"$tag":"text","value":"hé"}')
+    assert(Luwon.encode(text) == 'return collections.Text("hé")\n')
+    assert(Luwon.encode(text, { lossless = false }) == 'return "hé"\n')
+    assert(typeof(Luwon.decode(Luwon.encode(text))) == "text")
+    assert(tostring(Json.decode(Json.encode(text, { lossless = true }))) == "hé")
+    expectfail("text value", "a Text's value is a string", Json.decode, '{"$tag": "text", "value": 1}')
+end
+
+-- the default writes a class's fields, and a lossless encode tags them with the class's name
+class Point(x: number, y: number) implements serialization.Json, serialization.Luwon
+end
+
+assert(Json.encode(Point(1, 2)) == '{"x":1,"y":2}')
+assert(Json.encode(Point(1, 2), { lossless = true }) == '{"$tag":"Point","fields":{"x":1,"y":2}}')
+assert(Luwon.encode(Point(1, 2)) == "return Point(1, 2)\n")
+assert(Luwon.encode(Point(1, 2), { lossless = false }) == "return { x = 1, y = 2 }\n")
+local point = Json.decode(Json.encode(Point(1, 2), { lossless = true }), { classes = { Point } })
+assert(class.isinstance(point, Point) and point.y == 2)
+
+-- a serialize function reads `options.lossless`, which is set whether or not the caller passed it
+class Hex(public const value: string) implements serialization.Json, serialization.Luwon
+    public function Json.serialize(self, options, out)
+        out:value(if options.lossless then { hex = self.value } else self.value)
+    end
+
+    public function Luwon.serialize(self, options, out)
+        out:value(if options.lossless then self.value else `#{self.value}`)
+    end
+end
+
+assert(Json.encode(Hex("ff")) == '"ff"')
+assert(Json.encode(Hex("ff"), { lossless = true }) == '{"hex":"ff"}')
+assert(Luwon.encode(Hex("ff")) == 'return Hex("ff")\n')
+assert(Luwon.encode(Hex("ff"), { lossless = false }) == 'return "#ff"\n')
+local caller = { pretty = true }
+Json.encode(Hex("ff"), caller)
+assert(caller.lossless == nil)
+
+-- a trait can choose for every class that implements it
+trait Unit needs serialization.Json
+    public function Json.serialize(self, options, out)
+        out:value(if options.lossless then { unit = class.of(self).__tag, amount = self.amount } else self.amount)
+    end
+end
+
+class Meters(public const amount: number) implements Unit
+    public static __tag = "m"
+end
+
+class Grams(public const amount: number) implements Unit
+    public static __tag = "g"
+end
+
+assert(Json.encode({ Meters(2), Grams(3) }) == "[2,3]")
+assert(Json.encode({ Meters(2), Grams(3) }, { lossless = true, sorted = true }) == '[{"amount":2,"unit":"m"},{"amount":3,"unit":"g"}]')
+
+return "OK"
