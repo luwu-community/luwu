@@ -7,6 +7,7 @@
 #include "Luau/AstUtils.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/BuiltinTypeFunctions.h"
+#include "Luau/NativeNames.h"
 #include "Luau/Common.h"
 #include "Luau/Constraint.h"
 #include "Luau/ControlFlow.h"
@@ -1396,6 +1397,38 @@ TypeId ConstraintGenerator::refineUnlessContradicted(
  * This function implements the early prototyping pass.  The main execution flow
  * of ConstraintGenerator handles the second pass.
  */
+// Luwu Declare Statements (rfcs/declare-statements.md): a declaration's `__type` follows the rules an embedder's class
+// is held to (rfcs/native-classes.md): a string of a require-by-string namespace, `.` and the class's name
+void ConstraintGenerator::checkDeclaredTypeName(const AstClassProperty& property, const Name& className)
+{
+    const AstTypeSingletonString* text = property.ty ? property.ty->as<AstTypeSingletonString>() : nullptr;
+    Location location = property.ty ? property.ty->location : property.nameLocation;
+    if (!text)
+    {
+        reportError(location, GenericError{format("Write '__type' as a string, like '__type = \"@std/fs/path.%s\"'", className.c_str())});
+        return;
+    }
+
+    size_t nameStart = 0;
+    if (!isValidNativeTypeName(text->value.data, text->value.size, nameStart))
+    {
+        std::string written(text->value.data, text->value.size);
+        reportError(
+            location,
+            GenericError{format(
+                "Write '__type' as a namespace, '.' and the class's name, like \"@std/fs/path.%s\": '%s' isn't one",
+                className.c_str(),
+                written.c_str()
+            )}
+        );
+        return;
+    }
+
+    std::string name(text->value.data + nameStart, text->value.size - nameStart);
+    if (name != className)
+        reportError(location, GenericError{format("'__type' ends in '%s', but the class is '%s'; end it in '%s'", name.c_str(), className.c_str(), className.c_str())});
+}
+
 // Luwu Classes (rfcs/classes): the types of a class, created before any statement of its block is checked so that code
 // above the class can refer to it. `declared` is a `declare class` (rfcs/declare-statements.md), which gets the same
 // types and no value.
@@ -1503,6 +1536,15 @@ void ConstraintGenerator::prototypeClass(
             overloaded{
                 [&](const AstClassProperty& classProp)
                 {
+                    // Luwu Declare Statements (rfcs/declare-statements.md): `__type` says what `typeof` gives for the
+                    // objects, and isn't a field
+                    if (classProp.name == "__type")
+                    {
+                        if (declared)
+                            checkDeclaredTypeName(classProp, declName);
+                        return;
+                    }
+
                     // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value` isn't a member of the class
                     // (checkQualifiedField)
                     if (classProp.qualifiedTrait)
@@ -5440,6 +5482,10 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             overloaded{
                 [&](const AstClassProperty& classProp)
                 {
+                    // `__type` isn't a field (prototypeClass)
+                    if (classProp.name == "__type")
+                        return;
+
                     if (classProp.qualifiedTrait)
                     {
                         checkQualifiedField(bodyScope, statClass, classDeclRecord, classProp);

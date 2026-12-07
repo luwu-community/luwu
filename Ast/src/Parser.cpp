@@ -4322,7 +4322,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // is ok
             const ClassMemberName* special = findClassMemberName(propName->name.value);
             bool fieldName = special && special->kind == ClassMemberNameKind::Field;
-            if (strncmp(propName->name.value, "__", 2) == 0 && !fieldName && !qualifiedTrait)
+            // Luwu Declare Statements (rfcs/declare-statements.md): a declaration may say what `typeof` gives for its objects
+            // with `__type = "namespace.Name"`, as an embedder's class reports it (rfcs/native-classes.md). A class or trait
+            // with a body can't set it.
+            bool typeName = declared && propName->name == "__type";
+            if (strncmp(propName->name.value, "__", 2) == 0 && !fieldName && !qualifiedTrait && !typeName)
                 report(propName->location, "%s fields cannot start with '__'", isTrait ? "Trait" : "Class");
             else if (fieldName && !qualifiedTrait)
                 checkSpecialNameAccess(*special, propName->name, propName->location, visibility, qualifierLocation, placement, nullptr);
