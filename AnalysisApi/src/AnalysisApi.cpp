@@ -1343,8 +1343,8 @@ static int typesRegister(lua_State* L)
     size_t length = 0;
     const char* source = removes ? nullptr : lua_tolstring(L, 2, &length);
 
-    luwu_CompileOptions compile;
-    luwu_init_compile_options(&compile);
+    // The checker reads only `language`, whose zero is LUA_LANGUAGE_LUWU
+    luwu_CompileOptions compile = {};
     luwu_ModuleOptions options{&compile, LUWU_CONFIG_NONE};
     if (!lua_isnoneornil(L, 3))
     {
