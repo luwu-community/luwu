@@ -33,6 +33,7 @@ target_sources(Luwu.Ast PRIVATE
     Ast/include/Luau/Helpifier.h
     Ast/include/Luau/Lexer.h
     Ast/include/Luau/Location.h
+    Ast/include/Luau/LuwonSyntax.h
     Ast/include/Luau/ParseOptions.h
     Ast/include/Luau/Parser.h
     Ast/include/Luau/ParseResult.h
@@ -45,6 +46,7 @@ target_sources(Luwu.Ast PRIVATE
     Ast/src/Helpifier.cpp
     Ast/src/Lexer.cpp
     Ast/src/Location.cpp
+    Ast/src/LuwonSyntax.cpp
     Ast/src/Parser.cpp
     Ast/src/PrettyPrinter.cpp
 )
@@ -106,10 +108,16 @@ target_sources(Luwu.Config PRIVATE
     Config/include/Luau/Config.h
     Config/include/Luau/LinterConfig.h
     Config/include/Luau/LuauConfig.h
+    Config/include/Luau/Luwon.h
+    Config/include/luwon.h
 
     Config/src/Config.cpp
     Config/src/LinterConfig.cpp
     Config/src/LuauConfig.cpp
+    Config/src/Luwon.cpp
+    Config/src/LuwonJson.cpp
+    Config/src/LuwonLib.cpp
+    Config/src/LuwonWrite.cpp
 )
 
 # Luwu.CodeGen Sources
@@ -482,10 +490,12 @@ target_sources(isocline PRIVATE
 target_sources(Luwu.CLI.lib PRIVATE
     CLI/include/Luau/FileUtils.h
     CLI/include/Luau/Flags.h
+    CLI/include/Luau/LuwonJsonCommand.h
     CLI/include/Luau/VfsNavigator.h
 
     CLI/src/FileUtils.cpp
     CLI/src/Flags.cpp
+    CLI/src/LuwonJsonCommand.cpp
     CLI/src/VfsNavigator.cpp
 )
 
@@ -563,6 +573,7 @@ if(TARGET Luwu.UnitTest)
         tests/JsonEmitter.test.cpp
         tests/Lexer.test.cpp
         tests/Linter.test.cpp
+        tests/Luwon.test.cpp
         tests/LValue.test.cpp
         tests/MismatchExplanation.test.cpp
         tests/Module.test.cpp
@@ -652,6 +663,7 @@ if(TARGET Luwu.Conformance)
         tests/DirectFieldAccess.test.cpp
         tests/FeedbackVector.test.cpp
         tests/IrLowering.test.cpp
+        tests/LuwonLoad.test.cpp
         tests/SharedCodeAllocator.test.cpp
         tests/main.cpp)
 endif()
