@@ -679,8 +679,15 @@ static void autocompleteProps(
         auto isCompatibleCall = [typeArena, builtinTypes, &module, rootTy, calledWithSelf](const FunctionType* ftv)
         {
             // Strong match with definition is a success
+            // Luwu Declare Statements (rfcs/declare-statements.md): unless a declaration limits the method to some
+            // instantiations of a generic class with a union `self` (`concat(self: Vec<string> | Vec<number>)`) that
+            // the receiver isn't one of. Upstream has no way to annotate `self`.
             if (calledWithSelf == ftv->hasSelf)
-                return true;
+            {
+                std::optional<TypeId> selfTy = calledWithSelf ? first(ftv->argTypes) : std::nullopt;
+                bool limited = selfTy && get<UnionType>(follow(*selfTy));
+                return !limited || checkTypeMatch(module, rootTy, *selfTy, NotNull{module.getModuleScope().get()}, typeArena, builtinTypes);
+            }
 
             // Calls on extern types require strict match between how function is declared and how it's called
             if (get<ExternType>(rootTy))
@@ -1740,6 +1747,13 @@ static bool isTopLevelStatementPosition(const std::vector<AstNode*>& ancestry)
     return true;
 }
 
+// Luwu: a Luau or Lua module can't use a global only Luwu has (LuwuOnlyApi), so it isn't offered there. A local of
+// that name is the module's own.
+static bool isLuwuOnlyGlobalIn(const Module& module, const Symbol& name)
+{
+    return module.language != Language::Luwu && !name.local && name.global.value && isLuwuOnlyGlobal(name.global.value);
+}
+
 static AutocompleteEntryMap autocompleteStatement(
     const Module& module,
     const std::vector<AstNode*>& ancestry,
@@ -1762,7 +1776,7 @@ static AutocompleteEntryMap autocompleteStatement(
     {
         for (const auto& [name, binding] : scope->bindings)
         {
-            if (!isBindingLegalAtCurrentPosition(name, binding, position))
+            if (!isBindingLegalAtCurrentPosition(name, binding, position) || isLuwuOnlyGlobalIn(module, name))
                 continue;
 
             std::string n = toString(name);
@@ -1967,7 +1981,7 @@ static AutocompleteContext autocompleteExpression(
         {
             for (const auto& [name, binding] : scope->bindings)
             {
-                if (!isBindingLegalAtCurrentPosition(name, binding, position))
+                if (!isBindingLegalAtCurrentPosition(name, binding, position) || isLuwuOnlyGlobalIn(module, name))
                     continue;
 
                 if (isBeingDefined(ancestry, name))
@@ -2166,6 +2180,37 @@ static std::optional<AutocompleteEntryMap> convertRequireSuggestionsToAutocomple
         result[std::move(suggestion.label)] = std::move(entry);
     }
     return result;
+}
+
+// Luwu bundles: the expected type of the position the innermost node of `ancestry` fills in a bundle literal `.(a, b)`,
+// from the expected type of the whole bundle. nullopt outside a bundle literal or without a bundle type expected.
+static std::optional<TypeId> bundlePositionExpectedType(
+    TypeArena& arena,
+    const Module& module,
+    const std::vector<AstNode*>& ancestry,
+    const ScopePtr& scope
+)
+{
+    if (ancestry.size() < 2)
+        return std::nullopt;
+
+    AstExpr* value = ancestry.back()->asExpr();
+    AstExprCall* bundle = ancestry[ancestry.size() - 2]->as<AstExprCall>();
+    if (!value || !bundle || !isBundlePackCall(bundle))
+        return std::nullopt;
+
+    const TypeId* expected = module.astExpectedTypes.find(bundle);
+    std::optional<std::vector<TypeId>> positions =
+        expected ? expectedBundlePositions(&arena, scope.get(), *expected, bundle, value) : std::nullopt;
+    if (!positions)
+        return std::nullopt;
+
+    for (size_t i = 0; i < bundle->args.size && i < positions->size(); i++)
+    {
+        if (bundle->args.data[i] == value)
+            return (*positions)[i];
+    }
+    return std::nullopt;
 }
 
 static std::optional<AutocompleteEntryMap> autocompleteStringParams(
@@ -3395,6 +3440,11 @@ AutocompleteResult autocomplete_(
 
         if (std::optional<TypeId> tested = patternTestedType(*module, ancestry, scopeAtPosition))
             autocompleteStringSingleton(*tested, false, node, position, result);
+
+        // Luwu bundles: a string in a bundle literal `.(a, b)` completes what its position of the bundle's expected type
+        // allows. The bundle is a `bundle.pack` call, whose own argument check records `unknown` for the string.
+        if (std::optional<TypeId> expected = bundlePositionExpectedType(*typeArena, *module, ancestry, scopeAtPosition))
+            autocompleteStringSingleton(*expected, false, node, position, result);
 
         return {std::move(result), ancestry, AutocompleteContext::String};
     }
