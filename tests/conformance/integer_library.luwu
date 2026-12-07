@@ -1,0 +1,946 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing the integer library")
+
+-- Luwu Integers (rfcs/integers.md): `integer.cast`, the modes, and the functions that are methods of integers too
+
+local function id<T>(value: T): T
+    return value
+end
+
+-- the error a call raises, or nil when it doesn't. `try` gets the library's and the VM's errors as `Error` variants.
+local function raised(f: () -> ()): unknown
+    local r = try f()
+    return if class.isinstance(r, Err) then r.error else nil
+end
+
+local function raisesvariant(f: () -> (), variant: unknown): boolean
+    return class.isinstance(raised(f), variant :: any)
+end
+
+-- integer.cast and integer.mode run as fastcalls when they can; every other case takes the call and gives the same result
+do
+    local function cast(from: unknown, mode: unknown): unknown
+        return integer.cast(from :: any, mode :: any)
+    end
+    assert(cast(14, integer.u8) == 14u8 and cast(255, integer.u8) == 255u8 and cast(-128, integer.i8) == -128i8)
+    assert(cast(7, integer.dynamic) == 7int and integer.cast(7) == 7int and cast(7u8, integer.u8) == 7u8)
+    assert(cast(7u8, integer.u16) == 7u16 and cast("100", integer.u64) == 100u64 and cast(2 ^ 70, nil) == 1180591620717411303424int)
+    assert(cast(2 ^ 63, integer.u64) == 9223372036854775808u64)
+    assert(cast(-5i32, integer.dynamic) == -5int and cast(200u8, integer.i16) == 200i16 and cast(100int, integer.i8) == 100i8)
+    assert(cast(18446744073709551615u64, integer.dynamic) == 18446744073709551615int)
+    assert(raisesvariant(function()
+        cast(-1i8, integer.u8)
+    end, Error.Underflow))
+    assert(raisesvariant(function()
+        cast(300int, integer.u8)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        cast(18446744073709551615u64, integer.i64)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        cast(256, integer.u8)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        cast(-1, integer.u64)
+    end, Error.Underflow))
+    assert(raisesvariant(function()
+        cast(1.5, integer.u8)
+    end, Error.UnexpectedFloat))
+    assert(raisesvariant(function()
+        cast(0 / 0, integer.u8)
+    end, Error.InvalidArgument))
+
+    assert(integer.mode(5u8) == integer.u8 and integer.mode(id(5int)) == integer.dynamic)
+    assert(integer.mode(100000000000000000000int) == integer.dynamic and integer.mode(id(-1i64)) == integer.i64)
+end
+
+-- integer.cast with a mode the compiler resolves runs inline in native code, and its fallback converts or raises
+do
+    const u8 = integer.u8
+    const u64 = integer.u64
+    local function tou8(x: number | integer): integer.u8
+        return integer.cast(x, u8)
+    end
+    local function toi16(x: number | integer): integer.i16
+        return integer.cast(x, integer.i16)
+    end
+    local function tou64(x: number | integer): integer.u64
+        return integer.cast(x, u64)
+    end
+    local function toint(x: number | integer): int
+        return integer.cast(x, integer.dynamic)
+    end
+
+    for _ = 1, 3 do
+        assert(tou8(200) == 200u8 and tou8(0) == 0u8 and tou8(7u8) == 7u8 and tou8(9i16) == 9u8 and tou8(200int) == 200u8)
+        assert(toi16(-32768) == -32768i16 and toi16(255u8) == 255i16 and toi16(-5int) == -5i16)
+        assert(tou64(4096) == 4096u64 and tou64(2 ^ 63) == 9223372036854775808u64 and tou64(5i8) == 5u64)
+        assert(toint(-7) == -7int and toint(2 ^ 70) == 1180591620717411303424int and toint(18446744073709551615u64) == 18446744073709551615int)
+        assert(raisesvariant(function()
+            tou8(256)
+        end, Error.Overflow))
+        assert(raisesvariant(function()
+            tou8(-1)
+        end, Error.Underflow))
+        assert(raisesvariant(function()
+            tou8(1.5)
+        end, Error.UnexpectedFloat))
+        assert(raisesvariant(function()
+            tou8(0 / 0)
+        end, Error.InvalidArgument))
+        assert(raisesvariant(function()
+            tou8(-1i8)
+        end, Error.Underflow))
+        assert(raisesvariant(function()
+            toi16(18446744073709551615u64)
+        end, Error.Overflow))
+        assert(raisesvariant(function()
+            tou64(-1)
+        end, Error.Underflow))
+        assert(typeof(tou64(1)) == "u64" and typeof(toint(1u8)) == "int")
+    end
+end
+
+-- the modes
+do
+    assert(integer.u8.min == 0u8 and integer.u8.max == 255u8)
+    assert(integer.i8.min == -128i8 and integer.i8.max == 127i8)
+    assert(integer.u64.max == 18446744073709551615u64 and integer.i64.min == -9223372036854775808i64)
+    assert(integer.dynamic.min == -9223372036854775808int and integer.dynamic.max == 9223372036854775807int)
+    assert(not integer.isbig(integer.dynamic.max) and integer.isbig(integer.dynamic.max + 1int))
+    assert(tostring(integer.u16) == "IntegerMode<u16>" and tostring(integer.dynamic) == "IntegerMode<int>")
+    assert(typeof(integer.u8) == "integermode" and class.isinstance(integer.u8, integer.Mode))
+    assert(integer.mode(5u8) == integer.u8 and integer.mode(100000000000000000000int) == integer.dynamic)
+    assert(integer.isbig(100000000000000000000int) and not integer.isbig(5int) and not integer.isbig(5u8))
+    local suffixes = { bundle.unpack(integer.suffixes) }
+    assert(#suffixes == 9 and suffixes[1] == "int" and suffixes[2] == "u8" and suffixes[9] == "i64")
+end
+
+-- casting integers between modes is checked
+do
+    assert(integer.cast(7int, integer.i8) == 7i8 and integer.cast(255u8, integer.i64) == 255i64)
+    assert(integer.cast(18446744073709551615u64) == 18446744073709551615int)
+    assert(integer.cast(-1i8, integer.dynamic) == -1int and integer.cast(5u8, integer.u8) == 5u8)
+    assert(integer.cast(100000000000000000000int - 99999999999999999999int, integer.u8) == 1u8)
+    assert(integer.u16(300int) == 300u16 and integer.dynamic(5u8) == 5int)
+
+    local err = raised(function()
+        integer.cast(300int, integer.u8)
+    end)
+    assert(class.isinstance(err, Error.Overflow) and err.context.value == 300int and err.info == integer.u8)
+    assert(tostring(err) == "300 is too large for u8")
+    -- `pcall` gets the message, with the position of the code that called the library
+    local ok, message = pcall(function()
+        integer.cast(300int, integer.u8)
+    end)
+    assert(not ok and string.find(message, "^[^:]*:%d+: 300 is too large for u8$"))
+    err = raised(function()
+        integer.cast(-1int, integer.u64)
+    end)
+    assert(class.isinstance(err, Error.Underflow) and tostring(err) == "-1 is too small for u64")
+    assert(raisesvariant(function()
+        integer.i64(18446744073709551615u64)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        integer.u64(100000000000000000000int)
+    end, Error.Overflow))
+end
+
+-- casting numbers
+do
+    assert(integer.cast(14, integer.u8) == 14u8 and integer.cast(-5) == -5int and integer.i32(-2147483648) == -2147483648i32)
+    assert(integer.cast(2 ^ 70) == 1180591620717411303424int and integer.cast(-(2 ^ 64)) == -18446744073709551616int)
+    assert(integer.u64(2 ^ 63) == 9223372036854775808u64)
+
+    local err = raised(function()
+        integer.cast(1.5, integer.u8)
+    end)
+    assert(class.isinstance(err, Error.UnexpectedFloat) and err.context.value == 1.5)
+    assert(tostring(err) == "expected argument #1 to be a whole number, but got a non-whole number: 1.5")
+    assert(raisesvariant(function()
+        integer.u8(256)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        integer.u8(-1)
+    end, Error.Underflow))
+    assert(raisesvariant(function()
+        integer.i64(math.huge)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        integer.cast(-math.huge)
+    end, Error.Underflow))
+    assert(raisesvariant(function()
+        integer.cast(0 / 0)
+    end, Error.InvalidArgument))
+end
+
+-- casting strings
+do
+    assert(integer.cast("100", integer.u64) == 100u64 and integer.cast("-42") == -42int)
+    assert(integer.cast("0xff", integer.u8) == 255u8 and integer.cast("0b1010") == 10int and integer.cast("0o17") == 15int)
+    assert(integer.cast("1_000_000") == 1000000int and integer.cast("255u8") == 255u8)
+    assert(integer.cast("100u8", integer.u64) == 100u64 and integer.cast("-5i16") == -5i16)
+    assert(integer.cast("340282366920938463463374607431768211456") == 340282366920938463463374607431768211456int)
+    assert(integer.cast("-340282366920938463463374607431768211456") == -340282366920938463463374607431768211456int)
+
+    -- the suffix's mode is checked first, so the error names it
+    local err = raised(function()
+        integer.cast("1412u8", integer.u64)
+    end)
+    assert(class.isinstance(err, Error.Overflow) and err.context.value == 1412int and err.info == integer.u8)
+
+    for _, text in { "", "abc", "12abc", "1.5", "- 5", "_1", "1_", "0x", "u8", "0xfffffffffffffffff" } do
+        local failed = raised(function()
+            integer.cast(text)
+        end)
+        assert(class.isinstance(failed, Error.CannotBeParsed) and failed.context.value == text, text)
+    end
+    assert(tostring(raised(function()
+        integer.cast("abc")
+    end)) == `couldn't parse "abc": expected an integer such as 42, -7, 0xff or 255u8`)
+end
+
+-- __tointeger converts a value, and its integer is converted to the mode
+class BoundedInteger(private inner: integer)
+    public function __tointeger(self, mode: integer.Mode): integer
+        return self.inner
+    end
+end
+
+do
+    assert(integer.cast(BoundedInteger(50u8), integer.u64) == 50u64 and integer.u8(BoundedInteger(50u8)) == 50u8)
+    assert(raisesvariant(function()
+        integer.i8(BoundedInteger(200u8))
+    end, Error.Overflow))
+
+    local seen = nil
+    local snowflake = setmetatable({}, {
+        __tointeger = function(_, mode)
+            seen = mode
+            return 1148720829839826944int
+        end,
+    })
+    assert(integer.u64(snowflake) == 1148720829839826944u64 and seen == integer.u64)
+    local notinteger = raised(function()
+        integer.cast(setmetatable({}, {
+            __tointeger = function()
+                return 5
+            end,
+        }))
+    end)
+    assert(class.isinstance(notinteger, Error.InvalidArgument) and notinteger.context.value == 5)
+    assert(tostring(notinteger) == "invalid argument #1 (__tointeger has to return an integer)")
+    assert(not pcall(integer.cast, {}) and not pcall(integer.cast, true))
+end
+
+-- `try` gives the variant
+do
+    const res = try integer.cast("1412u8", integer.u64)
+    assert(class.isinstance(res, Err) and class.isinstance(res.error, Error.Overflow) and res.error.context.value == 1412int)
+    const parsed = try integer.u8("nope")
+    assert(class.isinstance(parsed.error, Error.CannotBeParsed) and parsed.error.context.value == "nope")
+end
+
+-- integer.tonumber is exact or gives the nearest number
+do
+    assert(integer.tonumber(5int) == Ok(5) and (5u8):tonumber() == Ok(5))
+    assert(integer.tonumber(9007199254740993int) == Err(9007199254740992))
+    assert(integer.tonumber(18446744073709551615u64) == Err(18446744073709551616))
+    local huge = integer.pow(2int, 2000int)
+    assert(integer.tonumber(huge) == Err(math.huge) and integer.tonumber(-huge) == Err(-math.huge))
+end
+
+-- min, max, clamp, abs and signum
+do
+    assert(integer.min(5u8, 3u8, 9u8) == 3u8 and integer.max(5u8, 3u8, 9u8) == 9u8)
+    assert(integer.max(-100000000000000000000int, 7int) == 7int)
+    assert(not pcall(integer.min, 5u8, 3i8))
+    assert((300u16):clamp(0u16, 255u16) == 255u16 and integer.clamp(-5int, 0int, 10int) == 0int)
+    assert(integer.abs(-5i8) == 5i8 and (-100000000000000000000int):abs() == 100000000000000000000int)
+    assert(raisesvariant(function()
+        integer.abs(-128i8)
+    end, Error.Overflow))
+    assert(integer.signum(-5i8) == -1i8 and integer.signum(0u8) == 0u8 and (7u64):signum() == 1u64)
+end
+
+-- saturating and checked arithmetic
+do
+    const added = integer.sadd(100u8, 250u8)
+    assert(added == 255u8 and added:ssub(250u8):ssub(100u8) == 0u8)
+    assert(integer.smul(100i8, -100i8) == -128i8 and integer.ssub(-100i8, 100i8) == -128i8)
+    assert(integer.smul(9223372036854775807i64, 2i64) == 9223372036854775807i64)
+    assert(integer.sadd(18446744073709551615u64, 1u64) == 18446744073709551615u64)
+    assert(integer.cadd(1u8, 2u8) == 3u8 and integer.cmul(-3i8, 40i8) == -120i8)
+
+    local err = raised(function()
+        integer.cadd(250u8, 10u8)
+    end)
+    assert(class.isinstance(err, Error.Overflow) and err.context.value == 260int and err.info == integer.u8)
+    err = raised(function()
+        integer.csub(1u8, 2u8)
+    end)
+    assert(class.isinstance(err, Error.Underflow) and err.context.value == -1int)
+    assert(raisesvariant(function()
+        integer.cmul(9223372036854775807i64, -2i64)
+    end, Error.Underflow))
+
+    assert(integer.cdiv(7i8, -2i8) == -3i8 and integer.cdiv(7int, 2int) == 3int)
+    err = raised(function()
+        integer.cdiv(-128i8, -1i8)
+    end)
+    assert(class.isinstance(err, Error.Overflow) and err.context.value == 128int)
+    assert(raisesvariant(function()
+        integer.cdiv(1u8, 0u8)
+    end, Error.DivisionByZero))
+
+    -- on `int` they're the plain operators, which never overflow
+    assert(integer.sadd(9223372036854775807int, 1int) == 9223372036854775808int)
+end
+
+-- powers, roots and logarithms
+do
+    assert(integer.pow(2int, 100int) == 1267650600228229401496703205376int)
+    assert(integer.pow(4u8, 4u8) == 0u8 and integer.pow(3u8, 5int) == 243u8 and integer.pow(0u8, 0u8) == 1u8)
+    assert(integer.pow(-2i8, 7u8) == -128i8 and integer.pow(-3int, 3int) == -27int)
+    assert(integer.spow(4u8, 4u8) == 255u8 and integer.spow(-2i8, 9int) == -128i8 and integer.spow(-2i8, 8int) == 127i8)
+    assert(integer.cpow(2u8, 7u8) == 128u8 and integer.cpow(-1i64, 100000000000000000000int) == 1i64)
+    local err = raised(function()
+        integer.cpow(2u8, 8u8)
+    end)
+    assert(class.isinstance(err, Error.Overflow) and err.context == nil and tostring(err) == "the result is too large for u8")
+    assert(raisesvariant(function()
+        integer.cpow(-2i8, 9u8)
+    end, Error.Underflow))
+    assert(raisesvariant(function()
+        integer.pow(2int, -1int)
+    end, Error.InvalidArgument))
+
+    assert(integer.sqrt(1000000int) == 1000int and (1000001u32):sqrt() == 1000u32 and integer.sqrt(0u8) == 0u8)
+    assert(integer.sqrt(18446744073709551615u64) == 4294967295u64)
+    assert(integer.sqrt(integer.pow(10int, 40int)) == integer.pow(10int, 20int))
+    assert(integer.sqrt(integer.pow(10int, 40int) - 1int) == integer.pow(10int, 20int) - 1int)
+    assert(raisesvariant(function()
+        integer.sqrt(-1int)
+    end, Error.InvalidArgument))
+
+    assert((12345u32):log10() + 1u32 == 5u32 and integer.log10(1i8) == 0i8 and integer.log10(integer.pow(10int, 30int)) == 30int)
+    assert(integer.log2(1u8) == 0u8 and integer.log2(255u8) == 7u8 and integer.log2(1267650600228229401496703205376int) == 100int)
+    assert(raisesvariant(function()
+        integer.log2(0u8)
+    end, Error.InvalidArgument))
+end
+
+-- bitwise operations
+do
+    const flags = integer.bor(0b0001_u8, 0b0100_u8)
+    assert(flags == 0b0101_u8 and integer.band(flags, integer.bnot(0b0001_u8)) == 0b0100_u8)
+    assert(integer.bxor(0xff_u8, 0x0f_u8, 0x01_u8) == 0xf1_u8 and integer.bnot(0i8) == -1i8 and integer.bnot(5int) == -6int)
+    assert(integer.band(-1i16, 0x7fff_i16) == 0x7fff_i16)
+
+    -- a dynamically-sized integer acts as if it had infinitely many sign bits
+    const big = integer.pow(2int, 100int)
+    assert(integer.band(big + 5int, 7int) == 5int and integer.bor(big, 1int) == big + 1int)
+    assert(integer.band(-1int, big) == big and integer.bxor(-1int, big) == -big - 1int)
+    assert(integer.band(-big, -1int) == -big and integer.bor(-big, big - 1int) == -1int)
+    assert(integer.bnot(big) == -big - 1int)
+    assert((0b1100_u8):btest(0b0100_u8) and not integer.btest(0b1100_u8, 0b0011_u8))
+end
+
+-- shifts and rotations
+do
+    assert(integer.lshift(1u8, 7u8) == 128u8 and integer.lshift(1u8, 8u8) == 0u8 and integer.lshift(255u8, 4int) == 240u8)
+    assert(integer.rshift(-128i8, 1u8) == -64i8 and integer.rshift(128u8, 7u8) == 1u8 and integer.rshift(-1i8, 100int) == -1i8)
+    assert(integer.rshift(5u64, 64int) == 0u64)
+    assert(integer.lshift(1int, 100int) == integer.pow(2int, 100int) and integer.rshift(-5int, 1int) == -3int)
+    assert(integer.rshift(integer.pow(2int, 100int), 98int) == 4int and integer.rshift(-integer.pow(2int, 100int), 200int) == -1int)
+    assert(raisesvariant(function()
+        integer.lshift(1u8, -1i8)
+    end, Error.InvalidArgument))
+
+    assert(integer.lrotate(0b1000_0001_u8, 9int) == 0b0000_0011_u8 and integer.rrotate(0b0000_0011_u8, 1u8) == 0b1000_0001_u8)
+    assert(integer.lrotate(-128i8, 1u8) == 1i8 and integer.rrotate(1u64, 1u64) == 9223372036854775808u64)
+    assert(integer.lrotate(1u8, 100000000000000000001int) == 2u8)
+    assert(raisesvariant(function()
+        integer.lrotate(1int, 1int)
+    end, Error.InvalidArgument))
+end
+
+-- counting bits
+do
+    assert(integer.popcount(-1i8) == 8i8 and integer.countlz(-1i8) == 0i8 and integer.countlz(1u32) == 31u32)
+    assert(integer.countlz(0u8) == 8u8 and integer.countrz(0u8) == 8u8 and integer.countrz(8u16) == 3u16)
+    assert(integer.countrz(-8int) == 3int and integer.countrz(integer.pow(2int, 100int)) == 100int)
+    assert(integer.popcount(255int) == 8int and integer.popcount(integer.pow(2int, 100int) - 1int) == 100int)
+    assert(raisesvariant(function()
+        integer.countlz(5int)
+    end, Error.InvalidArgument))
+    assert(raisesvariant(function()
+        integer.countrz(0int)
+    end, Error.InvalidArgument))
+    assert(raisesvariant(function()
+        integer.popcount(-1int)
+    end, Error.InvalidArgument))
+end
+
+-- bit fields and byte order
+do
+    const rgba = 0xffa500ff_u32
+    assert(rgba:extract(16int, 8int) == 0xa5_u32 and rgba:extract(0u8) == 1u32)
+    assert(rgba:replace(0x80_u32, 0int, 8int) == 0xffa50080_u32)
+    assert(rgba:btest(0xff_u32) and rgba:bswap() == 0xff00a5ff_u32)
+    assert(integer.bswap(0x1234_u16) == 0x3412_u16 and integer.bswap(5u8) == 5u8 and integer.bswap(1i32) == 16777216i32)
+    assert(integer.extract(-1int, 100int, 8int) == 255int and integer.extract(integer.pow(2int, 100int), 100int) == 1int)
+    assert(integer.replace(0int, 0xff_int, 100int, 4int) == integer.lshift(15int, 100int))
+    assert(integer.replace(-1int, 0int, 0int, 8int) == -256int)
+    assert(raisesvariant(function()
+        integer.extract(1u8, 4int, 5int)
+    end, Error.InvalidArgument))
+    assert(raisesvariant(function()
+        integer.extract(1u8, 0int, 0int)
+    end, Error.InvalidArgument))
+    assert(raisesvariant(function()
+        integer.bswap(1int)
+    end, Error.InvalidArgument))
+end
+
+-- buffers read and write integers little-endian at their width
+do
+    const data = buffer.create(16)
+    buffer.writeinteger(data, 0, 0x0102030405060708_u64)
+    assert(buffer.readu8(data, 0) == 8 and buffer.readu8(data, 7) == 1)
+    assert(buffer.readinteger(data, 0, integer.u64) == 0x0102030405060708_u64)
+    buffer.writeinteger(data, 8, -2i16)
+    assert(buffer.readinteger(data, 8, integer.i16) == -2i16 and buffer.readinteger(data, 8, integer.u16) == 65534u16)
+    buffer.writeinteger(data, 8, 18446744073709551615u64 // 2u64 + 1u64)
+    assert(buffer.readinteger(data, 8, integer.i64) == -9223372036854775808i64)
+    assert(not pcall(buffer.writeinteger, data, 0, 5int))
+    assert(not pcall(buffer.readinteger, data, 0, integer.dynamic))
+    assert(not pcall(buffer.readinteger, data, 12, integer.u64))
+    assert(not pcall(buffer.writeinteger, data, 15, 1u16))
+end
+
+-- Vec and VecDeque hold integers of one mode, and convert bytes to and from strings
+do
+    const Vec = collections.Vec
+    const bytes = Vec.from("héllo")
+    assert(#bytes == 6 and bytes:at(1) == 104u8 and typeof(bytes:at(2)) == "u8")
+    bytes:push(0x21_u8)
+    assert(bytes:tostring() == "héllo!" and Vec.from(""):tostring() == "")
+    assert(Vec.from(buffer.fromstring("ab")):tostring() == "ab")
+    assert(collections.VecDeque.from("bc"):tostring() == "bc")
+
+    -- pushing another mode raises, in a loop native code compiles too
+    local function pushall(v, values)
+        for _, value in values do
+            v:push(value)
+        end
+    end
+    for _ = 1, 3 do
+        assert(not pcall(pushall, Vec.from("x"), { 1u8, 2i8 }))
+    end
+    assert(not pcall(function()
+        return Vec.from({ 1, 2 }):tostring()
+    end))
+
+    -- an int Vec holds inline integers and bigints alike
+    const ints = Vec.from({ 1int, 100000000000000000000int })
+    ints:push(5int)
+    assert(#ints == 3 and ints:at(2) == 100000000000000000000int)
+end
+
+-- Vec and VecDeque store every sized mode unboxed, and give back integers of the element mode
+do
+    const Vec = collections.Vec
+    const VecDeque = collections.VecDeque
+
+    local function checkmode(low, high, other)
+        const mode = integer.mode(low)
+        const v = Vec(low)
+        for _ = 1, 3 do
+            v:push(high)
+            v:push(low)
+        end
+        assert(#v == 7 and v:at(1) == low and v:at(2) == high and v:get(7) == low and v:get(8) == nil)
+        assert(integer.mode(v:at(2)) == mode)
+        v:set(1, high)
+        assert(v:at(1) == high)
+        v:insert(2, low)
+        assert(#v == 8 and v:at(2) == low and v:at(3) == high)
+        assert(v:remove(2) == low and #v == 7 and v:at(2) == high)
+        assert(v:pop() == low and #v == 6)
+
+        local seen = 0
+        for i, value in v do
+            assert(value == (if i % 2 == 0 or i == 1 then high else low))
+            seen += 1
+        end
+        assert(seen == 6)
+
+        assert(not pcall(function()
+            v:push(other)
+        end))
+        assert(not pcall(function()
+            v:set(1, other)
+        end))
+        v:clear()
+        assert(#v == 0 and v:pop() == nil)
+        v:push(high)
+        assert(v:at(1) == high)
+
+        -- a ring that wraps around the end of its block while it grows
+        const dq = VecDeque()
+        for _ = 1, 10 do
+            dq:pushfront(low)
+            dq:pushback(high)
+        end
+        assert(#dq == 20 and dq:front() == low and dq:back() == high)
+        assert(dq:popfront() == low and dq:popback() == high and #dq == 18)
+        dq:set(1, high)
+        assert(dq:at(1) == high and dq:get(18) == high)
+        dq:prepend(VecDeque(low, low))
+        dq:extend(VecDeque(high))
+        assert(#dq == 21 and dq:at(1) == low and dq:at(21) == high)
+        local count = 0
+        for _, value in dq do
+            assert(integer.mode(value) == mode)
+            count += 1
+        end
+        assert(count == 21)
+    end
+
+    for _ = 1, 3 do
+        checkmode(0u8, 255u8, 1i8)
+        checkmode(-128i8, 127i8, 1u8)
+        checkmode(0u16, 65535u16, 1u8)
+        checkmode(-32768i16, 32767i16, 1i32)
+        checkmode(0u32, 4294967295u32, 1i32)
+        checkmode(-2147483648i32, 2147483647i32, 1u32)
+        checkmode(0u64, 18446744073709551615u64, 1i64)
+        checkmode(-9223372036854775808i64, 9223372036854775807i64, 1int)
+    end
+
+    -- tostring copies the bytes of a ring that wraps
+    const ring = VecDeque.from("cd")
+    ring:pushfront(0x62_u8)
+    ring:pushfront(0x61_u8)
+    ring:pushback(0x65_u8)
+    assert(ring:tostring() == "abcde")
+
+    -- a million bytes take about a megabyte, where a table of them takes 16
+    const text = string.rep("x", 1000000)
+    collectgarbage()
+    const before = collectgarbage("count")
+    const big = Vec.from(text)
+    const used = collectgarbage("count") - before
+    assert(used < 1100, `a Vec of a million u8 integers used {used} KB`)
+    big:set(1000000, 0x79_u8)
+    collectgarbage()
+    assert(big:at(1) == 0x78_u8 and big:at(1000000) == 0x79_u8)
+end
+
+-- `v:buffer()` is a frozen buffer over a container's bytes without a copy. The container stays usable: its next
+-- change copies the bytes first, so the buffer keeps what it showed.
+do
+    const Vec = collections.Vec
+    const VecDeque = collections.VecDeque
+
+    const bytes = Vec.from("abc")
+    const view = bytes:buffer()
+    assert(buffer.tostring(view) == "abc")
+    assert(not pcall(buffer.writeu8, view, 0, 1))
+
+    -- every kind of change leaves the view alone, natively compiled pushes included
+    local function pushall(v, values)
+        for _, value in values do
+            v:push(value)
+        end
+    end
+    pushall(bytes, { 0x64_u8 })
+    bytes:set(1, 0x7a_u8)
+    assert(buffer.tostring(view) == "abc" and bytes:tostring() == "zbcd")
+    const second = bytes:buffer()
+    bytes:insert(1, 0x21_u8)
+    bytes:remove(2)
+    bytes:clear()
+    assert(buffer.tostring(view) == "abc" and buffer.tostring(second) == "zbcd" and #bytes == 0)
+
+    -- wider modes show their little-endian bytes
+    const words = Vec(0x0102_u16, 0x0304_u16)
+    const wordview = words:buffer()
+    assert(buffer.len(wordview) == 4 and buffer.readu16(wordview, 0) == 0x0102 and buffer.readu8(wordview, 2) == 0x04)
+
+    -- a ring that wraps around its block's end becomes one run first
+    const ring = VecDeque.from("cd")
+    ring:pushfront(0x62_u8)
+    ring:pushfront(0x61_u8)
+    assert(buffer.tostring(ring:buffer()) == "abcd")
+    ring:popfront()
+    assert(buffer.tostring(ring:buffer()) == "bcd")
+
+    -- views outlive their container, and an empty container gives an empty frozen buffer
+    local orphan = Vec.from("kept"):buffer()
+    collectgarbage()
+    assert(buffer.tostring(orphan) == "kept")
+    orphan = nil
+    collectgarbage()
+    assert(buffer.len(Vec():buffer()) == 0 and not pcall(buffer.writeu8, Vec():buffer(), 0, 1))
+
+    -- a container of `int`, which can hold bigints, has no bytes to show
+    assert(not pcall(function()
+        return Vec({}):buffer()
+    end))
+    assert(not pcall(function()
+        return Vec(1int):buffer()
+    end))
+end
+
+-- methods are the library functions with the integer first
+do
+    const size = 4096u64
+    assert(size:cast(integer.u32) == 4096u32 and size:cast(integer.dynamic) == 4096int)
+    assert(not pcall(function()
+        return (size :: any):cast()
+    end))
+    assert((0b0001_u8):bor(0b0100_u8) == 0b0101_u8 and (1int):lshift(3int) == 8int)
+    assert((100000000000000000000int):sqrt() == 10000000000int)
+    assert((5u8).min == nil and (5u8).mode == nil)
+end
+
+-- the bit functions and methods run as builtins, inline in native code, and give what the library functions give
+do
+    local library = {}
+    for name, fn in integer do
+        library[name] = fn
+    end
+
+    local function edges(mode)
+        if mode == integer.dynamic then
+            return { 0int, 1int, -1int, -8int, 123456789int, 9223372036854775807int, -9223372036854775808int, 100000000000000000000int }
+        end
+        local values = { mode(0), mode(1), mode(5), mode.max, mode.min, mode.max // mode(3) }
+        if mode.min < mode(0) then
+            table.insert(values, mode(-1))
+            table.insert(values, mode(-6))
+        end
+        return values
+    end
+
+    local function same(builtin, fn, ...)
+        local builtinok, builtinresult = pcall(builtin)
+        local libraryok, libraryresult = pcall(fn, ...)
+        assert(builtinok == libraryok)
+        assert(not builtinok or (builtinresult == libraryresult and typeof(builtinresult) == typeof(libraryresult)))
+    end
+
+    const modes = { integer.i8, integer.u8, integer.i16, integer.u16, integer.i32, integer.u32, integer.i64, integer.u64, integer.dynamic }
+    const counts = { 0u8, 1u8, 7u8, 8u8, 16u8, 31u8, 32u8, 63u8, 64u8, 200u8, -1i8 }
+    for _ = 1, 3 do
+        for _, mode in modes do
+            const values = edges(mode)
+            for _, a in values do
+                for _, b in values do
+                    same(function() return integer.band(a, b) end, library.band, a, b)
+                    same(function() return a:bor(b) end, library.bor, a, b)
+                    same(function() return integer.bxor(a, b) end, library.bxor, a, b)
+                    same(function() return a:btest(b) end, library.btest, a, b)
+                end
+                same(function() return a:bnot() end, library.bnot, a)
+                same(function() return a:countlz() end, library.countlz, a)
+                same(function() return integer.countrz(a) end, library.countrz, a)
+                same(function() return a:popcount() end, library.popcount, a)
+                same(function() return a:bswap() end, library.bswap, a)
+                for _, n in counts do
+                    same(function() return a:lshift(n) end, library.lshift, a, n)
+                    same(function() return integer.rshift(a, n) end, library.rshift, a, n)
+                    same(function() return a:lrotate(n) end, library.lrotate, a, n)
+                    same(function() return a:rrotate(n) end, library.rrotate, a, n)
+                    same(function() return integer.extract(a, n, 3u8) end, library.extract, a, n, 3u8)
+                end
+            end
+        end
+    end
+
+    -- a constant count, and a result moved into a local in a loop, give what the library functions give
+    local x = 2463534242u32
+    local expected = 2463534242u32
+    for _ = 1, 100 do
+        x = integer.bxor(x, integer.lshift(x, 13u8))
+        x = integer.bxor(x, integer.rshift(x, 17u8))
+        x = integer.bxor(x, integer.lshift(x, 5u8))
+        expected = library.bxor(expected, library.lshift(expected, 13u8))
+        expected = library.bxor(expected, library.rshift(expected, 17u8))
+        expected = library.bxor(expected, library.lshift(expected, 5u8))
+    end
+    assert(x == expected and x ~= 2463534242u32)
+end
+
+-- `Vec.of` and `presized` take an integer mode, and `find` compares integers of the mode
+do
+    const bytes = collections.Vec.of(integer.u8)
+    bytes:push(3u8)
+    bytes:push(200u8)
+    assert(bytes:find(200u8) == 2 and bytes:find(3u8) == 1)
+    const ok, message = pcall(bytes.push, bytes, 1u16)
+    assert(not ok and string.find(tostring(message), "expected 'value' to be a u8 integer, but got a u16 integer", 1, true))
+
+    const wide = collections.Vec.of(integer.i64)
+    wide:push(5i64)
+    wide:push(-7i64)
+    assert(wide:find(-7i64) == 2 and wide:find(9i64) == nil)
+
+    const words = collections.VecDeque.presized(4, nil, integer.u32)
+    words:pushback(9u32)
+    assert(#words == 1 and words:find(9u32) == 1)
+
+    const filled = collections.Vec.presized(3, 7u16)
+    assert(filled:concat(",") == "7,7,7" and buffer.len(filled:buffer()) == 6)
+end
+
+-- A bit method on a local that is proven to hold an integer returns one value, so a call nested in its arguments
+-- passes exactly one. The proof comes from the local's declaration and writes, a `type` test or an `assert`.
+do
+    local function always(n)
+        local x = 2463534242u32
+        for _ = 1, n do
+            x = x:bxor(x:lshift(13u8))
+            x = x:bxor(x:rshift(17u8))
+            x = x:bxor(x:lshift(5u8))
+        end
+        return x
+    end
+
+    local function guarded(x, n)
+        if type(x) == "integer" then
+            for _ = 1, n do
+                x = x:bxor(x:lshift(13u8)):bnot():bnot()
+            end
+        end
+        return x
+    end
+
+    local function asserted(x, n)
+        assert(type(x) == "integer")
+        for _ = 1, n do
+            x = x:bxor(x:lshift(13u8))
+        end
+        return x
+    end
+
+    local function reference(n)
+        local x = 2463534242
+        for _ = 1, n do
+            x = bit32.bxor(x, bit32.lshift(x, 13))
+            x = bit32.bxor(x, bit32.rshift(x, 17))
+            x = bit32.bxor(x, bit32.lshift(x, 5))
+        end
+        return x
+    end
+
+    assert(always(1000) == integer.u32(reference(1000)))
+    assert(guarded(7u64, 50) == asserted(7u64, 50))
+    assert(guarded("text", 50) == "text")
+
+    -- a table with the same method names returns as many values as it likes, and none of these locals is proven
+    const many = {
+        lshift = function(_, n)
+            return n, n
+        end,
+        bxor = function(_, ...)
+            return select("#", ...)
+        end,
+    }
+
+    local function rewritten(x)
+        if type(x) == "integer" then
+            x = many
+            return x:bxor(x:lshift(1))
+        end
+        return 0
+    end
+
+    local function reassigned()
+        local y = 1u8
+        y = many
+        return y:bxor(y:lshift(1))
+    end
+
+    local function concatenated()
+        local z = 1u8
+        if z == 2u8 then
+            z ..= "never"
+        end
+        return many:bxor(many:lshift(1)), z
+    end
+
+    assert(rewritten(3u8) == 2)
+    assert(reassigned() == 2)
+    assert(concatenated() == 2)
+end
+
+
+-- an integer's mode that native code loaded and then spilled comes back from `extra`, not from the integer's value
+do
+    local function spilled(a)
+        local x = a:band(a)
+        local y = a:bnot()
+        local t = typeof(a)
+        local z = y:bnot()
+        return z, t, x
+    end
+
+    for _ = 1, 3 do
+        local z, t = spilled(4294967297u64)
+        assert(z == 4294967297u64 and typeof(z) == "u64" and t == "u64")
+    end
+end
+
+-- a u64 rotation count past INT64_MAX rotates by its remainder in the fastcall as in the library
+do
+    local count = 9223372036854775808u64
+    assert(integer.lrotate(1u8, count) == 1u8 and (1u8):lrotate(count) == 1u8 and integer.rrotate(1u8, count) == 1u8)
+    assert(integer.lrotate(1u8, count) == select(2, pcall(integer.lrotate, 1u8, count)))
+end
+
+-- sorting 64-bit integers without a comparator raises like the other integer widths, since only numbers and strings sort
+do
+    local ok = pcall(function()
+        collections.Vec(0x41414141i64, 0x42424242i64, 3i64):sort()
+        return true
+    end)
+    assert(not ok)
+    ok = pcall(function()
+        collections.Vec(3u64, 1u64):sort()
+        return true
+    end)
+    assert(not ok)
+end
+
+-- containers of sized integers are unboxed, and sum, min, max, count, find and the needle methods read their slots
+-- directly. A sum is an exact `int`; min and max keep the element mode.
+do
+    local Vec, VecDeque = collections.Vec, collections.VecDeque
+
+    local bytes = Vec.from("fLaC\0\0\0\34" .. string.rep("\255", 300) .. "LYRICS=hi")
+    assert(bytes:startswith(Vec.from("fLaC")) and bytes:find(Vec.from("LYRICS=")) == 309)
+    assert(bytes:count(255u8) == 300 and bytes:contains(34u8) and not bytes:contains(1u8))
+    local total = bytes:sum()
+    assert(typeof(total) == "int" and total == integer.dynamic(102 + 76 + 97 + 67 + 34 + 300 * 255 + 76 + 89 + 82 + 73 + 67 + 83 + 61 + 104 + 105))
+    assert(bytes:max() == 255u8 and integer.mode(bytes:max()) == integer.u8 and bytes:min() == 0u8)
+    assert(bytes:sum(1, 4) == integer.dynamic(102 + 76 + 97 + 67) and bytes:max(1, 4) == 102u8)
+
+    local signed = Vec.of(integer.i16, -300i16, 5i16, 7i16, -300i16)
+    assert(signed:sum() == integer.dynamic(-588) and signed:min() == -300i16 and signed:max() == 7i16 and signed:count(-300i16) == 2)
+    assert(signed:find(Vec.of(integer.i16, 5i16, 7i16)) == 2)
+
+    local wide = Vec.of(integer.u32, 4000000000u32, 4000000000u32)
+    assert(wide:sum() == integer.dynamic(8000000000) and wide:max() == 4000000000u32)
+
+    -- 64-bit sums past 64 bits become bigints, and signed halves carry their sign
+    local huge = Vec.of(integer.u64, 18446744073709551615u64, 18446744073709551615u64, 1u64)
+    assert(huge:sum() == integer.dynamic("36893488147419103231"))
+    assert(huge:max() == 18446744073709551615u64 and huge:min() == 1u64)
+    local mixed = Vec.of(integer.i64, -9223372036854775807i64, -9223372036854775807i64, 5i64)
+    assert(mixed:sum() == integer.dynamic("-18446744073709551609") and mixed:min() == -9223372036854775807i64)
+    assert(Vec.of(integer.i64, -1i64, 2i64):sum() == integer.dynamic(1))
+
+    -- a ring whose entries wrap around its block's end
+    local ring = VecDeque.of(integer.u8)
+    for i = 1, 6 do
+        ring:pushback(integer.u8(i))
+    end
+    for _ = 1, 3 do
+        ring:popfront()
+    end
+    for i = 7, 10 do
+        ring:pushback(integer.u8(i))
+    end
+    assert(ring:sum() == integer.dynamic(4 + 5 + 6 + 7 + 8 + 9 + 10) and ring:max() == 10u8 and ring:find(9u8) == 6)
+    assert(ring:count(Vec.of(integer.u8, 4u8):at(1)) == 1 and ring:find(VecDeque.of(integer.u8, 9u8, 10u8)) == 6)
+
+    assert(Vec.of(integer.u8):sum() == integer.dynamic(0))
+    assert(not pcall(function()
+        return Vec.of(integer.u8):max()
+    end))
+end
+
+-- needles of sized integers and strings are found by their bytes, at entry boundaries only, whatever the first entry is
+do
+    local Vec, VecDeque = collections.Vec, collections.VecDeque
+
+    -- a needle starting with a byte the data is full of
+    local padded = Vec.from(string.rep("\0", 5000) .. "\0\0\0\1tag")
+    assert(padded:find(Vec.from("\0\0\0\1")) == 5001 and padded:count(Vec.from("\0\0")) == 2501)
+    assert(padded:endswith(Vec.from("tag")) and not padded:startswith(Vec.from("\1")))
+
+    -- 0x0201 is in the bytes of 0x01__ 0x__02 entries, but at no entry boundary
+    local words = Vec.of(integer.u16, 0x0100u16, 0x0002u16, 0x0201u16)
+    assert(words:find(Vec.of(integer.u16, 0x0201u16)) == 3 and words:count(Vec.of(integer.u16, 0x0201u16)) == 1)
+    assert(Vec.of(integer.u16, 0x0100u16, 0x0002u16):find(Vec.of(integer.u16, 0x0201u16)) == nil)
+    assert(words:equals(Vec.of(integer.u16, 0x0100u16, 0x0002u16, 0x0201u16)) and not words:equals(Vec.of(integer.u16, 0x0100u16)))
+
+    local wide = Vec.of(integer.i64, -1i64, 7i64, -1i64, 7i64)
+    assert(wide:find(Vec.of(integer.i64, 7i64, -1i64)) == 2 and wide:count(Vec.of(integer.i64, -1i64, 7i64)) == 2)
+
+    local lines = Vec("GET /", "Host: a", "", "body", "")
+    assert(lines:find(Vec("")) == 3 and lines:find(Vec("", "body")) == 3 and lines:count(Vec("")) == 2)
+
+    -- a ring whose bytes wrap around its block's end is turned into one run first
+    local ring = VecDeque.of(integer.u8)
+    for i = 1, 6 do
+        ring:pushback(integer.u8(i))
+    end
+    for _ = 1, 3 do
+        ring:popfront()
+    end
+    for i = 7, 10 do
+        ring:pushback(integer.u8(i))
+    end
+    assert(ring:find(VecDeque.of(integer.u8, 6u8, 7u8, 8u8)) == 3 and ring:startswith(VecDeque.of(integer.u8, 4u8, 5u8)))
+    assert(ring:endswith(VecDeque.of(integer.u8, 9u8, 10u8)) and ring:sum() == integer.dynamic(49))
+end
+
+-- extend and a VecDeque's prepend take a buffer's bytes on a container of u8 integers, or on an empty one
+do
+    const Vec = collections.Vec
+    const VecDeque = collections.VecDeque
+
+    const bytes = Vec.from("ab")
+    bytes:extend(buffer.fromstring("cdé"))
+    assert(bytes:tostring() == "abcdé" and #bytes == 6)
+    bytes:extend(buffer.create(0))
+    assert(#bytes == 6)
+
+    const fresh = Vec()
+    fresh:extend(buffer.fromstring("xy"))
+    assert(fresh:tostring() == "xy" and fresh:at(1) == 120u8)
+    const typed = Vec.of(integer.u8)
+    typed:extend(buffer.fromstring("z"))
+    assert(typed:tostring() == "z")
+
+    -- a buffer viewing the Vec's own bytes reads them as they were
+    const twice = Vec.from("hey")
+    twice:extend(twice:buffer())
+    assert(twice:tostring() == "heyhey")
+
+    -- a ring takes the bytes at either end, wrapping around its block
+    const ring = VecDeque.presized(8, nil, integer.u8)
+    ring:pushback(1u8, 2u8, 3u8, 4u8, 5u8, 6u8)
+    for _ = 1, 5 do
+        ring:popfront()
+    end
+    ring:extend(buffer.fromstring("abcdef"))
+    ring:prepend(buffer.fromstring("XYZ"))
+    assert(ring:tostring() == "XYZ\6abcdef" and #ring == 10)
+    ring:prepend(buffer.fromstring("1234567890"))
+    assert(ring:tostring() == "1234567890XYZ\6abcdef")
+
+    const numbers = Vec(1, 2)
+    const ok, err = pcall(function()
+        numbers:extend(buffer.fromstring("a"))
+        return true
+    end)
+    assert(not ok and string.find(tostring(err), "extend takes a buffer only on a Vec of u8 integers, not one of numbers", 1, true))
+    assert(#numbers == 2)
+end
+
+return "OK"
