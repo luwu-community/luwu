@@ -533,4 +533,24 @@ expectfail("comment that would end early", "can't write a comment that isn't one
     return t
 end)())
 
+-- a write that raises from a nested serialize function writes nothing, so a serialize function that catches the error
+-- keeps writing valid JSON
+class HalfWritten implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+        out:key("half")
+        error("half written")
+    end
+end
+class CatchesNested(public const inner: HalfWritten) implements serialization.Json
+    public function Json.serialize(self, options, out)
+        out:map()
+        out:key("a")
+        assert(not pcall(out.value, out, self.inner))
+        out:value(1)
+        out:close()
+    end
+end
+assert(Json.encode(CatchesNested(HalfWritten())) == '{"a":1}')
+
 return "OK"

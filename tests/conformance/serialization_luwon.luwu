@@ -357,4 +357,49 @@ for _ = 1, 3000 do
 end
 expectfail("tagged depth", "tables nest too deeply to write", Luwon.encode, nested)
 
+-- every read of an object const copies it, and the copies a file makes are limited, so a chain of consts that each
+-- read the one before many times fails instead of using gigabytes
+local arguments = string.rep("x, ", 39) .. "x"
+local chain = { "const a0 = Foo(1)" }
+for i = 1, 6 do
+    table.insert(chain, `const a{i} = Foo({string.gsub(arguments, "x", `a{i - 1}`)})`)
+end
+table.insert(chain, "return a6")
+expectfail("const copies", "The consts a data file reads can't add up to more than", Luwon.decode, table.concat(chain, "\n"))
+
+-- a const keeps the depth of the value it holds, so a chain of consts can't nest past the limit
+local deep = { "const d0 = Foo(1)" }
+for i = 1, 300 do
+    table.insert(deep, `const d{i} = Foo(d{i - 1})`)
+end
+table.insert(deep, "return d300")
+expectfail("const depth", "can't nest more than 200 deep", Luwon.decode, table.concat(deep, "\n"))
+local deeptables = { "const t0 = {}" }
+for i = 1, 300 do
+    table.insert(deeptables, `const t{i} = \{ t{i - 1} }`)
+end
+table.insert(deeptables, "return t300")
+expectfail("const table depth", "can't nest more than 200 deep", Luwon.decode, table.concat(deeptables, "\n"))
+
+-- a write that raises from a nested serialize function writes nothing, so one that catches the error keeps writing
+class HalfWrittenLuwon implements serialization.Luwon
+    public function Luwon.serialize(self, options, out)
+        out:map()
+        out:key("half")
+        error("half written")
+    end
+end
+class CatchesNestedLuwon(public const inner: HalfWrittenLuwon) implements serialization.Luwon
+    public function Luwon.serialize(self, options, out)
+        out:map()
+        out:key("a")
+        assert(not pcall(out.value, out, self.inner))
+        out:value(1)
+        out:close()
+    end
+end
+local caught = Luwon.encode(CatchesNestedLuwon(HalfWrittenLuwon()))
+assert(not string.find(caught, "half", 1, true), caught)
+assert(Luwon.decode(caught, { classes = { CatchesNestedLuwon } }) ~= nil, caught)
+
 return "OK"

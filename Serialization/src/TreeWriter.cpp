@@ -278,6 +278,7 @@ public:
         return streamBeforeValue() && writeFields(idx, running);
     }
 
+
 private:
     lua_State* L;
     WriteOptions options;
@@ -1671,6 +1672,89 @@ private:
         lua_settop(L, top);
         return true;
     }
+
+public:
+    // The writer's state before one write of a serialize function. A serialize function can catch the error a write
+    // raises and keep writing, so a write that fails, or raises from a nested serialize function, puts this state back
+    // instead of leaving its half-written value in the output.
+    class Checkpoint
+    {
+    public:
+        explicit Checkpoint(TreeWriter& writer)
+            : writer(writer)
+            , out(writer.out.size())
+            , open(writer.open.size())
+            , openBundles(writer.openBundles)
+            , openTagged(writer.openTagged.size())
+            , stream(writer.stream.size())
+            , calls(writer.calls.size())
+            , layouts(writer.layouts.size())
+            , itemStarts(writer.itemStarts.size())
+            , frame(writer.stream.empty() ? std::nullopt : std::optional<StreamFrame>(writer.stream.back()))
+            , call(writer.calls.empty() ? std::nullopt : std::optional<Call>(writer.calls.back()))
+            , itemComments(writer.itemComments)
+            , pendingAfter(writer.pendingAfter)
+            , afterItem(writer.afterItem)
+            , declaredTags(writer.declaredTags)
+        {
+        }
+
+        ~Checkpoint()
+        {
+            restore();
+        }
+
+        Checkpoint(const Checkpoint&) = delete;
+        Checkpoint& operator=(const Checkpoint&) = delete;
+
+        // The write succeeded: keep what it wrote
+        void keep()
+        {
+            kept = true;
+        }
+
+        void restore()
+        {
+            if (kept)
+                return;
+            kept = true;
+
+            writer.out.resize(out);
+            writer.open.resize(open);
+            writer.openBundles = openBundles;
+            writer.openTagged.resize(openTagged);
+            writer.stream.resize(stream);
+            writer.calls.resize(calls);
+            writer.layouts.resize(layouts);
+            writer.itemStarts.resize(itemStarts);
+            if (frame)
+                writer.stream.back() = *frame;
+            if (call)
+                writer.calls.back() = *call;
+            writer.itemComments = itemComments;
+            writer.pendingAfter = pendingAfter;
+            writer.afterItem = afterItem;
+            writer.declaredTags = declaredTags;
+        }
+
+    private:
+        TreeWriter& writer;
+        bool kept = false;
+        size_t out;
+        size_t open;
+        size_t openBundles;
+        size_t openTagged;
+        size_t stream;
+        size_t calls;
+        size_t layouts;
+        size_t itemStarts;
+        std::optional<StreamFrame> frame;
+        std::optional<Call> call;
+        int itemComments;
+        std::string pendingAfter;
+        std::string afterItem;
+        std::map<std::string, std::string> declaredTags;
+    };
 };
 
 static bool optionalFlag(lua_State* L, int options, const char* name)
@@ -1706,24 +1790,42 @@ static int writerValue(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
     luaL_checkany(L, 2);
-    if (!writer->streamValue(2))
+    TreeWriter::Checkpoint checkpoint(*writer);
+    bool written = writer->streamValue(2);
+    if (!written)
+    {
+        checkpoint.restore();
         raiseProblem(L, writer);
+    }
+    checkpoint.keep();
     return 0;
 }
 
 static int writerMap(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
-    if (!writer->streamOpen(true))
+    TreeWriter::Checkpoint checkpoint(*writer);
+    bool written = writer->streamOpen(true);
+    if (!written)
+    {
+        checkpoint.restore();
         raiseProblem(L, writer);
+    }
+    checkpoint.keep();
     return 0;
 }
 
 static int writerArray(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
-    if (!writer->streamOpen(false))
+    TreeWriter::Checkpoint checkpoint(*writer);
+    bool written = writer->streamOpen(false);
+    if (!written)
+    {
+        checkpoint.restore();
         raiseProblem(L, writer);
+    }
+    checkpoint.keep();
     return 0;
 }
 
@@ -1731,8 +1833,14 @@ static int writerKey(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
     luaL_checkany(L, 2);
-    if (!writer->streamKey(2))
+    TreeWriter::Checkpoint checkpoint(*writer);
+    bool written = writer->streamKey(2);
+    if (!written)
+    {
+        checkpoint.restore();
         raiseProblem(L, writer);
+    }
+    checkpoint.keep();
     return 0;
 }
 
@@ -1740,16 +1848,28 @@ static int writerEntry(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
     luaL_checkany(L, 2);
-    if (!writer->streamKey(2) || !writer->streamValue(3))
+    TreeWriter::Checkpoint checkpoint(*writer);
+    bool written = writer->streamKey(2) && writer->streamValue(3);
+    if (!written)
+    {
+        checkpoint.restore();
         raiseProblem(L, writer);
+    }
+    checkpoint.keep();
     return 0;
 }
 
 static int writerClose(lua_State* L)
 {
     TreeWriter* writer = checkWriter(L);
-    if (!writer->streamClose())
+    TreeWriter::Checkpoint checkpoint(*writer);
+    bool written = writer->streamClose();
+    if (!written)
+    {
+        checkpoint.restore();
         raiseProblem(L, writer);
+    }
+    checkpoint.keep();
     return 0;
 }
 
@@ -1760,8 +1880,14 @@ int codecSerializeFields(lua_State* L)
     // (self, options, out)
     luaL_checktype(L, 1, LUA_TOBJECT);
     TreeWriter* writer = checkWriter(L, 3);
-    if (!writer->streamFields(1))
+    TreeWriter::Checkpoint checkpoint(*writer);
+    bool written = writer->streamFields(1);
+    if (!written)
+    {
+        checkpoint.restore();
         raiseProblem(L, writer);
+    }
+    checkpoint.keep();
     return 0;
 }
 
@@ -1795,7 +1921,10 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
     if (options.statement)
         writer.out = "return ";
     bool header = !options.comments || writer.writeHeader(lua_absindex(L, valueidx));
-    if (header && writer.writeValue(lua_absindex(L, valueidx)))
+    bool written = header && writer.writeValue(lua_absindex(L, valueidx));
+    // every serialize function's writes are done or rolled back
+    LUAU_ASSERT(!written || (writer.calls.empty() && writer.stream.empty() && writer.open.empty()));
+    if (written)
     {
         if (options.statement)
             writer.out.push_back('\n');
