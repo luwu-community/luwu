@@ -7,11 +7,13 @@
 #include "Luau/JsoncReader.h"
 #include "Luau/Lexer.h"
 #include "Luau/Luwon.h"
+#include "Luau/LuwonSyntax.h"
 #include "Luau/NativeNames.h"
 
 #include <algorithm>
 #include <deque>
 #include <unordered_map>
+#include <unordered_set>
 #include <charconv>
 #include <math.h>
 #include <optional>
@@ -136,6 +138,13 @@ public:
     // Writes the value at `idx`, an absolute index, or sets `problem` and returns false
     bool writeValue(int idx)
     {
+        if (!sharedConsts.empty())
+        {
+            auto shared = sharedConsts.find(lua_topointer(L, idx));
+            if (shared != sharedConsts.end() && !consts[shared->second].writing)
+                return writeConstName(idx, shared->second);
+        }
+
         switch (lua_type(L, idx))
         {
         case LUA_TNIL:
@@ -374,6 +383,278 @@ private:
     // written before the next item of the table holding it starts.
     std::vector<size_t> itemStarts;
 
+
+    // Luwon: a table or object the value holds in more than one place, written once as a const
+    struct SharedConst
+    {
+        // the key the value was first found under, which names the const when it can
+        std::string hint;
+        // `const <name> = ` goes before it once names are chosen
+        std::string text;
+        bool defined = false;
+        bool writing = false;
+    };
+    std::vector<SharedConst> consts;
+    // The index in `consts` of each shared table or object
+    std::unordered_map<const void*, size_t> sharedConsts;
+    // The consts in the order they're defined, each after the consts it uses
+    std::vector<size_t> constOrder;
+    // The names the text calls or reads, which a const can't take
+    std::unordered_set<std::string> takenNames;
+
+    // A const's name is written as kConstMark, its index and kConstMark until names are chosen. Luwon's writer escapes
+    // the byte in strings, and it's never in a name.
+    static constexpr char kConstMark = '\x01';
+
+    // How many places each table or object was found in, and the key it was first found under. The key is a string the
+    // value holds, and counting runs no code that could free it.
+    struct Reach
+    {
+        size_t count = 0;
+        std::string_view hint;
+    };
+
+    // Finds the tables and objects the value at `idx` holds in more than one place and makes each a const. It follows
+    // tables, the fields of objects with the default `serialize` and `serialization.Tagged` arguments, but runs no
+    // class's `serialize`: a value only one of those writes is written in place.
+    void findSharedValues(int idx)
+    {
+        std::unordered_map<const void*, Reach> reached;
+        std::vector<const void*> order;
+        countReferences(idx, "", 0, reached, order);
+        for (const void* identity : order)
+        {
+            const Reach& reach = reached[identity];
+            if (reach.count < 2)
+                continue;
+            sharedConsts[identity] = consts.size();
+            consts.push_back({std::string(reach.hint), "", false, false});
+        }
+    }
+
+    void countReferences(
+        int idx,
+        std::string_view hint,
+        size_t level,
+        std::unordered_map<const void*, Reach>& reached,
+        std::vector<const void*>& order
+    )
+    {
+        int type = lua_type(L, idx);
+        bool shareable = type == LUA_TTABLE || (type == LUA_TOBJECT && (isTagged(idx) || isSequence(idx) || implementsFormat(idx)));
+        if (!shareable)
+            return;
+
+        const void* identity = lua_topointer(L, idx);
+        Reach& reach = reached[identity];
+        if (reach.count++ > 0)
+            return;
+        reach.hint = hint;
+        order.push_back(identity);
+        // the writer reports values nested too deeply
+        if (level >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 6))
+            return;
+
+        int top = lua_gettop(L);
+        if (type == LUA_TTABLE)
+        {
+            for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+            {
+                int valueType = lua_type(L, -1);
+                if (valueType == LUA_TTABLE || valueType == LUA_TOBJECT)
+                {
+                    size_t length = 0;
+                    const char* key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : "";
+                    countReferences(lua_gettop(L), std::string_view(key, length), level + 1, reached, order);
+                }
+                lua_settop(L, top);
+            }
+            return;
+        }
+
+        if (isTagged(idx))
+        {
+            lua_getfield(L, idx, "args");
+            if (lua_istable(L, -1))
+            {
+                int args = lua_gettop(L);
+                for (int i = 1; i <= lua_objlen(L, args); i++)
+                {
+                    lua_rawgeti(L, args, i);
+                    countReferences(lua_gettop(L), "", level + 1, reached, order);
+                    lua_settop(L, args);
+                }
+            }
+            lua_settop(L, top);
+            return;
+        }
+
+        if (!implementsFormat(idx) || lua_isopaque(L, idx))
+            return;
+        pushUpvalue(FormatTrait);
+        lua_getqualified(L, idx, -1, "serialize");
+        bool defaultFields = lua_tocfunction(L, -1) == codecSerializeFields;
+        lua_settop(L, top);
+        if (!defaultFields || !plans->pushPlan(idx))
+            return;
+
+        int plan = lua_gettop(L);
+        int entries = lua_objlen(L, plan) / 2;
+        for (int i = 0; i < entries; i++)
+        {
+            lua_rawgeti(L, plan, 2 * i + 1);
+            int slot = int(lua_tonumber(L, -1));
+            lua_rawgeti(L, plan, 2 * i + 2);
+            size_t length = 0;
+            const char* field = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : "";
+            std::string fieldName(field, length);
+            lua_settop(L, plan);
+            lua_getfieldslot(L, idx, slot);
+            countReferences(lua_gettop(L), fieldName, level + 1, reached, order);
+            lua_settop(L, plan);
+        }
+        lua_settop(L, top);
+    }
+
+    // The name of the class of the object at `idx` with its first letter in lowercase, which names a const of one with no
+    // key: `const point = Point(1, 2)`
+    std::string classHint(int idx)
+    {
+        std::string name;
+        if (isTagged(idx))
+        {
+            lua_getfield(L, idx, "name");
+            if (lua_type(L, -1) == LUA_TSTRING)
+                name = lua_tostring(L, -1);
+            lua_pop(L, 1);
+        }
+        else if (const char* className = lua_getclassname(L, idx))
+        {
+            name = className;
+        }
+
+        name = name.substr(name.find_last_of('.') == std::string::npos ? 0 : name.find_last_of('.') + 1);
+        if (!name.empty())
+            name[0] = char(tolower((unsigned char)name[0]));
+        return name;
+    }
+
+    // Writes the name of the const for the shared value at `idx`, writing the const first if this is its first use
+    bool writeConstName(int idx, size_t index)
+    {
+        if (!consts[index].defined && !defineConst(idx, index))
+            return false;
+
+        out.push_back(kConstMark);
+        out += std::to_string(index);
+        out.push_back(kConstMark);
+        return true;
+    }
+
+    // The text of a const being written, which goes on its own, outside the tables being laid out
+    struct ConstDefinition
+    {
+        TreeWriter& writer;
+        SharedConst& shared;
+        std::string out;
+        std::vector<LuwonLayout> layouts;
+        std::vector<size_t> itemStarts;
+
+        ConstDefinition(TreeWriter& writer, SharedConst& shared)
+            : writer(writer)
+            , shared(shared)
+        {
+            std::swap(out, writer.out);
+            std::swap(layouts, writer.layouts);
+            std::swap(itemStarts, writer.itemStarts);
+            shared.writing = true;
+        }
+
+        ~ConstDefinition()
+        {
+            std::swap(out, writer.out);
+            std::swap(layouts, writer.layouts);
+            std::swap(itemStarts, writer.itemStarts);
+            shared.writing = false;
+        }
+
+        ConstDefinition(const ConstDefinition&) = delete;
+        ConstDefinition& operator=(const ConstDefinition&) = delete;
+    };
+
+    // Writes the shared value at `idx` as the text of its const
+    bool defineConst(int idx, size_t index)
+    {
+        if (consts[index].hint.empty() && lua_type(L, idx) == LUA_TOBJECT)
+            consts[index].hint = classHint(idx);
+
+        std::string text;
+        {
+            ConstDefinition definition(*this, consts[index]);
+            if (!writeValue(idx))
+                return false;
+            text = std::move(out);
+        }
+
+        consts[index].text = std::move(text);
+        consts[index].defined = true;
+        constOrder.push_back(index);
+        return true;
+    }
+
+    // Chooses each const's name: the key it was first found under when that's a name the text doesn't use, and `shared`
+    // otherwise, with a number after it when it's taken
+    std::vector<std::string> nameConsts()
+    {
+        for (const char* name : {"vector", "buffer", "none", "const", "continue", "export", "type", "declare", "class", "trait"})
+            takenNames.insert(name);
+        for (const LuwonBuiltinClass& builtin : luwonBuiltinClasses())
+            takenNames.insert(builtin.library);
+
+        std::vector<std::string> names(consts.size());
+        for (size_t index : constOrder)
+        {
+            const std::string& hint = consts[index].hint;
+            std::string base = isLuwonName(hint) ? hint : "shared";
+            std::string name = base;
+            for (int n = 2; takenNames.count(name); n++)
+                name = base + "_" + std::to_string(n);
+            takenNames.insert(name);
+            names[index] = std::move(name);
+        }
+        return names;
+    }
+
+    // `text` with each const's mark replaced by its name
+    static std::string withConstNames(const std::string& text, const std::vector<std::string>& names)
+    {
+        std::string result;
+        result.reserve(text.size());
+        size_t start = 0;
+        for (size_t mark = text.find(kConstMark); mark != std::string::npos; mark = text.find(kConstMark, start))
+        {
+            size_t end = text.find(kConstMark, mark + 1);
+            LUAU_ASSERT(end != std::string::npos);
+            result.append(text, start, mark - start);
+            result += names[size_t(strtoull(text.c_str() + mark + 1, nullptr, 10))];
+            start = end + 1;
+        }
+        result.append(text, start, std::string::npos);
+        return result;
+    }
+
+    // Puts the const declarations ahead of the `return`, and the consts' names in `out`
+    void writeConstDeclarations()
+    {
+        if (constOrder.empty())
+            return;
+
+        std::vector<std::string> names = nameConsts();
+        std::string declarations;
+        for (size_t index : constOrder)
+            declarations += "const " + names[index] + " = " + withConstNames(consts[index].text, names) + "\n";
+        out = declarations + "\n" + withConstNames(out, names);
+    }
 
     // The writer object serialize functions get, once it's made
     int writerRef = LUA_NOREF;
@@ -1337,6 +1618,7 @@ private:
         if (isLuwonName(std::string_view(tag, length)))
         {
             out.append(tag, length);
+            takenNames.emplace(tag, length);
             return true;
         }
 
@@ -1352,6 +1634,7 @@ private:
                 "'); give one of them a tag with another name"
             );
         out += name;
+        takenNames.insert(name);
         return true;
     }
 
@@ -1696,6 +1979,7 @@ public:
             , pendingAfter(writer.pendingAfter)
             , afterItem(writer.afterItem)
             , declaredTags(writer.declaredTags)
+            , constOrder(writer.constOrder.size())
         {
         }
 
@@ -1735,6 +2019,12 @@ public:
             writer.pendingAfter = pendingAfter;
             writer.afterItem = afterItem;
             writer.declaredTags = declaredTags;
+            for (size_t i = constOrder; i < writer.constOrder.size(); i++)
+            {
+                writer.consts[writer.constOrder[i]].defined = false;
+                writer.consts[writer.constOrder[i]].text.clear();
+            }
+            writer.constOrder.resize(constOrder);
         }
 
     private:
@@ -1754,6 +2044,7 @@ public:
         std::string pendingAfter;
         std::string afterItem;
         std::map<std::string, std::string> declaredTags;
+        size_t constOrder;
     };
 };
 
@@ -1920,6 +2211,8 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
     TreeWriter writer(L, options, optionsidx);
     if (options.statement)
         writer.out = "return ";
+    if (options.syntax == TreeSyntax::Luwon && options.statement && options.consts)
+        writer.findSharedValues(lua_absindex(L, valueidx));
     bool header = !options.comments || writer.writeHeader(lua_absindex(L, valueidx));
     bool written = header && writer.writeValue(lua_absindex(L, valueidx));
     // every serialize function's writes are done or rolled back
@@ -1928,6 +2221,7 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
     {
         if (options.statement)
             writer.out.push_back('\n');
+        writer.writeConstDeclarations();
         if (options.statement && !writer.declaredTags.empty())
             writer.out.insert(0, luwonTagDeclarations(writer.declaredTags));
         result.text = std::move(writer.out);

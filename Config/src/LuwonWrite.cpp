@@ -145,12 +145,16 @@ static std::optional<std::string> commentsUnwritable(const std::optional<LuwonCo
 
 // Why `value` can't be written to a file, if it can't. Comments and constructor names are written as they are. One that
 // ends early adds code, and the file reads back as a different value.
-static std::optional<std::string> unwritable(const LuwonValue& value, std::unordered_set<const LuwonTable*>& visited)
+// `visited` holds the tables and objects checked already, which consts share.
+static std::optional<std::string> unwritable(const LuwonValue& value, std::unordered_set<const void*>& visited)
 {
+    if (value.kind == LuwonValue::Kind::Object && !visited.insert(value.args.get()).second)
+        return std::nullopt;
+
     if (value.kind == LuwonValue::Kind::Object && !isConstructorName(value.bytes))
         return format("can't write a constructor named %s: it must be names joined by '.'", quoteString(value.bytes).c_str());
 
-    for (const LuwonValue& arg : value.args)
+    for (const LuwonValue& arg : value.arguments())
     {
         if (std::optional<std::string> reason = unwritable(arg, visited))
             return reason;
@@ -175,7 +179,7 @@ static std::optional<std::string> unwritable(const LuwonValue& value, std::unord
 
 static std::optional<std::string> unwritable(const LuwonValue& value)
 {
-    std::unordered_set<const LuwonTable*> visited;
+    std::unordered_set<const void*> visited;
     return unwritable(value, visited);
 }
 
@@ -369,11 +373,12 @@ private:
     // A constructor call. One table argument is written `Point { x = 1 }`, the way the default constructor is called.
     std::string writeObject(const LuwonValue& value, const std::string& indent)
     {
-        if (value.args.size() == 1 && value.args[0].kind == LuwonValue::Kind::Table)
-            return value.bytes + " " + write(value.args[0], indent);
+        const std::vector<LuwonValue>& arguments = value.arguments();
+        if (arguments.size() == 1 && arguments[0].kind == LuwonValue::Kind::Table)
+            return value.bytes + " " + write(arguments[0], indent);
 
         std::vector<std::string> args;
-        for (const LuwonValue& arg : value.args)
+        for (const LuwonValue& arg : arguments)
             args.push_back(write(arg, indent));
 
         return value.bytes + "(" + join(args, ", ") + ")";
