@@ -14,7 +14,7 @@
 
 #include <algorithm>
 
-LUAU_FASTFLAG(LuwuLiteralTypes)
+LUAU_FASTFLAG(DebugLuwuLiteralTypes)
 
 namespace Luau
 {
@@ -1516,7 +1516,7 @@ bool containsErrorType(TypeId ty)
 
 bool isLiteralTypeReference(const Scope& scope, const AstTypeReference* ref)
 {
-    if (!FFlag::LuwuLiteralTypes || ref->prefix.has_value() || ref->name != "literal" || !ref->hasParameterList)
+    if (!FFlag::DebugLuwuLiteralTypes || ref->prefix.has_value() || ref->name != "literal" || !ref->hasParameterList)
         return false;
 
     return !scope.lookupType("literal");
