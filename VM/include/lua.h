@@ -575,6 +575,10 @@ LUA_API int lua_ismemberconst(lua_State* L, int idx, const char* membername);
 // if the member doesn't exist. Raises if the value at `idx` isn't a trait, class or object.
 LUA_API int lua_ismemberfinal(lua_State* L, int idx, const char* membername);
 LUA_API const char* lua_getclassname(lua_State* L, int idx);
+// Luwu Native Classes (rfcs/native-classes.md): what `typeof` gives for objects of the class at `idx`, or of the object
+// at `idx`, when it isn't the class's name: a builtin class's (`vec`) or a native class's (`seal.FileSize`). NULL for
+// a class written in Luwu, whose objects' `typeof` is `object`, and for any other value.
+LUA_API const char* lua_getclasstypeof(lua_State* L, int idx);
 // Luwu Classes (rfcs/classes): `class.of` for embedders. Pushes the class of the object at `idx` and returns 1. Returns 0
 // and pushes nothing for any other value, a class included.
 LUA_API int lua_classof(lua_State* L, int idx);
