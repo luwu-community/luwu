@@ -1630,8 +1630,15 @@ private:
                 written.push_back(*c);
         }
 
-        if (!written.empty() && written.back() == 'i')
-            fail(here(), "Luau's 'i' integer suffix isn't allowed in a data file");
+        // Luwu Integers: upstream's `i` and Luwu's `int`, `u8` and the other suffixes
+        static const char* const kIntegerSuffixes[] = {"int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "i"};
+        for (const char* suffix : kIntegerSuffixes)
+        {
+            size_t length = strlen(suffix);
+            bool integer = written.size() > length && written.compare(written.size() - length, length, suffix) == 0;
+            if (integer)
+                fail(here(), "Write a number here: data files can't hold integers yet");
+        }
 
         double number = 0.0;
         bool parsed = false;
