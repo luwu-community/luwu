@@ -143,8 +143,8 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_JUMPXISA), VM_DISPATCH_OP(LOP_NEWOBJECT), \
         VM_DISPATCH_OP(LOP_GETOBJECTMEMBER), VM_DISPATCH_OP(LOP_SETOBJECTMEMBER), VM_DISPATCH_OP(LOP_INITTRAITS), VM_DISPATCH_OP(LOP_PRESIZETABLE), \
         VM_DISPATCH_OP(LOP_APPENDTABLE), VM_DISPATCH_OP(LOP_WRAPRESULT), VM_DISPATCH_OP(LOP_RESULTGET), VM_DISPATCH_OP(LOP_GETQUALIFIED), \
-        VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), VM_DISPATCH_OP(LOP_JUMPXTYPE), \
-        VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
+        VM_DISPATCH_OP(LOP_JUMPXTYPE), VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), \
+        VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
         VM_DISPATCH_OP(LOP_OKTEST),
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -4468,10 +4468,6 @@ reentry:
                 VM_NEXT();
             }
 
-                VM_PROTECT(luaV_getpositional(L, rb, c, ra));
-                VM_NEXT();
-            }
-
             VM_CASE(LOP_PUSH)
             {
                 // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `A <+ values`
@@ -4593,15 +4589,31 @@ reentry:
 
                 int matches = 0;
                 if (ttisclass(rb))
+                {
                     matches = ttisobject(ra) && objectvalue(ra)->lclass == classvalue(rb);
+                }
+                else if (ttisinteger(ra) && ttisobject(rb))
+                {
+                    // Luwu Integers (rfcs/integers.md): a mode (`integer.u8`) matches its integers
+                    int mode = luaZ_modeof(L, rb);
+                    matches = mode >= 0 && integermode(ra) == mode;
+                }
                 else if (ttype(ra) != ttype(rb))
+                {
                     matches = 0;
+                }
                 else if (ttisnumber(ra))
+                {
                     matches = nvalue(ra) == nvalue(rb);
+                }
                 else if (ttisstring(ra))
+                {
                     matches = tsvalue(ra) == tsvalue(rb);
+                }
                 else
+                {
                     VM_PROTECT(matches = luaV_equalval(L, ra, rb));
+                }
 
                 pc += (matches == 1) != (LUAU_INSN_AUX_NOT(aux) != 0) ? LUAU_INSN_D(insn) : 1;
                 VM_ASSERT_PC(pc);
