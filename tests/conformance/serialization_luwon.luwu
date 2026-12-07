@@ -154,6 +154,15 @@ for i, inject in injected do
     end
 end
 
+-- the comments above a value checked the same way, whichever format they came from
+for i, header in { "-- x\nreturn { admin = true }\n--", "--[[x]] return { admin = true } --[[", "// x\0admin" } do
+    local headed = serialization.Jsonc.decode('// hi\n{"a": 1}')
+    getmetatable(headed).header = { header }
+    expectfail(`injected header {i}`, "can't write a comment that isn't one whole comment", Luwon.encode, headed)
+end
+local jsoncheader = serialization.Jsonc.decode('// hi\n{"a": 1}')
+assert(Luwon.encode(jsoncheader) == "-- hi\nreturn { a = 1 }\n")
+
 -- whole comments are still written, block comments included
 local blocks = { name = "guest" }
 Luwon.setcomments(blocks, "name", { above = { "--[==[ a ]] b ]==]" }, after = "--[[ c ]]" })
