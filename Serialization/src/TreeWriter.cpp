@@ -5,12 +5,16 @@
 #include "Comments.h"
 #include "Luau/LuwonNotation.h"
 
+#include "Luau/DenseHash2.h"
 #include "Luau/JsoncReader.h"
 #include "Luau/Lexer.h"
 #include "Luau/LuwonSyntax.h"
 #include "Luau/NativeNames.h"
 
 #include <algorithm>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 #include <deque>
 #include <unordered_map>
 #include <unordered_set>
@@ -78,6 +82,72 @@ struct LuwonEscapeTable
 };
 
 static const LuwonEscapeTable kLuwonEscapes;
+
+// The first byte at or after `from` that a string needs to escape: one below 0x20, `"` or `\`, and 0x7f in Luwon. Strings
+// are mostly plain text, so eight bytes are checked at a time, and the rest one by one. It's out of line, so the writers it's
+// called from stay small.
+LUAU_NOINLINE static size_t findEscapeInWords(const char* text, size_t from, size_t length, const char (&escapes)[256], bool luwon)
+{
+    size_t i = from;
+#if defined(__SSE2__) || defined(_M_X64)
+    // x86-64 always has SSE2: sixteen bytes at a time
+    const __m128i space = _mm_set1_epi8(0x1f);
+    const __m128i quote = _mm_set1_epi8('"');
+    const __m128i backslash = _mm_set1_epi8('\\');
+    const __m128i erase = _mm_set1_epi8(luwon ? 0x7f : '"');
+    for (; i + 16 <= length; i += 16)
+    {
+        __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(text + i));
+        // a byte at most 0x1f is its own unsigned minimum with 0x1f
+        __m128i control = _mm_cmpeq_epi8(_mm_min_epu8(bytes, space), bytes);
+        __m128i matches = _mm_or_si128(
+            _mm_or_si128(control, _mm_cmpeq_epi8(bytes, quote)),
+            _mm_or_si128(_mm_cmpeq_epi8(bytes, backslash), _mm_cmpeq_epi8(bytes, erase))
+        );
+        int mask = _mm_movemask_epi8(matches);
+        if (mask != 0)
+            return i + detail::countTrailingZeroes(uint64_t(unsigned(mask)));
+    }
+#endif
+#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || defined(_MSC_VER)
+    const uint64_t ones = 0x0101010101010101ull;
+    const uint64_t highs = 0x8080808080808080ull;
+    for (; i + 8 <= length; i += 8)
+    {
+        uint64_t word;
+        memcpy(&word, text + i, 8);
+
+        // Each mask sets the high bit of the bytes that match. A borrow can only set bits past the first match, so the
+        // lowest set bit is always the first byte to escape.
+        uint64_t control = (word - ones * 0x20) & ~word & highs;
+        uint64_t quote = word ^ (ones * '"');
+        uint64_t backslash = word ^ (ones * '\\');
+        uint64_t matches = control | ((quote - ones) & ~quote & highs) | ((backslash - ones) & ~backslash & highs);
+        if (luwon)
+        {
+            uint64_t erase = word ^ (ones * 0x7f);
+            matches |= (erase - ones) & ~erase & highs;
+        }
+        if (matches != 0)
+            return i + detail::countTrailingZeroes(matches) / 8;
+    }
+#endif
+    while (i < length && escapes[(unsigned char)text[i]] == 0)
+        i++;
+    return i;
+}
+
+// findEscapeInWords, but a short string is checked one byte at a time here
+static size_t findEscape(const char* text, size_t from, size_t length, const char (&escapes)[256], bool luwon)
+{
+    if (length - from >= 16)
+        return findEscapeInWords(text, from, length, escapes, luwon);
+
+    size_t i = from;
+    while (i < length && escapes[(unsigned char)text[i]] == 0)
+        i++;
+    return i;
+}
 
 // A Luwon table holding this many columns or fewer, its indentation included, is written on one line
 static constexpr size_t kLuwonLineWidth = 100;
@@ -1070,14 +1140,18 @@ private:
             return;
         }
 
+        size_t first = findEscape(text, 0, length, kEscapes.escapes, false);
+        if (first == length)
+        {
+            appendQuoted(text, length);
+            return;
+        }
+
         out.push_back('"');
         size_t start = 0;
-        for (size_t i = 0; i < length; i++)
+        for (size_t i = first; i < length; i = findEscape(text, i + 1, length, kEscapes.escapes, false))
         {
             char escape = kEscapes.escapes[(unsigned char)text[i]];
-            if (escape == 0)
-                continue;
-
             out.append(text + start, i - start);
             start = i + 1;
             out.push_back('\\');
@@ -1098,16 +1172,28 @@ private:
         out.push_back('"');
     }
 
-    void writeLuwonString(const char* text, size_t length)
+    // Writes a string with nothing to escape between quotes
+    void appendQuoted(const char* text, size_t length)
     {
         out.push_back('"');
+        out.append(text, length);
+        out.push_back('"');
+    }
+
+    void writeLuwonString(const char* text, size_t length)
+    {
+        size_t first = findEscape(text, 0, length, kLuwonEscapes.escapes, true);
+        if (first == length)
+        {
+            appendQuoted(text, length);
+            return;
+        }
+
+        out.push_back('"');
         size_t start = 0;
-        for (size_t i = 0; i < length; i++)
+        for (size_t i = first; i < length; i = findEscape(text, i + 1, length, kLuwonEscapes.escapes, true))
         {
             char escape = kLuwonEscapes.escapes[(unsigned char)text[i]];
-            if (escape == 0)
-                continue;
-
             out.append(text + start, i - start);
             start = i + 1;
             out.push_back('\\');

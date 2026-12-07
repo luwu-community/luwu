@@ -613,4 +613,20 @@ for i = 1, 100 do
 end
 assert(Json.encode(grown) == Json.encode({ table.unpack(grown) }))
 
+-- strings are scanned several bytes at a time: every byte that needs an escape is found wherever it sits, and bytes past
+-- ASCII and 0x7f are written as they are
+for _, special in { "\0", "\31", "\"", "\\", "\n", "\127", "é" } do
+    for position = 1, 40 do
+        local text = string.rep("a", position - 1) .. special .. string.rep("b", 40 - position)
+        local encoded = Json.encode(text)
+        assert(Json.decode(encoded) == text, encoded)
+        -- a control byte never appears as itself, and 0x7f and UTF-8 always do
+        local raw = special == "\127" or special == "é"
+        local control = special == "\0" or special == "\31" or special == "\n"
+        assert(not control or string.find(encoded, special, 1, true) == nil, encoded)
+        assert(not raw or string.find(encoded, special, 1, true) ~= nil, encoded)
+    end
+end
+assert(Json.encode(string.rep("x", 20) .. "\31" .. string.rep("y", 20)) == '"' .. string.rep("x", 20) .. "\\u001f" .. string.rep("y", 20) .. '"')
+
 return "OK"
