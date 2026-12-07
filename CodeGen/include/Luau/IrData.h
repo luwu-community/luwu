@@ -414,6 +414,10 @@ enum class IrCmd : uint8_t
     // C: condition
     CMP_ANY,
 
+    // Luwu ok operators: whether an object, class value, userdata or table is ok (luaV_isok), as 0 or 1. Can call its `__ok`.
+    // A: Rn
+    OK_TEST,
+
     // Perform a comparison of two integer numbers. Result is an integer register containing 0 or 1
     // A, B: int
     // C: condition
@@ -1207,6 +1211,7 @@ enum class IrCmd : uint8_t
     // C: Rn (object or class)
     // D: Rn (trait)
     FALLBACK_SETQUALIFIED,
+
 
     // Instruction that passes value through, it is produced by constant folding and users substitute it with the value
     // A: operand of any type
