@@ -648,12 +648,12 @@ private:
     // the byte in strings, and it's never in a name.
     static constexpr char kConstMark = '\x01';
 
-    // How many places each table or object was found in, and the key it was first found under. The key is a string the
-    // value holds, and counting runs no code that could free it.
+    // How many places each table or object was found in, and the key it was first found under. The key is a copy: a
+    // class's `config` runs during counting and can delete the key and collect it.
     struct Reach
     {
         size_t count = 0;
-        std::string_view hint;
+        std::string hint;
     };
 
     // Finds the tables and objects the value at `idx` holds in more than one place and makes each a const. It follows

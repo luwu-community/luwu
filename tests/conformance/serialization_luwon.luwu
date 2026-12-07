@@ -456,6 +456,21 @@ local back = Luwon.decode(withconsts)
 assert(back.default == back.rows[1].unit and back.rows[2].unit.name == "kg")
 local inline = Luwon.encode(measured, { consts = false })
 assert(not string.find(inline, "const", 1, true) and select(2, string.gsub(inline, "factor", "")) == 3, inline)
+-- a class's config can delete and collect the key a shared value was first found under while consts are found
+local holder = {}
+local held = { 1 }
+local long_key = string.rep("k", 3000) .. tostring(os.clock())
+class DropsKey(public const x: number) implements serialization.Luwon
+    public function Luwon.config()
+        holder[long_key] = nil
+        long_key = nil
+        collectgarbage()
+        return {}
+    end
+end
+holder[long_key] = held
+local dropped = Luwon.encode({ holder, DropsKey(1), held })
+assert(string.find(dropped, "^const shared = { 1 }"), dropped)
 
 -- a const never takes a name the text calls or reads
 class Spot(public const x: number, public const y: number) implements serialization.Luwon
