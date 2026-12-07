@@ -11,9 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <memory>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -21,33 +19,40 @@ namespace fs = std::filesystem;
 
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 
-// A temporary directory of source files and a checker, both thrown away after the test
+// A checker and the modules registered with it, under a directory that exists only as their module paths
 struct AnalysisApiFixture
 {
     ScopedFastFlag runtimeAnalysis{FFlag::DebugLuwuRuntimeAnalysis, true};
-    fs::path root;
+    fs::path root = fs::path("/virtual/project");
     std::unique_ptr<luwu_Analysis, void (*)(luwu_Analysis*)> analysis{luwu_analysis_new(), luwu_analysis_free};
 
-    AnalysisApiFixture()
-    {
-        std::random_device device;
-        root = fs::temp_directory_path() / ("luwu-analysis-api-" + std::to_string(device()));
-        fs::create_directories(root);
-    }
-
-    ~AnalysisApiFixture()
-    {
-        std::error_code ignored;
-        fs::remove_all(root, ignored);
-    }
-
+    // Registers `source` as the file `name` under the root would be: a module with the language its extension gives, or
+    // a config. Returns the module path.
     std::string write(const std::string& name, const std::string& source)
     {
-        fs::path path = root / name;
-        fs::create_directories(path.parent_path());
-        std::ofstream(path) << source;
-        return path.string();
+        fs::path file = root / name;
+        std::string filename = file.filename().string();
+        if (filename == ".luaurc" || filename == ".config.luau")
+        {
+            int format = filename == ".luaurc" ? LUWU_CONFIG_LUAURC : LUWU_CONFIG_LUAU;
+            std::string config = (file.parent_path() / ".config").string();
+            registerConfig(config, source.c_str(), format);
+            return config;
+        }
+
+        std::string extension = file.extension().string();
+        lua_Language language = extension == ".luwu" ? LUA_LANGUAGE_LUWU : extension == ".lua" ? LUA_LANGUAGE_LUA : LUA_LANGUAGE_LUAU;
+        std::string modulePath = file.replace_extension().string();
+        registerModule(modulePath, source.c_str(), language);
+        return modulePath;
+    }
+
+    void registerConfig(const std::string& modulePath, const char* source, int format)
+    {
+        luwu_ModuleOptions options{nullptr, format};
+        REQUIRE(luwu_analysis_registermodule(analysis.get(), modulePath.c_str(), source, source ? strlen(source) : 0, &options) == 0);
     }
 
     // A diagnostic copied out of the checker, whose strings last only until its next analysis
@@ -67,7 +72,7 @@ struct AnalysisApiFixture
         std::vector<Diagnostic> result;
         for (const std::string& path : paths)
         {
-            REQUIRE(luwu_analysis_analyzemodule(analysis.get(), path.c_str()) == 0);
+            REQUIRE(luwu_analysis_analyzemodule(analysis.get(), path.c_str(), nullptr) == 0);
             for (Diagnostic& diagnostic : diagnostics())
                 result.push_back(std::move(diagnostic));
         }
@@ -89,16 +94,11 @@ struct AnalysisApiFixture
 
     void registerModule(const std::string& modulePath, const char* source, lua_Language language = LUA_LANGUAGE_LUAU)
     {
-        luwu_CompileOptions options;
-        luwu_init_compile_options(&options);
-        options.language = language;
+        luwu_CompileOptions compile;
+        luwu_init_compile_options(&compile);
+        compile.language = language;
+        luwu_ModuleOptions options{&compile, LUWU_CONFIG_NONE};
         REQUIRE(luwu_analysis_registermodule(analysis.get(), modulePath.c_str(), source, source ? strlen(source) : 0, &options) == 0);
-    }
-
-    // The module path of a file: its path without the extension
-    static std::string modulePathOf(const std::string& file)
-    {
-        return file.substr(0, file.rfind('.'));
     }
 
     std::vector<luwu_MissingModule> missingModules()
@@ -214,34 +214,34 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "reads_aliases_from_a_config_luau")
     CHECK(found[0].beginline == 1);
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "loads_definition_files")
+TEST_CASE_FIXTURE(AnalysisApiFixture, "registers_definitions")
 {
-    std::string definitions = write("globals.d.luau", "declare function greet(name: string): string\n");
+    const char* definitions = "declare function greet(name: string): string\n";
     std::string main = write("main.luau", "local greeting: number = greet(\"hi\")\nreturn greeting\n");
 
-    REQUIRE(luwu_analysis_loaddefinitions(analysis.get(), definitions.c_str()) == 0);
+    REQUIRE(luwu_analysis_registerdefinitions(analysis.get(), "globals.d.luau", definitions, strlen(definitions)) == 0);
     std::vector<Diagnostic> found = check({main});
 
     REQUIRE(found.size() == 1);
     CHECK(std::string(found[0].kind) == "TypeError");
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "refuses_definitions_after_the_first_check")
+TEST_CASE_FIXTURE(AnalysisApiFixture, "refuses_definitions_after_the_first_analysis")
 {
-    std::string definitions = write("globals.d.luau", "declare function greet(name: string): string\n");
+    const char* definitions = "declare function greet(name: string): string\n";
     std::string main = write("main.luau", "return nil\n");
 
     check({main});
 
-    CHECK(luwu_analysis_loaddefinitions(analysis.get(), definitions.c_str()) != 0);
+    CHECK(luwu_analysis_registerdefinitions(analysis.get(), "globals.d.luau", definitions, strlen(definitions)) != 0);
     CHECK(luwu_analysis_lasterror(analysis.get()) != nullptr);
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "a_definition_file_that_does_not_parse_fails_with_its_errors")
+TEST_CASE_FIXTURE(AnalysisApiFixture, "definitions_that_do_not_parse_fail_with_their_errors")
 {
-    std::string definitions = write("globals.d.luau", "declare function greet(\n");
+    const char* definitions = "declare function greet(\n";
 
-    CHECK(luwu_analysis_loaddefinitions(analysis.get(), definitions.c_str()) != 0);
+    CHECK(luwu_analysis_registerdefinitions(analysis.get(), "globals.d.luau", definitions, strlen(definitions)) != 0);
     std::vector<Diagnostic> found = diagnostics();
     REQUIRE(found.size() >= 1);
     CHECK(std::string(found[0].kind) == "SyntaxError");
@@ -315,14 +315,14 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "an_internal_compiler_error_is_reported_an
 
     REQUIRE(found.size() == 2);
     CHECK(std::string(found[0].kind) == "InternalCompilerError");
-    CHECK(std::string(found[0].module).find("crashing.luau") != std::string::npos);
+    CHECK(std::string(found[0].module).find("crashing") != std::string::npos);
     CHECK(std::string(found[1].kind) == "TypeError");
-    CHECK(std::string(found[1].module).find("wrong.luau") != std::string::npos);
+    CHECK(std::string(found[1].module).find("wrong") != std::string::npos);
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "a_missing_file_is_a_read_error")
+TEST_CASE_FIXTURE(AnalysisApiFixture, "an_unregistered_module_is_a_read_error")
 {
-    std::vector<Diagnostic> found = check({(root / "missing.luau").string()});
+    std::vector<Diagnostic> found = check({(root / "missing").string()});
 
     REQUIRE(found.size() == 1);
     CHECK(std::string(found[0].kind) == "ReadError");
@@ -377,11 +377,11 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "typeat_after_a_check_reads_the_types_the_
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "typeat_on_a_missing_file_fails")
 {
-    std::string missing = (root / "missing.luau").string();
+    std::string missing = (root / "missing").string();
 
     CHECK(luwu_analysis_typeat(analysis.get(), missing.c_str(), 0, 0) == nullptr);
     REQUIRE(luwu_analysis_lasterror(analysis.get()) != nullptr);
-    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find("missing.luau") != std::string::npos);
+    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find("missing") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "autocomplete_lists_the_properties_of_a_table")
@@ -429,29 +429,31 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "autocomplete_puts_suggestions_of_the_expe
     CHECK(text->match == LUWU_COMPLETION_ANYTYPE);
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "a_registered_module_takes_the_place_of_the_file")
+TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_again_replaces_its_source")
 {
     std::string main = write("main.luau", "local x: number = 1\nreturn x\n");
     const char* buffer = "local x: number = \"one\"\nreturn x\n";
 
-    registerModule(modulePathOf(main), buffer);
+    registerModule(main, buffer);
     std::vector<Diagnostic> found = check({main});
 
     REQUIRE(found.size() == 1);
     CHECK(std::string(found[0].kind) == "TypeError");
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_or_removing_a_module_after_a_check_checks_it_again")
+TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_or_removing_a_module_after_an_analysis_checks_it_again")
 {
     std::string main = write("main.luau", "local x: number = 1\nreturn x\n");
     CHECK(check({main}).empty());
 
     const char* buffer = "local x: number = \"one\"\nreturn x\n";
-    registerModule(modulePathOf(main), buffer);
+    registerModule(main, buffer);
     CHECK(check({main}).size() == 1);
 
-    registerModule(modulePathOf(main), nullptr);
-    CHECK(check({main}).empty());
+    registerModule(main, nullptr);
+    std::vector<Diagnostic> found = check({main});
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].kind == "ReadError");
 }
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_rechecks_the_modules_that_require_it")
@@ -461,7 +463,7 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_rechecks_the_modules
     CHECK(typeAt(main, 1, 19) == "number");
 
     const char* buffer = "return { value = \"one\" }\n";
-    registerModule(modulePathOf(dependency), buffer);
+    registerModule(dependency, buffer);
 
     CHECK(typeAt(main, 1, 19) == "string");
 }
@@ -471,27 +473,14 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "autocomplete_reads_an_unsaved_buffer")
     std::string main = write("main.luau", "return nil\n");
     const char* buffer = "local point = { x = 1 }\nlocal _ = point.\n";
 
-    registerModule(modulePathOf(main), buffer);
+    registerModule(main, buffer);
     std::vector<luwu_Completion> found = autocomplete(main, 1, 16);
 
     CHECK(findCompletion(found, "x"));
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "registered_only_reads_no_files")
-{
-    std::string main = write("main.luau", "return nil\n");
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
-
-    std::vector<Diagnostic> found = check({main});
-
-    REQUIRE(found.size() == 1);
-    CHECK(found[0].kind == "ReadError");
-    CHECK(found[0].message.find("registered") != std::string::npos);
-}
-
 TEST_CASE_FIXTURE(AnalysisApiFixture, "registered_modules_require_each_other_by_relative_path")
 {
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
     std::string util = (root / "lib" / "util").string();
     std::string main = (root / "main").string();
     registerModule(util, "return { count = 1 }\n", LUA_LANGUAGE_LUWU);
@@ -506,8 +495,6 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registered_modules_require_each_other_by_
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "a_require_of_an_unregistered_module_is_unresolved")
 {
-    write("util.luau", "return {}\n");
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
     std::string main = (root / "main").string();
     registerModule(main, "local util = require(\"./util\")\nreturn util\n");
 
@@ -522,10 +509,7 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "a_require_of_an_unregistered_module_is_un
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "a_registered_config_gives_its_aliases")
 {
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
-    std::string config = (root / ".luaurc").string();
-    const char* aliases = "{ \"aliases\": { \"lib\": \"./lib\" } }";
-    REQUIRE(luwu_analysis_registerconfig(analysis.get(), config.c_str(), aliases, strlen(aliases)) == 0);
+    registerConfig((root / ".config").string(), "{ \"aliases\": { \"lib\": \"./lib\" } }", LUWU_CONFIG_LUAURC);
     registerModule((root / "lib" / "util").string(), "return { count = 1 }\n");
     std::string main = (root / "src" / "main").string();
     registerModule(main, "local util = require(\"@lib/util\")\nlocal count: string = util.count\nreturn count\n");
@@ -539,31 +523,94 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "a_registered_config_gives_its_aliases")
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_config_rechecks_the_modules_under_it")
 {
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
     registerModule((root / "lib" / "util").string(), "return { count = 1 }\n");
     std::string main = (root / "main").string();
     registerModule(main, "local util = require(\"@lib/util\")\nreturn util\n");
     REQUIRE(!check({main}).empty());
 
-    std::string config = (root / ".luaurc").string();
-    const char* aliases = "{ \"aliases\": { \"lib\": \"./lib\" } }";
-    REQUIRE(luwu_analysis_registerconfig(analysis.get(), config.c_str(), aliases, strlen(aliases)) == 0);
+    registerConfig((root / ".config").string(), "{ \"aliases\": { \"lib\": \"./lib\" } }", LUWU_CONFIG_LUAURC);
 
     CHECK(check({main}).empty());
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "a_config_registered_under_another_name_is_refused")
+TEST_CASE_FIXTURE(AnalysisApiFixture, "a_config_is_registered_at_its_directory_s_config_path")
 {
-    std::string path = (root / "config.json").string();
-
-    CHECK(luwu_analysis_registerconfig(analysis.get(), path.c_str(), "{}", 2) != 0);
+    luwu_ModuleOptions options{nullptr, LUWU_CONFIG_LUAURC};
+    std::string elsewhere = (root / "settings").string();
+    CHECK(luwu_analysis_registermodule(analysis.get(), elsewhere.c_str(), "{}", 2, &options) != 0);
     REQUIRE(luwu_analysis_lasterror(analysis.get()) != nullptr);
-    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find(".luaurc") != std::string::npos);
+    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find(".config") != std::string::npos);
+
+    std::string config = (root / ".config").string();
+    CHECK(luwu_analysis_registermodule(analysis.get(), config.c_str(), "{}", 2, nullptr) != 0);
+    REQUIRE(luwu_analysis_lasterror(analysis.get()) != nullptr);
+    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find("config") != std::string::npos);
 }
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "a_config_luau_gives_its_aliases_too")
+{
+    registerConfig((root / ".config").string(), "return { luau = { aliases = { lib = \"./lib\" } } }", LUWU_CONFIG_LUAU);
+    registerModule((root / "lib" / "util").string(), "return { count = 1 }\n");
+    std::string main = (root / "main").string();
+    registerModule(main, "local util = require(\"@lib/util\")\nlocal count: string = util.count\nreturn count\n");
+
+    std::vector<Diagnostic> found = check({main});
+
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].beginline == 1);
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "lists_the_registered_modules")
+{
+    write("main.luau", "return nil\n");
+    write("lib/util.luwu", "return nil\n");
+    write(".luaurc", "{}");
+
+    size_t count = luwu_analysis_modulecount(analysis.get());
+    REQUIRE(count == 3);
+    std::vector<std::string> modules;
+    for (size_t i = 0; i < count; ++i)
+        modules.push_back(luwu_analysis_getmodule(analysis.get(), i));
+
+    CHECK(modules[0] == "/virtual/project/.config");
+    CHECK(modules[1] == "/virtual/project/lib/util");
+    CHECK(modules[2] == "/virtual/project/main");
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "a_module_past_its_time_limit_is_reported")
+{
+    // Every check takes longer than the smallest positive limit
+    std::string main = write("main.luau", "local x: number = 1\nreturn x\n");
+    luwu_AnalyzeOptions options{1e-12, nullptr};
+
+    REQUIRE(luwu_analysis_analyzemodule(analysis.get(), main.c_str(), &options) == 0);
+    std::vector<Diagnostic> found = diagnostics();
+
+    bool timedOut = false;
+    for (const Diagnostic& diagnostic : found)
+        timedOut = timedOut || diagnostic.kind == "TimeLimit";
+    CHECK(timedOut);
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "a_cancelled_analysis_fails_and_checks_again_next_time")
+{
+    std::string main = write("main.luau", "local x: number = \"one\"\nreturn x\n");
+    std::unique_ptr<luwu_Cancellation, void (*)(luwu_Cancellation*)> cancellation{
+        luwu_analysis_newcancellation(), luwu_analysis_freecancellation
+    };
+    luwu_analysis_cancel(cancellation.get());
+    luwu_AnalyzeOptions options{0, cancellation.get()};
+
+    CHECK(luwu_analysis_analyzemodule(analysis.get(), main.c_str(), &options) != 0);
+    REQUIRE(luwu_analysis_lasterror(analysis.get()) != nullptr);
+    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find("cancelled") != std::string::npos);
+
+    CHECK(check({main}).size() == 1);
+}
+
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "removing_a_registered_module_removes_it")
 {
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
     std::string main = (root / "main").string();
     registerModule(main, "return nil\n");
     CHECK(check({main}).empty());
@@ -573,15 +620,6 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "removing_a_registered_module_removes_it")
     std::vector<Diagnostic> found = check({main});
     REQUIRE(found.size() == 1);
     CHECK(found[0].kind == "ReadError");
-}
-
-TEST_CASE_FIXTURE(AnalysisApiFixture, "registered_only_can_not_change_after_the_first_check")
-{
-    std::string main = write("main.luau", "return nil\n");
-    check({main});
-
-    CHECK(luwu_analysis_registeredonly(analysis.get(), 1) != 0);
-    CHECK(luwu_analysis_lasterror(analysis.get()) != nullptr);
 }
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "a_module_path_with_an_extension_is_refused")
@@ -596,7 +634,6 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "a_module_path_with_an_extension_is_refuse
 TEST_CASE_FIXTURE(AnalysisApiFixture, "a_registered_module_has_the_language_its_options_give")
 {
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
     std::string point = (root / "point").string();
     const char* source = "class Point\nend\nreturn Point\n";
 
@@ -613,7 +650,6 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "a_registered_module_has_the_language_its_
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_lists_the_requires_that_found_no_module")
 {
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
     std::string main = (root / "main").string();
     registerModule(main, "local util = require(\"./util\")\nlocal other = require(\"@nowhere/other\")\nreturn { util, other }\n");
 
@@ -631,7 +667,6 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_lists_the_requires_that_found
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_missing_module_rechecks_the_modules_that_wanted_it")
 {
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
     std::string main = (root / "main").string();
     registerModule(main, "local util = require(\"./lib/util\")\nlocal count: string = util.count\nreturn count\n");
     check({main});
@@ -648,7 +683,6 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_missing_module_rechecks_the
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_lists_the_modules_it_needs")
 {
-    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
     std::string main = (root / "main").string();
     registerModule(main, "local util = require(\"./lib/util\")\nreturn util\n");
 
@@ -667,6 +701,96 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_lists_the_modules_it
     registerModule(shared, "return {}\n");
     CHECK(missingModules().empty());
     CHECK(check({main}).empty());
+}
+
+// A Lua state with the runtime `types` library and the checker functions luwu_analysis_extendtypes adds
+struct TypesLibraryFixture
+{
+    ScopedFastFlag runtimeAnalysis{FFlag::DebugLuwuRuntimeAnalysis, true};
+    ScopedFastFlag runtimeTypes{FFlag::DebugLuwuRuntimeTypesLibrary, true};
+    std::unique_ptr<lua_State, void (*)(lua_State*)> state{luaL_newstate(), lua_close};
+
+    TypesLibraryFixture()
+    {
+        luaL_openlibs(state.get());
+        REQUIRE(luwu_analysis_extendtypes(state.get()));
+    }
+
+    // Runs `source` and gives the error it raised, or "" when it ran
+    std::string run(const char* source)
+    {
+        lua_State* L = state.get();
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "test", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+        if (lua_pcall(L, 0, 0, 0) == LUA_OK)
+            return "";
+        std::string error = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        return error;
+    }
+};
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_gives_the_modules_still_needed")
+{
+    CHECK(run(R"(
+        local needed = types.register("/v/main", "local util = require('./util')\nreturn util\n", { language = "luau" })
+        assert(needed and #needed == 1 and needed[1] == "/v/util")
+        assert(types.register("/v/util", "return { count = 1 }\n", { language = "luau" }) == nil)
+        local modules = types.modules()
+        assert(#modules == 2 and modules[1] == "/v/main" and modules[2] == "/v/util")
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_gives_success_and_the_diagnostics")
+{
+    CHECK(run(R"(
+        types.register("/v/util", "return { count = 1 }\n", { language = "luau" })
+        types.register("/v/main", "local util = require('./util')\nlocal n: string = util.count\nreturn n\n", { language = "luau" })
+        local ok, found = types.analyze("/v/main")
+        assert(ok == false)
+        assert(#found == 1 and found[1].kind == "TypeError" and found[1].code == "TypeError")
+        assert(found[1].module == "/v/main" and found[1].line == 2 and found[1].column == 19)
+
+        types.register("/v/clean", "local unused = 1\nreturn nil\n", { language = "luau" })
+        local clean, warnings = types.analyze("/v/clean")
+        assert(clean == true and #warnings == 1 and warnings[1].kind == "Lint" and warnings[1].name == "LocalUnused")
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_at_and_types_completions_take_one_based_positions")
+{
+    CHECK(run(R"(
+        types.register("/v/main", "local count = 1\nlocal point = { x = 1 }\nlocal _ = point.\n", { language = "luau" })
+        assert(types.at("/v/main", 1, 7) == "number")
+        local labels = {}
+        for _, completion in types.completions("/v/main", 3, 17) do
+            labels[completion.label] = completion.kind
+        end
+        assert(labels.x == "property")
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_definitions_and_configs_register_too")
+{
+    CHECK(run(R"(
+        assert(types.definitions("globals.d.luau", "declare function greet(name: string): string\n") == true)
+        types.register("/v/.config", '{ "aliases": { "lib": "./lib" } }', { config = ".luaurc" })
+        types.register("/v/lib/util", "return { greeting = greet('hi') }\n", { language = "luau" })
+        types.register("/v/main", "local util = require('@lib/util')\nlocal n: number = util.greeting\nreturn n\n", { language = "luau" })
+        local ok, found = types.analyze("/v/main")
+        assert(ok == false and #found == 1 and found[1].line == 2)
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_path_with_an_extension")
+{
+    std::string error = run(R"(types.register("/v/main.luau", "return nil\n"))");
+
+    CHECK(error.find("types.register") != std::string::npos);
+    CHECK(error.find("without the extension") != std::string::npos);
 }
 
 TEST_CASE("the_analysis_api_gives_no_checker_without_its_flag")
