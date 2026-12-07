@@ -5694,8 +5694,6 @@ TEST_CASE("TryExpressions")
         {FFlag::DebugLuwuTryExpressions, true},
         // an `Error.Context`'s argument can be a `.(name, position)` bundle
         {FFlag::DebugLuwuBundles, true},
-        // a generic `for` iterator yields
-        {FFlag::LuauYieldIter2, true},
     };
 
     runConformance(
