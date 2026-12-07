@@ -5421,6 +5421,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if ((fieldName || builtinTraitField) && !qualifiedTrait)
                 checkSpecialNameAccess(*special, propName->name, propName->location, visibility, qualifierLocation, placement, nullptr);
 
+            // Luwu Serialization (rfcs/serialization.md): a special field the registry puts on the class value (`__tag`) is
+            // written `static`, since nothing applies the registry's placement for it
+            bool classField = fieldName && !qualifiedTrait && special->placement == ClassMemberNamePlacement::Static;
+            if (classField && placement != AstClassMemberPlacement::Static)
+                report(propName->location, "Write 'static %s': it belongs to the class, not to each object", propName->name.value);
+
             if (expectLocation && equalsLocation)
                 report(*equalsLocation, "Expected fields can't have default values");
 

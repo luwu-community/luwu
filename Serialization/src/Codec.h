@@ -4,6 +4,8 @@
 #include "lua.h"
 #include "lualib.h"
 
+#include "Luau/NativeNames.h"
+
 #include <algorithm>
 #include <string>
 #include <string_view>
@@ -112,6 +114,9 @@ public:
         int skip = lua_gettop(L);
         if (!checkConfigNames(cls, rename, skip))
             return false;
+        if (lua_getfield(L, config, "tag") != LUA_TNIL)
+            return fail(member("config") + lua_getclassname(L, cls) + "' gives a 'tag'; give the class a 'static __tag = \"...\"' instead");
+        lua_pop(L, 1);
 
         lua_newtable(L);
         int plan = lua_gettop(L);
@@ -153,20 +158,8 @@ public:
         }
 
         // the tag decoding recognizes the class's objects by, and encoding writes
-        int tagType = lua_getfield(L, config, "tag");
-        bool namedTag = (tagType == LUA_TBOOLEAN && lua_toboolean(L, -1)) || (tagType == LUA_TNIL && namesClasses);
-        if (namedTag)
-        {
-            lua_pop(L, 1);
-            lua_pushstring(L, lua_getclassname(L, cls));
-        }
-        if (!lua_isnil(L, -1) && !lua_isboolean(L, -1) && !lua_isstring(L, -1))
-            return fail(member("config") + lua_getclassname(L, cls) + "' must give 'tag' as a string or true");
-        if (lua_isboolean(L, -1))
-        {
-            lua_pop(L, 1);
-            lua_pushnil(L);
-        }
+        if (!pushTag(cls))
+            return false;
         lua_setfield(L, plan, "tag");
         lua_pushnumber(L, writtenPositions);
         lua_setfield(L, plan, "positions");
@@ -176,6 +169,36 @@ public:
         lua_rawset(L, cache);
         lua_replace(L, cls);
         lua_settop(L, cls);
+        return true;
+    }
+
+    // Pushes the tag the class at `cls` is written with and recognized by, or nil when it has none: its `static __tag`
+    // (a class name, or a namespace, `.` and a class name, the way an embedder names a native class), what `typeof` gives
+    // for a builtin or native class's objects (`@std/fs/path.Path`), or the class's name in a format that `namesClasses`
+    bool pushTag(int cls)
+    {
+        if (lua_getmemberaccess(L, cls, "__tag") != LUA_MEMBERMISSING)
+        {
+            lua_getfield(L, cls, "__tag");
+            size_t length = 0;
+            const char* tag = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : nullptr;
+            size_t nameStart = 0;
+            bool valid = tag && (isValidNativeClassName(tag, length) || isValidNativeTypeName(tag, length, nameStart));
+            if (!valid)
+                return fail(
+                    std::string("the __tag of '") + lua_getclassname(L, cls) +
+                    "' must be a class name, or a namespace, '.' and a class name, like 'my_lib.Point'"
+                );
+            return true;
+        }
+
+        const char* typeName = lua_getclasstypeof(L, cls);
+        if (typeName)
+            lua_pushstring(L, typeName);
+        else if (namesClasses)
+            lua_pushstring(L, lua_getclassname(L, cls));
+        else
+            lua_pushnil(L);
         return true;
     }
 
@@ -648,6 +671,25 @@ public:
                 return &candidate;
         }
         return nullptr;
+    }
+
+    // The one class whose tag ends in the class name `name` (`Path` for `@std/fs/path.Path`), or null when none or several
+    // do. A Luwon call names a class this way when the file doesn't declare its tag.
+    const DecodeCandidate* findByName(std::string_view name) const
+    {
+        const DecodeCandidate* found = nullptr;
+        for (const DecodeCandidate& candidate : candidates)
+        {
+            std::string_view tag = candidate.tag;
+            size_t dot = tag.rfind('.');
+            std::string_view tagName = dot == std::string_view::npos ? tag : tag.substr(dot + 1);
+            if (tagName != name)
+                continue;
+            if (found)
+                return nullptr;
+            found = &candidate;
+        }
+        return found;
     }
 
     // Replaces the `count` arguments of a call above `base`, which the text holds from `start`, with the object of

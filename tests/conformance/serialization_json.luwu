@@ -287,15 +287,11 @@ expectfail("other format", "implement serialization.Json", Json.encode, Setting(
 -- decoding runs inside out: the classes the caller passes recognize their maps by a tag, a recognizer or their fields,
 -- and the innermost objects are built first
 class Cat(public const name: string, public const age: number) implements serialization.Json
-    public function Json.config()
-        return { tag = true }
-    end
+    public static __tag = "Cat"
 end
 
 class List(public const inner: { Cat }) implements serialization.Json
-    public function Json.config()
-        return { tag = "List" }
-    end
+    public static __tag = "List"
 end
 
 local listy = Json.decode([[
@@ -367,9 +363,7 @@ expectfail("not a class", "options.classes holds a number where a class goes", J
 
 -- a class's Json.deserialize reads its value through the cursor; Cls:Json:decode decodes text whose top value is one
 class Money(public const cents: number) implements serialization.Json
-    public function Json.config()
-        return { tag = "Money" }
-    end
+    public static __tag = "Money"
 
     public function Json.deserialize(Self, options, input)
         local dollars = 0
@@ -465,9 +459,7 @@ expectfail("kept cursor", "this cursor is finished", function()
 end)
 
 class Liar(public const n: number) implements serialization.Json
-    public function Json.config()
-        return { tag = true }
-    end
+    public static __tag = "Liar"
 
     public function Json.deserialize(Self, options, input)
         return 1

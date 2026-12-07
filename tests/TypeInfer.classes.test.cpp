@@ -6672,6 +6672,65 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "classes_implement_the_builtin_opaque_trait")
 
 // Luwu Serialization (rfcs/serialization.md): `serialization` is a builtin module whose traits classes implement, and
 // whose JSON functions are typed
+TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_tags_need_a_format")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    // Luwu Serialization (rfcs/serialization.md): `static __tag` is for classes a format writes, and it's a class name or
+    // a namespace, `.` and a class name
+    CheckResult result = check(R"(
+        class Pathy(public const raw: string) implements serialization.Luwon
+            public static __tag = "my_cute_lib.Pathy"
+        end
+
+        class Plain(public const raw: string)
+            public static __tag = "Plain"
+        end
+
+        class Bad(public const raw: string) implements serialization.Json
+            public static __tag = "my lib.Bad"
+        end
+
+        declare class Declared implements serialization.Luwon
+            static __tag = "my_cute_lib.Declared"
+        end
+
+        local tag: string = Pathy.__tag
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 6);
+    CHECK(toString(result.errors[0]).find("Implement a serialization format") != std::string::npos);
+    CHECK_EQ(result.errors[1].location.begin.line, 10);
+    CHECK(toString(result.errors[1]).find("'my lib.Bad' isn't one") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_tags_are_static")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        class Pathy implements serialization.Luwon
+            __tag = "my_cute_lib.Pathy"
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(toString(result.errors[0]).find("Write 'static __tag'") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_library_is_typed")
 {
     ScopedFastFlag sffs[] = {

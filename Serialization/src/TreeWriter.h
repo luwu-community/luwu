@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #pragma once
 
+#include <map>
 #include <string>
 
 struct lua_State;
@@ -56,7 +57,13 @@ struct TreeWriteResult
     std::string problem;
     // Luwon: a table carries comments, which only the comment-keeping writer writes
     bool hasComments = false;
+    // Luwon: the classes whose tags have a namespace, by the name their calls use, which the file declares with their
+    // `__tag`
+    std::map<std::string, std::string> declaredTags;
 };
+
+// The `declare class` lines that give each name in `tags` its namespaced tag, ahead of a Luwon file's `return`
+std::string luwonTagDeclarations(const std::map<std::string, std::string>& tags);
 
 // Writes the value at `valueidx` with the options table at `optionsidx`, which a class's `serialize` gets. Called from an
 // encode closure, whose upvalues are in EncodeUpvalue's order.

@@ -266,6 +266,8 @@ private:
     void visit(AstStatDeclareGlobal* stat);
     void visit(AstStatDeclareExternType* stat);
     void visit(AstStatClass* stat);
+    // Luwu Serialization (rfcs/serialization.md): a class's `static __tag`
+    void checkSerializationTag(AstStatClass* stat);
     bool worksAsTraitFunction(TypeId function, TypeId as, NotNull<Scope> scope);
     void checkTraitFunctionOverride(
         const ExternType* classType,

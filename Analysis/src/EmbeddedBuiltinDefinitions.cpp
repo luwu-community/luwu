@@ -871,9 +871,6 @@ export type FieldConfig = {
     rename: { [string]: string }?,
     --- Fields that aren't written
     skip: { string }?,
-    --- The tag the class is written with and recognized by when decoding, or `true` for the class's name. JSON writes it
-    --- as `"$tag"`, and Luwon as the name of the call, which is the class's name when there's no tag.
-    tag: (string | boolean)?,
 }
 
 export type JsonRead = {

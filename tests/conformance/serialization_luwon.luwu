@@ -199,9 +199,7 @@ expectfail("arguments", "'Point' takes 2 values, but got 1", Luwon.decode, "retu
 expectfail("positional without a constructor", "Write Size { ... } here: 'Size' has no primary constructor, so it takes a table of its fields", Luwon.decode, "return Size(1, 2)", { classes = { Size } })
 expectfail("listed twice", "'Point' is in options.classes twice; remove one", Luwon.decode, "return 1", { classes = { Point, Point } })
 class OtherPoint(public const z: number) implements serialization.Luwon
-    public function Luwon.config()
-        return { tag = "Point" }
-    end
+    public static __tag = "Point"
 end
 
 expectfail("one tag twice", "Two classes in options.classes have the tag 'Point', so a decode couldn't tell them apart", Luwon.decode, "return 1", { classes = { Point, OtherPoint } })
@@ -223,10 +221,12 @@ end
 assert(Luwon.encode(Wrap({ 1, 2 })) == "return Wrap { items = { 1, 2 } }\n")
 assert(Luwon.decode(Luwon.encode(Wrap({ 1, 2 })), { classes = { Wrap } }).items[2] == 2)
 
--- a class's config renames, skips and tags
+-- a class's __tag names its calls, and its config renames and skips fields
 class User(public const name: string, private session: string = "s") implements serialization.Luwon
+    public static __tag = "Account"
+
     public function Luwon.config()
-        return { tag = "Account", rename = { name = "login" }, skip = { "session" } }
+        return { rename = { name = "login" }, skip = { "session" } }
     end
 end
 
@@ -265,17 +265,54 @@ assert(class.isinstance(back, Palette) and class.isinstance(back.colors[1], Hex)
 
 -- classes a call doesn't name are found by their detect
 class Range(public const low: number, public const high: number) implements serialization.Luwon
-    public function Luwon.config()
-        return { tag = false }
-    end
-
     public function Luwon.detect(input)
         return input:value().low ~= nil
     end
 end
 
-assert(Luwon.encode(Range(1, 5)) == "return { low = 1, high = 5 }\n")
+assert(Luwon.encode(Range(1, 5)) == "return Range(1, 5)\n")
 assert(class.isinstance(Luwon.decode("return { low = 1, high = 5 }", { classes = { Range } }), Range))
+
+-- a tag with a namespace: the call uses the class name, and the file declares the whole tag
+class Pathy(public const raw: string) implements serialization.Luwon, serialization.Json
+    public static __tag = "my_cute_lib.Pathy"
+end
+
+local pathytext = Luwon.encode({ root = Pathy("src") })
+assert(pathytext == 'declare class Pathy implements serialization.Luwon\n    static __tag = "my_cute_lib.Pathy"\nend\n\nreturn { root = Pathy("src") }\n', pathytext)
+local pathyback = Luwon.decode(pathytext, { classes = { Pathy } })
+assert(class.isinstance(pathyback.root, Pathy) and pathyback.root.raw == "src")
+assert(serialization.Json.encode(Pathy("src")) == '{"$tag":"my_cute_lib.Pathy","fields":{"raw":"src"}}')
+
+-- the tree reader reads the declaration too
+local withconst = 'declare class Pathy implements serialization.Luwon\n    static __tag = "my_cute_lib.Pathy"\nend\n\nconst dir = "src"\nreturn { root = Pathy(dir) }\n'
+assert(class.isinstance(Luwon.decode(withconst, { classes = { Pathy } }).root, Pathy))
+
+-- without the declaration a call names the class whose tag ends in its name
+assert(class.isinstance(Luwon.decode('return Pathy("src")', { classes = { Pathy } }), Pathy))
+
+-- a call whose declared tag no class has reads as a Tagged holding the whole tag, and writes back the same way
+local unknown = Luwon.decode(pathytext)
+assert(unknown.root.name == "my_cute_lib.Pathy")
+assert(Luwon.encode({ root = unknown.root }) == pathytext)
+
+-- two classes named alike from two namespaces are told apart by their declarations
+class OtherPathy(public const raw: string) implements serialization.Luwon
+    public static __tag = "other_lib.Pathy"
+end
+
+expectfail("one name twice", "two classes in this value are named 'Pathy' ('my_cute_lib.Pathy' and 'other_lib.Pathy')", Luwon.encode, { Pathy("a"), OtherPathy("b") })
+local other = Luwon.decode('declare class Pathy implements serialization.Luwon\n    static __tag = "other_lib.Pathy"\nend\n\nreturn Pathy("b")', { classes = { Pathy, OtherPathy } })
+assert(class.isinstance(other, OtherPathy))
+
+-- a format's config doesn't give tags
+class OldTag(public const n: number) implements serialization.Luwon
+    public function Luwon.config()
+        return { tag = "Old" }
+    end
+end
+
+expectfail("config tag", "Luwon.config of 'OldTag' gives a 'tag'; give the class a 'static __tag = \"...\"' instead", Luwon.encode, OldTag(1))
 
 -- objects of classes that don't implement Luwon can't be written
 class Opaqueish(public const x: number)
