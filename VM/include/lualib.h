@@ -143,6 +143,10 @@ LUALIB_API int luaopen_utf8(lua_State* L);
 #define LUA_CLASSLIBNAME "class"
 LUALIB_API int luaopen_class(lua_State* L);
 
+// Luwu runtime types library: `types`, the values `v.type` gives for primitive types
+#define LUA_TYPESLIBNAME "types"
+LUALIB_API int luaopen_types(lua_State* L);
+
 #define LUA_MATHLIBNAME "math"
 LUALIB_API int luaopen_math(lua_State* L);
 

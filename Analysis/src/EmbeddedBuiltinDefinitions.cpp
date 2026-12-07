@@ -8,6 +8,7 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauUdtfTypeIsSubtypeOf)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuwuTableDiscard)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 
 namespace Luau
 {
@@ -375,6 +376,27 @@ declare class: {
 }
 )CLASS_SRC";
 
+// Luwu runtime types library: `types` at runtime. Type functions get the other `types` (kBuiltinDefinitionTypesLibSrc).
+static constexpr const char* kBuiltinDefinitionRuntimeTypesSrc = R"BUILTIN_SRC(
+
+declare extern type PrimitiveType with
+end
+
+declare types: {
+    read boolean: PrimitiveType,
+    read lightuserdata: PrimitiveType,
+    read number: PrimitiveType,
+    read vector: PrimitiveType,
+    read string: PrimitiveType,
+    read table: PrimitiveType,
+    read ["function"]: PrimitiveType,
+    read userdata: PrimitiveType,
+    read thread: PrimitiveType,
+    read buffer: PrimitiveType,
+    read ["class"]: PrimitiveType,
+}
+)BUILTIN_SRC";
+
 std::string getBuiltinDefinitionSource()
 {
     std::string result = kBuiltinDefinitionBaseSrc;
@@ -414,6 +436,9 @@ std::string getBuiltinDefinitionSource()
     {
         result += kBuiltinDefinitionClassSrc;
     }
+
+    if (FFlag::DebugLuwuRuntimeTypesLibrary)
+        result += kBuiltinDefinitionRuntimeTypesSrc;
 
     return result;
 }

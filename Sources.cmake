@@ -3,6 +3,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/Common.h
     Common/include/Luau/Bytecode.h
     Common/include/Luau/BytecodeUtils.h
+    Common/include/Luau/TypesLibraryNames.h
     Common/include/Luau/BytecodeWire.h
     Common/include/Luau/DenseHash.h
     Common/include/Luau/ExperimentalFlags.h
@@ -401,6 +402,7 @@ target_sources(Luwu.VM PRIVATE
     VM/include/luaconf.h
     VM/include/lualib.h
     VM/include/lapix.h
+    VM/src/ltypeslib.h
 
     VM/src/lapi.cpp
     VM/src/lapix.cpp
@@ -437,6 +439,7 @@ target_sources(Luwu.VM PRIVATE
     VM/src/lvmexecute.cpp
     VM/src/lclass.cpp
     VM/src/lclasslib.cpp
+    VM/src/ltypeslib.cpp
     VM/src/lvector.cpp
     VM/src/lvmload.cpp
     VM/src/lvmutils.cpp
@@ -592,6 +595,7 @@ if(TARGET Luwu.UnitTest)
         tests/Typewriter.test.cpp
         tests/TypeFunction.test.cpp
         tests/TypeFunction.user.test.cpp
+        tests/RuntimeTypes.test.cpp
         tests/TypeInfer.aliases.test.cpp
         tests/TypeInfer.annotations.test.cpp
         tests/TypeInfer.anyerror.test.cpp
