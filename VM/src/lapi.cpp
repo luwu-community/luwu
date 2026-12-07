@@ -449,7 +449,15 @@ int lua_tointegerx(lua_State* L, int idx, int* isnum)
     {
         int res;
         double num = nvalue(o);
-        luai_num2int(res, num);
+
+        // NaN and anything outside int's range has no defined integer value, and converting it with luai_num2int is
+        // undefined behavior. INT_MIN is what the UB conversion actually produced on every platform this ran on
+        // before, so callers that compare the result against a buffer or string length keep rejecting it.
+        if (num >= -2147483648.0 && num < 2147483648.0)
+            luai_num2int(res, num);
+        else
+            res = INT_MIN;
+
         if (isnum)
             *isnum = 1;
         return res;
@@ -1841,15 +1849,16 @@ int lua_unpackbundle(lua_State* L, int idx)
 
 void lua_newobject(lua_State* L, int idx)
 {
+    // a GC step can shrink the stack, so it runs before `cls` points into it
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+
     StkId cls = index2addr(L, idx);
     if (!ttisclass(cls))
         luaG_runerror(L, "attempt to construct a %s value", luaT_objtypename(L, cls));
 
     int nargs = cast_int(L->top - (cls + 1));
     api_check(L, nargs >= 0);
-
-    luaC_checkGC(L);
-    luaC_threadbarrier(L);
 
     LuauClass* classdef = classvalue(cls);
 
