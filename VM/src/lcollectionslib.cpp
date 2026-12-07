@@ -4202,6 +4202,33 @@ static int containerback(lua_State* L, LuauObject* container)
 // `Vec.from(items, t)` and `VecDeque.from(items, t)`: a new container holding the values of a list or the entries of a
 // container. Its element type is `t` (see `of`), or the first value's type without one. Luwu Integers (rfcs/integers.md):
 // a string or a buffer gives a container of its bytes as `u8` integers in one pass, so `t` can only be `integer.u8`.
+// `from(list, mode)` with an integer mode: a whole number in the mode's range is taken as an integer of `mode`, so a list
+// of plain numbers names its mode once instead of each number carrying a suffix
+static int integersfrom(lua_State* L, LuauClass* containerclass, GivenType type)
+{
+    IntegerMode mode = IntegerMode(type.elementenum);
+    int count = lua_objlen(L, 1);
+    LuauObject* container = pushnewcontainer(L, containerclass);
+    LuauStorage* storage = newtypedstorage(L, container, type, uint32_t(count));
+    NewEntries entries = {1, ENTRIES_LIST, count};
+    for (int i = 0; i < count; i++)
+    {
+        TValue entry;
+        newentry(L, entries, i, &entry);
+        if (ttisnumber(&entry))
+        {
+            double n = nvalue(&entry);
+            bool whole = n == n && !isinf(n) && n == floor(n);
+            if (!whole || luaZ_fromnumber(L, &entry, n, mode) != IntegerConversion_Ok)
+                luaL_error(L, "%s.from: item %d, %.14g, isn't a whole number in the %s range", getstr(containerclass->name), i + 1, n, luaZ_modename(mode));
+        }
+        checkelement(L, container, storage, &entry);
+        storeentry(L, container, storage, luaR_storageslot(storage, storage->count), &entry);
+        storage->count++;
+    }
+    return 1;
+}
+
 template<LuwuBuiltinClass Kind>
 static int containerfrom(lua_State* L)
 {
@@ -4211,6 +4238,8 @@ static int containerfrom(lua_State* L)
 
     const TValue* items = L->base;
     bool iscontainer = ttisobject(items) && (objectvalue(items)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    if (typed && type.tag == LUAR_STORAGE_INTEGER && lua_istable(L, 1))
+        return integersfrom(L, containerclass, type);
     if (lua_istable(L, 1) || iscontainer)
     {
         LuauObject* container = pushnewcontainer(L, containerclass);

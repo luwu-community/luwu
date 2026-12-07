@@ -696,6 +696,22 @@ do
     assert(filled:concat(",") == "7,7,7" and buffer.len(filled:buffer()) == 6)
 end
 
+-- `from(list, mode)` takes whole numbers in the mode's range as integers of the mode, and integers of the mode as they are
+do
+    const bytes = collections.Vec.from({ 1, 255, 0, 7u8 }, integer.u8)
+    assert(bytes:concat(",") == "1,255,0,7" and bytes:at(2) == 255u8)
+    const signed = collections.VecDeque.from({ -3, 5 }, integer.i16)
+    assert(signed:at(1) == -3i16)
+    for _, bad in { 256, -1, 1.5, 0 / 0, math.huge } do
+        const ok, message = pcall(collections.Vec.from, { 1, bad }, integer.u8)
+        assert(not ok and string.find(tostring(message), "Vec.from: item 2, ", 1, true), message)
+        assert(string.find(tostring(message), "isn't a whole number in the u8 range", 1, true), message)
+    end
+    const ok, message = pcall(collections.Vec.from, { 1u16 }, integer.u8)
+    assert(not ok and string.find(tostring(message), "expected 'value' to be a u8 integer, but got a u16 integer", 1, true), message)
+    assert(#collections.Vec.from({}, integer.u32) == 0)
+end
+
 -- A bit method on a local that is proven to hold an integer returns one value, so a call nested in its arguments
 -- passes exactly one. The proof comes from the local's declaration and writes, a `type` test or an `assert`.
 do
