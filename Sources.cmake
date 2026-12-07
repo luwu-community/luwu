@@ -119,14 +119,12 @@ target_sources(Luwu.Config PRIVATE
     Config/include/Luau/LinterConfig.h
     Config/include/Luau/LuauConfig.h
     Config/include/Luau/Luwon.h
-    Config/include/luwon.h
 
     Config/src/Config.cpp
     Config/src/LinterConfig.cpp
     Config/src/LuauConfig.cpp
     Config/src/Luwon.cpp
     Config/src/LuwonJson.cpp
-    Config/src/LuwonLib.cpp
     Config/src/LuwonWrite.cpp
 )
 
@@ -785,14 +783,21 @@ if(TARGET Luwu.Serialization)
     target_sources(Luwu.Serialization PRIVATE
     # Public headers
     Serialization/include/luwuserialization.h
+    Serialization/include/luwon.h
     Serialization/include/Luau/JsoncReader.h
 
     # Internal headers
+    Serialization/src/Codec.h
     Serialization/src/Json.h
+    Serialization/src/LuwonFormat.h
+    Serialization/src/TreeWriter.h
 
     # Source files
+    Serialization/src/Codec.cpp
     Serialization/src/Json.cpp
-    Serialization/src/Serialization.cpp)
+    Serialization/src/Luwon.cpp
+    Serialization/src/Serialization.cpp
+    Serialization/src/TreeWriter.cpp)
 endif()
 
 if(TARGET Luwu.Web)

@@ -7,9 +7,10 @@
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Cancellation.h"
 #include "Luau/Config.h"
+#include "Luau/DocRefs.h"
 #include "Luau/Error.h"
 #include "Luau/FileUtils.h"
-#include "Luau/Flags.h"
+#include "Luau/FlagPresets.h"
 #include "Luau/Frontend.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuauConfig.h"
@@ -427,28 +428,56 @@ struct AnalyzeLimits
     }
 };
 
-// Sets an analysis's fast flags while it runs, and restores them after
+static Luau::FValue<bool>* findFlag(const char* name)
+{
+    for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
+    {
+        if (strcmp(flag->name, name) == 0)
+            return flag;
+    }
+    return nullptr;
+}
+
+// The fast flags an analysis checks with on top of the process's: a preset's, then single settings
+struct AnalysisFlags
+{
+    Luau::FlagPreset preset = Luau::FlagPreset::Recommended;
+    std::map<std::string, bool> settings;
+
+    bool operator==(const AnalysisFlags& other) const
+    {
+        return preset == other.preset && settings == other.settings;
+    }
+};
+
+// Sets an analysis's fast flags while an API call runs, and restores the process's after it
 struct FlagOverrides
 {
     std::vector<std::pair<Luau::FValue<bool>*, bool>> saved;
 
-    explicit FlagOverrides(const luwu_AnalyzeOptions* options)
+    explicit FlagOverrides(const AnalysisFlags& flags)
     {
-        if (!options)
-            return;
-
-        for (size_t i = 0; i < options->fflagcount; ++i)
+        size_t count = 0;
+        const Luau::FlagPresetEntry* entries = Luau::flagPresetEntries(&count);
+        for (size_t i = 0; i < count; ++i)
         {
-            const luwu_FlagSetting& setting = options->fflags[i];
-            Luau::FValue<bool>* flag = findFlag(setting.name);
-            if (!flag)
-            {
-                restore();
-                throw std::runtime_error(Luau::format("Unknown fast flag '%s'", setting.name));
-            }
-            saved.push_back({flag, flag->value});
-            flag->value = setting.value != 0;
+            Luau::FValue<bool>* flag = findFlag(entries[i].name);
+            bool inPreset = int(entries[i].preset) <= int(flags.preset);
+            if (flag && inPreset)
+                set(flag, true);
         }
+
+        for (const auto& [name, value] : flags.settings)
+        {
+            if (Luau::FValue<bool>* flag = findFlag(name.c_str()))
+                set(flag, value);
+        }
+    }
+
+    void set(Luau::FValue<bool>* flag, bool value)
+    {
+        saved.push_back({flag, flag->value});
+        flag->value = value;
     }
 
     ~FlagOverrides()
@@ -461,16 +490,6 @@ struct FlagOverrides
         for (auto it = saved.rbegin(); it != saved.rend(); ++it)
             it->first->value = it->second;
         saved.clear();
-    }
-
-    static Luau::FValue<bool>* findFlag(const char* name)
-    {
-        for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
-        {
-            if (strcmp(flag->name, name) == 0)
-                return flag;
-        }
-        return nullptr;
     }
 };
 
@@ -489,8 +508,8 @@ struct luwu_Analysis
     std::vector<MissingModule> missingModules;
     std::vector<std::string> modulePaths;
 
-    // The fast flag settings of the last analysis, whose cached modules were checked with them
-    std::map<std::string, bool> analyzedFlags;
+    // The fast flags of the last analysis. Its cached modules were checked with them, and every other call runs with them.
+    AnalysisFlags analyzedFlags;
 
     // The modules whose last check kept their types, which queries read
     std::unordered_set<Luau::ModuleName> typedModules;
@@ -629,7 +648,7 @@ struct luwu_Analysis
 
         Luau::ModuleName name = moduleNameOf(path);
         recheckForFlags(options);
-        FlagOverrides flags{options};
+        FlagOverrides flags{analyzedFlags};
         AnalyzeLimits limits{frontend, options};
         std::vector<Luau::ModuleName> checked;
         try
@@ -661,13 +680,22 @@ struct luwu_Analysis
     // Modules checked with other fast flag settings are stale: everything is checked again when the settings change
     void recheckForFlags(const luwu_AnalyzeOptions* options)
     {
-        std::map<std::string, bool> settings;
+        AnalysisFlags flags;
+        const char* preset = options ? options->fflagpreset : nullptr;
+        if (preset && !Luau::flagPresetFromName(preset, flags.preset))
+            throw std::runtime_error(Luau::format("Unknown fast flag preset '%s'", preset));
+
         for (size_t i = 0; options && i < options->fflagcount; ++i)
-            settings[options->fflags[i].name] = options->fflags[i].value != 0;
-        if (settings == analyzedFlags)
+        {
+            const luwu_FlagSetting& setting = options->fflags[i];
+            if (!findFlag(setting.name))
+                throw std::runtime_error(Luau::format("Unknown fast flag '%s'", setting.name));
+            flags.settings[setting.name] = setting.value != 0;
+        }
+        if (flags == analyzedFlags)
             return;
 
-        analyzedFlags = std::move(settings);
+        analyzedFlags = std::move(flags);
         std::vector<Luau::ModuleName> modules;
         for (const auto& [module, node] : frontend.sourceNodes)
             modules.push_back(module);
@@ -803,9 +831,41 @@ struct luwu_Analysis
         if (registeredName)
         {
             frontend.parse(*registeredName);
+            traceDocRequires(*registeredName);
             addMissingModules(*registeredName);
         }
         return 0;
+    }
+
+    // Luwu doc references: resolves the requires in `name`'s doc comments (`[require("./x").y]`, `[x = require("./x")]`)
+    // like its code's, so the ones no registered module answers are missing modules too. Parsing doesn't trace them: a
+    // doc comment's require isn't a dependency of the module.
+    void traceDocRequires(const Luau::ModuleName& name)
+    {
+        const Luau::SourceModule* source = frontend.getSourceModule(name);
+        if (!source)
+            return;
+
+        Luau::ModuleInfo context{name};
+        for (const Luau::DocComment& comment : source->docComments)
+        {
+            for (const Luau::DocRef& ref : comment.refs)
+                traceDocRequire(context, ref.expr);
+            for (const Luau::DocBinding& binding : comment.bindings)
+                traceDocRequire(context, binding.value);
+        }
+    }
+
+    // The require at the root of a doc comment's expression (`require("./x")` in `require("./x").a.b`), if it has one
+    void traceDocRequire(const Luau::ModuleInfo& context, Luau::AstExpr* expr)
+    {
+        while (Luau::AstExprIndexName* index = expr ? expr->as<Luau::AstExprIndexName>() : nullptr)
+            expr = index->expr;
+
+        Luau::AstExprCall* call = expr ? expr->as<Luau::AstExprCall>() : nullptr;
+        if (!call || call->args.size != 1)
+            return;
+        fileResolver.resolveModule(&context, call->args.data[0], Luau::TypeCheckLimits{});
     }
 
     // Marks `name` and its dependents for checking again, and drops what its requires found last time
@@ -1057,7 +1117,7 @@ struct luwu_Analysis
 // Runs one API call, turning any exception it throws into a failing status. An exception must never reach the caller:
 // it may be C or Rust, which can't unwind C++ frames.
 template<typename F>
-static int guarded(luwu_Analysis* analysis, F&& call)
+static int guardedWithoutFlags(luwu_Analysis* analysis, F&& call)
 {
     analysis->hasLastError = false;
     try
@@ -1074,9 +1134,18 @@ static int guarded(luwu_Analysis* analysis, F&& call)
     }
 }
 
-void luwu_analysis_enabledefaultflags()
+// Runs one API call with the fast flags of the checker's last analysis
+template<typename F>
+static int guarded(luwu_Analysis* analysis, F&& call)
 {
-    setLuauFlagsDefault();
+    return guardedWithoutFlags(
+        analysis,
+        [&]
+        {
+            FlagOverrides flags{analysis->analyzedFlags};
+            return call();
+        }
+    );
 }
 
 luwu_Analysis* luwu_analysis_new()
@@ -1086,6 +1155,7 @@ luwu_Analysis* luwu_analysis_new()
 
     try
     {
+        FlagOverrides flags{AnalysisFlags{}};
         return new luwu_Analysis();
     }
     catch (...)
@@ -1165,7 +1235,8 @@ int luwu_analysis_registermodule(
 
 int luwu_analysis_analyzemodule(luwu_Analysis* analysis, const char* path, const luwu_AnalyzeOptions* options)
 {
-    return guarded(
+    // The analysis sets the fast flags its options ask for
+    return guardedWithoutFlags(
         analysis,
         [&]
         {
@@ -1614,7 +1685,8 @@ static void readFlagSettings(lua_State* L, std::vector<std::string>& names, std:
 static int typesAnalyze(lua_State* L)
 {
     const char* path = luaL_checkstring(L, 1);
-    luwu_AnalyzeOptions options{0, nullptr, nullptr, 0};
+    luwu_AnalyzeOptions options{0, nullptr, nullptr, 0, nullptr};
+    std::string preset;
     std::vector<std::string> flagNames;
     std::vector<luwu_FlagSetting> flags;
     if (!lua_isnoneornil(L, 2))
@@ -1623,12 +1695,19 @@ static int typesAnalyze(lua_State* L)
         lua_getfield(L, 2, "moduletimelimit");
         options.moduletimelimit = luaL_optnumber(L, -1, 0);
         lua_pop(L, 1);
+        lua_getfield(L, 2, "fflagpreset");
+        if (!lua_isnil(L, -1) && lua_type(L, -1) != LUA_TSTRING)
+            luaL_error(L, "types.analyze: expected options.fflagpreset to be a preset's name");
+        if (!lua_isnil(L, -1))
+            preset = lua_tostring(L, -1);
+        lua_pop(L, 1);
         readFlagSettings(L, flagNames, flags);
     }
     for (size_t i = 0; i < flags.size(); ++i)
         flags[i].name = flagNames[i].c_str();
     options.fflags = flags.data();
     options.fflagcount = flags.size();
+    options.fflagpreset = preset.empty() ? nullptr : preset.c_str();
 
     luwu_Analysis* analysis = typesAnalysis(L);
     if (luwu_analysis_analyzemodule(analysis, path, &options) != 0)

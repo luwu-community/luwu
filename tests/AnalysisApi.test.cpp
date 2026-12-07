@@ -19,6 +19,7 @@ namespace fs = std::filesystem;
 
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuInLuwuDocs)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
 
@@ -642,6 +643,32 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_checks_with_the_fast_flags_it
     CHECK(check({point}).empty());
 }
 
+TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_checks_with_the_preset_it_names_and_restores_the_process_flags")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, false};
+    std::string point = write("point.luwu", "class Point\nend\nreturn Point\n");
+    luwu_AnalyzeOptions options{0, nullptr, nullptr, 0, "new"};
+
+    REQUIRE(luwu_analysis_analyzemodule(analysis.get(), point.c_str(), &options) == 0);
+    CHECK(diagnostics().empty());
+    CHECK(!FFlag::LuwuClasses);
+
+    // The "recommended" preset doesn't have classes
+    std::vector<Diagnostic> found = check({point});
+    REQUIRE(!found.empty());
+    CHECK(found[0].kind == "SyntaxError");
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_with_an_unknown_fast_flag_preset_fails")
+{
+    std::string main = write("main.luau", "return nil\n");
+    luwu_AnalyzeOptions options{0, nullptr, nullptr, 0, "everything"};
+
+    CHECK(luwu_analysis_analyzemodule(analysis.get(), main.c_str(), &options) != 0);
+    REQUIRE(luwu_analysis_lasterror(analysis.get()) != nullptr);
+    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find("everything") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_with_an_unknown_fast_flag_fails")
 {
     std::string main = write("main.luau", "return nil\n");
@@ -888,6 +915,17 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_checks_with_the_fflags_it_
     )") == "");
 }
 
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_checks_with_the_fflag_preset_it_is_given")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, false};
+    CHECK(run(R"(
+        types.register({ { kind = "Module", path = "/v/point", src = "class Point\nend\nreturn Point\n" } })
+        assert(types.analyze("/v/point", { fflagpreset = "new" }) == true)
+        local ok, found = types.analyze("/v/point")
+        assert(ok == false and found[1].kind == "SyntaxError")
+    )") == "");
+}
+
 TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_record_of_an_unknown_kind")
 {
     std::string error = run(R"(types.register({ { kind = "Script", path = "/v/main", src = "return nil" } }))");
@@ -901,6 +939,20 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_path_with_an_ex
 
     CHECK(error.find("types.register") != std::string::npos);
     CHECK(error.find("without the extension") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_lists_the_modules_its_doc_comments_require")
+{
+    ScopedFastFlag docs{FFlag::LuwuInLuwuDocs, true};
+    std::string main = (root / "main").string();
+    registerModule(main, "--- Formats with [require(\"./format\").pretty]\nlocal function show() end\nreturn show\n");
+
+    std::vector<luwu_MissingModule> needed = missingModules();
+
+    REQUIRE(needed.size() == 1);
+    CHECK(std::string(needed[0].require) == "./format");
+    REQUIRE(needed[0].path);
+    CHECK(std::string(needed[0].path).find("format") != std::string::npos);
 }
 
 TEST_CASE("the_analysis_api_gives_no_checker_without_its_flag")

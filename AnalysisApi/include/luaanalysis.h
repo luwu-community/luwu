@@ -51,12 +51,10 @@ typedef struct luwu_Diagnostic
     int endcolumn;
 } luwu_Diagnostic;
 
-// Turns on every non-experimental `Luau*` and `Luwu*` fast flag: the language luwu-analyze and luwu-lsp check.
-// Flags are process-wide, so this also changes the runtime of every Lua state in the process.
-LUAANALYSIS_API void luwu_analysis_enabledefaultflags(void);
-
 // A checker for the builtin globals, checking files strictly unless a file or config says otherwise. Returns NULL when
-// the DebugLuwuRuntimeAnalysis fast flag is off.
+// the DebugLuwuRuntimeAnalysis fast flag is off. Every call on the checker turns on the flags of the "recommended" preset
+// (luau_setfflagpreset), or the ones the last analysis asked for, on top of the flags the process has on. The process's
+// flags are restored when the call returns, but flags are process-wide, so other threads see the change while it runs.
 LUAANALYSIS_API luwu_Analysis* luwu_analysis_new(void);
 LUAANALYSIS_API void luwu_analysis_free(luwu_Analysis* analysis);
 
@@ -145,11 +143,14 @@ typedef struct luwu_AnalyzeOptions
     double moduletimelimit;
     // Cancels the analysis when luwu_analysis_cancel is called on it from another thread, or NULL
     luwu_Cancellation* cancellation;
-    // Boolean fast flags to set while the analysis runs, restored after it. Flags are process-wide, so other threads see
-    // them meanwhile. Modules checked with other settings are checked again. The builtin definitions keep the flags the
-    // checker was created with.
+    // Boolean fast flags to set on top of `fflagpreset` while the analysis runs. Later calls on the checker (registration,
+    // queries) use them too, until an analysis passes other ones. Modules checked with other settings are checked again.
+    // The builtin definitions keep the flags the checker was created with.
     const luwu_FlagSetting* fflags;
     size_t fflagcount;
+    // The preset whose flags the analysis turns on: "fixes", "recommended", "new" or "workinprogress". NULL means
+    // "recommended". Flags the process has on stay on.
+    const char* fflagpreset;
 } luwu_AnalyzeOptions;
 
 // Checks the module at the module path `path` and every module it requires, replacing the diagnostics with the module's.

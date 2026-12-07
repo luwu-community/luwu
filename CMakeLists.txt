@@ -153,10 +153,11 @@ target_compile_features(Luwu.Require PUBLIC cxx_std_17)
 target_include_directories(Luwu.Require PUBLIC Require/include)
 target_link_libraries(Luwu.Require PUBLIC Luwu.Config Luwu.VM Luwu.Serialization)
 
-# Luwu Serialization (rfcs/serialization.md): the `serialization` library, which needs only the VM's public API
+# Luwu Serialization (rfcs/serialization.md): the `serialization` library, which needs the VM's public API and Config's
+# reader and writer of the Luwon notation
 target_compile_features(Luwu.Serialization PUBLIC cxx_std_17)
 target_include_directories(Luwu.Serialization PUBLIC Serialization/include)
-target_link_libraries(Luwu.Serialization PUBLIC Luwu.VM Luwu.Common)
+target_link_libraries(Luwu.Serialization PUBLIC Luwu.VM Luwu.Common Luwu.Config)
 
 # Luwu ast library: the `ast` library, which builds its node classes with the VM's internal class builders
 target_compile_features(Luwu.AstLib PUBLIC cxx_std_17)

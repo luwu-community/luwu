@@ -69,9 +69,6 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
     // Luwu Integers (rfcs/integers.md): the members upstream Luau 0.730's `integer` library didn't have
     if (library == "integer")
         return isLuwuOnlyIntegerMember(member);
-    // Luwu object notation: a library of its own, which upstream doesn't have at all
-    if (library == "luwon")
-        return true;
     return false;
 }
 

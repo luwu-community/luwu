@@ -1452,35 +1452,6 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_inherit_pattern_words")
     CHECK(!inClass.entryMap.count("traits"));
 }
 
-TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_luwon_data_hooks")
-{
-    ScopedFastFlag sffs[] = {
-        {FFlag::LuwuClasses, true},
-        {FFlag::LuwuTraits, true},
-    };
-
-    // Luwu object notation: a class that implements `luwon.data` may say how a data file holds it
-    check(R"(
-        class Color(public r: number) implements luwon.data
-            public function __@1
-        end
-    )");
-
-    auto ac = autocomplete('1');
-    REQUIRE(ac.entryMap.count("__todata"));
-    CHECK_EQ(ac.entryMap["__todata"].insertText, "__todata(self)\nend");
-    CHECK(ac.entryMap.count("__fromdata"));
-
-    check(R"(
-        class Color(public r: number)
-            public function __@1
-        end
-    )");
-
-    ac = autocomplete('1');
-    CHECK_EQ(ac.entryMap.count("__todata"), 0);
-}
-
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_offers_a_traits_special_functions")
 {
     ScopedFastFlag sffs[] = {

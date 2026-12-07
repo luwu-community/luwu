@@ -12,8 +12,9 @@ namespace
 {
 
 // Each flag is listed under the first preset that has it. Upstream flags upstream still has behind a flag only appear
-// once they're fixes. Debug flags, integer limits and flags upstream reverted never appear. A branch lists the flags
-// it defines here, since a test requires every name to be a flag of the build.
+// once they're fixes. Integer limits, flags upstream reverted and Debug flags never appear, except the DebugLuwu flags
+// under WorkInProgress. A branch lists the flags it defines here, since a test requires every name to be a flag of the
+// build.
 const FlagPresetEntry kEntries[] = {
     // Upstream fixes upstream has made permanent, and Luwu's fixes
     {"LuauBidirectionalInferenceVariadics", FlagPreset::Fixes},
@@ -41,7 +42,9 @@ const FlagPresetEntry kEntries[] = {
     {"LuauEmitCallFeedback", FlagPreset::Recommended},
     {"LuauHigherOrderGenericInference", FlagPreset::Recommended},
     {"LuauImproveUniqueTableWidthSubtyping", FlagPreset::Recommended},
+    {"LuauRelaxConstraintOrderingForFunctionCheck", FlagPreset::Recommended},
     {"LuauSubtypingMissingPropertiesAsNil", FlagPreset::Recommended},
+    {"LuauSubtypingSkipUnreadReasoning", FlagPreset::Recommended},
     {"LuauTypeFunctionStructuredErrors", FlagPreset::Recommended},
     {"LuauUdtfTypeUseTaggedMetatable", FlagPreset::Recommended},
 
@@ -62,12 +65,31 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuTableDiscard", FlagPreset::Recommended},
     {"LuwuTableRemoveFootgunLint", FlagPreset::Recommended},
 
-    // Luwu's newer features. A branch adds its own when it lands (traits, destructuring and the rest), and DebugLuwu
-    // flags go under WorkInProgress.
+    // Luwu's newer features
+    {"LuwuAttributesEverywhere", FlagPreset::New},
     {"LuwuClasses", FlagPreset::New},
+    {"LuwuDeclareStatements", FlagPreset::New},
     {"LuwuDefaultArguments", FlagPreset::New},
+    {"LuwuDestructuring", FlagPreset::New},
+    {"LuwuDoExpr", FlagPreset::New},
     {"LuwuExternTypeGenericMethods", FlagPreset::New},
     {"LuwuGenericNominals", FlagPreset::New},
+    {"LuwuIfLocal", FlagPreset::New},
+    {"LuwuInLuwuDocs", FlagPreset::New},
+    {"LuwuLiteralTypes", FlagPreset::New},
+    {"LuwuOctalLiterals", FlagPreset::New},
+    {"LuwuStringExtensions", FlagPreset::New},
+    {"LuwuStringFormatFastcall", FlagPreset::New},
+
+    // The DebugLuwu flags the rest of the language needs
+    {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
+    {"DebugLuwuMatchExpressions", FlagPreset::WorkInProgress},
+    {"DebugLuwuOkOperators", FlagPreset::WorkInProgress},
+    {"DebugLuwuPoperators", FlagPreset::WorkInProgress},
+    {"DebugLuwuTryExpressions", FlagPreset::WorkInProgress},
+    {"DebugLuwuUnicodeIdentifiers", FlagPreset::WorkInProgress},
+    {"DebugLuwuUnicodeText", FlagPreset::WorkInProgress},
+    {"DebugLuwuUserDefinedRefinements", FlagPreset::WorkInProgress},
 };
 
 // Turns on the boolean flag `name`; false when the build has no such flag

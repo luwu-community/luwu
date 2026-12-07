@@ -1,0 +1,74 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+#pragma once
+
+#include <string>
+
+struct lua_State;
+
+namespace Luau
+{
+namespace Serialization
+{
+
+// Luwu Serialization (rfcs/serialization.md): the formats one writer writes, which differ only in their syntax
+enum class TreeSyntax
+{
+    Json,
+    Luwon,
+};
+
+struct WriteOptions
+{
+    TreeSyntax syntax = TreeSyntax::Json;
+    // JSON only: one entry per line, and objects' keys in byte order
+    bool pretty = false;
+    bool sorted = false;
+    // Luwon only: write tables that carry comments without them, instead of stopping so the caller can write them
+    bool ignoreComments = false;
+    // Luwon only: write a data file, `return <value>` and a newline, instead of the value alone
+    bool statement = false;
+};
+
+// The upvalues of an encode closure, which the writer reads, in this order
+enum EncodeUpvalue
+{
+    // `collections.Vec` and `collections.VecDeque`, or nil without the collections library
+    EncodeVecClass = 1,
+    EncodeVecDequeClass,
+    // the format trait
+    EncodeFormatTrait,
+    // the class of the writer objects a class's `serialize` gets (pushTreeWriterClass)
+    EncodeWriterClass,
+    // the format's table with weak keys of each class's plan
+    EncodePlanCache,
+    // `serialization.Tagged`, which Luwon writes as the call it holds, or nil
+    EncodeTaggedClass,
+};
+
+constexpr int kEncodeUpvalues = EncodeTaggedClass;
+
+struct TreeWriteResult
+{
+    std::string text;
+    // Why the value couldn't be written, empty when it was
+    std::string problem;
+    // Luwon: a table carries comments, which only the comment-keeping writer writes
+    bool hasComments = false;
+};
+
+// Writes the value at `valueidx` with the options table at `optionsidx`, which a class's `serialize` gets. Called from an
+// encode closure, whose upvalues are in EncodeUpvalue's order.
+TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const WriteOptions& options);
+
+// `Json.encode(value, options?)` and `Jsonc.encode`, the JSON text of a value, with EncodeUpvalue's upvalues
+int jsonEncode(lua_State* L);
+
+// `Fmt.serialize(self, options, out)`'s default, which writes the object's named fields. A format's encode writes them
+// directly when a class doesn't write its own.
+int codecSerializeFields(lua_State* L);
+
+// Pushes the class of the writer objects a class's `serialize` gets, which implements the trait `Writer` at `writertrait`
+void pushTreeWriterClass(lua_State* L, int writertrait);
+
+} // namespace Serialization
+} // namespace Luau

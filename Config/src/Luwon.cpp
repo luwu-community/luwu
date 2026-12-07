@@ -7,6 +7,7 @@
 #include "Luau/Parser.h"
 #include "Luau/StringUtils.h"
 
+#include <charconv>
 #include <ctype.h>
 #include <math.h>
 #include <stdint.h>
@@ -219,56 +220,84 @@ std::string formatLuwonNumber(double number)
         return number < 0 ? "-inf" : "inf";
     if (isnan(number))
         return "nan";
-    if (number == 0.0)
-        return signbit(number) ? "-0" : "0";
+    std::string result;
+    appendLuwonNumber(result, number);
+    return result;
+}
 
-    char scientific[32];
-    for (int precision = 0; precision < 17; precision++)
+void appendLuwonNumber(std::string& out, double number)
+{
+    if (number == 0.0)
     {
-        snprintf(scientific, sizeof(scientific), "%.*e", precision, number);
-        if (strtod(scientific, nullptr) == number)
-            break;
+        out += signbit(number) ? "-0" : "0";
+        return;
     }
 
-    // `scientific` is "-d.ddde+XX": split it into its digits and its exponent
-    std::string text = scientific;
-    std::string sign = text[0] == '-' ? "-" : "";
+    // Whole numbers below 2^53 print as their digits; the range check runs first, since converting a double past
+    // int64_t's range is undefined behavior
+    char buffer[32];
+    if (fabs(number) < 9007199254740992.0 && number == double(int64_t(number)))
+    {
+        std::to_chars_result result = std::to_chars(buffer, buffer + sizeof(buffer), int64_t(number));
+        out.append(buffer, result.ptr);
+        return;
+    }
+
+    // The shortest digits that read back as `number`, as "-d.ddde+XX"
+    std::to_chars_result result = std::to_chars(buffer, buffer + sizeof(buffer), number, std::chars_format::scientific);
+    std::string_view text(buffer, size_t(result.ptr - buffer));
+    bool negative = text[0] == '-';
     size_t e = text.find('e');
-    std::string digits;
-    for (size_t i = sign.size(); i < e; i++)
+    char digits[24];
+    int declen = 0;
+    for (size_t i = negative ? 1 : 0; i < e; i++)
     {
         if (text[i] != '.')
-            digits += text[i];
+            digits[declen++] = text[i];
     }
-    int exponent = atoi(text.c_str() + e + 1);
+    int exponent = atoi(std::string(text.substr(e + 1)).c_str());
+    while (declen > 1 && digits[declen - 1] == '0')
+        declen--;
 
-    while (digits.size() > 1 && digits.back() == '0')
-        digits.pop_back();
+    if (negative)
+        out.push_back('-');
 
-    int declen = int(digits.size());
     int dot = exponent + 1;
-
     if (dot >= -5 && dot <= 21)
     {
         if (dot <= 0)
-            return sign + "0." + std::string(-dot, '0') + digits;
-        if (dot >= declen)
-            return sign + digits + std::string(dot - declen, '0');
-
-        return sign + digits.substr(0, dot) + "." + digits.substr(dot);
+        {
+            out += "0.";
+            out.append(size_t(-dot), '0');
+            out.append(digits, size_t(declen));
+        }
+        else if (dot >= declen)
+        {
+            out.append(digits, size_t(declen));
+            out.append(size_t(dot - declen), '0');
+        }
+        else
+        {
+            out.append(digits, size_t(dot));
+            out.push_back('.');
+            out.append(digits + dot, size_t(declen - dot));
+        }
+        return;
     }
 
-    std::string result = sign + digits.substr(0, 1);
+    out.push_back(digits[0]);
     if (declen > 1)
-        result += "." + digits.substr(1);
+    {
+        out.push_back('.');
+        out.append(digits + 1, size_t(declen - 1));
+    }
 
     int printed = dot - 1;
-    result += printed < 0 ? "e-" : "e+";
-    std::string magnitude = std::to_string(printed < 0 ? -printed : printed);
-    if (magnitude.size() < 2)
-        magnitude = "0" + magnitude;
-
-    return result + magnitude;
+    out += printed < 0 ? "e-" : "e+";
+    int magnitude = printed < 0 ? -printed : printed;
+    if (magnitude < 10)
+        out.push_back('0');
+    out += std::to_string(magnitude);
 }
 
 // The expression that gives a value, inside any parentheses or `::` cast. An edit replaces this and keeps the cast.

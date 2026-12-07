@@ -11,7 +11,6 @@
 #include "luacode.h"
 #include "luacodegen.h"
 #include "luajitinliner.h"
-#include "luwon.h"
 #include "luwuserialization.h"
 #include "luaast.h"
 
@@ -358,9 +357,6 @@ static StateRef runConformance(
         luau_enable_jit_inliner(L);
 
     luaL_openlibs(L);
-    // Luwu object notation: hosts open `luwon` next to the standard libraries
-    luaopen_luwon(L);
-    lua_pop(L, 1);
 
     // Register a few global functions for conformance tests
     std::vector<luaL_Reg> funcs = {
@@ -5660,6 +5656,30 @@ TEST_CASE("AstLibrarySyntax")
         [](lua_State* L)
         {
             lua_pop(L, luaopen_ast(L));
+        }
+    );
+}
+
+// Luwu Serialization (rfcs/serialization.md): serialization.Luwon
+TEST_CASE("SerializationLuwon")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    runConformance(
+        "serialization_luwon.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_serialization(L));
         }
     );
 }

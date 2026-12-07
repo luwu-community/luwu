@@ -456,37 +456,6 @@ declare integer: {
 }
 )BUILTIN_SRC";
 
-// Luwu object notation: the `luwon` library. Tables a file returns carry their comments and locations in a metatable
-// luwon owns; `comments` and `setcomments` read and replace them. `decode<<T>>` gives the value the type the caller
-// expects, the way a JSON decoder does: the file itself isn't checked against it. `reader` takes the classes a file may
-// construct; `decode` builds none.
-static const char* const kBuiltinDefinitionLuwonSrc = R"BUILTIN_SRC(
-
-declare luwon: {
-    decode: @checked <T>(text: string) -> T,
-    reader: @checked (classes: { unknown }) -> {
-        read classes: { [string]: unknown },
-        decode: <T>(self: unknown, text: string) -> T,
-    },
-    encode: @checked <T>(value: T) -> string,
-    comments: ((t: {}, key: string | number | boolean) -> {
-        above: { { text: string, location: { begin: vector, ["end"]: vector }? } },
-        after: { text: string, location: { begin: vector, ["end"]: vector }? }?,
-        location: { begin: vector, ["end"]: vector }?,
-        keylocation: { begin: vector, ["end"]: vector }?,
-        binding: {
-            name: string,
-            location: { begin: vector, ["end"]: vector },
-            above: { { text: string, location: { begin: vector, ["end"]: vector }? } },
-            after: { text: string, location: { begin: vector, ["end"]: vector }? }?,
-        }?,
-    }?) & ((t: {}) -> { { text: string, location: { begin: vector, ["end"]: vector }? } }?),
-    setcomments: @checked (t: {}, key: string | number | boolean, comments: { above: { string }?, after: string? }) -> (),
-    source: @checked (t: {}) -> string?,
-}
-
-)BUILTIN_SRC";
-
 static const char* kBuiltinDefinitionClassSrc = R"CLASS_SRC(
 declare class: {
     isinstance: @checked (o: unknown, c: class) -> boolean,
@@ -1041,6 +1010,8 @@ export type AnalyzeOptions = {
     moduletimelimit: number?,
     --- Fast flags to check with, by name (`debug.fflags()` lists them). They're set only while the analysis runs.
     fflags: { [string]: boolean }?,
+    --- The preset whose flags the analysis turns on, `"recommended"` when left out. Flags the runtime has on stay on.
+    fflagpreset: ("fixes" | "recommended" | "new" | "workinprogress")?,
 }
 
 export type Completion = {
@@ -1109,28 +1080,6 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     result += kBuiltinDefinitionBufferSrcClose;
 
     result += kBuiltinDefinitionVectorSrc;
-    // Luwu object notation: `luwon.tagged` is a class, and the `class` type only exists with classes on
-    std::string luwonSrc = kBuiltinDefinitionLuwonSrc;
-    if (FFlag::LuwuClasses)
-    {
-        const std::string sourceEntry = "    source: @checked (t: {}) -> string?,\n";
-        size_t sourcePos = luwonSrc.find(sourceEntry);
-        if (sourcePos != std::string::npos)
-            luwonSrc.insert(sourcePos + sourceEntry.size(), "    tagged: class,\n");
-
-        // Luwu Traits (rfcs/classes/traits.md): `luwon.data` is a trait
-        if (FFlag::LuwuTraits && sourcePos != std::string::npos)
-            luwonSrc.insert(sourcePos + sourceEntry.size(), "    data: trait,\n");
-
-        // A reader holds classes
-        const std::string readerEntry = "    reader: @checked (classes: { unknown }) -> {\n        read classes: { [string]: unknown },";
-        size_t readerPos = luwonSrc.find(readerEntry);
-        if (readerPos != std::string::npos)
-            luwonSrc.replace(
-                readerPos, readerEntry.size(), "    reader: @checked (classes: { class }) -> {\n        read classes: { [string]: class },"
-            );
-    }
-    result += luwonSrc;
 
 
     bool classes = FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass;
@@ -1194,14 +1143,31 @@ export type FieldConfig = {
     rename: { [string]: string }?,
     --- Fields that aren't written
     skip: { string }?,
-    --- The tag the class is written with and recognized by when decoding, or `true` for the class's name
-    tag: (string | true)?,
+    --- The tag the class is written with and recognized by when decoding, or `true` for the class's name. JSON writes it
+    --- as `"$tag"`, and Luwon as the name of the call, which is the class's name when there's no tag.
+    tag: (string | boolean)?,
 }
 
 export type JsonRead = {
     --- The classes the decode builds from the maps they recognize
     classes: { read class }?,
 }
+
+export type LuwonRead = {
+    --- The classes the decode builds from the calls that name their tags, and from the maps they recognize
+    classes: { read class }?,
+}
+
+--- The comments on an item of a table: the lines right above it, and the comment after it on its last line
+export type LuwonComments = {
+    above: { string },
+    after: string?,
+}
+
+--- A call in Luwon text that no class was given for, which writes back as the same call
+class type Tagged(public name: string, public args: { unknown })
+    public function __tostring(self): string
+end
 
 trait type Codec
 end
@@ -1249,12 +1215,41 @@ trait type Writer
 end
 
 $JSON_FORMATS
+--- Luwu's data notation: a static subset of Luwu, read without running it
+trait type Luwon needs TreeParser
+    --- A data file returning `value`. A table decoded from a file is written back into that file's text, keeping its
+    --- comments, consts and layout.
+    own function encode(value: unknown, options: {}?): string
+    --- The value a data file returns. A call builds the class in `options.classes` whose tag it names, or a `Tagged`.
+    --- Tables that have comments carry them.
+    own function decode(text: string | buffer, options: LuwonRead?): unknown
+    --- The comments of `t[key]`, or nil when it has none
+    own function comments(t: {}, key: string | number | boolean): LuwonComments?
+    --- Replaces the comments of `t[key]`. A string that doesn't start with `--` becomes a line comment.
+    own function setcomments(t: {}, key: string | number | boolean, comments: { above: { string }?, after: string? })
+    --- The text the table a file returned was decoded from, or nil
+    own function source(t: {}): string?
+    --- How an object is written. The default writes a call to its tag: its primary constructor's arguments, or a table of
+    --- its fields, private ones included.
+    scoped function serialize(self, options: {}, out: Writer)
+    --- How an object is built from the value `input` is at: a call's one argument, an array of its arguments, or a map
+    scoped function deserialize(Self, options: LuwonRead?, input: Cursor): Self
+    --- The object the text returns
+    scoped function decode(Self, text: string | buffer, options: LuwonRead?): Self
+    --- Whether the value `input` is at is one of the class's objects, for a map no call names
+    scoped static function detect(input: Cursor): boolean
+    --- How the default `serialize` writes the class's fields. Called once per class.
+    scoped static function config(): FieldConfig
+end
+
 declare serialization: {
     Codec: trait<Codec>,
     TreeParser: trait<TreeParser>,
     Cursor: class<Cursor>,
     Json: trait<Json>,
     Jsonc: trait<Jsonc>,
+    Luwon: trait<Luwon>,
+    Tagged: class<Tagged>,
     Writer: trait<Writer>,
     array: <T>(t: { T }?) -> { T },
 }

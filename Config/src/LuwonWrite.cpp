@@ -70,6 +70,117 @@ static std::string numberLiteral(double number)
     return formatLuwonNumber(number);
 }
 
+// How many `=` the long bracket that opens a block comment has, or -1 when `text` is a line comment
+static int blockCommentLevel(const std::string& text)
+{
+    if (text.compare(0, 3, "--[") != 0)
+        return -1;
+
+    size_t i = 3;
+    while (i < text.size() && text[i] == '=')
+        i++;
+
+    return i < text.size() && text[i] == '[' ? int(i - 3) : -1;
+}
+
+// Whether `text` reads as exactly one comment: a line comment with no line break, or a block comment that closes at the
+// end of the text. Anything else adds code when it's written into a file.
+static bool isWholeComment(const std::string& text)
+{
+    if (text.compare(0, 2, "--") != 0 || text.find('\0') != std::string::npos)
+        return false;
+
+    int level = blockCommentLevel(text);
+    if (level < 0)
+        return text.find_first_of("\r\n") == std::string::npos;
+
+    std::string closer = "]" + std::string(size_t(level), '=') + "]";
+    size_t closes = text.find(closer, size_t(level) + 4);
+    return closes != std::string::npos && closes + closer.size() == text.size();
+}
+
+// Whether `name` can start a constructor call: names joined by `.`. Bytes past ASCII are allowed for Unicode names. The
+// lexer reads none of them as punctuation.
+static bool isConstructorName(const std::string& name)
+{
+    size_t start = 0;
+    for (;;)
+    {
+        size_t end = name.find('.', start);
+        std::string part = name.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (part.empty() || isdigit((unsigned char)part[0]) || Lexer::isReserved(part))
+            return false;
+
+        for (char c : part)
+        {
+            unsigned char byte = (unsigned char)c;
+            if (!isalnum(byte) && c != '_' && byte < 0x80)
+                return false;
+        }
+
+        if (end == std::string::npos)
+            return true;
+        start = end + 1;
+    }
+}
+
+// Why an item's comments can't be written, if one of them isn't a whole comment
+static std::optional<std::string> commentsUnwritable(const std::optional<LuwonComments>& comments)
+{
+    if (!comments)
+        return std::nullopt;
+
+    std::vector<const LuwonComment*> all;
+    for (const LuwonComment& comment : comments->above)
+        all.push_back(&comment);
+    if (comments->after)
+        all.push_back(&*comments->after);
+
+    for (const LuwonComment* comment : all)
+    {
+        if (!isWholeComment(comment->text))
+            return format("can't write a comment that isn't one whole comment: %s", quoteString(comment->text).c_str());
+    }
+
+    return std::nullopt;
+}
+
+// Why `value` can't be written to a file, if it can't. Comments and constructor names are written as they are. One that
+// ends early adds code, and the file reads back as a different value.
+static std::optional<std::string> unwritable(const LuwonValue& value, std::unordered_set<const LuwonTable*>& visited)
+{
+    if (value.kind == LuwonValue::Kind::Object && !isConstructorName(value.bytes))
+        return format("can't write a constructor named %s: it must be names joined by '.'", quoteString(value.bytes).c_str());
+
+    for (const LuwonValue& arg : value.args)
+    {
+        if (std::optional<std::string> reason = unwritable(arg, visited))
+            return reason;
+    }
+
+    if (value.kind != LuwonValue::Kind::Table || !visited.insert(value.table.get()).second)
+        return std::nullopt;
+
+    for (const std::vector<LuwonEntry>* items : {&value.table->array, &value.table->entries})
+    {
+        for (const LuwonEntry& entry : *items)
+        {
+            if (std::optional<std::string> reason = commentsUnwritable(entry.comments))
+                return reason;
+            if (std::optional<std::string> reason = unwritable(entry.value, visited))
+                return reason;
+        }
+    }
+
+    return std::nullopt;
+}
+
+static std::optional<std::string> unwritable(const LuwonValue& value)
+{
+    std::unordered_set<const LuwonTable*> visited;
+    return unwritable(value, visited);
+}
+
 static bool sameTexts(const std::vector<LuwonComment>& a, const std::vector<LuwonComment>& b)
 {
     if (a.size() != b.size())
@@ -181,7 +292,7 @@ public:
     // A comment as a block comment: `-- note` becomes `--[[ note]]`, with enough `=` to hold any `]]` in it.
     static std::string blockComment(const std::string& text)
     {
-        if (text.rfind("--[", 0) == 0 && text.find('\n') == std::string::npos && text.size() > 4 && text.back() == ']')
+        if (blockCommentLevel(text) >= 0 && text.find('\n') == std::string::npos)
             return text;
 
         std::string body = text.rfind("--", 0) == 0 ? text.substr(2) : text;
@@ -684,11 +795,17 @@ std::string writeLuwonLiteral(const LuwonValue& value)
 
 LuwonWriteResult writeLuwon(const LuwonValue& value)
 {
+    if (std::optional<std::string> reason = unwritable(value))
+        return {"", reason};
+
     return {"return " + writeLuwonLiteral(value) + "\n", std::nullopt};
 }
 
 LuwonWriteResult editLuwon(std::string_view source, const LuwonValue& value)
 {
+    if (std::optional<std::string> reason = unwritable(value))
+        return {"", reason};
+
     LuwonDocument document = readLuwon(source);
     if (!document.errors.empty())
     {
