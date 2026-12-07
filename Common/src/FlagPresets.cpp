@@ -127,6 +127,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuExternTypeGenericMethods", FlagPreset::New},
     {"LuwuGenericNominals", FlagPreset::New},
     {"LuwuInLuwuDocs", FlagPreset::New},
+    {"LuwuLiteralTypes", FlagPreset::New},
     {"LuwuTraits", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
