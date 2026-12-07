@@ -553,4 +553,16 @@ class CatchesNested(public const inner: HalfWritten) implements serialization.Js
 end
 assert(Json.encode(CatchesNested(HalfWritten())) == '{"a":1}')
 
+-- a table is an array when its keys are exactly 1 to n: a hole or another key makes it an object
+assert(Json.encode({ 1, 2, 3 }) == "[1,2,3]")
+assert(Json.encode({ 1, nil, 3 }) == '{"1":1,"3":3}' or Json.encode({ 1, nil, 3 }) == '{"3":3,"1":1}', Json.encode({ 1, nil, 3 }))
+local extra = { 1, 2 }
+extra.name = "x"
+assert(string.find(Json.encode(extra), '"name":"x"', 1, true), Json.encode(extra))
+local grown = {}
+for i = 1, 100 do
+    grown[i] = i
+end
+assert(Json.encode(grown) == Json.encode({ table.unpack(grown) }))
+
 return "OK"

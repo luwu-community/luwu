@@ -119,13 +119,16 @@ public:
     // Says where in the text the reader is, for where each container starts
     std::function<const char*()> position;
 
-    // Luwon: makes the tables that hold the file's consts and what encoding needs. They take two slots below the value.
+    // Luwon: makes the tables that hold the file's consts, what encoding needs and the key strings. They take three slots
+    // below the value.
     void startLuwon()
     {
         lua_newtable(L);
         constValues = lua_gettop(L);
         lua_newtable(L);
         fileConsts = lua_gettop(L);
+        lua_newtable(L);
+        keyStrings = lua_gettop(L);
     }
 
     // Luwon: puts what encoding needs on the root value's metatable when it's a table, and takes the slots startLuwon made
@@ -363,7 +366,10 @@ public:
         if (!roomForValue())
             return false;
         Frame& frame = frames.back();
-        pushScalar(L, key);
+        if (key.interned)
+            pushName(key.view.data(), key.view.size());
+        else
+            pushScalar(L, key);
         frame.keyPushed = true;
         frame.keyed++;
         // the reader finds a string key written twice, and the table checks the others as they go in
@@ -379,8 +385,6 @@ public:
     bool endTable()
     {
         Frame& frame = frames.back();
-        if (!flushPairs(frame))
-            return false;
         // `{ [1] = "a", "b" }` writes index 1 twice
         for (const NumberKey& key : frame.numberKeys)
         {
@@ -388,6 +392,8 @@ public:
             if (positional)
                 return failAt(key.at, "Index " + formatLuwonNumber(key.number) + " is already a positional item of this table");
         }
+        if (!flushPairs(frame))
+            return false;
         setComments(frame);
         setConstRefs(frame);
 
@@ -693,6 +699,17 @@ private:
     std::unordered_map<std::string, std::string> classTags;
     // the const the item being read is written as
     std::string pendingConst;
+    // Luwon: the Lua strings of the names keys are written with, by the lexer's pointer for the name, and the table holding
+    // them by index
+    struct NameString
+    {
+        const char* name = nullptr;
+        int index = 0;
+    };
+    static constexpr size_t kNameStrings = 256;
+    NameString nameStrings[kNameStrings];
+    int keyStrings = 0;
+    int keyStringCount = 0;
     // the metatable the last table with const names but no comments got, and those names
     int sharedRefs = LUA_NOREF;
     std::vector<std::pair<ItemKey, std::string>> lastRefs;
@@ -732,6 +749,24 @@ private:
         }
     }
 
+    // Pushes a name the lexer interned as a Lua string. The rows of a table repeat their keys, so each name's string is
+    // kept by the name's pointer and read back instead of hashed again.
+    void pushName(const char* name, size_t length)
+    {
+        NameString& slot = nameStrings[(reinterpret_cast<uintptr_t>(name) >> 3) % kNameStrings];
+        if (slot.name == name)
+        {
+            lua_rawgeti(L, keyStrings, slot.index);
+            return;
+        }
+
+        lua_pushlstring(L, name, length);
+        slot.name = name;
+        slot.index = ++keyStringCount;
+        lua_pushvalue(L, -1);
+        lua_rawseti(L, keyStrings, slot.index);
+    }
+
     // Reads the value on top as a scalar, popping it, or keeps it as a temporary of its kind
     bool takeRead(LuwonScalar& scalar, const char*& kind)
     {
@@ -757,7 +792,8 @@ private:
             size_t length = 0;
             const char* text = lua_tolstring(L, -1, &length);
             scalar.kind = LuwonScalar::Kind::String;
-            scalar.string.assign(text, length);
+            // the table the field was read from holds the string while the reader uses it
+            scalar.view = std::string_view(text, length);
             break;
         }
         case LUA_TVECTOR:
@@ -1176,25 +1212,26 @@ private:
     {
         ensureTable(frame, frame.positional, frame.keyed);
 
+        // A number or boolean key written twice: each is set as it's checked, so the second finds the first. String keys the
+        // reader checked, and a number key a positional item takes endTable checked.
         int first = frame.table + 1;
-        for (int i = 0; i < frame.pending; i++)
+        for (; frame.nextChecked < frame.checkedKeys.size(); frame.nextChecked++)
         {
-            int key = first + 2 * i;
-            bool checked = frame.nextChecked < frame.checkedKeys.size() && frame.checkedKeys[frame.nextChecked].pair == frame.count + i;
-            if (checked)
-            {
-                const char* at = frame.checkedKeys[frame.nextChecked++].at;
-                lua_pushvalue(L, key);
-                bool taken = lua_rawget(L, frame.table) != LUA_TNIL;
-                lua_pop(L, 1);
-                if (taken)
-                    return failAt(at, "This key is already in the table");
-            }
+            const CheckedKey& checked = frame.checkedKeys[frame.nextChecked];
+            int key = first + 2 * (checked.pair - frame.count);
+            lua_pushvalue(L, key);
+            bool taken = lua_rawget(L, frame.table) != LUA_TNIL;
+            lua_pop(L, 1);
+            if (taken)
+                return failAt(checked.at, "This key is already in the table");
             lua_pushvalue(L, key);
             lua_pushvalue(L, key + 1);
             lua_rawset(L, frame.table);
         }
-        lua_settop(L, frame.table);
+
+        // lua_rawset takes the pair on top, so the pairs go in from the last
+        for (int i = 0; i < frame.pending; i++)
+            lua_rawset(L, frame.table);
         frame.count += frame.pending;
         frame.pending = 0;
         return true;
