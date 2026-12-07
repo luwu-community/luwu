@@ -116,6 +116,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "runtime_types_declares_the_analysis_function
         local type_text: string? = types.at("src/main", 1, 1)
         local labels = types.completions("src/main", 1, 1)
         local modules: { string } = types.modules()
+        local flags: { string } = debug.fflags("enabled")
+        local result = types.analyze("src/main", { fflags = { LuwuClasses = false } })
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);

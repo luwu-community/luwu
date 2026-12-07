@@ -407,6 +407,53 @@ struct AnalyzeLimits
     }
 };
 
+// Sets an analysis's fast flags while it runs, and restores them after
+struct FlagOverrides
+{
+    std::vector<std::pair<Luau::FValue<bool>*, bool>> saved;
+
+    explicit FlagOverrides(const luwu_AnalyzeOptions* options)
+    {
+        if (!options)
+            return;
+
+        for (size_t i = 0; i < options->fflagcount; ++i)
+        {
+            const luwu_FlagSetting& setting = options->fflags[i];
+            Luau::FValue<bool>* flag = findFlag(setting.name);
+            if (!flag)
+            {
+                restore();
+                throw std::runtime_error(Luau::format("Unknown fast flag '%s'", setting.name));
+            }
+            saved.push_back({flag, flag->value});
+            flag->value = setting.value != 0;
+        }
+    }
+
+    ~FlagOverrides()
+    {
+        restore();
+    }
+
+    void restore()
+    {
+        for (auto it = saved.rbegin(); it != saved.rend(); ++it)
+            it->first->value = it->second;
+        saved.clear();
+    }
+
+    static Luau::FValue<bool>* findFlag(const char* name)
+    {
+        for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
+        {
+            if (strcmp(flag->name, name) == 0)
+                return flag;
+        }
+        return nullptr;
+    }
+};
+
 struct luwu_Analysis
 {
     RegisteredFiles files;
@@ -421,6 +468,9 @@ struct luwu_Analysis
     std::string legend;
     std::vector<MissingModule> missingModules;
     std::vector<std::string> modulePaths;
+
+    // The fast flag settings of the last analysis, whose cached modules were checked with them
+    std::map<std::string, bool> analyzedFlags;
 
     // The modules whose last check kept their types, which queries read
     std::unordered_set<Luau::ModuleName> typedModules;
@@ -558,6 +608,8 @@ struct luwu_Analysis
         missingModules.clear();
 
         Luau::ModuleName name = moduleNameOf(path);
+        recheckForFlags(options);
+        FlagOverrides flags{options};
         AnalyzeLimits limits{frontend, options};
         std::vector<Luau::ModuleName> checked;
         try
@@ -584,6 +636,23 @@ struct luwu_Analysis
         addTimeouts(checked, options);
         collectMissingModules(name);
         return 0;
+    }
+
+    // Modules checked with other fast flag settings are stale: everything is checked again when the settings change
+    void recheckForFlags(const luwu_AnalyzeOptions* options)
+    {
+        std::map<std::string, bool> settings;
+        for (size_t i = 0; options && i < options->fflagcount; ++i)
+            settings[options->fflags[i].name] = options->fflags[i].value != 0;
+        if (settings == analyzedFlags)
+            return;
+
+        analyzedFlags = std::move(settings);
+        std::vector<Luau::ModuleName> modules;
+        for (const auto& [module, node] : frontend.sourceNodes)
+            modules.push_back(module);
+        for (const Luau::ModuleName& module : modules)
+            frontend.markDirty(module);
     }
 
     // An error on each checked module that ran out of time, whose other errors may be incomplete
@@ -1457,19 +1526,50 @@ static int typesRegister(lua_State* L)
     return 1;
 }
 
+// The `fflags` map of the options table at index 2, as names and settings
+static void readFlagSettings(lua_State* L, std::vector<std::string>& names, std::vector<luwu_FlagSetting>& settings)
+{
+    lua_getfield(L, 2, "fflags");
+    if (lua_isnil(L, -1))
+    {
+        lua_pop(L, 1);
+        return;
+    }
+    if (!lua_istable(L, -1))
+        luaL_error(L, "types.analyze: expected options.fflags to be a table of flag names and booleans");
+
+    lua_pushnil(L);
+    while (lua_next(L, -2) != 0)
+    {
+        if (lua_type(L, -2) != LUA_TSTRING || lua_type(L, -1) != LUA_TBOOLEAN)
+            luaL_error(L, "types.analyze: expected options.fflags to be a table of flag names and booleans");
+        names.push_back(lua_tostring(L, -2));
+        settings.push_back({nullptr, lua_toboolean(L, -1)});
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+}
+
 // `types.analyze(path, options)`: checks the module at `path` against the registered modules, giving
 // `(success, diagnostics)`
 static int typesAnalyze(lua_State* L)
 {
     const char* path = luaL_checkstring(L, 1);
-    luwu_AnalyzeOptions options{0, nullptr};
+    luwu_AnalyzeOptions options{0, nullptr, nullptr, 0};
+    std::vector<std::string> flagNames;
+    std::vector<luwu_FlagSetting> flags;
     if (!lua_isnoneornil(L, 2))
     {
         luaL_checktype(L, 2, LUA_TTABLE);
         lua_getfield(L, 2, "moduletimelimit");
         options.moduletimelimit = luaL_optnumber(L, -1, 0);
         lua_pop(L, 1);
+        readFlagSettings(L, flagNames, flags);
     }
+    for (size_t i = 0; i < flags.size(); ++i)
+        flags[i].name = flagNames[i].c_str();
+    options.fflags = flags.data();
+    options.fflagcount = flags.size();
 
     luwu_Analysis* analysis = typesAnalysis(L);
     if (luwu_analysis_analyzemodule(analysis, path, &options) != 0)

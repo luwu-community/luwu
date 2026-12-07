@@ -126,6 +126,13 @@ LUAANALYSIS_API int luwu_analysis_registermodule(
 LUAANALYSIS_API size_t luwu_analysis_modulecount(luwu_Analysis* analysis);
 LUAANALYSIS_API const char* luwu_analysis_getmodule(luwu_Analysis* analysis, size_t index);
 
+// A fast flag an analysis checks with (luwu_AnalyzeOptions::fflags)
+typedef struct luwu_FlagSetting
+{
+    const char* name;
+    int value;
+} luwu_FlagSetting;
+
 typedef struct luwu_AnalyzeOptions
 {
     // The longest one module's check may take, in seconds, or 0 for no limit. A module past it gets a "TimeLimit" error,
@@ -133,6 +140,11 @@ typedef struct luwu_AnalyzeOptions
     double moduletimelimit;
     // Cancels the analysis when luwu_analysis_cancel is called on it from another thread, or NULL
     luwu_Cancellation* cancellation;
+    // Boolean fast flags to set while the analysis runs, restored after it. Flags are process-wide, so other threads see
+    // them meanwhile. Modules checked with other settings are checked again. The builtin definitions keep the flags the
+    // checker was created with.
+    const luwu_FlagSetting* fflags;
+    size_t fflagcount;
 } luwu_AnalyzeOptions;
 
 // Checks the module at the module path `path` and every module it requires, replacing the diagnostics with the module's.

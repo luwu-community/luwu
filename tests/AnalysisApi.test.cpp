@@ -592,6 +592,34 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "a_module_past_its_time_limit_is_reported"
     CHECK(timedOut);
 }
 
+TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_checks_with_the_fast_flags_it_sets_and_restores_them")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    std::string point = write("point.luwu", "class Point\nend\nreturn Point\n");
+    luwu_FlagSetting off{"LuwuClasses", 0};
+    luwu_AnalyzeOptions options{0, nullptr, &off, 1};
+
+    REQUIRE(luwu_analysis_analyzemodule(analysis.get(), point.c_str(), &options) == 0);
+    std::vector<Diagnostic> found = diagnostics();
+    REQUIRE(!found.empty());
+    CHECK(found[0].kind == "SyntaxError");
+    CHECK(FFlag::LuwuClasses);
+
+    // Other settings check the module again
+    CHECK(check({point}).empty());
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_with_an_unknown_fast_flag_fails")
+{
+    std::string main = write("main.luau", "return nil\n");
+    luwu_FlagSetting unknown{"NoSuchFlag", 1};
+    luwu_AnalyzeOptions options{0, nullptr, &unknown, 1};
+
+    CHECK(luwu_analysis_analyzemodule(analysis.get(), main.c_str(), &options) != 0);
+    REQUIRE(luwu_analysis_lasterror(analysis.get()) != nullptr);
+    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find("NoSuchFlag") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(AnalysisApiFixture, "a_cancelled_analysis_fails_and_checks_again_next_time")
 {
     std::string main = write("main.luau", "local x: number = \"one\"\nreturn x\n");
@@ -797,6 +825,31 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_definitions_and_configs_register_t
         }) == nil)
         local ok, found = types.analyze("/v/main")
         assert(ok == false and #found == 1 and found[1].line == 2)
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "debug_fflags_lists_the_fast_flags")
+{
+    CHECK(run(R"(
+        local all = debug.fflags()
+        local enabled = debug.fflags("enabled")
+        local disabled = debug.fflags("disabled")
+        assert(#all == #enabled + #disabled)
+        assert(table.find(enabled, "DebugLuwuRuntimeAnalysis"))
+        for i = 2, #all do
+            assert(all[i - 1] < all[i])
+        end
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_checks_with_the_fflags_it_is_given")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    CHECK(run(R"(
+        types.register({ { kind = "Module", path = "/v/point", src = "class Point\nend\nreturn Point\n" } })
+        local ok, found = types.analyze("/v/point", { fflags = { LuwuClasses = false } })
+        assert(ok == false and found[1].kind == "SyntaxError")
+        assert(types.analyze("/v/point") == true)
     )") == "");
 }
 

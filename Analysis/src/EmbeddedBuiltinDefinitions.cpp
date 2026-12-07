@@ -1038,6 +1038,8 @@ export type Registration = Module | Config | Definitions
 export type AnalyzeOptions = {
     --- The longest one module's check may take, in seconds
     moduletimelimit: number?,
+    --- Fast flags to check with, by name (`debug.fflags()` lists them). They're set only while the analysis runs.
+    fflags: { [string]: boolean }?,
 }
 
 export type Completion = {
@@ -1085,7 +1087,11 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     }
     result += tableSrc;
 
-    result += kBuiltinDefinitionDebugSrc;
+    std::string debugSrc = kBuiltinDefinitionDebugSrc;
+    // Luwu runtime types library: the fast flags, for `types.analyze`'s `fflags` option
+    if (FFlag::DebugLuwuRuntimeAnalysis)
+        addDeclaredFields(debugSrc, "    fflags: (which: (\"all\" | \"enabled\" | \"disabled\")?) -> { string },\n");
+    result += debugSrc;
     result += kBuiltinDefinitionUtf8SrcCore;
     if (FFlag::DebugLuwuUnicodeText)
         result += kBuiltinDefinitionUtf8SrcUnicode;
