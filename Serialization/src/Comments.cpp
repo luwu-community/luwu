@@ -174,7 +174,8 @@ static std::optional<CommentBody> bodyOf(std::string_view text)
     return CommentBody{text, false, true};
 }
 
-std::optional<std::string> luwonCommentText(std::string_view text)
+// luwonCommentText's conversion, before the check that the result is one whole comment
+static std::optional<std::string> convertToLuwon(std::string_view text)
 {
     if (startsWith(text, "--"))
         return std::string(text);
@@ -195,6 +196,14 @@ std::optional<std::string> luwonCommentText(std::string_view text)
     while (comment->body.find("]" + level + "]") != std::string_view::npos)
         level += "=";
     return "--[" + level + "[" + std::string(comment->body) + "]" + level + "]";
+}
+
+std::optional<std::string> luwonCommentText(std::string_view text)
+{
+    std::optional<std::string> written = convertToLuwon(text);
+    if (!written || !isWholeLuwonComment(*written))
+        return std::nullopt;
+    return written;
 }
 
 std::optional<std::string> jsoncCommentText(std::string_view text, bool block)

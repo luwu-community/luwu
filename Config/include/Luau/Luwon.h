@@ -189,6 +189,10 @@ LuwonDocument readLuwonJson(std::string_view json);
 // Formats a number the way Luwu's `tostring` does, so string building in a data file gives the runtime's text.
 std::string formatLuwonNumber(double number);
 
+// Whether `text` reads as exactly one comment: a line comment with no line break or NUL, or a block comment that closes
+// at the end of the text. Anything else adds code when it's written into a file.
+bool isWholeLuwonComment(const std::string& text);
+
 // Appends formatLuwonNumber's text for a finite number to `out`
 void appendLuwonNumber(std::string& out, double number);
 

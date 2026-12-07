@@ -83,9 +83,7 @@ static int blockCommentLevel(const std::string& text)
     return i < text.size() && text[i] == '[' ? int(i - 3) : -1;
 }
 
-// Whether `text` reads as exactly one comment: a line comment with no line break, or a block comment that closes at the
-// end of the text. Anything else adds code when it's written into a file.
-static bool isWholeComment(const std::string& text)
+bool isWholeLuwonComment(const std::string& text)
 {
     if (text.compare(0, 2, "--") != 0 || text.find('\0') != std::string::npos)
         return false;
@@ -138,7 +136,7 @@ static std::optional<std::string> commentsUnwritable(const std::optional<LuwonCo
 
     for (const LuwonComment* comment : all)
     {
-        if (!isWholeComment(comment->text))
+        if (!isWholeLuwonComment(comment->text))
             return format("can't write a comment that isn't one whole comment: %s", quoteString(comment->text).c_str());
     }
 
