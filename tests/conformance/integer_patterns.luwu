@@ -1,0 +1,78 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing integer patterns")
+
+-- Luwu Integers (rfcs/integers.md): `is int` and `is integer.u8` test an integer's mode
+
+local function id<T>(value: T): T
+    return value
+end
+
+-- `is int` tests for a dynamically-sized integer, inline or a bigint
+do
+    assert(5int is int)
+    assert(100000000000000000000int is int)
+    assert(not (5u8 is int))
+    assert(not (5 is int))
+    assert(5u8 is not int)
+end
+
+-- `is integer.<mode>`, which the compiler tests with `typeof`
+do
+    assert(5u8 is integer.u8)
+    assert(not (5u8 is integer.i8))
+    assert(5int is integer.dynamic)
+    assert(100000000000000000000int is integer.dynamic)
+    assert(not (5 is integer.dynamic))
+    assert(18446744073709551615u64 is integer.u64)
+    assert(5u8 is not integer.u16)
+    assert(id(5i16) is integer.u8 | integer.i16)
+end
+
+-- a mode through a local, destructured or not
+do
+    const .{u64} = integer
+    const i8 = integer.i8
+    assert(7u64 is u64)
+    assert(not (7int is u64))
+    assert(-3i8 is i8)
+    assert(not ("i8" is i8))
+end
+
+-- a mode the compiler can't resolve is tested by JUMPXMATCH at runtime
+do
+    local modes = { integer.u8, integer.dynamic, "u8" }
+    local function matches(value: unknown, mode: unknown): boolean
+        return value is mode
+    end
+
+    assert(matches(5u8, modes[1]))
+    assert(not matches(5u16, modes[1]))
+    assert(matches(5int, modes[2]))
+    assert(matches(100000000000000000000int, modes[2]))
+    assert(not matches(5, modes[2]))
+    -- a mode only matches integers, and a string only equal strings
+    assert(not matches(5u8, modes[3]))
+    assert(matches("u8", modes[3]))
+    assert(matches(modes[1], modes[1]))
+end
+
+-- in `match` arms
+do
+    local function describe(n: unknown): string
+        return match n
+            case is number then "number"
+            case is int then "int"
+            case is integer.u8 | integer.u16 then "small"
+            case is integer then "sized"
+            else "other"
+    end
+
+    assert(describe(1) == "number")
+    assert(describe(1int) == "int")
+    assert(describe(1u8) == "small")
+    assert(describe(1u16) == "small")
+    assert(describe(1i64) == "sized")
+    assert(describe("x") == "other")
+end
+
+return "OK"

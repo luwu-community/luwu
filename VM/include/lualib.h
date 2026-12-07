@@ -150,8 +150,6 @@ LUALIB_API int luaopen_class(lua_State* L);
 LUALIB_API int luaopen_integer(lua_State* L);
 
 #define LUA_COLLECTIONSLIBNAME "collections"
-// Luwu collections: `types`, the element types `v.type` gives. luaopen_collections opens it.
-#define LUA_TYPESLIBNAME "types"
 LUALIB_API int luaopen_collections(lua_State* L);
 
 #define LUA_BUNDLELIBNAME "bundle"
