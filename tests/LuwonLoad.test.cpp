@@ -228,6 +228,46 @@ TEST_CASE("luwon_encode_writes_new_values")
     CHECK(run(state.get(), "return luwon.encode({ f = print })") == "error: test:1: luwon.encode: a data file can't hold a function, at value.f");
 }
 
+TEST_CASE("luwon_encode_refuses_comments_and_names_that_would_add_code")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+
+    std::unique_ptr<lua_State, void (*)(lua_State*)> state = newState();
+    lua_State* L = state.get();
+
+    // A comment that ends before its text does would leave the rest of the text in the file as entries
+    const char* injected[] = {
+        "luwon.setcomments(t, 'name', { after = '--[[x]] admin = true, --' })",
+        "luwon.setcomments(t, 'name', { above = { '--[==[x]==] admin = true,' } })",
+        "luwon.setcomments(t, 'name', { after = '-- x\\radmin = true,' })",
+        "luwon.setcomments(t, 'name', { after = '-- x\\0admin = true,' })",
+        "luwon.setcomments(t, 'name', {}); getmetatable(t).fields.name = { above = { '-- x\\nadmin = true,' } }",
+    };
+
+    for (const char* setter : injected)
+    {
+        std::string fresh = std::string("local t = { name = 'guest' }\n") + setter + "\nreturn luwon.encode(t)";
+        CHECK_MESSAGE(run(L, fresh).find("luwon.encode: can't write a comment that isn't one whole comment") != std::string::npos, setter);
+
+        std::string decoded = std::string("local t = luwon.decode('return { name = \"guest\" }')\n") + setter + "\nreturn luwon.encode(t)";
+        CHECK_MESSAGE(run(L, decoded).find("luwon.encode: can't write a comment that isn't one whole comment") != std::string::npos, setter);
+    }
+
+    // Whole comments are still written, block comments included
+    CHECK(run(L, R"LUA(
+local t = { name = "guest" }
+luwon.setcomments(t, "name", { above = { "--[==[ a ]] b ]==]" }, after = "--[[ c ]]" })
+return luwon.encode(t)
+)LUA") == "return {\n    --[==[ a ]] b ]==]\n    name = \"guest\", --[[ c ]]\n}\n");
+
+    // A tagged value's name is written as the constructor's name
+    CHECK(
+        run(L, "return luwon.encode({ thing = luwon.tagged('x({}), admin = true, y', {}) })") ==
+        "error: test:1: luwon.encode: can't write a constructor named \"x({}), admin = true, y\": it must be names joined by '.'"
+    );
+    CHECK(run(L, "return luwon.encode({ thing = luwon.tagged('pkg.Semver', { 1 }) })") == "return { thing = pkg.Semver(1) }\n");
+}
+
 TEST_CASE("luwon_reads_unknown_classes_as_tagged_values")
 {
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
