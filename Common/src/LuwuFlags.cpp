@@ -100,6 +100,15 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
 // emits WIP bytecode (version 200), which a VM without the builtin can't run.
 LUAU_FASTFLAGVARIABLE(LuwuStringFormatFastcall)
 
+// Luwu runtime types library: opens the `types` global at runtime with the values `v.type` gives for primitive types.
+// In progress, so a Debug flag. Off, `types` is nil at runtime as it is in upstream Luau.
+LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeTypesLibrary)
+
+// Luwu runtime types library: gates type checking from a runtime. That is the Analysis C API (luaanalysis.h) now, and
+// the `types` library's checker functions (`types.check`, `types.parse`, `types.analyze`) later. In progress, so a
+// Debug flag. Off, `luwu_analysis_new` gives NULL.
+LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeAnalysis)
+
 // Luwu Serialization (rfcs/serialization.md): the `serialization` library (`Codec`, `serialization.Json`) and its
 // builtin definitions. A prototype whose API can still change. Needs LuwuClasses and LuwuTraits.
 LUAU_FASTFLAGVARIABLE(DebugLuwuSerialization)

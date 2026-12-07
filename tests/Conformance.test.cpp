@@ -125,6 +125,7 @@ LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(DebugLuwuBufferBatched)
 LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -5550,6 +5551,7 @@ TEST_CASE("Collections")
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     runConformance("collections.luwu");
@@ -5802,6 +5804,7 @@ TEST_CASE("OptionAndResult")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     runConformance("option_result.luwu");
@@ -9599,6 +9602,25 @@ TEST_CASE("ClassesInterpreterMemberSlotCacheSkipsWideOffsets")
 
     run("farcall", 301);
     CHECK(LUAU_INSN_C(*farCallInsn) == farCallHint);
+}
+
+TEST_CASE("RuntimeTypes")
+{
+    ScopedFastFlag runtimeTypes{FFlag::DebugLuwuRuntimeTypesLibrary, true};
+
+    runConformance("runtime_types.luau");
+}
+
+TEST_CASE("RuntimeTypesIsNilWithoutItsFlag")
+{
+    ScopedFastFlag runtimeTypes{FFlag::DebugLuwuRuntimeTypesLibrary, false};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_getglobal(L, "types");
+    CHECK(lua_isnil(L, -1));
 }
 
 // Luwu: luau_setfflagpreset names presets by string; FlagPresets.test.cpp tests what each one turns on

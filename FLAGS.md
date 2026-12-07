@@ -36,7 +36,7 @@ or the features still under heavy work: integers, builtin classes and bundles, t
 batched buffer reads and writes, and luwon. A flag that only exists on a branch joins its preset when the branch lands.
 The Preset column below says which preset it will join.
 
-## Luwu's flags (62)
+## Luwu's flags (64)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -56,6 +56,8 @@ upstream hasn't taken.
 | `DebugLuwuMatchExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-16 | WorkInProgress | `expressive-control-flow` | Enables `match` expressions and the `is`, `is not` and `implements` patterns, and emits WIP bytecode for their jumps (in progress). |
 | `DebugLuwuOkOperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-26 | WorkInProgress | `ok-operators` | Enables `a ? b`, `x ?= v`, the `?.`, `?:` and `?[` chain steps and the `x?` test, which read a value's `__ok`, using the WIP bytecode `OKTEST`. |
 | `DebugLuwuPoperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-10 | WorkInProgress | `push-pop-operators` | Enables the push operator `target <+ values` and the pop operator `<-container`, with `__push` and `__pop` metamethods (in progress). |
+| `DebugLuwuRuntimeAnalysis` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-12-06 |  | `types-at-runtime` | Turns on the Analysis C API (`luaanalysis.h`) for type checking and linting from a runtime (a prototype). |
+| `DebugLuwuRuntimeTypesLibrary` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-06 |  | `types-at-runtime` | Opens and declares the runtime `types` library: the values `v.type` gives for primitive types (a prototype). |
 | `DebugLuwuTryExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-30 | WorkInProgress | `try-expressions` | Enables `try` expressions, which give an `Ok` or an `Err`, and the `Ok`, `Err`, `Some` and `None` globals, using WIP bytecode protected ranges. |
 | `DebugLuwuUnicodeIdentifiers` | FFlag | Ast | Feature | Dev Chrysalis Dalal | 2026-12-01 | WorkInProgress | `full-unicode-support` | Lets names in .luwu files use letters from every script (`XID_Start`/`XID_Continue`), normalized to NFC. |
 | `DebugLuwuUnicodeText` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-01 | WorkInProgress | `full-unicode-support` | Adds `string.lowercase`, `uppercase`, `casefold`, `encoding`, `transcode`, `textlen` and `textsub`, and `utf8.graphemes`, `normalize`, `sub`, `reverse` and `unicodeversion`. |

@@ -150,8 +150,6 @@ LUALIB_API int luaopen_class(lua_State* L);
 LUALIB_API int luaopen_integer(lua_State* L);
 
 #define LUA_COLLECTIONSLIBNAME "collections"
-// Luwu collections: `types`, the element types `v.type` gives. luaopen_collections opens it.
-#define LUA_TYPESLIBNAME "types"
 LUALIB_API int luaopen_collections(lua_State* L);
 
 #define LUA_BUNDLELIBNAME "bundle"
@@ -159,6 +157,10 @@ LUALIB_API int luaopen_bundle(lua_State* L);
 
 // Luwu try expressions: the `Ok`, `Err`, `Some` and `None` globals
 LUALIB_API int luaopen_result(lua_State* L);
+
+// Luwu runtime types library: `types`, the values `v.type` gives for primitive types
+#define LUA_TYPESLIBNAME "types"
+LUALIB_API int luaopen_types(lua_State* L);
 
 #define LUA_MATHLIBNAME "math"
 LUALIB_API int luaopen_math(lua_State* L);

@@ -16,6 +16,7 @@
 #include "ltable.h"
 #include "ltm.h"
 #include "lunicode.h"
+#include "ltypeslib.h"
 #include "lvm.h"
 
 #include <algorithm>
@@ -360,36 +361,13 @@ static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* val
     storage->elementclass = builtinenum == NOT_AN_ENUM && ttisobject(value) ? objectvalue(value)->lclass : NULL;
 }
 
-// The values the `types` library gives each primitive type, as light userdata pointing at the type's entry. `v.type`
-// gives the same value for a container of that type, so `v.type == types.string` compares two pointers.
-static const char kPrimitiveTypes[LUA_T_COUNT] = {};
-
 // Luwu try expressions: the values `types.option` and `types.result` give, by BuiltinEnum
 static const char kEnumTypes[3] = {};
 
-// The names `types` gives the primitive types a container can hold. A light userdata is `lightuserdata`, apart from a
-// full userdata, since a container takes only one of the two.
-static const struct
-{
-    const char* name;
-    lua_Type tag;
-} kPrimitiveTypeNames[] = {
-    {"boolean", LUA_TBOOLEAN},
-    {"lightuserdata", LUA_TLIGHTUSERDATA},
-    {"number", LUA_TNUMBER},
-    {"vector", LUA_TVECTOR},
-    {"string", LUA_TSTRING},
-    {"table", LUA_TTABLE},
-    {"function", LUA_TFUNCTION},
-    {"userdata", LUA_TUSERDATA},
-    {"thread", LUA_TTHREAD},
-    {"buffer", LUA_TBUFFER},
-    {"class", LUA_TCLASS},
-};
-
+// The value the `types` library gives a primitive type, which `v.type` gives for a container of that type
 static void setprimitivetype(TValue* out, lua_Type tag)
 {
-    setpvalue(out, const_cast<char*>(&kPrimitiveTypes[tag]), 0);
+    setpvalue(out, const_cast<void*>(luaTY_primitivetype(tag)), 0);
 }
 
 static void setenumtype(TValue* out, BuiltinEnum builtinenum)
@@ -2497,12 +2475,9 @@ static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass
     if (mode >= 0)
         return {LUAR_STORAGE_INTEGER, NULL, uint8_t(mode)};
 
-    for (const auto& type : kPrimitiveTypeNames)
-    {
-        bool named = ttislightuserdata(value) && pvalue(value) == &kPrimitiveTypes[type.tag];
-        if (named)
-            return {uint8_t(type.tag), NULL, 0};
-    }
+    int tag = ttislightuserdata(value) ? luaTY_primitivetag(pvalue(value)) : -1;
+    if (tag >= 0)
+        return {uint8_t(tag), NULL, 0};
 
     for (int builtinenum = ENUM_OPTION; builtinenum <= ENUM_RESULT; builtinenum++)
     {
@@ -7098,23 +7073,9 @@ int luaopen_collections(lua_State* L)
         lua_pop(L, 1);
     }
 
-    // `types`, the values `v.type` compares with
-    lua_createtable(L, 0, int(sizeof(kPrimitiveTypeNames) / sizeof(kPrimitiveTypeNames[0])));
-    for (const auto& type : kPrimitiveTypeNames)
-    {
-        setprimitivetype(L->top, type.tag);
-        incr_top(L);
-        lua_setfield(L, -2, type.name);
-    }
-    // Luwu try expressions: containers of options and of results
-    setenumtype(L->top, ENUM_OPTION);
-    incr_top(L);
-    lua_setfield(L, -2, "option");
-    setenumtype(L->top, ENUM_RESULT);
-    incr_top(L);
-    lua_setfield(L, -2, "result");
-    lua_setreadonly(L, -1, true);
-    lua_setglobal(L, LUA_TYPESLIBNAME);
+    // Luwu try expressions: `types.option` and `types.result`, what `v.type` gives for containers of options and of results
+    luaTY_addtype(L, "option", &kEnumTypes[ENUM_OPTION]);
+    luaTY_addtype(L, "result", &kEnumTypes[ENUM_RESULT]);
 
     lua_pushvalue(L, -1);
     lua_setglobal(L, LUA_COLLECTIONSLIBNAME);

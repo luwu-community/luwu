@@ -49,7 +49,8 @@ typedef struct luwu_Diagnostic
 // Flags are process-wide, so this also changes the runtime of every Lua state in the process.
 LUAANALYSIS_API void luwu_analysis_enabledefaultflags(void);
 
-// A checker for the builtin globals, checking files strictly unless a file or config says otherwise.
+// A checker for the builtin globals, checking files strictly unless a file or config says otherwise. Returns NULL when
+// the DebugLuwuRuntimeAnalysis fast flag is off.
 LUAANALYSIS_API luwu_Analysis* luwu_analysis_new(void);
 LUAANALYSIS_API void luwu_analysis_free(luwu_Analysis* analysis);
 
@@ -67,31 +68,33 @@ LUAANALYSIS_API int luwu_analysis_loaddefinitions(luwu_Analysis* analysis, const
 // ref.
 LUAANALYSIS_API void luwu_analysis_setresolver(luwu_Analysis* analysis, lua_State* L, int ref);
 
-// Adds a file to the next check.
-LUAANALYSIS_API void luwu_analysis_queue(luwu_Analysis* analysis, const char* path);
+// With `registeredonly` nonzero, the checker reads nothing from disk: the modules registered with
+// `luwu_analysis_registermodule` are the only ones, each checked with the default config. Without a resolver, a module
+// requires another by a relative path (`./util` finds `util.luwu`, `util.luau`, `util.lua` or `util/init.*`). Returns
+// 0, or nonzero after the first check, when it can no longer change.
+LUAANALYSIS_API int luwu_analysis_registeredonly(luwu_Analysis* analysis, int registeredonly);
 
-// Checks the queued files and every module they require, replacing the diagnostics of the previous check with those of
-// the queued files. Returns 0 when the check ran, whatever it found, or nonzero when it failed. An internal compiler
-// error is reported as a diagnostic, and the other files are still checked.
-LUAANALYSIS_API int luwu_analysis_check(luwu_Analysis* analysis);
+// Registers `source` as the module at `path`, in place of any file there: an editor's unsaved buffer, or a module that
+// exists only in memory. A NULL source removes the module. The module and every module that requires it are checked
+// again on their next check or query.
+LUAANALYSIS_API void luwu_analysis_registermodule(luwu_Analysis* analysis, const char* path, const char* source, size_t length);
+
+// Checks the module at `path` and every module it requires, replacing the diagnostics with the module's. Returns 0 when
+// the check ran, whatever it found, or nonzero when it failed. An internal compiler error is reported as a diagnostic.
+LUAANALYSIS_API int luwu_analysis_analyzemodule(luwu_Analysis* analysis, const char* path);
 
 LUAANALYSIS_API size_t luwu_analysis_diagnosticcount(luwu_Analysis* analysis);
 
-// Fills `out` with diagnostic `index` of the last check, in the order luwu-analyze prints them. Returns 0, or nonzero
-// when the index is out of range. The strings are valid until the next check or load.
+// Fills `out` with diagnostic `index` of the last analysis, in the order luwu-analyze prints them. Returns 0, or nonzero
+// when the index is out of range. The strings are valid until the next analysis or load.
 LUAANALYSIS_API int luwu_analysis_getdiagnostic(luwu_Analysis* analysis, size_t index, luwu_Diagnostic* out);
 
-// The legend for the path notation the last check's type mismatches use, to print after them, or NULL when they use
-// none. Valid until the next check.
+// The legend for the path notation the last analysis's type mismatches use, to print after them, or NULL when they
+// use none. Valid until the next analysis.
 LUAANALYSIS_API const char* luwu_analysis_legend(luwu_Analysis* analysis);
 
 // Why the last failing call failed, or NULL. Valid until the next call.
 LUAANALYSIS_API const char* luwu_analysis_lasterror(luwu_Analysis* analysis);
-
-// Checks `source` in place of the file at `path`, the way an editor checks a buffer it hasn't saved, until it's set
-// again or cleared with a NULL source. The file and every module that requires it are checked again on their next
-// check or query.
-LUAANALYSIS_API void luwu_analysis_setsource(luwu_Analysis* analysis, const char* path, const char* source, size_t length);
 
 // The type of what's at a zero-based position in a file: the expression there, or the binding a declaration there
 // introduces. The file is checked first unless its last check kept its types. Returns NULL when nothing there has a
@@ -138,7 +141,7 @@ typedef struct luwu_Completion
 // Lists what can be written at a zero-based position in a file, checking it first like `luwu_analysis_typeat`. Returns
 // 0, or nonzero when the call failed. The list puts the suggestions that match the expected type first, then sorts
 // by label.
-LUAANALYSIS_API int luwu_analysis_autocomplete(luwu_Analysis* analysis, const char* path, int line, int column);
+LUAANALYSIS_API int luwu_analysis_completemodule(luwu_Analysis* analysis, const char* path, int line, int column);
 
 LUAANALYSIS_API size_t luwu_analysis_completioncount(luwu_Analysis* analysis);
 
