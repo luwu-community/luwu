@@ -393,6 +393,8 @@ private:
     void visit(AstExprTable* expr);
     void visit(AstExprUnary* expr);
     TypeId visit(AstExprBinary* expr, AstNode* overrideKey = nullptr);
+    // Luwu Integers (rfcs/integers.md): reports an integer next to a number (`n < 0`) with how to fix it, when it is one
+    bool reportIntegerNumberMix(AstExprBinary* expr, TypeId leftType, TypeId rightType);
     // Luwu Classes (rfcs/classes): `type(x) == "table"` where `x` is an object, a class or a trait value, whose `type`
     // is always "object", "class" or "trait"
     void checkLuwuNominalTypeComparison(AstExprBinary* expr);
