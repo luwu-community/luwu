@@ -100,26 +100,54 @@ local config = Luwon.decode("-- settings\nreturn {\n    -- workers\n    threads 
 local info = Luwon.comments(config, "threads")
 assert(info.above[1] == "-- workers" and info.after == "-- per core")
 assert(Luwon.comments(config, "missing") == nil and Luwon.comments({}, "threads") == nil)
-assert(string.find(Luwon.source(config), "-- settings", 1, true))
+assert(getmetatable(config).header[1] == "-- settings")
 info.above[1] = "changed"
 assert(Luwon.comments(config, "threads").above[1] == "-- workers")
 
--- encoding a table a file returned edits that file
-local edited = Luwon.decode("-- settings\nconst root = \"./src\"\nreturn {\n    -- workers\n    threads = 4, -- per core\n    lib = `{root}/lib`,\n}\n")
+-- encoding a table a file returned writes its comments, consts and declarations back, with the edits
+local edited = Luwon.decode([[-- settings
+type Settings = { threads: number }
+
+-- where the code is
+const root = "./src" -- relative
+const shared = { cache = true }
+return {
+    -- workers
+    threads = 4, -- per core
+    lib = `{root}/lib`,
+    src = root,
+    first = shared,
+    second = shared,
+}
+]])
 edited.threads = 8
 edited.debug = true
 Luwon.setcomments(edited, "threads", { above = { "how many workers" }, after = "per core, at most 64" })
 Luwon.setcomments(edited, "debug", { above = { "-- off in releases" } })
-assert(Luwon.encode(edited) == [[-- settings
-const root = "./src"
+local editedText = Luwon.encode(edited)
+assert(editedText == [[-- settings
+type Settings = { threads: number }
+-- where the code is
+const root = "./src" -- relative
+const shared = { cache = true }
+
 return {
-    -- how many workers
-    threads = 8, -- per core, at most 64
-    lib = `{root}/lib`,
     -- off in releases
     debug = true,
+    first = shared,
+    lib = "./src/lib",
+    second = shared,
+    src = root,
+    -- how many workers
+    threads = 8, -- per core, at most 64
 }
-]])
+]], editedText)
+local reread = Luwon.decode(editedText)
+assert(reread.first == reread.second and reread.src == "./src" and reread.threads == 8)
+
+-- an item written as a const's name is written as its value once it no longer holds it
+reread.src = "./lib"
+assert(string.find(Luwon.encode(reread), '    src = "./lib",\n', 1, true))
 
 -- a part of a file's value, saved somewhere else, still has its comments
 local nested = Luwon.decode("return {\n    deps = {\n        -- pinned\n        json = \"1.0.0\",\n    },\n}\n")
@@ -172,7 +200,7 @@ assert(Luwon.encode(blocks) == "return {\n    --[==[ a ]] b ]==]\n    name = \"g
 local tagged = Luwon.decode("return { version = Semver(0, 2, 0), size = Size { w = 1 } }")
 assert(class.isinstance(tagged.version, Tagged) and tagged.version.name == "Semver" and tagged.version.args[2] == 2)
 assert(tostring(tagged.version) == "Semver(0, 2, 0)")
-assert(Luwon.encode(tagged) == "return { version = Semver(0, 2, 0), size = Size { w = 1 } }")
+assert(Luwon.encode(tagged) == "return { size = Size { w = 1 }, version = Semver(0, 2, 0) }\n", Luwon.encode(tagged))
 assert(Luwon.encode({ size = tagged.size, version = tagged.version }) == "return { size = Size { w = 1 }, version = Semver(0, 2, 0) }\n")
 tagged.version.args[2] = 3
 assert(Luwon.encode(tagged.version) == "return Semver(0, 3, 0)\n")
@@ -193,7 +221,7 @@ assert(class.isinstance(spawn.origin, Point) and spawn.origin.y == 2)
 assert(class.isinstance(spawn.size, Size) and spawn.size.height == 4)
 spawn.origin = Point(3, 4)
 spawn.size = Size { width = 5, height = 6 }
-assert(Luwon.encode(spawn) == "return { origin = Point(3, 4), size = Size { width = 5, height = 6 } }")
+assert(Luwon.encode(spawn) == "return { origin = Point(3, 4), size = Size { width = 5, height = 6 } }\n")
 assert(Point:Luwon:decode("return Point(7, 8)").x == 7)
 expectfail("arguments", "'Point' takes 2 values, but got 1", Luwon.decode, "return Point(1)", { classes = { Point } })
 expectfail("positional without a constructor", "Write Size { ... } here: 'Size' has no primary constructor, so it takes a table of its fields", Luwon.decode, "return Size(1, 2)", { classes = { Size } })
@@ -447,5 +475,113 @@ assert(built[1] == built[2] and built[3] == "xy")
 expectfail("calling a const", "Only 'vector.create', 'buffer.fromstring' and classes can be called", Luwon.decode, "const Foo = 1\nreturn Foo(1)")
 local commented = Luwon.decode("-- the unit\nconst kg = { name = \"kg\" }\nreturn { a = kg, b = kg } -- shared")
 assert(commented.a == commented.b)
+
+-- the notation: consts, string building, arithmetic and types, which the reader skips
+local evaluated = Luwon.decode([[
+type Settings = {
+    threads: number,
+    aliases: { [string]: string },
+}
+
+const num_threads = 123
+const root = "./src"
+const paths = { cache = `{root}/.cache`, logs = root .. "/logs" }
+const offset = vector.create(1, 2, 3)
+
+return {
+    threads = num_threads // 16,
+    aliases = {
+        lib = `{root}/lib`,
+        cache = paths.cache,
+        logs = paths["logs"],
+    },
+    position = offset * 2 + vector.create(0, 0, 1),
+    x = offset.x,
+    bytes = buffer.fromstring("\0ab"),
+    power = 2 ^ 10,
+    remainder = -7 % 3,
+    empty = none,
+    gone = nil,
+    hex = 0x1_0,
+    binary = 0b101,
+} :: Settings
+]])
+assert(evaluated.threads == 7 and evaluated.aliases.lib == "./src/lib" and evaluated.aliases.cache == "./src/.cache")
+assert(evaluated.aliases.logs == "./src/logs" and evaluated.position == vector.create(2, 4, 7) and evaluated.x == 1)
+assert(buffer.tostring(evaluated.bytes) == "\0ab" and evaluated.power == 1024 and evaluated.remainder == 2)
+assert(evaluated.empty == none and evaluated.gone == nil and evaluated.hex == 16 and evaluated.binary == 5)
+
+-- destructuring by name, by position and by index
+local destructured = Luwon.decode([[
+const root = "./src"
+const .{ cache, logs as log_dir } = { cache = `{root}/.cache`, logs = root .. "/logs" }
+const .[first, second] = { "a", "b" }
+const .(x, y) = Point(1, 2)
+const point = Point(3, 4)
+const whole.{ inner } = { inner = { 5 } }
+return { cache = cache, logs = log_dir, first = first, second = second, x = x, y = y, z = point.2, whole = whole, five = inner[1] }
+]])
+assert(destructured.cache == "./src/.cache" and destructured.logs == "./src/logs")
+assert(destructured.first == "a" and destructured.second == "b" and destructured.x == 1 and destructured.y == 2 and destructured.z == 4)
+assert(destructured.whole.inner[1] == 5 and destructured.five == 5)
+
+-- what a data file can't do, and where it says so
+local rejected = {
+    { "local x = 1\nreturn x", "Declare 'x' with 'const': data files have no 'local' bindings" },
+    { "local .{ a } = { a = 1 }\nreturn a", "Destructure with 'const': data files have no 'local' bindings" },
+    { "return string.rep('a', 3)", "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file" },
+    { "return vector.zero", "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file" },
+    { "return function() end", "Data files can't define functions" },
+    { "return if true then 1 else 2", "Data files can't branch: if-else expressions aren't allowed" },
+    { "return true and 1", "Data files can't branch: 'and' isn't allowed" },
+    { "return not true", "Data files can't branch: 'not' isn't allowed" },
+    { "return 1 == 1", "Data files can't branch: '==' isn't allowed" },
+    { "return #'abc'", "'#' isn't allowed in a data file" },
+    { "return math.pi", "Unknown name 'math': a data file can only use consts declared above" },
+    { "for i = 1, 2 do end\nreturn 1", "Data files can't loop" },
+    { "if true then end\nreturn 1", "Data files can't branch: 'if' statements aren't allowed" },
+    { "y = 2\nreturn 1", "Data files can't reassign anything: every binding is const" },
+    { "vector.create(1, 2, 3)\nreturn 1", "A data file can only call 'vector.create', 'buffer.fromstring' and classes, and only to give a const" },
+    { "print(1)\nreturn 1", "A data file can only call 'vector.create', 'buffer.fromstring' and classes, and only to give a const" },
+    { "return 1, 2", "Return exactly one value from a data file" },
+    { "const x = 1", "End the data file with 'return <value>'" },
+    { "export const x = 1\nreturn x", "Remove 'export': a data file's value is what it returns" },
+    { "class Foo end\nreturn 1", "Data files can't define classes" },
+    { "const t = {}\n\nreturn 'x' .. t", "line 3, column 15: '..' needs strings or numbers, but got a table" },
+    { "return { [0 / 0] = 1 }", "A table key can't be NaN" },
+    { "return { [{}] = 1 }", "A table key in a data file must be a string, number or boolean, not a table" },
+    { "return 1 + 'a'", "'+' needs numbers, but got a number and a string" },
+    { "return vector.create(1, 2)", "vector.create takes 3 or 4 numbers, but got 2" },
+    { "return buffer.fromstring(1)", "buffer.fromstring takes one string" },
+    { "return (1).x", "Can't read a field from a number" },
+    { "const .(first) = { \"a\" }\nreturn first", "A table has no positions; read its item with '[1]' or '.[...]'" },
+    { "return { a = 1 } { b = 2 }", "line 1, column 18: Only 'vector.create', 'buffer.fromstring' and classes can be called" },
+    { "return 1 2", "Expected <eof> after the data file's 'return', got '2'" },
+}
+for _, case in rejected do
+    expectfail(case[1], case[2], Luwon.decode, case[1])
+end
+
+-- comments above an item on lines of their own, and the one after it on its line, even with no comma
+local commented = Luwon.decode("return {\n    -- how many workers\n    -- at most 64\n    threads = 4, -- per core\n    name = \"main\" -- last\n}\n")
+local threads = Luwon.comments(commented, "threads")
+assert(#threads.above == 2 and threads.above[2] == "-- at most 64" and threads.after == "-- per core")
+assert(Luwon.comments(commented, "name").above == nil or #Luwon.comments(commented, "name").above == 0)
+assert(Luwon.comments(commented, "name").after == "-- last")
+
+-- rows that use the same consts share what encoding needs to write them back, and a comment on one changes only that row
+local units = Luwon.decode('const kg = "kg"\nreturn { { w = 1, unit = kg }, { w = 2, unit = kg } }')
+assert(getmetatable(units[1]) == getmetatable(units[2]))
+Luwon.setcomments(units[1], "w", { above = { "-- first" } })
+assert(getmetatable(units[1]) ~= getmetatable(units[2]) and Luwon.comments(units[2], "w") == nil)
+local unitsText = Luwon.encode(units)
+assert(string.find(unitsText, 'const kg = "kg"\n', 1, true) and select(2, string.gsub(unitsText, "unit = kg", "")) == 2, unitsText)
+assert(string.find(unitsText, "-- first\n", 1, true), unitsText)
+
+-- bundles read and write as `.(...)`, and destructure by position
+local bundled = Luwon.decode("const .(low, high) = .(1, 10)\nreturn { range = .(low, high), empty = .(), one = .(nil) }")
+local low, high = bundle.unpack(bundled.range)
+assert(low == 1 and high == 10 and select("#", bundle.unpack(bundled.empty)) == 0)
+assert(Luwon.encode({ range = bundled.range }) == "return { range = .(1, 10) }\n", Luwon.encode({ range = bundled.range }))
 
 return "OK"

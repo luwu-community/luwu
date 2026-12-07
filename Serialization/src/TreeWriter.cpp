@@ -3,10 +3,10 @@
 
 #include "Codec.h"
 #include "Comments.h"
+#include "Luau/LuwonNotation.h"
 
 #include "Luau/JsoncReader.h"
 #include "Luau/Lexer.h"
-#include "Luau/Luwon.h"
 #include "Luau/LuwonSyntax.h"
 #include "Luau/NativeNames.h"
 
@@ -132,8 +132,6 @@ public:
     // Why the value couldn't be written, and where in it, written as the path from the top (`value.handler[2]`)
     std::string problem;
     std::string problemPath;
-    // Luwon: the value holds a table that carries comments, which this writer doesn't write
-    bool hasComments = false;
 
     // Writes the value at `idx`, an absolute index, or sets `problem` and returns false
     bool writeValue(int idx)
@@ -346,7 +344,7 @@ private:
     // Luwon: the tags with a namespace written so far, by class name
     std::map<std::string, std::string> declaredTags;
 
-    // Sets `itemComments` to 0 for a scope, and back when it ends
+    // Sets `itemComments` to 0 for a scope, and back to what it was when the scope ends
     struct CommentsOff
     {
         int& comments;
@@ -369,9 +367,9 @@ private:
     // JSONC: the comment after the item being written, until its value is
     std::string afterItem;
 
-    // A Luwon table being written: where its `{` is in `out`, where its items' starts begin in `itemStarts`, and whether
-    // an item spans lines. It's written on one line, and moves each item to a line of its own when it closes if they don't
-    // fit.
+    // A Luwon table being written: where its `{` is in `out`, where its items begin in `luwonItems`, and whether an item
+    // spans lines or has comments. It's written on one line, and moves each item to a line of its own when it closes if
+    // they don't fit.
     struct LuwonLayout
     {
         size_t start;
@@ -379,21 +377,181 @@ private:
         bool multiline;
     };
     std::vector<LuwonLayout> layouts;
-    // Where each item of the open Luwon tables starts in `out`, the innermost table's last. A table's items are all
-    // written before the next item of the table holding it starts.
-    std::vector<size_t> itemStarts;
+    // An item of an open Luwon table: where it starts in `out`, its comments above included, and the comment after it,
+    // which goes after its comma
+    struct LuwonItem
+    {
+        size_t start;
+        std::string after;
+    };
+    // The items of the open Luwon tables, the innermost table's last. A table's items are all written before the next
+    // item of the table holding it starts.
+    std::vector<LuwonItem> luwonItems;
 
 
-    // Luwon: a table or object the value holds in more than one place, written once as a const
+    // Luwon: a table or object the value holds in more than one place, or one a decoded file declared as a const, written
+    // once as a const
     struct SharedConst
     {
-        // the key the value was first found under, which names the const when it can
+        // the key the value was first found under, which names the const when it can, or the name the file gave it
         std::string hint;
         // `const <name> = ` goes before it once names are chosen
         std::string text;
         bool defined = false;
         bool writing = false;
+        // a file declared it under `hint`, with these comments
+        bool named = false;
+        std::vector<std::string> above;
+        std::string after;
     };
+
+    // Luwon: a const a decoded file declared, with the comments above it and after it on its line
+    struct FileConst
+    {
+        std::string name;
+        std::vector<std::string> above;
+        std::string after;
+        // a scalar's value as Luwon writes it
+        std::string text;
+    };
+    // The consts holding strings, numbers and other values that aren't tables or objects, in the file's order
+    std::vector<FileConst> fileScalars;
+    // The stack index of a table of their values by name, or 0
+    int fileScalarValues = 0;
+    // The consts holding tables and objects, by the value's identity
+    std::unordered_map<const void*, FileConst> fileContainers;
+    // The file's type and `declare` statements, as written, and the classes they declare
+    std::string fileDeclarations;
+    std::unordered_set<std::string> fileDeclaredClasses;
+    // The stack index of the names of the consts the items of the Luwon table being written are written as, or 0
+    int itemRefs = 0;
+
+    // Reads what a table decoded from a file carries for writing the file back: its consts and declarations
+    bool loadFile(int root)
+    {
+        bool foreign = false;
+        if (!lua_istable(L, root) || !pushCommentMetatable(L, root, foreign))
+            return true;
+        int meta = lua_gettop(L);
+
+        if (lua_rawgetfield(L, meta, "declarations") == LUA_TTABLE)
+        {
+            for (int i = 1; lua_rawgeti(L, -1, i) == LUA_TSTRING; i++)
+            {
+                fileDeclarations += lua_tostring(L, -1);
+                fileDeclarations += "\n";
+                lua_pop(L, 1);
+            }
+        }
+        lua_settop(L, meta);
+        if (lua_rawgetfield(L, meta, "declared") == LUA_TTABLE)
+        {
+            for (int iter = 0; (iter = lua_rawiter(L, -1, iter)) >= 0;)
+            {
+                if (lua_type(L, -2) == LUA_TSTRING)
+                    fileDeclaredClasses.insert(lua_tostring(L, -2));
+                lua_pop(L, 2);
+            }
+        }
+        lua_settop(L, meta);
+
+        if (lua_rawgetfield(L, meta, "consts") != LUA_TTABLE)
+        {
+            lua_settop(L, meta - 1);
+            return true;
+        }
+        int list = lua_gettop(L);
+        // the values stay on the stack below what's written, for the items written as their names
+        lua_newtable(L);
+        lua_replace(L, meta);
+        fileScalarValues = meta;
+
+        for (int i = 1; lua_rawgeti(L, list, i) == LUA_TTABLE; i++)
+        {
+            int entry = lua_gettop(L);
+            FileConst file;
+            lua_rawgetfield(L, entry, "name");
+            file.name = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+            lua_rawgetfield(L, entry, "after");
+            file.after = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+            if (lua_rawgetfield(L, entry, "above") == LUA_TTABLE)
+            {
+                for (int j = 1; lua_rawgeti(L, -1, j) == LUA_TSTRING; j++)
+                {
+                    file.above.push_back(lua_tostring(L, -1));
+                    lua_pop(L, 1);
+                }
+            }
+            lua_settop(L, entry);
+            if (!isLuwonName(file.name))
+            {
+                lua_settop(L, list);
+                continue;
+            }
+
+            lua_rawgetfield(L, entry, "value");
+            int value = lua_gettop(L);
+            int type = lua_type(L, value);
+            if (type == LUA_TTABLE || type == LUA_TOBJECT || type == LUA_TBUFFER)
+            {
+                fileContainers[lua_topointer(L, value)] = std::move(file);
+                lua_settop(L, list);
+                continue;
+            }
+
+            std::string saved;
+            std::swap(saved, out);
+            bool written = writeValue(value);
+            std::swap(saved, out);
+            if (!written)
+                return false;
+            file.text = std::move(saved);
+            lua_pushvalue(L, value);
+            lua_rawsetfield(L, fileScalarValues, file.name.c_str());
+            takenNames.insert(file.name);
+            fileScalars.push_back(std::move(file));
+            lua_settop(L, list);
+        }
+        lua_settop(L, list - 1);
+        return true;
+    }
+
+    // Writes the name of the const the item at `key` was written as when its value at `value` is still that const's
+    void pushItemRefs(int idx)
+    {
+        bool foreign = false;
+        itemRefs = 0;
+        if (fileScalarValues == 0 || !pushCommentMetatable(L, idx, foreign))
+            return;
+        if (lua_rawgetfield(L, -1, "refs") != LUA_TTABLE)
+        {
+            lua_pop(L, 2);
+            return;
+        }
+        lua_remove(L, -2);
+        itemRefs = lua_gettop(L);
+    }
+
+    bool writeConstRef(int key, int value)
+    {
+        if (itemRefs == 0)
+            return false;
+
+        int top = lua_gettop(L);
+        lua_pushvalue(L, key);
+        if (lua_rawget(L, itemRefs) != LUA_TSTRING)
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        std::string name = lua_tostring(L, -1);
+        lua_rawgetfield(L, fileScalarValues, name.c_str());
+        bool same = lua_rawequal(L, -1, value);
+        lua_settop(L, top);
+        if (same)
+            out += name;
+        return same;
+    }
     std::vector<SharedConst> consts;
     // The index in `consts` of each shared table or object
     std::unordered_map<const void*, size_t> sharedConsts;
@@ -425,10 +583,17 @@ private:
         for (const void* identity : order)
         {
             const Reach& reach = reached[identity];
+            auto file = fileContainers.find(identity);
+            if (file != fileContainers.end())
+            {
+                sharedConsts[identity] = consts.size();
+                consts.push_back({file->second.name, "", false, false, true, file->second.above, file->second.after});
+                continue;
+            }
             if (reach.count < 2)
                 continue;
             sharedConsts[identity] = consts.size();
-            consts.push_back({std::string(reach.hint), "", false, false});
+            consts.push_back({std::string(reach.hint), "", false, false, false, {}, ""});
         }
     }
 
@@ -558,7 +723,7 @@ private:
         SharedConst& shared;
         std::string out;
         std::vector<LuwonLayout> layouts;
-        std::vector<size_t> itemStarts;
+        std::vector<LuwonItem> luwonItems;
 
         ConstDefinition(TreeWriter& writer, SharedConst& shared)
             : writer(writer)
@@ -566,7 +731,7 @@ private:
         {
             std::swap(out, writer.out);
             std::swap(layouts, writer.layouts);
-            std::swap(itemStarts, writer.itemStarts);
+            std::swap(luwonItems, writer.luwonItems);
             shared.writing = true;
         }
 
@@ -574,7 +739,7 @@ private:
         {
             std::swap(out, writer.out);
             std::swap(layouts, writer.layouts);
-            std::swap(itemStarts, writer.itemStarts);
+            std::swap(luwonItems, writer.luwonItems);
             shared.writing = false;
         }
 
@@ -614,6 +779,15 @@ private:
         std::vector<std::string> names(consts.size());
         for (size_t index : constOrder)
         {
+            if (!consts[index].named)
+                continue;
+            names[index] = consts[index].hint;
+            takenNames.insert(names[index]);
+        }
+        for (size_t index : constOrder)
+        {
+            if (consts[index].named)
+                continue;
             const std::string& hint = consts[index].hint;
             std::string base = isLuwonName(hint) ? hint : "shared";
             std::string name = base;
@@ -643,17 +817,55 @@ private:
         return result;
     }
 
-    // Puts the const declarations ahead of the `return`, and the consts' names in `out`
-    void writeConstDeclarations()
+    // A const's declaration with its comments
+    static bool appendConst(
+        std::string& declarations,
+        const std::string& name,
+        const std::string& text,
+        const std::vector<std::string>& above,
+        const std::string& after
+    )
     {
-        if (constOrder.empty())
-            return;
+        for (const std::string& comment : above)
+        {
+            std::optional<std::string> written = luwonCommentText(comment);
+            if (!written)
+                return false;
+            declarations += *written + "\n";
+        }
+        declarations += "const " + name + " = " + text;
+        if (!after.empty())
+        {
+            std::optional<std::string> written = luwonCommentText(after);
+            if (!written)
+                return false;
+            declarations += " " + *written;
+        }
+        declarations += "\n";
+        return true;
+    }
+
+    // Puts the file's declarations and the const declarations ahead of the `return`, and the consts' names in `out`
+    bool writeConstDeclarations()
+    {
+        if (constOrder.empty() && fileScalars.empty() && fileDeclarations.empty())
+            return true;
 
         std::vector<std::string> names = nameConsts();
-        std::string declarations;
+        std::string declarations = fileDeclarations;
+        for (const FileConst& file : fileScalars)
+        {
+            if (!appendConst(declarations, file.name, file.text, file.above, file.after))
+                return fail("can't write a comment that isn't one whole comment");
+        }
         for (size_t index : constOrder)
-            declarations += "const " + names[index] + " = " + withConstNames(consts[index].text, names) + "\n";
+        {
+            const SharedConst& shared = consts[index];
+            if (!appendConst(declarations, names[index], withConstNames(shared.text, names), shared.above, shared.after))
+                return fail("can't write a comment that isn't one whole comment");
+        }
         out = declarations + "\n" + withConstNames(out, names);
+        return true;
     }
 
     // The writer object serialize functions get, once it's made
@@ -696,7 +908,7 @@ private:
             return;
         }
 
-        layouts.push_back({out.size(), itemStarts.size(), false});
+        layouts.push_back({out.size(), luwonItems.size(), false});
         out.push_back('{');
     }
 
@@ -713,7 +925,7 @@ private:
         }
 
         out += first ? " " : ", ";
-        itemStarts.push_back(out.size());
+        luwonItems.push_back({out.size(), ""});
     }
 
     // Closes the innermost open container
@@ -731,7 +943,7 @@ private:
     {
         LuwonLayout layout = layouts.back();
         layouts.pop_back();
-        size_t items = itemStarts.size() - layout.firstItem;
+        size_t items = luwonItems.size() - layout.firstItem;
         if (items == 0)
         {
             out.push_back('}');
@@ -745,23 +957,27 @@ private:
         if (fits)
         {
             out += " }";
-            itemStarts.resize(layout.firstItem);
+            luwonItems.resize(layout.firstItem);
             return;
         }
 
         std::string lines = "{\n";
-        for (size_t i = layout.firstItem; i < itemStarts.size(); i++)
+        for (size_t i = layout.firstItem; i < luwonItems.size(); i++)
         {
-            size_t end = i + 1 < itemStarts.size() ? itemStarts[i + 1] - 2 : out.size();
+            size_t start = luwonItems[i].start;
+            size_t end = i + 1 < luwonItems.size() ? luwonItems[i + 1].start - 2 : out.size();
             lines.append((depth + 1) * kLuwonIndentWidth, ' ');
-            lines.append(out, itemStarts[i], end - itemStarts[i]);
-            lines += ",\n";
+            lines.append(out, start, end - start);
+            lines += ",";
+            if (!luwonItems[i].after.empty())
+                lines += " " + luwonItems[i].after;
+            lines += "\n";
         }
         lines.append(depth * kLuwonIndentWidth, ' ');
         lines.push_back('}');
 
         out.replace(layout.start, std::string::npos, lines);
-        itemStarts.resize(layout.firstItem);
+        luwonItems.resize(layout.firstItem);
         if (!layouts.empty())
             layouts.back().multiline = true;
     }
@@ -932,6 +1148,8 @@ private:
             return writeSerialized(idx);
         if (luwon && isTagged(idx))
             return writeTagged(idx);
+        if (isTagged(idx))
+            return writeTaggedJson(idx);
         int base = lua_gettop(L);
         int bundled = type == LUA_TOBJECT ? lua_unpackbundle(L, idx) : -1;
         if (bundled >= 0)
@@ -1052,8 +1270,9 @@ private:
     // own serialize function asked for its fields, so it's already in `open`.
     bool writeFields(int idx, bool selfSerializing = false)
     {
-        // an object's fields carry no comments, whatever table holds it
+        // an object's fields carry no comments, whatever table holds it, and aren't written as consts' names
         CommentsOff noComments{itemComments};
+        CommentsOff noRefs{itemRefs};
         // `obj:Json:serialize(...)` reaches here without writeOther, which refuses opaque objects
         if (lua_isopaque(L, idx))
             return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as " + syntaxName() + ": it's opaque");
@@ -1311,6 +1530,9 @@ private:
         if (!read)
             return fail("the comments stored for an item must be { above = { string }?, after = string? }");
 
+        if (luwon)
+            return writeLuwonComments(comments);
+
         for (const LuwonComment& comment : comments.above)
         {
             std::optional<std::string> text = jsoncCommentText(comment.text, !options.pretty);
@@ -1328,6 +1550,32 @@ private:
                 return fail("can't write a comment that isn't one whole comment: " + comments.after->text);
             afterItem = std::move(*text);
         }
+        return true;
+    }
+
+    // Luwon: writes the comments above the item just started, each on a line of its own, and keeps the one after it for
+    // after its comma. A table with comments is written one item per line.
+    bool writeLuwonComments(const LuwonComments& comments)
+    {
+        for (const LuwonComment& comment : comments.above)
+        {
+            std::optional<std::string> text = luwonCommentText(comment.text);
+            if (!text)
+                return fail("can't write a comment that isn't one whole comment: " + comment.text);
+            out += *text;
+            out.push_back('\n');
+            out.append(layouts.size() * kLuwonIndentWidth, ' ');
+        }
+
+        if (comments.after)
+        {
+            std::optional<std::string> text = luwonCommentText(comments.after->text);
+            if (!text)
+                return fail("can't write a comment that isn't one whole comment: " + comments.after->text);
+            luwonItems.back().after = std::move(*text);
+        }
+
+        layouts.back().multiline = layouts.back().multiline || !comments.above.empty() || comments.after;
         return true;
     }
 
@@ -1375,7 +1623,8 @@ private:
             lua_rawgeti(L, header, i);
             size_t length = 0;
             const char* raw = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &length) : "";
-            std::optional<std::string> text = jsoncCommentText(std::string_view(raw, length), !options.pretty);
+            std::string_view comment(raw, length);
+            std::optional<std::string> text = luwon ? luwonCommentText(comment) : jsoncCommentText(comment, !options.pretty);
             lua_pop(L, 1);
             if (!text)
             {
@@ -1383,7 +1632,7 @@ private:
                 return fail("can't write a comment that isn't one whole comment: " + std::string(raw, length));
             }
             out += *text;
-            out.push_back(options.pretty ? '\n' : ' ');
+            out.push_back(options.pretty || luwon ? '\n' : ' ');
         }
         lua_settop(L, top);
         return true;
@@ -1474,7 +1723,7 @@ private:
         if (!writeCommentsAbove(keyidx))
             return false;
 
-        if (!writeKey(keyidx) || !writeValue(valueidx))
+        if (!writeKey(keyidx) || !(writeConstRef(keyidx, valueidx) || writeValue(valueidx)))
         {
             int top = lua_gettop(L);
             problemPath = describeKey(keyidx) + problemPath;
@@ -1730,11 +1979,11 @@ private:
             return fail("a table can't contain itself");
         if (depth() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 6))
             return fail("tables nest too deeply to write");
-        if (!options.ignoreComments && carriesComments(L, idx))
-        {
-            hasComments = true;
-            return fail("a table carries comments");
-        }
+        int base = lua_gettop(L);
+        CommentsOff comments{itemComments};
+        CommentsOff refs{itemRefs};
+        itemComments = pushItemComments(idx);
+        pushItemRefs(idx);
 
         open.push_back(table);
         openContainer('{');
@@ -1745,7 +1994,21 @@ private:
             if (lua_rawgeti(L, idx, length + 1) == LUA_TNIL)
                 break;
             beforeItem(length == 0);
-            bool written = writeValue(top + 1);
+            if (itemComments != 0)
+            {
+                lua_pushinteger(L, length + 1);
+                bool commented = writeCommentsAbove(lua_gettop(L));
+                lua_settop(L, top + 1);
+                if (!commented)
+                {
+                    open.pop_back();
+                    return false;
+                }
+            }
+            lua_pushinteger(L, length + 1);
+            bool named = writeConstRef(top + 2, top + 1);
+            lua_settop(L, top + 1);
+            bool written = named || writeValue(top + 1);
             lua_settop(L, top);
             if (!written)
             {
@@ -1821,6 +2084,7 @@ private:
 
         closeContainer('}', length > 0 || !keys.empty());
         open.pop_back();
+        lua_settop(L, base);
         return true;
     }
 
@@ -1895,6 +2159,20 @@ private:
         bool tagged = !lua_isnil(L, -1) && lua_classis(L, idx, -1);
         lua_pop(L, 1);
         return tagged;
+    }
+
+    // JSON: writes a `serialization.Tagged` the way a class with a tag is written, `{ "$tag": name, "args": [...] }`
+    bool writeTaggedJson(int idx)
+    {
+        int top = lua_gettop(L);
+        lua_createtable(L, 0, 2);
+        lua_getfield(L, idx, "name");
+        lua_rawsetfield(L, -2, "$tag");
+        lua_getfield(L, idx, "args");
+        lua_rawsetfield(L, -2, "args");
+        bool written = writeValue(lua_gettop(L));
+        lua_settop(L, top);
+        return written;
     }
 
     // Writes a `serialization.Tagged` as the call it holds: `name(args...)`, or `name { ... }` for one table argument
@@ -1972,7 +2250,7 @@ public:
             , stream(writer.stream.size())
             , calls(writer.calls.size())
             , layouts(writer.layouts.size())
-            , itemStarts(writer.itemStarts.size())
+            , luwonItems(writer.luwonItems.size())
             , frame(writer.stream.empty() ? std::nullopt : std::optional<StreamFrame>(writer.stream.back()))
             , call(writer.calls.empty() ? std::nullopt : std::optional<Call>(writer.calls.back()))
             , itemComments(writer.itemComments)
@@ -2010,7 +2288,7 @@ public:
             writer.stream.resize(stream);
             writer.calls.resize(calls);
             writer.layouts.resize(layouts);
-            writer.itemStarts.resize(itemStarts);
+            writer.luwonItems.resize(luwonItems);
             if (frame)
                 writer.stream.back() = *frame;
             if (call)
@@ -2037,7 +2315,7 @@ public:
         size_t stream;
         size_t calls;
         size_t layouts;
-        size_t itemStarts;
+        size_t luwonItems;
         std::optional<StreamFrame> frame;
         std::optional<Call> call;
         int itemComments;
@@ -2209,11 +2487,25 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
 {
     TreeWriteResult result;
     TreeWriter writer(L, options, optionsidx);
+    bool luwon = options.syntax == TreeSyntax::Luwon;
+    std::string headerText;
+    bool header = true;
+    if (luwon && options.statement)
+    {
+        header = writer.writeHeader(lua_absindex(L, valueidx));
+        headerText = std::move(writer.out);
+        writer.out.clear();
+    }
+    else if (options.comments)
+    {
+        header = writer.writeHeader(lua_absindex(L, valueidx));
+    }
     if (options.statement)
-        writer.out = "return ";
-    if (options.syntax == TreeSyntax::Luwon && options.statement && options.consts)
+        writer.out += "return ";
+    if (luwon && options.statement)
+        header = header && writer.loadFile(lua_absindex(L, valueidx));
+    if (header && luwon && options.statement && options.consts)
         writer.findSharedValues(lua_absindex(L, valueidx));
-    bool header = !options.comments || writer.writeHeader(lua_absindex(L, valueidx));
     bool written = header && writer.writeValue(lua_absindex(L, valueidx));
     // every serialize function's writes are done or rolled back
     LUAU_ASSERT(!written || (writer.calls.empty() && writer.stream.empty() && writer.open.empty()));
@@ -2221,15 +2513,22 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
     {
         if (options.statement)
             writer.out.push_back('\n');
-        writer.writeConstDeclarations();
-        if (options.statement && !writer.declaredTags.empty())
-            writer.out.insert(0, luwonTagDeclarations(writer.declaredTags));
+        written = writer.writeConstDeclarations();
+    }
+    if (written)
+    {
+        // a class the file's declarations declare keeps its declaration
+        std::map<std::string, std::string> undeclared = writer.declaredTags;
+        for (const std::string& name : writer.fileDeclaredClasses)
+            undeclared.erase(name);
+        if (options.statement && !undeclared.empty())
+            writer.out.insert(0, luwonTagDeclarations(undeclared));
+        writer.out.insert(0, headerText);
         result.text = std::move(writer.out);
         result.declaredTags = std::move(writer.declaredTags);
         return result;
     }
 
-    result.hasComments = writer.hasComments;
     result.problem = writer.problem;
     if (!writer.problemPath.empty())
         result.problem += " (at value" + writer.problemPath + ")";

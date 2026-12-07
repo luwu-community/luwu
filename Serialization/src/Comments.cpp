@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Comments.h"
 
+#include "Luau/LuwonNotation.h"
+
 #include "lua.h"
 #include "lualib.h"
 
@@ -11,6 +13,17 @@ namespace Serialization
 
 // The field that marks a metatable as a comment metatable
 static const char* const kCommentsField = "__comments";
+// The field that marks a comment metatable several tables share
+static const char* const kSharedField = "shared";
+
+void pushSharedCommentMetatable(lua_State* L)
+{
+    lua_createtable(L, 0, 3);
+    lua_pushboolean(L, 1);
+    lua_rawsetfield(L, -2, kCommentsField);
+    lua_pushboolean(L, 1);
+    lua_rawsetfield(L, -2, kSharedField);
+}
 
 bool pushCommentMetatable(lua_State* L, int idx, bool& foreign)
 {
@@ -29,12 +42,30 @@ bool pushCommentMetatable(lua_State* L, int idx, bool& foreign)
     return false;
 }
 
+// Pushes a copy of the table at `idx`, nested tables included, so changing what `comments` returns changes nothing until
+// `setcomments`
+static void pushCopy(lua_State* L, int idx);
+
 bool pushOwnCommentMetatable(lua_State* L, int idx)
 {
     idx = lua_absindex(L, idx);
     bool foreign = false;
     if (pushCommentMetatable(L, idx, foreign))
+    {
+        // A metatable decoding shares between tables written alike is copied before one of them changes it
+        bool shared = lua_rawgetfield(L, -1, kSharedField) != LUA_TNIL;
+        lua_pop(L, 1);
+        if (!shared)
+            return true;
+
+        pushCopy(L, -1);
+        lua_remove(L, -2);
+        lua_pushnil(L);
+        lua_rawsetfield(L, -2, kSharedField);
+        lua_pushvalue(L, -1);
+        lua_setmetatable(L, idx);
         return true;
+    }
     if (foreign)
         return false;
 
@@ -44,23 +75,6 @@ bool pushOwnCommentMetatable(lua_State* L, int idx)
     lua_pushvalue(L, -1);
     lua_setmetatable(L, idx);
     return true;
-}
-
-bool carriesComments(lua_State* L, int idx)
-{
-    int top = lua_gettop(L);
-    bool foreign = false;
-    bool comments = false;
-    if (pushCommentMetatable(L, idx, foreign))
-    {
-        int metatable = lua_gettop(L);
-        bool fields = lua_rawgetfield(L, metatable, "fields") == LUA_TTABLE && lua_rawiter(L, -1, 0) >= 0;
-        lua_settop(L, metatable);
-        bool header = lua_rawgetfield(L, metatable, "header") == LUA_TTABLE && lua_objlen(L, -1) > 0;
-        comments = fields || header;
-    }
-    lua_settop(L, top);
-    return comments;
 }
 
 void pushCommentInfo(lua_State* L, const LuwonComments& comments)

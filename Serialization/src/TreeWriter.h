@@ -26,8 +26,6 @@ struct WriteOptions
     bool sorted = false;
     // JSON only: write the comments tables carry, as JSONC
     bool comments = false;
-    // Luwon only: write tables that carry comments without them, instead of stopping so the caller can write them
-    bool ignoreComments = false;
     // Luwon only: write a data file, `return <value>` and a newline, instead of the value alone
     bool statement = false;
     // Luwon data files only: write a table or object the value holds in more than one place once, as a const above the
@@ -58,8 +56,6 @@ struct TreeWriteResult
     std::string text;
     // Why the value couldn't be written, empty when it was
     std::string problem;
-    // Luwon: a table carries comments, which only the comment-keeping writer writes
-    bool hasComments = false;
     // Luwon: the classes whose tags have a namespace, by the name their calls use, which the file declares with their
     // `__tag`
     std::map<std::string, std::string> declaredTags;

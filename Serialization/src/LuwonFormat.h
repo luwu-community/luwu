@@ -33,13 +33,10 @@ int luwonDecode(lua_State* L);
 // The same upvalues as luwonDecode.
 int luwonDecodeAs(lua_State* L);
 
-// Luwu Serialization (rfcs/serialization.md): `Luwon.encode(value, options?)`, a data file returning `value`. A table
-// decoded from a file is written back into that file's text, keeping its comments, consts and layout. Its upvalues are
-// EncodeUpvalue's (TreeWriter.h).
+// Luwu Serialization (rfcs/serialization.md): `Luwon.encode(value, options?)`, a data file returning `value`, written
+// through TreeWriter with its comments, and the consts and declarations a table decoded from a file carries. Its upvalues
+// are EncodeUpvalue's (TreeWriter.h).
 int luwonEncode(lua_State* L);
-
-// Luwu Serialization (rfcs/serialization.md): `Luwon.source(t)`, the text the table a file returned was decoded from
-int luwonSource(lua_State* L);
 
 // Pushes `serialization.Tagged`, the class of a call no class was given for, and keeps it in the registry for `require`.
 // Its `__tostring` calls the function a table at `box` holds at index 1 once the library fills it in: `Luwon.encode`.

@@ -203,7 +203,7 @@ $(ASTLIB_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IVM/incl
 $(ISOCLINE_OBJECTS): CXXFLAGS+=-Wno-unused-function -Iextern/isocline/include
 $(TESTS_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -IInliner/include -ICompiler/include -IConfig/include -IAnalysis/include -ICodeGen/include -IVM/include -IVM/src -IRequire/include -ISerialization/include -IAstLib/include -ICLI/include -IAnalysisApi/include -Iextern -DDOCTEST_CONFIG_DOUBLE_STRINGIFY -DDOCTEST_CONFIG_USE_STD_HEADERS -DLUAU_CONFORMANCE_SOURCE_DIR=$(LUAU_CONFORMANCE_SOURCE_DIR) -DLUWU_CLASSES_FUZZ_DIR=$(LUWU_CLASSES_FUZZ_DIR) -DLUWU_REPL_CLI_PATH=$(LUWU_REPL_CLI_PATH)
 $(REPL_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -IInliner/include -ICompiler/include -IConfig/include -IVM/include -IAstLib/include -ICodeGen/include -IRequire/include -ISerialization/include -Iextern -Iextern/isocline/include -ICLI/include
-$(ANALYZE_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IAnalysis/include -IConfig/include -IRequire/include -IVM/include -Iextern -ICLI/include
+$(ANALYZE_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IAnalysis/include -IConfig/include -IRequire/include -IVM/include -ISerialization/include -Iextern -ICLI/include
 $(COMPILE_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -ICompiler/include -IVM/include -ICodeGen/include -ICLI/include
 $(BYTECODE_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -ICompiler/include -IVM/include -ICodeGen/include -ICLI/include
 $(TEST_LINK_VM_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IVM/include
@@ -293,9 +293,13 @@ $(BYTECODE_CLI_TARGET): $(BYTECODE_CLI_OBJECTS) $(COMPILER_TARGET) $(BYTECODE_TA
 # ClassesFuzz runs the luwu CLI (LUWU_REPL_CLI_PATH); order-only, so it isn't linked into the tests
 $(TESTS_TARGET): | $(REPL_CLI_TARGET)
 
+# Luwu: the libraries depend on each other in both directions (Serialization reads with Ast's lexer, and Require opens
+# Serialization), so GNU ld searches them as a group
 $(TESTS_TARGET) $(REPL_CLI_TARGET) $(ANALYZE_CLI_TARGET) $(COMPILE_CLI_TARGET) $(BYTECODE_CLI_TARGET):
-	$(CXX) $^ $(LDFLAGS) -o $@
+	$(CXX) $(LINK_GROUP_START) $^ $(LINK_GROUP_END) $(LDFLAGS) -o $@
 
+LINK_GROUP_START=$(if $(filter Darwin,$(shell uname -s)),,-Wl,--start-group)
+LINK_GROUP_END=$(if $(filter Darwin,$(shell uname -s)),,-Wl,--end-group)
 WHOLE_ARCHIVE_START=$(if $(filter Darwin,$(shell uname -s)),,-Wl,--whole-archive)
 WHOLE_ARCHIVE_END=$(if $(filter Darwin,$(shell uname -s)),,-Wl,--no-whole-archive)
 

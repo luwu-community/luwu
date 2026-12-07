@@ -1,16 +1,24 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/LuwonJsonCommand.h"
 
+#include "Luau/Common.h"
 #include "Luau/FileUtils.h"
-#include "Luau/Luwon.h"
+
+#include "lua.h"
+#include "lualib.h"
+#include "luwuserialization.h"
 
 #include <stdio.h>
 #include <string.h>
 
+LUAU_FASTFLAG(DebugLuwuSerialization)
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+
 enum class LuwonJsonConversion
 {
     ToJson,
-    ToLosslessJson,
     ToLuwon,
 };
 
@@ -18,11 +26,30 @@ static std::optional<LuwonJsonConversion> conversionOf(const char* arg)
 {
     if (strcmp(arg, "--json") == 0 || strcmp(arg, "--luwon-to-json") == 0)
         return LuwonJsonConversion::ToJson;
-    if (strcmp(arg, "--json=lossless") == 0 || strcmp(arg, "--luwon-to-json=lossless") == 0)
-        return LuwonJsonConversion::ToLosslessJson;
     if (strcmp(arg, "--luwon") == 0 || strcmp(arg, "--json-to-luwon") == 0)
         return LuwonJsonConversion::ToLuwon;
     return std::nullopt;
+}
+
+// Calls `serialization.<format>.<function>` with the value on top and an options table, leaving its result or error on top.
+// Returns whether it succeeded.
+static bool callFormat(lua_State* L, const char* format, const char* function, bool pretty)
+{
+    int value = lua_gettop(L);
+    lua_getglobal(L, "serialization");
+    lua_getfield(L, -1, format);
+    lua_getfield(L, -1, function);
+    lua_pushvalue(L, value);
+    lua_createtable(L, 0, 1);
+    if (pretty)
+    {
+        lua_pushboolean(L, 1);
+        lua_setfield(L, -2, "pretty");
+    }
+    bool ok = lua_pcall(L, 2, 1, 0) == LUA_OK;
+    lua_replace(L, value);
+    lua_settop(L, value);
+    return ok;
 }
 
 std::optional<int> runLuwonJsonCommand(int argc, char** argv)
@@ -58,24 +85,35 @@ std::optional<int> runLuwonJsonCommand(int argc, char** argv)
         return 1;
     }
 
-    const char* name = fromStdin ? "stdin" : input;
+    // Luwu Serialization (rfcs/serialization.md): the conversion is the `serialization` library's decode and encode, which
+    // need these features whatever flags the command line sets after it
+    FFlag::DebugLuwuSerialization.value = true;
+    FFlag::LuwuClasses.value = true;
+    FFlag::LuwuTraits.value = true;
+    FFlag::LuwuNonePrimitive.value = true;
+
+    lua_State* L = luaL_newstate();
+    luaL_openlibs(L);
+    lua_pop(L, luaopen_serialization(L));
+
     bool toLuwon = *conversion == LuwonJsonConversion::ToLuwon;
-    Luau::LuwonDocument document = toLuwon ? Luau::readLuwonJson(*source) : Luau::readLuwon(*source);
-    if (!document.errors.empty())
+    lua_pushlstring(L, source->data(), source->size());
+    bool converted = callFormat(L, toLuwon ? "Jsonc" : "Luwon", "decode", false) && callFormat(L, toLuwon ? "Luwon" : "Json", "encode", true);
+
+    size_t length = 0;
+    const char* text = lua_tolstring(L, -1, &length);
+    const char* name = fromStdin ? "stdin" : input;
+    if (!converted)
     {
-        const Luau::LuwonError& error = document.errors.front();
-        fprintf(stderr, "%s:%d:%d: %s\n", name, error.location.begin.line + 1, error.location.begin.column + 1, error.message.c_str());
-        return 1;
+        fprintf(stderr, "%s: %s\n", name, text ? text : "the conversion failed");
+    }
+    else
+    {
+        fwrite(text, 1, length, stdout);
+        if (!toLuwon)
+            fputc('\n', stdout);
     }
 
-    Luau::LuwonWriteResult written = toLuwon ? Luau::writeLuwon(*document.value)
-                                             : Luau::writeLuwonJson(*document.value, *conversion == LuwonJsonConversion::ToLosslessJson);
-    if (written.error)
-    {
-        fprintf(stderr, "%s: %s\n", name, written.error->c_str());
-        return 1;
-    }
-
-    fwrite(written.text.data(), 1, written.text.size(), stdout);
-    return 0;
+    lua_close(L);
+    return converted ? 0 : 1;
 }
