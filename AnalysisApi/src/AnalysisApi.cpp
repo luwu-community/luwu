@@ -2,20 +2,30 @@
 #include "luaanalysis.h"
 
 #include "Luau/AnalyzeResolvers.h"
+#include "Luau/AstQuery.h"
+#include "Luau/Autocomplete.h"
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/Config.h"
 #include "Luau/Error.h"
 #include "Luau/FileUtils.h"
 #include "Luau/Flags.h"
 #include "Luau/Frontend.h"
+#include "Luau/LuauConfig.h"
 #include "Luau/StringUtils.h"
+#include "Luau/ToString.h"
 
 #include "lua.h"
 
+#include <algorithm>
 #include <exception>
+#include <map>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 
 // Why a host's Lua resolver couldn't resolve one require
 struct ResolveFailure
@@ -24,7 +34,43 @@ struct ResolveFailure
     std::string message;
 };
 
-// Resolves requires through a host's Lua function when it has one, and by the Luau require-by-string rules otherwise.
+// The modules and configs an embedder registered, in front of the disk or, with `registeredOnly`, instead of it. The
+// require navigator and the config reader read through this, so registered files follow the require-by-string rules.
+struct RegisteredFiles : VfsFiles
+{
+    // By normalized absolute path. Ordered, so the paths under a directory are next to each other.
+    std::map<std::string, std::string> registered;
+    bool registeredOnly = false;
+
+    bool isFile(const std::string& path) const override
+    {
+        if (registered.count(normalizePath(path)))
+            return true;
+        return !registeredOnly && VfsFiles::isFile(path);
+    }
+
+    bool isDirectory(const std::string& path) const override
+    {
+        std::string prefix = normalizePath(path) + "/";
+        auto it = registered.lower_bound(prefix);
+        bool holdsRegistered = it != registered.end() && it->first.compare(0, prefix.size(), prefix) == 0;
+        if (holdsRegistered)
+            return true;
+        return !registeredOnly && VfsFiles::isDirectory(path);
+    }
+
+    std::optional<std::string> readFile(const std::string& path) const override
+    {
+        auto it = registered.find(normalizePath(path));
+        if (it != registered.end())
+            return it->second;
+        if (registeredOnly)
+            return std::nullopt;
+        return VfsFiles::readFile(path);
+    }
+};
+
+// Resolves requires through a host's Lua function when it has one, and by the Luau require-by-string rules otherwise
 struct LuaFileResolver : CliFileResolver
 {
     lua_State* L = nullptr;
@@ -36,9 +82,13 @@ struct LuaFileResolver : CliFileResolver
     std::optional<Luau::ModuleInfo> resolveModule(const Luau::ModuleInfo* context, Luau::AstExpr* node, const Luau::TypeCheckLimits& limits)
         override
     {
-        if (!L || ref == LUA_NOREF)
-            return CliFileResolver::resolveModule(context, node, limits);
+        if (L && ref != LUA_NOREF)
+            return resolveWithLua(context, node);
+        return CliFileResolver::resolveModule(context, node, limits);
+    }
 
+    std::optional<Luau::ModuleInfo> resolveWithLua(const Luau::ModuleInfo* context, Luau::AstExpr* node)
+    {
         Luau::AstExprConstantString* expr = node->as<Luau::AstExprConstantString>();
         if (!context || !expr)
             return std::nullopt;
@@ -109,8 +159,70 @@ struct LuaFileResolver : CliFileResolver
     }
 };
 
+// One autocomplete suggestion, with the strings luwu_Completion points into
+struct Completion
+{
+    std::string label;
+    luwu_CompletionKind kind;
+    luwu_CompletionMatch match;
+    bool deprecated;
+    std::optional<std::string> type;
+    std::optional<std::string> insertText;
+};
+
+static luwu_CompletionKind completionKind(Luau::AutocompleteEntryKind kind)
+{
+    switch (kind)
+    {
+    case Luau::AutocompleteEntryKind::Property:
+        return LUWU_COMPLETION_PROPERTY;
+    case Luau::AutocompleteEntryKind::Binding:
+        return LUWU_COMPLETION_BINDING;
+    case Luau::AutocompleteEntryKind::Keyword:
+        return LUWU_COMPLETION_KEYWORD;
+    case Luau::AutocompleteEntryKind::String:
+        return LUWU_COMPLETION_STRING;
+    case Luau::AutocompleteEntryKind::Type:
+        return LUWU_COMPLETION_TYPE;
+    case Luau::AutocompleteEntryKind::Module:
+        return LUWU_COMPLETION_MODULE;
+    case Luau::AutocompleteEntryKind::GeneratedFunction:
+        return LUWU_COMPLETION_GENERATEDFUNCTION;
+    case Luau::AutocompleteEntryKind::RequirePath:
+        return LUWU_COMPLETION_REQUIREPATH;
+    case Luau::AutocompleteEntryKind::HotComment:
+        return LUWU_COMPLETION_HOTCOMMENT;
+    }
+    return LUWU_COMPLETION_PROPERTY;
+}
+
+static luwu_CompletionMatch completionMatch(Luau::TypeCorrectKind kind)
+{
+    switch (kind)
+    {
+    case Luau::TypeCorrectKind::None:
+        return LUWU_COMPLETION_ANYTYPE;
+    case Luau::TypeCorrectKind::Correct:
+        return LUWU_COMPLETION_EXPECTEDTYPE;
+    case Luau::TypeCorrectKind::CorrectFunctionResult:
+        return LUWU_COMPLETION_EXPECTEDCALL;
+    }
+    return LUWU_COMPLETION_ANYTYPE;
+}
+
+// Suggestions matching the expected type first, then by label
+static bool completionOrder(const Completion& a, const Completion& b)
+{
+    bool aMatches = a.match != LUWU_COMPLETION_ANYTYPE;
+    bool bMatches = b.match != LUWU_COMPLETION_ANYTYPE;
+    if (aMatches != bMatches)
+        return aMatches;
+    return a.label < b.label;
+}
+
 struct luwu_Analysis
 {
+    RegisteredFiles files;
     LuaFileResolver fileResolver;
     CliConfigResolver configResolver{Luau::Mode::Strict};
     Luau::Frontend frontend;
@@ -118,15 +230,21 @@ struct luwu_Analysis
     // Builtin and loaded definitions are frozen at the first check; nothing can be loaded after it.
     bool globalsFrozen = false;
 
-    std::vector<Luau::ModuleName> queued;
     std::vector<AnalyzeDiagnostic> diagnostics;
     std::string legend;
+
+    // The modules whose last check kept their types, which queries read
+    std::unordered_set<Luau::ModuleName> typedModules;
+    std::string typeAtResult;
+    std::vector<Completion> completions;
     std::string lastError;
     bool hasLastError = false;
 
     luwu_Analysis()
         : frontend(Luau::SolverMode::New, &fileResolver, &configResolver, frontendOptions())
     {
+        fileResolver.files = &files;
+        configResolver.files = &files;
         Luau::registerBuiltinGlobals(frontend, frontend.globals);
     }
 
@@ -206,28 +324,25 @@ struct luwu_Analysis
         }
     }
 
-    void collectDiagnostics(const std::vector<Luau::ModuleName>& names)
+    void collectDiagnostics(const Luau::ModuleName& name)
     {
         uint8_t notationUsed = 0;
-        std::unordered_set<Luau::ModuleName> reported;
-
-        for (const Luau::ModuleName& name : names)
+        std::optional<Luau::CheckResult> result = frontend.getCheckResult(name, false);
+        if (result && frontend.getSourceModule(name))
         {
-            if (!reported.insert(name).second)
-                continue;
-
-            std::optional<Luau::CheckResult> result = frontend.getCheckResult(name, false);
-            if (!result || !frontend.getSourceModule(name))
-            {
-                addFileDiagnostic(name, "ReadError", "Can't read this file");
-                continue;
-            }
-
             for (AnalyzeDiagnostic& diagnostic : collectModuleDiagnostics(frontend, name, *result, notationUsed))
             {
                 explainUnresolvedRequire(name, diagnostic);
                 diagnostics.push_back(std::move(diagnostic));
             }
+        }
+        else if (files.registeredOnly)
+        {
+            addFileDiagnostic(name, "ReadError", "No module is registered at this path");
+        }
+        else
+        {
+            addFileDiagnostic(name, "ReadError", "Can't read this file");
         }
 
         for (const auto& [path, message] : configResolver.configErrors)
@@ -237,32 +352,183 @@ struct luwu_Analysis
         legend = Luau::mismatchNotationLegend(notationUsed, Luau::Helpifier{});
     }
 
-    int check()
+    // Checks the module `path` names and every module it requires, replacing the diagnostics with the module's
+    int analyzeModule(const std::string& path)
     {
         freezeGlobals();
-
-        std::vector<Luau::ModuleName> names = std::move(queued);
-        queued.clear();
         diagnostics.clear();
         legend.clear();
 
-        // One at a time, so an internal compiler error in one file doesn't stop the others from being checked
-        std::vector<Luau::ModuleName> checked;
-        for (const Luau::ModuleName& name : names)
+        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        try
         {
-            try
-            {
-                frontend.queueModuleCheck(name);
-                frontend.checkQueuedModules();
-                checked.push_back(name);
-            }
-            catch (const Luau::InternalCompilerError& error)
-            {
-                addInternalError(name, error);
-            }
+            frontend.queueModuleCheck(name);
+            frontend.checkQueuedModules();
+        }
+        catch (const Luau::InternalCompilerError& error)
+        {
+            addInternalError(name, error);
+            return 0;
         }
 
-        collectDiagnostics(checked);
+        collectDiagnostics(name);
+        return 0;
+    }
+
+    int setRegisteredOnly(bool registeredOnly)
+    {
+        if (globalsFrozen)
+            return fail("Choose whether only registered modules exist before the first check");
+
+        files.registeredOnly = registeredOnly;
+        return 0;
+    }
+
+    void registerFile(const std::string& name, const char* source, size_t length)
+    {
+        if (source)
+            files.registered[name] = std::string(source, length);
+        else
+            files.registered.erase(name);
+    }
+
+    void registerModule(const std::string& path, const char* source, size_t length)
+    {
+        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        registerFile(name, source, length);
+        frontend.markDirty(name);
+    }
+
+    int registerConfig(const std::string& path, const char* source, size_t length)
+    {
+        std::string name = fileResolver.moduleNameForPath(path);
+        std::optional<std::string> directory = getParentPath(name);
+        std::string filename = directory ? name.substr(directory->size() + 1) : name;
+        bool namesConfig = filename == Luau::kConfigName || filename == Luau::kLuauConfigName;
+        if (!directory || !namesConfig)
+            return fail(Luau::format("Name a config '%s' or '%s', not '%s'", Luau::kConfigName, Luau::kLuauConfigName, path.c_str()));
+
+        registerFile(name, source, length);
+
+        // The config applies to every module under its directory, and the config reader caches what it read
+        configResolver.configCache.clear();
+        configResolver.languageConfigCache.clear();
+
+        std::string prefix = *directory + "/";
+        std::vector<Luau::ModuleName> affected;
+        for (const auto& [moduleName, node] : frontend.sourceNodes)
+        {
+            if (moduleName.compare(0, prefix.size(), prefix) == 0)
+                affected.push_back(moduleName);
+        }
+        for (const Luau::ModuleName& moduleName : affected)
+            frontend.markDirty(moduleName);
+        return 0;
+    }
+
+    std::runtime_error unreadable(const Luau::ModuleName& name) const
+    {
+        std::string shown = fileResolver.getHumanReadableModuleName(name);
+        if (files.registeredOnly)
+            return std::runtime_error(Luau::format("No module is registered at '%s'", shown.c_str()));
+        return std::runtime_error(Luau::format("Can't read '%s'", shown.c_str()));
+    }
+
+    // The checked module `name` with its types, checking it again when its last check didn't keep them
+    Luau::ModulePtr typedModule(const Luau::ModuleName& name)
+    {
+        freezeGlobals();
+        frontend.options.retainFullTypeGraphs = true;
+
+        // Frontend::check asserts that it can read the module
+        bool readable = frontend.getSourceModule(name) || fileResolver.readSource(name);
+        if (!readable)
+            throw unreadable(name);
+
+        bool hasTypes = typedModules.count(name) > 0 && !frontend.isDirty(name);
+        if (!hasTypes)
+        {
+            frontend.markDirty(name);
+            frontend.check(name);
+            typedModules.insert(name);
+        }
+
+        Luau::ModulePtr module = frontend.moduleResolver.getModule(name);
+        if (!module || !frontend.getSourceModule(name))
+            throw unreadable(name);
+        return module;
+    }
+
+    // The type of the expression, declared local or type annotation at `position`
+    static std::optional<Luau::TypeId> typeOfNodeAt(const Luau::Module& module, const Luau::SourceModule& source, Luau::Position position)
+    {
+        Luau::ExprOrLocal exprOrLocal = Luau::findExprOrLocalAtPosition(source, position);
+        if (Luau::AstLocal* local = exprOrLocal.getLocal())
+        {
+            Luau::ScopePtr scope = Luau::findScopeAtPosition(module, position);
+            return scope ? scope->lookup(local) : std::nullopt;
+        }
+
+        std::vector<Luau::AstNode*> ancestry = Luau::findAstAncestryOfPosition(source, position, /* includeTypes */ true);
+        if (ancestry.empty())
+            return std::nullopt;
+
+        Luau::AstNode* node = ancestry.back();
+        if (Luau::AstExpr* expr = node->asExpr())
+        {
+            const Luau::TypeId* type = module.astTypes.find(expr);
+            return type ? std::optional(*type) : std::nullopt;
+        }
+
+        if (Luau::AstType* annotation = node->asType())
+        {
+            const Luau::TypeId* type = module.astResolvedTypes.find(annotation);
+            return type ? std::optional(*type) : std::nullopt;
+        }
+        return std::nullopt;
+    }
+
+    const char* typeAt(const std::string& path, Luau::Position position)
+    {
+        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        Luau::ModulePtr module = typedModule(name);
+        const Luau::SourceModule& source = *frontend.getSourceModule(name);
+
+        std::optional<Luau::TypeId> type = typeOfNodeAt(*module, source, position);
+        if (!type)
+            return nullptr;
+
+        typeAtResult = Luau::toString(*type);
+        return typeAtResult.c_str();
+    }
+
+    int complete(const std::string& path, Luau::Position position)
+    {
+        completions.clear();
+
+        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        typedModule(name);
+
+        auto noStringCompletions = [](std::string, std::optional<const Luau::ExternType*>, std::optional<std::string>)
+        {
+            return std::optional<Luau::AutocompleteEntryMap>{};
+        };
+        Luau::AutocompleteResult result = Luau::autocomplete(frontend, name, position, noStringCompletions);
+
+        for (const auto& [label, entry] : result.entryMap)
+        {
+            Completion completion;
+            completion.label = label;
+            completion.kind = completionKind(entry.kind);
+            completion.match = completionMatch(entry.typeCorrect);
+            completion.deprecated = entry.deprecated;
+            if (entry.type)
+                completion.type = Luau::toString(*entry.type);
+            completion.insertText = entry.insertText;
+            completions.push_back(std::move(completion));
+        }
+
+        std::sort(completions.begin(), completions.end(), completionOrder);
         return 0;
     }
 
@@ -306,6 +572,9 @@ void luwu_analysis_enabledefaultflags()
 
 luwu_Analysis* luwu_analysis_new()
 {
+    if (!FFlag::DebugLuwuRuntimeAnalysis)
+        return nullptr;
+
     try
     {
         return new luwu_Analysis();
@@ -344,25 +613,47 @@ void luwu_analysis_setresolver(luwu_Analysis* analysis, lua_State* L, int ref)
     analysis->fileResolver.ref = ref;
 }
 
-void luwu_analysis_queue(luwu_Analysis* analysis, const char* path)
-{
-    guarded(
-        analysis,
-        [&]
-        {
-            analysis->queued.push_back(analysis->fileResolver.moduleNameForPath(path));
-            return 0;
-        }
-    );
-}
-
-int luwu_analysis_check(luwu_Analysis* analysis)
+int luwu_analysis_registeredonly(luwu_Analysis* analysis, int registeredonly)
 {
     return guarded(
         analysis,
         [&]
         {
-            return analysis->check();
+            return analysis->setRegisteredOnly(registeredonly != 0);
+        }
+    );
+}
+
+void luwu_analysis_registermodule(luwu_Analysis* analysis, const char* path, const char* source, size_t length)
+{
+    guarded(
+        analysis,
+        [&]
+        {
+            analysis->registerModule(path, source, length);
+            return 0;
+        }
+    );
+}
+
+int luwu_analysis_registerconfig(luwu_Analysis* analysis, const char* path, const char* source, size_t length)
+{
+    return guarded(
+        analysis,
+        [&]
+        {
+            return analysis->registerConfig(path, source, length);
+        }
+    );
+}
+
+int luwu_analysis_analyzemodule(luwu_Analysis* analysis, const char* path)
+{
+    return guarded(
+        analysis,
+        [&]
+        {
+            return analysis->analyzeModule(path);
         }
     );
 }
@@ -413,4 +704,49 @@ const char* luwu_analysis_lasterror(luwu_Analysis* analysis)
     if (!analysis->hasLastError)
         return nullptr;
     return analysis->lastError.c_str();
+}
+
+const char* luwu_analysis_typeat(luwu_Analysis* analysis, const char* path, int line, int column)
+{
+    const char* result = nullptr;
+    guarded(
+        analysis,
+        [&]
+        {
+            result = analysis->typeAt(path, Luau::Position(unsigned(line), unsigned(column)));
+            return 0;
+        }
+    );
+    return result;
+}
+
+int luwu_analysis_completemodule(luwu_Analysis* analysis, const char* path, int line, int column)
+{
+    return guarded(
+        analysis,
+        [&]
+        {
+            return analysis->complete(path, Luau::Position(unsigned(line), unsigned(column)));
+        }
+    );
+}
+
+size_t luwu_analysis_completioncount(luwu_Analysis* analysis)
+{
+    return analysis->completions.size();
+}
+
+int luwu_analysis_getcompletion(luwu_Analysis* analysis, size_t index, luwu_Completion* out)
+{
+    if (index >= analysis->completions.size())
+        return 1;
+
+    const Completion& completion = analysis->completions[index];
+    out->label = completion.label.c_str();
+    out->kind = completion.kind;
+    out->match = completion.match;
+    out->deprecated = completion.deprecated;
+    out->type = completion.type ? completion.type->c_str() : nullptr;
+    out->inserttext = completion.insertText ? completion.insertText->c_str() : nullptr;
+    return 0;
 }
