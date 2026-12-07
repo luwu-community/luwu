@@ -957,6 +957,20 @@ LuwonDocument readLuwon(std::string_view source)
     if (!document.errors.empty() || !parsed.root)
         return document;
 
+    for (AstStat* stat : parsed.root->body)
+    {
+        AstStatDeclareClass* declared = stat->as<AstStatDeclareClass>();
+        if (!declared || !declared->shape->name)
+            continue;
+        for (const AstClassMember& member : declared->shape->members)
+        {
+            const AstClassProperty* property = member.get_if<AstClassProperty>();
+            const AstTypeSingletonString* tag = property && property->name == "__tag" && property->ty ? property->ty->as<AstTypeSingletonString>() : nullptr;
+            if (tag)
+                document.classTags[declared->shape->name->name.value] = std::string(tag->value.data, tag->value.size);
+        }
+    }
+
     std::vector<size_t> lineOffsets = luwonLineOffsets(source);
     for (const Comment& comment : parsed.commentLocations)
     {

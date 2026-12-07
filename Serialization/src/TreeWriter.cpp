@@ -7,6 +7,7 @@
 #include "Luau/JsoncReader.h"
 #include "Luau/Lexer.h"
 #include "Luau/Luwon.h"
+#include "Luau/NativeNames.h"
 
 #include <algorithm>
 #include <deque>
@@ -323,6 +324,8 @@ private:
 
     // JSONC: the stack index of the comments of the items of the table being written (Comments.h), or 0
     int itemComments = 0;
+    // Luwon: the tags with a namespace written so far, by class name
+    std::map<std::string, std::string> declaredTags;
 
     // Sets `itemComments` to 0 for a scope, and back when it ends
     struct CommentsOff
@@ -1319,14 +1322,31 @@ private:
     // The length of the longest keyword, `function`: a longer name is never one
     static constexpr size_t kLongestKeyword = 8;
 
-    // Writes the tag at `idx` as the name of a Luwon call, or fails for a tag that isn't a name a call can have
+    // Writes the tag at `idx` as the name of a Luwon call. A tag with a namespace is written as its class name, and the
+    // file declares the class with the whole tag as its `__tag`. Fails for a tag that isn't a name or a namespaced name,
+    // and for two tags with one class name.
     bool writeTag(int idx)
     {
         size_t length = 0;
         const char* tag = lua_tolstring(L, idx, &length);
-        if (!isLuwonName(std::string_view(tag, length)))
-            return fail(std::string("'") + tag + "' can't be the name of a Luwon call; use a name like 'Point'");
-        out.append(tag, length);
+        if (isLuwonName(std::string_view(tag, length)))
+        {
+            out.append(tag, length);
+            return true;
+        }
+
+        size_t nameStart = 0;
+        if (!isValidNativeTypeName(tag, length, nameStart))
+            return fail(std::string("'") + tag + "' can't be the name of a Luwon call; use a name like 'Point', or a namespace, '.' and a name");
+
+        std::string name(tag + nameStart, length - nameStart);
+        auto [found, added] = declaredTags.try_emplace(name, tag, length);
+        if (!added && found->second != std::string_view(tag, length))
+            return fail(
+                "two classes in this value are named '" + name + "' ('" + found->second + "' and '" + tag +
+                "'); give one of them a tag with another name"
+            );
+        out += name;
         return true;
     }
 
@@ -1760,7 +1780,10 @@ TreeWriteResult writeTree(lua_State* L, int valueidx, int optionsidx, const Writ
     {
         if (options.statement)
             writer.out.push_back('\n');
+        if (options.statement && !writer.declaredTags.empty())
+            writer.out.insert(0, luwonTagDeclarations(writer.declaredTags));
         result.text = std::move(writer.out);
+        result.declaredTags = std::move(writer.declaredTags);
         return result;
     }
 
@@ -1803,6 +1826,14 @@ static int encodeJson(lua_State* L, bool comments)
 
     lua_pushlstring(L, problem.data(), problem.size());
     lua_error(L);
+}
+
+std::string luwonTagDeclarations(const std::map<std::string, std::string>& tags)
+{
+    std::string text;
+    for (const auto& [name, tag] : tags)
+        text += "declare class " + name + " implements serialization.Luwon\n    static __tag = \"" + tag + "\"\nend\n\n";
+    return text;
 }
 
 int jsonEncode(lua_State* L)

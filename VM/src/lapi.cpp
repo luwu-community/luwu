@@ -19,6 +19,7 @@
 #include "lclass.h"
 
 #include "Luau/ClassMemberNames.h"
+#include "Luau/NativeNames.h"
 
 #include <string.h>
 
@@ -2025,6 +2026,12 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
     return shape;
 }
 
+const char* lua_getclasstypeof(lua_State* L, int idx)
+{
+    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    return classdef && classdef->typeofname ? getstr(classdef->typeofname) : NULL;
+}
+
 int lua_classof(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
@@ -2129,59 +2136,17 @@ int lua_getpayload(lua_State* L, int idx)
 
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the words a class name can't be, as in Luwu source
-static const char* const kReservedWords[] = {
-    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
-    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
-};
-
 // Luwu Native Classes (rfcs/native-classes.md): whether `name` is an identifier that isn't a reserved word
 static bool isvalidclassname(const char* name)
 {
-    bool startsword = (name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z') || name[0] == '_';
-    if (!startsword)
-        return false;
-
-    for (const char* p = name; *p; p++)
-    {
-        bool wordchar = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_';
-        if (!wordchar)
-            return false;
-    }
-
-    for (const char* word : kReservedWords)
-        if (strcmp(word, name) == 0)
-            return false;
-
-    return true;
+    return Luau::isValidNativeClassName(name, strlen(name));
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): whether `ns` is a require-by-string path: an optional `@` first, then
-// non-empty `/`-separated components of ASCII letters, digits, `_`, `-` and `.`
+// Luwu Native Classes (rfcs/native-classes.md): whether `ns` is a require-by-string path, which a declaration's `__type`
+// is checked against too
 static bool isvalidnamespace(const char* ns)
 {
-    const char* p = ns[0] == '@' ? ns + 1 : ns;
-    bool componentempty = true;
-
-    for (; *p; p++)
-    {
-        if (*p == '/' && componentempty)
-            return false;
-
-        if (*p == '/')
-        {
-            componentempty = true;
-            continue;
-        }
-
-        bool pathchar = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.';
-        if (!pathchar)
-            return false;
-
-        componentempty = false;
-    }
-
-    return !componentempty;
+    return Luau::isValidNativeNamespace(ns, strlen(ns));
 }
 
 static const int kClassMemberKinds = LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_CLASSMETHOD;

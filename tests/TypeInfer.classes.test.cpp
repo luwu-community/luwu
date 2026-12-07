@@ -3257,6 +3257,70 @@ TEST_CASE_FIXTURE(ClassesFixture, "class_type_declares_no_value")
     CHECK(get<UnknownSymbol>(result.errors[0]));
 }
 
+TEST_CASE_FIXTURE(ClassesFixture, "declared_classes_say_what_typeof_gives")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+
+    // Luwu Declare Statements (rfcs/declare-statements.md): `__type` is what `typeof` gives for the objects, written the way
+    // an embedder names its class, and it isn't a field
+    CheckResult result = check(R"(
+        --!strict
+        declare class Path
+            __type = "@std/fs/path.Path"
+            const raw: string
+        end
+
+        class type FileSize
+            __type = "seal.FileSize"
+            bytes: number
+        end
+
+        declare class Bad1
+            __type = "Bad1"
+        end
+
+        declare class Bad2
+            __type = "@std/fs/.Bad2"
+        end
+
+        declare class Bad3
+            __type = "seal.Other"
+        end
+
+        declare class Bad4
+            __type: string
+        end
+
+        local p = Path { raw = "a" }
+        local t = p.__type
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 13);
+    CHECK(toString(result.errors[0]).find("namespace, '.' and the class's name") != std::string::npos);
+    CHECK_EQ(result.errors[1].location.begin.line, 17);
+    CHECK_EQ(result.errors[2].location.begin.line, 21);
+    CHECK(toString(result.errors[2]).find("ends in 'Other', but the class is 'Bad3'") != std::string::npos);
+    CHECK_EQ(result.errors[3].location.begin.line, 25);
+    CHECK(toString(result.errors[3]).find("as a string") != std::string::npos);
+    // `__type` isn't a field
+    CHECK_EQ(result.errors[4].location.begin.line, 29);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "classes_with_bodies_cant_set_typeof")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+
+    CheckResult result = check(R"(
+        class Path
+            __type = "seal.Path"
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<SyntaxError>(result.errors[0]));
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "export_declare_class_exports_the_class_and_its_type")
 {
     ScopedFastFlag sffs[] = {
@@ -6562,6 +6626,65 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "classes_implement_the_builtin_opaque_trait")
 
 // Luwu Serialization (rfcs/serialization.md): `serialization` is a builtin module whose traits classes implement, and
 // whose JSON functions are typed
+TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_tags_need_a_format")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    // Luwu Serialization (rfcs/serialization.md): `static __tag` is for classes a format writes, and it's a class name or
+    // a namespace, `.` and a class name
+    CheckResult result = check(R"(
+        class Pathy(public const raw: string) implements serialization.Luwon
+            public static __tag = "my_cute_lib.Pathy"
+        end
+
+        class Plain(public const raw: string)
+            public static __tag = "Plain"
+        end
+
+        class Bad(public const raw: string) implements serialization.Json
+            public static __tag = "my lib.Bad"
+        end
+
+        declare class Declared implements serialization.Luwon
+            static __tag = "my_cute_lib.Declared"
+        end
+
+        local tag: string = Pathy.__tag
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 6);
+    CHECK(toString(result.errors[0]).find("Implement a serialization format") != std::string::npos);
+    CHECK_EQ(result.errors[1].location.begin.line, 10);
+    CHECK(toString(result.errors[1]).find("'my lib.Bad' isn't one") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_tags_are_static")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        class Pathy implements serialization.Luwon
+            __tag = "my_cute_lib.Pathy"
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(toString(result.errors[0]).find("Write 'static __tag'") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "serialization_library_is_typed")
 {
     ScopedFastFlag sffs[] = {

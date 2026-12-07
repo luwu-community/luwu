@@ -6159,14 +6159,24 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // is ok
             const ClassMemberName* special = findClassMemberName(propName->name.value);
             bool fieldName = special && special->kind == ClassMemberNameKind::Field;
+            // Luwu Declare Statements (rfcs/declare-statements.md): a declaration may say what `typeof` gives for its objects
+            // with `__type = "namespace.Name"`, as an embedder's class reports it (rfcs/native-classes.md). A class or trait
+            // with a body can't set it.
+            bool typeName = declared && propName->name == "__type";
             // Luwu opaque values: a declaration describes the builtin trait itself, and other code implements it
             bool builtinTraitField = special && special->kind == ClassMemberNameKind::BuiltinTraitField;
             if (builtinTraitField && !declared && !qualifiedTrait)
                 report(propName->location, "Implement the builtin trait 'class.Opaque' to mark this class as non-reflectable");
-            else if (strncmp(propName->name.value, "__", 2) == 0 && !fieldName && !builtinTraitField && !qualifiedTrait)
+            else if (strncmp(propName->name.value, "__", 2) == 0 && !fieldName && !builtinTraitField && !qualifiedTrait && !typeName)
                 report(propName->location, "%s fields cannot start with '__'", isTrait ? "Trait" : "Class");
             else if ((fieldName || builtinTraitField) && !qualifiedTrait)
                 checkSpecialNameAccess(*special, propName->name, propName->location, visibility, qualifierLocation, placement, nullptr);
+
+            // Luwu Serialization (rfcs/serialization.md): a special field the registry puts on the class value (`__tag`) is
+            // written `static`, since nothing applies the registry's placement for it
+            bool classField = fieldName && !qualifiedTrait && special->placement == ClassMemberNamePlacement::Static;
+            if (classField && placement != AstClassMemberPlacement::Static)
+                report(propName->location, "Write 'static %s': it belongs to the class, not to each object", propName->name.value);
 
             if (expectLocation && equalsLocation)
                 report(*equalsLocation, "Expected fields can't have default values");

@@ -264,7 +264,7 @@ struct LuwonSyntaxChecker
         else if (stat->is<AstStatFunction>() || stat->is<AstStatLocalFunction>())
             report(stat->location, "Data files can't define functions");
         else if (stat->is<AstStatClass>())
-            report(stat->location, "Data files can't declare classes: declare the class in a module and pass it to luwon.reader");
+            report(stat->location, "Data files can't define classes: define the class in a module and pass it to Luwon.decode in 'options.classes'");
         else if (AstStatExpr* expr = stat->as<AstStatExpr>())
             checkStatExpr(expr);
         else

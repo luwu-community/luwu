@@ -70,6 +70,37 @@ bool hasComments(const std::optional<LuwonComments>& comments)
     return comments && (!comments->above.empty() || comments->after);
 }
 
+// Replaces the `count` arguments above `base` with `Tagged(tag, { args... })`, for the Tagged class at `tagged`
+void pushTagged(lua_State* L, int tagged, int base, int count, const std::string& tag)
+{
+    lua_createtable(L, count, 0);
+    lua_insert(L, base + 1);
+    for (int i = count; i >= 1; i--)
+        lua_rawseti(L, base + 1, i);
+    lua_pushvalue(L, tagged);
+    lua_insert(L, base + 1);
+    lua_pushlstring(L, tag.data(), tag.size());
+    lua_insert(L, base + 2);
+    lua_newobject(L, base + 1);
+}
+
+// The tag a Luwon call to `name` names: the `__type` the file declares for it, or the name itself. Sets `candidate` to the
+// class of the decode with that tag, or, when the file declares none, the one class whose tag ends in the name.
+std::string callTag(
+    const std::string& name,
+    const std::unordered_map<std::string, std::string>& classTags,
+    ClassRecognizer* recognizer,
+    const DecodeCandidate*& candidate
+)
+{
+    auto declared = classTags.find(name);
+    std::string tag = declared == classTags.end() ? name : declared->second;
+    candidate = recognizer ? recognizer->findTagged(tag) : nullptr;
+    if (!candidate && recognizer && declared == classTags.end())
+        candidate = recognizer->findByName(name);
+    return tag;
+}
+
 // Puts the text on the metatable of the value on top of the stack when it's a table, so encoding it edits the text
 void markRoot(lua_State* L, std::string_view source)
 {
@@ -87,9 +118,16 @@ class LuwonPusher
 {
 public:
     // `tagged` is the stack index of `serialization.Tagged`, or 0 when the library isn't open
-    LuwonPusher(lua_State* L, const LuwonText& text, ClassRecognizer* recognizer, int tagged)
+    LuwonPusher(
+        lua_State* L,
+        const LuwonText& text,
+        const std::unordered_map<std::string, std::string>& classTags,
+        ClassRecognizer* recognizer,
+        int tagged
+    )
         : L(L)
         , text(text)
+        , classTags(classTags)
         , recognizer(recognizer)
         , tagged(tagged)
     {
@@ -159,6 +197,7 @@ public:
 private:
     lua_State* L;
     const LuwonText& text;
+    const std::unordered_map<std::string, std::string>& classTags;
     ClassRecognizer* recognizer;
     int tagged;
     // The values of the tables already pushed, keyed by the tree's table: a const used twice is one table
@@ -255,7 +294,8 @@ private:
         }
         int count = int(call.args.size());
 
-        const DecodeCandidate* candidate = recognizer ? recognizer->findTagged(call.bytes) : nullptr;
+        const DecodeCandidate* candidate = nullptr;
+        std::string tag = callTag(call.bytes, classTags, recognizer, candidate);
         if (candidate)
             return recognizer->buildCall(*candidate, base, count, start) || fail(recognizer->problem, start);
 
@@ -265,16 +305,7 @@ private:
         if (tagged == 0)
             return fail("'" + call.bytes + "' isn't a class this file can build: the serialization library isn't open", start);
 
-        // `Tagged(name, { args... })`
-        lua_createtable(L, count, 0);
-        lua_insert(L, base + 1);
-        for (int i = count; i >= 1; i--)
-            lua_rawseti(L, base + 1, i);
-        lua_pushvalue(L, tagged);
-        lua_insert(L, base + 1);
-        lua_pushlstring(L, call.bytes.data(), call.bytes.size());
-        lua_insert(L, base + 2);
-        lua_newobject(L, base + 1);
+        pushTagged(L, tagged, base, count, tag);
         return true;
     }
 
@@ -387,10 +418,18 @@ private:
     Lexer lexer;
     size_t depth = 0;
     std::string scratch;
+    // The tags the file's declarations give its calls
+    std::unordered_map<std::string, std::string> classTags;
 
     Result readFile()
     {
-        if (next().type != Lexeme::ReservedReturn)
+        next();
+        while (isName("declare"))
+        {
+            if (!readTagDeclaration())
+                return Result::Elsewhere;
+        }
+        if (lexer.current().type != Lexeme::ReservedReturn)
             return Result::Elsewhere;
         next();
 
@@ -405,6 +444,50 @@ private:
     const Lexeme& next()
     {
         return lexer.next();
+    }
+
+    bool isName(const char* name) const
+    {
+        const Lexeme& lexeme = lexer.current();
+        return lexeme.type == Lexeme::Name && strcmp(lexeme.name, name) == 0;
+    }
+
+    // The declaration Luwon.encode writes for a class whose tag has a namespace, which says what its calls are tagged:
+    //
+    //     declare class Pathy implements serialization.Luwon
+    //         static __tag = "my_lib.Pathy"
+    //     end
+    //
+    // Returns false for any other declaration, which the value tree reader reads.
+    bool readTagDeclaration()
+    {
+        next();
+        if (!isName("class") || next().type != Lexeme::Name)
+            return false;
+        std::string name = lexer.current().name;
+        next();
+        if (isName("implements"))
+        {
+            if (next().type != Lexeme::Name)
+                return false;
+            while (next().type == '.')
+            {
+                if (next().type != Lexeme::Name)
+                    return false;
+            }
+        }
+        if (!isName("static") || next().type != Lexeme::Name || !isName("__tag") || next().type != '=')
+            return false;
+        if (next().type != Lexeme::QuotedString || !readString())
+            return false;
+        size_t length = 0;
+        const char* tag = lua_tolstring(L, -1, &length);
+        classTags[name] = std::string(tag, length);
+        lua_pop(L, 1);
+        if (next().type != Lexeme::ReservedEnd)
+            return false;
+        next();
+        return true;
     }
 
     // Where the text holds the lexeme just read, for errors
@@ -614,7 +697,8 @@ private:
     // that tag, or a Tagged
     Result buildCall(const std::string& name, int base, int count, const char* start)
     {
-        const DecodeCandidate* candidate = recognizer ? recognizer->findTagged(name) : nullptr;
+        const DecodeCandidate* candidate = nullptr;
+        std::string tag = callTag(name, classTags, recognizer, candidate);
         if (candidate)
         {
             if (recognizer->buildCall(*candidate, base, count, start))
@@ -627,16 +711,7 @@ private:
         if (tagged == 0)
             return Result::Elsewhere;
 
-        // `Tagged(name, { args... })`
-        lua_createtable(L, count, 0);
-        lua_insert(L, base + 1);
-        for (int i = count; i >= 1; i--)
-            lua_rawseti(L, base + 1, i);
-        lua_pushvalue(L, tagged);
-        lua_insert(L, base + 1);
-        lua_pushlstring(L, name.data(), name.size());
-        lua_insert(L, base + 2);
-        lua_newobject(L, base + 1);
+        pushTagged(L, tagged, base, count, tag);
         return Result::Pushed;
     }
 
@@ -762,8 +837,16 @@ bool hasOnlyDirectLexemes(std::string_view source)
     AstNameTable names(allocator);
     Lexer lexer(source.data(), source.size(), names);
     lexer.setSkipComments(false);
-    if (lexer.next().type != Lexeme::ReservedReturn)
-        return false;
+    // the declarations Luwon.encode writes come before `return`; readTagDeclaration checks their shape
+    lexer.next();
+    while (lexer.current().type != Lexeme::ReservedReturn)
+    {
+        Lexeme::Type type = lexer.current().type;
+        bool declaration = type == Lexeme::Name || type == Lexeme::QuotedString || type == Lexeme::ReservedEnd || type == '.' || type == '=';
+        if (!declaration)
+            return false;
+        lexer.next();
+    }
     if (lexer.next().type == Lexeme::ReservedNil)
         return lexer.next().type == Lexeme::Eof;
 
@@ -885,7 +968,7 @@ bool pushLuwon(
 
     bool pushed = false;
     {
-        LuwonPusher pusher(L, text, recognizer, tagged);
+        LuwonPusher pusher(L, text, document.classTags, recognizer, tagged);
         pushed = pusher.push(*document.value, text.at(document.root.value));
         if (!pushed)
         {

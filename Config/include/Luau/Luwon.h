@@ -152,6 +152,9 @@ struct LuwonDocument
     LuwonSite root;
     // Every comment in the file, in order.
     std::vector<LuwonComment> comments;
+    // The `__tag` of each class the file declares, by the name its calls use (`declare class Path` with
+    // `static __tag = "@std/fs/path.Path"`): the tag those calls name.
+    std::unordered_map<std::string, std::string> classTags;
 };
 
 LuwonDocument readLuwon(std::string_view source);
