@@ -76,11 +76,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuIfLocal", FlagPreset::New},
     {"LuwuInLuwuDocs", FlagPreset::New},
     {"LuwuLiteralTypes", FlagPreset::New},
-    {"LuwuNoinlineAttribute", FlagPreset::New},
     {"LuwuStringExtensions", FlagPreset::New},
-    {"LuwuTableComprehensions", FlagPreset::New},
-    {"LuwuTableFunctionFields", FlagPreset::New},
-    {"LuwuTraits", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
