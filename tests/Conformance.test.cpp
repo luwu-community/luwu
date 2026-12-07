@@ -5607,6 +5607,7 @@ TEST_CASE("AstLibrary")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::DebugLuwuMatchExpressions, true},
         {FFlag::LuwuIfLocal, true},
