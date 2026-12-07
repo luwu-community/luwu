@@ -1658,6 +1658,19 @@ do
     raises(function()
         collections.Vec.from({ 1, "x" })
     end, "expected 'value' to be a number, but got a string")
+
+    -- a type as the second argument is the element type, as `of` takes it, even when there are no values yet
+    const typed = collections.Vec.from({}, types.string)
+    raises(function()
+        typed:push(1)
+    end, "expected 'value' to be a string, but got a number")
+    assert(#collections.VecDeque.from({ none, none }, types.option) == 2)
+    raises(function()
+        collections.Vec.from({ 1 }, types.string)
+    end, "expected 'value' to be a string, but got a number")
+    raises(function()
+        collections.Vec.from({}, "string")
+    end, "Vec.from: expected 'type' to be a type from 'types'")
 end
 -- insert, remove, drain and swapremove move runs of entries that may wrap around a ring's block: they agree with a
 -- table doing the same, from every head position and at every size the blocks grow through
