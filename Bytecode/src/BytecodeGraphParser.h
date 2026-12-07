@@ -1180,6 +1180,10 @@ struct BytecodeGraphParser
                 // keep them
                 return false;
 
+            case LOP_OKTEST:
+                // Luwu ok operators: the graph pipeline doesn't support OKTEST. A function using `?` isn't rebuilt.
+                return false;
+
 
             case LOP__COUNT:
                 LUAU_UNREACHABLE();
