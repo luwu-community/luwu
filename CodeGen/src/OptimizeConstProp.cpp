@@ -1545,6 +1545,7 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_RAWGET:
     case LBF_RAWEQUAL:
     case LBF_CLASS_ISINSTANCE:
+    case LBF_CLASS_OF:
     case LBF_TABLE_UNPACK:
     case LBF_VECTOR:
     case LBF_BIT32_COUNTLZ:
@@ -3119,9 +3120,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::DUP_TABLE:
         break;
     case IrCmd::NEW_OBJECT:
+    case IrCmd::NEW_OBJECT_DEFAULTS:
         // an allocation: reads and writes nothing the pass tracks, and runs no user code
         break;
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
+    case IrCmd::CHECK_CLASS_ALLOCATABLE:
         break;
     case IrCmd::TRY_NUM_TO_INDEX:
         for (uint32_t prevIdx : state.tryNumToIndexCache)
@@ -3666,6 +3669,21 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
     case IrCmd::FALLBACK_NEWCLASSMEMBER:
         // Adding a member can run the collector, but writes no registers.
+        state.invalidateUserCall();
+        break;
+    case IrCmd::FALLBACK_INITTRAITS:
+        // writes the count and the call frame, and puts back overridden constant fields; the CALL after it runs the
+        // initializer
+        state.invalidate(OP_B(inst));
+        state.invalidateRegisterRange(vmRegOp(OP_C(inst)), 2 + function.intOp(OP_D(inst)));
+        state.invalidateHeap();
+        break;
+    case IrCmd::FALLBACK_GETQUALIFIED:
+        // writes the function, and runs nothing
+        state.invalidate(OP_B(inst));
+        break;
+    case IrCmd::FALLBACK_SETQUALIFIED:
+        // writes an object's or a class's memory, like FALLBACK_SETTABLEKS
         state.invalidateUserCall();
         break;
     case IrCmd::FALLBACK_NEWOBJECT:
