@@ -20,3 +20,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeTypesLibrary)
 // the `types` library's checker functions (`types.check`, `types.parse`, `types.analyze`) later. In progress, so a
 // Debug flag. Off, `luwu_analysis_new` gives NULL.
 LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeAnalysis)
+
+// Luwu: `debug.fflags`, which lists the boolean fast flags and whether each is on. In progress, so a Debug flag; off,
+// `debug` has no `fflags` as in upstream Luau.
+LUAU_FASTFLAGVARIABLE(DebugLuwuFFlagsReflection)
