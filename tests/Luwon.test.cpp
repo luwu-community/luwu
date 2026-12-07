@@ -1,0 +1,163 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+// Luwu object notation: how Analysis checks `.luwon` data files. serialization_luwon.luwu tests reading and writing them.
+#include "Luau/StringUtils.h"
+
+#include "Fixture.h"
+#include "ScopedFlags.h"
+#include "Typewriter.h"
+
+#include "doctest.h"
+
+#include <algorithm>
+#include <string>
+#include <string.h>
+#include <vector>
+
+LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(LuauExportValueTypecheck)
+LUAU_FASTFLAG(LuwuDeclareStatements)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(DebugLuwuBundles)
+
+using namespace Luau;
+
+TEST_SUITE_BEGIN("Luwon");
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_requires_get_the_type_the_file_declares")
+{
+    fileResolver.source["game/settings.luwon"] = R"(
+type Settings = {
+    threads: number,
+    name: string,
+}
+
+return { threads = 4, name = "main" } :: Settings
+)";
+
+    CheckResult result = check(R"(
+local settings = require(game["settings.luwon"])
+local threads: number = settings.threads
+local name: number = settings.name
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(toString(result.errors[0]).find("number") != std::string::npos);
+    CHECK(result.errors[0].location.begin.line == 3);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_syntax_errors_are_reported_by_analysis")
+{
+    fileResolver.source["game/settings.luwon"] = "local x = 1\nreturn x";
+
+    CheckResult result = getFrontend().check("game/settings.luwon");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const SyntaxError* error = get<SyntaxError>(result.errors[0]);
+    REQUIRE(error);
+    CHECK(error->message == "Declare 'x' with 'const': data files have no 'local' bindings");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_reports_calling_a_function_as_a_class")
+{
+    fileResolver.source["game/config.luwon"] = R"(
+const x = 2
+return { y = print(x), origin = Point(1, 2) }
+)";
+
+    CheckResult result = getFrontend().check("game/config.luwon");
+
+    std::vector<std::string> messages;
+    for (const TypeError& error : result.errors)
+        messages.push_back(toString(error));
+
+    // `Point` may be a class the reader passes in, which analysis can't see: it's only an unknown global
+    REQUIRE_EQ(messages.size(), 2);
+    CHECK(std::find(
+              messages.begin(),
+              messages.end(),
+              "'print' is a function, and only 'vector.create', 'buffer.fromstring' and classes can be called in a data file"
+          ) != messages.end());
+    bool reportsPointAsUnknown = get<UnknownSymbol>(result.errors[0]) || get<UnknownSymbol>(result.errors[1]);
+    CHECK(reportsPointAsUnknown);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_declarations_type_a_data_file")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    const std::string source = R"(
+declare class Semver(public const major: number, public const minor: number, public const patch: number)
+end
+
+return { version = Semver(0, 2, 0), wrong = Semver("a", 2, 0) }
+)";
+
+    fileResolver.source["game/package.luwon"] = source;
+    CheckResult result = getFrontend().check("game/package.luwon");
+
+    // The constructor's arguments are checked through the declaration
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(result.errors[0].location.begin.line == 4);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_typewriting")
+{
+    fileResolver.luwonModules.insert("MainModule");
+
+    // The cases type a field's value. Typing a keyword or `x.` above another statement cascades in any Luwu file.
+    const char* before = "const root = \"./src\"\nconst size = 4\n\nreturn {\n    value = ";
+    const char* after = ",\n    root = root,\n    size = size,\n}\n";
+
+    checkTypewriting(*this, before, "{ cache = `{root}/.cache`, logs = root .. \"/logs\" }", after);
+    checkTypewriting(*this, before, "vector.create(size, size * 2, 0)", after);
+    checkTypewriting(*this, before, "buffer.fromstring(root)", after);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_builds_collections_with_the_calls_lossless_encodes_write")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    fileResolver.source["game/data.luwon"] = R"(
+return {
+    v = collections.Vec.from({ 1, 2 }, types.number),
+    d = collections.VecDeque.from { "x" },
+    p = collections.Vec.from({}, Point),
+    t = collections.Text("hé"),
+    o = collections.OrderedMap {},
+}
+)";
+
+    CheckResult result = getFrontend().check("game/data.luwon");
+    for (const TypeError& error : result.errors)
+        CHECK_MESSAGE(!get<SyntaxError>(error), toString(error));
+
+    fileResolver.source["game/wrong.luwon"] = "return collections.Vec(1, 2)";
+    CheckResult wrong = getFrontend().check("game/wrong.luwon");
+    LUAU_REQUIRE_ERROR_COUNT(1, wrong);
+    const SyntaxError* error = get<SyntaxError>(wrong.errors[0]);
+    REQUIRE(error);
+    CHECK(error->message.find("can be called in a data file") != std::string::npos);
+
+    fileResolver.luwonModules.insert("MainModule");
+    const char* before = "const size = 4\n\nreturn {\n    value = ";
+    const char* after = ",\n    size = size,\n}\n";
+    checkTypewriting(*this, before, "collections.Vec.from({ size, size }, types.number)", after);
+}
+
+TEST_SUITE_END();
