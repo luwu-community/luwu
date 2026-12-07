@@ -1633,13 +1633,38 @@ private:
         return writeString(found->second.data(), found->second.size());
     }
 
-    // Whether the value at `idx` is the type `types` or `integer` names `name`, like "integer.u8"
-    bool isTypeNamed(int idx, std::string_view name)
+    // The name of the type at `idx` in `types` or `integer`, like "integer.u8", or "" for any other value
+    std::string_view typeNameOf(int idx)
     {
         if (!typeNamesFound)
             findTypeNames();
         auto found = typeNames.find(lua_topointer(L, idx));
-        return found != typeNames.end() && found->second == name;
+        return found == typeNames.end() ? std::string_view() : std::string_view(found->second);
+    }
+
+    bool isTypeNamed(int idx, std::string_view name)
+    {
+        return typeNameOf(idx) == name;
+    }
+
+    // Replaces each integer in the list at `idx` with the same number when a double holds it exactly. A u64 past
+    // INT64_MAX reads as negative, so `unsigned64` keeps those.
+    void plainIntegers(int idx, bool unsigned64)
+    {
+        constexpr int64_t kExact = int64_t(1) << 53;
+        int length = lua_objlen(L, idx);
+        for (int i = 1; i <= length; i++)
+        {
+            lua_rawgeti(L, idx, i);
+            bool integer = lua_type(L, -1) == LUA_TINTEGER;
+            int64_t value = integer ? lua_tointeger64(L, -1, nullptr) : 0;
+            lua_pop(L, 1);
+            bool exact = integer && value <= kExact && value >= (unsigned64 ? 0 : -kExact);
+            if (!exact)
+                continue;
+            lua_pushnumber(L, double(value));
+            lua_rawseti(L, idx, i);
+        }
     }
 
     // Which of `collections`' data structures the value at `idx` is, if any
@@ -1767,6 +1792,16 @@ private:
         int elements = lua_gettop(L);
         bool empty = lua_objlen(L, elements) == 0;
         bool writesType = typed && (empty || !elementTypeImplied(L, idx, type));
+
+        // Luwu Integers (rfcs/integers.md): a container of sized integers names its mode once and holds plain numbers,
+        // which `from(list, mode)` takes back
+        std::string_view typeName = typed ? typeNameOf(type) : std::string_view();
+        bool sizedIntegers = typeName.substr(0, 8) == "integer." && typeName != "integer.dynamic";
+        if (sizedIntegers)
+        {
+            writesType = true;
+            plainIntegers(elements, typeName == "integer.u64");
+        }
 
         if (luwon)
         {

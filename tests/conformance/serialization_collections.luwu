@@ -110,17 +110,31 @@ expectfail("unknown trait", "Unknown name 'Shape': a data file can only use cons
 expectfail("unknown json trait", "Unknown name 'Shape'", Json.decode, Json.encode(shapes, { lossless = true }), { classes = { Square } })
 expectfail("not a class", "options.classes holds a number where a class or trait goes", Json.decode, "1", { classes = { 1 } })
 
--- a container of u8 integers is the string of its bytes
+-- a container of u8 integers is the string of its bytes, and one of other sized integers names its mode once and holds
+-- plain numbers. JSON names the mode for u8 too.
 if integer then
     local bytes = Vec.from("hé\0\255")
     local text = Luwon.encode(bytes)
     assert(string.sub(text, 1, 30) == 'return collections.Vec.from("h', text)
     local back = Luwon.decode(text)
-    assert(back.type == integer.u8 and buffer.tostring(back:buffer()) == "hé\0\255")
+    assert(typeof(back:at(1)) == "u8" and buffer.tostring(back:buffer()) == "hé\0\255")
     assert(Luwon.encode(Vec.from("")) == 'return collections.Vec.from("")\n')
-    assert(Luwon.decode('return collections.Vec.from("")').type == integer.u8)
     local deque = Luwon.decode(Luwon.encode(VecDeque.from("ab")))
-    assert(typeof(deque) == "vecdeque" and deque.type == integer.u8 and #deque == 2)
+    assert(typeof(deque) == "vecdeque" and typeof(deque:at(1)) == "u8" and #deque == 2)
+
+    local json = Json.encode(Vec.from("ab"), { lossless = true })
+    assert(json == '{"$tag":"vec","type":"integer.u8","elements":[97,98]}', json)
+    assert(typeof(Json.decode(json):at(2)) == "u8")
+
+    local words = Vec.of(integer.i32, integer.i32(-5), integer.i32(7))
+    assert(Luwon.encode(words) == "return collections.Vec.from({ -5, 7 }, integer.i32)\n", Luwon.encode(words))
+    assert(Json.encode(words, { lossless = true }) == '{"$tag":"vec","type":"integer.i32","elements":[-5,7]}')
+    for _, encoded in { Luwon.encode(words), Json.encode(words, { lossless = true }) } do
+        local decode = if string.sub(encoded, 1, 1) == "{" then Json.decode else Luwon.decode
+        local wordsback = decode(encoded)
+        assert(typeof(wordsback:at(1)) == "i32" and wordsback:at(1) == integer.i32(-5))
+    end
+    assert(Luwon.encode(Vec.of(integer.u16)) == "return collections.Vec.of(integer.u16)\n")
 end
 
 -- a data file builds a Vec any way Luwu code does
