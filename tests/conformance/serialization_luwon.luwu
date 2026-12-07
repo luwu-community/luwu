@@ -205,6 +205,9 @@ assert(Luwon.encode({ size = tagged.size, version = tagged.version }) == "return
 tagged.version.args[2] = 3
 assert(Luwon.encode(tagged.version) == "return Semver(0, 3, 0)\n")
 assert(Luwon.encode(Tagged("Hex", { "ff00ff" })) == 'return Hex("ff00ff")\n')
+-- a namespaced tag's text starts with the declaration that names it, so tostring writes the whole text
+local namespaced = tostring(Tagged("ns.Point", { 1, 2 }))
+assert(string.find(namespaced, "^declare class Point implements serialization.Luwon\n") and string.find(namespaced, "\nreturn Point%(1, 2%)$"), namespaced)
 expectfail("tagged name", "'x({}), admin = true, y' can't be the name of a Luwon call", Luwon.encode, { thing = Tagged("x({}), admin = true, y", {}) })
 
 -- classes: a primary constructor's parameters are a call's arguments, and other classes take a table of their fields

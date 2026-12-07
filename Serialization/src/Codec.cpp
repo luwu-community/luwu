@@ -252,6 +252,13 @@ int codecDeserializeFields(lua_State* L)
         lua_error(L);
     }
 
+    std::string unbuildable = defaultDeserializeProblem(L, 1, plans);
+    if (!unbuildable.empty())
+    {
+        lua_pushstring(L, unbuildable.c_str());
+        lua_error(L);
+    }
+
     int plan = lua_gettop(L);
     lua_getref(L, refs.trait);
     DecodeCandidate candidate = makeCandidate(L, 1, plan, plan + 1);

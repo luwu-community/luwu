@@ -1713,8 +1713,12 @@ private:
         }
         else if (type == LUA_TNUMBER)
         {
+            // writeNumber writes an infinity as `null`, so the keys 1 / 0 and -1 / 0 would both be "null"
+            double key = lua_tonumber(L, idx);
+            if (isinf(key))
+                return fail(std::string("can't write the key ") + (key < 0 ? "-1 / 0" : "1 / 0") + " as JSON: JSON has no infinite numbers");
             out.push_back('"');
-            writeNumber(lua_tonumber(L, idx));
+            writeNumber(key);
             out.push_back('"');
         }
         else
