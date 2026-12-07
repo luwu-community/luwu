@@ -8,6 +8,7 @@
 #include "lua.h"
 #include "lualib.h"
 #include "luwon.h"
+#include "luwuserialization.h"
 
 #include "doctest.h"
 
@@ -16,6 +17,12 @@
 #include <string>
 
 LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(DebugLuwuSerialization)
 
 using namespace Luau;
 
@@ -93,6 +100,43 @@ TEST_CASE("luwon_load_reports_errors_with_the_chunk_name")
     const std::string source = "const x = 1\nreturn string.rep(x)";
     REQUIRE(luwon_load(L, "@settings.luwon", source.data(), source.size()) == 1);
     CHECK(std::string(lua_tostring(L, -1)) == "settings.luwon:2: Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file");
+}
+TEST_CASE("luwon_bundles_round_trip")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuSerialization, true},
+    };
+
+    std::unique_ptr<lua_State, void (*)(lua_State*)> state = newState();
+    lua_State* L = state.get();
+    lua_pop(L, luaopen_serialization(L));
+
+    const std::string source = "return { range = .(1, 10), empty = .(), one = .(nil) }";
+    REQUIRE(luwon_load(L, "@bundles.luwon", source.data(), source.size()) == 0);
+    int value = lua_gettop(L);
+
+    lua_getfield(L, value, "range");
+    CHECK(lua_unpackbundle(L, -1) == 2);
+    CHECK(lua_tonumber(L, -1) == 10);
+    lua_settop(L, value);
+
+    // written back as bundles, through Luwon.encode
+    lua_getglobal(L, "serialization");
+    lua_getfield(L, -1, "Luwon");
+    lua_getfield(L, -1, "encode");
+    lua_createtable(L, 0, 2);
+    lua_getfield(L, value, "range");
+    lua_setfield(L, -2, "range");
+    lua_getfield(L, value, "one");
+    lua_setfield(L, -2, "one");
+    REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
+    CHECK(std::string(lua_tostring(L, -1)) == "return { one = .(nil), range = .(1, 10) }\n");
 }
 
 TEST_SUITE_END();

@@ -45,6 +45,8 @@ const char* luwonKindName(LuwonValue::Kind kind)
         return "table";
     case LuwonValue::Kind::Object:
         return "object";
+    case LuwonValue::Kind::Bundle:
+        return "bundle";
     }
 
     LUAU_UNREACHABLE();
@@ -204,6 +206,8 @@ bool luwonEquals(const LuwonValue& a, const LuwonValue& b)
         return a.table == b.table || sameTables(*a.table, *b.table);
     case LuwonValue::Kind::Object:
         return a.bytes == b.bytes && (a.args == b.args || sameArgs(a.arguments(), b.arguments()));
+    case LuwonValue::Kind::Bundle:
+        return a.args == b.args || sameArgs(a.arguments(), b.arguments());
     }
 
     LUAU_UNREACHABLE();
@@ -550,7 +554,7 @@ private:
 
     static size_t depthOf(const LuwonValue& value)
     {
-        bool nests = value.kind == LuwonValue::Kind::Table || value.kind == LuwonValue::Kind::Object;
+        bool nests = value.kind == LuwonValue::Kind::Table || value.kind == LuwonValue::Kind::Object || value.kind == LuwonValue::Kind::Bundle;
         return nests ? value.depth : 0;
     }
 
@@ -670,12 +674,13 @@ private:
 
     // Luwu Destructuring (rfcs/destructuring.md): a position, `x.1` or an element of a positional pattern `.(a, b)`. Only
     // an object has positions. It gives the argument its call wrote at that position: the reader knows no classes, so it
-    // can't tell a primary constructor's parameters from the table the default constructor takes.
+    // can't tell a primary constructor's parameters from the table the default constructor takes. A bundle gives its
+    // value at that position.
     LuwonValue readElement(AstExpr* objectExpr, const LuwonValue& position, const Location& location)
     {
         LuwonValue object = evaluate(objectExpr);
         LUAU_ASSERT(position.kind == LuwonValue::Kind::Number && position.number >= 1);
-        if (object.kind != LuwonValue::Kind::Object)
+        if (object.kind != LuwonValue::Kind::Object && object.kind != LuwonValue::Kind::Bundle)
         {
             fail(
                 location,
@@ -714,6 +719,8 @@ private:
             return createBuffer(call, args);
         case LuwonConstructor::Class:
             return createObject(call, std::move(args));
+        case LuwonConstructor::Bundle:
+            return createBundle(call, std::move(args));
         case LuwonConstructor::None:
             break;
         }
@@ -761,6 +768,15 @@ private:
         result.bytes = luwonClassNameOf(call);
         result.args = std::make_shared<const std::vector<LuwonValue>>(std::move(args));
         result.depth = depth;
+        return result;
+    }
+
+    // The parser already refuses more values than a bundle holds.
+    LuwonValue createBundle(AstExprCall* call, std::vector<LuwonValue> args)
+    {
+        LuwonValue result = createObject(call, std::move(args));
+        result.kind = LuwonValue::Kind::Bundle;
+        result.bytes.clear();
         return result;
     }
 

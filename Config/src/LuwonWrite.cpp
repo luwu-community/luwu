@@ -148,7 +148,8 @@ static std::optional<std::string> commentsUnwritable(const std::optional<LuwonCo
 // `visited` holds the tables and objects checked already, which consts share.
 static std::optional<std::string> unwritable(const LuwonValue& value, std::unordered_set<const void*>& visited)
 {
-    if (value.kind == LuwonValue::Kind::Object && !visited.insert(value.args.get()).second)
+    bool shares = value.kind == LuwonValue::Kind::Object || value.kind == LuwonValue::Kind::Bundle;
+    if (shares && value.args && !visited.insert(value.args.get()).second)
         return std::nullopt;
 
     if (value.kind == LuwonValue::Kind::Object && !isConstructorName(value.bytes))
@@ -232,6 +233,8 @@ public:
             return writeTable(*value.table, indent);
         case LuwonValue::Kind::Object:
             return writeObject(value, indent);
+        case LuwonValue::Kind::Bundle:
+            return "." + writeArgs(value, indent);
         }
 
         LUAU_UNREACHABLE();
@@ -377,11 +380,17 @@ private:
         if (arguments.size() == 1 && arguments[0].kind == LuwonValue::Kind::Table)
             return value.bytes + " " + write(arguments[0], indent);
 
+        return value.bytes + writeArgs(value, indent);
+    }
+
+    // An object's arguments or a bundle's values in parentheses.
+    std::string writeArgs(const LuwonValue& value, const std::string& indent)
+    {
         std::vector<std::string> args;
-        for (const LuwonValue& arg : arguments)
+        for (const LuwonValue& arg : value.arguments())
             args.push_back(write(arg, indent));
 
-        return value.bytes + "(" + join(args, ", ") + ")";
+        return "(" + join(args, ", ") + ")";
     }
 
     static std::string join(const std::vector<std::string>& parts, const char* separator)

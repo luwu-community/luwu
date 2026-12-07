@@ -187,6 +187,8 @@ public:
             return pushTable(*value.table, start);
         case LuwonValue::Kind::Object:
             return pushCall(value, start);
+        case LuwonValue::Kind::Bundle:
+            return pushBundle(value, start);
         }
 
         LUAU_UNREACHABLE();
@@ -323,6 +325,22 @@ private:
             return fail("'" + call.bytes + "' isn't a class this file can build: the serialization library isn't open", start);
 
         pushTagged(L, tagged, base, count, tag);
+        return true;
+    }
+
+    // A bundle, `.(1, 2)`
+    bool pushBundle(const LuwonValue& bundle, const char* start)
+    {
+        if (!lua_checkstack(L, int(bundle.arguments().size())))
+            return fail("stack overflow", start);
+
+        for (const LuwonValue& value : bundle.arguments())
+        {
+            if (!push(value, start))
+                return false;
+        }
+
+        lua_packbundle(L, int(bundle.arguments().size()));
         return true;
     }
 

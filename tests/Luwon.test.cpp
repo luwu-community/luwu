@@ -15,6 +15,7 @@
 #include <vector>
 
 LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
@@ -199,11 +200,14 @@ TEST_CASE("luwon_rejects_everything_but_data")
     CHECK(firstError("const x = 1") == "End the data file with 'return <value>'");
 }
 
-TEST_CASE("luwon_rejects_luau_integers")
+TEST_CASE("luwon_rejects_integers")
 {
-    ScopedFastFlag integers{FFlag::LuauIntegerType2, true};
+    ScopedFastFlag flags[] = {
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
 
-    CHECK(firstError("return 7i") == "Luau's 'i' integer suffix isn't allowed in a data file");
+    CHECK(firstError("return 7u8") == "Write a number here: data files can't hold integers yet");
 }
 
 TEST_CASE("luwon_reports_evaluation_errors_at_the_expression")
@@ -279,6 +283,24 @@ TEST_CASE("luwon_reads_class_constructors_as_objects")
     CHECK(origin.bytes == "Point");
     REQUIRE(origin.arguments().size() == 2);
     CHECK(origin.arguments()[1].number == 2);
+}
+
+LUAU_FASTFLAG(DebugLuwuBundles)
+
+TEST_CASE("luwon_reads_bundles")
+{
+    ScopedFastFlag bundles{FFlag::DebugLuwuBundles, true};
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+
+    LuwonValue value = evaluate("const .(low, high) = .(1, 10)\nreturn { range = .(low, high), color = .(255, 128, 0, 255) }");
+
+    const LuwonValue& range = field(value, "range");
+    REQUIRE(range.kind == LuwonValue::Kind::Bundle);
+    REQUIRE(range.arguments().size() == 2);
+    CHECK(range.arguments()[1].number == 10);
+
+    CHECK(writeLuwon(value).text == "return { range = .(1, 10), color = .(255, 128, 0, 255) }\n");
+    CHECK(firstError("return bundle.pack(1, 2)") == "Only 'vector.create', 'buffer.fromstring' and classes can be called in a data file");
 }
 
 TEST_CASE("luwon_attaches_comments_to_items")

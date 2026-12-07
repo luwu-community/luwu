@@ -33,8 +33,10 @@ struct LuwonValue
         Vector,
         Buffer,
         Table,
-        // A constructor call the reader builds: `Point(1, 2)`, or `collections.pair(1, 2)` for a builtin class.
+        // A constructor call the reader builds: `Point(1, 2)`.
         Object,
+        // A Luwu bundle, `.(1, "a")`, whose values are in `args`.
+        Bundle,
     };
 
     Kind kind = Kind::Nil;
@@ -45,13 +47,14 @@ struct LuwonValue
     float vector[4] = {};
     // Every reference to the same const shares it the way code shares a table.
     std::shared_ptr<const LuwonTable> table;
-    // An object's constructor arguments. Every reference to the same const shares them, like a table.
+    // An object's constructor arguments, or a bundle's values. Every reference to the same const shares them, like a
+    // table.
     std::shared_ptr<const std::vector<LuwonValue>> args;
     // How deep a table or object read from a file nests, itself included. Set by readLuwon, which bounds it by
     // kLuwonMaxDepth.
     size_t depth = 0;
 
-    // An object's constructor arguments, or none
+    // An object's constructor arguments or a bundle's values, or none
     const std::vector<LuwonValue>& arguments() const
     {
         static const std::vector<LuwonValue> kNone;
