@@ -3,9 +3,11 @@
 
 #include "Codec.h"
 #include "Comments.h"
+#include "Utf8.h"
 #include "ValueBuilder.h"
 
 #include "Luau/JsoncReader.h"
+#include "Luau/StringUtils.h"
 
 #include "lua.h"
 #include "lualib.h"
@@ -86,6 +88,17 @@ static int decodeText(lua_State* L, int rootcls)
             lua_error(L);
         }
         int base = lua_gettop(L);
+
+        // JSON text is UTF-8 (RFC 8259)
+        size_t invalid = findInvalidUtf8(text, size);
+        if (invalid != size)
+        {
+            std::string message = format(
+                "byte 0x%02x isn't part of a UTF-8 character; JSON text must be UTF-8",
+                unsigned((unsigned char)text[invalid])
+            );
+            raiseParseError(L, lua_upvalueindex(DecodeParseError), std::string_view(text, size), text + invalid, message);
+        }
 
         bool strict = lua_toboolean(L, lua_upvalueindex(DecodeStrict));
         LuaValueBuilder builder(L, lua_upvalueindex(DecodeArrayMeta), recognizer.empty() ? nullptr : &recognizer, !strict);

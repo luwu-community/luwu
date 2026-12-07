@@ -297,5 +297,38 @@ void pushCursorClass(lua_State* L)
     lua_newclass(L, kNamespace, "Cursor", members, int(sizeof(members) / sizeof(members[0])), sizeof(CursorData));
 }
 
+// Raises `Error.CannotBeParsed(excerpt, "line L, column C: message")` for the text at `at`, or the message alone when the
+// error variant at `variant` is nil
+[[noreturn]] void raiseParseError(lua_State* L, int variant, std::string_view source, const char* at, const std::string& message)
+{
+    int line = 1;
+    const char* lineStart = source.data();
+    for (const char* c = source.data(); at && c < at; c++)
+    {
+        if (*c == '\n')
+        {
+            line++;
+            lineStart = c + 1;
+        }
+    }
+    int column = at ? int(at - lineStart) + 1 : 1;
+    std::string excerpt = at ? excerptAt(at, source.data() + source.size()) : std::string();
+
+    if (lua_isnil(L, variant))
+    {
+        lua_pushfstring(L, "line %d, column %d: %s", line, column, message.c_str());
+        lua_error(L);
+    }
+
+    lua_pushvalue(L, variant);
+    if (excerpt.empty())
+        lua_pushnil(L);
+    else
+        lua_pushlstring(L, excerpt.data(), excerpt.size());
+    lua_pushfstring(L, "line %d, column %d: %s", line, column, message.c_str());
+    lua_call(L, 2, 1);
+    lua_error(L);
+}
+
 } // namespace Serialization
 } // namespace Luau

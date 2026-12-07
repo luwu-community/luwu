@@ -629,4 +629,14 @@ for _, special in { "\0", "\31", "\"", "\\", "\n", "\127", "é" } do
 end
 assert(Json.encode(string.rep("x", 20) .. "\31" .. string.rep("y", 20)) == '"' .. string.rep("x", 20) .. "\\u001f" .. string.rep("y", 20) .. '"')
 
+-- JSON text is UTF-8: a string that isn't can't be written, and text that isn't can't be read
+expectfail("invalid utf8 value", "can't write a string that isn't valid UTF-8 as JSON: byte 0xff at offset 1", Json.encode, { name = "a\xffb" })
+expectfail("invalid utf8 path", "(at value.name)", Json.encode, { name = "a\xffb" })
+expectfail("invalid utf8 key", "isn't valid UTF-8", Json.encode, { ["k\xc3"] = 1 })
+expectfail("invalid utf8 in an array", "(at value[2])", Json.encode, { "ok", "\xed\xa0\x80" })
+expectfail("invalid utf8 jsonc", "isn't valid UTF-8", Jsonc.encode, { "\xc0\xaf" })
+expectfail("decode invalid utf8", "line 2, column 9: byte 0xff isn't part of a UTF-8 character; JSON text must be UTF-8", Json.decode, '{\n "a": "x\xffy"}')
+expectfail("decode invalid utf8 in a comment", "JSON text must be UTF-8", Jsonc.decode, '// \xfe\n1')
+assert(Json.decode(Json.encode("é \u{1F600} \u{10FFFF}")) == "é \u{1F600} \u{10FFFF}")
+
 return "OK"

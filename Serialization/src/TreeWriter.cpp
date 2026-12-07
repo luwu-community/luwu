@@ -3,6 +3,7 @@
 
 #include "Codec.h"
 #include "Comments.h"
+#include "Utf8.h"
 #include "Luau/LuwonNotation.h"
 
 #include "Luau/DenseHash2.h"
@@ -56,6 +57,9 @@ struct EscapeTable
         escapes[int('\n')] = 'n';
         escapes[int('\r')] = 'r';
         escapes[int('\t')] = 't';
+        // past ASCII: the start of a UTF-8 character, which is checked
+        for (int c = 0x80; c < 0x100; c++)
+            escapes[c] = 'U';
     }
 };
 
@@ -73,6 +77,9 @@ struct LuwonEscapeTable
         for (int c = 0; c < 0x20; c++)
             escapes[c] = 'd';
         escapes[0x7f] = 'd';
+        // past ASCII: the start of a UTF-8 character, which is checked
+        for (int c = 0x80; c < 0x100; c++)
+            escapes[c] = 'U';
         escapes[int('"')] = '"';
         escapes[int('\\')] = '\\';
         escapes[int('\n')] = 'n';
@@ -83,7 +90,8 @@ struct LuwonEscapeTable
 
 static const LuwonEscapeTable kLuwonEscapes;
 
-// The first byte at or after `from` that a string needs to escape: one below 0x20, `"` or `\`, and 0x7f in Luwon. Strings
+// The first byte at or after `from` that a string needs to escape (one below 0x20, `"` or `\`, and 0x7f in Luwon) or that
+// starts a character past ASCII, which the writer checks is UTF-8. Strings
 // are mostly plain text, so eight bytes are checked at a time, and the rest one by one. It's out of line, so the writers it's
 // called from stay small.
 LUAU_NOINLINE static size_t findEscapeInWords(const char* text, size_t from, size_t length, const char (&escapes)[256], bool luwon)
@@ -104,7 +112,7 @@ LUAU_NOINLINE static size_t findEscapeInWords(const char* text, size_t from, siz
             _mm_or_si128(control, _mm_cmpeq_epi8(bytes, quote)),
             _mm_or_si128(_mm_cmpeq_epi8(bytes, backslash), _mm_cmpeq_epi8(bytes, erase))
         );
-        int mask = _mm_movemask_epi8(matches);
+        int mask = _mm_movemask_epi8(matches) | _mm_movemask_epi8(bytes);
         if (mask != 0)
             return i + detail::countTrailingZeroes(uint64_t(unsigned(mask)));
     }
@@ -122,7 +130,7 @@ LUAU_NOINLINE static size_t findEscapeInWords(const char* text, size_t from, siz
         uint64_t control = (word - ones * 0x20) & ~word & highs;
         uint64_t quote = word ^ (ones * '"');
         uint64_t backslash = word ^ (ones * '\\');
-        uint64_t matches = control | ((quote - ones) & ~quote & highs) | ((backslash - ones) & ~backslash & highs);
+        uint64_t matches = control | ((quote - ones) & ~quote & highs) | ((backslash - ones) & ~backslash & highs) | (word & highs);
         if (luwon)
         {
             uint64_t erase = word ^ (ones * 0x7f);
@@ -242,8 +250,7 @@ public:
         {
             size_t length = 0;
             const char* text = lua_tolstring(L, idx, &length);
-            writeString(text, length);
-            return true;
+            return writeString(text, length);
         }
         case LUA_TVECTOR:
             writeVector(lua_tovector(L, idx));
@@ -1132,26 +1139,43 @@ private:
         out.push_back(']');
     }
 
-    void writeString(const char* text, size_t length)
+    // Writes a string, or fails for one JSON can't hold: JSON text is UTF-8, and a string that isn't has no JSON form
+    bool writeString(const char* text, size_t length)
     {
         if (luwon)
         {
             writeLuwonString(text, length);
-            return;
+            return true;
         }
 
         size_t first = findEscape(text, 0, length, kEscapes.escapes, false);
         if (first == length)
         {
             appendQuoted(text, length);
-            return;
+            return true;
         }
 
         out.push_back('"');
         size_t start = 0;
-        for (size_t i = first; i < length; i = findEscape(text, i + 1, length, kEscapes.escapes, false))
+        size_t i = first;
+        while (i < length)
         {
             char escape = kEscapes.escapes[(unsigned char)text[i]];
+            if (escape == 'U')
+            {
+                size_t character = utf8CharacterLength(reinterpret_cast<const unsigned char*>(text + i), length - i);
+                if (character == 0)
+                {
+                    return fail(format(
+                        "can't write a string that isn't valid UTF-8 as JSON: byte 0x%02x at offset %zu isn't part of a UTF-8 character",
+                        unsigned((unsigned char)text[i]),
+                        i
+                    ));
+                }
+                i = findEscape(text, i + character, length, kEscapes.escapes, false);
+                continue;
+            }
+
             out.append(text + start, i - start);
             start = i + 1;
             out.push_back('\\');
@@ -1167,9 +1191,11 @@ private:
             {
                 out.push_back(escape);
             }
+            i = findEscape(text, i + 1, length, kEscapes.escapes, false);
         }
         out.append(text + start, length - start);
         out.push_back('"');
+        return true;
     }
 
     // Writes a string with nothing to escape between quotes
@@ -1180,6 +1206,8 @@ private:
         out.push_back('"');
     }
 
+    // Writes a Luwon string. A Luwu string can hold any bytes, but Luwon text is UTF-8, so a byte that isn't part of a
+    // UTF-8 character is written as a decimal escape (`\255`).
     void writeLuwonString(const char* text, size_t length)
     {
         size_t first = findEscape(text, 0, length, kLuwonEscapes.escapes, true);
@@ -1191,15 +1219,27 @@ private:
 
         out.push_back('"');
         size_t start = 0;
-        for (size_t i = first; i < length; i = findEscape(text, i + 1, length, kLuwonEscapes.escapes, true))
+        size_t i = first;
+        while (i < length)
         {
-            char escape = kLuwonEscapes.escapes[(unsigned char)text[i]];
+            unsigned char c = (unsigned char)text[i];
+            char escape = kLuwonEscapes.escapes[c];
+            if (escape == 'U')
+            {
+                size_t character = utf8CharacterLength(reinterpret_cast<const unsigned char*>(text + i), length - i);
+                if (character != 0)
+                {
+                    i = findEscape(text, i + character, length, kLuwonEscapes.escapes, true);
+                    continue;
+                }
+                escape = 'd';
+            }
+
             out.append(text + start, i - start);
             start = i + 1;
             out.push_back('\\');
             if (escape == 'd')
             {
-                unsigned char c = (unsigned char)text[i];
                 out.push_back(char('0' + c / 100));
                 out.push_back(char('0' + c / 10 % 10));
                 out.push_back(char('0' + c % 10));
@@ -1208,6 +1248,7 @@ private:
             {
                 out.push_back(escape);
             }
+            i = findEscape(text, i + 1, length, kLuwonEscapes.escapes, true);
         }
         out.append(text + start, length - start);
         out.push_back('"');
@@ -1284,9 +1325,9 @@ private:
         lua_pop(L, 1);
         size_t length = 0;
         const char* text = luaL_tolstring(L, idx, &length);
-        writeString(text, length);
+        bool written = writeString(text, length);
         lua_pop(L, 1);
-        return true;
+        return written;
     }
 
     // Whether the object at `idx` implements the format
@@ -1757,7 +1798,13 @@ private:
 
             // a scalar is written as it's read, and anything else from the stack
             lua_Scalar value;
-            if (lua_rawgetiscalar(L, idx, i, &value) != LUA_TNIL && writeScalar(value))
+            Scalar scalar = lua_rawgetiscalar(L, idx, i, &value) != LUA_TNIL ? writeScalar(value) : Scalar::Stack;
+            if (scalar == Scalar::Failed)
+            {
+                problemPath = "[" + std::to_string(i) + "]" + problemPath;
+                return false;
+            }
+            if (scalar == Scalar::Written)
             {
                 if (!afterItem.empty())
                     endItem();
@@ -1780,24 +1827,36 @@ private:
         return true;
     }
 
-    // Writes a boolean, number or string read with lua_rawgetiscalar or lua_rawiterscalars, and returns false with nothing
-    // written for any other value, which is written from the stack
-    bool writeScalar(const lua_Scalar& value)
+    enum class Scalar
+    {
+        Written,
+        // anything but a boolean, number or string, which is written from the stack
+        Stack,
+        Failed,
+    };
+
+    // Writes a boolean, number or string read with lua_rawgetiscalar or lua_rawiterscalars
+    Scalar writeScalar(const lua_Scalar& value)
     {
         switch (value.type)
         {
         case LUA_TBOOLEAN:
             out += value.boolean ? "true" : "false";
-            return true;
+            return Scalar::Written;
         case LUA_TNUMBER:
             writeNumber(value.number);
-            return true;
+            return Scalar::Written;
         case LUA_TSTRING:
-            writeString(value.string, value.length);
-            return true;
+            return writeString(value.string, value.length) ? Scalar::Written : Scalar::Failed;
         default:
-            return false;
+            return Scalar::Stack;
         }
+    }
+
+    // `.key` for an error's path, for a string key read with lua_rawiterscalars
+    static std::string describeKeyText(const lua_Scalar& key)
+    {
+        return "." + std::string(key.string, key.length);
     }
 
     void closeWith(char bracket, bool hadItems)
@@ -1857,7 +1916,7 @@ private:
 
     // Writes the string key `key` of the entry `iter` of the table at `table` with its colon. A miss pushes the entry, so
     // the anchor table can hold the key.
-    void writeKeyText(const lua_Scalar& key, int table, int iter)
+    bool writeKeyText(const lua_Scalar& key, int table, int iter)
     {
         if (keyCache.empty())
             keyCache.resize(kKeyCacheSize);
@@ -1865,13 +1924,12 @@ private:
         if (slot.key != key.string)
         {
             lua_rawiter(L, table, iter - 1);
-            writeCachedKey(lua_gettop(L) - 1);
+            bool written = writeCachedKey(lua_gettop(L) - 1);
             lua_pop(L, 2);
+            return written;
         }
-        else
-        {
-            out += slot.text;
-        }
+        out += slot.text;
+        return true;
     }
 
     // Writes the string key at `idx` with what follows it: `"name":` in JSON, and `name = ` or `["not a name"] = ` in Luwon
@@ -1897,7 +1955,8 @@ private:
         }
         else
         {
-            writeString(text, length);
+            if (!writeString(text, length))
+                return false;
             out += keySeparator();
         }
         if (length > 64)
@@ -1970,8 +2029,12 @@ private:
                 if (direct)
                 {
                     beforeItem(first);
-                    writeKeyText(key, idx, iter);
-                    writeScalar(value);
+                    bool written = writeKeyText(key, idx, iter) && writeScalar(value) == Scalar::Written;
+                    if (!written)
+                    {
+                        problemPath = describeKeyText(key) + problemPath;
+                        return false;
+                    }
                     first = false;
                     continue;
                 }
@@ -2189,7 +2252,8 @@ private:
             if (lua_rawgetiscalar(L, idx, length + 1, &item) == LUA_TNIL)
                 break;
             beforeItem(length == 0);
-            if (itemComments == 0 && itemRefs == 0 && writeScalar(item))
+            Scalar scalar = itemComments == 0 && itemRefs == 0 ? writeScalar(item) : Scalar::Stack;
+            if (scalar == Scalar::Written)
                 continue;
 
             lua_rawgeti(L, idx, length + 1);

@@ -715,6 +715,7 @@ if(TARGET Luwu.Serialization)
     Serialization/src/LuwonFormat.h
     Serialization/src/LuwonReader.h
     Serialization/src/TreeWriter.h
+    Serialization/src/Utf8.h
     Serialization/src/ValueBuilder.h
 
     # Source files
@@ -723,6 +724,7 @@ if(TARGET Luwu.Serialization)
     Serialization/src/Json.cpp
     Serialization/src/Luwon.cpp
     Serialization/src/LuwonNotation.cpp
+    Serialization/src/Utf8.cpp
     Serialization/src/Serialization.cpp
     Serialization/src/TreeWriter.cpp)
 endif()
