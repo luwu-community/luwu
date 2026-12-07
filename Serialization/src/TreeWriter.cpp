@@ -1806,9 +1806,8 @@ private:
         if (luwon)
         {
             std::string name = std::string("collections.") + collectionName(collection);
-            // Luwu Integers (rfcs/integers.md): a container of u8 integers is built from a string of its bytes. An empty
-            // string gives no element type, so an empty one is `Vec.of(integer.u8)`.
-            if (typed && !empty && isTypeNamed(type, "integer.u8"))
+            // Luwu Integers (rfcs/integers.md): a container of u8 integers is built from a string of its bytes
+            if (typed && isTypeNamed(type, "integer.u8"))
             {
                 lua_getfield(L, idx, "buffer");
                 lua_pushvalue(L, idx);
