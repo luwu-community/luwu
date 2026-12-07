@@ -5224,3 +5224,26 @@ TEST_CASE_FIXTURE(Fixture, "a_reassigned_local_doesnt_end_a_code_path")
 }
 
 TEST_SUITE_END();
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "returning_a_call_that_never_returns_fits_any_return_list")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        local function pair(): (number, string)
+            return error("not yet")
+        end
+
+        local function none(): ()
+            return error("not yet")
+        end
+
+        local function one(): number
+            return error("not yet")
+        end
+
+        return { pair, none, one }
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
