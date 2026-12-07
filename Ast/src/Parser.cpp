@@ -510,18 +510,27 @@ AttributeEntry kAttributeEntries[] = {
     {nullptr, AstAttr::Type::Checked, AstAttr::Context::None, nullptr, nullptr, {}}
 };
 
-// Attributes that are still behind a flag. Same shape as above; the flag is checked before the entry
-// is offered, so an attribute whose flag is off is simply not a known attribute.
-std::pair<AttributeEntry, Luau::FValue<bool>&> kFlaggedAttributeEntries[] = {
+// An attribute that is still behind a flag. The flag is checked before the entry is offered, so an attribute whose
+// flag is off is simply not a known attribute.
+struct FlaggedAttributeEntry
+{
+    AttributeEntry entry;
+    Luau::FValue<bool>* flag;
+};
+
+// Luwu: upstream holds the flag in a `std::pair<AttributeEntry, Luau::FValue<bool>&>`. Built as C++20 (GCC 16's default,
+// which `cxx_std_17` doesn't override), GCC 16 never initializes the first entry of that array, so the parser read a null
+// name and crashed on any attribute. A plain struct with a pointer is initialized either way.
+FlaggedAttributeEntry kFlaggedAttributeEntries[] = {
     {{"noinline",
       AstAttr::Type::Noinline,
       AstAttr::Context::InlinableFunction,
       "a local function, a const function, a class method or a function expression",
       nullptr,
       {}},
-     FFlag::LuwuNoinlineAttribute},
+     &FFlag::LuwuNoinlineAttribute},
     // Luwu user-defined refinements: parsed by parseTruthyAttribute, since its second argument is a type
-    {{"truthy", AstAttr::Type::Truthy, AstAttr::Context::AnyFunction, "functions", nullptr, {}}, FFlag::DebugLuwuUserDefinedRefinements},
+    {{"truthy", AstAttr::Type::Truthy, AstAttr::Context::AnyFunction, "functions", nullptr, {}}, &FFlag::DebugLuwuUserDefinedRefinements},
     {{"inline",
       AstAttr::Type::Inline,
       AstAttr::Context::InlinableFunction,
@@ -529,7 +538,7 @@ std::pair<AttributeEntry, Luau::FValue<bool>&> kFlaggedAttributeEntries[] = {
       nullptr,
       inlineArgsValidator,
       "(\"why this function should be inlined\")"},
-     FFlag::DebugLuwuEncourageInline},
+     &FFlag::DebugLuwuEncourageInline},
 };
 
 std::vector<AttributeInfo> getKnownAttributes()
@@ -544,9 +553,9 @@ std::vector<AttributeInfo> getKnownAttributes()
 
     for (const auto& entry : kFlaggedAttributeEntries)
     {
-        if (entry.second)
+        if (*entry.flag)
             result.push_back(
-                AttributeInfo{entry.first.name, entry.first.type, entry.first.allowedContexts, entry.first.argumentFields, entry.first.requiredArguments}
+                AttributeInfo{entry.entry.name, entry.entry.type, entry.entry.allowedContexts, entry.entry.argumentFields, entry.entry.requiredArguments}
             );
     }
 
@@ -565,8 +574,8 @@ static const AttributeEntry* findAttributeEntry(const char* attributeName)
 
     for (const auto& entry : kFlaggedAttributeEntries)
     {
-        if (entry.second && strcmp(attributeName, entry.first.name) == 0)
-            return &entry.first;
+        if (*entry.flag && strcmp(attributeName, entry.entry.name) == 0)
+            return &entry.entry;
     }
 
     return nullptr;
