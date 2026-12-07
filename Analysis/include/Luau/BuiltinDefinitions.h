@@ -111,6 +111,10 @@ Property makeProperty(TypeId ty, std::optional<std::string> documentationSymbol 
 void assignPropDocumentationSymbols(TableType::Props& props, const std::string& baseName);
 
 std::string getBuiltinDefinitionSource();
+
+// Luwu runtime types library: `declare types` and its types (`types.PrimitiveType`, `types.Diagnostic`, ...), loaded into
+// a scope of their own whose types are imported under `types`
+std::string getTypesLibraryDefinitionSource();
 std::string getTypeFunctionDefinitionSource();
 
 void addGlobalBinding(GlobalTypes& globals, const std::string& name, TypeId ty, const std::string& packageName);

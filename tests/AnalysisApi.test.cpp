@@ -19,6 +19,8 @@ namespace fs = std::filesystem;
 
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
+LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
 
 // A checker and the modules registered with it, under a directory that exists only as their module paths
 struct AnalysisApiFixture
@@ -218,7 +220,7 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registers_definitions")
     const char* definitions = "declare function greet(name: string): string\n";
     std::string main = write("main.luau", "local greeting: number = greet(\"hi\")\nreturn greeting\n");
 
-    REQUIRE(luwu_analysis_registerdefinitions(analysis.get(), "globals.d.luau", definitions, strlen(definitions)) == 0);
+    REQUIRE(luwu_analysis_registerdefinitions(analysis.get(), "globals", definitions, strlen(definitions), nullptr) == 0);
     std::vector<Diagnostic> found = check({main});
 
     REQUIRE(found.size() == 1);
@@ -232,7 +234,7 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "refuses_definitions_after_the_first_analy
 
     check({main});
 
-    CHECK(luwu_analysis_registerdefinitions(analysis.get(), "globals.d.luau", definitions, strlen(definitions)) != 0);
+    CHECK(luwu_analysis_registerdefinitions(analysis.get(), "globals", definitions, strlen(definitions), nullptr) != 0);
     CHECK(luwu_analysis_lasterror(analysis.get()) != nullptr);
 }
 
@@ -240,7 +242,7 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "definitions_that_do_not_parse_fail_with_t
 {
     const char* definitions = "declare function greet(\n";
 
-    CHECK(luwu_analysis_registerdefinitions(analysis.get(), "globals.d.luau", definitions, strlen(definitions)) != 0);
+    CHECK(luwu_analysis_registerdefinitions(analysis.get(), "globals", definitions, strlen(definitions), nullptr) != 0);
     std::vector<Diagnostic> found = diagnostics();
     REQUIRE(found.size() >= 1);
     CHECK(std::string(found[0].kind) == "SyntaxError");
@@ -591,6 +593,34 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "a_module_past_its_time_limit_is_reported"
     CHECK(timedOut);
 }
 
+TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_checks_with_the_fast_flags_it_sets_and_restores_them")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    std::string point = write("point.luwu", "class Point\nend\nreturn Point\n");
+    luwu_FlagSetting off{"LuwuClasses", 0};
+    luwu_AnalyzeOptions options{0, nullptr, &off, 1};
+
+    REQUIRE(luwu_analysis_analyzemodule(analysis.get(), point.c_str(), &options) == 0);
+    std::vector<Diagnostic> found = diagnostics();
+    REQUIRE(!found.empty());
+    CHECK(found[0].kind == "SyntaxError");
+    CHECK(FFlag::LuwuClasses);
+
+    // Other settings check the module again
+    CHECK(check({point}).empty());
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "an_analysis_with_an_unknown_fast_flag_fails")
+{
+    std::string main = write("main.luau", "return nil\n");
+    luwu_FlagSetting unknown{"NoSuchFlag", 1};
+    luwu_AnalyzeOptions options{0, nullptr, &unknown, 1};
+
+    CHECK(luwu_analysis_analyzemodule(analysis.get(), main.c_str(), &options) != 0);
+    REQUIRE(luwu_analysis_lasterror(analysis.get()) != nullptr);
+    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find("NoSuchFlag") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(AnalysisApiFixture, "a_cancelled_analysis_fails_and_checks_again_next_time")
 {
     std::string main = write("main.luau", "local x: number = \"one\"\nreturn x\n");
@@ -700,6 +730,144 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_lists_the_modules_it
     registerModule(shared, "return {}\n");
     CHECK(missingModules().empty());
     CHECK(check({main}).empty());
+}
+
+// A Lua state with the runtime `types` library and the checker functions luwu_analysis_extendtypes adds
+struct TypesLibraryFixture
+{
+    ScopedFastFlag runtimeAnalysis{FFlag::DebugLuwuRuntimeAnalysis, true};
+    ScopedFastFlag runtimeTypes{FFlag::DebugLuwuRuntimeTypesLibrary, true};
+    ScopedFastFlag fflagsReflection{FFlag::DebugLuwuFFlagsReflection, true};
+    std::unique_ptr<lua_State, void (*)(lua_State*)> state{luaL_newstate(), lua_close};
+
+    TypesLibraryFixture()
+    {
+        luaL_openlibs(state.get());
+        REQUIRE(luwu_analysis_extendtypes(state.get()));
+    }
+
+    // Runs `source` and gives the error it raised, or "" when it ran
+    std::string run(const char* source)
+    {
+        lua_State* L = state.get();
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "test", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+        if (lua_pcall(L, 0, 0, 0) == LUA_OK)
+            return "";
+        std::string error = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        return error;
+    }
+};
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_gives_the_modules_still_needed")
+{
+    CHECK(run(R"(
+        local needed = types.register({
+            { kind = "Module", path = "/v/main", src = "local util = require('./util')\nreturn util\n", language = "luau" },
+        })
+        assert(needed and #needed == 1 and needed[1] == "/v/util")
+        assert(types.register({ { kind = "Module", path = "/v/util", src = "return { count = 1 }\n", language = "luau" } }) == nil)
+        local modules = types.modules()
+        assert(#modules == 2 and modules[1] == "/v/main" and modules[2] == "/v/util")
+
+        -- a module another record in the same call registers isn't needed
+        assert(types.register({
+            { kind = "Module", path = "/v/a", src = "return require('./b')\n" },
+            { kind = "Module", path = "/v/b", src = "return 1\n" },
+        }) == nil)
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_gives_success_and_the_diagnostics")
+{
+    CHECK(run(R"(
+        types.register({
+            { kind = "Module", path = "/v/util", src = "return { count = 1 }\n", language = "luau" },
+            { kind = "Module", path = "/v/main", src = "local util = require('./util')\nlocal n: string = util.count\nreturn n\n", language = "luau" },
+        })
+        local ok, found = types.analyze("/v/main")
+        assert(ok == false)
+        assert(#found == 1 and found[1].kind == "TypeError" and found[1].code == "TypeError")
+        assert(found[1].module == "/v/main" and found[1].line == 2 and found[1].column == 19)
+
+        types.register({ { kind = "Module", path = "/v/clean", src = "local unused = 1\nreturn nil\n", language = "luau" } })
+        local clean, warnings = types.analyze("/v/clean")
+        assert(clean == true and #warnings == 1 and warnings[1].kind == "Lint" and warnings[1].name == "LocalUnused")
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_at_and_types_completions_take_one_based_positions")
+{
+    CHECK(run(R"(
+        types.register({
+            { kind = "Module", path = "/v/main", src = "local count = 1\nlocal point = { x = 1 }\nlocal _ = point.\n", language = "luau" },
+        })
+        assert(types.at("/v/main", 1, 7) == "number")
+        local labels = {}
+        for _, completion in types.completions("/v/main", 3, 17) do
+            labels[completion.label] = completion.kind
+        end
+        assert(labels.x == "property")
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_definitions_and_configs_register_too")
+{
+    CHECK(run(R"(
+        -- the order in the list doesn't matter: definitions, then configs, then modules
+        assert(types.register({
+            { kind = "Module", path = "/v/main", src = "local util = require('@lib/util')\nlocal n: number = util.greeting\nreturn n\n" },
+            { kind = "Module", path = "/v/lib/util", src = "return { greeting = greet('hi') }\n" },
+            { kind = "Config", path = "/v/.config", src = '{ "aliases": { "lib": "./lib" } }', schema = ".luaurc" },
+            { kind = "Definitions", namespace = "test", src = "declare function greet(name: string): string\n" },
+        }) == nil)
+        local ok, found = types.analyze("/v/main")
+        assert(ok == false and #found == 1 and found[1].line == 2)
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "debug_fflags_lists_the_fast_flags")
+{
+    CHECK(run(R"(
+        local all = debug.fflags()
+        local enabled = debug.fflags("enabled")
+        local disabled = debug.fflags("disabled")
+        assert(#all == #enabled + #disabled)
+        assert(table.find(enabled, "DebugLuwuRuntimeAnalysis"))
+        for i = 2, #all do
+            assert(all[i - 1] < all[i])
+        end
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_analyze_checks_with_the_fflags_it_is_given")
+{
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+    CHECK(run(R"(
+        types.register({ { kind = "Module", path = "/v/point", src = "class Point\nend\nreturn Point\n" } })
+        local ok, found = types.analyze("/v/point", { fflags = { LuwuClasses = false } })
+        assert(ok == false and found[1].kind == "SyntaxError")
+        assert(types.analyze("/v/point") == true)
+    )") == "");
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_record_of_an_unknown_kind")
+{
+    std::string error = run(R"(types.register({ { kind = "Script", path = "/v/main", src = "return nil" } }))");
+
+    CHECK(error.find("record 1's kind") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_path_with_an_extension")
+{
+    std::string error = run(R"(types.register({ { kind = "Module", path = "/v/main.luau", src = "return nil\n" } }))");
+
+    CHECK(error.find("types.register") != std::string::npos);
+    CHECK(error.find("without the extension") != std::string::npos);
 }
 
 TEST_CASE("the_analysis_api_gives_no_checker_without_its_flag")
