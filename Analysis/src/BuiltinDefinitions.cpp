@@ -40,7 +40,7 @@ LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
-LUAU_FASTFLAG(LuwuBufferBatched)
+LUAU_FASTFLAG(DebugLuwuBufferBatched)
 
 namespace Luau
 {
@@ -818,6 +818,7 @@ static const std::pair<const char*, const char*> kCollectionsTypeofNames[] = {
     {"orderedmap", "OrderedMap"},
     {"vec", "Vec"},
     {"vecdeque", "VecDeque"},
+    {"text", "Text"},
 };
 
 // Luwu builtin classes: what `typeof` gives an object of each global result class (luaopen_result)
@@ -831,6 +832,9 @@ bool isBuiltinClassTypeofName(const std::string& name)
 {
     if (name == "bundle")
         return bundleLibraryEnabled();
+    // Luwu Text: the collections library has `Text` only with the `u8` integers and Unicode text it's built on
+    if (name == "text")
+        return collectionsLibraryEnabled() && integerLibraryEnabled() && FFlag::DebugLuwuUnicodeText;
     for (const auto& [typeofName, className] : kCollectionsTypeofNames)
     {
         if (name == typeofName)
@@ -1302,23 +1306,6 @@ static void prepareBundleTypes(GlobalTypes& globals)
     }
 }
 
-// Luwu runtime types library: loads `types` into a scope of its own and imports its types under `types`, the way a
-// required module's are, so code names them `types.Diagnostic` and they stay out of every module's global types
-static void loadRuntimeTypesLibrary(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
-{
-    const std::string moduleName = "@luau/types";
-    ScopePtr library = std::make_shared<Scope>(globals.globalScope);
-    LoadDefinitionFileResult result = frontend.loadDefinitionFile(
-        globals, library, getTypesLibraryDefinitionSource(), moduleName, /* captureComments */ false, typeCheckForAutocomplete
-    );
-    LUAU_ASSERT(result.success);
-
-    globals.globalScope->importedTypeBindings["types"] = library->exportedTypeBindings;
-    globals.globalScope->importedModules["types"] = moduleName;
-    for (const auto& [symbol, binding] : library->bindings)
-        globals.globalScope->bindings[symbol] = binding;
-}
-
 void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
 {
     LUAU_ASSERT(!globals.globalTypes.types.isFrozen());
@@ -1347,7 +1334,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         registerBuiltinModule(frontend, globals, "class", getClassDefinitionSource(), typeCheckForAutocomplete);
 
     if (FFlag::DebugLuwuRuntimeTypesLibrary)
-        loadRuntimeTypesLibrary(frontend, globals, typeCheckForAutocomplete);
+        registerBuiltinModule(frontend, globals, "types", getTypesLibraryDefinitionSource(), typeCheckForAutocomplete);
 
     TypeId genericK = arena.addType(GenericType{globalScope, "K", Polarity::Mixed});
     TypeId genericV = arena.addType(GenericType{globalScope, "V", Polarity::Mixed});
@@ -1453,7 +1440,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
 
     // Luwu Batched Buffer Read/Write (rfcs/buffer-batched.md): every `unpack*` shares one magic, since the batch
     // size is read off the call site rather than off the element type being unpacked
-    if (FFlag::LuwuBufferBatched)
+    if (FFlag::DebugLuwuBufferBatched)
     {
         if (TableType* btv = getMutable<TableType>(getGlobalBinding(globals, "buffer")))
         {
@@ -1556,6 +1543,7 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     }
     if (collectionsLibraryEnabled())
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
+
     if (serializationLibraryEnabled(frontend.getLuauSolverMode()))
         registerBuiltinModule(frontend, globals, "serialization", getSerializationDefinitionSource(), typeCheckForAutocomplete);
     // Luwu structured runtime errors: `Error.NotIndexable` and the other variants are types too
@@ -2402,6 +2390,15 @@ TypeId makeStringMetatable(NotNull<BuiltinTypes> builtinTypes, SolverMode mode)
         stringLib["textsub"] = {makeFunction(*arena, stringType, {}, {}, {numberType, optionalNumber}, {"i", "j"}, {stringType}, /* checked */ true)};
     }
 
+    // Luwu Text: `s:text()` gives a `collections.Text`. The collections library declares that class after this table is
+    // made, so the call reads it from the calling module's scope (MagicStringText).
+    if (collectionsLibraryEnabled() && integerLibraryEnabled() && FFlag::DebugLuwuUnicodeText)
+    {
+        TypeId textFunc = makeFunction(*arena, stringType, {}, {}, {}, {}, {builtinTypes->unknownType}, /* checked */ true);
+        attachMagicFunction(textFunc, std::make_shared<MagicStringText>());
+        stringLib["text"] = {textFunc};
+    }
+
     assignPropDocumentationSymbols(stringLib, "@luau/global/string");
 
     TypeId tableType = arena->addType(TableType{std::move(stringLib), std::nullopt, TypeLevel{}, TableState::Sealed});
@@ -2638,13 +2635,6 @@ static void reportMetamethodsOnIndex(const MagicFunctionTypeCheckContext& contex
     }
 }
 
-bool MagicSetMetatable::typeCheck(const MagicFunctionTypeCheckContext& context)
-{
-    reportMetamethodsOnIndex(context);
-    // the call is still checked as usual
-    return false;
-}
-
 bool MagicSetMetatable::infer(const MagicFunctionCallContext&)
 {
     return false;
@@ -2769,6 +2759,8 @@ static void reportMetamethodsMissingSelf(const MagicFunctionTypeCheckContext& co
 
 bool MagicSetMetatable::typeCheck(const MagicFunctionTypeCheckContext& ctx)
 {
+    // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): metamethods in `__index`, then the classes check
+    reportMetamethodsOnIndex(ctx);
     reportMetamethodsMissingSelf(ctx);
     return reportLuwuNominalFirstArgument(ctx);
 }
@@ -3343,6 +3335,26 @@ std::optional<WithPredicate<TypePackId>> MagicClassMember::handleOldSolver(
     return std::nullopt;
 }
 
+std::optional<WithPredicate<TypePackId>> MagicStringText::handleOldSolver(
+    struct TypeChecker&,
+    const std::shared_ptr<struct Scope>&,
+    const class AstExprCall&,
+    WithPredicate<TypePackId>
+)
+{
+    return std::nullopt;
+}
+
+bool MagicStringText::infer(const MagicFunctionCallContext& context)
+{
+    std::optional<TypeFun> text = context.solver->rootScope->lookupImportedType("collections", "Text");
+    if (!text)
+        return false;
+
+    asMutable(context.result)->ty.emplace<BoundTypePack>(context.solver->arena->addTypePack({text->type}));
+    return true;
+}
+
 bool MagicClassMember::infer(const MagicFunctionCallContext& context)
 {
     const auto& [paramTypes, paramTail] = flatten(context.arguments);
@@ -3603,6 +3615,16 @@ static bool isAnyClassOrTraitValue(NotNull<BuiltinTypes> builtinTypes, TypeId ty
     return false;
 }
 
+// Luwu Integers (rfcs/integers.md): the integers a mode object of type `ty` (`Mode<"u8">`) matches in a pattern
+static std::optional<TypeId> integersOfModeObject(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId ty)
+{
+    const ExternType* mode = get<ExternType>(follow(ty));
+    if (!mode || !isIntegerModeClass(mode))
+        return std::nullopt;
+
+    return integerTypeWithMode(builtinTypes, arena, ty);
+}
+
 bool isPatternIsinstance(const AstExprCall& call)
 {
     const AstExprIndexName* callee = call.func->as<AstExprIndexName>();
@@ -3644,6 +3666,18 @@ void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
         passed = context.solver->arena->addType(UnionType{{passed, *classValues}});
 
     TypeId discriminant = follow(*context.discriminantTypes[0]);
+
+    // Luwu Integers (rfcs/integers.md): a mode in `x is integer.u8` matches the integers of that mode, and a value that
+    // didn't match isn't one
+    std::optional<TypeId> modeIntegers = std::nullopt;
+    if (passed == builtinTypes->errorType && isPatternIsinstance(*context.callSite))
+        modeIntegers = integersOfModeObject(builtinTypes, *context.solver->arena, argTypes[1]);
+    if (modeIntegers)
+    {
+        LUAU_ASSERT(get<BlockedType>(discriminant));
+        emplaceType<BoundType>(asMutable(discriminant), *modeIntegers);
+        return;
+    }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name in `x is LIMIT` that holds something other
     // than a class matches a value equal to it. A matched value has the name's type. A value that didn't match can
