@@ -430,7 +430,18 @@ TEST_CASE_FIXTURE(Fixture, "compound_assign_mismatch_op")
         s += true
     )");
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ(result.errors[0], (TypeError{Location{{2, 13}, {2, 17}}, TypeMismatch{getBuiltins()->numberType, getBuiltins()->booleanType}}));
+
+    // Luwu: a compound assignment reports what `s + true` reports, an operator with no overload for its operands. Upstream
+    // reports the operand's TypeMismatch here instead.
+    if (!FFlag::DebugLuauForceOldSolver)
+    {
+        CHECK(get<UninhabitedTypeFunction>(result.errors[0]));
+        CHECK_EQ(result.errors[0].location, Location{{2, 8}, {2, 17}});
+    }
+    else
+    {
+        CHECK_EQ(result.errors[0], (TypeError{Location{{2, 13}, {2, 17}}, TypeMismatch{getBuiltins()->numberType, getBuiltins()->booleanType}}));
+    }
 }
 
 TEST_CASE_FIXTURE(Fixture, "compound_assign_mismatch_result")
@@ -441,10 +452,13 @@ TEST_CASE_FIXTURE(Fixture, "compound_assign_mismatch_result")
         s += 10
     )");
 
+    // Luwu: a compound assignment reports what `s + 10` reports, an operator with no overload for its operands. Upstream
+    // reports that the result doesn't fit `s` here instead.
     if (!FFlag::DebugLuauForceOldSolver)
     {
         LUAU_REQUIRE_ERROR_COUNT(1, result);
-        CHECK_EQ(result.errors[0], (TypeError{Location{{2, 8}, {2, 9}}, TypeMismatch{getBuiltins()->numberType, getBuiltins()->stringType}}));
+        CHECK(get<UninhabitedTypeFunction>(result.errors[0]));
+        CHECK_EQ(result.errors[0].location, Location{{2, 8}, {2, 15}});
     }
     else
     {
@@ -474,6 +488,27 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "compound_assign_metatable")
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu: a compound assignment reports an operator with no overload for its operands, like the operator itself does
+TEST_CASE_FIXTURE(BuiltinsFixture, "compound_assign_reports_an_operator_with_no_overload")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        type Size = typeof(setmetatable({} :: { bytes: number }, {} :: { __sub: (Size, Size) -> Size }))
+        local function shrink(a: Size, b: Size)
+            local c = a
+            c -= b
+            c -= 10
+            return c
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 6);
+    CHECK(toString(result.errors[0]).find("__sub") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "compound_assign_metatable_with_changing_return_type")
