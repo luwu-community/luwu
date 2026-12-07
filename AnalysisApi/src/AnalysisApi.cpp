@@ -5,10 +5,12 @@
 #include "Luau/AstQuery.h"
 #include "Luau/Autocomplete.h"
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/Config.h"
 #include "Luau/Error.h"
 #include "Luau/FileUtils.h"
 #include "Luau/Flags.h"
 #include "Luau/Frontend.h"
+#include "Luau/LuauConfig.h"
 #include "Luau/StringUtils.h"
 #include "Luau/ToString.h"
 
@@ -16,6 +18,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -31,11 +34,43 @@ struct ResolveFailure
     std::string message;
 };
 
-// The suffixes a relative require of a registered module is tried with, in order
-static const char* const kRegisteredSuffixes[] = {".luwu", ".luau", ".lua", "/init.luwu", "/init.luau", "/init.lua"};
+// The modules and configs an embedder registered, in front of the disk or, with `registeredOnly`, instead of it. The
+// require navigator and the config reader read through this, so registered files follow the require-by-string rules.
+struct RegisteredFiles : VfsFiles
+{
+    // By normalized absolute path. Ordered, so the paths under a directory are next to each other.
+    std::map<std::string, std::string> registered;
+    bool registeredOnly = false;
 
-// Resolves requires through a host's Lua function when it has one. Otherwise it uses the Luau require-by-string rules,
-// or with only registered modules, finds a relative require among them.
+    bool isFile(const std::string& path) const override
+    {
+        if (registered.count(normalizePath(path)))
+            return true;
+        return !registeredOnly && VfsFiles::isFile(path);
+    }
+
+    bool isDirectory(const std::string& path) const override
+    {
+        std::string prefix = normalizePath(path) + "/";
+        auto it = registered.lower_bound(prefix);
+        bool holdsRegistered = it != registered.end() && it->first.compare(0, prefix.size(), prefix) == 0;
+        if (holdsRegistered)
+            return true;
+        return !registeredOnly && VfsFiles::isDirectory(path);
+    }
+
+    std::optional<std::string> readFile(const std::string& path) const override
+    {
+        auto it = registered.find(normalizePath(path));
+        if (it != registered.end())
+            return it->second;
+        if (registeredOnly)
+            return std::nullopt;
+        return VfsFiles::readFile(path);
+    }
+};
+
+// Resolves requires through a host's Lua function when it has one, and by the Luau require-by-string rules otherwise
 struct LuaFileResolver : CliFileResolver
 {
     lua_State* L = nullptr;
@@ -44,58 +79,12 @@ struct LuaFileResolver : CliFileResolver
     // Each requirer's failed requires, kept across checks: a module checked once isn't traced again until it changes
     std::unordered_map<Luau::ModuleName, std::vector<ResolveFailure>> failures;
 
-    // The modules a host registered, which take the place of files on disk
-    std::unordered_map<Luau::ModuleName, std::string> sources;
-
-    // Nothing is read from disk: the registered modules are the only ones
-    bool registeredOnly = false;
-
-    std::optional<Luau::SourceCode> readSource(const Luau::ModuleName& name) override
-    {
-        auto it = sources.find(name);
-        if (it != sources.end())
-            return Luau::SourceCode{it->second, Luau::SourceCode::Module};
-        if (registeredOnly)
-            return std::nullopt;
-        return CliFileResolver::readSource(name);
-    }
-
     std::optional<Luau::ModuleInfo> resolveModule(const Luau::ModuleInfo* context, Luau::AstExpr* node, const Luau::TypeCheckLimits& limits)
         override
     {
         if (L && ref != LUA_NOREF)
             return resolveWithLua(context, node);
-        if (registeredOnly)
-            return resolveRegistered(context, node);
         return CliFileResolver::resolveModule(context, node, limits);
-    }
-
-    // `require("./x")` or `require("../x")` of a registered module, tried with each suffix in kRegisteredSuffixes
-    std::optional<Luau::ModuleInfo> resolveRegistered(const Luau::ModuleInfo* context, Luau::AstExpr* node)
-    {
-        Luau::AstExprConstantString* expr = node->as<Luau::AstExprConstantString>();
-        if (!context || !expr)
-            return std::nullopt;
-
-        std::string path(expr->value.data, expr->value.size);
-        bool relative = path.rfind("./", 0) == 0 || path.rfind("../", 0) == 0;
-        if (!relative)
-        {
-            recordFailure(context->name, expr->location, Luau::format("Require registered modules by a relative path, not '%s'", path.c_str()));
-            return std::nullopt;
-        }
-
-        std::optional<std::string> directory = getParentPath(context->name);
-        std::string base = directory ? joinPaths(*directory, path) : path;
-        for (const char* suffix : kRegisteredSuffixes)
-        {
-            Luau::ModuleName candidate = moduleNameForPath(base + suffix);
-            if (sources.count(candidate))
-                return Luau::ModuleInfo{candidate};
-        }
-
-        recordFailure(context->name, expr->location, Luau::format("No registered module matches '%s'", path.c_str()));
-        return std::nullopt;
     }
 
     std::optional<Luau::ModuleInfo> resolveWithLua(const Luau::ModuleInfo* context, Luau::AstExpr* node)
@@ -170,29 +159,6 @@ struct LuaFileResolver : CliFileResolver
     }
 };
 
-// Reads `.luaurc` and `.config.luau` files, or with only registered modules, gives each the default config
-struct ApiConfigResolver : CliConfigResolver
-{
-    bool registeredOnly = false;
-
-    ApiConfigResolver()
-        : CliConfigResolver(Luau::Mode::Strict)
-    {
-    }
-
-    const Luau::Config& getConfig(const Luau::ModuleName& name, const Luau::TypeCheckLimits& limits) const override
-    {
-        if (!registeredOnly)
-            return CliConfigResolver::getConfig(name, limits);
-
-        Luau::Language language = languageOfPath(name);
-        auto [it, inserted] = languageConfigCache.try_emplace({"", language}, defaultConfig);
-        if (inserted)
-            it->second.language = language;
-        return it->second;
-    }
-};
-
 // One autocomplete suggestion, with the strings luwu_Completion points into
 struct Completion
 {
@@ -256,8 +222,9 @@ static bool completionOrder(const Completion& a, const Completion& b)
 
 struct luwu_Analysis
 {
+    RegisteredFiles files;
     LuaFileResolver fileResolver;
-    ApiConfigResolver configResolver;
+    CliConfigResolver configResolver{Luau::Mode::Strict};
     Luau::Frontend frontend;
 
     // Builtin and loaded definitions are frozen at the first check; nothing can be loaded after it.
@@ -276,6 +243,8 @@ struct luwu_Analysis
     luwu_Analysis()
         : frontend(Luau::SolverMode::New, &fileResolver, &configResolver, frontendOptions())
     {
+        fileResolver.files = &files;
+        configResolver.files = &files;
         Luau::registerBuiltinGlobals(frontend, frontend.globals);
     }
 
@@ -367,7 +336,7 @@ struct luwu_Analysis
                 diagnostics.push_back(std::move(diagnostic));
             }
         }
-        else if (fileResolver.registeredOnly)
+        else if (files.registeredOnly)
         {
             addFileDiagnostic(name, "ReadError", "No module is registered at this path");
         }
@@ -411,25 +380,56 @@ struct luwu_Analysis
         if (globalsFrozen)
             return fail("Choose whether only registered modules exist before the first check");
 
-        fileResolver.registeredOnly = registeredOnly;
-        configResolver.registeredOnly = registeredOnly;
+        files.registeredOnly = registeredOnly;
         return 0;
+    }
+
+    void registerFile(const std::string& name, const char* source, size_t length)
+    {
+        if (source)
+            files.registered[name] = std::string(source, length);
+        else
+            files.registered.erase(name);
     }
 
     void registerModule(const std::string& path, const char* source, size_t length)
     {
         Luau::ModuleName name = fileResolver.moduleNameForPath(path);
-        if (source)
-            fileResolver.sources[name] = std::string(source, length);
-        else
-            fileResolver.sources.erase(name);
+        registerFile(name, source, length);
         frontend.markDirty(name);
+    }
+
+    int registerConfig(const std::string& path, const char* source, size_t length)
+    {
+        std::string name = fileResolver.moduleNameForPath(path);
+        std::optional<std::string> directory = getParentPath(name);
+        std::string filename = directory ? name.substr(directory->size() + 1) : name;
+        bool namesConfig = filename == Luau::kConfigName || filename == Luau::kLuauConfigName;
+        if (!directory || !namesConfig)
+            return fail(Luau::format("Name a config '%s' or '%s', not '%s'", Luau::kConfigName, Luau::kLuauConfigName, path.c_str()));
+
+        registerFile(name, source, length);
+
+        // The config applies to every module under its directory, and the config reader caches what it read
+        configResolver.configCache.clear();
+        configResolver.languageConfigCache.clear();
+
+        std::string prefix = *directory + "/";
+        std::vector<Luau::ModuleName> affected;
+        for (const auto& [moduleName, node] : frontend.sourceNodes)
+        {
+            if (moduleName.compare(0, prefix.size(), prefix) == 0)
+                affected.push_back(moduleName);
+        }
+        for (const Luau::ModuleName& moduleName : affected)
+            frontend.markDirty(moduleName);
+        return 0;
     }
 
     std::runtime_error unreadable(const Luau::ModuleName& name) const
     {
         std::string shown = fileResolver.getHumanReadableModuleName(name);
-        if (fileResolver.registeredOnly)
+        if (files.registeredOnly)
             return std::runtime_error(Luau::format("No module is registered at '%s'", shown.c_str()));
         return std::runtime_error(Luau::format("Can't read '%s'", shown.c_str()));
     }
@@ -632,6 +632,17 @@ void luwu_analysis_registermodule(luwu_Analysis* analysis, const char* path, con
         {
             analysis->registerModule(path, source, length);
             return 0;
+        }
+    );
+}
+
+int luwu_analysis_registerconfig(luwu_Analysis* analysis, const char* path, const char* source, size_t length)
+{
+    return guarded(
+        analysis,
+        [&]
+        {
+            return analysis->registerConfig(path, source, length);
         }
     );
 }

@@ -50,7 +50,7 @@ std::optional<Luau::SourceCode> CliFileResolver::readSource(const Luau::ModuleNa
     }
     else
     {
-        source = readFile(name);
+        source = files->readFile(name);
         sourceType = Luau::SourceCode::Module;
     }
 
@@ -72,7 +72,7 @@ std::optional<Luau::ModuleInfo> CliFileResolver::resolveModule(
     {
         std::string path{expr->value.data, expr->value.size};
 
-        FileNavigationContext navigationContext{context->name};
+        FileNavigationContext navigationContext{context->name, *files};
 
         LuauConfigInterruptInfo info = {limits, path};
         navigationContext.luauConfigInit = [&info](lua_State* L)
@@ -146,11 +146,11 @@ const Luau::Config& CliConfigResolver::readConfigRec(const std::string& path, co
     Luau::Config result = parent ? readConfigRec(*parent, limits) : defaultConfig;
 
     std::optional<std::string> configPath = joinPaths(path, Luau::kConfigName);
-    if (!isFile(*configPath))
+    if (!files->isFile(*configPath))
         configPath = std::nullopt;
 
     std::optional<std::string> luauConfigPath = joinPaths(path, Luau::kLuauConfigName);
-    if (!isFile(*luauConfigPath))
+    if (!files->isFile(*luauConfigPath))
         luauConfigPath = std::nullopt;
 
     if (configPath && luauConfigPath)
@@ -160,7 +160,7 @@ const Luau::Config& CliConfigResolver::readConfigRec(const std::string& path, co
     }
     else if (configPath)
     {
-        if (std::optional<std::string> contents = readFile(*configPath))
+        if (std::optional<std::string> contents = files->readFile(*configPath))
         {
             Luau::ConfigOptions::AliasOptions aliasOpts;
             aliasOpts.configLocation = *configPath;
@@ -176,7 +176,7 @@ const Luau::Config& CliConfigResolver::readConfigRec(const std::string& path, co
     }
     else if (luauConfigPath)
     {
-        if (std::optional<std::string> contents = readFile(*luauConfigPath))
+        if (std::optional<std::string> contents = files->readFile(*luauConfigPath))
         {
             Luau::ConfigOptions::AliasOptions aliasOpts;
             // Luwu: upstream reads `*configPath` here, which is empty in this branch.

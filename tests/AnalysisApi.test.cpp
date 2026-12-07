@@ -486,17 +486,61 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "registered_modules_require_each_other_by_
     CHECK(found[0].beginline == 1);
 }
 
-TEST_CASE_FIXTURE(AnalysisApiFixture, "a_require_of_an_unregistered_module_says_none_matches")
+TEST_CASE_FIXTURE(AnalysisApiFixture, "a_require_of_an_unregistered_module_is_unresolved")
 {
+    write("util.luau", "return {}\n");
     REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
     std::string main = (root / "main.luau").string();
     registerModule(main, "local util = require(\"./util\")\nreturn util\n");
 
     std::vector<Diagnostic> found = check({main});
 
-    REQUIRE(!found.empty());
-    CHECK(found[0].kind == "RequireError");
-    CHECK(found[0].message.find("'./util'") != std::string::npos);
+    // The unknown require, then a note on the binding it leaves untyped
+    REQUIRE(found.size() == 2);
+    CHECK(found[0].kind == "TypeError");
+    CHECK(found[0].beginline == 0);
+    CHECK(found[1].severity == LUWU_DIAGNOSTIC_NOTE);
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "a_registered_config_gives_its_aliases")
+{
+    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
+    std::string config = (root / ".luaurc").string();
+    const char* aliases = "{ \"aliases\": { \"lib\": \"./lib\" } }";
+    REQUIRE(luwu_analysis_registerconfig(analysis.get(), config.c_str(), aliases, strlen(aliases)) == 0);
+    registerModule((root / "lib" / "util.luau").string(), "return { count = 1 }\n");
+    std::string main = (root / "src" / "main.luau").string();
+    registerModule(main, "local util = require(\"@lib/util\")\nlocal count: string = util.count\nreturn count\n");
+
+    std::vector<Diagnostic> found = check({main});
+
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].kind == "TypeError");
+    CHECK(found[0].beginline == 1);
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_config_rechecks_the_modules_under_it")
+{
+    REQUIRE(luwu_analysis_registeredonly(analysis.get(), 1) == 0);
+    registerModule((root / "lib" / "util.luau").string(), "return { count = 1 }\n");
+    std::string main = (root / "main.luau").string();
+    registerModule(main, "local util = require(\"@lib/util\")\nreturn util\n");
+    REQUIRE(!check({main}).empty());
+
+    std::string config = (root / ".luaurc").string();
+    const char* aliases = "{ \"aliases\": { \"lib\": \"./lib\" } }";
+    REQUIRE(luwu_analysis_registerconfig(analysis.get(), config.c_str(), aliases, strlen(aliases)) == 0);
+
+    CHECK(check({main}).empty());
+}
+
+TEST_CASE_FIXTURE(AnalysisApiFixture, "a_config_registered_under_another_name_is_refused")
+{
+    std::string path = (root / "config.json").string();
+
+    CHECK(luwu_analysis_registerconfig(analysis.get(), path.c_str(), "{}", 2) != 0);
+    REQUIRE(luwu_analysis_lasterror(analysis.get()) != nullptr);
+    CHECK(std::string(luwu_analysis_lasterror(analysis.get())).find(".luaurc") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(AnalysisApiFixture, "removing_a_registered_module_removes_it")

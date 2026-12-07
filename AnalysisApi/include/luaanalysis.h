@@ -68,16 +68,21 @@ LUAANALYSIS_API int luwu_analysis_loaddefinitions(luwu_Analysis* analysis, const
 // ref.
 LUAANALYSIS_API void luwu_analysis_setresolver(luwu_Analysis* analysis, lua_State* L, int ref);
 
-// With `registeredonly` nonzero, the checker reads nothing from disk: the modules registered with
-// `luwu_analysis_registermodule` are the only ones, each checked with the default config. Without a resolver, a module
-// requires another by a relative path (`./util` finds `util.luwu`, `util.luau`, `util.lua` or `util/init.*`). Returns
-// 0, or nonzero after the first check, when it can no longer change.
+// With `registeredonly` nonzero, the checker reads nothing from disk: the modules and configs registered with
+// `luwu_analysis_registermodule` and `luwu_analysis_registerconfig` are the only files. Requires follow the
+// require-by-string rules over them, aliases from registered configs included. Returns 0, or nonzero after the first
+// check, when it can no longer change.
 LUAANALYSIS_API int luwu_analysis_registeredonly(luwu_Analysis* analysis, int registeredonly);
 
 // Registers `source` as the module at `path`, in place of any file there: an editor's unsaved buffer, or a module that
 // exists only in memory. A NULL source removes the module. The module and every module that requires it are checked
 // again on their next check or query.
 LUAANALYSIS_API void luwu_analysis_registermodule(luwu_Analysis* analysis, const char* path, const char* source, size_t length);
+
+// Registers `source` as the config file at `path`, which names a `.luaurc` or `.config.luau`, in place of any file
+// there. It applies to the modules under its directory as a file there would: their mode, lints and require aliases.
+// A NULL source removes it. Returns 0, or nonzero when `path` names no config file.
+LUAANALYSIS_API int luwu_analysis_registerconfig(luwu_Analysis* analysis, const char* path, const char* source, size_t length);
 
 // Checks the module at `path` and every module it requires, replacing the diagnostics with the module's. Returns 0 when
 // the check ran, whatever it found, or nonzero when it failed. An internal compiler error is reported as a diagnostic.

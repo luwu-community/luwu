@@ -6,6 +6,7 @@
 #include "Luau/Frontend.h"
 #include "Luau/Location.h"
 #include "Luau/TypeCheckLimits.h"
+#include "Luau/VfsNavigator.h"
 
 #include <map>
 #include <optional>
@@ -32,6 +33,9 @@ struct CliFileResolver : Luau::FileResolver
 
     std::optional<std::string> cwd;
 
+    // Luwu: where modules are read from
+    const VfsFiles* files = &VfsFiles::disk();
+
     CliFileResolver();
 };
 
@@ -45,6 +49,9 @@ struct CliConfigResolver : Luau::ConfigResolver
 
     // Luwu: one copy of a directory's config per language, since a `.luau` and a `.luwu` file there share everything else.
     mutable std::map<std::pair<std::string, Luau::Language>, Luau::Config> languageConfigCache;
+
+    // Luwu: where config files are read from
+    const VfsFiles* files = &VfsFiles::disk();
 
     CliConfigResolver(Luau::Mode mode);
 
