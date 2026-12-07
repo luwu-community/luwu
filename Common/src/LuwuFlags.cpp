@@ -99,3 +99,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeAnalysis)
 // Luwu: `debug.fflags`, which lists the boolean fast flags and whether each is on. In progress, so a Debug flag; off,
 // `debug` has no `fflags` as in upstream Luau.
 LUAU_FASTFLAGVARIABLE(DebugLuwuFFlagsReflection)
+
+// Luwu Serialization (rfcs/serialization.md): the `serialization` library (`Codec`, `serialization.Json`) and its
+// builtin definitions. A prototype whose API can still change. Needs LuwuClasses and LuwuTraits.
+LUAU_FASTFLAGVARIABLE(DebugLuwuSerialization)
