@@ -129,6 +129,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuExternTypeGenericMethods", FlagPreset::New},
     {"LuwuGenericNominals", FlagPreset::New},
     {"LuwuNoinlineAttribute", FlagPreset::New},
+    {"LuwuStringExtensions", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
