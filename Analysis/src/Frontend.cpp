@@ -163,7 +163,12 @@ static void generateDocumentationSymbols(TypeId ty, const std::string& rootName)
     }
 }
 
-static ParseResult parseSourceForModule(std::string_view source, Luau::SourceModule& sourceModule, bool captureComments, Language language)
+static ParseResult parseSourceForModule(
+    std::string_view source,
+    Luau::SourceModule& sourceModule,
+    bool captureComments,
+    Language language = Language::Luwu
+)
 {
     ParseOptions options;
     options.allowDeclarationSyntax = true;
