@@ -17,6 +17,7 @@ LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 
 namespace Luau
 {
@@ -908,6 +909,27 @@ declare Error: {
 )BUILTIN_SRC";
 
 
+// Luwu runtime types library: `types` at runtime. Type functions get the other `types` (kBuiltinDefinitionTypesLibSrc).
+static constexpr const char* kBuiltinDefinitionRuntimeTypesSrc = R"BUILTIN_SRC(
+
+declare extern type PrimitiveType with
+end
+
+declare types: {
+    read boolean: PrimitiveType,
+    read lightuserdata: PrimitiveType,
+    read number: PrimitiveType,
+    read vector: PrimitiveType,
+    read string: PrimitiveType,
+    read table: PrimitiveType,
+    read ["function"]: PrimitiveType,
+    read userdata: PrimitiveType,
+    read thread: PrimitiveType,
+    read buffer: PrimitiveType,
+    read ["class"]: PrimitiveType,
+}
+)BUILTIN_SRC";
+
 std::string getBuiltinDefinitionSource(bool classLibraryModule)
 {
     std::string result = kBuiltinDefinitionBaseSrc;
@@ -980,6 +1002,9 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     // Luwu class reflection (rfcs/classes): `Member` holds an `Option`, so it and the class library come after it
     if (classes && classReflectionEnabled() && !classLibraryModule)
         result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + kBuiltinDefinitionClassTraitsEnd;
+
+    if (FFlag::DebugLuwuRuntimeTypesLibrary)
+        result += kBuiltinDefinitionRuntimeTypesSrc;
 
     return result;
 }
