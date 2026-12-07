@@ -812,9 +812,11 @@ LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename,
 
 // Luwu bundles: lua_packbundle pops `n` values and pushes a bundle of them, as `bundle.pack` does; it raises past 1024
 // values or when the bundle library (luaopen_bundle) isn't open. lua_unpackbundle pushes the values of the bundle at
-// `idx` and returns how many, or pushes nothing and returns -1 for any other value.
+// `idx` and returns how many, or pushes nothing and returns -1 for any other value. lua_isbundle says whether the value
+// at `idx` is a bundle.
 LUA_API void lua_packbundle(lua_State* L, int n);
 LUA_API int lua_unpackbundle(lua_State* L, int idx);
+LUA_API int lua_isbundle(lua_State* L, int idx);
 
 // Luwu object notation: how objects of the class (or the object's class) at `idx` can be written as data. Returns the
 // form the constructor takes, and for LUA_CLASSDATA_POSITIONAL and LUA_CLASSDATA_TABLE pushes an array of the field names

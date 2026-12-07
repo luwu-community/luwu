@@ -172,14 +172,20 @@ struct LuwonSyntaxChecker
         if (function && function->index == kParseNameError)
             return;
 
-        if (luwonConstructorOf(call) == LuwonConstructor::None)
+        LuwonConstructor constructor = luwonConstructorOf(call);
+        if (constructor == LuwonConstructor::None)
         {
             report(call->location, kOnlyConstructorsMessage);
             return;
         }
 
-        for (AstExpr* arg : call->args)
-            checkExpr(arg);
+        // `collections.Vec.from({ ... }, Point)`: the element type can name a class the reader is given
+        for (size_t i = 0; i < call->args.size; i++)
+        {
+            bool elementType = constructor == LuwonConstructor::Collection && i == 1 && call->args.data[i]->is<AstExprGlobal>();
+            if (!elementType)
+                checkExpr(call->args.data[i]);
+        }
     }
 
     void checkIndexName(AstExprIndexName* index)
@@ -188,8 +194,12 @@ struct LuwonSyntaxChecker
         if (index->index == kParseNameError)
             return;
 
-        // `vector.create` without a call, or another member of a constructor's library
+        // `types.number` and `integer.u8`, a container's element type
         const AstExprGlobal* global = index->expr->as<AstExprGlobal>();
+        if (global && (global->name == "types" || global->name == "integer"))
+            return;
+
+        // `vector.create` without a call, or another member of a constructor's library
         if (global && (global->name == "vector" || global->name == "buffer"))
         {
             report(index->location, kOnlyConstructorsMessage);

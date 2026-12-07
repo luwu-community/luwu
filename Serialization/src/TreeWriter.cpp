@@ -1298,6 +1298,8 @@ private:
             return fail("tables nest too deeply to write");
 
         int type = lua_type(L, idx);
+        if (std::optional<bool> written = writeTypeValue(idx))
+            return *written;
         if (type == LUA_TOBJECT && lua_isopaque(L, idx))
             return fail(std::string("can't write an object of class '") + lua_getclassname(L, idx) + "' as " + syntaxName() + ": it's opaque");
         Collection collection = collectionOf(idx);
@@ -1566,6 +1568,71 @@ private:
         return true;
     }
 
+    // The names of the values of `types` and the integer modes of `integer`, by address, found the first time a value
+    // might be one
+    std::unordered_map<const void*, std::string> typeNames;
+    bool typeNamesFound = false;
+
+    void findTypeNames()
+    {
+        typeNamesFound = true;
+        for (const char* library : {"types", "integer"})
+        {
+            if (lua_getglobal(L, library) != LUA_TTABLE)
+            {
+                lua_pop(L, 1);
+                continue;
+            }
+            int table = lua_gettop(L);
+            for (int iter = 0; (iter = lua_rawiter(L, table, iter)) >= 0;)
+            {
+                int type = lua_type(L, -1);
+                // `integer.suffixes` is a bundle, not a mode
+                bool named = lua_type(L, -2) == LUA_TSTRING && (type == LUA_TLIGHTUSERDATA || (type == LUA_TOBJECT && !lua_isbundle(L, -1)));
+                if (named)
+                    typeNames.emplace(lua_topointer(L, -1), std::string(library) + "." + lua_tostring(L, -2));
+                lua_settop(L, table);
+            }
+            lua_pop(L, 1);
+        }
+    }
+
+    // Writes a type a container's elements can have, which `v.type` gives: `types.number` or `integer.u8` as written in
+    // Luwu, and a class or trait as its tag. JSON writes the same as a string. Returns nullopt for any other value.
+    std::optional<bool> writeTypeValue(int idx)
+    {
+        int type = lua_type(L, idx);
+        if (type == LUA_TCLASS)
+        {
+            int top = lua_gettop(L);
+            bool tagged = lua_getmemberaccess(L, idx, "__tag") != LUA_MEMBERMISSING && lua_getfield(L, idx, "__tag") == LUA_TSTRING;
+            if (!tagged)
+            {
+                lua_settop(L, top);
+                lua_pushstring(L, lua_getclassname(L, idx));
+            }
+            size_t length = 0;
+            const char* tag = lua_tolstring(L, -1, &length);
+            bool written = luwon ? writeTag(lua_gettop(L)) : writeString(tag, length);
+            lua_settop(L, top);
+            return written;
+        }
+
+        if (type != LUA_TLIGHTUSERDATA && type != LUA_TOBJECT)
+            return std::nullopt;
+        if (!typeNamesFound)
+            findTypeNames();
+        auto found = typeNames.find(lua_topointer(L, idx));
+        if (found == typeNames.end())
+            return std::nullopt;
+        if (luwon)
+        {
+            out += found->second;
+            return true;
+        }
+        return writeString(found->second.data(), found->second.size());
+    }
+
     // Which of `collections`' data structures the value at `idx` is, if any
     Collection collectionOf(int idx)
     {
@@ -1582,8 +1649,8 @@ private:
         return Collection::None;
     }
 
-    // Writes one of `collections`' data structures: lossy, as the plain data it holds; lossless, as JSON's
-    // `{ "$tag": "vec", "value": [...] }` or Luwon's `collections.Vec.from { ... }`
+    // Writes one of `collections`' data structures: lossy, as the plain data it holds; lossless, as the record or call
+    // Collections.h describes
     bool writeCollection(int idx, Collection collection)
     {
         const void* object = lua_topointer(L, idx);
@@ -1592,57 +1659,131 @@ private:
         bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
         if (sequence && !options.lossless)
             return writeSequence(idx);
-        if (depth() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 6))
+        if (depth() >= size_t(kJsonMaxDepth) || !lua_checkstack(L, 8))
             return fail("tables nest too deeply to write");
 
         int top = lua_gettop(L);
-        CollectionData layout = !options.lossless ? CollectionData::Plain : luwon ? CollectionData::Bundles : CollectionData::Pairs;
-        pushCollectionData(L, idx, collection, layout);
-        int data = top + 1;
-        // a list is written as an array even when it's empty
-        bool list = sequence || layout != CollectionData::Plain;
-        if (list && !luwon)
-        {
-            lua_createtable(L, 0, 1);
-            lua_pushboolean(L, 1);
-            lua_rawsetfield(L, -2, kArrayField);
-            lua_setmetatable(L, data);
-        }
-
         open.push_back(object);
-        bool written = false;
-        if (!options.lossless)
-        {
-            written = writeValue(data);
-        }
-        else if (luwon)
-        {
-            out += collectionConstructor(collection);
-            bool string = collection == Collection::Text;
-            out.push_back(string ? '(' : ' ');
-            written = writeValue(data);
-            if (string)
-                out.push_back(')');
-        }
-        else
-        {
-            out.push_back('{');
-            newline();
-            writeString("$tag", 4);
-            out += keySeparator();
-            const char* tag = collectionTag(collection);
-            writeString(tag, strlen(tag));
-            out.push_back(',');
-            newline();
-            writeString("value", 5);
-            out += keySeparator();
-            written = writeValue(data);
-            if (written)
-                closeWith('}', true);
-        }
+        bool written = !options.lossless ? writeCollectionData(idx, collection, CollectionData::Plain)
+                       : sequence        ? writeSequenceRecord(idx, collection)
+                       : luwon           ? writeCollectionCall(idx, collection)
+                                         : writeCollectionRecord(idx, collection);
         open.pop_back();
         lua_settop(L, top);
         return written;
+    }
+
+    // Writes the plain data the collection at `idx` holds. A list is written as an array even when it's empty.
+    bool writeCollectionData(int idx, Collection collection, CollectionData layout)
+    {
+        pushCollectionData(L, idx, collection, layout);
+        bool list = collection != Collection::Text && layout != CollectionData::Plain;
+        if (list)
+            markArray();
+        return writeValue(lua_gettop(L));
+    }
+
+    // Marks the table on top as an array, which JSON writes as `[]` when it's empty
+    void markArray()
+    {
+        if (luwon)
+            return;
+        lua_createtable(L, 0, 1);
+        lua_pushboolean(L, 1);
+        lua_rawsetfield(L, -2, kArrayField);
+        lua_setmetatable(L, -2);
+    }
+
+    // Luwon's `collections.Text("hé")` or `collections.OrderedMap { .("a", 1) }`
+    bool writeCollectionCall(int idx, Collection collection)
+    {
+        out += collectionConstructor(collection);
+        bool text = collection == Collection::Text;
+        out.push_back(text ? '(' : ' ');
+        if (!writeCollectionData(idx, collection, CollectionData::Bundles))
+            return false;
+        if (text)
+            out.push_back(')');
+        return true;
+    }
+
+    // Opens JSON's `{ "$tag": tag` of a collection's record
+    void openCollectionRecord(Collection collection)
+    {
+        openContainer('{');
+        beforeItem(true);
+        writeString("$tag", 4);
+        out += keySeparator();
+        const char* tag = collectionTag(collection);
+        writeString(tag, strlen(tag));
+    }
+
+    // Writes the entry `key = value` of a collection's record, with the value on top of the stack
+    bool writeRecordEntry(const char* key, bool first)
+    {
+        lua_pushstring(L, key);
+        lua_insert(L, -2);
+        int keyidx = lua_gettop(L) - 1;
+        bool written = writeEntry(keyidx, keyidx + 1, first);
+        lua_settop(L, keyidx - 1);
+        return written;
+    }
+
+    // JSON's `{ "$tag": "text", "value": "hé" }` and `{ "$tag": "orderedmap", "value": [["a", 1]] }`
+    bool writeCollectionRecord(int idx, Collection collection)
+    {
+        CommentsOff noComments{itemComments};
+        CommentsOff noRefs{itemRefs};
+        openCollectionRecord(collection);
+        pushCollectionData(L, idx, collection, CollectionData::Pairs);
+        if (collection != Collection::Text)
+            markArray();
+        if (!writeRecordEntry("value", false))
+            return false;
+        closeContainer('}', true);
+        return true;
+    }
+
+    // A Vec or VecDeque with its element type: Luwon's `collections.Vec.from({ 1, 2 }, types.number)`, or JSON's
+    // `{ "$tag": "vec", "type": "types.number", "elements": [1, 2] }`
+    bool writeSequenceRecord(int idx, Collection collection)
+    {
+        CommentsOff noComments{itemComments};
+        CommentsOff noRefs{itemRefs};
+        bool typed = pushElementType(L, idx);
+        int type = typed ? lua_gettop(L) : 0;
+        pushCollectionData(L, idx, collection, CollectionData::Plain);
+        markArray();
+        int elements = lua_gettop(L);
+
+        if (luwon)
+        {
+            out += collectionConstructor(collection);
+            out.push_back('(');
+            if (!writeValue(elements))
+                return false;
+            if (typed)
+            {
+                out += ", ";
+                if (!writeValue(type))
+                    return false;
+            }
+            out.push_back(')');
+            return true;
+        }
+
+        openCollectionRecord(collection);
+        if (typed)
+        {
+            lua_pushvalue(L, type);
+            if (!writeRecordEntry("type", false))
+                return false;
+        }
+        lua_pushvalue(L, elements);
+        if (!writeRecordEntry("elements", false))
+            return false;
+        closeContainer('}', true);
+        return true;
     }
 
     // Writes the `Vec` or `VecDeque` at `idx` as an array of its items, read through its `__len` and `at`
@@ -2106,8 +2247,7 @@ private:
             return false;
         }
         if (!afterItem.empty())
-            if (!afterItem.empty())
-                endItem();
+            endItem();
         return true;
     }
 

@@ -1954,6 +1954,11 @@ int lua_unpackbundle(lua_State* L, int idx)
     return size;
 }
 
+int lua_isbundle(lua_State* L, int idx)
+{
+    return luaR_bundlesize(index2addr(L, idx)) >= 0;
+}
+
 void lua_newobject(lua_State* L, int idx)
 {
     // a GC step can shrink the stack, so it runs before `cls` points into it

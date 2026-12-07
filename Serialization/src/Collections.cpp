@@ -183,39 +183,86 @@ void pushCollectionData(lua_State* L, int idx, Collection collection, Collection
     lua_settop(L, data);
 }
 
+bool pushElementType(lua_State* L, int idx)
+{
+    lua_getfield(L, idx, "type");
+    // with the result library open, the type is an option
+    if (lua_getpayload(L, -1) != LUA_TNONE)
+    {
+        lua_remove(L, -2);
+        return true;
+    }
+    bool typed = !lua_isnil(L, -1) && !lua_issymnone(L, -1);
+    if (!typed)
+        lua_pop(L, 1);
+    return typed;
+}
+
 bool buildCollectionFromCall(lua_State* L, Collection collection, int base, int count, std::string& problem)
 {
     if (!pushConstructor(L, collection, problem))
         return false;
     lua_insert(L, base + 1);
-    if (!callForOne(L, count, problem))
-        return false;
-    return true;
+    return callForOne(L, count, problem);
 }
 
-bool pushCollectionFromData(lua_State* L, Collection collection, int data, std::string& problem)
+bool pushCollectionFromRecord(lua_State* L, Collection collection, int record, std::string& problem)
 {
-    data = lua_absindex(L, data);
+    record = lua_absindex(L, record);
     int top = lua_gettop(L);
+    bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
+    if (sequence)
+    {
+        // `Vec.from(elements, type)`
+        lua_rawgetfield(L, record, "elements");
+        if (!lua_istable(L, -1))
+        {
+            lua_settop(L, top);
+            problem = std::string("a ") + collectionName(collection) + "'s elements are an array";
+            return false;
+        }
+        lua_rawgetfield(L, record, "type");
+        if (!pushConstructor(L, collection, problem))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        lua_insert(L, top + 1);
+        if (!callForOne(L, 2, problem))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        return true;
+    }
+
+    lua_rawgetfield(L, record, "value");
+    int data = top + 1;
     bool fits = collection == Collection::Text ? lua_type(L, data) == LUA_TSTRING : lua_istable(L, data);
     if (!fits)
     {
-        problem = collection == Collection::Text ? "a Text's value is a string"
-                  : collection == Collection::OrderedMap
-                      ? kPairsProblem
-                      : std::string("a ") + collectionName(collection) + "'s value is an array of its items";
+        lua_settop(L, top);
+        problem = collection == Collection::Text ? "a Text's value is a string" : kPairsProblem;
         return false;
     }
 
-    if (collection != Collection::OrderedMap)
+    if (collection == Collection::Text)
     {
         if (!pushConstructor(L, collection, problem))
+        {
+            lua_settop(L, top);
             return false;
-        lua_pushvalue(L, data);
-        return callForOne(L, 1, problem);
+        }
+        lua_insert(L, data);
+        if (!callForOne(L, 1, problem))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        return true;
     }
 
-    // the pairs become the bundles OrderedMap's constructor takes, in order
+    // an OrderedMap's pairs become the bundles its constructor takes, in order
     int length = lua_objlen(L, data);
     lua_createtable(L, length, 0);
     int bundles = lua_gettop(L);
@@ -247,6 +294,8 @@ bool pushCollectionFromData(lua_State* L, Collection collection, int data, std::
         lua_settop(L, top);
         return false;
     }
+    lua_replace(L, data);
+    lua_settop(L, data);
     return true;
 }
 

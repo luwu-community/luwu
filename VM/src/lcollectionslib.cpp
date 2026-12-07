@@ -2121,49 +2121,6 @@ static bool fitsset(lua_State* L, LuauObject* container, StkId args, int nargs)
            fitselement(L, luaR_storage(container), args + 1) && luaR_storage(container)->views == 0;
 }
 
-// `Vec.from(items)` and `VecDeque.from(items)`: a new container holding the values of a list or the entries of a
-// container. Luwu Integers (rfcs/integers.md): a string or a buffer gives a container of its bytes as `u8` integers, in
-// one pass.
-template<LuwuBuiltinClass Kind>
-static int containerfrom(lua_State* L)
-{
-    setclassvalue(L, L->top, builtinclass(L, Kind));
-    incr_top(L);
-    lua_call(L, 0, 1);
-    LuauObject* container = objectvalue(L->top - 1);
-
-    readyargument(L, 1);
-    const TValue* items = L->base;
-    bool iscontainer = ttisobject(items) && (objectvalue(items)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
-    if (lua_istable(L, 1) || iscontainer)
-    {
-        addback(L, container, listentries(L, container, "from", 1));
-        return 1;
-    }
-
-    size_t len = 0;
-    const char* bytes = NULL;
-    if (lua_type(L, 1) == LUA_TSTRING)
-        bytes = lua_tolstring(L, 1, &len);
-    else if (lua_isbuffer(L, 1))
-        bytes = (const char*)lua_tobuffer(L, 1, &len);
-    else
-        luaL_typeerrorL(L, 1, "table, container, string or buffer");
-
-    if (len == 0)
-        return 1;
-
-    // The first byte fixes the element type to `u8`, whose slots are bytes. A new block's entries start at slot 0.
-    TValue first;
-    luaZ_setint(&first, uint8_t(bytes[0]), IntegerMode_U8);
-    newstorage(L, container, &first);
-    LuauStorage* storage = reservestorage(L, container, uint32_t(len));
-    LUAU_ASSERT(storage->slotshift == 0 && storage->head == 0);
-    memcpy(storage->items, bytes, len);
-    storage->count = uint32_t(len);
-    return 1;
-}
-
 // Luwu Integers (rfcs/integers.md): `v:tostring()`, the bytes of a container of `u8` integers as a string
 static int bytestostring(lua_State* L, LuauObject* container)
 {
@@ -4242,6 +4199,61 @@ static int containerfront(lua_State* L, LuauObject* container)
 static int containerback(lua_State* L, LuauObject* container)
 {
     return pushentryat(L, container, countof(container));
+}
+
+// `Vec.from(items, t)` and `VecDeque.from(items, t)`: a new container holding the values of a list or the entries of a
+// container. Its element type is `t` (see `of`), or the first value's type without one. Luwu Integers (rfcs/integers.md):
+// a string or a buffer gives a container of its bytes as `u8` integers in one pass, so `t` can only be `integer.u8`.
+template<LuwuBuiltinClass Kind>
+static int containerfrom(lua_State* L)
+{
+    LuauClass* containerclass = builtinclass(L, Kind);
+    bool typed = !lua_isnoneornil(L, 2);
+    GivenType type = typed ? checkgiventype(L, 2, containerclass, "from") : GivenType{};
+
+    readyargument(L, 1);
+    const TValue* items = L->base;
+    bool iscontainer = ttisobject(items) && (objectvalue(items)->storagekind & LUAR_STORAGE_CONTAINER) != 0;
+    if (lua_istable(L, 1) || iscontainer)
+    {
+        LuauObject* container = pushnewcontainer(L, containerclass);
+        NewEntries entries = listentries(L, container, "from", 1);
+        if (typed)
+            newtypedstorage(L, container, type, uint32_t(entries.count));
+        addback(L, container, entries);
+        return 1;
+    }
+
+    size_t len = 0;
+    const char* bytes = NULL;
+    if (lua_type(L, 1) == LUA_TSTRING)
+        bytes = lua_tolstring(L, 1, &len);
+    else if (lua_isbuffer(L, 1))
+        bytes = (const char*)lua_tobuffer(L, 1, &len);
+    else
+        luaL_typeerrorL(L, 1, "table, container, string or buffer");
+
+    bool givesbytes = !typed || (type.tag == LUAR_STORAGE_INTEGER && type.elementenum == IntegerMode_U8);
+    if (!givesbytes)
+        luaL_error(L, "%s.from: a string or buffer gives u8 integers, so its type can only be integer.u8", getstr(containerclass->name));
+
+    LuauObject* container = pushnewcontainer(L, containerclass);
+    if (len == 0)
+    {
+        if (typed)
+            newtypedstorage(L, container, type, 0);
+        return 1;
+    }
+
+    // The first byte fixes the element type to `u8`, whose slots are bytes. A new block's entries start at slot 0.
+    TValue first;
+    luaZ_setint(&first, uint8_t(bytes[0]), IntegerMode_U8);
+    newstorage(L, container, &first);
+    LuauStorage* storage = reservestorage(L, container, uint32_t(len));
+    LUAU_ASSERT(storage->slotshift == 0 && storage->head == 0);
+    memcpy(storage->items, bytes, len);
+    storage->count = uint32_t(len);
+    return 1;
 }
 
 // A method of a `Kind` container that `Method` implements for both: checks `self` and runs it

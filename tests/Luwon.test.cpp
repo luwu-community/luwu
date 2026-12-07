@@ -135,8 +135,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_builds_collections_with_the_calls_loss
 
     fileResolver.source["game/data.luwon"] = R"(
 return {
-    v = collections.Vec.from { 1, 2 },
+    v = collections.Vec.from({ 1, 2 }, types.number),
     d = collections.VecDeque.from { "x" },
+    p = collections.Vec.from({}, Point),
     t = collections.Text("hé"),
     o = collections.OrderedMap {},
 }
@@ -156,7 +157,7 @@ return {
     fileResolver.luwonModules.insert("MainModule");
     const char* before = "const size = 4\n\nreturn {\n    value = ";
     const char* after = ",\n    size = size,\n}\n";
-    checkTypewriting(*this, before, "collections.Vec.from { size, size }", after);
+    checkTypewriting(*this, before, "collections.Vec.from({ size, size }, types.number)", after);
 }
 
 TEST_SUITE_END();
