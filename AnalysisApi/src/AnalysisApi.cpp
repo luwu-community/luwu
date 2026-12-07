@@ -2,16 +2,21 @@
 #include "luaanalysis.h"
 
 #include "Luau/AnalyzeResolvers.h"
+#include "Luau/AstQuery.h"
+#include "Luau/Autocomplete.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Error.h"
 #include "Luau/FileUtils.h"
 #include "Luau/Flags.h"
 #include "Luau/Frontend.h"
 #include "Luau/StringUtils.h"
+#include "Luau/ToString.h"
 
 #include "lua.h"
 
+#include <algorithm>
 #include <exception>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -32,6 +37,17 @@ struct LuaFileResolver : CliFileResolver
 
     // Each requirer's failed requires, kept across checks: a module checked once isn't traced again until it changes
     std::unordered_map<Luau::ModuleName, std::vector<ResolveFailure>> failures;
+
+    // The sources a host set in place of files on disk
+    std::unordered_map<Luau::ModuleName, std::string> sources;
+
+    std::optional<Luau::SourceCode> readSource(const Luau::ModuleName& name) override
+    {
+        auto it = sources.find(name);
+        if (it == sources.end())
+            return CliFileResolver::readSource(name);
+        return Luau::SourceCode{it->second, Luau::SourceCode::Module};
+    }
 
     std::optional<Luau::ModuleInfo> resolveModule(const Luau::ModuleInfo* context, Luau::AstExpr* node, const Luau::TypeCheckLimits& limits)
         override
@@ -109,6 +125,67 @@ struct LuaFileResolver : CliFileResolver
     }
 };
 
+// One autocomplete suggestion, with the strings luwu_Completion points into
+struct Completion
+{
+    std::string label;
+    luwu_CompletionKind kind;
+    luwu_CompletionMatch match;
+    bool deprecated;
+    std::optional<std::string> type;
+    std::optional<std::string> insertText;
+};
+
+static luwu_CompletionKind completionKind(Luau::AutocompleteEntryKind kind)
+{
+    switch (kind)
+    {
+    case Luau::AutocompleteEntryKind::Property:
+        return LUWU_COMPLETION_PROPERTY;
+    case Luau::AutocompleteEntryKind::Binding:
+        return LUWU_COMPLETION_BINDING;
+    case Luau::AutocompleteEntryKind::Keyword:
+        return LUWU_COMPLETION_KEYWORD;
+    case Luau::AutocompleteEntryKind::String:
+        return LUWU_COMPLETION_STRING;
+    case Luau::AutocompleteEntryKind::Type:
+        return LUWU_COMPLETION_TYPE;
+    case Luau::AutocompleteEntryKind::Module:
+        return LUWU_COMPLETION_MODULE;
+    case Luau::AutocompleteEntryKind::GeneratedFunction:
+        return LUWU_COMPLETION_GENERATEDFUNCTION;
+    case Luau::AutocompleteEntryKind::RequirePath:
+        return LUWU_COMPLETION_REQUIREPATH;
+    case Luau::AutocompleteEntryKind::HotComment:
+        return LUWU_COMPLETION_HOTCOMMENT;
+    }
+    return LUWU_COMPLETION_PROPERTY;
+}
+
+static luwu_CompletionMatch completionMatch(Luau::TypeCorrectKind kind)
+{
+    switch (kind)
+    {
+    case Luau::TypeCorrectKind::None:
+        return LUWU_COMPLETION_ANYTYPE;
+    case Luau::TypeCorrectKind::Correct:
+        return LUWU_COMPLETION_EXPECTEDTYPE;
+    case Luau::TypeCorrectKind::CorrectFunctionResult:
+        return LUWU_COMPLETION_EXPECTEDCALL;
+    }
+    return LUWU_COMPLETION_ANYTYPE;
+}
+
+// Suggestions matching the expected type first, then by label
+static bool completionOrder(const Completion& a, const Completion& b)
+{
+    bool aMatches = a.match != LUWU_COMPLETION_ANYTYPE;
+    bool bMatches = b.match != LUWU_COMPLETION_ANYTYPE;
+    if (aMatches != bMatches)
+        return aMatches;
+    return a.label < b.label;
+}
+
 struct luwu_Analysis
 {
     LuaFileResolver fileResolver;
@@ -121,6 +198,11 @@ struct luwu_Analysis
     std::vector<Luau::ModuleName> queued;
     std::vector<AnalyzeDiagnostic> diagnostics;
     std::string legend;
+
+    // The modules whose last check kept their types, which queries read
+    std::unordered_set<Luau::ModuleName> typedModules;
+    std::string typeAtResult;
+    std::vector<Completion> completions;
     std::string lastError;
     bool hasLastError = false;
 
@@ -263,6 +345,119 @@ struct luwu_Analysis
         }
 
         collectDiagnostics(checked);
+        return 0;
+    }
+
+    void setSource(const std::string& path, const char* source, size_t length)
+    {
+        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        if (source)
+            fileResolver.sources[name] = std::string(source, length);
+        else
+            fileResolver.sources.erase(name);
+        frontend.markDirty(name);
+    }
+
+    std::runtime_error unreadable(const Luau::ModuleName& name) const
+    {
+        return std::runtime_error(Luau::format("Can't read '%s'", fileResolver.getHumanReadableModuleName(name).c_str()));
+    }
+
+    // The checked module `name` with its types, checking it again when its last check didn't keep them
+    Luau::ModulePtr typedModule(const Luau::ModuleName& name)
+    {
+        freezeGlobals();
+        frontend.options.retainFullTypeGraphs = true;
+
+        // Frontend::check asserts that it can read the module
+        bool readable = frontend.getSourceModule(name) || fileResolver.readSource(name);
+        if (!readable)
+            throw unreadable(name);
+
+        bool hasTypes = typedModules.count(name) > 0 && !frontend.isDirty(name);
+        if (!hasTypes)
+        {
+            frontend.markDirty(name);
+            frontend.check(name);
+            typedModules.insert(name);
+        }
+
+        Luau::ModulePtr module = frontend.moduleResolver.getModule(name);
+        if (!module || !frontend.getSourceModule(name))
+            throw unreadable(name);
+        return module;
+    }
+
+    // The type of the expression, declared local or type annotation at `position`
+    static std::optional<Luau::TypeId> typeOfNodeAt(const Luau::Module& module, const Luau::SourceModule& source, Luau::Position position)
+    {
+        Luau::ExprOrLocal exprOrLocal = Luau::findExprOrLocalAtPosition(source, position);
+        if (Luau::AstLocal* local = exprOrLocal.getLocal())
+        {
+            Luau::ScopePtr scope = Luau::findScopeAtPosition(module, position);
+            return scope ? scope->lookup(local) : std::nullopt;
+        }
+
+        std::vector<Luau::AstNode*> ancestry = Luau::findAstAncestryOfPosition(source, position, /* includeTypes */ true);
+        if (ancestry.empty())
+            return std::nullopt;
+
+        Luau::AstNode* node = ancestry.back();
+        if (Luau::AstExpr* expr = node->asExpr())
+        {
+            const Luau::TypeId* type = module.astTypes.find(expr);
+            return type ? std::optional(*type) : std::nullopt;
+        }
+
+        if (Luau::AstType* annotation = node->asType())
+        {
+            const Luau::TypeId* type = module.astResolvedTypes.find(annotation);
+            return type ? std::optional(*type) : std::nullopt;
+        }
+        return std::nullopt;
+    }
+
+    const char* typeAt(const std::string& path, Luau::Position position)
+    {
+        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        Luau::ModulePtr module = typedModule(name);
+        const Luau::SourceModule& source = *frontend.getSourceModule(name);
+
+        std::optional<Luau::TypeId> type = typeOfNodeAt(*module, source, position);
+        if (!type)
+            return nullptr;
+
+        typeAtResult = Luau::toString(*type);
+        return typeAtResult.c_str();
+    }
+
+    int autocomplete(const std::string& path, Luau::Position position)
+    {
+        completions.clear();
+
+        Luau::ModuleName name = fileResolver.moduleNameForPath(path);
+        typedModule(name);
+
+        auto noStringCompletions = [](std::string, std::optional<const Luau::ExternType*>, std::optional<std::string>)
+        {
+            return std::optional<Luau::AutocompleteEntryMap>{};
+        };
+        Luau::AutocompleteResult result = Luau::autocomplete(frontend, name, position, noStringCompletions);
+
+        for (const auto& [label, entry] : result.entryMap)
+        {
+            Completion completion;
+            completion.label = label;
+            completion.kind = completionKind(entry.kind);
+            completion.match = completionMatch(entry.typeCorrect);
+            completion.deprecated = entry.deprecated;
+            if (entry.type)
+                completion.type = Luau::toString(*entry.type);
+            completion.insertText = entry.insertText;
+            completions.push_back(std::move(completion));
+        }
+
+        std::sort(completions.begin(), completions.end(), completionOrder);
         return 0;
     }
 
@@ -413,4 +608,61 @@ const char* luwu_analysis_lasterror(luwu_Analysis* analysis)
     if (!analysis->hasLastError)
         return nullptr;
     return analysis->lastError.c_str();
+}
+
+void luwu_analysis_setsource(luwu_Analysis* analysis, const char* path, const char* source, size_t length)
+{
+    guarded(
+        analysis,
+        [&]
+        {
+            analysis->setSource(path, source, length);
+            return 0;
+        }
+    );
+}
+
+const char* luwu_analysis_typeat(luwu_Analysis* analysis, const char* path, int line, int column)
+{
+    const char* result = nullptr;
+    guarded(
+        analysis,
+        [&]
+        {
+            result = analysis->typeAt(path, Luau::Position(unsigned(line), unsigned(column)));
+            return 0;
+        }
+    );
+    return result;
+}
+
+int luwu_analysis_autocomplete(luwu_Analysis* analysis, const char* path, int line, int column)
+{
+    return guarded(
+        analysis,
+        [&]
+        {
+            return analysis->autocomplete(path, Luau::Position(unsigned(line), unsigned(column)));
+        }
+    );
+}
+
+size_t luwu_analysis_completioncount(luwu_Analysis* analysis)
+{
+    return analysis->completions.size();
+}
+
+int luwu_analysis_getcompletion(luwu_Analysis* analysis, size_t index, luwu_Completion* out)
+{
+    if (index >= analysis->completions.size())
+        return 1;
+
+    const Completion& completion = analysis->completions[index];
+    out->label = completion.label.c_str();
+    out->kind = completion.kind;
+    out->match = completion.match;
+    out->deprecated = completion.deprecated;
+    out->type = completion.type ? completion.type->c_str() : nullptr;
+    out->inserttext = completion.insertText ? completion.insertText->c_str() : nullptr;
+    return 0;
 }
