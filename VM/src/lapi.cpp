@@ -1553,6 +1553,112 @@ int lua_next(lua_State* L, int idx)
     return more;
 }
 
+int lua_arraylength(lua_State* L, int idx)
+{
+    StkId t = index2addr(L, idx);
+    api_check(L, ttistable(t));
+    LuaTable* h = hvalue(t);
+
+    int length = luaH_getn(h);
+    int count = 0;
+    for (int i = 0; i < h->sizearray; i++)
+    {
+        if (ttisnil(&h->array[i]))
+            continue;
+        if (i >= length)
+            return -1;
+        count++;
+    }
+
+    // items past the array part are in the hash part, under the numbers after it
+    int sizenode = 1 << h->lsizenode;
+    for (int i = 0; i < sizenode; i++)
+    {
+        LuaNode* n = &h->node[i];
+        if (ttisnil(gval(n)))
+            continue;
+        if (!ttisnumber(gkey(n)))
+            return -1;
+        double key = nvalue(gkey(n));
+        bool item = key >= double(h->sizearray + 1) && key <= double(length) && key == double(int(key));
+        if (!item)
+            return -1;
+        count++;
+    }
+
+    return count == length ? length : -1;
+}
+
+// Reads `o` into `out` for lua_rawiterscalars and lua_rawgetiscalar
+static void readscalar(const TValue* o, lua_Scalar* out)
+{
+    out->type = ttype(o);
+    switch (ttype(o))
+    {
+    case LUA_TBOOLEAN:
+        out->boolean = bvalue(o);
+        break;
+    case LUA_TNUMBER:
+        out->number = nvalue(o);
+        break;
+    case LUA_TINTEGER:
+        out->integer = lvalue(o);
+        break;
+    case LUA_TSTRING:
+        out->string = svalue(o);
+        out->length = tsvalue(o)->len;
+        break;
+    default:
+        break;
+    }
+}
+
+int lua_rawiterscalars(lua_State* L, int idx, int iter, lua_Scalar* key, lua_Scalar* value)
+{
+    StkId t = index2addr(L, idx);
+    api_check(L, ttistable(t));
+    api_check(L, iter >= 0);
+
+    LuaTable* h = hvalue(t);
+    int sizearray = h->sizearray;
+
+    for (; unsigned(iter) < unsigned(sizearray); ++iter)
+    {
+        TValue* e = &h->array[iter];
+        if (!ttisnil(e))
+        {
+            key->type = LUA_TNUMBER;
+            key->number = double(iter + 1);
+            readscalar(e, value);
+            return iter + 1;
+        }
+    }
+
+    int sizenode = 1 << h->lsizenode;
+    for (; unsigned(iter - sizearray) < unsigned(sizenode); ++iter)
+    {
+        LuaNode* n = &h->node[iter - sizearray];
+        if (!ttisnil(gval(n)))
+        {
+            TValue k;
+            getnodekey(L, &k, n);
+            readscalar(&k, key);
+            readscalar(gval(n), value);
+            return iter + 1;
+        }
+    }
+
+    return -1;
+}
+
+int lua_rawgetiscalar(lua_State* L, int idx, int n, lua_Scalar* value)
+{
+    StkId t = index2addr(L, idx);
+    api_check(L, ttistable(t));
+    readscalar(luaH_getnum(hvalue(t), n), value);
+    return value->type;
+}
+
 int lua_rawiter(lua_State* L, int idx, int iter)
 {
     luaC_threadbarrier(L);

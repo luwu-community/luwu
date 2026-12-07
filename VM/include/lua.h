@@ -387,6 +387,26 @@ LUA_API l_noret lua_error(lua_State* L);
 
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
+// Luwu Serialization (rfcs/serialization.md): a value read from a table without pushing it. `type` is its LUA_T* type,
+// and a boolean, number, integer or string also gives its value. A string's bytes stay valid while the table holds it.
+typedef struct lua_Scalar
+{
+    int type;
+    int boolean;
+    double number;
+    int64_t integer;
+    const char* string;
+    size_t length;
+} lua_Scalar;
+// Luwu Serialization (rfcs/serialization.md): lua_rawiter that reads the key and the value into `key` and `value` instead of
+// pushing them. `lua_rawiter(L, idx, iter - 1)` pushes the entry it returned `iter` for.
+LUA_API int lua_rawiterscalars(lua_State* L, int idx, int iter, lua_Scalar* key, lua_Scalar* value);
+// Luwu Serialization (rfcs/serialization.md): reads `t[n]` of the table at `idx` into `value` without pushing it, and returns
+// its type. Raw: metatables aren't consulted.
+LUA_API int lua_rawgetiscalar(lua_State* L, int idx, int n, lua_Scalar* value);
+// Luwu Serialization (rfcs/serialization.md): `n` when the keys of the table at `idx` are exactly 1 to `n`, so it's an
+// array with no holes, and -1 otherwise. An empty table gives 0. Raw: metatables aren't consulted.
+LUA_API int lua_arraylength(lua_State* L, int idx);
 
 LUA_API void lua_concat(lua_State* L, int n);
 

@@ -118,6 +118,7 @@ public:
 
         lua_unref(L, optionsRef);
         lua_unref(L, writerRef);
+        lua_unref(L, keyAnchorRef);
         for (int ref : upvalueRefs)
             lua_unref(L, ref);
     }
@@ -1447,17 +1448,7 @@ private:
             return marked && isEmpty(idx);
         }
 
-        int count = 0;
-        for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
-        {
-            bool item = lua_type(L, -2) == LUA_TNUMBER && lua_tonumber(L, -2) >= 1 && lua_tonumber(L, -2) <= length &&
-                        lua_tonumber(L, -2) == double(int(lua_tonumber(L, -2)));
-            lua_pop(L, 2);
-            if (!item)
-                return false;
-            count++;
-        }
-        return count == length;
+        return lua_arraylength(L, idx) == length;
     }
 
     bool isEmpty(int idx)
@@ -1653,6 +1644,15 @@ private:
                     return false;
             }
 
+            // a scalar is written as it's read, and anything else from the stack
+            lua_Scalar value;
+            if (lua_rawgetiscalar(L, idx, i, &value) != LUA_TNIL && writeScalar(value))
+            {
+                if (!afterItem.empty())
+                    endItem();
+                continue;
+            }
+
             lua_rawgeti(L, idx, i);
             bool written = writeValue(lua_gettop(L));
             lua_pop(L, 1);
@@ -1661,11 +1661,32 @@ private:
                 problemPath = "[" + std::to_string(i) + "]" + problemPath;
                 return false;
             }
-            endItem();
+            if (!afterItem.empty())
+                endItem();
         }
 
         closeWith(']', length > 0);
         return true;
+    }
+
+    // Writes a boolean, number or string read with lua_rawgetiscalar or lua_rawiterscalars, and returns false with nothing
+    // written for any other value, which is written from the stack
+    bool writeScalar(const lua_Scalar& value)
+    {
+        switch (value.type)
+        {
+        case LUA_TBOOLEAN:
+            out += value.boolean ? "true" : "false";
+            return true;
+        case LUA_TNUMBER:
+            writeNumber(value.number);
+            return true;
+        case LUA_TSTRING:
+            writeString(value.string, value.length);
+            return true;
+        default:
+            return false;
+        }
     }
 
     void closeWith(char bracket, bool hadItems)
@@ -1688,9 +1709,7 @@ private:
         int type = lua_type(L, idx);
         if (type == LUA_TSTRING)
         {
-            size_t length = 0;
-            const char* text = lua_tolstring(L, idx, &length);
-            writeString(text, length);
+            writeCachedKey(idx);
         }
         else if (type == LUA_TNUMBER)
         {
@@ -1707,6 +1726,71 @@ private:
         return true;
     }
 
+    // A string key's written text, by the string. A data's keys repeat from item to item, so each is escaped once.
+    struct KeyText
+    {
+        const void* key = nullptr;
+        std::string text;
+    };
+    static constexpr size_t kKeyCacheSize = 256;
+    std::vector<KeyText> keyCache;
+    // The table holding the cached keys, so a key isn't collected and its address reused while it's cached
+    int keyAnchorRef = LUA_NOREF;
+
+    // Writes the string key `key` of the entry `iter` of the table at `table` with its colon. A miss pushes the entry, so
+    // the anchor table can hold the key.
+    void writeKeyText(const lua_Scalar& key, int table, int iter)
+    {
+        if (keyCache.empty())
+            keyCache.resize(kKeyCacheSize);
+        KeyText& slot = keyCache[(reinterpret_cast<uintptr_t>(key.string) >> 4) % kKeyCacheSize];
+        if (slot.key != key.string)
+        {
+            lua_rawiter(L, table, iter - 1);
+            writeCachedKey(lua_gettop(L) - 1);
+            lua_pop(L, 2);
+        }
+        else
+        {
+            out += slot.text;
+        }
+        out += options.pretty ? ": " : ":";
+    }
+
+    void writeCachedKey(int idx)
+    {
+        const void* key = lua_tostring(L, idx);
+        if (keyCache.empty())
+            keyCache.resize(kKeyCacheSize);
+        KeyText& slot = keyCache[(reinterpret_cast<uintptr_t>(key) >> 4) % kKeyCacheSize];
+        if (slot.key == key)
+        {
+            out += slot.text;
+            return;
+        }
+
+        size_t start = out.size();
+        size_t length = 0;
+        const char* text = lua_tolstring(L, idx, &length);
+        writeString(text, length);
+        if (length > 64)
+            return;
+
+        if (keyAnchorRef == LUA_NOREF)
+        {
+            lua_newtable(L);
+            keyAnchorRef = lua_ref(L, -1);
+            lua_pop(L, 1);
+        }
+        lua_getref(L, keyAnchorRef);
+        lua_pushvalue(L, idx);
+        lua_pushboolean(L, 1);
+        lua_rawset(L, -3);
+        lua_pop(L, 1);
+        slot.key = key;
+        slot.text.assign(out, start, std::string::npos);
+    }
+
     // `.key` or `["key"]` for an error's path
     std::string describeKey(int idx)
     {
@@ -1720,17 +1804,19 @@ private:
     bool writeEntry(int keyidx, int valueidx, bool first)
     {
         beforeItem(first);
-        if (!writeCommentsAbove(keyidx))
+        if (itemComments != 0 && !writeCommentsAbove(keyidx))
             return false;
 
-        if (!writeKey(keyidx) || !(writeConstRef(keyidx, valueidx) || writeValue(valueidx)))
+        if (!writeKey(keyidx) || !((itemRefs != 0 && writeConstRef(keyidx, valueidx)) || writeValue(valueidx)))
         {
             int top = lua_gettop(L);
             problemPath = describeKey(keyidx) + problemPath;
             lua_settop(L, top);
             return false;
         }
-        endItem();
+        if (!afterItem.empty())
+            if (!afterItem.empty())
+                endItem();
         return true;
     }
 
@@ -1746,8 +1832,23 @@ private:
         }
         else
         {
-            for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+            // An entry with a string key and a scalar value is written as it's read, and any other from the stack
+            lua_Scalar key;
+            lua_Scalar value;
+            for (int iter = 0; (iter = lua_rawiterscalars(L, idx, iter, &key, &value)) >= 0;)
             {
+                bool direct = itemComments == 0 && key.type == LUA_TSTRING &&
+                              (value.type == LUA_TBOOLEAN || value.type == LUA_TNUMBER || value.type == LUA_TSTRING);
+                if (direct)
+                {
+                    beforeItem(first);
+                    writeKeyText(key, idx, iter);
+                    writeScalar(value);
+                    first = false;
+                    continue;
+                }
+
+                lua_rawiter(L, idx, iter - 1);
                 int top = lua_gettop(L);
                 bool written = writeEntry(top - 1, top, first);
                 lua_settop(L, top - 2);
