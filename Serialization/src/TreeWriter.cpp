@@ -87,6 +87,7 @@ static const char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvw
 
 class TreeWriter;
 
+
 // The native data of a `serialization.TreeWriter` object: the writer a class's `Fmt.serialize` writes into, or null once
 // the encode that made it has ended
 struct TreeWriterData
@@ -624,15 +625,16 @@ private:
         int top = lua_gettop(L);
         if (type == LUA_TTABLE)
         {
-            for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+            // only tables and objects can be shared, so only they are pushed
+            lua_Scalar key;
+            lua_Scalar value;
+            for (int iter = 0; (iter = lua_rawiterscalars(L, idx, iter, &key, &value)) >= 0;)
             {
-                int valueType = lua_type(L, -1);
-                if (valueType == LUA_TTABLE || valueType == LUA_TOBJECT)
-                {
-                    size_t length = 0;
-                    const char* key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : "";
-                    countReferences(lua_gettop(L), std::string_view(key, length), level + 1, reached, order);
-                }
+                if (value.type != LUA_TTABLE && value.type != LUA_TOBJECT)
+                    continue;
+                lua_rawiter(L, idx, iter - 1);
+                std::string_view hint = key.type == LUA_TSTRING ? std::string_view(key.string, key.length) : std::string_view();
+                countReferences(lua_gettop(L), hint, level + 1, reached, order);
                 lua_settop(L, top);
             }
             return;
@@ -962,22 +964,45 @@ private:
             return;
         }
 
-        std::string lines = "{\n";
+        // `{\n`, then each item one level in with its comma and comment and `\n`, then `}` at the table's indentation. The
+        // items are moved into place from the last, since each moves right.
+        size_t indent = (depth + 1) * kLuwonIndentWidth;
+        size_t oldSize = out.size();
+        size_t newSize = layout.start + 2 + depth * kLuwonIndentWidth + 1;
         for (size_t i = layout.firstItem; i < luwonItems.size(); i++)
         {
-            size_t start = luwonItems[i].start;
-            size_t end = i + 1 < luwonItems.size() ? luwonItems[i + 1].start - 2 : out.size();
-            lines.append((depth + 1) * kLuwonIndentWidth, ' ');
-            lines.append(out, start, end - start);
-            lines += ",";
-            if (!luwonItems[i].after.empty())
-                lines += " " + luwonItems[i].after;
-            lines += "\n";
+            size_t end = i + 1 < luwonItems.size() ? luwonItems[i + 1].start - 2 : oldSize;
+            size_t after = luwonItems[i].after.empty() ? 0 : luwonItems[i].after.size() + 1;
+            newSize += indent + (end - luwonItems[i].start) + 1 + after + 1;
         }
-        lines.append(depth * kLuwonIndentWidth, ' ');
-        lines.push_back('}');
 
-        out.replace(layout.start, std::string::npos, lines);
+        out.resize(newSize);
+        char* text = out.data();
+        size_t at = newSize;
+        text[--at] = '}';
+        at -= depth * kLuwonIndentWidth;
+        memset(text + at, ' ', depth * kLuwonIndentWidth);
+        for (size_t i = luwonItems.size(); i-- > layout.firstItem;)
+        {
+            size_t start = luwonItems[i].start;
+            size_t end = i + 1 < luwonItems.size() ? luwonItems[i + 1].start - 2 : oldSize;
+            text[--at] = '\n';
+            const std::string& comment = luwonItems[i].after;
+            if (!comment.empty())
+            {
+                at -= comment.size();
+                memcpy(text + at, comment.data(), comment.size());
+                text[--at] = ' ';
+            }
+            text[--at] = ',';
+            at -= end - start;
+            memmove(text + at, text + start, end - start);
+            at -= indent;
+            memset(text + at, ' ', indent);
+        }
+        LUAU_ASSERT(at == layout.start + 2);
+        text[layout.start] = '{';
+        text[layout.start + 1] = '\n';
         luwonItems.resize(layout.firstItem);
         if (!layouts.empty())
             layouts.back().multiline = true;
@@ -1703,15 +1728,13 @@ private:
     // Writes the key at `idx` with its colon (JSON) or `=` (Luwon), or fails for a key the format can't hold
     bool writeKey(int idx)
     {
+        int type = lua_type(L, idx);
+        if (type == LUA_TSTRING)
+            return writeCachedKey(idx);
         if (luwon)
             return writeLuwonKey(idx);
 
-        int type = lua_type(L, idx);
-        if (type == LUA_TSTRING)
-        {
-            writeCachedKey(idx);
-        }
-        else if (type == LUA_TNUMBER)
+        if (type == LUA_TNUMBER)
         {
             // writeNumber writes an infinity as `null`, so the keys 1 / 0 and -1 / 0 would both be "null"
             double key = lua_tonumber(L, idx);
@@ -1726,8 +1749,13 @@ private:
             return fail(std::string("JSON keys are strings, so a ") + lua_typename(L, type) + " key can't be written");
         }
 
-        out += options.pretty ? ": " : ":";
+        out += keySeparator();
         return true;
+    }
+
+    const char* keySeparator() const
+    {
+        return luwon ? " = " : options.pretty ? ": " : ":";
     }
 
     // A string key's written text, by the string. A data's keys repeat from item to item, so each is escaped once.
@@ -1758,10 +1786,10 @@ private:
         {
             out += slot.text;
         }
-        out += options.pretty ? ": " : ":";
     }
 
-    void writeCachedKey(int idx)
+    // Writes the string key at `idx` with what follows it: `"name":` in JSON, and `name = ` or `["not a name"] = ` in Luwon
+    bool writeCachedKey(int idx)
     {
         const void* key = lua_tostring(L, idx);
         if (keyCache.empty())
@@ -1770,15 +1798,24 @@ private:
         if (slot.key == key)
         {
             out += slot.text;
-            return;
+            return true;
         }
 
         size_t start = out.size();
         size_t length = 0;
         const char* text = lua_tolstring(L, idx, &length);
-        writeString(text, length);
+        if (luwon)
+        {
+            if (!writeLuwonKey(idx))
+                return false;
+        }
+        else
+        {
+            writeString(text, length);
+            out += keySeparator();
+        }
         if (length > 64)
-            return;
+            return true;
 
         if (keyAnchorRef == LUA_NOREF)
         {
@@ -1793,6 +1830,7 @@ private:
         lua_pop(L, 1);
         slot.key = key;
         slot.text.assign(out, start, std::string::npos);
+        return true;
     }
 
     // `.key` or `["key"]` for an error's path
@@ -1997,10 +2035,10 @@ private:
     {
         int rank;
         double number;
-        // a string key's bytes, which the stack or the key table keeps alive
+        // a string key's bytes, which the table holds while the keys are sorted
         std::string_view text;
         bool boolean;
-        // the key's stack slot, or its position in the key table
+        // the entry's position in the table, for lua_rawiter
         int position;
 
         bool operator<(const LuwonKey& other) const
@@ -2011,7 +2049,7 @@ private:
                 return number < other.number;
             if (rank == 1)
                 return text < other.text;
-            return !boolean && other.boolean;
+            return rank == 2 && !boolean && other.boolean;
         }
     };
 
@@ -2019,61 +2057,26 @@ private:
     // tables' buffers in place while deeper ones are added.
     std::deque<std::vector<LuwonKey>> keyBuffers;
 
-    // How many keys of a table are sorted with them and their values on the stack. A table with more keeps its keys in a
-    // table instead.
-    static constexpr int kSortedOnStack = 64;
-
-    // Moves the keys kept on the stack above `top`, and the key on top of the stack after them, into a new table at
-    // `top + 1`, dropping their values, and points `keys` at their positions in it. Returns the table's stack index.
-    int moveKeysToTable(int top, std::vector<LuwonKey>& keys)
+    // The sort key of an entry's key: numbers, then strings, then booleans, then anything else, which writing reports
+    static LuwonKey sortKey(const lua_Scalar& key, int position)
     {
-        int current = lua_gettop(L);
-        lua_createtable(L, int(keys.size()) * 2, 0);
-        int keytable = lua_gettop(L);
-        for (size_t i = 0; i < keys.size(); i++)
+        LuwonKey sorted{3, 0.0, {}, false, position};
+        if (key.type == LUA_TNUMBER)
         {
-            lua_pushvalue(L, keys[i].position);
-            lua_rawseti(L, keytable, int(i) + 1);
-            keys[i].position = int(i) + 1;
+            sorted.rank = 0;
+            sorted.number = key.number;
         }
-        lua_pushvalue(L, current);
-        lua_rawseti(L, keytable, int(keys.size()) + 1);
-        lua_replace(L, top + 1);
-        lua_settop(L, top + 1);
-        return top + 1;
-    }
-
-    // Whether the key at `idx` is one of the positional items, 1 to `length`
-    bool isPositionalKey(int idx, int length)
-    {
-        if (lua_type(L, idx) != LUA_TNUMBER)
-            return false;
-        double number = lua_tonumber(L, idx);
-        return number >= 1 && number <= length && number == double(int(number));
-    }
-
-    // The sort key of the table key at `idx`, kept at `position`
-    LuwonKey keyAt(int idx, int position)
-    {
-        int type = lua_type(L, idx);
-        LuwonKey key{2, 0.0, {}, false, position};
-        if (type == LUA_TNUMBER)
+        else if (key.type == LUA_TSTRING)
         {
-            key.rank = 0;
-            key.number = lua_tonumber(L, idx);
+            sorted.rank = 1;
+            sorted.text = std::string_view(key.string, key.length);
         }
-        else if (type == LUA_TSTRING)
+        else if (key.type == LUA_TBOOLEAN)
         {
-            size_t keyLength = 0;
-            const char* text = lua_tolstring(L, idx, &keyLength);
-            key.rank = 1;
-            key.text = std::string_view(text, keyLength);
+            sorted.rank = 2;
+            sorted.boolean = key.boolean != 0;
         }
-        else if (type == LUA_TBOOLEAN)
-        {
-            key.boolean = lua_toboolean(L, idx);
-        }
-        return key;
+        return sorted;
     }
 
     // A Luwon table: its positional items from 1 up to the first absent one, then its other entries in key order
@@ -2094,11 +2097,16 @@ private:
         openContainer('{');
         int top = lua_gettop(L);
         int length = 0;
+        lua_Scalar item;
         for (;; length++)
         {
-            if (lua_rawgeti(L, idx, length + 1) == LUA_TNIL)
+            if (lua_rawgetiscalar(L, idx, length + 1, &item) == LUA_TNIL)
                 break;
             beforeItem(length == 0);
+            if (itemComments == 0 && itemRefs == 0 && writeScalar(item))
+                continue;
+
+            lua_rawgeti(L, idx, length + 1);
             if (itemComments != 0)
             {
                 lua_pushinteger(L, length + 1);
@@ -2124,63 +2132,51 @@ private:
         }
         lua_settop(L, top);
 
-        // The other keys are sorted. A table with a few of them keeps them and their values on the stack, and a bigger one
-        // keeps its keys in a table.
+        // The other keys are sorted. Each is entry `position` of the table, read again as it's written: a class's serialize
+        // can change the table while its values are written, and the writer holds none of its strings across that.
         size_t level = open.size();
         if (keyBuffers.size() < level)
             keyBuffers.resize(level);
         std::vector<LuwonKey>& keys = keyBuffers[level - 1];
         keys.clear();
-        bool onStack = true;
-        int keytable = 0;
-        for (int iter = 0; (iter = lua_rawiter(L, idx, iter)) >= 0;)
+        lua_Scalar key;
+        lua_Scalar value;
+        for (int iter = 0; (iter = lua_rawiterscalars(L, idx, iter, &key, &value)) >= 0;)
         {
-            if (isPositionalKey(-2, length))
-            {
-                lua_pop(L, 2);
-                continue;
-            }
-
-            if (onStack && keys.size() < size_t(kSortedOnStack) && lua_checkstack(L, 4))
-            {
-                keys.push_back(keyAt(lua_gettop(L) - 1, lua_gettop(L) - 1));
-                continue;
-            }
-
-            // the value is read again from the table; its key goes in the key table
-            lua_pop(L, 1);
-            if (onStack)
-                keytable = moveKeysToTable(top, keys);
-            else
-                lua_rawseti(L, keytable, int(keys.size()) + 1);
-            onStack = false;
-            lua_rawgeti(L, keytable, int(keys.size()) + 1);
-            keys.push_back(keyAt(lua_gettop(L), int(keys.size()) + 1));
-            lua_pop(L, 1);
+            bool positional = key.type == LUA_TNUMBER && key.number >= 1 && key.number <= length && key.number == double(int(key.number));
+            if (!positional)
+                keys.push_back(sortKey(key, iter));
         }
         std::stable_sort(keys.begin(), keys.end());
 
-        int sortedTop = lua_gettop(L);
         bool first = length == 0;
-        for (const LuwonKey& key : keys)
+        for (const LuwonKey& sorted : keys)
         {
-            bool written = false;
-            if (onStack)
+            int iter = sorted.position;
+            if (lua_rawiterscalars(L, idx, iter - 1, &key, &value) != iter)
             {
-                written = writeEntry(key.position, key.position + 1, first);
+                open.pop_back();
+                return fail("the table changed while it was written");
             }
-            else
+
+            bool direct = itemComments == 0 && itemRefs == 0 && key.type == LUA_TSTRING &&
+                          (value.type == LUA_TBOOLEAN || value.type == LUA_TNUMBER || value.type == LUA_TSTRING);
+            if (direct)
             {
-                lua_rawgeti(L, keytable, key.position);
-                lua_pushvalue(L, -1);
-                lua_rawget(L, idx);
-                written = writeEntry(sortedTop + 1, sortedTop + 2, first);
+                beforeItem(first);
+                writeKeyText(key, idx, iter);
+                writeScalar(value);
+                first = false;
+                continue;
             }
-            lua_settop(L, sortedTop);
+
+            lua_rawiter(L, idx, iter - 1);
+            int entry = lua_gettop(L);
+            bool written = writeEntry(entry - 1, entry, first);
+            lua_settop(L, top);
             if (!written)
             {
                 open.pop_back();
-                lua_settop(L, top);
                 return false;
             }
             first = false;
