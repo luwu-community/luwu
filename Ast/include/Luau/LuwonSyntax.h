@@ -38,17 +38,23 @@ struct LuwonBuiltinClass
 // The builtin classes the enabled features provide.
 std::vector<LuwonBuiltinClass> luwonBuiltinClasses();
 
-// A data structure of the `collections` library that a data file builds by calling `constructor`:
-// `collections.Vec.from({ 1, 2 }, types.number)`, `collections.OrderedMap { .("a", 1) }` or `collections.Text("hé")`
+// A way a data file builds a data structure of the `collections` library, as Luwu code does: `collections.Vec(1, 2)`,
+// `collections.Vec.from { 1, 2 }`, `collections.Vec.of(types.string)`, `collections.OrderedMap { .("a", 1) }` or
+// `collections.Text("hé")`
 struct LuwonCollection
 {
     // the class's name in `collections`, like "Vec"
     const char* name;
     // the call's name as the file writes it, like "collections.Vec.from"
     const char* constructor;
+    // the argument that names the element type, from 0, or -1
+    int typeArgument;
 };
 
 const std::vector<LuwonCollection>& luwonCollections();
+
+// The collection constructor `call` calls, or null
+const LuwonCollection* luwonCollectionOf(const AstExprCall* call);
 
 LuwonConstructor luwonConstructorOf(const AstExprCall* call);
 

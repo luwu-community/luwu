@@ -564,6 +564,8 @@ public:
 
         for (const DecodeCandidate& candidate : candidates)
             releaseCandidate(L, candidate);
+        for (const auto& [name, ref] : traits)
+            lua_unref(L, ref);
         lua_unref(L, optionsRef);
         lua_unref(L, cursorClassRef);
         lua_unref(L, errorRef);
@@ -583,10 +585,12 @@ public:
         {
             lua_rawgeti(L, classes, i);
             int cls = lua_gettop(L);
-            bool valid = lua_isclass(L, cls) && !lua_istrait(L, cls);
-            if (!valid)
-                return fail("options.classes holds a " + std::string(lua_typename(L, lua_type(L, cls))) + " where a class goes");
-            if (!add(cls))
+            if (!lua_isclass(L, cls))
+                return fail("options.classes holds a " + std::string(lua_typename(L, lua_type(L, cls))) + " where a class or trait goes");
+            // a trait builds nothing, but a container's element type can name it
+            if (lua_istrait(L, cls))
+                traits.emplace_back(lua_getclassname(L, cls), lua_ref(L, cls));
+            else if (!add(cls))
                 return false;
             lua_settop(L, cls - 1);
         }
@@ -628,7 +632,7 @@ public:
 
     bool empty() const
     {
-        return candidates.empty();
+        return candidates.empty() && traits.empty();
     }
 
     // Whether a class runs code of its own while it's recognized or built: a `detect` or a `deserialize`
@@ -708,6 +712,17 @@ public:
                 return &candidate;
         }
         return nullptr;
+    }
+
+    // The reference to the trait in options.classes called `name`, or LUA_NOREF
+    int findTrait(std::string_view name) const
+    {
+        for (const auto& [traitName, ref] : traits)
+        {
+            if (traitName == name)
+                return ref;
+        }
+        return LUA_NOREF;
     }
 
     // The class a lossless encode names `tag`: its `__tag`, or its name when it has none
@@ -808,6 +823,8 @@ private:
     int cursorRef = LUA_NOREF;
     CursorData* cursorData = nullptr;
     std::vector<DecodeCandidate> candidates;
+    // the traits in options.classes by name, which only a container's element type reads
+    std::vector<std::pair<std::string, int>> traits;
 
     bool fail(std::string message)
     {

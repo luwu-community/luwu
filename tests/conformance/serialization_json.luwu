@@ -404,7 +404,7 @@ class Coin implements serialization.Json
 end
 assert(Json.decode('{"amount": 5}', { classes = { Coin } }).amount == 5)
 
-expectfail("not a class", "options.classes holds a number where a class goes", Json.decode, "1", { classes = { 1 } })
+expectfail("not a class", "options.classes holds a number where a class or trait goes", Json.decode, "1", { classes = { 1 } })
 
 -- a class's Json.deserialize reads its value through the cursor; Cls:Json:decode decodes text whose top value is one
 class Money(public const cents: number) implements serialization.Json

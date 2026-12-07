@@ -63,12 +63,6 @@ bool pushConstructor(lua_State* L, Collection collection, std::string& problem)
         return false;
     }
 
-    bool sequence = collection == Collection::Vec || collection == Collection::VecDeque;
-    if (sequence)
-    {
-        lua_getfield(L, -1, "from");
-        lua_remove(L, -2);
-    }
     return true;
 }
 
@@ -84,6 +78,17 @@ const char* collectionTag(Collection collection)
 {
     const CollectionNames* names = namesOf(collection);
     return names ? names->tag : "";
+}
+
+// The collection whose class is called `name` in `collections`, or None
+Collection collectionNamed(std::string_view name)
+{
+    for (const CollectionNames& names : kCollections)
+    {
+        if (name == names.name)
+            return names.collection;
+    }
+    return Collection::None;
 }
 
 const char* collectionConstructor(Collection collection)
@@ -108,10 +113,10 @@ Collection collectionTagged(std::string_view tag)
 
 Collection collectionCalled(std::string_view name)
 {
-    for (const CollectionNames& names : kCollections)
+    for (const LuwonCollection& written : luwonCollections())
     {
-        if (name == collectionConstructor(names.collection))
-            return names.collection;
+        if (name == written.constructor)
+            return collectionNamed(written.name);
     }
     return Collection::None;
 }
@@ -198,10 +203,36 @@ bool pushElementType(lua_State* L, int idx)
     return typed;
 }
 
-bool buildCollectionFromCall(lua_State* L, Collection collection, int base, int count, std::string& problem)
+bool elementTypeImplied(lua_State* L, int idx, int type)
 {
+    idx = lua_absindex(L, idx);
+    type = lua_absindex(L, type);
+    int top = lua_gettop(L);
+    // `collections.Vec(first).type`
+    pushCollectionClass(L, Collection::Vec);
+    lua_getfield(L, idx, "at");
+    lua_pushvalue(L, idx);
+    lua_pushinteger(L, 1);
+    lua_call(L, 2, 1);
+    bool implied = lua_pcall(L, 1, 1, 0) == LUA_OK && pushElementType(L, -1) && lua_rawequal(L, -1, type);
+    lua_settop(L, top);
+    return implied;
+}
+
+bool buildCollectionFromCall(lua_State* L, std::string_view name, int base, int count, std::string& problem)
+{
+    // `collections.Vec.of` is `of` read off `collections.Vec`
+    std::string_view path = name.substr(strlen("collections."));
+    size_t dot = path.find('.');
+    Collection collection = collectionNamed(path.substr(0, dot));
     if (!pushConstructor(L, collection, problem))
         return false;
+    if (dot != std::string_view::npos)
+    {
+        std::string member(path.substr(dot + 1));
+        lua_getfield(L, -1, member.c_str());
+        lua_remove(L, -2);
+    }
     lua_insert(L, base + 1);
     return callForOne(L, count, problem);
 }
@@ -227,6 +258,8 @@ bool pushCollectionFromRecord(lua_State* L, Collection collection, int record, s
             lua_settop(L, top);
             return false;
         }
+        lua_getfield(L, -1, "from");
+        lua_remove(L, -2);
         lua_insert(L, top + 1);
         if (!callForOne(L, 2, problem))
         {

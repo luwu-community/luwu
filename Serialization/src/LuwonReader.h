@@ -1373,8 +1373,9 @@ private:
                 if (callFollows && written == collection.constructor)
                     return readSuffixes(readCall(written, start));
             }
-            fail(start, "'" + written + "' isn't a collection a data file can build; write 'collections.Vec.from(...)', "
-                        "'collections.VecDeque.from(...)', 'collections.OrderedMap { ... }' or 'collections.Text(\"...\")'");
+            fail(start, "'" + written + "' isn't a collection a data file can build; write 'collections.Vec(...)', "
+                        "'collections.Vec.from(...)', 'collections.Vec.of(...)', the same for VecDeque, 'collections.OrderedMap { ... }' "
+                        "or 'collections.Text(\"...\")'");
         }
         if (library == "buffer" && function == "fromstring" && calls)
             return readBufferFromString(start);

@@ -877,8 +877,8 @@ export type FieldConfig = {
 }
 
 export type JsonRead = {
-    --- The classes the decode builds from the maps they recognize
-    classes: { read class }?,
+    --- The classes the decode builds from the maps they recognize, and the traits a container's element type can name
+    classes: { read class | trait }?,
 }
 
 export type LuwonWrite = {
@@ -890,8 +890,9 @@ export type LuwonWrite = {
 }
 
 export type LuwonRead = {
-    --- The classes the decode builds from the calls that name their tags, and from the maps they recognize
-    classes: { read class }?,
+    --- The classes the decode builds from the calls that name their tags and from the maps they recognize, and the traits a
+    --- container's element type can name
+    classes: { read class | trait }?,
 }
 
 --- The comments on an item of a table: the lines right above it, and the comment after it on its last line. Each keeps the

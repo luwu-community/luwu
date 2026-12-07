@@ -1744,8 +1744,9 @@ private:
         return true;
     }
 
-    // A Vec or VecDeque with its element type: Luwon's `collections.Vec.from({ 1, 2 }, types.number)`, or JSON's
-    // `{ "$tag": "vec", "type": "types.number", "elements": [1, 2] }`
+    // A Vec or VecDeque as Luwon's `collections.Vec.from { 1, 2 }` or JSON's `{ "$tag": "vec", "elements": [1, 2] }`.
+    // The element type is written only when the first element doesn't give it: `collections.Vec.from({ 1 }, integer.u8)`,
+    // `collections.Vec.of(types.string)` when it's empty, and `collections.Vec()` without one.
     bool writeSequenceRecord(int idx, Collection collection)
     {
         CommentsOff noComments{itemComments};
@@ -1755,25 +1756,36 @@ private:
         pushCollectionData(L, idx, collection, CollectionData::Plain);
         markArray();
         int elements = lua_gettop(L);
+        bool empty = lua_objlen(L, elements) == 0;
+        bool writesType = typed && (empty || !elementTypeImplied(L, idx, type));
 
         if (luwon)
         {
-            out += collectionConstructor(collection);
-            out.push_back('(');
+            std::string name = std::string("collections.") + collectionName(collection);
+            if (empty)
+            {
+                out += name + (writesType ? ".of(" : "(");
+                if (writesType && !writeValue(type))
+                    return false;
+                out.push_back(')');
+                return true;
+            }
+
+            out += name + (writesType ? ".from(" : ".from ");
             if (!writeValue(elements))
                 return false;
-            if (typed)
+            if (writesType)
             {
                 out += ", ";
                 if (!writeValue(type))
                     return false;
+                out.push_back(')');
             }
-            out.push_back(')');
             return true;
         }
 
         openCollectionRecord(collection);
-        if (typed)
+        if (writesType)
         {
             lua_pushvalue(L, type);
             if (!writeRecordEntry("type", false))

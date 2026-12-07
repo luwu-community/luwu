@@ -946,6 +946,12 @@ private:
         const DecodeCandidate* candidate = recognizer ? recognizer->findClass(tag) : nullptr;
         if (!candidate && recognizer)
             candidate = recognizer->findByName(written);
+        int trait = recognizer && !candidate ? recognizer->findTrait(written) : LUA_NOREF;
+        if (trait != LUA_NOREF)
+        {
+            lua_getref(L, trait);
+            return true;
+        }
         if (!candidate)
         {
             problem = "Unknown name '" + written + "': a data file can only use consts declared above and the classes the decode was given";
@@ -970,7 +976,7 @@ private:
         if (collection != Collection::None)
         {
             std::string problem;
-            if (!buildCollectionFromCall(L, collection, base, count, problem))
+            if (!buildCollectionFromCall(L, name, base, count, problem))
                 return failAt(at, problem);
             return true;
         }
