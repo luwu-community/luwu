@@ -95,3 +95,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeTypesLibrary)
 // the `types` library's checker functions (`types.check`, `types.parse`, `types.analyze`) later. In progress, so a
 // Debug flag. Off, `luwu_analysis_new` gives NULL.
 LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeAnalysis)
+
+// Luwu Serialization (rfcs/serialization.md): the `serialization` library (`Codec`, `serialization.Json`) and its
+// builtin definitions. A prototype whose API can still change. Needs LuwuClasses and LuwuTraits.
+LUAU_FASTFLAGVARIABLE(DebugLuwuSerialization)
