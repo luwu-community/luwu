@@ -37,6 +37,23 @@ std::optional<std::string> VfsFiles::readFile(const std::string& path) const
     return ::readFile(path);
 }
 
+bool VfsFiles::reachesRoot() const
+{
+    return false;
+}
+
+bool VfsFiles::withinTop(const std::string& directory) const
+{
+    if (!top)
+        return true;
+
+    std::string normalized = normalizePath(directory);
+    if (normalized == *top)
+        return true;
+    std::string prefix = !top->empty() && top->back() == '/' ? *top : *top + "/";
+    return normalized.compare(0, prefix.size(), prefix) == 0;
+}
+
 const VfsFiles& VfsFiles::disk()
 {
     static const VfsFiles files;
@@ -200,8 +217,8 @@ NavigationStatus VfsNavigator::resetToPath(const std::string& path)
     return updateRealPaths();
 }
 
-// Luwu: navigation climbs to the root directory, so a config there applies to every module. Upstream stops one level
-// below the root and never reads a config there.
+// Luwu: how far up navigation goes is up to `files`: the root only when it allows that, and never above its `top`.
+// Upstream always stops one level below the root.
 NavigationStatus VfsNavigator::toParent()
 {
     if (absoluteModulePath == "/")
@@ -215,8 +232,15 @@ NavigationStatus VfsNavigator::toParent()
     }
     LUAU_ASSERT(numSlashes > 0);
 
+    if (numSlashes == 1 && !files->reachesRoot())
+        return NavigationStatus::NotFound;
+
+    std::string parent = normalizePath(absoluteModulePath + "/..");
+    if (!files->withinTop(absolutePathPrefix + parent))
+        return NavigationStatus::NotFound;
+
     modulePath = normalizePath(modulePath + "/..");
-    absoluteModulePath = normalizePath(absoluteModulePath + "/..");
+    absoluteModulePath = parent;
 
     // There is no ambiguity when navigating up in a tree.
     NavigationStatus status = updateRealPaths();

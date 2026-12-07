@@ -81,6 +81,11 @@ LUAANALYSIS_API int luwu_analysis_registerdefinitions(
 // ref.
 LUAANALYSIS_API void luwu_analysis_setresolver(luwu_Analysis* analysis, lua_State* L, int ref);
 
+// Keeps requires and configs at or under the directory `path` (absolute, or relative to the current directory): require
+// navigation doesn't climb above it, and configs above it don't apply. NULL lifts the limit, and then a config registered
+// at the root (`/.config`) applies to every module.
+LUAANALYSIS_API void luwu_analysis_setrequiretop(luwu_Analysis* analysis, const char* path);
+
 // The syntax of a registered config (luwu_ModuleOptions::config)
 enum luwu_ConfigFormat
 {

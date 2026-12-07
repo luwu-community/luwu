@@ -58,6 +58,12 @@ struct RegisteredFiles : VfsFiles
         return it != registered.end() && it->first.compare(0, prefix.size(), prefix) == 0;
     }
 
+    // The embedder's tree is all there is, so a config at its root applies to every module
+    bool reachesRoot() const override
+    {
+        return true;
+    }
+
     std::optional<std::string> readFile(const std::string& path) const override
     {
         auto it = registered.find(normalizePath(path));
@@ -815,6 +821,24 @@ struct luwu_Analysis
     {
         fileResolver.L = L;
         fileResolver.ref = ref;
+        retraceEverything();
+    }
+
+    // Requires and configs stop at `path` (absolute or relative to the current directory), or with NULL, at the root
+    void setRequireTop(const char* path)
+    {
+        if (path)
+            files.top = fileResolver.moduleNameForPath(path);
+        else
+            files.top.reset();
+        configResolver.configCache.clear();
+        configResolver.languageConfigCache.clear();
+        retraceEverything();
+    }
+
+    // Drops what every module's requires found and marks every module for checking again
+    void retraceEverything()
+    {
         fileResolver.failures.clear();
         fileResolver.missing.clear();
 
@@ -1105,6 +1129,18 @@ void luwu_analysis_setresolver(luwu_Analysis* analysis, lua_State* L, int ref)
         [&]
         {
             analysis->setResolver(L, ref);
+            return 0;
+        }
+    );
+}
+
+void luwu_analysis_setrequiretop(luwu_Analysis* analysis, const char* path)
+{
+    guarded(
+        analysis,
+        [&]
+        {
+            analysis->setRequireTop(path);
             return 0;
         }
     );

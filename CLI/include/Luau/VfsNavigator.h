@@ -14,6 +14,16 @@ struct VfsFiles
     virtual bool isDirectory(const std::string& path) const;
     virtual std::optional<std::string> readFile(const std::string& path) const;
 
+    // Whether navigation may climb to the root directory and read a config there. The disk stops one level below the
+    // root, as upstream does: a config at the root of a real file system would apply to every module on it.
+    virtual bool reachesRoot() const;
+
+    // The highest directory navigation and config reading may reach, as an absolute path, or nullopt for none
+    std::optional<std::string> top;
+
+    // Whether the absolute path `directory` is at or under `top`
+    bool withinTop(const std::string& directory) const;
+
     static const VfsFiles& disk();
 };
 

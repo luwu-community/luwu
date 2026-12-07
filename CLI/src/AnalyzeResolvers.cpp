@@ -142,7 +142,10 @@ const Luau::Config& CliConfigResolver::readConfigRec(const std::string& path, co
     if (it != configCache.end())
         return it->second;
 
+    // Luwu: configs above the files' `top` don't apply
     std::optional<std::string> parent = getParentPath(path);
+    if (parent && !files->withinTop(*parent))
+        parent = std::nullopt;
     Luau::Config result = parent ? readConfigRec(*parent, limits) : defaultConfig;
 
     std::optional<std::string> configPath = joinPaths(path, Luau::kConfigName);

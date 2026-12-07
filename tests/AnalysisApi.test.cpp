@@ -574,6 +574,25 @@ TEST_CASE_FIXTURE(AnalysisApiFixture, "a_config_at_the_root_applies_to_every_mod
     CHECK(found[0].beginline == 1);
 }
 
+TEST_CASE_FIXTURE(AnalysisApiFixture, "configs_above_the_require_top_do_not_apply")
+{
+    luwu_analysis_setrequiretop(analysis.get(), root.string().c_str());
+    registerConfig("/.config", "{ \"aliases\": { \"lib\": \"/shared/lib\" } }", LUWU_CONFIG_LUAURC);
+    registerModule("/shared/lib/util", "return { count = 1 }\n");
+    std::string main = (root / "main").string();
+    registerModule(main, "local util = require(\"@lib/util\")\nreturn util\n");
+
+    std::vector<Diagnostic> found = check({main});
+
+    REQUIRE(!found.empty());
+    CHECK(found[0].kind == "TypeError");
+    CHECK(found[0].beginline == 0);
+
+    // Lifting the limit lets the root config apply
+    luwu_analysis_setrequiretop(analysis.get(), nullptr);
+    CHECK(check({main}).empty());
+}
+
 TEST_CASE_FIXTURE(AnalysisApiFixture, "lists_the_registered_modules")
 {
     write("main.luau", "return nil\n");
