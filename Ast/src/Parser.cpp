@@ -10463,7 +10463,8 @@ static ConstantNumberParseResult parseInteger(double& result, const char* data, 
             return integerOverflow(base);
     }
 
-    if (value >= (1ull << 53) && static_cast<unsigned long long>(result) != value)
+    // Converting double(value) back is undefined when it rounds up to 2^64 (from 2^64 - 2^10 up)
+    if (value >= (1ull << 53) && (result >= 18446744073709551616.0 || static_cast<unsigned long long>(result) != value))
         return ConstantNumberParseResult::Imprecise;
 
     return ConstantNumberParseResult::Ok;
