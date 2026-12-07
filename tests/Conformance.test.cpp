@@ -8558,11 +8558,13 @@ TEST_CASE("BundleCApi")
 
     // anything else isn't a bundle, and pushes nothing
     lua_newtable(L);
+    CHECK(!lua_isbundle(L, -1));
     CHECK(lua_unpackbundle(L, -1) == -1);
     CHECK(lua_gettop(L) == 1);
     lua_settop(L, 0);
 
     lua_packbundle(L, 0);
+    CHECK(lua_isbundle(L, -1));
     CHECK(lua_unpackbundle(L, -1) == 0);
     lua_settop(L, 0);
 
