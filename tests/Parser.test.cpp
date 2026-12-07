@@ -921,6 +921,19 @@ TEST_CASE_FIXTURE(Fixture, "parse_numbers_decimal")
     }
 }
 
+TEST_CASE_FIXTURE(Fixture, "parse_numbers_rounding_up_to_two_to_the_64_are_imprecise")
+{
+    AstStat* stat = parse("return 0xfffffffffffff800, 0xfffffffffffffc00, 0xffffffffffffffff, 0b1111111111111111111111111111111111111111111111111111111111111111");
+    REQUIRE(stat != nullptr);
+
+    AstStatReturn* str = stat->as<AstStatBlock>()->body.data[0]->as<AstStatReturn>();
+    REQUIRE(str->list.size == 4);
+    CHECK(str->list.data[0]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Ok);
+    CHECK(str->list.data[1]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+    CHECK(str->list.data[2]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+    CHECK(str->list.data[3]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+}
+
 TEST_CASE_FIXTURE(Fixture, "parse_numbers_hexadecimal")
 {
     AstStat* stat = parse("return 0xab, 0xAB05, 0xff_ff, 0xffffffffffffffff");
