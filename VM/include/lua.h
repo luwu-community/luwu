@@ -650,6 +650,19 @@ LUA_API void lua_setveccount(lua_State* L, int idx, int count);
 LUA_API int lua_vecview(lua_State* L, int idx, int kind, lua_VecView* view);
 LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view);
 
+/**
+ * Luwu collections: pushes a new `Text` holding a copy of the `len` bytes at `s`, which must be valid UTF-8. Returns 0
+ * and pushes nothing when the collections library isn't open, the bytes aren't valid UTF-8 or there are more than a Text
+ * holds.
+ */
+LUA_API int lua_newtext(lua_State* L, const char* s, size_t len);
+/**
+ * Luwu collections: appends a copy of the `len` bytes at `s` to the `Text` at `idx`, like `text:push(s)`. Returns 0 and
+ * leaves the Text as it was when the value isn't a Text, the bytes aren't valid UTF-8 or the Text would hold more than it
+ * can.
+ */
+LUA_API int lua_textpush(lua_State* L, int idx, const char* s, size_t len);
+
 // Luwu Native Classes (rfcs/native-classes.md): a member of a class or trait an embedder builds. A member with
 // LUA_CLASSMEMBER_METHOD, LUA_CLASSMEMBER_FUNCTION or LUA_CLASSMEMBER_CLASSMETHOD is a function, and any other member is
 // a field.

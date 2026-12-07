@@ -88,6 +88,8 @@ void IrLoweringX64::handleIntegerSubtypeWrapping(RegisterX64 reg, const IrOp& mo
 
 // Luwu collections: where a `Vec`'s or `VecDeque`'s storage member is in the object
 static const int kStorageMemberOffset = int(LUAR_OBJECT_MEMBERS_OFFSET + LUAR_STORAGE_MEMBER * sizeof(TValue));
+static const int kTextSimpleOffset = int(LUAR_OBJECT_MEMBERS_OFFSET + LUAR_TEXT_SIMPLE_MEMBER * sizeof(TValue));
+static const int kTextClustersOffset = int(LUAR_OBJECT_MEMBERS_OFFSET + LUAR_TEXT_CLUSTERS_MEMBER * sizeof(TValue));
 
 IrLoweringX64::IrLoweringX64(LogBuilder* logger, AssemblyBuilderX64& build, ModuleHelpers& helpers, IrFunction& function, LoweringStats* stats)
     : logger(logger)
@@ -3038,6 +3040,133 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         emitStorageSlot(slot.reg, storage, OP_B(inst), mask.reg);
         build.shl(slot.reg, LUAR_SLOT_PAYLOAD);
         build.vmovsd(qword[storage + slot.reg + int32_t(offsetof(LuauStorage, items))], regOp(OP_C(inst)));
+        break;
+    }
+    case IrCmd::TEXT_PUSH:
+    {
+        // Luwu Text: every piece is checked and measured before a byte is written, so the fallback finds the Text as it was
+        RegisterX64 object = regOp(OP_A(inst));
+        int first = vmRegOp(OP_B(inst));
+        int count = intOp(OP_C(inst));
+        Label fresh;
+        Label& fail = getTargetLabel(OP_D(inst), index, fresh);
+        ScopedRegX64 storage{regs, SizeX64::qword};
+        ScopedRegX64 total{regs, SizeX64::qword};
+        ScopedRegX64 str{regs, SizeX64::qword};
+        ScopedRegX64 tmp{regs, SizeX64::qword};
+        ScopedRegX64 simple{regs, SizeX64::qword};
+
+        build.mov(storage.reg, qword[object + kStorageMemberOffset + offsetof(TValue, value)]);
+        build.mov(dwordReg(simple.reg), dword[object + kTextSimpleOffset + offsetof(TValue, value)]);
+        build.xor_(total.reg, total.reg);
+        for (int i = 0; i < count; i++)
+        {
+            build.cmp(luauRegTag(first + i), LUA_TSTRING);
+            build.jcc(ConditionX64::NotEqual, fail);
+            build.mov(str.reg, luauRegValue(first + i));
+            build.cmp(byte[str.reg + offsetof(TString, is_external)], 0);
+            build.jcc(ConditionX64::NotEqual, fail);
+
+            // the cached state must be ASCII or valid UTF-8: 0 for ASCII and 1 for UTF-8 after the subtraction
+            build.movzx(dwordReg(tmp.reg), byte[str.reg + offsetof(TString, textstate)]);
+            build.sub(dwordReg(tmp.reg), LUAU_TEXT_ASCII);
+            build.cmp(dwordReg(tmp.reg), LUAU_TEXT_UTF8 - LUAU_TEXT_ASCII);
+            build.jcc(ConditionX64::Above, fail);
+
+            // a simple Text takes only ASCII without a carriage return, and the C method handles the change
+            Label fits;
+            build.test(dwordReg(simple.reg), dwordReg(simple.reg));
+            build.jcc(ConditionX64::Equal, fits);
+            build.test(dwordReg(tmp.reg), dwordReg(tmp.reg));
+            build.jcc(ConditionX64::NotEqual, fail);
+            build.cmp(byte[str.reg + offsetof(TString, carriagereturn)], LUAU_CR_NONE);
+            build.jcc(ConditionX64::NotEqual, fail);
+            build.setLabel(fits);
+
+            build.mov(dwordReg(tmp.reg), dword[str.reg + offsetof(TString, len)]);
+            build.add(total.reg, tmp.reg);
+        }
+        build.cmp(dword[storage.reg + offsetof(LuauStorage, views)], 0);
+        build.jcc(ConditionX64::NotEqual, fail);
+        build.mov(dwordReg(tmp.reg), dword[storage.reg + offsetof(LuauStorage, capacity)]);
+        build.sub(dwordReg(tmp.reg), dword[storage.reg + offsetof(LuauStorage, count)]);
+        build.cmp(total.reg, tmp.reg);
+        build.jcc(ConditionX64::Above, fail);
+
+        // The copy. `simple` holds where the next byte goes and `total` how many of the piece are left. Pieces are short,
+        // so each size takes a few loads and stores that may overlap instead of a loop over bytes: 8-byte words and then
+        // the word that ends at the piece's last byte, or two 4-byte, 2-byte or 1-byte copies from either end.
+        RegisterX64 out = simple.reg;
+        build.mov(dwordReg(out), dword[storage.reg + offsetof(LuauStorage, count)]);
+        build.lea(out, addr[storage.reg + out + offsetof(LuauStorage, items)]);
+        for (int i = 0; i < count; i++)
+        {
+            Label words;
+            Label lastword;
+            Label small;
+            Label tiny;
+            Label single;
+            Label copied;
+            build.mov(str.reg, luauRegValue(first + i));
+            build.mov(dwordReg(total.reg), dword[str.reg + offsetof(TString, len)]);
+            build.add(str.reg, int32_t(offsetof(TString, data)));
+            build.cmp(total.reg, 8);
+            build.jcc(ConditionX64::Below, small);
+
+            build.setLabel(words);
+            build.cmp(total.reg, 8);
+            build.jcc(ConditionX64::BelowEqual, lastword);
+            build.mov(tmp.reg, qword[str.reg]);
+            build.mov(qword[out], tmp.reg);
+            build.add(str.reg, 8);
+            build.add(out, 8);
+            build.sub(total.reg, 8);
+            build.jmp(words);
+            build.setLabel(lastword);
+            build.mov(tmp.reg, qword[str.reg + total.reg + (-8)]);
+            build.mov(qword[out + total.reg + (-8)], tmp.reg);
+            build.add(out, total.reg);
+            build.jmp(copied);
+
+            build.setLabel(small);
+            build.cmp(total.reg, 4);
+            build.jcc(ConditionX64::Below, tiny);
+            build.mov(dwordReg(tmp.reg), dword[str.reg]);
+            build.mov(dword[out], dwordReg(tmp.reg));
+            build.mov(dwordReg(tmp.reg), dword[str.reg + total.reg + (-4)]);
+            build.mov(dword[out + total.reg + (-4)], dwordReg(tmp.reg));
+            build.add(out, total.reg);
+            build.jmp(copied);
+
+            build.setLabel(tiny);
+            build.test(total.reg, total.reg);
+            build.jcc(ConditionX64::Equal, copied);
+            build.cmp(total.reg, 2);
+            build.jcc(ConditionX64::Below, single);
+            build.movzx(dwordReg(tmp.reg), word[str.reg]);
+            build.mov(word[out], wordReg(tmp.reg));
+            build.movzx(dwordReg(tmp.reg), word[str.reg + total.reg + (-2)]);
+            build.mov(word[out + total.reg + (-2)], wordReg(tmp.reg));
+            build.add(out, total.reg);
+            build.jmp(copied);
+            build.setLabel(single);
+            build.mov(byteReg(tmp.reg), byte[str.reg]);
+            build.mov(byte[out], byteReg(tmp.reg));
+            build.add(out, 1);
+            build.setLabel(copied);
+        }
+        build.sub(out, storage.reg);
+        build.sub(out, int32_t(offsetof(LuauStorage, items)));
+        build.mov(dword[storage.reg + offsetof(LuauStorage, count)], dwordReg(out));
+
+        // only the last cluster can take in what's added, so the index stays and only the count is unknown again
+        Label counted;
+        build.cmp(dword[object + kTextSimpleOffset + offsetof(TValue, value)], 0);
+        build.jcc(ConditionX64::NotEqual, counted);
+        build.mov64(tmp.reg, int64_t(0xBFF0000000000000ull)); // -1.0
+        build.mov(qword[object + kTextClustersOffset + offsetof(TValue, value)], tmp.reg);
+        build.setLabel(counted);
+        finalizeTargetLabel(OP_D(inst), index, fresh);
         break;
     }
     case IrCmd::CHECK_STORAGE_ELEMENT:
