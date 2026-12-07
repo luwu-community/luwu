@@ -468,7 +468,7 @@ class type Vec<T>
     public function absorb(self, items: {T} | Vec<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): Vec<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): Vec<U>
-    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): Vec<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>, type: unknown?): Vec<U>
     public function __len(self): number
     public function __iter(self): ((Vec<T>, number?) -> (number?, T), Vec<T>, nil)
     public function __tostring(self): string
@@ -519,7 +519,7 @@ class type VecDeque<T>
     public function absorb(self, items: {T} | VecDeque<T>, position: number?)
     public static function of<U>(type: unknown, ...: U): VecDeque<U>
     public static function presized<U>(size: number, initial: U?, type: unknown?): VecDeque<U>
-    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): VecDeque<U>
+    public static function from<U>(items: {U} | Vec<U> | VecDeque<U>, type: unknown?): VecDeque<U>
     public function __len(self): number
     public function __iter(self): ((VecDeque<T>, number?) -> (number?, T), VecDeque<T>, nil)
     public function __tostring(self): string

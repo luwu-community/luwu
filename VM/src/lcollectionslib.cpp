@@ -3520,13 +3520,19 @@ static int containerback(lua_State* L, LuauObject* container)
     return pushentryat(L, container, countof(container));
 }
 
-// `Vec.from(items)` and `VecDeque.from(items)`: a new container holding the values of a list or the entries of a
-// container
+// `Vec.from(items, t)` and `VecDeque.from(items, t)`: a new container holding the values of a list or the entries of a
+// container. Its element type is `t` (see `of`), or the first value's type without one.
 template<LuwuBuiltinClass Kind>
 static int containerfrom(lua_State* L)
 {
-    LuauObject* container = pushnewcontainer(L, builtinclass(L, Kind));
-    addback(L, container, listentries(L, container, "from", 1));
+    LuauClass* containerclass = builtinclass(L, Kind);
+    bool typed = !lua_isnoneornil(L, 2);
+    GivenType type = typed ? checkgiventype(L, 2, containerclass, "from") : GivenType{};
+    LuauObject* container = pushnewcontainer(L, containerclass);
+    NewEntries entries = listentries(L, container, "from", 1);
+    if (typed)
+        newtypedstorage(L, container, type, uint32_t(entries.count));
+    addback(L, container, entries);
     return 1;
 }
 
