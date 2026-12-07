@@ -10,6 +10,7 @@
 #include "Luau/RecursionCounter.h"
 #include "Luau/StringUtils.h"
 #include "Luau/ToString.h"
+#include "Luau/TypeArena.h"
 #include "Luau/TypeFunction.h"
 #include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
@@ -473,6 +474,28 @@ bool hasLength(TypeId ty, DenseHashSet<TypeId>& seen, int* recursionCount)
 
     if (isString(ty) || isPrim(ty, PrimitiveType::Table) || get<AnyType>(ty) || get<TableType>(ty) || get<MetatableType>(ty))
         return true;
+
+    // Luwu: an extern type with a `__len` metamethod has a length, so `#` works on a union of bundles or on a generic
+    // narrowed to one (`T & .(...unknown)`). Upstream only counts tables and strings here: a lone extern type's `__len`
+    // is found before this is asked.
+    if (const ExternType* etv = get<ExternType>(ty); etv && etv->metatable)
+    {
+        const TableType* metatable = get<TableType>(follow(*etv->metatable));
+        if (metatable && metatable->props.count("__len"))
+            return true;
+    }
+
+    // Luwu: a refined generic stays `intersect<T, X>` until `T` is known, and has a length when a part has one
+    if (const TypeFunctionInstanceType* instance = get<TypeFunctionInstanceType>(ty); instance && instance->function->name == "intersect")
+    {
+        seen.insert(ty);
+        for (TypeId part : instance->typeArguments)
+        {
+            if (hasLength(part, seen, recursionCount))
+                return true;
+        }
+        return false;
+    }
 
     if (auto uty = get<UnionType>(ty))
     {
@@ -1021,7 +1044,36 @@ const char* nominalValueKind(const ExternType& etv)
     return nullptr;
 }
 
-void persist(TypeId ty)
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the instantiation in `instantiations` of the same template
+// with the same type arguments as `etv`, and the same name and kind (an object type or a class value). One without type
+// arguments is never bound: a class value and its object type can share a template.
+static std::optional<TypeId> findEqualInstantiation(const std::vector<TypeId>& instantiations, const ExternType& etv)
+{
+    bool hasArguments = !etv.instantiatedTypeParams.empty() || !etv.instantiatedTypePackParams.empty();
+    if (!hasArguments)
+        return std::nullopt;
+
+    for (TypeId candidate : instantiations)
+    {
+        const ExternType* other = get<ExternType>(candidate);
+        bool sameKind = other && other->name == etv.name && other->relation.has_value() == etv.relation.has_value() &&
+                        (!etv.relation || other->relation->index() == etv.relation->index());
+        bool same = sameKind && follow(*other->genericTemplate) == follow(*etv.genericTemplate) &&
+                    other->instantiatedTypeParams.size() == etv.instantiatedTypeParams.size() &&
+                    other->instantiatedTypePackParams == etv.instantiatedTypePackParams;
+        for (size_t i = 0; same && i < etv.instantiatedTypeParams.size(); i++)
+            same = follow(other->instantiatedTypeParams[i]) == follow(etv.instantiatedTypeParams[i]);
+        if (same)
+            return candidate;
+    }
+    return std::nullopt;
+}
+
+static void persistPack(TypePackId tp, std::vector<TypeId>& instantiations);
+
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): `instantiations` are the instantiations seen so far in the
+// whole walk, which later equal ones are bound to
+static void persistType(TypeId ty, std::vector<TypeId>& instantiations)
 {
     VecDeque<TypeId> queue{ty};
 
@@ -1039,8 +1091,8 @@ void persist(TypeId ty)
             queue.push_back(btv->boundTo);
         else if (auto ftv = get<FunctionType>(t))
         {
-            persist(ftv->argTypes);
-            persist(ftv->retTypes);
+            persistPack(ftv->argTypes, instantiations);
+            persistPack(ftv->retTypes, instantiations);
         }
         else if (auto ttv = get<TableType>(t))
         {
@@ -1062,6 +1114,20 @@ void persist(TypeId ty)
         }
         else if (auto etv = get<ExternType>(t))
         {
+            // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the members of an instantiation are built here,
+            // since the arena is frozen after this. Each build makes new instantiations, so one equal to an instantiation
+            // already seen is bound to it. Otherwise `Vec<T>`'s `concat`, which takes `self: Vec<string>`, would build a
+            // `Vec<string>` whose `concat` builds another one, forever.
+            if (etv->genericTemplate)
+            {
+                if (std::optional<TypeId> same = findEqualInstantiation(instantiations, *etv))
+                {
+                    emplaceType<BoundType>(asMutable(t), *same);
+                    continue;
+                }
+                instantiations.push_back(t);
+            }
+
             for (const auto& [_name, prop] : etv->props())
             {
 
@@ -1095,7 +1161,7 @@ void persist(TypeId ty)
                 queue.push_back(ty);
 
             for (auto tp : tfit->packArguments)
-                persist(tp);
+                persistPack(tp, instantiations);
         }
         else
         {
@@ -1104,7 +1170,7 @@ void persist(TypeId ty)
     }
 }
 
-void persist(TypePackId tp)
+static void persistPack(TypePackId tp, std::vector<TypeId>& instantiations)
 {
     if (tp->persistent)
         return;
@@ -1114,13 +1180,13 @@ void persist(TypePackId tp)
     if (auto p = get<TypePack>(tp))
     {
         for (TypeId ty : p->head)
-            persist(ty);
+            persistType(ty, instantiations);
         if (p->tail)
-            persist(*p->tail);
+            persistPack(*p->tail, instantiations);
     }
     else if (auto vtp = get<VariadicTypePack>(tp))
     {
-        persist(vtp->ty);
+        persistType(vtp->ty, instantiations);
     }
     else if (get<GenericTypePack>(tp))
     {
@@ -1128,15 +1194,27 @@ void persist(TypePackId tp)
     else if (auto tfitp = get<TypeFunctionInstanceTypePack>(tp))
     {
         for (auto ty : tfitp->typeArguments)
-            persist(ty);
+            persistType(ty, instantiations);
 
         for (auto tp : tfitp->packArguments)
-            persist(tp);
+            persistPack(tp, instantiations);
     }
     else
     {
         LUAU_ASSERT(!"TypePackId is not supported in a persist call");
     }
+}
+
+void persist(TypeId ty)
+{
+    std::vector<TypeId> instantiations;
+    persistType(ty, instantiations);
+}
+
+void persist(TypePackId tp)
+{
+    std::vector<TypeId> instantiations;
+    persistPack(tp, instantiations);
 }
 
 const TypeLevel* getLevel(TypeId ty)
@@ -1271,9 +1349,99 @@ static bool isBareGenericNominalRoot(const ExternType* cls, const ExternType* pa
     return true;
 }
 
+bool isBundle(const ExternType* etv)
+{
+    const ExternType* declared = etv->genericTemplate ? get<ExternType>(follow(*etv->genericTemplate)) : etv;
+    return declared && declared->printsAsBundle;
+}
+
+bool isAnyBundle(const ExternType* etv)
+{
+    std::optional<BundleShape> shape = bundleShape(etv);
+    if (!shape || !shape->head.empty() || !shape->rest)
+        return false;
+
+    const VariadicTypePack* rest = get<VariadicTypePack>(follow(*shape->rest));
+    return rest && get<UnknownType>(follow(rest->ty));
+}
+
+std::optional<TypeId> BundleShape::at(NotNull<BuiltinTypes> builtinTypes, size_t index) const
+{
+    if (index < head.size())
+        return head[index];
+    if (!rest)
+        return std::nullopt;
+    if (const VariadicTypePack* variadic = get<VariadicTypePack>(follow(*rest)))
+        return variadic->ty;
+    return builtinTypes->unknownType;
+}
+
+std::optional<TypeId> BundleShape::anyPosition(NotNull<TypeArena> arena) const
+{
+    std::vector<TypeId> members;
+    auto add = [&members](TypeId ty)
+    {
+        ty = follow(ty);
+        if (std::find(members.begin(), members.end(), ty) == members.end())
+            members.push_back(ty);
+    };
+
+    for (TypeId position : head)
+        add(position);
+    if (rest)
+    {
+        const VariadicTypePack* variadic = get<VariadicTypePack>(follow(*rest));
+        if (!variadic)
+            return std::nullopt;
+        add(variadic->ty);
+    }
+
+    if (members.empty())
+        return std::nullopt;
+    if (members.size() == 1)
+        return members[0];
+    return arena->addType(UnionType{std::move(members)});
+}
+
+std::optional<BundleShape> bundleShape(const ExternType* etv)
+{
+    if (!isBundle(etv))
+        return std::nullopt;
+
+    // a fixed size's positions are its type arguments, a `BigBundle`'s are its type pack
+    if (etv->instantiatedTypePackParams.empty())
+        return BundleShape{etv->instantiatedTypeParams, std::nullopt};
+
+    auto [head, rest] = flatten(etv->instantiatedTypePackParams[0]);
+    return BundleShape{std::move(head), rest};
+}
+
+TypePackId bundlePositionPack(NotNull<TypeArena> arena, const ExternType* etv)
+{
+    if (!etv->instantiatedTypePackParams.empty())
+        return etv->instantiatedTypePackParams[0];
+    return arena->addTypePack(etv->instantiatedTypeParams);
+}
+
+// Luwu bundles: the most digits a position has, since a bundle holds at most 1024 values
+static constexpr size_t kBundlePositionDigits = 4;
+
+std::optional<size_t> bundlePositionOfName(const std::string& name)
+{
+    bool digits = !name.empty() && name[0] != '0' && name.size() <= kBundlePositionDigits &&
+                  std::all_of(name.begin(), name.end(), [](char c) { return c >= '0' && c <= '9'; });
+    if (!digits)
+        return std::nullopt;
+    return size_t(std::stoul(name)) - 1;
+}
+
 // The extern type hierarchy walk: `cls` or one of its parents is `parent`, or the same generic nominal type
 static bool isNominalSubclass(const ExternType* cls, const ExternType* parent)
 {
+    // Luwu bundles: whatever its class, every bundle is an `.(...unknown)`, which `typeof(x) == "bundle"` narrows to
+    if (isAnyBundle(parent) && isBundle(cls))
+        return true;
+
     while (cls)
     {
         // Luwu: classes and traits a type function made are the same when their keys are (ExternType::generatedKey)
