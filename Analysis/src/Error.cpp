@@ -279,6 +279,14 @@ static const char* declarationKind(TypeId t)
     return isTrait ? "trait" : "class";
 }
 
+// Luwu bundles: whether `t` is a bundle class instance
+static bool isBundleType(TypeId t)
+{
+    const ExternType* etv = get<ExternType>(follow(t));
+    const ExternType* declared = etv && etv->genericTemplate ? get<ExternType>(follow(*etv->genericTemplate)) : etv;
+    return declared && declared->printsAsBundle;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait's value where any class is expected (`class.isinstance(x, Trait)`), or a
 // class's value where any trait is: "Expected this to be a class, got trait 'Item'". Both are extern types, so the
 // ordinary message would print the bare declaration name against 'class'.
@@ -884,6 +892,25 @@ static TypeId unionIn(TypeId ty)
     return found;
 }
 
+// Luwu bundles: what changes a bundle's size, when a cast from one size of bundle to another was tried
+static std::optional<std::string> bundleCastHelp(const TypesAreUnrelated& e)
+{
+    const ExternType* left = get<ExternType>(follow(e.left));
+    const ExternType* right = get<ExternType>(follow(e.right));
+    std::optional<BundleShape> from = left ? bundleShape(left) : std::nullopt;
+    std::optional<BundleShape> to = right ? bundleShape(right) : std::nullopt;
+    bool sizesDiffer = from && to && !from->rest && !to->rest && from->head.size() != to->head.size();
+    if (!sizesDiffer)
+        return std::nullopt;
+
+    size_t given = from->head.size();
+    size_t wanted = to->head.size();
+    if (given > wanted)
+        return "A cast never changes a bundle's size: use ':sub(1, " + std::to_string(wanted) + ")' to keep " +
+               MismatchWording::firstValues(wanted);
+    return "A cast never changes a bundle's size: use 'bundle.concat' to add " + MismatchWording::missingValues(wanted - given);
+}
+
 static std::optional<std::string> missingUnionPropertyHelp(const MissingUnionProperty& e)
 {
     TypeId unionTy = unionIn(e.type);
@@ -950,6 +977,29 @@ static std::string unknownTraitQualifierMessage(const UnknownSymbol& e, const Un
 
     Helpifier{e.showHelp}.appendTo(message, "trait not in scope", {qualifies, remedy});
     return message;
+}
+
+// Luwu Classes (rfcs/classes): why `3 - v` failed when `v`'s class has no `__rsub`. A primitive on the left has no `__sub`.
+// Only the object's reflected operator could have taken the call. nullopt when that isn't the reason.
+static std::optional<std::string> missingReflectedOperator(TypeId lhsTy, TypeId rhsTy, const std::string& function, const char* symbol)
+{
+    lhsTy = follow(lhsTy);
+    rhsTy = follow(rhsTy);
+
+    bool lhsIsPrimitive = get<PrimitiveType>(lhsTy) || get<SingletonType>(lhsTy);
+    if (!isObjectType(rhsTy) || !lhsIsPrimitive)
+        return std::nullopt;
+
+    std::optional<std::string> reflected = reflectedOperatorName("__" + function);
+    if (!reflected)
+        return std::nullopt;
+
+    const ExternType* object = get<ExternType>(rhsTy);
+    const TableType* metatable = object->metatable ? get<TableType>(follow(*object->metatable)) : nullptr;
+    if (metatable && metatable->props.count(*reflected))
+        return std::nullopt;
+
+    return "'" + Luau::toString(rhsTy) + "' needs a '" + *reflected + "' method to be on the right of '" + symbol + "'";
 }
 
 struct ErrorConverter
@@ -1731,7 +1781,10 @@ struct ErrorConverter
 
     std::string operator()(const TypesAreUnrelated& e) const
     {
-        return "Cannot cast '" + toString(e.left) + "' into '" + toString(e.right) + "' because the types are unrelated";
+        std::string message = "Cannot cast '" + toString(e.left) + "' into '" + toString(e.right) + "' because the types are unrelated";
+        if (std::optional<std::string> help = bundleCastHelp(e))
+            message += "\n\n" + *help;
+        return message;
     }
 
     std::string operator()(const NormalizationTooComplex&) const
@@ -1856,8 +1909,14 @@ struct ErrorConverter
             // second, often imaginary problem -- `string? .. number` concatenates fine once the `nil`
             // is gone -- so when an operand could be `nil`, that is the whole message. A genuine
             // second mismatch surfaces on the next check, once the `nil` is handled.
+            std::optional<std::string> reflectedClause;
+            if (!nilClause && tfit->typeArguments.size() == 2)
+                reflectedClause = missingReflectedOperator(tfit->typeArguments[0], tfit->typeArguments[1], tfit->function->name, binaryString->second);
+
             if (nilClause)
                 result += "; " + *nilClause;
+            else if (reflectedClause)
+                result += "; " + *reflectedClause;
             else
                 result += "; there is no corresponding overload for __" + tfit->function->name;
 
@@ -1967,6 +2026,9 @@ struct ErrorConverter
         case PropertyAccessViolation::CannotRead:
             return "Property " + stringKey + " of " + kind + " '" + toString(e.table) + "' is write-only";
         case PropertyAccessViolation::CannotWrite:
+            // Luwu bundles: a write to a position, which only a changed copy can do
+            if (isBundleType(e.table))
+                return "A bundle can't be changed; b:with(position, value) makes a copy with that position replaced";
             return "Property " + stringKey + " of " + kind + " '" + toString(e.table) + "' is read-only";
         }
 
