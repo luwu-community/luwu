@@ -124,12 +124,17 @@ const FlagPresetEntry kEntries[] = {
     // Luwu's newer features
     {"LuwuClasses", FlagPreset::New},
     {"LuwuDefaultArguments", FlagPreset::New},
+    {"LuwuDoExpr", FlagPreset::New},
     {"LuwuExternTypeGenericMethods", FlagPreset::New},
     {"LuwuGenericNominals", FlagPreset::New},
+    {"LuwuIfLocal", FlagPreset::New},
+    {"LuwuTableComprehensions", FlagPreset::New},
+    {"LuwuTableFunctionFields", FlagPreset::New},
     {"LuwuTraits", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
+    {"DebugLuwuMatchExpressions", FlagPreset::WorkInProgress},
     {"DebugLuwuUserDefinedRefinements", FlagPreset::WorkInProgress},
 };
 
