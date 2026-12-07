@@ -70,6 +70,14 @@ struct AssignmentVisitor : AstVisitor
         return false;
     }
 
+    bool visit(AstStatOkAssign* node) override
+    {
+        assign(node->var);
+        node->value->visit(this);
+
+        return false;
+    }
+
     bool visit(AstStatFunction* node) override
     {
         assign(node->name);
