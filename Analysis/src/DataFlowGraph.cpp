@@ -1023,6 +1023,15 @@ void DataFlowGraphBuilder::visitClassShape(AstStatClass* d)
 
     visitTraitRefs(d->needs);
     visitTraitRefs(d->implements);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body
+    for (const AstClassNestedDeclaration& nested : d->nestedDeclarations)
+    {
+        if (nested.typeAlias)
+            visit(nested.typeAlias);
+        else if (nested.classDecl)
+            visit(nested.classDecl);
+    }
 }
 
 ControlFlow DataFlowGraphBuilder::visit(AstStatError* error)
@@ -1539,7 +1548,9 @@ void DataFlowGraphBuilder::visitType(AstType* t)
 
 void DataFlowGraphBuilder::visitType(AstTypeReference* r)
 {
-    for (AstTypeOrPack param : r->parameters)
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the type arguments of `Response<T>.Success` too
+    std::vector<AstTypeOrPack> qualifiedParameters;
+    for (AstTypeOrPack param : r->allParameters(qualifiedParameters))
     {
         if (param.type)
             visitType(param.type);
@@ -1552,6 +1563,10 @@ void DataFlowGraphBuilder::visitType(AstTypeTable* t)
 {
     for (AstTableProp p : t->props)
         visitType(p.type);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Slot = T` entries
+    for (AstStatTypeAlias* declaration : t->declarations)
+        visit(declaration);
 
     if (t->indexer)
     {

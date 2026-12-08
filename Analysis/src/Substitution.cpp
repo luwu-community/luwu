@@ -170,6 +170,7 @@ static TypeId shallowClone(TypeId ty, TypeArena& dest, const TxnLog* log, bool t
             {
                 clone.relation = a.relation;
                 clone.initLocation = a.initLocation;
+                clone.nestedDefinitionLocations = a.nestedDefinitionLocations;
             }
             // Luwu Traits (rfcs/classes/traits.md)
             clone.implementedTraits = a.implementedTraits;

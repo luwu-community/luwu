@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Linter.h"
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/LuwuOnlyApi.h"
 
 #include "Fixture.h"
 #include "Typewriter.h"
@@ -4546,6 +4547,10 @@ return removed, frozen, shadowed, owner, check
     std::vector<LintWarning> inLua = luwuOnly("game/c", Language::Lua);
     REQUIRE_EQ(inLua.size(), 3);
     CHECK_EQ(inLua[0].text, "'table.discard' only exists in Luwu, but this is a Lua file; rename it to '.luwu' if it's Luwu code");
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md)
+    CHECK(isLuwuOnlyMember("class", "parent"));
+    CHECK(isLuwuOnlyMember("class", "children"));
 }
 
 // Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions are a lint where nothing type checks them
