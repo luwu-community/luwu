@@ -17,6 +17,8 @@ LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
+LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
 
 namespace Luau
 {
@@ -877,6 +879,143 @@ declare Error: {
 )BUILTIN_SRC";
 
 
+// Luwu runtime types library: `types` at runtime, loaded as the library's own scope (getTypesLibraryDefinitionSource), so
+// its types are `types.PrimitiveType` and the like instead of globals. Type functions get the other `types`
+// (kBuiltinDefinitionTypesLibSrc).
+static constexpr const char* kBuiltinDefinitionRuntimeTypesSrc = R"BUILTIN_SRC(
+
+declare extern type PrimitiveType with
+end
+
+declare types: {
+    read boolean: PrimitiveType,
+    read lightuserdata: PrimitiveType,
+    read number: PrimitiveType,
+    read vector: PrimitiveType,
+    read string: PrimitiveType,
+    read table: PrimitiveType,
+    read ["function"]: PrimitiveType,
+    read userdata: PrimitiveType,
+    read thread: PrimitiveType,
+    read buffer: PrimitiveType,
+    read ["class"]: PrimitiveType,
+}
+)BUILTIN_SRC";
+
+// Luwu runtime types library: the types of `types.register`, `types.analyze` and the queries, which a host with Analysis
+// adds (luwu_analysis_extendtypes), named as `types.Diagnostic` and the like. Positions are one-based.
+static constexpr const char* kBuiltinDefinitionRuntimeAnalysisSrc = R"BUILTIN_SRC(
+
+export type Note = {
+    module: string,
+    message: string,
+    line: number,
+    column: number,
+    endline: number,
+    endcolumn: number,
+}
+
+export type SyntaxError = {
+    kind: "SyntaxError",
+    module: string,
+    message: string,
+    line: number,
+    column: number,
+    endline: number,
+    endcolumn: number,
+    notes: { Note },
+}
+
+export type TypeError = {
+    kind: "TypeError",
+    --- "TypeError", "RequireError", "ReadError", "ConfigError", "TimeLimit", "InternalCompilerError" and the like
+    code: string,
+    module: string,
+    message: string,
+    line: number,
+    column: number,
+    endline: number,
+    endcolumn: number,
+    notes: { Note },
+}
+
+export type Lint = {
+    kind: "Lint",
+    --- The lint's name ("LocalUnused")
+    name: string,
+    severity: "warning" | "error",
+    module: string,
+    message: string,
+    line: number,
+    column: number,
+    endline: number,
+    endcolumn: number,
+    notes: { Note },
+}
+
+export type Diagnostic = SyntaxError | TypeError | Lint
+
+--- A module to register: its module path has no extension, and `language` defaults to "luwu". A nil `src` removes it.
+export type Module = {
+    kind: "Module",
+    path: string,
+    src: string?,
+    language: ("luwu" | "luau" | "lua")?,
+}
+
+--- A config to register at its directory's module path, then `.config` (`src/.config`). A nil `src` removes it.
+export type Config = {
+    kind: "Config",
+    path: string,
+    src: string?,
+    schema: ".luaurc" | ".config.luau",
+}
+
+--- Definitions (`declare` statements) every module sees, shown under `@namespace`. `language` defaults to "luwu".
+export type Definitions = {
+    kind: "Definitions",
+    namespace: string,
+    src: string,
+    language: ("luwu" | "luau" | "lua")?,
+}
+
+export type Registration = Module | Config | Definitions
+
+export type AnalyzeOptions = {
+    --- The longest one module's check may take, in seconds
+    moduletimelimit: number?,
+    --- Fast flags to check with, by name (`debug.fflags()` lists them). They're set only while the analysis runs.
+    fflags: { [string]: boolean }?,
+    --- The preset whose flags the analysis turns on, `"recommended"` when left out. Flags the runtime has on stay on.
+    fflagpreset: ("fixes" | "recommended" | "new" | "workinprogress")?,
+}
+
+export type Completion = {
+    label: string,
+    kind: "property" | "binding" | "keyword" | "string" | "type" | "module" | "generatedfunction" | "requirepath" | "hotcomment",
+    match: "anytype" | "expectedtype" | "expectedcall",
+    deprecated: boolean,
+    type: string?,
+    inserttext: string?,
+}
+)BUILTIN_SRC";
+
+// Adds `fields` to the table a `declare` statement's source declares, before its closing brace
+static void addDeclaredFields(std::string& declaration, const char* fields)
+{
+    size_t end = declaration.rfind("}");
+    LUAU_ASSERT(end != std::string::npos);
+    declaration.insert(end, fields);
+}
+
+// The fields of `types` that luwu_analysis_extendtypes adds
+static constexpr const char* kBuiltinDefinitionRuntimeAnalysisFields = R"BUILTIN_SRC(    register: (records: { Registration }) -> { string }?,
+    analyze: (path: string, options: AnalyzeOptions?) -> (boolean, { Diagnostic }?),
+    at: (path: string, line: number, column: number) -> string?,
+    completions: (path: string, line: number, column: number) -> { Completion },
+    modules: () -> { string },
+)BUILTIN_SRC";
+
 std::string getBuiltinDefinitionSource(bool classLibraryModule)
 {
     std::string result = kBuiltinDefinitionBaseSrc;
@@ -896,7 +1035,11 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     }
     result += tableSrc;
 
-    result += kBuiltinDefinitionDebugSrc;
+    std::string debugSrc = kBuiltinDefinitionDebugSrc;
+    // Luwu: the fast flags, which `types.analyze`'s `fflags` option takes
+    if (FFlag::DebugLuwuFFlagsReflection)
+        addDeclaredFields(debugSrc, "    fflags: (which: (\"all\" | \"enabled\" | \"disabled\")?) -> { string },\n");
+    result += debugSrc;
     result += kBuiltinDefinitionUtf8Src;
     result += kBuiltinDefinitionBufferSrcCore;
     if (FFlag::LuwuBufferIsFrozen)
@@ -933,6 +1076,18 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + kBuiltinDefinitionClassTraitsEnd;
 
     return result;
+}
+
+std::string getTypesLibraryDefinitionSource()
+{
+    std::string result;
+    std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
+    if (FFlag::DebugLuwuRuntimeAnalysis)
+    {
+        result += kBuiltinDefinitionRuntimeAnalysisSrc;
+        addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
+    }
+    return result + runtimeTypes;
 }
 
 bool classReflectionEnabled()
