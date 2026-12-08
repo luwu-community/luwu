@@ -813,7 +813,7 @@ enum LuwuBytecodeTag
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a const field on the class value that holds a class or trait
 // declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
 // class (`class.parent`). Only with LBC_CLASSMEMBER_FIELD and LBC_CLASSMEMBER_CONST.
-#define LBC_CLASSMEMBER_NESTED (1 << 14)
+#define LBC_CLASSMEMBER_NESTED (1 << 15)
 
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, in the shape's expect targets
 // (LBC_CLASSSHAPE_EXPECTTARGETS). An expected member that isn't listed may be provided by anyone.
