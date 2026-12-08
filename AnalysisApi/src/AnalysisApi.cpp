@@ -1506,13 +1506,15 @@ static int returnDiagnostics(lua_State* L, const std::vector<AnalyzeDiagnostic>&
     return 2;
 }
 
-// A string field of the record at the top of the stack, or nullptr when it's nil
-static const char* recordString(lua_State* L, int index, const char* field, size_t* length = nullptr)
+// A copy of a string field of the record at the top of the stack, or nullopt when it's nil. The record's next read can
+// run its __index and free the string, so it's copied before the pop.
+static std::optional<std::string> recordString(lua_State* L, int index, const char* field)
 {
     lua_getfield(L, -1, field);
-    const char* value = nullptr;
+    std::optional<std::string> value;
+    size_t length = 0;
     if (lua_type(L, -1) == LUA_TSTRING)
-        value = lua_tolstring(L, -1, length);
+        value.emplace(lua_tolstring(L, -1, &length), length);
     else if (!lua_isnil(L, -1))
         luaL_error(L, "types.register: expected record %d's %s to be a string", index, field);
     lua_pop(L, 1);
@@ -1522,8 +1524,7 @@ static const char* recordString(lua_State* L, int index, const char* field, size
 // The `lua_Language` the record at the top of the stack names in `language`, Luwu by default
 static int recordLanguage(lua_State* L, int index)
 {
-    const char* name = recordString(L, index, "language");
-    std::string_view language = name ? name : "luwu";
+    std::string language = recordString(L, index, "language").value_or("luwu");
     if (language == "luwu")
         return LUA_LANGUAGE_LUWU;
     if (language == "luau")
@@ -1537,8 +1538,7 @@ static int recordLanguage(lua_State* L, int index)
 // The luwu_ConfigFormat the Config record at the top of the stack names in `schema`
 static int recordSchema(lua_State* L, int index)
 {
-    const char* name = recordString(L, index, "schema");
-    std::string_view schema = name ? name : "";
+    std::string schema = recordString(L, index, "schema").value_or("");
     if (schema == Luau::kConfigName)
         return LUWU_CONFIG_LUAURC;
     if (schema == Luau::kLuauConfigName)
@@ -1558,8 +1558,7 @@ enum class RecordKind
 
 static RecordKind recordKind(lua_State* L, int index)
 {
-    const char* name = recordString(L, index, "kind");
-    std::string_view kind = name ? name : "";
+    std::string kind = recordString(L, index, "kind").value_or("");
     if (kind == "Definitions")
         return RecordKind::Definitions;
     if (kind == "Config")
@@ -1573,8 +1572,9 @@ static RecordKind recordKind(lua_State* L, int index)
 // Registers the record at the top of the stack, `index` in the list
 static void registerRecord(lua_State* L, luwu_Analysis* analysis, int index, RecordKind kind)
 {
-    size_t length = 0;
-    const char* source = recordString(L, index, "src", &length);
+    std::optional<std::string> source = recordString(L, index, "src");
+    const char* sourceText = source ? source->data() : nullptr;
+    size_t length = source ? source->size() : 0;
 
     // The checker reads only `language`, whose zero is LUA_LANGUAGE_LUWU
     luwu_CompileOptions compile = {};
@@ -1583,12 +1583,12 @@ static void registerRecord(lua_State* L, luwu_Analysis* analysis, int index, Rec
 
     if (kind == RecordKind::Definitions)
     {
-        const char* name = recordString(L, index, "namespace");
+        std::optional<std::string> name = recordString(L, index, "namespace");
         if (!name)
             luaL_error(L, "types.register: expected record %d's namespace to be a string", index);
         if (!source)
             luaL_error(L, "types.register: expected record %d's src to be a string", index);
-        if (luwu_analysis_registerdefinitions(analysis, name, source, length, &compile) != 0)
+        if (luwu_analysis_registerdefinitions(analysis, name->c_str(), sourceText, length, &compile) != 0)
         {
             std::string first = analysis->diagnostics.empty() ? "" : ": " + analysis->diagnostics[0].message;
             luaL_error(L, "types.register: %s%s", luwu_analysis_lasterror(analysis), first.c_str());
@@ -1596,12 +1596,12 @@ static void registerRecord(lua_State* L, luwu_Analysis* analysis, int index, Rec
         return;
     }
 
-    const char* path = recordString(L, index, "path");
+    std::optional<std::string> path = recordString(L, index, "path");
     if (!path)
         luaL_error(L, "types.register: expected record %d's path to be a string", index);
 
     luwu_ModuleOptions options{&compile, kind == RecordKind::Config ? recordSchema(L, index) : LUWU_CONFIG_NONE};
-    if (luwu_analysis_registermodule(analysis, path, source, length, &options) != 0)
+    if (luwu_analysis_registermodule(analysis, path->c_str(), sourceText, length, &options) != 0)
         raiseLastError(L, "register");
 }
 
