@@ -728,6 +728,10 @@ struct ExternType
     std::shared_ptr<ClassUserData> userData;
     ModuleName definitionModuleName;
     std::optional<Location> definitionLocation;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): for a class or trait declared in another one's body, the
+    // location of the top-level class that encloses it. Code anywhere in that class may read this one's private
+    // members (isInsideClassDeclaration).
+    std::optional<Location> outermostDefinitionLocation;
 
     /*
         If this ExternType is a class, contains the location of the class's `__init` method

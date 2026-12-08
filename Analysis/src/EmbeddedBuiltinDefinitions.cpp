@@ -15,6 +15,7 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 namespace Luau
 {
@@ -395,6 +396,18 @@ declare class: {
 )CLASS_SRC";
 
 static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
+
+// The `class` library's entries with traits, without its closing brace. Luwu Nested Declarations
+// (rfcs/nested-declarations.md): `parent` and `children` read the classes and traits declared in one another.
+static std::string classTraitsEntries()
+{
+    std::string entries = kBuiltinDefinitionClassTraitsSrc;
+    if (FFlag::DebugLuwuNestedDeclarations)
+        entries += "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
+                   "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+
+    return entries;
+}
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
 static const char* kBuiltinDefinitionOpaqueSrc = R"CLASS_SRC(
@@ -809,7 +822,7 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     {
         // with traits, the library is a builtin module (getClassDefinitionSource)
         if (!classLibraryModule && FFlag::LuwuTraits)
-            result += std::string(kBuiltinDefinitionClassTraitsSrc) + kBuiltinDefinitionClassTraitsEnd;
+            result += classTraitsEntries() + kBuiltinDefinitionClassTraitsEnd;
         else if (!classLibraryModule)
             result += kBuiltinDefinitionClassSrc;
     }
@@ -965,8 +978,7 @@ bool classLibraryIsModule(SolverMode solver)
 
 std::string getClassDefinitionSource()
 {
-    return std::string(kBuiltinDefinitionOpaqueSrc) + kBuiltinDefinitionClassTraitsSrc + "    Opaque: trait<Opaque>,\n" +
-           kBuiltinDefinitionClassTraitsEnd;
+    return std::string(kBuiltinDefinitionOpaqueSrc) + classTraitsEntries() + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
 }
 
 std::string getCollectionsDefinitionSource()

@@ -956,7 +956,11 @@ struct NonStrictTypeChecker
         if (FFlag::DebugLuauMagicTypes && (ty->name == kLuauPrint || ty->name == kLuauForceConstraintSolvingIncomplete))
             return;
 
-        for (const AstTypeOrPack& param : ty->parameters)
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): `Response<T>.Success` passes `T` to `Success` too
+        std::vector<AstTypeOrPack> qualifiedParameters;
+        AstArray<AstTypeOrPack> parameters = ty->allParameters(qualifiedParameters);
+
+        for (const AstTypeOrPack& param : parameters)
         {
             if (param.type)
                 visit(param.type);
@@ -967,7 +971,7 @@ struct NonStrictTypeChecker
         Scope* scope = findInnermostScope(ty->location);
         LUAU_ASSERT(scope);
 
-        std::optional<TypeFun> alias = ty->prefix ? scope->lookupImportedType(ty->prefix->value, ty->name.value) : scope->lookupType(ty->name.value);
+        std::optional<TypeFun> alias = ty->prefix ? scope->lookupImportedType(ty->prefixKey(), ty->name.value) : scope->lookupType(ty->name.value);
 
         if (alias.has_value())
         {
@@ -992,7 +996,7 @@ struct NonStrictTypeChecker
                 }
             );
 
-            if (!ty->hasParameterList)
+            if (!ty->hasAnyParameterList())
             {
                 if ((!alias->typeParams.empty() && !hasDefaultTypes) || (!alias->typePackParams.empty() && !hasDefaultPacks))
                     reportError(GenericError{"Type parameter list is required"}, ty->location);
@@ -1002,7 +1006,7 @@ struct NonStrictTypeChecker
             size_t extraTypes = 0;
             size_t packsProvided = 0;
 
-            for (const AstTypeOrPack& p : ty->parameters)
+            for (const AstTypeOrPack& p : parameters)
             {
                 if (p.type)
                 {

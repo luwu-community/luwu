@@ -1378,11 +1378,377 @@ void ConstraintGenerator::checkDeclaredTypeName(const AstClassProperty& property
 // Luwu Classes (rfcs/classes): the types of a class, created before any statement of its block is checked so that code
 // above the class can refer to it. `declared` is a `declare class` (rfcs/declare-statements.md), which gets the same
 // types and no value.
+std::vector<GenericTypeDefinition> ClassDeclRecord::ownTypeParams() const
+{
+    return std::vector<GenericTypeDefinition>(typeParams.begin() + outerTypeParamCount, typeParams.end());
+}
+
+std::vector<GenericTypePackDefinition> ClassDeclRecord::ownTypePackParams() const
+{
+    return std::vector<GenericTypePackDefinition>(typePackParams.begin() + outerTypePackParamCount, typePackParams.end());
+}
+
+void ConstraintGenerator::prototypeNestedClasses(
+    const ScopePtr& scope,
+    const ScopePtr& defnScope,
+    AstStatClass* classDecl,
+    DenseHashMap<Name, Location>& typeNameLocations,
+    TableType::Props& staticProps,
+    const std::vector<GenericTypeDefinition>& typeParams,
+    const std::vector<GenericTypePackDefinition>& typePackParams
+)
+{
+    for (const AstClassNestedDeclaration& nested : classDecl->nestedDeclarations)
+    {
+        AstStatClass* inner = nested.classDecl;
+        if (!inner)
+            continue;
+
+        // The nested class's scope is the block's, so it doesn't see this class's `Self` or member types, and it gets
+        // this class's generics from `typeParams`. The type checker finds a scope by where it's written, though, so it's
+        // found through this class's scope too.
+        prototypeClass(scope, inner, typeNameLocations, /* declared= */ false, typeParams, typePackParams);
+        if (ScopePtr* innerScope = astClassDefiningScopes.find(inner); innerScope && defnScope != scope)
+            defnScope->children.emplace_back(innerScope->get());
+
+        auto binding = scope->bindings.find(inner->name->name);
+        if (binding == scope->bindings.end())
+            continue;
+
+        Property prop = Property::readonly(binding->second.typeId);
+        prop.location = inner->name->location;
+        prop.isPrivate = nested.visibility == AstClassMemberVisibility::Private;
+        prop.isConst = true;
+        staticProps[inner->declaredName()] = prop;
+    }
+}
+
+namespace
+{
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): collects the `type Slot = T` entries of a type's tables. The walk
+// doesn't enter an entry, whose entries are members of the entry, or an expression in `typeof(...)`, which declares nothing.
+struct TypeEntryCollector : AstVisitor
+{
+    std::vector<AstStatTypeAlias*> entries;
+
+    bool visit(AstTypeTable* table) override
+    {
+        entries.insert(entries.end(), table->declarations.begin(), table->declarations.end());
+        return true;
+    }
+
+    bool visit(AstStatTypeAlias*) override
+    {
+        return false;
+    }
+
+    bool visit(AstExpr*) override
+    {
+        return false;
+    }
+};
+
+} // namespace
+
+std::vector<AstStatTypeAlias*> ConstraintGenerator::collectTypeEntries(AstType* type)
+{
+    TypeEntryCollector collector;
+    type->visit(&collector);
+    return std::move(collector.entries);
+}
+
+void ConstraintGenerator::prototypeMemberTypes(const ScopePtr& scope, AstArray<AstStat*> statements)
+{
+    MemberTypeParents parents;
+    DenseHashMap<AstName, AstStatClass*> classesByName{AstName()};
+    std::vector<AstStatTypeAlias*> dotted;
+
+    for (AstStat* stat : statements)
+    {
+        if (AstStatClass* classDecl = stat->as<AstStatClass>())
+            classesByName[classDecl->name->name] = classDecl;
+    }
+
+    for (AstStat* stat : statements)
+    {
+        if (AstStatClass* classDecl = stat->as<AstStatClass>())
+        {
+            prototypeClassMemberTypes(scope, classDecl, classDecl->exported, classesByName, parents);
+            continue;
+        }
+
+        AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>();
+        if (!alias || alias->name == kParseNameError)
+            continue;
+
+        if (alias->qualifiers.size > 0)
+        {
+            dotted.push_back(alias);
+            continue;
+        }
+
+        ScopePtr* defnScope = astTypeAliasDefiningScopes.find(alias);
+        std::optional<TypeFun> fun = scope->lookupType(alias->name.value);
+        if (!defnScope || !fun)
+            continue;
+
+        MemberTypeParent parent{*defnScope, fun->typeParams, fun->typePackParams, alias->exported};
+        parents[alias->name.value] = parent;
+
+        for (AstStatTypeAlias* entry : collectTypeEntries(alias->type))
+            prototypeMemberType(scope, scope, alias->name.value, parent, entry, entry->exported, *defnScope, parents);
+    }
+
+    // `type Response.Success.Animal` after `type Response.Success`, whichever is written first
+    std::stable_sort(
+        dotted.begin(),
+        dotted.end(),
+        [](const AstStatTypeAlias* a, const AstStatTypeAlias* b)
+        {
+            return a->qualifiers.size < b->qualifiers.size;
+        }
+    );
+
+    for (AstStatTypeAlias* member : dotted)
+    {
+        std::string parentName;
+        for (const AstQualifierName& qualifier : member->qualifiers)
+        {
+            if (!parentName.empty())
+                parentName += '.';
+            parentName += qualifier.name.value;
+        }
+
+        auto parent = parents.find(parentName);
+        if (parent == parents.end())
+        {
+            Location qualifiers(member->qualifiers.data[0].location, member->qualifiers.data[member->qualifiers.size - 1].location);
+            reportError(
+                qualifiers,
+                GenericError{format("Declare '%s' in this module to add '%s' to it", parentName.c_str(), member->name.value)}
+            );
+            continue;
+        }
+
+        prototypeMemberType(scope, scope, parentName, parent->second, member, member->exported, nullptr, parents);
+    }
+}
+
+void ConstraintGenerator::prototypeClassMemberTypes(
+    const ScopePtr& scope,
+    AstStatClass* classDecl,
+    bool exported,
+    const DenseHashMap<AstName, AstStatClass*>& classesByName,
+    MemberTypeParents& parents
+)
+{
+    std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(classDecl->name);
+    ScopePtr* defnScope = astClassDefiningScopes.find(classDecl);
+    if (!record || !defnScope)
+        return;
+
+    const std::string className = classDecl->name->name.value;
+    MemberTypeParent parent{*defnScope, (*record)->typeParams, (*record)->typePackParams, exported};
+    parents[className] = parent;
+
+    for (const AstClassNestedDeclaration& nested : classDecl->nestedDeclarations)
+    {
+        bool isPrivate = nested.visibility == AstClassMemberVisibility::Private;
+
+        if (AstStatClass* inner = nested.classDecl)
+        {
+            // `List.Node` is the type of a nested class's objects
+            std::optional<TypeFun> innerFun = scope->lookupType(inner->name->name.value);
+            if (!innerFun)
+                continue;
+
+            const ScopePtr& bindingScope = isPrivate ? *defnScope : scope;
+            bindingScope->importedTypeBindings[className][inner->declaredName()] = *innerFun;
+
+            // in the body, `Self.Node` takes only the nested class's generics: this class's are in scope already
+            std::unique_ptr<ClassDeclRecord>* innerRecord = classDeclRecords.find(inner->name);
+            TypeFun selfFun = *innerFun;
+            if (innerRecord)
+            {
+                selfFun.typeParams = (*innerRecord)->ownTypeParams();
+                selfFun.typePackParams = (*innerRecord)->ownTypePackParams();
+            }
+            (*defnScope)->importedTypeBindings["Self"][inner->declaredName()] = selfFun;
+
+            bool innerExported = exported && !isPrivate;
+            if (innerExported)
+                scope->exportedTypeBindings[inner->name->name.value] = *innerFun;
+            if (isPrivate)
+                scope->privateMemberTypes.insert(inner->name->name.value);
+
+            prototypeClassMemberTypes(scope, inner, innerExported, classesByName, parents);
+            continue;
+        }
+
+        AstStatTypeAlias* alias = nested.typeAlias;
+        if (!alias)
+            continue;
+
+        const ScopePtr& bindingScope = isPrivate ? *defnScope : scope;
+        prototypeMemberType(scope, bindingScope, className, parent, alias, exported && !isPrivate, nullptr, parents);
+
+        const MemberTypeDeclaration* member = memberTypeDeclarations.find(alias);
+        if (!member)
+            continue;
+
+        // in the body, a member type is `Self.X`, where the class's generics are in scope already
+        (*defnScope)->importedTypeBindings["Self"][alias->name.value] =
+            TypeFun{member->ownTypeParams, member->ownTypePackParams, member->type, alias->location};
+        if (isPrivate)
+            scope->privateMemberTypes.insert(member->qualifiedName);
+    }
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a trait's `static` and `shared` member types are member types of the
+    // classes implementing it too. Only a trait from this module that has no generics gives them yet.
+    for (const AstClassTraitRef& ref : classDecl->implements)
+    {
+        AstExprGlobal* traitName = ref.trait->as<AstExprGlobal>();
+        AstStatClass* const* trait = traitName ? classesByName.find(traitName->name) : nullptr;
+        if (!trait || !(*trait)->isTrait || (*trait)->generics.size > 0 || (*trait)->genericPacks.size > 0)
+            continue;
+
+        for (const AstClassNestedDeclaration& nested : (*trait)->nestedDeclarations)
+        {
+            const MemberTypeDeclaration* member = nested.typeAlias ? memberTypeDeclarations.find(nested.typeAlias) : nullptr;
+            bool reachesClass = member && reachesImplementingClasses(nested) && nested.visibility == AstClassMemberVisibility::Public;
+            if (!reachesClass)
+                continue;
+
+            TypeFun fun{member->typeParams, member->typePackParams, member->type, nested.typeAlias->location};
+            scope->importedTypeBindings[className][nested.typeAlias->name.value] = fun;
+            (*defnScope)->importedTypeBindings["Self"][nested.typeAlias->name.value] = fun;
+        }
+    }
+}
+
+void ConstraintGenerator::prototypeMemberType(
+    const ScopePtr& scope,
+    const ScopePtr& bindingScope,
+    const std::string& parentName,
+    const MemberTypeParent& parent,
+    AstStatTypeAlias* member,
+    bool exported,
+    const ScopePtr& unqualifiedScope,
+    MemberTypeParents& parents
+)
+{
+    if (member->name == kParseNameError)
+        return;
+
+    std::string qualifiedName = parentName + "." + member->name.value;
+
+    std::unordered_map<Name, TypeFun>& siblings = bindingScope->importedTypeBindings[parentName];
+    if (auto previous = siblings.find(member->name.value); previous != siblings.end())
+    {
+        reportError(member->nameLocation, DuplicateTypeDefinition{qualifiedName, previous->second.definitionLocation});
+        return;
+    }
+
+    // A dotted declaration is written in the block, outside its outer type, so its scope is the block's: the type checker
+    // finds a type's scope by where the type is written.
+    bool dotted = member->qualifiers.size > 0;
+    ScopePtr defnScope = childScope(member, dotted ? scope : parent.defnScope);
+
+    // the outer types' generics are in scope in the member, whatever scope the member is written in
+    for (const GenericTypeDefinition& param : parent.typeParams)
+    {
+        if (const GenericType* generic = get<GenericType>(follow(param.ty)))
+            defnScope->privateTypeBindings[generic->name] = TypeFun{param.ty};
+    }
+
+    for (const GenericTypePackDefinition& param : parent.typePackParams)
+    {
+        if (const GenericTypePack* generic = get<GenericTypePack>(follow(param.tp)))
+            defnScope->privateTypePackBindings[generic->name] = param.tp;
+    }
+
+    MemberTypeDeclaration declaration;
+    declaration.qualifiedName = qualifiedName;
+    declaration.type = arena->addType(BlockedType{});
+
+    for (const auto& [name, generic] : createGenerics(defnScope, member->generics, /* useCache */ true, /* addTypes */ false))
+        declaration.ownTypeParams.push_back(generic);
+
+    for (const auto& [name, generic] : createGenericPacks(defnScope, member->genericPacks, /* useCache */ true, /* addTypes */ false))
+        declaration.ownTypePackParams.push_back(generic);
+
+    declaration.typeParams = parent.typeParams;
+    declaration.typeParams.insert(declaration.typeParams.end(), declaration.ownTypeParams.begin(), declaration.ownTypeParams.end());
+    declaration.typePackParams = parent.typePackParams;
+    declaration.typePackParams.insert(declaration.typePackParams.end(), declaration.ownTypePackParams.begin(), declaration.ownTypePackParams.end());
+
+    TypeFun qualified{declaration.typeParams, declaration.typePackParams, declaration.type, member->location};
+    siblings[member->name.value] = qualified;
+
+    if (exported && !parent.exported)
+        reportError(
+            member->nameLocation,
+            GenericError{format("Export '%s' too: an exported member type's outer type has to be exported", parentName.c_str())}
+        );
+    else if (exported)
+        scope->exportedTypeBindings[qualifiedName] = qualified;
+
+    if (unqualifiedScope)
+        unqualifiedScope->privateTypeBindings[member->name.value] =
+            TypeFun{declaration.ownTypeParams, declaration.ownTypePackParams, declaration.type, member->location};
+
+    MemberTypeParent self{defnScope, declaration.typeParams, declaration.typePackParams, exported && parent.exported};
+    astTypeAliasDefiningScopes[member] = defnScope;
+    memberTypeDeclarations[member] = std::move(declaration);
+    parents[qualifiedName] = self;
+
+    for (AstStatTypeAlias* entry : collectTypeEntries(member->type))
+        prototypeMemberType(scope, bindingScope, qualifiedName, self, entry, entry->exported, defnScope, parents);
+}
+
+void ConstraintGenerator::resolveMemberType(AstStatTypeAlias* member)
+{
+    MemberTypeDeclaration* declaration = memberTypeDeclarations.find(member);
+    ScopePtr* defnScope = astTypeAliasDefiningScopes.find(member);
+    if (!declaration || !defnScope || declaration->resolved)
+        return;
+
+    declaration->resolved = true;
+
+    resolveGenericDefaultParameters(*defnScope, member->generics, member->genericPacks, declaration->ownTypeParams, declaration->ownTypePackParams);
+    TypeId ty = resolveType(*defnScope, member->type, /* inTypeArguments */ false, /* replaceErrorWithFresh */ false);
+
+    if (occursCheck(declaration->type, ty))
+    {
+        emplaceType<BoundType>(asMutable(declaration->type), builtinTypes->anyType);
+        reportError(member->nameLocation, OccursCheckFailed{});
+    }
+    else
+        emplaceType<BoundType>(asMutable(declaration->type), ty);
+
+    std::vector<TypeId> typeParams;
+    for (const GenericTypeDefinition& param : declaration->typeParams)
+        typeParams.push_back(param.ty);
+
+    std::vector<TypePackId> typePackParams;
+    for (const GenericTypePackDefinition& param : declaration->typePackParams)
+        typePackParams.push_back(param.tp);
+
+    addConstraint(
+        *defnScope,
+        member->type->location,
+        NameConstraint{ty, declaration->qualifiedName, /*synthetic=*/false, std::move(typeParams), std::move(typePackParams)}
+    );
+}
+
 void ConstraintGenerator::prototypeClass(
     const ScopePtr& scope,
     AstStatClass* classDecl,
     DenseHashMap<Name, Location>& typeNameLocations,
-    bool declared
+    bool declared,
+    const std::vector<GenericTypeDefinition>& outerTypeParams,
+    const std::vector<GenericTypePackDefinition>& outerTypePackParams
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
@@ -1431,6 +1797,8 @@ void ConstraintGenerator::prototypeClass(
     ExternType::Props props;
     TableType::Props instanceMetatableProps;
     DenseHashMap<AstName, TypeId> memberTypes{AstName{""}};
+
+
     DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> classValueMethodTypes{AstName{""}};
@@ -1447,8 +1815,8 @@ void ConstraintGenerator::prototypeClass(
         copy.isPrivate = isPrivate;
         forTraitsProps[name.value] = copy;
     };
-    const bool isGenericClass = FFlag::LuwuGenericNominals &&
-                                (classDecl->generics.size != 0 || classDecl->genericPacks.size != 0);
+    const bool isGenericClass = FFlag::LuwuGenericNominals && (classDecl->generics.size != 0 || classDecl->genericPacks.size != 0 ||
+                                                               !outerTypeParams.empty() || !outerTypePackParams.empty());
     // Names of `props` entries that are actual fields (AstClassProperty), not methods.
     // See ClassFieldUserData's doc comment for why this needs tracking separately.
     std::set<Name> instanceFieldNames;
@@ -1790,8 +2158,23 @@ void ConstraintGenerator::prototypeClass(
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
     }
 
-    std::vector<GenericTypeDefinition> classTypeParams;
-    std::vector<GenericTypePackDefinition> classTypePackParams;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is generic over its outer classes' generics
+    // first. It sees them by name until one of its own shadows them: those are bound later, in visitClass.
+    std::vector<GenericTypeDefinition> classTypeParams = outerTypeParams;
+    std::vector<GenericTypePackDefinition> classTypePackParams = outerTypePackParams;
+
+    for (const GenericTypeDefinition& param : outerTypeParams)
+    {
+        if (const GenericType* generic = get<GenericType>(follow(param.ty)))
+            defnScope->privateTypeBindings[generic->name] = TypeFun{param.ty};
+    }
+
+    for (const GenericTypePackDefinition& param : outerTypePackParams)
+    {
+        if (const GenericTypePack* generic = get<GenericTypePack>(follow(param.tp)))
+            defnScope->privateTypePackBindings[generic->name] = param.tp;
+    }
+
     if (FFlag::LuwuGenericNominals)
     {
         // Not from the cache: it is keyed by name in the enclosing scope, so `class Box<T>` would get the `T` of an earlier
@@ -1816,6 +2199,9 @@ void ConstraintGenerator::prototypeClass(
         classInstanceEtv->hasUnresolvedGenerics =
             !classInstanceEtv->instantiatedTypeParams.empty() || !classInstanceEtv->instantiatedTypePackParams.empty();
     }
+
+    if (!declared)
+        prototypeNestedClasses(scope, defnScope, classDecl, typeNameLocations, staticProps, classTypeParams, classTypePackParams);
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` in a class is the class's own object type (`Box<T>` in `class Box<T>`).
     // In a trait it is whichever class implements it. The trait itself stands in for that class here, which is what a
@@ -1939,6 +2325,18 @@ void ConstraintGenerator::prototypeClass(
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});
     getMutable<ExternType>(classInstanceTy)->relation.emplace(Klass{externTy});
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the classes in one top-level class read each other's private
+    // members
+    if (classDecl->outerClass)
+    {
+        const AstStatClass* outermost = classDecl->outerClass;
+        while (outermost->outerClass)
+            outermost = outermost->outerClass;
+
+        getMutable<ExternType>(externTy)->outermostDefinitionLocation = outermost->location;
+        getMutable<ExternType>(classInstanceTy)->outermostDefinitionLocation = outermost->location;
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): `class<Trait>`, the class value of any class implementing the trait (see TraitInfo). It has the trait's
     // functions, expected ones included since every implementing class defines them, and is callable when the trait
     // expects `__init` (typed in visitClass, once that signature is resolved). Its name differs from the trait value's,
@@ -2045,6 +2443,8 @@ void ConstraintGenerator::prototypeClass(
             declared
         }
     );
+    classDeclRecords[classDecl->name]->outerTypeParamCount = outerTypeParams.size();
+    classDeclRecords[classDecl->name]->outerTypePackParamCount = outerTypePackParams.size();
 }
 
 // A trait named by an `implements` or `needs` entry, through the type it declares: `Trait` in this module, or
@@ -2236,11 +2636,11 @@ void ConstraintGenerator::recordNeededTypeArguments(
     scopes.emplace_back(ref.location, refScope);
     (*defnScope)->children.emplace_back(refScope.get());
 
-    const std::vector<GenericTypeDefinition>& typeParams = (*record)->typeParams;
+    std::vector<GenericTypeDefinition> typeParams = (*record)->ownTypeParams();
     for (size_t i = 0; i < trait->generics.size && i < typeParams.size(); ++i)
         refScope->privateTypeBindings[trait->generics.data[i]->name.value] = TypeFun{typeParams[i].ty};
 
-    const std::vector<GenericTypePackDefinition>& typePackParams = (*record)->typePackParams;
+    std::vector<GenericTypePackDefinition> typePackParams = (*record)->ownTypePackParams();
     for (size_t i = 0; i < trait->genericPacks.size && i < typePackParams.size(); ++i)
         refScope->privateTypePackBindings[trait->genericPacks.data[i]->name.value] = typePackParams[i].tp;
 
@@ -3591,6 +3991,11 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
             if (alias->name == kParseNameError || alias->name == "typeof")
                 continue;
 
+            // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Response.Success = T` is a member of
+            // `Response`, prototyped with the other member types (prototypeMemberTypes)
+            if (alias->qualifiers.size > 0)
+                continue;
+
             if (const Location* loc = typeNameLocations.find(alias->name.value))
             {
                 reportError(alias->location, DuplicateTypeDefinition{alias->name.value, *loc});
@@ -3745,6 +4150,8 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
             prototypeClass(scope, declaredClass->shape, typeNameLocations, /* declared= */ true);
         }
     }
+
+    prototypeMemberTypes(scope, statements);
 
     if (FFlag::LuwuTraits)
     {
@@ -4250,14 +4657,31 @@ void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLoca
         scope->importedTypeBindings[name] = module->exportedTypeBindings;
         scope->importedModules[name] = moduleInfo->name;
 
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a module exports `Response.Success` by its qualified name,
+        // so `m.Response.Success` resolves through the prefix `m.Response`
+        std::vector<Name> prefixes{name};
+        for (const auto& [exportedName, tf] : module->exportedTypeBindings)
+        {
+            size_t dot = exportedName.rfind('.');
+            if (dot == Name::npos)
+                continue;
+
+            Name prefix = name + "." + exportedName.substr(0, dot);
+            scope->importedTypeBindings[prefix][exportedName.substr(dot + 1)] = tf;
+            prefixes.push_back(std::move(prefix));
+        }
+
         // Imported typeArguments of requires that transitively refer to current module have to be replaced with 'any'
         for (const auto& [location, path] : requireCycles)
         {
             if (path.empty() || path.front() != moduleInfo->name)
                 continue;
 
-            for (auto& [name, tf] : scope->importedTypeBindings[name])
-                tf = TypeFun{{}, {}, builtinTypes->anyType};
+            for (const Name& prefix : prefixes)
+            {
+                for (auto& [name, tf] : scope->importedTypeBindings[prefix])
+                    tf = TypeFun{{}, {}, builtinTypes->anyType};
+            }
         }
     }
 }
@@ -4802,6 +5226,13 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatTypeAlias* 
 {
     if (alias->name == kParseNameError)
         return ControlFlow::None;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Response.Success = T`
+    if (alias->qualifiers.size > 0)
+    {
+        resolveMemberType(alias);
+        return ControlFlow::None;
+    }
 
     if (alias->name == "typeof")
     {
@@ -5354,6 +5785,15 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareClas
 
 void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statClass, bool declared)
 {
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member types, classes and traits declared in the body
+    for (const AstClassNestedDeclaration& nested : statClass->nestedDeclarations)
+    {
+        if (nested.typeAlias)
+            resolveMemberType(nested.typeAlias);
+        else if (nested.classDecl)
+            visitClass(scope, nested.classDecl, declared);
+    }
+
     auto* classDeclRecordPtr = classDeclRecords.find(statClass->name);
     // TODO CLI-199124: This is unpopulated in fragment autocomplete.
     if (classDeclRecordPtr == nullptr)
@@ -5372,7 +5812,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
         // This also resolves any defaults the parameter list was written with (`class Box<T = string>`).
         resolveGenericDefaultParameters(
-            bodyScope, statClass->generics, statClass->genericPacks, classDeclRecord->typeParams, classDeclRecord->typePackParams
+            bodyScope, statClass->generics, statClass->genericPacks, classDeclRecord->ownTypeParams(), classDeclRecord->ownTypePackParams()
         );
     }
 
@@ -8341,10 +8781,15 @@ TypeId ConstraintGenerator::resolveReferenceType(
     }
 
     std::optional<TypeFun> alias;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `Response.Success.Animal` is `Animal` in the prefix
+    // `Response.Success`
+    std::optional<AstName> prefix = ref->prefix;
+    if (ref->qualifiers.size > 0)
+        prefix = module->names->getOrAdd(ref->prefixKey().c_str());
 
-    if (ref->prefix.has_value())
+    if (prefix.has_value())
     {
-        alias = scope->lookupImportedType(ref->prefix->value, ref->name.value);
+        alias = scope->lookupImportedType(prefix->value, ref->name.value);
     }
     else
     {
@@ -8358,7 +8803,7 @@ TypeId ConstraintGenerator::resolveReferenceType(
     if (alias.has_value())
     {
         // If the alias is not generic, we don't need to set up a blocked type and an instantiation constraint
-        if (alias.has_value() && alias->typeParams.empty() && alias->typePackParams.empty() && !ref->hasParameterList)
+        if (alias.has_value() && alias->typeParams.empty() && alias->typePackParams.empty() && !ref->hasAnyParameterList())
         {
             result = alias->type;
         }
@@ -8367,7 +8812,9 @@ TypeId ConstraintGenerator::resolveReferenceType(
             std::vector<TypeId> parameters;
             std::vector<TypePackId> packParameters;
 
-            for (const AstTypeOrPack& p : ref->parameters)
+            // a member type takes its outer types' parameters first
+            std::vector<AstTypeOrPack> qualifiedParameters;
+            for (const AstTypeOrPack& p : ref->allParameters(qualifiedParameters))
             {
                 // We do not enforce the ordering of typeArguments vs. type packs here;
                 // that is done in the parser.
@@ -8393,7 +8840,7 @@ TypeId ConstraintGenerator::resolveReferenceType(
                 }
             }
 
-            result = arena->addType(PendingExpansionType{ref->prefix, ref->name, std::move(parameters), std::move(packParameters)});
+            result = arena->addType(PendingExpansionType{prefix, ref->name, std::move(parameters), std::move(packParameters)});
 
             // If we're not in a type argument context, we need to create a constraint that expands this.
             // The dispatching of the above constraint will queue up additional constraints for nested
@@ -8446,10 +8893,35 @@ Polarity polarityOfAccess(AstTableAccess access, Polarity p)
 }
 } // namespace
 
-TypeId ConstraintGenerator::resolveTableType(const ScopePtr& scope, AstType* ty, AstTypeTable* tab, bool inTypeArguments, bool replaceErrorWithFresh)
+TypeId ConstraintGenerator::resolveTableType(const ScopePtr& outerScope, AstType* ty, AstTypeTable* tab, bool inTypeArguments, bool replaceErrorWithFresh)
 {
     TableType::Props props;
     std::optional<TableIndexer> indexer;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a type alias's entries are its member types, prototyped with
+    // it. Anywhere else, only the table's braces name its entries.
+    ScopePtr scope = outerScope;
+    bool hasLocalEntries = false;
+    for (AstStatTypeAlias* entry : tab->declarations)
+        hasLocalEntries |= !memberTypeDeclarations.contains(entry);
+
+    if (ScopePtr* entryScope = tableEntryScopes.find(tab))
+    {
+        scope = *entryScope;
+    }
+    else if (hasLocalEntries)
+    {
+        scope = childScope(tab, outerScope);
+        tableEntryScopes[tab] = scope;
+        MemberTypeParent parent{scope, {}, {}, /* exported */ false};
+        MemberTypeParents parents;
+
+        for (AstStatTypeAlias* entry : tab->declarations)
+            prototypeMemberType(scope, scope, "", parent, entry, /* exported */ false, scope, parents);
+    }
+
+    for (AstStatTypeAlias* entry : tab->declarations)
+        resolveMemberType(entry);
 
     Polarity p = polarity;
     for (const AstTableProp& prop : tab->props)
