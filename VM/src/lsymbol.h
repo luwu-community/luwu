@@ -14,12 +14,12 @@
 struct LuwuSymbolInfo
 {
     TString* name;
+    TString* field;           // `count` for `symbol Wins(count: number)`, NULL for `symbol Continue`
     struct LuauClass* lclass; // NULL for a bodyless `symbol`
-    bool hasfield;            // a constructor: `symbol Wins(count: number)`, not `symbol Continue`
 };
 
 // Registers a declaration and returns its id. Raises when every id is taken.
-LUAI_FUNC int luaY_register(lua_State* L, TString* name, struct LuauClass* lclass, bool hasfield);
+LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass);
 LUAI_FUNC const LuwuSymbolInfo* luaY_info(global_State* g, int id);
 
 // Writes the symbol with declaration `id` and `payload` to `out`. A NULL payload builds the payload-less value: a
@@ -28,6 +28,13 @@ LUAI_FUNC void luaY_setsymbol(lua_State* L, TValue* out, int id, const TValue* p
 
 // Writes the payload of `sym` to `out` and returns 1, or returns 0 when it has none.
 LUAI_FUNC int luaY_getpayload(const TValue* sym, TValue* out);
+
+// What a call on the symbol `func` runs: the constructor of a symbol with a field when `func` is its constructor
+// (`Wins`), and `__call` otherwise. Raises for a symbol without a field.
+LUAI_FUNC const TValue* luaY_gettmcall(lua_State* L, const TValue* func);
+
+// `sym[key]`: the payload for the field's name. Raises for any other key.
+LUAI_FUNC void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val);
 
 // Two symbols are equal when they come from the same declaration and their payloads are raw-equal
 LUAI_FUNC int luaY_rawequal(const TValue* t1, const TValue* t2);

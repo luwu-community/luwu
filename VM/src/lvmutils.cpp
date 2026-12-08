@@ -154,6 +154,12 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
             setobj2s(L, val, luaR_lookupmemberatoffset(inst, offset));
             return;
         }
+        // Luwu Symbols (rfcs/symbols.md): a symbol's field reads its payload
+        else if (LUAU_UNLIKELY(ttissymbol(t)))
+        {
+            luaY_index(L, t, key, val);
+            return;
+        }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
         {
             LuauClass* lco = classvalue(t);
@@ -963,7 +969,8 @@ LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
     if (ttisclass(func) && luaR_prepareclasscall(L, func, argtop))
         return 0;
 
-    const TValue* tm = luaT_gettmbyobj(L, func, TM_CALL);
+    // Luwu Symbols (rfcs/symbols.md): a call on a symbol constructor (`Wins` in `Wins(40)`) builds the symbol
+    const TValue* tm = ttissymbol(func) ? luaY_gettmcall(L, func) : luaT_gettmbyobj(L, func, TM_CALL);
     if (!ttisfunction(tm))
         luaG_typeerror(L, func, "call");
     for (StkId p = L->top; p > func; p--) // open space for metamethod

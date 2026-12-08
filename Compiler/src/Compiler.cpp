@@ -5914,6 +5914,18 @@ struct Compiler
 
         RegScope _(this);
 
+        // Luwu Symbols (rfcs/symbols.md): a bodyless symbol is a constant the loader registers, so there's no class to build
+        if (decl->symbolKind == AstSymbolKind::Bodyless)
+        {
+            const AstClassPrimaryConstructor* ctor = decl->primaryConstructor;
+            AstName field = ctor && ctor->args.size > 0 ? ctor->args.data[0]->name : AstName();
+            int32_t cid = bytecode.addConstantSymbol(sref(decl->name->name), field.value ? sref(field) : BytecodeBuilder::StringRef{"", 0});
+            checkConstant(cid, decl->name->location);
+            emitLoadK(dest, cid);
+            classLocalFinalized[*classLocal] = true;
+            return;
+        }
+
         bytecode.emitAD(LOP_LOADKX, dest, 0);
 
         // The class's real write has now been emitted (in program order); any closure compiled
@@ -11970,6 +11982,10 @@ struct Compiler
 
         bool visit(AstStatClass* node) override
         {
+            // Luwu Symbols (rfcs/symbols.md): a bodyless symbol is a constant, not a class
+            if (node->symbolKind == AstSymbolKind::Bodyless)
+                return false;
+
             // Luwu Traits (rfcs/classes/traits.md): a trait is never constructed and its members are copied into classes at
             // runtime, so none of the class paths below apply, and it is not a class for construction or isinstance.
             if (node->isTrait)

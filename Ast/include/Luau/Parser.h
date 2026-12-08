@@ -289,14 +289,24 @@ private:
 
     // `declared` parses the shape of a `declare class` (see AstStatDeclareClass) and returns the AstStatClass for it.
     // Luwu Traits (rfcs/classes/traits.md): `isTrait` parses `trait Name ... end`, which is a class with trait members.
+    // Luwu Symbols (rfcs/symbols.md): `symbolKind` parses a bodyless `symbol Name(field: T)` or a `symbol class`.
     AstStat* parseClassStat(
         const Location& start,
         bool exported,
         const Location& classKeywordLocation,
         const AstArray<AstAttr*>& classAttributes = {nullptr, 0},
         bool declared = false,
-        bool isTrait = false
+        bool isTrait = false,
+        AstSymbolKind symbolKind = AstSymbolKind::None,
+        std::optional<Location> symbolLocation = std::nullopt
     );
+
+    // Luwu Symbols (rfcs/symbols.md): `symbol Name`, `symbol A(x: T), B(y: U)` or `symbol class Name ... end`, with the
+    // current token after `symbol`
+    AstStat* parseSymbolStat(const Location& start, bool exported, const Location& symbolLocation, const AstArray<AstAttr*>& attributes);
+    // Luwu Symbols (rfcs/symbols.md): reports the unmatched `end` the chunk stopped at when it follows a bodyless symbol and
+    // functions, which most likely meant to close a symbol class. Returns whether it did.
+    bool reportEndAfterBodylessSymbol(AstStatBlock* chunk);
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
     AstArray<AstClassTraitRef> parseClassTraitRefs(bool allowArgs, AstClassPrimaryConstructor* primaryConstructor);
@@ -901,6 +911,7 @@ private:
     // `declare Name: class type Name(...)` does to the class and the global holding it. parseStat returns the first, and
     // parseBlockNoScope appends these right after it.
     std::vector<AstStat*> pendingStatements;
+
 };
 
 } // namespace Luau

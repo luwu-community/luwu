@@ -82,6 +82,9 @@ public:
     int32_t addConstantNumber(double value);
     int32_t addConstantInteger(int64_t value, uint8_t mode = 0);
     int32_t addConstantIntegerHeap(StringRef value, uint8_t mode = 0);
+    // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's declaration, which the loader registers. Its value is the symbol
+    // without a payload. `field` is empty when the symbol has none. Every call adds a new constant.
+    int32_t addConstantSymbol(StringRef name, StringRef field);
     int32_t addConstantVectorf(float x, float y, float z, float w);
     int32_t addConstantVectord(double x, double y, double z, double w);
     int32_t addConstantString(StringRef value);
@@ -226,6 +229,7 @@ protected:
             Type_Closure,
             Type_ClassShape,
             Type_IntegerHeap,
+            Type_Symbol,
         };
 
         Type type;
@@ -242,6 +246,11 @@ protected:
             uint32_t valueTable;      // index into tableShapes[]
             uint32_t valueClosure;    // index of function in global list
             uint32_t valueClassShape; // index into classShapes[]
+            struct
+            {
+                unsigned int name;  // index into string table
+                unsigned int field; // index into string table, 0 when the symbol has no field
+            } valueSymbol;
         };
     };
 
@@ -356,6 +365,7 @@ protected:
 
     std::vector<TableShape> tableShapes;
     std::vector<ClassShape> classShapes;
+    uint32_t symbolDeclarations = 0; // Luwu Symbols (rfcs/symbols.md): keeps each declaration's constant separate
 
     std::vector<uint32_t> fbSlots;
 

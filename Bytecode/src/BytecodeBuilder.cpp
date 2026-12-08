@@ -409,6 +409,18 @@ int32_t BytecodeBuilder::addConstantIntegerHeap(StringRef value, uint8_t mode)
     return addConstant(k, c);
 }
 
+int32_t BytecodeBuilder::addConstantSymbol(StringRef name, StringRef field)
+{
+    Constant c = {Constant::Type_Symbol};
+    c.valueSymbol.name = addStringTableEntry(name);
+    c.valueSymbol.field = field.length ? addStringTableEntry(field) : 0;
+
+    ConstantKey k = {Constant::Type_Symbol};
+    k.value = ++symbolDeclarations;
+
+    return addConstant(k, c);
+}
+
 int32_t BytecodeBuilder::addConstantVectorf(float x, float y, float z, float w)
 {
     Constant c = {Constant::Type_Vectorf};
@@ -1066,6 +1078,11 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
             writeClassShape(ss, classShapes[c.valueClassShape]);
             break;
 
+        case Constant::Type_Symbol:
+            writeByte(ss, LBC_CONSTANT_SYMBOL);
+            writeVarInt(ss, c.valueSymbol.name);
+            writeVarInt(ss, c.valueSymbol.field);
+            break;
 
         default:
             LUAU_ASSERT(!"Unsupported constant type");
@@ -2392,6 +2409,17 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
     {
         const StringRef& str = debugStrings[data.valueString - 1];
         formatAppend(result, "%.*sint", int(str.length), str.data);
+        break;
+    }
+    case Constant::Type_Symbol:
+    {
+        const StringRef& name = debugStrings[data.valueSymbol.name - 1];
+        formatAppend(result, "symbol %.*s", int(name.length), name.data);
+        if (data.valueSymbol.field)
+        {
+            const StringRef& field = debugStrings[data.valueSymbol.field - 1];
+            formatAppend(result, "(%.*s)", int(field.length), field.data);
+        }
         break;
     }
     case Constant::Type_Vectorf:

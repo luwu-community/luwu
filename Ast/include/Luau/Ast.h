@@ -1643,6 +1643,16 @@ struct AstClassTraitRef
     Location argsLocation;
 };
 
+// Luwu Symbols (rfcs/symbols.md): which kind of symbol a class declaration declares, if any
+enum class AstSymbolKind
+{
+    None,
+    // `symbol Wins(count: number)` or `symbol Continue`: no body, no `end`, and no class at runtime
+    Bodyless,
+    // `symbol class Meters(value: number) ... end`: a class whose values are symbols
+    Class,
+};
+
 class AstStatClass : public AstStat
 {
 public:
@@ -1699,6 +1709,13 @@ public:
     std::optional<Location> openLocation = std::nullopt;
     std::optional<Location> extendsLocation = std::nullopt;
     AstExpr* extendsBase = nullptr;
+    // Luwu Symbols (rfcs/symbols.md): a symbol or symbol class. `keywordLocation` is the `symbol` of a bodyless symbol
+    // and the `class` of a symbol class, whose `symbol` is `symbolLocation`.
+    AstSymbolKind symbolKind = AstSymbolKind::None;
+    std::optional<Location> symbolLocation = std::nullopt;
+    // Luwu Symbols (rfcs/symbols.md): this bodyless symbol follows the previous one after a comma
+    // (`symbol Cats(n), Dogs(n)` is two declarations)
+    bool continuesSymbolList = false;
 };
 
 // Luwu Declare Statements (rfcs/declare-statements.md): `[export] declare class`, a class that exists at runtime but

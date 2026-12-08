@@ -606,9 +606,10 @@ LUA_API int lua_isresulterr(lua_State* L, int idx);
 LUA_API int lua_getpayload(lua_State* L, int idx);
 
 // Luwu Symbols (rfcs/symbols.md): symbols for embedders. A declaration is named by the id lua_newsymbol returns.
-// lua_newsymbol registers a bodyless declaration, `symbol Continue` or, with `hasfield`, `symbol Wins(count)`, and pushes
-// its value: `Continue` itself, or the constructor `Wins`. Ids are never freed, so declare each symbol once per state.
-LUA_API int lua_newsymbol(lua_State* L, const char* name, int hasfield);
+// lua_newsymbol registers a bodyless declaration, `symbol Continue` or, with a `field` name, `symbol Wins(count)`, and
+// pushes its value: `Continue` itself, or the constructor `Wins`. Ids are never freed, so declare each symbol once per
+// state. `field` may be NULL.
+LUA_API int lua_newsymbol(lua_State* L, const char* name, const char* field);
 // Pushes the symbol of declaration `id` holding the value at `idx`. Raises if the declaration has no field.
 LUA_API void lua_pushsymbol(lua_State* L, int id, int idx);
 LUA_API int lua_issymbol(lua_State* L, int idx);

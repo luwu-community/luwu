@@ -509,7 +509,8 @@ struct TypeMapVisitor : AstVisitor
         for (AstStat* stat : root->body)
         {
             AstStatClass* decl = stat->as<AstStatClass>();
-            if (!decl || !decl->name)
+            // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's local holds a symbol, not a class
+            if (!decl || !decl->name || decl->symbolKind == AstSymbolKind::Bodyless)
                 continue;
 
             // The class value itself (the module-scoped `ClassName` local) is a `class`; typing it lets

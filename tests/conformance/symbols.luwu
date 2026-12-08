@@ -1,0 +1,72 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Symbols (rfcs/symbols.md): bodyless symbols
+print("testing symbols")
+
+symbol Wins(count: number)
+symbol Losses(count: number)
+symbol Continue
+symbol Cats(n: number), Dogs(n: number)
+
+-- Equality: the same declaration and raw-equal payloads
+const w = Wins(40)
+assert(w == Wins(40))
+assert(w ~= Losses(40))
+assert(w ~= 40)
+assert(w ~= Wins)
+assert(Wins ~= Wins(nil))
+assert(Continue == Continue)
+assert(Cats(1) ~= Dogs(1))
+assert(Wins(0) == Wins(-0))
+
+-- The field reads the payload
+assert(w.count == 40)
+assert(Cats(3).n == 3)
+
+-- Symbols are truthy, and type and typeof say "symbol"
+assert(Continue)
+assert(type(w) == "symbol")
+assert(typeof(w) == "symbol")
+assert(type(Wins) == "symbol")
+assert(type(Continue) == "symbol")
+
+-- tostring shows the constructor call
+assert(tostring(w) == "Wins(40)")
+assert(tostring(Wins("x")) == 'Wins("x")')
+assert(tostring(Continue) == "Continue")
+assert(tostring(Wins) == "symbol Wins")
+assert(tostring(Losses(Wins(1))) == "Losses(Wins(1))")
+
+-- Table keys hash by the same rule as equality
+const t = {}
+t[Wins(1)] = "one"
+t[Continue] = "continue"
+assert(t[Wins(1)] == "one")
+assert(t[Losses(1)] == nil)
+assert(t[Continue] == "continue")
+
+-- A symbol keeps a GC payload alive, and payloads that need boxing compare by value
+const held = Wins({ value = "kept" })
+collectgarbage()
+assert(held.count.value == "kept")
+assert(Wins(vector.create(1, 2, 3)) == Wins(vector.create(1, 2, 3)))
+assert(Wins(Continue) == Wins(Continue))
+
+-- Errors
+assert(not pcall(function()
+    return Continue()
+end))
+assert(not pcall(function()
+    return w.wins
+end))
+assert(not pcall(function()
+    return Wins.count
+end))
+
+-- Hoisted like classes: a function declared first can use them
+local function make(n: number)
+    return Later(n)
+end
+symbol Later(n: number)
+assert(make(2) == Later(2))
+
+return "OK"

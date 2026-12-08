@@ -745,6 +745,9 @@ enum LuauBytecodeTag
     LBC_CONSTANT_CLASS_SHAPE,
     LBC_CONSTANT_VECTORD,
     LBC_CONSTANT_INTEGER_HEAP,
+    // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's declaration: its name and its field's name (0 for none), as
+    // string table indices. WIP bytecode only.
+    LBC_CONSTANT_SYMBOL,
 
     /** WARNING: This must always be last. */
     LBC_CONSTANT__COUNT

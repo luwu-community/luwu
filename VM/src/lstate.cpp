@@ -281,6 +281,7 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     g->symbolcount = 0;
     g->symbolcapacity = 0;
     g->symbolsgray = false;
+    setnilvalue(&g->symbolconstructor);
 
     for (i = 0; i < UTAG_INTERNAL_LIMIT; i++)
     {

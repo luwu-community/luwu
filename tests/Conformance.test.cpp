@@ -78,6 +78,7 @@ LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauUdataDirectAccess6)
@@ -3195,9 +3196,9 @@ TEST_CASE("ApiSymbols")
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
 
-    int wins = lua_newsymbol(L, "Wins", 1); // 1: the constructor `Wins`
-    int losses = lua_newsymbol(L, "Losses", 1); // 2
-    int cont = lua_newsymbol(L, "Continue", 0); // 3
+    int wins = lua_newsymbol(L, "Wins", "count"); // 1: the constructor `Wins`
+    int losses = lua_newsymbol(L, "Losses", "count"); // 2
+    int cont = lua_newsymbol(L, "Continue", NULL); // 3
     CHECK(wins != losses);
 
     CHECK(lua_issymbol(L, 1));
@@ -3294,8 +3295,8 @@ TEST_CASE("ApiSymbolsGc")
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
 
-    int wins = lua_newsymbol(L, "Wins", 1);
-    int losses = lua_newsymbol(L, "Losses", 1);
+    int wins = lua_newsymbol(L, "Wins", "count");
+    int losses = lua_newsymbol(L, "Losses", "count");
     lua_settop(L, 0);
 
     // The symbol is the only reference to its table
@@ -8435,6 +8436,17 @@ TEST_CASE("DefaultArguments")
     ScopedFastFlag sff{FFlag::LuwuDefaultArguments, true};
 
     runConformance("defaultarg.luwu");
+}
+
+// Luwu Symbols (rfcs/symbols.md)
+TEST_CASE("Symbols")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    runConformance("symbols.luwu");
 }
 
 TEST_CASE("None")

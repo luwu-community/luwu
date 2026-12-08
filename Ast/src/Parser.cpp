@@ -30,6 +30,7 @@ LUAU_FASTFLAGVARIABLE(LuauIntegerType2)
 LUAU_FASTFLAGVARIABLE(LuauExportValueSyntax)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FLAGVERSION(LuauExportValueSyntax, 3)
 
 // Luwu @noinline (rfcs/noinline-attribute.md): gates parsing `@noinline`, and the compiler honoring it (no
@@ -118,6 +119,7 @@ const LuwuFeature kExportsFeature{"exported values", /* plural= */ true, "LuauEx
 const LuwuFeature kTryExpressionsFeature{"'try' expressions", /* plural= */ true, "DebugLuwuTryExpressions"};
 const LuwuFeature kErrorHintsFeature{"error hints", /* plural= */ true, "DebugLuwuTryExpressions"};
 const LuwuFeature kIntegersFeature{"integers", /* plural= */ true, "DebugLuwuIntegers"};
+const LuwuFeature kSymbolsFeature{"symbols", /* plural= */ true, "DebugLuwuSymbols"};
 // Luwu Declare Statements (rfcs/declare-statements.md): outside definition files, `declare` is only allowed where it
 // visibly applies to the whole file.
 const char* const kDeclarationPlacementError =
@@ -866,7 +868,7 @@ AstStatBlock* Parser::parseChunk()
     nextBlockAllowsDeclarations = true;
     AstStatBlock* result = parseBlock();
 
-    if (lexer.current().type != Lexeme::Eof)
+    if (lexer.current().type != Lexeme::Eof && !reportEndAfterBodylessSymbol(result))
         expectAndConsumeFail(Lexeme::Eof, nullptr);
 
     reportValuelessExports(result);
@@ -875,6 +877,43 @@ AstStatBlock* Parser::parseChunk()
         checkTraitsDeclaredBeforeUse(result);
 
     return result;
+}
+
+bool Parser::reportEndAfterBodylessSymbol(AstStatBlock* chunk)
+{
+    if (lexer.current().type != Lexeme::ReservedEnd)
+        return false;
+
+    // The functions between the symbol and the `end` are what it was meant to hold
+    size_t functions = 0;
+    for (size_t i = chunk->body.size; i > 0; i--)
+    {
+        AstStat* stat = chunk->body.data[i - 1];
+        if (stat->is<AstStatFunction>())
+        {
+            functions++;
+            continue;
+        }
+
+        AstStatClass* symbol = stat->as<AstStatClass>();
+        if (!symbol || symbol->symbolKind != AstSymbolKind::Bodyless)
+            return false;
+
+        const char* name = symbol->name->name.value;
+        if (functions == 0)
+            report(lexer.current().location, "Remove this 'end' or make '%s' a symbol class", name);
+        else
+            report(
+                Location(symbol->keywordLocation.end, symbol->name->location.begin),
+                "Put the 'class' keyword here to make '%s' a symbol class with its own body and functions",
+                name
+            );
+
+        nextLexeme();
+        return true;
+    }
+
+    return false;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a class reads its traits when its statement runs, so a trait declared further down
@@ -1231,6 +1270,11 @@ AstStat* Parser::parseStat()
         return parseClassType(start, expr->location, /* exported= */ false, /* isTrait= */ true);
     if (ident == "trait" && traitsEnabled() && lexer.current().type == Lexeme::Name)
         return parseClassStat(start, /* exported= */ false, start, {nullptr, 0}, /* declared= */ false, /* isTrait= */ true);
+
+    // Luwu Symbols (rfcs/symbols.md): `symbol Name` and `symbol class Name`. `symbol` is only a keyword where a declaration
+    // starts, so a variable named `symbol` keeps working.
+    if (ident == "symbol" && FFlag::LuwuClasses && lexer.current().type == Lexeme::Name)
+        return parseSymbolStat(start, /* exported= */ false, start, commentAttributes);
 
     if (ident == "export")
     {
@@ -3277,20 +3321,71 @@ void Parser::reportClassModifierOrder(const std::vector<WrittenClassModifier>& w
 // placement ::= `shared' | `static' | `own' | `inherit' `(' word {`&' word} `)'
 // target ::= `class' `to' `implement' | `trait' `to' `implement'
 // A class member may be `shared' or `static' too, after its access specifier.
+// Luwu Symbols (rfcs/symbols.md):
+// symbolstat ::= `symbol' symbol {`,' symbol} | `symbol' `class' classbody
+// symbol ::= Name [`(' param `)']
+AstStat* Parser::parseSymbolStat(const Location& start, bool exported, const Location& symbolLocation, const AstArray<AstAttr*>& attributes)
+{
+    checkLuwuFeature(symbolLocation, kSymbolsFeature, FFlag::DebugLuwuSymbols);
+
+    auto markExported = [&](AstStat* stat)
+    {
+        AstStatClass* cls = stat->as<AstStatClass>();
+        if (!exported || !cls)
+            return;
+
+        if (declaredExportBindings.find(cls->name->name))
+            report(cls->name->location, "Duplicate exported symbol '%s'", cls->name->name.value);
+        else
+            declaredExportBindings[cls->name->name] = cls->name->location;
+
+        cls->name->isExported = true;
+    };
+
+    bool classFollows = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class" && lexer.lookahead().type == Lexeme::Name;
+    if (classFollows)
+    {
+        Location classKeywordLocation = lexer.current().location;
+        nextLexeme();
+        AstStat* stat = parseClassStat(start, exported, classKeywordLocation, attributes, false, false, AstSymbolKind::Class, symbolLocation);
+        markExported(stat);
+        return stat;
+    }
+
+    AstStat* first = parseClassStat(start, exported, symbolLocation, attributes, false, false, AstSymbolKind::Bodyless, symbolLocation);
+    markExported(first);
+
+    // `symbol Cats(n), Dogs(n)` declares each name. parseBlockNoScope appends the later ones after the first.
+    while (lexer.current().type == ',')
+    {
+        nextLexeme();
+        AstStat* next = parseClassStat(lexer.current().location, exported, symbolLocation, {nullptr, 0}, false, false, AstSymbolKind::Bodyless);
+        if (AstStatClass* cls = next->as<AstStatClass>())
+            cls->continuesSymbolList = true;
+        markExported(next);
+        pendingStatements.push_back(next);
+    }
+
+    return first;
+}
+
 LUAU_NOINLINE AstStat* Parser::parseClassStat(
     const Location& start,
     bool exported,
     const Location& classKeywordLocation,
     const AstArray<AstAttr*>& classAttributes,
     bool declared,
-    bool isTrait
+    bool isTrait,
+    AstSymbolKind symbolKind,
+    std::optional<Location> symbolLocation
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
     LUAU_ASSERT(!isTrait || FFlag::LuwuTraits);
     size_t errorsBeforeClass = parseErrors.size();
     // what the declaration is called in messages
-    const char* kind = isTrait ? "trait" : "class";
+    const char* kind = isTrait ? "trait" : symbolKind == AstSymbolKind::None ? "class" : "symbol";
+    bool bodyless = symbolKind == AstSymbolKind::Bodyless;
 
     if (!isTrait)
         checkLuwuFeature(classKeywordLocation, kClassesFeature, /* enabled= */ true);
@@ -3447,6 +3542,30 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         rejectImplements();
     }
 
+    // Luwu Symbols (rfcs/symbols.md): a symbol holds at most one value, in the TValue itself
+    if (symbolKind != AstSymbolKind::None && primaryConstructor)
+    {
+        if (bodyless && primaryConstructor->args.size == 0)
+        {
+            report(
+                primaryConstructor->argLocation,
+                "Did you mean 'symbol %s'? A symbol without a field is written without parentheses",
+                name->name.value
+            );
+            primaryConstructor = nullptr;
+        }
+        else if (primaryConstructor->args.size > 1)
+        {
+            AstLocal* second = primaryConstructor->args.data[1];
+            report(
+                Location(second->location, primaryConstructor->args.data[primaryConstructor->args.size - 1]->location),
+                "A symbol holds at most one field; make '%s' a bundle of the values, like '%s: .(number, number)'",
+                primaryConstructor->args.data[0]->name.value,
+                primaryConstructor->args.data[0]->name.value
+            );
+        }
+    }
+
     // Luwu Traits (rfcs/classes/traits.md): a trait is never constructed, so its parameter list takes no access specifier.
     if (isTrait && ctorQualifierLocation)
         report(*ctorQualifierLocation, "A trait's parameter list can't be public or private");
@@ -3551,6 +3670,67 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     TempVector<AstClassMember> declarations(scratchClassDeclarations);
     // Luwu Traits (rfcs/classes/traits.md): AstStatClass::inheritPatterns
     std::vector<AstClassInheritPattern*> inheritPatternsWritten;
+
+    // Builds the declaration once it's parsed, and checks where it is and that its name is new
+    auto finishClass = [&](const Location& location, bool hasEnd) -> AstStat*
+    {
+        // We only allow classes at the top level: we can make use of the
+        // recursion counter to check this, though it's a little clowny.
+        // Luwu Declare Statements (rfcs/declare-statements.md): a declared class follows the rules for declarations instead.
+        if (recursionCounter > 1 && !declared)
+            report(nameLocal->location, "Cannot declare %s '%s' inside another statement or expression", kind, nameLocal->name.value);
+
+        AstStatClass* cls = allocator.alloc<AstStatClass>(
+            location, nameLocal, copy(declarations), exported, classKeywordLocation, generics, genericPacks, primaryConstructor
+        );
+        cls->hasEnd = hasEnd;
+        cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
+        cls->attributes = classAttributes;
+        cls->isTrait = isTrait;
+        cls->initSelf = selfClass ? selfClass->initSelf : nullptr;
+        cls->implements = implements;
+        cls->needs = needs;
+        cls->implementsLocation = implementsKeywordLocation;
+        cls->needsLocation = needsKeywordLocation;
+        cls->extendsLocation = extendsLocation;
+        cls->extendsBase = extendsBase;
+        cls->symbolKind = symbolKind;
+        cls->symbolLocation = symbolLocation;
+
+        // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
+        // class's type name is reported by the type checker.
+        if (declared)
+            return cls;
+
+        if (AstStatClass** previous = classesWithinModule.find(nameLocal->name))
+        {
+            // We do not allow shadowing classes with the same name. Luwu Traits (rfcs/classes/traits.md): traits share the name
+            // space, since both are hoisted values. Luwu Symbols (rfcs/symbols.md): so do symbols.
+            bool symbolInvolved = symbolKind != AstSymbolKind::None || (*previous)->symbolKind != AstSymbolKind::None;
+            const char* kinds = symbolInvolved                         ? "class, trait or symbol"
+                                : isTrait || (*previous)->isTrait ? "class or trait"
+                                                                  : "class";
+            return reportStatError(
+                nameLocal->location,
+                {},
+                copy({static_cast<AstStat*>(cls)}),
+                "A %s named '%s' has already been declared in this module",
+                kinds,
+                nameLocal->name.value
+            );
+        }
+        classesWithinModule[nameLocal->name] = cls;
+        return cls;
+    };
+
+    // Luwu Symbols (rfcs/symbols.md): a bodyless symbol ends at its name or its parameter list, and has no `end`
+    if (bodyless)
+    {
+        if (implementsKeywordLocation)
+            report(*implementsKeywordLocation, "Only a symbol class can implement traits; write 'symbol class %s' and close it with 'end'", name->name.value);
+
+        return finishClass(Location(start, lexer.previousLocation()), /* hasEnd= */ true);
+    }
 
     // TODO: This does not seem particularly performant, but we need to
     // establish the invariant that properties and methods share a
@@ -4839,48 +5019,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     bool hasEnd = unterminated ? false : expectAndConsume(Lexeme::ReservedEnd, kind);
     Location location{start, end};
 
-    // We only allow classes at the top level: we can make use of the
-    // recursion counter to check this, though it's a little clowny.
-    // Luwu Declare Statements (rfcs/declare-statements.md): a declared class follows the rules for declarations instead.
-    if (recursionCounter > 1 && !declared)
-        report(nameLocal->location, "Cannot declare %s '%s' inside another statement or expression", kind, nameLocal->name.value);
-
-    AstStatClass* cls = allocator.alloc<AstStatClass>(
-        location, nameLocal, copy(declarations), exported, classKeywordLocation, generics, genericPacks, primaryConstructor
-    );
-    cls->hasEnd = hasEnd;
-    cls->inheritPatterns = copy(inheritPatternsWritten.data(), inheritPatternsWritten.size());
-    cls->attributes = classAttributes;
-    cls->isTrait = isTrait;
-    cls->initSelf = selfClass ? selfClass->initSelf : nullptr;
-    cls->implements = implements;
-    cls->needs = needs;
-    cls->implementsLocation = implementsKeywordLocation;
-    cls->needsLocation = needsKeywordLocation;
-    cls->extendsLocation = extendsLocation;
-    cls->extendsBase = extendsBase;
-
-    // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
-    // class's type name is reported by the type checker.
-    if (declared)
-        return cls;
-
-    if (AstStatClass** previous = classesWithinModule.find(nameLocal->name))
-    {
-        // We do not allow shadowing classes with the same name. Luwu Traits (rfcs/classes/traits.md): traits share the name
-        // space, since both are hoisted values.
-        const char* kinds = isTrait || (*previous)->isTrait ? "class or trait" : "class";
-        return reportStatError(
-            nameLocal->location,
-            {},
-            copy({static_cast<AstStat*>(cls)}),
-            "A %s named '%s' has already been declared in this module",
-            kinds,
-            nameLocal->name.value
-        );
-    }
-    classesWithinModule[nameLocal->name] = cls;
-    return cls;
+    return finishClass(location, hasEnd);
 }
 
 // Luwu Traits (rfcs/classes/traits.md):
@@ -6128,6 +6267,13 @@ AstStat* Parser::parseExportValue(
             classStat->name->isExported = true;
         }
         return stat;
+    }
+    // Luwu Symbols (rfcs/symbols.md): `export symbol Name`
+    else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "symbol" && FFlag::LuwuClasses && lexer.lookahead().type == Lexeme::Name)
+    {
+        Location symbolLocation = lexer.current().location;
+        nextLexeme();
+        return parseSymbolStat(start, /* exported= */ true, symbolLocation, {nullptr, 0});
     }
     else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "trait" && traitsEnabled())
     {

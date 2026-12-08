@@ -2,11 +2,13 @@
 #include "lsymbol.h"
 
 #include "lclass.h"
+#include "lfunc.h"
 #include "ldebug.h"
 #include "lgc.h"
 #include "lmem.h"
 #include "lstate.h"
 #include "ltable.h"
+#include "ltm.h"
 
 // A payload that needs `extra` itself can't share the symbol's TValue
 static bool needsbox(int tag)
@@ -25,7 +27,7 @@ static bool needsbox(int tag)
     }
 }
 
-int luaY_register(lua_State* L, TString* name, LuauClass* lclass, bool hasfield)
+int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass)
 {
     global_State* g = L->global;
 
@@ -40,7 +42,7 @@ int luaY_register(lua_State* L, TString* name, LuauClass* lclass, bool hasfield)
     }
 
     int id = g->symbolcount++;
-    g->symbols[id] = {name, lclass, hasfield};
+    g->symbols[id] = {name, field, lclass};
 
     // The registry is a GC root that markroot has already read when the declaration runs mid-cycle, so the atomic
     // phase marks it again
@@ -103,6 +105,65 @@ int luaY_getpayload(const TValue* sym, TValue* out)
     out->extra[0] = (unsigned(sym->extra[0]) >> LUAY_TAG_BITS) & ((1 << LUAY_MODE_BITS) - 1);
     out->tt = tag;
     return 1;
+}
+
+// A call on a symbol constructor: the constructor is the first argument and the payload the second, nil when missing
+static int constructsymbol(lua_State* L)
+{
+    const TValue* constructor = L->base;
+    const TValue* payload = L->base + 1 < L->top ? L->base + 1 : luaO_nilobject;
+    LUAU_ASSERT(ttissymbol(constructor) && !symbolhaspayload(constructor));
+
+    TValue sym;
+    luaY_setsymbol(L, &sym, symbolid(constructor), payload);
+    setobj2s(L, L->top, &sym);
+    L->top++;
+    return 1;
+}
+
+const TValue* luaY_gettmcall(lua_State* L, const TValue* func)
+{
+    global_State* g = L->global;
+
+    if (!symbolhaspayload(func))
+    {
+        const LuwuSymbolInfo* info = luaY_info(g, symbolid(func));
+        if (!info->field)
+            luaG_runerror(L, "Can't call symbol '%s': it has no field, so write '%s' without parentheses", getstr(info->name), getstr(info->name));
+
+        if (ttisnil(&g->symbolconstructor))
+        {
+            Closure* cl = luaF_newCclosure(L, 0, L->gt);
+            cl->c.f = constructsymbol;
+            cl->c.debugname = "symbol";
+            setclvalue(L, &g->symbolconstructor, cl);
+        }
+
+        return &g->symbolconstructor;
+    }
+
+    return luaT_gettmbyobj(L, func, TM_CALL);
+}
+
+void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val)
+{
+    const LuwuSymbolInfo* info = luaY_info(L->global, symbolid(sym));
+    const char* name = getstr(info->name);
+
+    if (!ttisstring(key))
+        luaG_runerror(L, "Can't index symbol '%s' with a %s: its field is read by name", name, luaT_objtypename(L, key));
+
+    if (tsvalue(key) == info->field)
+    {
+        TValue payload;
+        if (!luaY_getpayload(sym, &payload))
+            luaG_runerror(L, "Can't read '%s' from the constructor '%s'; read it from a value, like '%s(...).%s'", getstr(info->field), name, name, getstr(info->field));
+
+        setobj2s(L, val, &payload);
+        return;
+    }
+
+    luaG_runerror(L, "Symbol '%s' has no field '%s'", name, svalue(key));
 }
 
 int luaY_rawequal(const TValue* t1, const TValue* t2)
