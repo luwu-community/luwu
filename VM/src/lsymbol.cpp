@@ -191,7 +191,29 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
         return;
     }
 
+    // a symbol class's value misses a member as its objects would
+    if (lclass)
+        luaG_missingmembererror(L, sym, key);
+
     luaG_runerror(L, "Symbol '%s' has no field '%s'", name, svalue(key));
+}
+
+l_noret luaY_assignerror(lua_State* L, const TValue* sym, const TValue* key)
+{
+    const LuwuSymbolInfo* info = luaY_info(L->global, symbolid(sym));
+
+    if (ttisstring(key) && tsvalue(key) == info->field)
+        luaG_constassignerror(L, sym, key);
+
+    const LuauClass* lclass = info->lclass;
+    if (!lclass || !ttisstring(key))
+        luaG_runerror(L, "Can't assign to symbol '%s': symbols can't be changed", getstr(info->name));
+
+    const TValue* offset = luaH_get(lclass->memberstooffset, key);
+    if (ttisnil(offset) || uint32_t(nvalue(offset)) >= lclass->numberofobjectmembers)
+        luaG_missingmembererror(L, sym, key);
+
+    luaG_indexerror(L, sym, key);
 }
 
 bool luaY_istype(global_State* g, const TValue* type)

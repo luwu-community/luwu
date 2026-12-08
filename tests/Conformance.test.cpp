@@ -5134,6 +5134,36 @@ TEST_CASE("OptionAndResult")
     runConformance("option_result.luwu");
 }
 
+// Luwu Symbols (rfcs/symbols.md): `Some` and `Ok` are symbols. The scripts read the `symbols` global where that shows.
+TEST_CASE("OptionAndResultSymbols")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuauYieldIter2, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    auto setup = [](lua_State* L)
+    {
+        lua_pushboolean(L, 1);
+        lua_setglobal(L, "symbols");
+        lua_pushcfunction(L, resumeerror, "resumeerror");
+        lua_setglobal(L, "resumeerror");
+    };
+
+    runConformance("option_result.luwu", setup);
+    runConformance("try.luwu", setup);
+    runConformance("try_variants.luwu", setup);
+    runConformance("try_inlined.luwu", setup);
+    runConformance("try_errors.luwu", setup);
+}
+
 TEST_CASE("CollectionsFastPaths")
 {
     ScopedFastFlag sffs[] = {

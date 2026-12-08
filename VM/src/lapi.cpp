@@ -1741,19 +1741,18 @@ void* lua_getstringexternaluserdata(lua_State* L, int idx)
 
 // Luwu Classes (rfcs/classes): the class a class-or-object value belongs to, or NULL for any other
 // value.
-static LuauClass* classofvalue(const TValue* o)
+// Luwu Symbols (rfcs/symbols.md): a symbol class's value has its class too
+static LuauClass* classofvalue(lua_State* L, const TValue* o)
 {
     if (ttisclass(o))
         return classvalue(o);
-    if (ttisobject(o))
-        return objectvalue(o)->lclass;
-    return NULL;
+    return luaY_instanceclass(L->global, o);
 }
 
 static const TValue* findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
 {
     const TValue* o = index2addr(L, idx);
-    *classdef = classofvalue(o);
+    *classdef = classofvalue(L, o);
     if (!*classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
@@ -1767,7 +1766,7 @@ static const TValue* findclassmember(lua_State* L, int idx, const char* memberna
 void lua_setclassopaque(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    LuauClass* classdef = classofvalue(o);
+    LuauClass* classdef = classofvalue(L, o);
     if (!classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
@@ -1948,13 +1947,13 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
 
 const char* lua_getclassname(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    LuauClass* classdef = classofvalue(L, index2addr(L, idx));
     return classdef ? getstr(classdef->name) : NULL;
 }
 
 const char* lua_getclasstypeof(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    LuauClass* classdef = classofvalue(L, index2addr(L, idx));
     return classdef && classdef->typeofname ? getstr(classdef->typeofname) : NULL;
 }
 
@@ -1985,8 +1984,7 @@ static void pushpayload(lua_State* L, LuwuBuiltinClass kind, int idx)
     luaC_checkGC(L);
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
-    LuauObject* object = luaR_newpayload(L, kind, index2addr(L, idx));
-    setobjectvalue(L, L->top, object);
+    luaR_setpayload(L, L->top, kind, index2addr(L, idx));
     api_incr_top(L);
 }
 
@@ -2005,10 +2003,11 @@ void lua_pushresulterr(lua_State* L, int idx)
     pushpayload(L, LUWU_BUILTIN_ERR, idx);
 }
 
+// Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` may be a symbol
 static bool isbuiltinobject(lua_State* L, int idx, LuwuBuiltinClass kind)
 {
-    const TValue* o = index2addr(L, idx);
-    return ttisobject(o) && objectvalue(o)->lclass == L->global->builtinclasses[kind];
+    LuauClass* lclass = luaY_instanceclass(L->global, index2addr(L, idx));
+    return lclass && lclass == L->global->builtinclasses[kind];
 }
 
 int lua_issome(lua_State* L, int idx)
@@ -2028,15 +2027,15 @@ int lua_isresulterr(lua_State* L, int idx)
 
 int lua_getpayload(lua_State* L, int idx)
 {
-    const TValue* payload = luaR_payload(L, index2addr(L, idx));
-    if (!payload)
+    TValue payload;
+    if (!luaR_getpayload(L, index2addr(L, idx), &payload))
         return LUA_TNONE;
 
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
-    setobj2s(L, L->top, payload);
+    setobj2s(L, L->top, &payload);
     api_incr_top(L);
-    return ttype(payload);
+    return ttype(&payload);
 
 }
 

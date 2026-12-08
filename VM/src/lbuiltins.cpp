@@ -1293,6 +1293,13 @@ static int luauF_payloadconstruct(lua_State* L, StkId res, TValue* arg0, int nre
     if (!classdef || nresults > 1 || nparams < 1)
         return -1;
 
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's value is a symbol holding the first argument
+    if (classdef->symbolid >= 0)
+    {
+        luaY_setsymbol(L, res, classdef->symbolid, arg0);
+        return 1;
+    }
+
     if (luaC_needsGC(L))
         return -1; // we can't call luaC_checkGC so fall back to C implementation
 

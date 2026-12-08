@@ -64,6 +64,10 @@ LUAI_FUNC bool luaY_isinstance(global_State* g, const TValue* value, const TValu
 // field and no class (lua_newsymboltype)
 LUAI_FUNC void luaY_pushdeclaration(lua_State* L, const TValue* sym);
 
+// `sym[key] = value`, which always raises: the field is const, and a symbol class's other members are read-only
+// through its values, as through its objects
+LUAI_FUNC l_noret luaY_assignerror(lua_State* L, const TValue* sym, const TValue* key);
+
 // Two symbols are equal when they come from the same declaration and their payloads are raw-equal
 LUAI_FUNC int luaY_rawequal(const TValue* t1, const TValue* t2);
 LUAI_FUNC unsigned luaY_hash(const TValue* sym);

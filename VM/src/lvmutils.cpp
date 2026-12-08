@@ -326,6 +326,11 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
 
             // fallthrough to metamethod
         }
+        // Luwu Symbols (rfcs/symbols.md): a symbol can't be changed
+        else if (LUAU_UNLIKELY(ttissymbol(t)))
+        {
+            luaY_assignerror(L, t, key);
+        }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
         {
             LuauObject* inst = objectvalue(t);
