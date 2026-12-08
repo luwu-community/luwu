@@ -704,8 +704,9 @@ void luaL_pushresultsize(luaL_Strbuf* B, size_t size)
 const char* luaL_tolstring(lua_State* L, int idx, size_t* len)
 {
     // Luwu Classes (rfcs/classes): a private `__tostring` only gives its text to code inside its class. Everywhere else the
-    // value gets the default text.
-    bool hidden = luaR_hidesprivatetostring(L, luaA_toobject(L, idx));
+    // value gets the default text. An index past the top has no value, so nothing to hide.
+    const TValue* o = luaA_toobject(L, idx);
+    bool hidden = o && luaR_hidesprivatetostring(L, o);
     if (!hidden && luaL_callmeta(L, idx, "__tostring")) // is there a metafield?
     {
         const char* s = lua_tolstring(L, -1, len);
