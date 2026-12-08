@@ -177,4 +177,49 @@ TEST_CASE("CStackReserveOverflow")
     CHECK(lua_cstackdepth(L) == 0);
 }
 
+static int releaseUnits(lua_State* L)
+{
+    lua_cstackrelease(L, luaL_checkinteger(L, 1));
+    return 0;
+}
+
+static int reserveNegative(lua_State* L)
+{
+    lua_cstackreserve(L, -5);
+    return 0;
+}
+
+TEST_CASE("CStackReleaseMoreThanReserved")
+{
+    std::unique_ptr<lua_State, void (*)(lua_State*)> state(luaL_newstate(), lua_close);
+    lua_State* L = state.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(L, releaseUnits, "release");
+    lua_setglobal(L, "release");
+    lua_pushcfunction(L, reserveNegative, "reserveNegative");
+    lua_setglobal(L, "reserveNegative");
+    lua_pushcfunction(L, currentDepth, "depth");
+    lua_setglobal(L, "depth");
+
+    const char* script = R"LUA(
+        local base = depth()
+
+        local ok, err = pcall(release, 100000)
+        assert(not ok and string.find(tostring(err), "can't release 100000 C stack levels", 1, true))
+        assert(depth() == base)
+
+        ok, err = pcall(release, -1)
+        assert(not ok and string.find(tostring(err), "can't release -1 C stack levels", 1, true))
+        assert(depth() == base)
+
+        ok, err = pcall(reserveNegative)
+        assert(not ok and string.find(tostring(err), "can't reserve -5 C stack levels", 1, true))
+        assert(depth() == base)
+    )LUA";
+
+    CHECK_EQ(runScript(L, script), 0);
+    CHECK(lua_cstackdepth(L) == 0);
+}
+
 TEST_SUITE_END();

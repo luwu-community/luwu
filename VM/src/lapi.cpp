@@ -2884,7 +2884,8 @@ int lua_cstacklimit(lua_State* L)
 
 void lua_cstackreserve(lua_State* L, int n)
 {
-    api_check(L, n >= 0);
+    if (n < 0)
+        luaG_runerror(L, "lua_cstackreserve can't reserve %d C stack levels", n);
     if (n >= LUAI_MAXCCALLS - int(L->nCcalls))
         luaG_runerror(L, "C stack overflow");
     L->nCcalls = (unsigned short)(L->nCcalls + n);
@@ -2892,7 +2893,10 @@ void lua_cstackreserve(lua_State* L, int n)
 
 void lua_cstackrelease(lua_State* L, int n)
 {
-    api_check(L, n >= 0 && int(L->nCcalls) - n >= int(L->baseCcalls));
+    // nCcalls is unsigned, so releasing what nobody reserved would wrap it and turn off the C stack limit
+    bool reserved = n >= 0 && int(L->nCcalls) - n >= int(L->baseCcalls);
+    if (!reserved)
+        luaG_runerror(L, "lua_cstackrelease can't release %d C stack levels: more than the %d in use", n, int(L->nCcalls) - int(L->baseCcalls));
     L->nCcalls = (unsigned short)(L->nCcalls - n);
 }
 
