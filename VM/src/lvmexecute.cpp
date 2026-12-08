@@ -4121,7 +4121,8 @@ reentry:
                 // a class with computed field defaults is only constructed by a site that evaluates them (ALLOC, then APPLY)
                 LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
                 LUAU_ASSERT(!classdef->istrait);
-                LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0);
+                // Luwu Symbols (rfcs/symbols.md): a symbol class builds its values without the ALLOC form, traits or not
+                LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0 || classdef->symbolid >= 0);
                 LUAU_ASSERT(!fieldsform || classdef->numberofinstancemembers == aux);
                 LUAU_ASSERT(!allocform || aux == 0);
                 // the POD form takes at most one argument; more compile to a call, which raises

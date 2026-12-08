@@ -1941,7 +1941,9 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
     const TValue* o = index2addr(L, idx);
     if (ttisclass(o))
         return luaR_valueimplements(L, classvalue(o), classvalue(trait));
-    return ttisobject(o) && luaR_implements(objectvalue(o)->lclass, classvalue(trait));
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values implement its traits
+    LuauClass* lclass = luaY_instanceclass(L->global, o);
+    return lclass && luaR_implements(lclass, classvalue(trait));
 }
 
 const char* lua_getclassname(lua_State* L, int idx)

@@ -3189,6 +3189,34 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
     }
 }
 
+// Luwu Symbols (rfcs/symbols.md): raises for the first per-value field one of the `numtraits` traits at `traits` would add
+// to the symbol class `classdef`
+static l_noret luaR_symboltraitfielderror(lua_State* L, const LuauClass* classdef, StkId traits, int numtraits)
+{
+    for (int i = 0; i < numtraits; i++)
+    {
+        const LuauClass* trait = classvalue(traits + i);
+
+        for (uint32_t off = 0; off < trait->numberofallmembers; off++)
+        {
+            TString* name = trait->offsettomember[off];
+            bool perValue = off < trait->numberofinstancemembers || luaR_isscopedobjectfield(trait, off);
+            if (!perValue || (name && !ttisnil(luaH_getstr(classdef->memberstooffset, name))))
+                continue;
+
+            luaG_runerror(
+                L,
+                "Symbol class '%s' can't implement '%s': its field '%s' would be stored in each value, and a symbol holds one field",
+                getstr(classdef->name),
+                getstr(trait->name),
+                name ? getstr(name) : "?"
+            );
+        }
+    }
+
+    luaG_runerror(L, "Symbol class '%s' can't implement traits that add fields to each value", getstr(classdef->name));
+}
+
 void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint32_t n)
 {
     LUAU_ASSERT(!classdef->istrait);
@@ -3450,6 +3478,10 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
 
     uint32_t firstscoped = ownninst + newfields;
     uint32_t newninst = firstscoped + newscoped;
+
+    // Luwu Symbols (rfcs/symbols.md): a symbol holds its one field in the TValue, so no trait can add one per value
+    if (classdef->symbolid >= 0 && newninst > ownninst)
+        luaR_symboltraitfielderror(L, classdef, L->base + first, numtraits);
     uint32_t newnstatic = ownnstatic + newstatics;
     uint32_t newall = newninst + newnstatic;
 

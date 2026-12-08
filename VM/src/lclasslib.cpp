@@ -45,8 +45,9 @@ static int class_implements(lua_State* L)
     if (!trait->istrait)
         luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
 
-    bool implements = ttisobject(value) ? luaR_implements(objectvalue(value)->lclass, trait)
-                                         : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values implement its traits
+    LuauClass* instanceclass = luaY_instanceclass(L->global, value);
+    bool implements = instanceclass ? luaR_implements(instanceclass, trait) : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
     lua_pushboolean(L, implements);
     return 1;
 }

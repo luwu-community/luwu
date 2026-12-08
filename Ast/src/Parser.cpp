@@ -3621,6 +3621,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         }
     }
 
+    // Luwu Symbols (rfcs/symbols.md): trait arguments are stored in each value, and a symbol holds one field
+    for (size_t i = 0; symbolKind == AstSymbolKind::Class && i < implements.size; i++)
+    {
+        if (implements.data[i].hasArgs)
+            report(implements.data[i].location, "Symbol classes can't pass trait arguments: they'd be stored in each value, and a symbol holds one field");
+    }
+
     // Every parameter declares a field of the same name, so a *method* with that name collides with it.
     // A *field* with that name doesn't: restating a parameter's field in the class body is how the RFC
     // gives it an access specifier or modifier. So parameters are kept out of classMemberNamespace, and a

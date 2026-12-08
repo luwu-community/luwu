@@ -170,4 +170,38 @@ assert(type(Celsius(1)) == "symbol")
 local ok, built = pcall(Celsius, 5)
 assert(ok and built == Celsius(5))
 
+-- Traits that add nothing to each value: functions, statics and what's expected
+trait Describe
+    expect function name(self): string
+
+    function describe(self): string
+        return `this is {self:name()}`
+    end
+
+    static kind = "describable"
+end
+
+symbol class Feet(value: number) implements Describe
+    function name(self): string
+        return `{self.value} feet`
+    end
+end
+
+assert(Feet(3):describe() == "this is 3 feet")
+assert(Feet.kind == "describable")
+assert(class.implements(Feet(3), Describe))
+assert(Feet(3) == Feet(3))
+
+-- A trait that adds a field to each value can't be implemented: the class statement raises
+const tagged = loadstring([[
+trait Tagged
+    tag: string = "x"
+end
+
+symbol class Bad(v: number) implements Tagged
+end
+]])
+const implemented, message = pcall(tagged)
+assert(not implemented and string.find(message, "can't implement 'Tagged': its field 'tag'", 1, true))
+
 return "OK"

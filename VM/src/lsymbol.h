@@ -24,6 +24,15 @@ inline struct LuauClass* luaY_classof(global_State* g, const TValue* sym)
     return g->symbols[symbolid(sym)].lclass;
 }
 
+// The class of an object or of a symbol class's value, NULL for anything else
+inline struct LuauClass* luaY_instanceclass(global_State* g, const TValue* o)
+{
+    if (ttisobject(o))
+        return objectvalue(o)->lclass;
+
+    return ttissymbol(o) ? luaY_classof(g, o) : NULL;
+}
+
 // Registers a declaration and returns its id. Raises when every id is taken.
 LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass);
 LUAI_FUNC const LuwuSymbolInfo* luaY_info(global_State* g, int id);
