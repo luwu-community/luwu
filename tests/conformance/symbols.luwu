@@ -131,4 +131,28 @@ end
 assert(Pending() == Pending())
 assert(Pending():describe() == "pending")
 
+-- The class library: a symbol's type is its symbol class or its declaration value
+assert(class.isinstance(m, Meters))
+assert(not class.isinstance(m, Color))
+assert(class.isinstance(Wins(1), Wins))
+assert(not class.isinstance(Wins, Wins))
+assert(not class.isinstance(Losses(1), Wins))
+assert(class.isinstance(Continue, Continue))
+assert(class.of(m) == Meters)
+assert(class.of(Wins(1)) == Wins)
+assert(class.of(Continue) == Continue)
+
+local function isMeters(value: unknown): boolean
+    return class.isinstance(value, Meters)
+end
+
+local function isWins(value: unknown): boolean
+    return class.isinstance(value, Wins)
+end
+
+for _ = 1, 3 do
+    assert(isMeters(Meters(1)) and not isMeters(Wins(1)) and not isMeters({}))
+    assert(isWins(Wins(1)) and not isWins(Wins) and not isWins(Meters(1)))
+end
+
 return "OK"

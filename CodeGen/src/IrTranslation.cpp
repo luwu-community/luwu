@@ -3227,6 +3227,10 @@ void translateInstJumpXIsa(IrBuilder& build, const Instruction* pc, int pcpos)
         build.loadAndCheckTag(build.vmReg(classReg), LUA_TCLASS, build.vmExit(pcpos));
 
     IrOp valueTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
+
+    // Luwu Symbols (rfcs/symbols.md): CLASS_ISINSTANCE reads an object's class, so a symbol is tested by the interpreter
+    build.exitIfSymbolTag(valueTag, pcpos);
+
     IrOp valuePtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(ra));
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(classReg));
 

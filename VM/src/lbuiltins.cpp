@@ -4,6 +4,7 @@
 #include "linteger.h"
 
 #include "lstate.h"
+#include "lsymbol.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lgc.h"
@@ -991,7 +992,8 @@ static int luauF_rawequal(lua_State* L, StkId res, TValue* arg0, int nresults, S
 // actually a class; otherwise fall back to the library function to raise the usual argument error.
 static int luauF_class_isinstance(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    if (nparams >= 2 && nresults <= 1 && ttisclass(args))
+    // Luwu Symbols (rfcs/symbols.md): symbols take the library's path (luaY_isinstance)
+    if (nparams >= 2 && nresults <= 1 && ttisclass(args) && !ttissymbol(arg0))
     {
         setbvalue(res, ttisobject(arg0) && objectvalue(arg0)->lclass == classvalue(args));
         return 1;
@@ -1247,7 +1249,8 @@ static int luauF_integercast(lua_State* L, StkId res, TValue* arg0, int nresults
 
 static int luauF_class_of(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    if (nparams >= 1 && nresults <= 1)
+    // Luwu Symbols (rfcs/symbols.md): symbols take the library's path (luaY_pushdeclaration)
+    if (nparams >= 1 && nresults <= 1 && !ttissymbol(arg0))
     {
         if (ttisobject(arg0))
         {

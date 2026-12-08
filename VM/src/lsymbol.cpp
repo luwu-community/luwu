@@ -216,6 +216,39 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
     luaG_runerror(L, "Symbol '%s' has no field '%s'", name, svalue(key));
 }
 
+bool luaY_istype(const TValue* type)
+{
+    return (ttisclass(type) && classvalue(type)->symbolid >= 0) || (ttissymbol(type) && !symbolhaspayload(type));
+}
+
+bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type)
+{
+    if (!ttissymbol(value))
+        return false;
+
+    if (ttisclass(type))
+        return classvalue(type)->symbolid == symbolid(value);
+
+    LUAU_ASSERT(luaY_istype(type));
+    if (symbolid(type) != symbolid(value))
+        return false;
+
+    return luaY_info(g, symbolid(type))->field ? symbolhaspayload(value) : true;
+}
+
+void luaY_pushdeclaration(lua_State* L, const TValue* sym)
+{
+    if (LuauClass* lclass = luaY_classof(L->global, sym))
+    {
+        setclassvalue(L, L->top, lclass);
+    }
+    else
+    {
+        luaY_setsymbol(L, L->top, symbolid(sym), NULL);
+    }
+    L->top++;
+}
+
 int luaY_rawequal(const TValue* t1, const TValue* t2)
 {
     // The same declaration, payload tag and integer mode

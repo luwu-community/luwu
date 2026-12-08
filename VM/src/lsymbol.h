@@ -47,6 +47,14 @@ LUAI_FUNC void luaY_newclasssymbol(lua_State* L, struct LuauClass* classdef, Stk
 // Raises for any other key, and for a private member `accessor` can't read.
 LUAI_FUNC void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, const Closure* accessor);
 
+// Whether `type` names a kind of symbol: a symbol class, or a bodyless symbol's declaration value (`Wins`, `Continue`)
+LUAI_FUNC bool luaY_istype(const TValue* type);
+// `class.isinstance(value, type)` for a symbol `type` (luaY_istype). `Wins` matches the values built with a payload and
+// `Continue` matches itself.
+LUAI_FUNC bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type);
+// `class.of(sym)`: pushes the symbol class, or the declaration value of a bodyless symbol
+LUAI_FUNC void luaY_pushdeclaration(lua_State* L, const TValue* sym);
+
 // Two symbols are equal when they come from the same declaration and their payloads are raw-equal
 LUAI_FUNC int luaY_rawequal(const TValue* t1, const TValue* t2);
 LUAI_FUNC unsigned luaY_hash(const TValue* sym);

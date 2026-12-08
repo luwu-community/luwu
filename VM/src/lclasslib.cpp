@@ -6,6 +6,7 @@
 #include "lua.h"
 #include "lualib.h"
 #include "lstate.h"
+#include "lsymbol.h"
 
 #include "Luau/Common.h"
 
@@ -14,11 +15,19 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 static int class_isinstance(lua_State* L)
 {
     luaL_checkany(L, 1);
-    luaL_checktype(L, 2, LUA_TCLASS);
     const TValue* inst = luaA_toobject(L, 1);
     const TValue* obj = luaA_toobject(L, 2);
+
+    // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's declaration value is a type too
+    if (obj && ttissymbol(obj) && luaY_istype(obj))
+    {
+        lua_pushboolean(L, luaY_isinstance(L->global, inst, obj));
+        return 1;
+    }
+
+    luaL_checktype(L, 2, LUA_TCLASS);
     const LuauClass* lclass = classvalue(obj);
-    bool isInstance = ttisobject(inst) && objectvalue(inst)->lclass == lclass;
+    bool isInstance = (ttisobject(inst) && objectvalue(inst)->lclass == lclass) || luaY_isinstance(L->global, inst, obj);
     lua_pushboolean(L, isInstance);
     return 1;
 }
@@ -45,6 +54,14 @@ static int class_implements(lua_State* L)
 static int class_of(lua_State* L)
 {
     luaL_checkany(L, 1);
+
+    // Luwu Symbols (rfcs/symbols.md): a symbol's class, or its declaration value without a class
+    if (lua_issymbol(L, 1))
+    {
+        luaY_pushdeclaration(L, luaA_toobject(L, 1));
+        return 1;
+    }
+
     if (!lua_isobject(L, 1))
     {
         lua_pushnil(L);
