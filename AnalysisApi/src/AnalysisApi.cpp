@@ -31,6 +31,11 @@
 
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 
+// The API's internal types have internal linkage. A global type of the same name in an embedder's code, or in a test
+// linked with this file, would otherwise break the one-definition rule.
+namespace
+{
+
 // Why a host's Lua resolver couldn't resolve one require
 struct ResolveFailure
 {
@@ -395,10 +400,15 @@ static bool completionOrder(const Completion& a, const Completion& b)
     return a.label < b.label;
 }
 
+} // namespace
+
 struct luwu_Cancellation
 {
     std::shared_ptr<Luau::FrontendCancellationToken> token;
 };
+
+namespace
+{
 
 // Applies an analysis's time limit and cancellation to the checker's options while it runs, and restores them after
 struct AnalyzeLimits
@@ -491,6 +501,8 @@ struct FlagOverrides
         saved.clear();
     }
 };
+
+} // namespace
 
 struct luwu_Analysis
 {
@@ -1514,6 +1526,9 @@ static int recordSchema(lua_State* L, int index)
     LUAU_UNREACHABLE();
 }
 
+namespace
+{
+
 // The kinds of records `types.register` takes, in the order it registers them: definitions before the configs, and
 // configs before the modules whose requires they resolve
 enum class RecordKind
@@ -1522,6 +1537,8 @@ enum class RecordKind
     Config,
     Module,
 };
+
+} // namespace
 
 static RecordKind recordKind(lua_State* L, int index)
 {
