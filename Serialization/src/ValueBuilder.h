@@ -483,9 +483,11 @@ public:
         return valueDone();
     }
 
+    // An item's value that's a const starts here, before anything of the item is on the stack, so this is where its
+    // container flushes. commit() can't: the flush would pair the const's value with the items below it.
     bool pushConst(size_t slot)
     {
-        if (!roomForValue(/* flushes= */ false))
+        if (!roomForValue())
             return false;
         lua_rawgeti(L, constValues, int(slot));
         return true;
@@ -509,7 +511,7 @@ public:
     {
         if (frames.empty())
             return true;
-        if (!roomForValue())
+        if (!roomForValue(/* flushes= */ false))
             return false;
         // a positional item's index goes below its value
         int value = lua_gettop(L);
@@ -904,7 +906,9 @@ private:
         {
             lua_rawgetfield(L, frame.table, "type");
             bool named = lua_type(L, -1) == LUA_TSTRING;
-            std::string name = named ? lua_tostring(L, -1) : "";
+            size_t length = 0;
+            const char* text = named ? lua_tolstring(L, -1, &length) : "";
+            std::string name(text, length);
             lua_settop(L, top);
             if (!named)
                 return failAt(frame.start, std::string("a ") + collectionName(collection) + "'s type is a string like \"types.number\"");
@@ -930,9 +934,15 @@ private:
             if (!inLibrary)
                 continue;
             std::string libraryName(library);
-            std::string member(name.substr(library.size() + 1));
+            std::string_view member = name.substr(library.size() + 1);
             int top = lua_gettop(L);
-            bool found = lua_getglobal(L, libraryName.c_str()) == LUA_TTABLE && lua_rawgetfield(L, -1, member.c_str()) != LUA_TNIL;
+            bool found = false;
+            if (lua_getglobal(L, libraryName.c_str()) == LUA_TTABLE)
+            {
+                // by length: a name holding a NUL byte isn't the member its first part names
+                lua_pushlstring(L, member.data(), member.size());
+                found = lua_rawget(L, -2) != LUA_TNIL;
+            }
             if (!found)
             {
                 lua_settop(L, top);
@@ -1236,12 +1246,13 @@ private:
                 return false;
         }
 
-        if (room > 0)
-        {
-            room--;
-            return true;
-        }
-        return refillRoom(flushes);
+        // a Luwon table's positional item pushes its index below its value
+        bool positional = !frames.empty() && frames.back().kind == Kind::Table && !frames.back().keyPushed;
+        int slots = positional ? 2 : 1;
+        if (room < slots && !refillRoom(flushes))
+            return false;
+        room -= slots;
+        return true;
     }
 
     // Checks the stack once for the next kRoomChunk values. Past the budget, the innermost container moves its items into

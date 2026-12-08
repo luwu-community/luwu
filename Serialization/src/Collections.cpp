@@ -66,6 +66,56 @@ bool pushConstructor(lua_State* L, Collection collection, std::string& problem)
     return true;
 }
 
+// The pair at `idx`, if it's a `.(key, value)` bundle with a key a table can hold, marked in the table `seen`. Returns
+// false when `seen` has the key already.
+bool markPairKey(lua_State* L, int idx, int seen)
+{
+    int top = lua_gettop(L);
+    bool pair = lua_unpackbundle(L, idx) == 2;
+    // nil and NaN keys are the constructor's to refuse
+    bool tableKey = pair && !lua_isnil(L, top + 1) && lua_rawequal(L, top + 1, top + 1);
+    if (!tableKey)
+    {
+        lua_settop(L, top);
+        return true;
+    }
+
+    lua_pushvalue(L, top + 1);
+    bool repeated = lua_rawget(L, seen) != LUA_TNIL;
+    lua_settop(L, top + 1);
+    lua_pushboolean(L, true);
+    lua_rawset(L, seen);
+    lua_settop(L, top);
+    return !repeated;
+}
+
+// A data file can't write a key twice, in a table or in an OrderedMap's pairs: `OrderedMap { .(1, "a"), .(1, "b") }`
+// is refused. Code calling the constructor keeps the last value.
+bool pairKeysUnique(lua_State* L, int base, int count, std::string& problem)
+{
+    lua_newtable(L);
+    int seen = lua_gettop(L);
+    bool list = count == 1 && lua_istable(L, base + 1);
+    int items = list ? lua_objlen(L, base + 1) : count;
+    for (int i = 1; i <= items; i++)
+    {
+        if (list)
+            lua_rawgeti(L, base + 1, i);
+        else
+            lua_pushvalue(L, base + i);
+        bool unique = markPairKey(L, lua_gettop(L), seen);
+        lua_pop(L, 1);
+        if (!unique)
+        {
+            lua_settop(L, seen - 1);
+            problem = "pair " + std::to_string(i) + " of this OrderedMap repeats a key an earlier pair has";
+            return false;
+        }
+    }
+    lua_settop(L, seen - 1);
+    return true;
+}
+
 } // namespace
 
 const char* collectionName(Collection collection)
@@ -225,6 +275,9 @@ bool buildCollectionFromCall(lua_State* L, std::string_view name, int base, int 
     std::string_view path = name.substr(strlen("collections."));
     size_t dot = path.find('.');
     Collection collection = collectionNamed(path.substr(0, dot));
+    bool pairs = collection == Collection::OrderedMap && dot == std::string_view::npos;
+    if (pairs && !pairKeysUnique(L, base, count, problem))
+        return false;
     if (!pushConstructor(L, collection, problem))
         return false;
     if (dot != std::string_view::npos)

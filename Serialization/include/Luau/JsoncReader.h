@@ -362,6 +362,7 @@ private:
             return fail("expected an escape: \\\" \\\\ \\/ \\b \\f \\n \\r \\t or \\u");
         }
 
+        const char* escape = at - 2;
         int unit = readHex4();
         if (unit < 0)
             return fail("expected four hex digits after \\u");
@@ -378,6 +379,14 @@ private:
                 codepoint = 0x10000 + ((uint32_t(unit) - 0xD800) << 10) + (uint32_t(low) - 0xDC00);
             else
                 at = save;
+        }
+
+        // The text is UTF-8, which has no encoding for half of a UTF-16 surrogate pair
+        bool loneSurrogate = codepoint >= 0xD800 && codepoint <= 0xDFFF;
+        if (loneSurrogate)
+        {
+            at = escape;
+            return fail("a lone surrogate isn't a character; escape a character past U+FFFF as a pair, like \\uD83D\\uDE00");
         }
 
         appendUtf8(codepoint);
