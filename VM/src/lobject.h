@@ -849,6 +849,11 @@ typedef struct LuauClass
     // private member read from outside raises the error a missing member gives.
     bool isopaque;
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, set when the
+    // outer class gets it as a member (LBC_CLASSMEMBER_NESTED). NULL for a class declared at the top level. The outer
+    // class's code may read this one's private members and the other way around (luaR_closureownsprivateaccess).
+    struct LuauClass* outerclass;
+
 } LuauClass;
 
 #define LUAR_NO_LENGTH_FIELD UINT32_MAX
