@@ -105,6 +105,7 @@ struct LintWarning
         Code_Todo = 70,                    // Luwu: every `todo()` call, to find the code still to write. Off by default.
         Code_LuaIntegerUse = 71,           // Luwu: Lua 5.3's integer functions in a Lua module or a `--!nocheck` one
         Code_UnprovenInteger = 72,         // Luwu: a nested bit method call on a receiver the compiler can't prove is an integer (part of OptimizationHint)
+        Code_MisleadingIndentation = 73,   // Luwu Symbols: a class member indented under a bodyless symbol, as if it were the symbol's
 
         Code__Count
     };
@@ -227,6 +228,7 @@ inline constexpr const char* kWarningNames[] = {
     "Todo",
     "LuaIntegerUse",
     "UnprovenInteger",
+    "MisleadingIndentation",
 };
 // clang-format on
 
