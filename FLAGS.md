@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 260 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 261 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -55,6 +55,7 @@ upstream hasn't taken.
 | `DebugLuwuMatchExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-16 | WorkInProgress | `expressive-control-flow` | Enables `match` expressions and the `is`, `is not` and `implements` patterns, and emits WIP bytecode for their jumps (in progress). |
 | `DebugLuwuOkOperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-26 | WorkInProgress | `ok-operators` | Enables `a ? b`, `x ?= v`, the `?.`, `?:` and `?[` chain steps and the `x?` test, which read a value's `__ok`, using the WIP bytecode `OKTEST`. |
 | `DebugLuwuPoperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-10 | WorkInProgress | `push-pop-operators` | Enables the push operator `target <+ values` and the pop operator `<-container`, with `__push` and `__pop` metamethods (in progress). |
+| `DebugLuwuSymbols` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-12-08 |  | `symbols` | Enables `symbol Name(field: T)` and `symbol class`, values that compare by declaration and payload and are stored in the TValue (in progress). |
 | `DebugLuwuTryExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-30 | WorkInProgress | `try-expressions` | Enables `try` expressions, which give an `Ok` or an `Err`, and the `Ok`, `Err`, `Some` and `None` globals, using WIP bytecode protected ranges. |
 | `DebugLuwuUnicodeIdentifiers` | FFlag | Ast | Feature | Dev Chrysalis Dalal | 2026-12-01 | WorkInProgress | `full-unicode-support` | Lets names in .luwu files use letters from every script (`XID_Start`/`XID_Continue`), normalized to NFC. |
 | `DebugLuwuUnicodeText` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-01 | WorkInProgress | `full-unicode-support` | Adds `string.lowercase`, `uppercase`, `casefold`, `encoding`, `transcode`, `textlen` and `textsub`, and `utf8.graphemes`, `normalize`, `sub`, `reverse` and `unicodeversion`. |
