@@ -3060,7 +3060,8 @@ bool Parser::nestedClassDeclarationFollows()
         return false;
 
     AstName word(current.name);
-    return word == "type" || word == "class" || (word == "trait" && traitsEnabled());
+    bool symbol = word == "symbol" && FFlag::DebugLuwuSymbols;
+    return word == "type" || word == "class" || (word == "trait" && traitsEnabled()) || symbol;
 }
 
 bool Parser::classBodyLooksLikeStatement(const Location& classStart)
@@ -4368,6 +4369,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             AstName word(lexer.current().name);
             Location keywordLocation = lexer.current().location;
             bool declaresType = word == "type";
+            bool declaresSymbol = word == "symbol";
             checkLuwuFeature(keywordLocation, kNestedDeclarationsFeature, FFlag::DebugLuwuNestedDeclarations);
 
             // what a nested declaration takes is an access specifier and a placement
@@ -4393,6 +4395,60 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             nested.placement = placement;
             nested.placementLocation = placementLocation;
             nested.inheritPattern = inheritPattern;
+
+            // Records a nested declaration once its name is known; false when the name can't be used
+            auto addNested = [&](const AstClassNestedDeclaration& added, const Location& nameLocation, AstName declaredName) -> bool
+            {
+                if (declaredName == nameError)
+                    return false;
+
+                if (memberTypeNames.contains(declaredName))
+                {
+                    report(nameLocation, "Duplicate member type '%s' in %s '%s'", declaredName.value, kind, name->name.value);
+                    return false;
+                }
+                memberTypeNames.insert(declaredName);
+
+                // a nested class or trait is a member of the class value too, and shares its names
+                if (added.classDecl && !claimMemberName(Name(declaredName, nameLocation), /* isObjectField= */ false, /* isStatic= */ true))
+                    return false;
+
+                if (!qualifierLocation)
+                    unqualifiedMemberLocations.push_back({nameLocation, declaresType ? "type" : word.value});
+
+                nestedDeclarations.push_back(added);
+                return true;
+            };
+
+            // Luwu Symbols (rfcs/symbols.md): `symbol Continue`, `symbol A, B` or `symbol Wins(count: number) ... end`
+            if (declaresSymbol)
+            {
+                nextLexeme(); // `symbol`
+                Lexeme next = lexer.lookahead();
+                bool accessSpecifier = next.type == Lexeme::Name && (AstName(next.name) == "public" || AstName(next.name) == "private");
+                bool symbolClass = next.type == '(' || next.type == '<' || accessSpecifier;
+                AstSymbolKind symbolKind = symbolClass ? AstSymbolKind::Class : AstSymbolKind::Bodyless;
+                Location declarationStart = written.empty() ? keywordLocation : written.front().location;
+
+                for (bool first = true; first || (!symbolClass && lexer.current().type == ','); first = false)
+                {
+                    Location start = declarationStart;
+                    if (!first)
+                    {
+                        start = lexer.current().location;
+                        nextLexeme(); // `,`
+                    }
+
+                    AstStat* stat = parseClassStat(start, /* exported= */ false, keywordLocation, {nullptr, 0}, declared, false, symbolKind, nameLocal);
+                    nested.classDecl = stat->as<AstStatClass>();
+                    if (!nested.classDecl)
+                        continue;
+
+                    nested.classDecl->continuesSymbolList = !first;
+                    addNested(nested, nested.classDecl->name->location, names.getOrAdd(nested.classDecl->declaredName()));
+                }
+                continue;
+            }
 
             Location nameLocation;
             AstName declaredName;
@@ -4435,24 +4491,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 declaredName = names.getOrAdd(nested.classDecl->declaredName());
             }
 
-            if (declaredName == nameError)
-                continue;
-
-            if (memberTypeNames.contains(declaredName))
-            {
-                report(nameLocation, "Duplicate member type '%s' in %s '%s'", declaredName.value, kind, name->name.value);
-                continue;
-            }
-            memberTypeNames.insert(declaredName);
-
-            // a nested class or trait is a member of the class value too, and shares its names
-            if (nested.classDecl && !claimMemberName(Name(declaredName, nameLocation), /* isObjectField= */ false, /* isStatic= */ true))
-                continue;
-
-            if (!qualifierLocation)
-                unqualifiedMemberLocations.push_back({nameLocation, declaresType ? "type" : word.value});
-
-            nestedDeclarations.push_back(nested);
+            addNested(nested, nameLocation, declaredName);
             continue;
         }
 

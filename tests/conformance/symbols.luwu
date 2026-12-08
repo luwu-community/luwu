@@ -197,4 +197,24 @@ end
 const implemented, message = pcall(tagged)
 assert(not implemented and string.find(message, "can't implement 'Tagged': its field 'tag'", 1, true))
 
+-- Symbols declared in a class body are members of the class value
+class Status
+    symbol Start(date: number) end
+    symbol InProgress
+    symbol Finish(date: number)
+        function took(self, start: number): number
+            return self.date - start
+        end
+    end
+    symbol Paused, Cancelled
+end
+
+assert(Status.InProgress == Status.InProgress)
+assert(Status.Start(1) == Status.Start(1) and Status.Start(1) ~= Status.Finish(1))
+assert(Status.Start(1).date == 1)
+assert(Status.Finish(10):took(4) == 6)
+assert(Status.Paused ~= Status.Cancelled)
+assert(tostring(Status.InProgress) == "InProgress")
+assert(class.parent(Status.Start) == Status)
+
 return "OK"

@@ -8485,6 +8485,7 @@ TEST_CASE("Symbols")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuSymbols, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     runConformance("symbols.luwu");

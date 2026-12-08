@@ -980,10 +980,10 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
     setobj(L, slot, value);
     luaC_barrier(L, classdef, value);
 
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body
-    if (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED)
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body.
+    // Luwu Symbols (rfcs/symbols.md): or a bodyless symbol, which has no class to point back here.
+    if ((classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED) && ttisclass(value))
     {
-        LUAU_ASSERT(ttisclass(value));
         LuauClass* nested = classvalue(value);
         // a class is a constant of the chunk that declares it, so running the chunk again gives it the same outer class
         LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);

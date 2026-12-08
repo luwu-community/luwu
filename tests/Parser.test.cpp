@@ -11099,6 +11099,28 @@ TEST_CASE_FIXTURE(Fixture, "symbol_class_trait_arguments_are_refused")
     CHECK(result.errors[0].getMessage().find("Symbol classes can't pass trait arguments") == 0);
 }
 
+TEST_CASE_FIXTURE(Fixture, "symbols_nest_in_class_bodies")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+        class Status
+            symbol Start(date: number) end
+            symbol InProgress
+            symbol Paused, Cancelled
+        end
+    )");
+
+    REQUIRE_EQ(block->body.size, 1);
+    AstStatClass* status = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(status);
+    REQUIRE_EQ(status->nestedDeclarations.size, 4);
+    CHECK(status->nestedDeclarations.data[0].classDecl->symbolKind == AstSymbolKind::Class);
+    CHECK(status->nestedDeclarations.data[1].classDecl->symbolKind == AstSymbolKind::Bodyless);
+    CHECK_EQ(std::string(status->nestedDeclarations.data[3].classDecl->declaredName()), "Cancelled");
+    CHECK(status->nestedDeclarations.data[3].classDecl->continuesSymbolList);
+}
+
 TEST_CASE_FIXTURE(Fixture, "symbols_need_their_flag")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, false}};

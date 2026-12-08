@@ -19,6 +19,7 @@ LUAU_FASTFLAG(LuauHigherOrderGenericInference)
 LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuauBidirectionalInferenceVariadics)
@@ -9918,6 +9919,28 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_class_types")
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ("Wins", toString(requireType("w")));
     CHECK_EQ("Meters", toString(requireType("m")));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "symbols_nest_in_class_bodies")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        class Status
+            symbol Start(date: number) end
+            symbol InProgress
+        end
+
+        local s: Status.Start = Status.Start(1)
+        local p: Status.InProgress = Status.InProgress
+        local d: number = s.date
+        local bad: string = Status.Start(2).date
+        print(s, p, d, bad)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 9);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_not_callable")
