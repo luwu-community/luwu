@@ -74,6 +74,7 @@
 //   Luwu Traits (rfcs/classes/traits.md): the shape flags varint in LBC_CONSTANT_CLASS_SHAPE (LBC_CLASSSHAPE_TRAIT,
 //   LBC_CLASSSHAPE_IMPLEMENTS, LBC_CLASSSHAPE_EXPECTTARGETS), the placement, EXPECTED, OPTIONAL and FINAL member
 //   flags, NEWCLASSMEMBER's IMPLEMENTS form and LBF_CLASS_OF.
+//   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -793,6 +794,10 @@ enum LuwuBytecodeTag
 // Luwu Traits (rfcs/classes/traits.md): the member is a field, of each object or on the class value. A static slot
 // holds either a field (`static count = 0`) or a function, and their placements can be the same.
 #define LBC_CLASSMEMBER_FIELD (1 << 13)
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a const field on the class value that holds a class or trait
+// declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
+// class, so the two may read each other's private members. Only with LBC_CLASSMEMBER_FIELD and LBC_CLASSMEMBER_CONST.
+#define LBC_CLASSMEMBER_NESTED (1 << 14)
 
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, in the shape's expect targets
 // (LBC_CLASSSHAPE_EXPECTTARGETS). An expected member that isn't listed may be provided by anyone.

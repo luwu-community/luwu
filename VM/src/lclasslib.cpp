@@ -10,6 +10,7 @@
 #include "Luau/Common.h"
 
 LUAU_FASTFLAG(LuwuNonePrimitive)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 static int class_isinstance(lua_State* L)
 {
@@ -116,6 +117,51 @@ static int class_name(lua_State* L)
     return 1;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil
+static int class_parent(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TCLASS);
+    const LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+
+    if (lclass->outerclass)
+        luaA_pushclass(L, lclass->outerclass);
+    else
+        lua_pushnil(L);
+    return 1;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.children(C, include_private) -> the classes and traits
+// declared in C's body, in declaration order. Private ones are left out unless include_private is true.
+static int class_children(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TCLASS);
+    const LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+    bool includeprivate = luaL_optboolean(L, 2, false);
+
+    lua_createtable(L, 0, 0);
+
+    int count = 0;
+    for (uint32_t offset = lclass->numberofinstancemembers; offset < lclass->numberofallmembers; offset++)
+    {
+        uint16_t flags = lclass->memberflags[offset];
+        if (!(flags & LBC_CLASSMEMBER_NESTED))
+            continue;
+
+        if ((flags & LBC_CLASSMEMBER_PRIVATE) && !includeprivate)
+            continue;
+
+        const TValue* nested = &lclass->staticmembers[offset - lclass->numberofinstancemembers];
+        // nil until the outer class statement gives the member its value
+        if (!ttisclass(nested))
+            continue;
+
+        luaA_pushvalue(L, nested);
+        lua_rawseti(L, -2, ++count);
+    }
+
+    return 1;
+}
+
 static const luaL_Reg classlib[] = {
     {"isinstance", class_isinstance},
     {"implements", class_implements},
@@ -131,5 +177,14 @@ static const luaL_Reg classlib[] = {
 int luaopen_class(lua_State* L)
 {
     luaL_register(L, LUA_CLASSLIBNAME, classlib);
+
+    if (FFlag::DebugLuwuNestedDeclarations)
+    {
+        lua_pushcfunction(L, class_parent, "parent");
+        lua_setfield(L, -2, "parent");
+        lua_pushcfunction(L, class_children, "children");
+        lua_setfield(L, -2, "children");
+    }
+
     return 1;
 }

@@ -1,0 +1,174 @@
+-- Luwu Nested Declarations (rfcs/nested-declarations.md): classes and traits declared in class and trait bodies, and the
+-- member types that compile to nothing
+
+local function raises(f: () -> (), expected: string)
+    local ok, err = pcall(f)
+    assert(not ok, `expected an error containing '{expected}'`)
+    assert(string.find(tostring(err), expected, 1, true), `'{err}' doesn't contain '{expected}'`)
+end
+
+class List
+    private head: unknown = nil
+    private count = 0
+
+    public type Value = number
+
+    public class Node(public value: Self.Value)
+        -- the outer class's private fields are the nested class's to read
+        public function first(list: List): unknown
+            return list.head
+        end
+    end
+
+    private class Cache(private size: number)
+        public function sizeof(cache: List.Cache): number
+            return cache.size
+        end
+    end
+
+    -- a static field's value can use a nested class: they get their values first
+    public static empty = List.Node(0)
+
+    public function push(self, value: number)
+        self.head = List.Node(value)
+        self.count += 1
+    end
+
+    -- and the nested class's private fields are the outer class's
+    public function cached(n: number): number
+        return List.Cache(n).size
+    end
+
+    public function cache_class()
+        return List.Cache
+    end
+end
+
+local list = List()
+list:push(3)
+assert(List.Node.first(list).value == 3)
+assert(List.cached(7) == 7)
+assert(List.empty.value == 0)
+
+-- the qualified name
+assert(class.name(List.Node) == "List.Node")
+assert(class.name(List.Node(1)) == "List.Node")
+assert(typeof(List.Node) == "class")
+
+-- the nested class is a constant member of the class value only
+raises(function()
+    return (list :: any).Node
+end, "Node")
+raises(function()
+    (List :: any).Node = 1
+end, "const")
+raises(function()
+    return List.Cache
+end, "private")
+raises(function()
+    return List.cache_class()(1).size
+end, "private")
+
+-- class.parent and class.children
+assert(class.parent(List.Node) == List)
+assert(class.parent(List) == nil)
+local children = class.children(List)
+assert(#children == 1 and children[1] == List.Node)
+local all = class.children(List, true)
+assert(#all == 2 and all[1] == List.Node and all[2] == List.cache_class())
+
+-- siblings and deeper nesting share private access with the top-level class
+class Outer
+    class Middle
+        class Inner(private secret: number)
+        end
+
+        function peek(n: number): number
+            return Outer.Middle.Inner(n).secret
+        end
+    end
+
+    class Sibling
+        function peek(n: number): number
+            return Outer.Middle.Inner(n).secret
+        end
+    end
+end
+
+assert(Outer.Middle.peek(4) == 4)
+assert(Outer.Sibling.peek(5) == 5)
+assert(class.name(Outer.Middle.Inner) == "Outer.Middle.Inner")
+assert(class.parent(class.parent(Outer.Middle.Inner)) == Outer)
+raises(function()
+    return Outer.Middle.Inner(1).secret
+end, "private")
+
+-- a class assigned to an `own const` member isn't nested, so it gets no access
+class Stranger(private secret: number)
+end
+
+class Host
+    own const Guest = Stranger
+
+    function peek(n: number): unknown
+        return Host.Guest(n).secret
+    end
+end
+
+assert(class.parent(Stranger) == nil)
+raises(function()
+    return Host.peek(1)
+end, "private")
+
+-- a trait's nested classes stay on the trait
+trait Shape
+    class Point(x: number, y: number)
+    end
+
+    function origin()
+        return Shape.Point(0, 0)
+    end
+end
+
+class Square implements Shape
+    side = 1
+end
+
+assert(Shape.origin().x == 0)
+assert(class.parent(Shape.Point) == Shape)
+raises(function()
+    return (Square :: any).Point
+end, "Point")
+
+-- types declared in bodies, in table types and with dotted names compile to nothing
+export type Response =
+    | Response.Success
+    | Response.Failure
+
+export type Response.Success = {
+    type Animal = {
+        name: string,
+    },
+    ok: true,
+    content: { Animal },
+}
+
+export type Response.Failure = {
+    ok: false,
+}
+
+local response: Response.Success = { ok = true, content = { { name = "Nanuk" } } }
+assert(response.content[1].name == "Nanuk")
+
+-- a class is a constant of the chunk that declares it, so running the chunk again nests the same class again
+local chunk = loadstring([[
+class Again
+    class Inner
+    end
+end
+return Again
+]])
+local first = chunk()
+assert(chunk() == first and class.parent(first.Inner) == first)
+
+return "OK"

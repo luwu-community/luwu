@@ -814,6 +814,11 @@ typedef struct LuauClass
     // traverseclass.
     struct LuaTable* qualified;
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, set when the
+    // outer class gets it as a member (LBC_CLASSMEMBER_NESTED). NULL for a class declared at the top level. The outer
+    // class's code may read this one's private members and the other way around (luaR_closureownsprivateaccess).
+    struct LuauClass* outerclass;
+
 } LuauClass;
 
 // Luwu Classes (rfcs/classes): the header is 24 bytes on 64-bit platforms, where upstream's is 40. Upstream also

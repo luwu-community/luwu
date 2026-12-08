@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Linter.h"
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/LuwuOnlyApi.h"
 
 #include "Fixture.h"
 #include "ScopedFlags.h"
@@ -4295,6 +4296,10 @@ return removed, frozen, shadowed, owner, check
     std::vector<LintWarning> inLua = luwuOnly("game/c", Language::Lua);
     REQUIRE_EQ(inLua.size(), 3);
     CHECK_EQ(inLua[0].text, "'table.discard' only exists in Luwu, but this is a Lua file; rename it to '.luwu' if it's Luwu code");
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md)
+    CHECK(isLuwuOnlyMember("class", "parent"));
+    CHECK(isLuwuOnlyMember("class", "children"));
 }
 
 // Luwu: `--@[nolint(...)]` is the attribute as a comment, for Luau and Lua files, which upstream couldn't parse with

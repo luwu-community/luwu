@@ -1316,7 +1316,10 @@ std::optional<std::string> describeOptionalOperands(TypeId left, std::optional<T
 
 bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleName, const Location& location)
 {
-    return cls->definitionLocation && cls->definitionModuleName == moduleName && cls->definitionLocation->encloses(location);
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the classes declared in one top-level class read each
+    // other's private members
+    const std::optional<Location>& declaration = cls->outermostDefinitionLocation ? cls->outermostDefinitionLocation : cls->definitionLocation;
+    return declaration && cls->definitionModuleName == moduleName && declaration->encloses(location);
 }
 
 static const char* luwuNominalKindOfExternType(const ExternType* etv)

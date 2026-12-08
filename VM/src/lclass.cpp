@@ -117,6 +117,7 @@ LuauClass* luaR_newclass(
     classdef->traitdefaults = NULL;
     classdef->compiledtraitcopies = NULL;
     classdef->qualified = NULL;
+    classdef->outerclass = NULL;
 
     classdef->offsettomember = luaM_newarray(L, classdef->numberofallmembers, TString*, classdef->memcat);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
@@ -343,6 +344,16 @@ bool luaR_isvminternalfunction(lua_State* L, const Closure* cl)
     return !cl->isC && (cl->l.p->flags & LPF_VM_INTERNAL) != 0;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the top-level class or trait `classdef` is declared in, or
+// `classdef` itself
+static const LuauClass* luaR_outermostclass(const LuauClass* classdef)
+{
+    while (classdef->outerclass)
+        classdef = classdef->outerclass;
+
+    return classdef;
+}
+
 bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
 {
     // deviaze: Since we're eating the expense of a prop on every proto to keep track of class ownership
@@ -350,7 +361,20 @@ bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
 
     // Covers all closures lexically scoped inside a private access owning closure
     // as well (luaR_stampownerclass stamps every proto nested in a method).
-    return !cl->isC && cl->l.p->ownerclass == classdef;
+    if (cl->isC)
+        return false;
+
+    const LuauClass* owner = cl->l.p->ownerclass;
+    if (owner == classdef)
+        return true;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class counts as its outer class's, so the classes
+    // declared in one top-level class all read each other's private members, like Java's nested classes. Native code
+    // takes the `owner == classdef` path alone and falls back here.
+    if (!owner || (!owner->outerclass && !classdef->outerclass))
+        return false;
+
+    return luaR_outermostclass(owner) == luaR_outermostclass(classdef);
 }
 
 // Finds the Luwu code on whose behalf a VM-internal C function is acting: the nearest Lua frame,
@@ -922,6 +946,17 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
     TValue* slot = &classdef->staticmembers[offsetint - classdef->numberofinstancemembers];
     setobj(L, slot, value);
     luaC_barrier(L, classdef, value);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body
+    if (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED)
+    {
+        LUAU_ASSERT(ttisclass(value));
+        LuauClass* nested = classvalue(value);
+        // a class is a constant of the chunk that declares it, so running the chunk again gives it the same outer class
+        LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
+        nested->outerclass = classdef;
+        luaC_objbarrier(L, nested, classdef);
+    }
 }
 
 void luaR_setclassfield(lua_State* L, LuauClass* classdef, const TValue* key, const Closure* cl, uint32_t offset, const TValue* value)

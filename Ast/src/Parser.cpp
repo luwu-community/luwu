@@ -50,6 +50,7 @@ LUAU_FASTFLAGVARIABLE(LuauTrackPrefixLocal)
 LUAU_FASTFLAGVARIABLE(LuwuDefaultArguments)
 LUAU_FASTFLAGVARIABLE(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAGVARIABLE(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAGVARIABLE(LuauNoDuplicateBinaryPrefix)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
@@ -107,6 +108,9 @@ namespace
 // (upstream: "Incomplete statement: expected assignment or a function call").
 // Users have read that as "my Luwu build is broken", so say what is actually wrong.
 const LuwuFeature kClassesFeature{"classes", /* plural= */ true, "LuwuClasses"};
+// Luwu Nested Declarations (rfcs/nested-declarations.md): types, classes and traits declared in class and trait bodies,
+// type entries in table types and dotted type declarations
+const LuwuFeature kNestedDeclarationsFeature{"nested declarations", /* plural= */ true, "DebugLuwuNestedDeclarations"};
 const LuwuFeature kDefaultArgumentsFeature{"default arguments", /* plural= */ true, "LuwuDefaultArguments"};
 // Luwu Export Values (rfcs/export-values.md): exporting values (`export x = v`, `export function`). Upstream only has
 // them behind LuauExportValueSyntax, which its library and Roblox leave off, so they're Luwu's. `export type` is ordinary
@@ -2707,11 +2711,26 @@ AstStat* Parser::parseTypeAlias(
     std::optional<Name> name = parseNameOpt("type name");
     bool hasName = name.has_value();
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Response.Success = T` declares `Success` in `Response`
+    TempVector<AstQualifierName> qualifiers(scratchQualifierNames);
+    while (hasName && lexer.current().type == '.')
+    {
+        qualifiers.push_back(AstQualifierName{name->name, name->location, lexer.current().location.begin});
+        nextLexeme();
+        name = parseNameOpt("type name");
+
+        // `type Response.` with the name still to be typed reports only the name
+        hasName = name.has_value();
+    }
+
     // Use error name if the name is missing
     if (!name)
         name = Name(nameError, lexer.current().location);
     else
         checkTypeName(*name, /* declared= */ false);
+
+    if (!qualifiers.empty())
+        checkLuwuFeature(Location(qualifiers[0].location, qualifiers.back().location), kNestedDeclarationsFeature, FFlag::DebugLuwuNestedDeclarations);
 
     Position genericsOpenPosition = Position::missing();
     AstArray<Position> genericsCommaPositions;
@@ -2731,13 +2750,17 @@ AstStat* Parser::parseTypeAlias(
         equalsFound = consumeExpected(Lexeme::Type('='), "type alias");
     Position equalsPosition = equalsFound ? lexer.previousLocation().begin : Position::missing();
 
-    bool typeFollows = equalsFound || continuesOnSameLine();
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a table type's `type T` entry is followed by what ends the entry
+    Lexeme::Type next = lexer.current().type;
+    bool entryEnds = next == '}' || next == ',' || next == ';';
+    bool typeFollows = equalsFound || (continuesOnSameLine() && !entryEnds);
     AstType* type = typeFollows ? parseType() : missingTypeHere();
 
     AstStatTypeAlias* node = allocator.alloc<AstStatTypeAlias>(
         Location(start, type->location), name->name, name->location, generics, genericPacks, type, exported, typeKeywordLocation
     );
     node->attributes = attributes;
+    node->qualifiers = copy(qualifiers);
     if (options.storeCstData)
         cstNodeMap[node] = allocator.alloc<CstStatTypeAlias>(
             typeKeywordPosition, genericsOpenPosition, genericsCommaPositions, genericsClosePosition, equalsPosition
@@ -2880,6 +2903,7 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
 
             // a primary constructor's parameters are function parameters that happen to belong to a
             // class, so their defaults ride on the same flag function parameter defaults do
+            TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::ConstructorParameter);
             Binding binding = declared ? parseDeclaredClassBinding(qualifiers.declaredDefaultLocation)
                                        : parseBinding(/* isConst= */ false, /* allowDefault= */ true, /* allowAttributes= */ true);
 
@@ -2967,7 +2991,18 @@ bool Parser::traitsEnabled() const
 // a member? A member is `name`, `name: T`, `name = expr` or a `function`. A statement keyword, a name
 // followed by a call, index or comma, or a declaration (`class Name`, `trait Name`, `export ...`,
 // `type Name`) means the class was never closed and we are now eating the code that follows it.
-bool Parser::classBodyLooksLikeStatement()
+bool Parser::nestedClassDeclarationFollows()
+{
+    const Lexeme& current = lexer.current();
+    const Lexeme& next = lexer.lookahead();
+    if (current.type != Lexeme::Name || next.type != Lexeme::Name || next.location.begin.line != current.location.begin.line)
+        return false;
+
+    AstName word(current.name);
+    return word == "type" || word == "class" || (word == "trait" && traitsEnabled());
+}
+
+bool Parser::classBodyLooksLikeStatement(const Location& classStart)
 {
     if (lexer.current().type == '(')
         return true;
@@ -3003,12 +3038,18 @@ bool Parser::classBodyLooksLikeStatement()
         return true;
 
     // Two names on one line are never a member: a field named `trait` followed by another member would be on the
-    // next line. Nested declarations aren't allowed, so `trait Name` here is the next statement.
+    // next line.
     bool nameFollowsOnSameLine = next == Lexeme::Name && lexer.lookahead().location.begin.line == lexer.current().location.begin.line;
     if (!nameFollowsOnSameLine)
         return false;
 
     AstName ident(lexer.current().name);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Name`, `class Name` and `trait Name` indented past the
+    // class's declaration declare a member; one that isn't is the statement after a class missing its `end`
+    bool indented = lexer.current().location.begin.column > classStart.begin.column;
+    if (indented && nestedClassDeclarationFollows())
+        return false;
 
     // Luwu Traits (rfcs/classes/traits.md): `class to implement` and `trait to implement` are a member's modifiers
     bool implementTargetFollows = (ident == "class" || ident == "trait") && AstName(lexer.lookahead().name) == "to";
@@ -3266,7 +3307,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     const Location& classKeywordLocation,
     const AstArray<AstAttr*>& classAttributes,
     bool declared,
-    bool isTrait
+    bool isTrait,
+    AstLocal* outerClassLocal
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
@@ -3528,8 +3570,18 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     };
 
     // Not pushed as a local: this is what makes hoisted classes work.
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's local has its qualified name, `List.Node`
+    AstName localName = name->name;
+    if (outerClassLocal)
+        localName = names.getOrAdd((std::string(outerClassLocal->name.value) + "." + name->name.value).c_str());
+
     AstLocal* nameLocal =
-        allocator.alloc<AstLocal>(name->name, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
+        allocator.alloc<AstLocal>(localName, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body
+    TempVector<AstClassNestedDeclaration> nestedDeclarations(scratchNestedDeclarations);
+    // Member types don't share names with runtime members, except a nested class or trait, which is both.
+    DenseHashSet<AstName> memberTypeNames{{}};
 
     TempVector<AstClassMember> declarations(scratchClassDeclarations);
     // Luwu Traits (rfcs/classes/traits.md): AstStatClass::inheritPatterns
@@ -3739,7 +3791,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     // Members without an access specifier, collected while parsing the body. Whether they are errors
     // depends on whether any other member has a specifier, which is only known once the whole class is
     // parsed (see the all-or-nothing check after the body, rfcs/classes).
-    std::vector<std::pair<Location, bool>> unqualifiedMemberLocations; // (location, isFunction)
+    // (location, what the message calls the member: "function", "field", or a nested declaration's keyword)
+    std::vector<std::pair<Location, const char*>> unqualifiedMemberLocations;
     std::vector<Location> explicitPublicQualifierLocations;
     // Primary constructor parameters whose field the class body restates with an explicit access
     // specifier: that is the other place a parameter's field may be qualified.
@@ -3755,7 +3808,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         // missing its `end` swallows the statements after it, and the error shows up at whichever token
         // finally isn't a member, often many lines away. When the current token reads as a statement,
         // report the missing `end` here and hand the rest of the file back to the enclosing block.
-        if (!startsQualifiedField() && classBodyLooksLikeStatement())
+        if (!startsQualifiedField() && classBodyLooksLikeStatement(start))
         {
             report(
                 lexer.current().location,
@@ -4076,6 +4129,101 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
         reportClassModifierOrder(written);
 
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): `type X = T`, `class Node ... end` and `trait Shape ... end`
+        // declare a member type, class or trait
+        if (nestedClassDeclarationFollows())
+        {
+            AstName word(lexer.current().name);
+            Location keywordLocation = lexer.current().location;
+            bool declaresType = word == "type";
+            checkLuwuFeature(keywordLocation, kNestedDeclarationsFeature, FFlag::DebugLuwuNestedDeclarations);
+
+            // what a nested declaration takes is an access specifier and a placement
+            std::optional<Location> unsupported = expectLocation ? expectLocation : scopedLocation ? scopedLocation : finalLocation;
+            if (unsupported)
+                report(*unsupported, "Remove this modifier: a %s declared in a %s takes only 'public', 'private' and a placement", word.value, kind);
+            else if (attributes.size > 0)
+                report(attributes.data[0]->location, "Remove the attributes: a %s declared in a %s can't take them", word.value, kind);
+
+            if (constLocation && declaresType)
+                report(*constLocation, "Remove 'const': types are always immutable");
+            else if (constLocation)
+                report(*constLocation, "Remove 'const': a nested %s is always const", word.value);
+
+            // a nested class or trait is an `own const` member of the class or trait value
+            bool ownPlacement = placement == AstClassMemberPlacement::TraitOnly && !inheritPattern;
+            if (!declaresType && placementLocation && !ownPlacement)
+                report(*placementLocation, "Remove '%s': a nested %s is always an 'own' member", placementText().c_str(), word.value);
+
+            AstClassNestedDeclaration nested;
+            nested.qualifierLocation = qualifierLocation;
+            nested.visibility = visibility;
+            nested.placement = placement;
+            nested.placementLocation = placementLocation;
+            nested.inheritPattern = inheritPattern;
+
+            Location nameLocation;
+            AstName declaredName;
+
+            if (declaresType)
+            {
+                nextLexeme(); // `type`
+                TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::Statement);
+                AstStat* stat = parseTypeAlias(keywordLocation, /* exported= */ false, keywordLocation.begin, keywordLocation);
+                nested.typeAlias = stat->as<AstStatTypeAlias>();
+                LUAU_ASSERT(nested.typeAlias);
+
+                if (nested.typeAlias->qualifiers.size > 0)
+                    report(
+                        Location(nested.typeAlias->qualifiers.data[0].location, nested.typeAlias->nameLocation),
+                        "Write 'type %s' here: a type in a %s body declares a member of the %s",
+                        nested.typeAlias->name.value,
+                        kind,
+                        kind
+                    );
+
+                nameLocation = nested.typeAlias->nameLocation;
+                declaredName = nested.typeAlias->name;
+            }
+            else
+            {
+                nextLexeme(); // `class` or `trait`
+                // the declaration starts at its first modifier, which is where its body's indentation is measured from
+                Location declarationStart = written.empty() ? keywordLocation : written.front().location;
+                AstStat* stat =
+                    parseClassStat(declarationStart, /* exported= */ false, keywordLocation, {nullptr, 0}, declared, word == "trait", nameLocal);
+                nested.classDecl = stat->as<AstStatClass>();
+
+                // a duplicate name is reported and the class dropped (classesWithinModule)
+                if (!nested.classDecl)
+                    continue;
+
+                nameLocation = nested.classDecl->name->location;
+                // the interned name, which name sets compare by pointer
+                declaredName = names.getOrAdd(nested.classDecl->declaredName());
+            }
+
+            if (declaredName == nameError)
+                continue;
+
+            if (memberTypeNames.contains(declaredName))
+            {
+                report(nameLocation, "Duplicate member type '%s' in %s '%s'", declaredName.value, kind, name->name.value);
+                continue;
+            }
+            memberTypeNames.insert(declaredName);
+
+            // a nested class or trait is a member of the class value too, and shares its names
+            if (nested.classDecl && !claimMemberName(Name(declaredName, nameLocation), /* isObjectField= */ false, /* isStatic= */ true))
+                continue;
+
+            if (!qualifierLocation)
+                unqualifiedMemberLocations.push_back({nameLocation, declaresType ? "type" : word.value});
+
+            nestedDeclarations.push_back(nested);
+            continue;
+        }
+
         if (expectLocation && !isTrait)
             report(*expectLocation, "Only traits can 'expect' members");
         else if (expectTargetLocation && !isTrait)
@@ -4175,7 +4323,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 report(propName->location, "Fields are not allowed to be named '%s'", propName->name.value);
 
             if (!qualifierLocation)
-                unqualifiedMemberLocations.push_back({propName->location, /* isFunction */ false});
+                unqualifiedMemberLocations.push_back({propName->location, "field"});
 
             // Luwu Classes (rfcs/classes): restating a primary constructor parameter's field in the
             // body is how an *unqualified* parameter gets its access specifier. A parameter that already
@@ -4696,7 +4844,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (claimed)
             {
                 if (!qualifierLocation)
-                    unqualifiedMemberLocations.push_back({name.location, /* isFunction */ true});
+                    unqualifiedMemberLocations.push_back({name.location, "function"});
 
                 declarations.push_back(
                     AstClassMethod{
@@ -4741,11 +4889,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     {
         if (sawPrivateMember || sawQualifiedParam)
         {
-            for (const auto& [loc, isFunction] : unqualifiedMemberLocations)
+            for (const auto& [loc, memberKind] : unqualifiedMemberLocations)
             {
                 // Do not inline these ternaries because doing so causes MSVC to miscompile in Windows Debug CI.
                 // It is some weird issue with format string %s specifically in MSVC RTC1 that will cause a segfault.
-                const char* memberKind = isFunction ? "function" : "field";
 
                 if (sawPrivateMember)
                     report(
@@ -4834,6 +4981,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     cls->needsLocation = needsKeywordLocation;
     cls->extendsLocation = extendsLocation;
     cls->extendsBase = extendsBase;
+    cls->nestedDeclarations = copy(nestedDeclarations);
+    for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
+    {
+        if (nested.classDecl)
+            nested.classDecl->outerClass = cls;
+    }
 
     // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
     // class's type name is reported by the type checker.
@@ -6783,10 +6936,102 @@ Parser::TableIndexerResult Parser::parseTableIndexer(AstTableAccess access, std:
     };
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a table type's entries include TypeEntry.
 // TableProp ::= Name `:' Type
-// TablePropOrIndexer ::= TableProp | TableIndexer
+// TypeEntry ::= [`export'] `type' Name [GenericTypeList] `=' Type
+// TablePropOrIndexer ::= TableProp | TableIndexer | TypeEntry
 // PropList ::= TablePropOrIndexer {fieldsep TablePropOrIndexer} [fieldsep]
 // TableType ::= `{' PropList `}'
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether the table type entry starting here is `type Slot = T` or
+// `export type Slot = T`. A field named `type` or `export` is followed by `:`.
+bool Parser::typeEntryFollows()
+{
+    if (lexer.current().type != Lexeme::Name)
+        return false;
+
+    AstName word(lexer.current().name);
+    const Lexeme& next = lexer.lookahead();
+    if (word == "type")
+        return next.type == Lexeme::Name;
+
+    return word == "export" && next.type == Lexeme::Name && AstName(next.name) == "type";
+}
+
+AstStatTypeAlias* Parser::parseTypeEntry()
+{
+    Location start = lexer.current().location;
+    bool exported = AstName(lexer.current().name) == "export";
+    if (exported)
+        nextLexeme();
+
+    Location typeKeywordLocation = lexer.current().location;
+    nextLexeme(); // `type`
+
+    checkLuwuFeature(Location(start, typeKeywordLocation), kNestedDeclarationsFeature, FFlag::DebugLuwuNestedDeclarations);
+
+    TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::Statement);
+    AstStat* stat = parseTypeAlias(start, exported, typeKeywordLocation.begin, typeKeywordLocation);
+    AstStatTypeAlias* entry = stat->as<AstStatTypeAlias>();
+    // a name follows `type`, so this is never a type function
+    LUAU_ASSERT(entry);
+
+    if (entry->qualifiers.size > 0)
+        report(
+            Location(entry->qualifiers.data[0].location, entry->nameLocation),
+            "Write 'type %s' here: an entry declares a member of the type whose braces it's in",
+            entry->name.value
+        );
+
+    return entry;
+}
+
+bool Parser::misplacedTypeDeclarationFollows(const Location& typeKeywordLocation)
+{
+    const Lexeme& current = lexer.current();
+    if (current.type != Lexeme::Name || current.location.begin.line != typeKeywordLocation.begin.line)
+        return false;
+
+    Lexeme::Type next = lexer.lookahead().type;
+    return next == '=' || next == '<';
+}
+
+AstType* Parser::parseMisplacedTypeDeclaration(const Location& typeKeywordLocation)
+{
+    TypeDeclarationSite site = typeDeclarationSite;
+    TypeDeclarationSiteGuard guard(*this, TypeDeclarationSite::Statement);
+
+    size_t errorsBefore = parseErrors.size();
+    AstStat* stat = parseTypeAlias(typeKeywordLocation, /* exported= */ false, typeKeywordLocation.begin, typeKeywordLocation);
+    AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>();
+    LUAU_ASSERT(alias);
+
+    Location where(typeKeywordLocation, alias->nameLocation);
+    const char* name = alias->name.value;
+
+    // an error inside the declaration says what's wrong already
+    if (parseErrors.size() == errorsBefore)
+    {
+        switch (site)
+        {
+        case TypeDeclarationSite::TableField:
+            report(where, "Declare '%s' as an entry in these braces and write '%s' here: types can't be declared at a field's type", name, name);
+            break;
+        case TypeDeclarationSite::ConstructorParameter:
+            report(
+                where, "Declare '%s' in the class body and write 'Self.%s' here: types can't be declared at a parameter's type", name, name
+            );
+            break;
+        case TypeDeclarationSite::Statement:
+            report(where, "Declare '%s' in a 'type' statement and write '%s' here: types can't be declared where a type is expected", name, name);
+            break;
+        }
+    }
+
+    // the declared type stands where the declaration was, so the rest of the annotation still checks
+    return alias->type;
+}
+
 AstType* Parser::parseTableType(bool inDeclarationContext)
 {
     incrementRecursionCounter("type annotation");
@@ -6801,9 +7046,45 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
     expectAndConsume('{', "table type");
 
     bool isArray = false;
+    TempVector<AstStatTypeAlias*> declarations(scratchTypeDeclarations);
 
     while (lexer.current().type != '}')
     {
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Slot = T,` declares a member type, separated from
+        // the next entry like a field
+        if (typeEntryFollows())
+        {
+            AstStatTypeAlias* entry = parseTypeEntry();
+            declarations.push_back(entry);
+
+            if (options.storeCstData)
+            {
+                CstExprTable::Separator separator = tableSeparator();
+                cstItems.push_back(
+                    CstTypeTable::Item{
+                        CstTypeTable::Item::Kind::Declaration,
+                        Position::missing(),
+                        Position::missing(),
+                        Position::missing(),
+                        separator,
+                        separator != CstExprTable::Separator::Missing ? lexer.current().location.begin : Position::missing(),
+                    }
+                );
+            }
+
+            if (lexer.current().type == ',' || lexer.current().type == ';')
+                nextLexeme();
+            else if (lexer.current().type != '}' && lexer.current().type != Lexeme::Eof)
+                report(
+                    lexer.current().location,
+                    "Expected ',' after 'type %s = ...', got %s",
+                    entry->name.value,
+                    lexer.current().toString().c_str()
+                );
+
+            continue;
+        }
+
         AstTableAccess access = AstTableAccess::ReadWrite;
         std::optional<Location> accessLocation;
 
@@ -6914,7 +7195,7 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
                 }
             }
         }
-        else if (props.empty() && !indexer && !(lexer.current().type == Lexeme::Name && lexer.lookahead().type == ':'))
+        else if (props.empty() && !indexer && declarations.empty() && !(lexer.current().type == Lexeme::Name && lexer.lookahead().type == ':'))
         {
             AstType* type = parseType();
 
@@ -6936,6 +7217,7 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
             bool colonFound = expectAndConsume(':', "table field");
             Position colonPosition = colonFound ? lexer.previousLocation().begin : Position::missing();
 
+            TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::TableField);
             AstType* type = parseType(inDeclarationContext);
 
             validateAttributeContexts(attributes, AstAttr::Context::TableTypeField);
@@ -6973,6 +7255,7 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
         end = lexer.previousLocation();
 
     AstTypeTable* node = allocator.alloc<AstTypeTable>(Location(start, end), copy(props), indexer);
+    node->declarations = copy(declarations);
     if (options.storeCstData)
         cstNodeMap[node] = allocator.alloc<CstTypeTable>(copy(cstItems), isArray);
     return node;
@@ -7389,6 +7672,10 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
         AstLocal* prefixLocal = nullptr;
         Name name = parseName("type name");
 
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Reason = T` where a type is expected
+        if (name.name == "type" && misplacedTypeDeclarationFollows(name.location))
+            return {parseMisplacedTypeDeclaration(name.location), {}};
+
         if (lexer.current().type == '.')
         {
             prefixPointPosition = lexer.current().location.begin;
@@ -7434,25 +7721,79 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
         bool hasParameters = false;
         AstArray<AstTypeOrPack> parameters{};
         Position parametersOpeningPosition = Position::missing();
-        TempVector<Position> parametersCommaPositions(scratchPosition);
+        AstArray<Position> parametersCommaPositions{};
         Position parametersClosingPosition = Position::missing();
 
-        if (lexer.current().type == '<')
+        auto parseReferenceParameters = [&]()
         {
+            hasParameters = false;
+            parameters = {};
+            parametersOpeningPosition = Position::missing();
+            parametersCommaPositions = {};
+            parametersClosingPosition = Position::missing();
+
+            if (lexer.current().type != '<')
+                return;
+
             hasParameters = true;
             if (options.storeCstData)
-                parameters = parseTypeParams(&parametersOpeningPosition, &parametersCommaPositions, &parametersClosingPosition);
+            {
+                TempVector<Position> commaPositions(scratchPosition);
+                parameters = parseTypeParams(&parametersOpeningPosition, &commaPositions, &parametersClosingPosition);
+                parametersCommaPositions = copy(commaPositions);
+            }
             else
                 parameters = parseTypeParams();
+        };
+
+        parseReferenceParameters();
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type of a member type, `Response.Success.Animal`, or
+        // of a generic type, `Response<number>.Success`. Every qualifier goes in `qualifiers`.
+        TempVector<AstTypeReferenceQualifier> qualifiers(scratchTypeReferenceQualifiers);
+        while (lexer.current().type == '.' && lexer.lookahead().type == Lexeme::Name)
+        {
+            if (qualifiers.empty() && prefix)
+            {
+                AstTypeReferenceQualifier first;
+                first.name = *prefix;
+                first.location = *prefixLocation;
+                first.dotPosition = prefixPointPosition;
+                qualifiers.push_back(first);
+            }
+
+            AstTypeReferenceQualifier qualifier;
+            qualifier.name = name.name;
+            qualifier.location = name.location;
+            qualifier.hasParameterList = hasParameters;
+            qualifier.parameters = parameters;
+            qualifier.openParametersPosition = parametersOpeningPosition;
+            qualifier.parametersCommaPositions = parametersCommaPositions;
+            qualifier.closeParametersPosition = parametersClosingPosition;
+            qualifier.dotPosition = lexer.current().location.begin;
+            qualifiers.push_back(qualifier);
+
+            nextLexeme(); // `.`
+            name = parseIndexName("field name", qualifier.dotPosition);
+            parseReferenceParameters();
+        }
+
+        if (!qualifiers.empty())
+        {
+            prefix = qualifiers[0].name;
+            prefixLocation = qualifiers[0].location;
+            prefixPointPosition = qualifiers[0].dotPosition;
+            checkLuwuFeature(Location(start, name.location), kNestedDeclarationsFeature, FFlag::DebugLuwuNestedDeclarations);
         }
 
         Location end = lexer.previousLocation();
 
         AstTypeReference* node =
             allocator.alloc<AstTypeReference>(Location(start, end), prefix, name.name, prefixLocation, name.location, hasParameters, parameters, prefixLocal);
+        node->qualifiers = copy(qualifiers);
         if (options.storeCstData)
             cstNodeMap[node] = allocator.alloc<CstTypeReference>(
-                prefixPointPosition, parametersOpeningPosition, copy(parametersCommaPositions), parametersClosingPosition
+                prefixPointPosition, parametersOpeningPosition, parametersCommaPositions, parametersClosingPosition
             );
         return {node, {}};
     }
