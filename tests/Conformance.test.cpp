@@ -6379,6 +6379,32 @@ static int readFirstFieldSlot(lua_State* L)
     return 1;
 }
 
+// Luwu Native Classes (rfcs/native-classes.md): lua_newclass raises for a method value that isn't a function
+static int newClassWithNumberMethod(lua_State* L)
+{
+    const lua_ClassMember members[] = {
+        {"bump", LUA_CLASSMEMBER_METHOD},
+    };
+    lua_pushnumber(L, 42);
+    lua_newclass(L, "@test/broken", "Broken", members, 1, 0);
+    return 1;
+}
+
+TEST_CASE("NativeClassMembersMustBeFunctions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(L, newClassWithNumberMethod, "newClassWithNumberMethod");
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_ERRRUN);
+    CHECK(std::string(lua_tostring(L, -1)).find("member 'bump' of class 'Broken' needs a function, got number") != std::string::npos);
+}
+
 // Luwu Native Classes (rfcs/native-classes.md): C code reads and writes an object's fields by slot, private and const ones
 // included, which is how a format serializes a class it doesn't know
 TEST_CASE("ClassFieldSlotsFromC")

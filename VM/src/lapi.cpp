@@ -2186,6 +2186,18 @@ static void newnativeclass(
     }
     api_checknelems(L, numfunctions);
 
+    // The class builder writes into each function's proto, so every function member's value must be a function
+    int checked = 0;
+    for (int i = 0; i < count; i++)
+    {
+        if (!isfunctionmember(members[i]) || isexpectedmember(members[i]))
+            continue;
+
+        const TValue* value = L->top - numfunctions + checked++;
+        if (!ttisfunction(value))
+            luaG_runerror(L, "member '%s' of %s '%s' needs a function, got %s", members[i].name, kind, name, luaT_objtypename(L, value));
+    }
+
     luaC_checkGC(L);
     luaC_threadbarrier(L);
 
