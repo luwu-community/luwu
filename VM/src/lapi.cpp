@@ -1781,6 +1781,8 @@ int lua_istrait(lua_State* L, int idx)
 void lua_packbundle(lua_State* L, int n)
 {
     api_checknelems(L, n);
+    // an empty bundle is a net push
+    ensure_stack(L, 1);
     luaC_checkGC(L);
     luaC_threadbarrier(L);
 
@@ -2230,6 +2232,9 @@ static void newnativeclass(
         luaG_runerror(L, "'%s' isn't a valid %s name: use an identifier", name, kind);
     if (!isvalidnamespace(namespacename))
         luaG_runerror(L, "'%s' isn't a valid namespace for %s '%s': use a require-by-string path, like '@std/fs'", namespacename, kind, name);
+    // LuauClass::nativesize is 32 bits
+    if (nativesize > UINT32_MAX)
+        luaG_runerror(L, "class '%s' can't have more than %u bytes of native data", name, unsigned(UINT32_MAX));
 
     int numfunctions = 0;
     for (int i = 0; i < count; i++)
@@ -2245,6 +2250,18 @@ static void newnativeclass(
         }
     }
     api_checknelems(L, numfunctions);
+
+    // The class builder writes into each function's proto, so every function member's value must be a function
+    int checked = 0;
+    for (int i = 0; i < count; i++)
+    {
+        if (!isfunctionmember(members[i]) || isexpectedmember(members[i]))
+            continue;
+
+        const TValue* value = L->top - numfunctions + checked++;
+        if (!ttisfunction(value))
+            luaG_runerror(L, "member '%s' of %s '%s' needs a function, got %s", members[i].name, kind, name, luaT_objtypename(L, value));
+    }
 
     luaC_checkGC(L);
     luaC_threadbarrier(L);
@@ -2458,6 +2475,7 @@ void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
 
 void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name)
 {
+    ensure_stack(L, 1);
     luaC_threadbarrier(L);
     TString* key = luaS_new(L, name);
     luaR_getqualified(L, L->top, index2addr(L, idx), index2addr(L, traitidx), key);
@@ -2504,6 +2522,7 @@ int lua_getfieldinfo(lua_State* L, int idx, int slot)
     if (!name)
         return -1;
 
+    ensure_stack(L, 1);
     luaC_threadbarrier(L);
     setsvalue(L, L->top, name);
     api_incr_top(L);
@@ -2521,6 +2540,7 @@ int lua_getfieldinfo(lua_State* L, int idx, int slot)
 
 int lua_getfieldslot(lua_State* L, int idx, int slot)
 {
+    ensure_stack(L, 1);
     const TValue* value = objectfieldslot(L, idx, slot);
     luaC_threadbarrier(L);
     setobj2s(L, L->top, value);
