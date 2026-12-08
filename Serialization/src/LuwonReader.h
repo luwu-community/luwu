@@ -1104,6 +1104,17 @@ private:
         return operand;
     }
 
+    // A literal the reader is past. Like Luau, a literal can take `:: T` but no other suffix.
+    Operand literalOperand(LuwonScalar value, const char* where)
+    {
+        if (current().type == Lexeme::DoubleColon)
+        {
+            next();
+            skipType();
+        }
+        return scalarOperand(std::move(value), where);
+    }
+
     Operand readSimpleExpression()
     {
         const char* start = here();
@@ -1112,7 +1123,7 @@ private:
         {
         case Lexeme::ReservedNil:
             next();
-            return scalarOperand(LuwonScalar{}, start);
+            return literalOperand(LuwonScalar{}, start);
         case Lexeme::ReservedTrue:
         case Lexeme::ReservedFalse:
         {
@@ -1120,16 +1131,16 @@ private:
             value.kind = LuwonScalar::Kind::Boolean;
             value.boolean = lexeme.type == Lexeme::ReservedTrue;
             next();
-            return scalarOperand(std::move(value), start);
+            return literalOperand(std::move(value), start);
         }
         case Lexeme::Number:
-            return scalarOperand(readNumber(), start);
+            return literalOperand(readNumber(), start);
         case Lexeme::QuotedString:
         case Lexeme::RawString:
         case Lexeme::InterpStringSimple:
-            return scalarOperand(readStringScalar(), start);
+            return literalOperand(readStringScalar(), start);
         case Lexeme::InterpStringBegin:
-            return scalarOperand(readInterpString(), start);
+            return literalOperand(readInterpString(), start);
         case Lexeme::BrokenString:
             fail(start, "Malformed string; did you forget to finish it?");
         case Lexeme::BrokenInterpDoubleBrace:

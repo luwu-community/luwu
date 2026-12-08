@@ -640,5 +640,9 @@ expectfail("invalid utf8 jsonc", "isn't valid UTF-8", Jsonc.encode, { "\xc0\xaf"
 expectfail("decode invalid utf8", "line 2, column 9: byte 0xff isn't part of a UTF-8 character; JSON text must be UTF-8", Json.decode, '{\n "a": "x\xffy"}')
 expectfail("decode invalid utf8 in a comment", "JSON text must be UTF-8", Jsonc.decode, '// \xfe\n1')
 assert(Json.decode(Json.encode("é \u{1F600} \u{10FFFF}")) == "é \u{1F600} \u{10FFFF}")
+local lone = "line 1, column 2: a lone surrogate isn't a character; escape a character past U+FFFF as a pair, like \\uD83D\\uDE00"
+expectfail("lone high surrogate", lone, Json.decode, '"\\ud800"')
+expectfail("lone low surrogate", "a lone surrogate isn't a character", Json.decode, '"a\\udc00"')
+expectfail("high surrogate before another escape", "a lone surrogate isn't a character", Json.decode, '"\\ud800\\u0041"')
 
 return "OK"

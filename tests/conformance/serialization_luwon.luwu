@@ -78,6 +78,25 @@ expectfail("duplicate key", "This key is already in the table", Luwon.decode, "r
 expectfail("positional and keyed", "Index 1 is already a positional item of this table", Luwon.decode, 'return { [1] = "a", "b" }')
 assert(Luwon.decode("return { 1, nil, 3 }")[3] == 3)
 
+-- a const past the 1024 items a table keeps on the stack is paired with its index, and a table of consts flushes too
+local numbers = {}
+for i = 1, 1100 do
+    numbers[i] = tostring(i)
+end
+local past_flush = Luwon.decode(`const t = \{ 7 }\nreturn \{ {table.concat(numbers, ", ", 1, 1024)}, t, {table.concat(numbers, ", ", 1025)} }`)
+assert(#past_flush == 1101 and past_flush[1] == 1 and past_flush[1024] == 1024 and past_flush[1025][1] == 7 and past_flush[1026] == 1025)
+local names = {}
+for i = 1, 5000 do
+    names[i] = "t"
+end
+local all_consts = Luwon.decode(`const t = \{ 7 }\nreturn \{ {table.concat(names, ", ")} }`)
+assert(#all_consts == 5000 and all_consts[1] == all_consts[5000] and all_consts[3000][1] == 7)
+
+-- a literal takes `:: T` like in Luau
+assert(Luwon.decode("return 1 :: number") == 1)
+local asserted = Luwon.decode('return { a = "x" :: string, b = -2 :: number, c = true :: boolean, d = nil :: nil }')
+assert(asserted.a == "x" and asserted.b == -2 and asserted.c == true and asserted.d == nil)
+
 -- a class's code runs once even when the text needs the value tree reader
 local built = 0
 class Counted(public const n: number) implements serialization.Luwon

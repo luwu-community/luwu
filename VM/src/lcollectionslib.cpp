@@ -4267,10 +4267,10 @@ static int containerfrom(lua_State* L)
         luaL_error(L, "%s.from: a string or buffer gives u8 integers, so its type can only be integer.u8", getstr(containerclass->name));
 
     LuauObject* container = pushnewcontainer(L, containerclass);
+    // an empty string still gives a container of u8 integers
     if (len == 0)
     {
-        if (typed)
-            newtypedstorage(L, container, type, 0);
+        newtypedstorage(L, container, {LUAR_STORAGE_INTEGER, NULL, uint8_t(IntegerMode_U8)}, 0);
         return 1;
     }
 

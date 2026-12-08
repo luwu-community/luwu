@@ -710,6 +710,15 @@ do
     const ok, message = pcall(collections.Vec.from, { 1u16 }, integer.u8)
     assert(not ok and string.find(tostring(message), "expected 'value' to be a u8 integer, but got a u16 integer", 1, true), message)
     assert(#collections.Vec.from({}, integer.u32) == 0)
+
+    -- an empty string or buffer gives an empty container of u8 integers
+    for _, empty in { collections.Vec.from(""), collections.VecDeque.from(buffer.create(0)) } do
+        assert(#empty == 0)
+        const push = if typeof(empty) == "vec" then empty.push else empty.pushback
+        push(empty, 5u8)
+        const ok, message = pcall(push, empty, 5u16)
+        assert(not ok and string.find(tostring(message), "to be a u8 integer", 1, true), message)
+    end
 end
 
 -- A bit method on a local that is proven to hold an integer returns one value, so a call nested in its arguments

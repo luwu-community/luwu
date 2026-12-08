@@ -1588,9 +1588,13 @@ private:
             {
                 int type = lua_type(L, -1);
                 // `integer.suffixes` is a bundle, not a mode
-                bool named = lua_type(L, -2) == LUA_TSTRING && (type == LUA_TLIGHTUSERDATA || (type == LUA_TOBJECT && !lua_isbundle(L, -1)));
+                bool typeValue = type == LUA_TLIGHTUSERDATA || (type == LUA_TOBJECT && !lua_isbundle(L, -1));
+                // the globals are the script's to replace, so a key is written only when it reads back as a name
+                size_t length = 0;
+                const char* key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : nullptr;
+                bool named = typeValue && key && isLuwonName(std::string_view(key, length));
                 if (named)
-                    typeNames.emplace(lua_topointer(L, -1), std::string(library) + "." + lua_tostring(L, -2));
+                    typeNames.emplace(lua_topointer(L, -1), std::string(library) + "." + std::string(key, length));
                 lua_settop(L, table);
             }
             lua_pop(L, 1);
@@ -1806,9 +1810,8 @@ private:
         if (luwon)
         {
             std::string name = std::string("collections.") + collectionName(collection);
-            // Luwu Integers (rfcs/integers.md): a container of u8 integers is built from a string of its bytes. An empty
-            // string gives no element type, so an empty one is `Vec.of(integer.u8)`.
-            if (typed && !empty && isTypeNamed(type, "integer.u8"))
+            // Luwu Integers (rfcs/integers.md): a container of u8 integers is built from a string of its bytes
+            if (typed && isTypeNamed(type, "integer.u8"))
             {
                 lua_getfield(L, idx, "buffer");
                 lua_pushvalue(L, idx);

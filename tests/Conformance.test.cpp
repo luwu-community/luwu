@@ -5670,6 +5670,7 @@ TEST_CASE("SerializationCollections")
         {FFlag::DebugLuwuSerialization, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     runConformance(
