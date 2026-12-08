@@ -67,23 +67,34 @@ static void emitClassMemberAuthX64(
     RegisterX64 classReg,
     RegisterX64 slotReg,
     RegisterX64 writtenObject,
-    Label& mismatch
+    Label& mismatch,
+    bool classValueRead = false
 )
 {
     bool isWrite = writtenObject != noreg;
 
-    // A read also stops on a blocked `__init` (LBC_CLASSMEMBER_INITBLOCKED), which no closure is
-    // authorized for; writes never target `__init`, since it is a static member.
-    uint8_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_INITBLOCKED);
+    // A read also stops on a member nothing may read (LBC_CLASSMEMBER_UNREADABLE, such as `__init`), which no
+    // closure is authorized for; writes never target `__init`, since it is a static member.
+    uint8_t restrictBits = isWrite ? (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST) : (LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_UNREADABLE);
 
     Label authorized;
 
     ScopedRegX64 flag{regs, SizeX64::qword};
     ScopedRegX64 owner{regs, SizeX64::qword};
 
-    // flag = classReg->memberflags[slot]
+    // flag = the low byte of classReg->memberflags[slot], whose entries are 16 bits
     build.mov(owner.reg, qword[classReg + offsetof(LuauClass, memberflags)]);
-    build.movzx(dwordReg(flag.reg), byte[owner.reg + slotReg]);
+
+    // Luwu Traits (rfcs/classes/traits.md): a read through the class value needs a placement with `own` or `classes`. A member
+    // without one is read only by objects (`inherit(objects)`), or it's the VM's and private or unreadable anyway.
+    if (classValueRead)
+    {
+        build.movzx(dwordReg(flag.reg), word[owner.reg + slotReg * 2]);
+        build.test(dwordReg(flag.reg), LBC_CLASSMEMBER_ONVALUE);
+        build.jcc(ConditionX64::Zero, mismatch);
+    }
+
+    build.movzx(dwordReg(flag.reg), byte[owner.reg + slotReg * 2]);
 
     build.test(byteReg(flag.reg), restrictBits);
     build.jcc(ConditionX64::Zero, authorized); // unrestricted member: no check needed
@@ -97,8 +108,8 @@ static void emitClassMemberAuthX64(
 
     if (!isWrite)
     {
-        build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_INITBLOCKED));
-        build.jcc(ConditionX64::NotZero, mismatch); // blocked `__init`, even from inside the class
+        build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_UNREADABLE));
+        build.jcc(ConditionX64::NotZero, mismatch); // unreadable member, even from inside the class
     }
 
     if (isWrite)
@@ -106,6 +117,11 @@ static void emitClassMemberAuthX64(
         // in-class: private is authorized; a const member additionally requires __init
         build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_CONST));
         build.jcc(ConditionX64::Zero, authorized);
+
+        // Luwu Traits (rfcs/classes/traits.md): a final field is written only by a trait initializer, which the interpreter
+        // authorizes (luaR_checkconstassign)
+        build.test(byteReg(flag.reg), int8_t(LBC_CLASSMEMBER_FINAL));
+        build.jcc(ConditionX64::NotZero, mismatch);
 
         build.cmp(byte[owner.reg + offsetof(LuauClass, hascustominit)], 0);
         build.jcc(ConditionX64::Equal, mismatch); // no custom __init -> const is never writable
@@ -2720,6 +2736,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         break;
     }
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
+    case IrCmd::CHECK_CLASS_ALLOCATABLE:
     {
         // The runtime conditions of executeNEWOBJECT's member-copy case (see IrData.h). The class's
         // shape is guaranteed by the compiler. A custom `__init` that reaches this check is always a
@@ -2736,16 +2753,21 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         ScopedRegX64 flags{regs, SizeX64::qword};
         ScopedRegX64 offset{regs, SizeX64::qword};
 
-        build.cmp(qword[classReg + offsetof(LuauClass, memberdefaults)], 0);
+        // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented
+        if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
+            build.cmp(byte[classReg + offsetof(LuauClass, traitspending)], 0);
+        else
+            build.cmp(qword[classReg + offsetof(LuauClass, memberdefaults)], 0);
         build.jcc(ConditionX64::NotEqual, fail);
 
         Label constructible;
         build.cmp(byte[classReg + offsetof(LuauClass, hascustominit)], 0);
         build.jcc(ConditionX64::Equal, constructible);
 
+        // the low byte of memberflags[initoffset], whose entries are 16 bits
         build.mov(flags.reg, qword[classReg + offsetof(LuauClass, memberflags)]);
         build.mov(dwordReg(offset.reg), dword[classReg + offsetof(LuauClass, initoffset)]);
-        build.test(byte[flags.reg + offset.reg], int8_t(LBC_CLASSMEMBER_PRIVATE));
+        build.test(byte[flags.reg + offset.reg * 2], int8_t(LBC_CLASSMEMBER_PRIVATE));
         build.jcc(ConditionX64::Zero, constructible);
 
         // private: only from one of the class's own methods (or a closure nested in one)
@@ -2759,11 +2781,14 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         break;
     }
     case IrCmd::NEW_OBJECT:
+    case IrCmd::NEW_OBJECT_DEFAULTS:
     {
+        size_t allocator = inst.cmd == IrCmd::NEW_OBJECT ? offsetof(NativeContext, luaR_newobjectuninit) : offsetof(NativeContext, luaR_newobject);
+
         IrCallWrapperX64 callWrap(regs, build, index);
         callWrap.addArgument(SizeX64::qword, rState);
         callWrap.addArgument(SizeX64::qword, regOp(OP_A(inst)), OP_A(inst));
-        callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaR_newobjectuninit)]);
+        callWrap.call(qword[rNativeContext + allocator]);
         inst.regX64 = regs.takeReg(rax, index);
         break;
     }
@@ -2791,7 +2816,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         // authorize private static-member access (or bail); static access is read-only, so const
         // never restricts it (isWrite = false)
-        emitClassMemberAuthX64(build, regs, regOp(OP_A(inst)), slot.reg, /* writtenObject */ noreg, mismatch);
+        emitClassMemberAuthX64(build, regs, regOp(OP_A(inst)), slot.reg, /* writtenObject */ noreg, mismatch, /* classValueRead */ true);
 
         // key check: offsettomember[slot] must name the expected member
         build.mov(key.reg, luauConstantValue(vmConstOp(OP_C(inst))));
@@ -2834,8 +2859,8 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         build.mov(lclass.reg, qword[regOp(OP_A(inst)) + offsetof(LuauObject, lclass)]);
 
-        // bounds check: slot must be a valid member offset (instance or static)
-        build.cmp(dwordReg(slot.reg), dword[lclass.reg + offsetof(LuauClass, numberofallmembers)]);
+        // bounds check: slot must be a member an object can read (instance, or static but not class-only)
+        build.cmp(dwordReg(slot.reg), dword[lclass.reg + offsetof(LuauClass, numberofobjectmembers)]);
         build.jcc(ConditionX64::AboveEqual, mismatch);
 
         // authorize private method access (or bail); method resolution is a read, so const doesn't
@@ -3244,6 +3269,15 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     case IrCmd::FALLBACK_NEWCLASSMEMBER:
         emitFallback(regs, build, offsetof(NativeContext, executeNEWCLASSMEMBER), uintOp(OP_A(inst)));
         break;
+    case IrCmd::FALLBACK_GETQUALIFIED:
+        emitFallback(regs, build, offsetof(NativeContext, executeGETQUALIFIED), uintOp(OP_A(inst)));
+        break;
+    case IrCmd::FALLBACK_SETQUALIFIED:
+        emitFallback(regs, build, offsetof(NativeContext, executeSETQUALIFIED), uintOp(OP_A(inst)));
+        break;
+    case IrCmd::FALLBACK_INITTRAITS:
+        emitFallback(regs, build, offsetof(NativeContext, executeINITTRAITS), uintOp(OP_A(inst)));
+        break;
     case IrCmd::FALLBACK_FORGPREP:
         emitFallback(regs, build, offsetof(NativeContext, executeFORGPREP), uintOp(OP_A(inst)));
         jumpOrFallthrough(blockOp(OP_C(inst)), next);
@@ -3489,6 +3523,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     }
     case IrCmd::GET_TYPE:
     {
+        // Luwu Traits (rfcs/classes/traits.md): a class value whose class is a trait has the type "trait", which its tag can't tell
+        bool mayBeTrait = HAS_OP_B(inst) && OP_B(inst).kind == IrOpKind::VmReg &&
+                          (OP_A(inst).kind == IrOpKind::Inst || tagOp(OP_A(inst)) == LUA_TCLASS);
+
         inst.regX64 = regs.allocReg(SizeX64::qword, index);
 
         build.mov(inst.regX64, qword[rState + offsetof(lua_State, global)]);
@@ -3499,6 +3537,29 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.mov(inst.regX64, qword[inst.regX64 + tagOp(OP_A(inst)) * sizeof(TString*) + offsetof(global_State, ttypename)]);
         else
             CODEGEN_ASSERT(!"Unsupported instruction form");
+
+        if (mayBeTrait)
+        {
+            Label notTrait;
+
+            // before the branch: taking a register may spill another value, which both paths have to see
+            ScopedRegX64 tmp{regs, SizeX64::qword};
+
+            if (OP_A(inst).kind == IrOpKind::Inst)
+            {
+                build.cmp(regOp(OP_A(inst)), LUA_TCLASS);
+                build.jcc(ConditionX64::NotEqual, notTrait);
+            }
+
+            build.mov(tmp.reg, luauRegValue(vmRegOp(OP_B(inst))));
+            build.cmp(byte[tmp.reg + offsetof(LuauClass, istrait)], 0);
+            build.jcc(ConditionX64::Equal, notTrait);
+
+            build.mov(inst.regX64, qword[rState + offsetof(lua_State, global)]);
+            build.mov(inst.regX64, qword[inst.regX64 + offsetof(global_State, traittypename)]);
+
+            build.setLabel(notTrait);
+        }
         break;
     }
     case IrCmd::GET_TYPEOF:
