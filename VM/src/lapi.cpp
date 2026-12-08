@@ -2172,6 +2172,9 @@ static void newnativeclass(
         luaG_runerror(L, "'%s' isn't a valid %s name: use an identifier", name, kind);
     if (!isvalidnamespace(namespacename))
         luaG_runerror(L, "'%s' isn't a valid namespace for %s '%s': use a require-by-string path, like '@std/fs'", namespacename, kind, name);
+    // LuauClass::nativesize is 32 bits
+    if (nativesize > UINT32_MAX)
+        luaG_runerror(L, "class '%s' can't have more than %u bytes of native data", name, unsigned(UINT32_MAX));
 
     int numfunctions = 0;
     for (int i = 0; i < count; i++)

@@ -4206,11 +4206,12 @@ l_noret luaR_bundleassignerror(lua_State* L, const TValue* key)
 }
 
 // Whether a builtin class's member is the class value's own metamethod: a name the registry allows on values, written
-// static (luaR_NativeMember)
+// static (luaR_NativeMember). Its function is a `method`, or for lua_newclass, one on the stack.
 static bool luaR_isnativevaluemetamethod(const luaR_NativeMember& member)
 {
+    bool hasfunction = member.method || (member.isfunction && !(member.flags & LBC_CLASSMEMBER_EXPECTED));
     const Luau::ClassMemberName* special = Luau::findClassMemberName(member.name);
-    return member.method && special && special->onValues && luaR_isclassonly(member.flags);
+    return hasfunction && special && special->onValues && luaR_isclassonly(member.flags);
 }
 
 // A builtin class's member's bits as the class keeps them: its placement is the default when it gives none, a field on

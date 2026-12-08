@@ -6220,6 +6220,7 @@ struct NativeClassCall
     const char* name;
     const lua_ClassMember* members;
     int count;
+    size_t nativesize = 0;
 };
 
 static int newNativeClassFromCall(lua_State* L)
@@ -6230,7 +6231,7 @@ static int newNativeClassFromCall(lua_State* L)
         if (call->members[i].flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION))
             lua_pushcfunction(L, nativeCounterZero, call->members[i].name);
     }
-    lua_newclass(L, call->namespacename, call->name, call->members, call->count, 0);
+    lua_newclass(L, call->namespacename, call->name, call->members, call->count, call->nativesize);
     return 1;
 }
 
@@ -6243,6 +6244,37 @@ static std::string newNativeClassError(lua_State* L, const NativeClassCall& call
     std::string message = status == LUA_OK ? "" : lua_tostring(L, -1);
     lua_pop(L, 1);
     return message;
+}
+
+// luaL_checknativeobject on argument 1, with the namespace and the name in upvalues 1 and 2 (nil passes NULL)
+static int checkNativeObjectWith(lua_State* L)
+{
+    luaL_checknativeobject(L, 1, lua_tostring(L, lua_upvalueindex(1)), lua_tostring(L, lua_upvalueindex(2)));
+    return 0;
+}
+
+// The error luaL_checknativeobject raises for the value on top of the stack, which it pops, or "" when it doesn't
+static std::string checkNativeObjectError(lua_State* L, const char* namespacename, const char* name)
+{
+    for (const char* upvalue : {namespacename, name})
+    {
+        if (upvalue)
+            lua_pushstring(L, upvalue);
+        else
+            lua_pushnil(L);
+    }
+    lua_pushcclosure(L, checkNativeObjectWith, "checkNativeObjectWith", 2);
+    lua_insert(L, -2);
+    int status = lua_pcall(L, 1, 0, 0);
+    std::string message = status == LUA_OK ? "" : lua_tostring(L, -1);
+    lua_pop(L, status == LUA_OK ? 0 : 1);
+    return message;
+}
+
+static int nativeNamedClassToString(lua_State* L)
+{
+    lua_pushliteral(L, "the Named class");
+    return 1;
 }
 
 // Builds a class of 15 methods from a C function, whose frame has only the room every C function gets (LUA_MINSTACK)
@@ -6320,6 +6352,43 @@ TEST_CASE("NativeClassesCApi")
         CHECK(!lua_isnativeobject(L, -1, "@test", "Counter"));
         lua_getglobal(L, "Counter");
         CHECK(!lua_isnativeobject(L, -1, nullptr, nullptr));
+    }
+
+    SUBCASE("luaL_checknativeobject needs a class name and a class with native data")
+    {
+        REQUIRE(runNativeClassSource(L, "return Counter()", 1) == LUA_OK);
+        lua_pushvalue(L, -1);
+        CHECK(checkNativeObjectError(L, "@test/counting", "Counter") == "");
+        lua_pushvalue(L, -1);
+        CHECK(checkNativeObjectError(L, nullptr, nullptr).find("needs a namespace and a class name") != std::string::npos);
+        lua_pushvalue(L, -1);
+        CHECK(checkNativeObjectError(L, "@test/counting", nullptr).find("needs a namespace and a class name") != std::string::npos);
+
+        const lua_ClassMember fieldOnly[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+        lua_newclass(L, "@test/counting", "Plain", fieldOnly, 1, 0);
+        lua_call(L, 0, 1);
+        CHECK(checkNativeObjectError(L, "@test/counting", "Plain").find("has no native data") != std::string::npos);
+    }
+
+    SUBCASE("A class-only __tostring formats the class value, not its objects")
+    {
+        const lua_ClassMember named[] = {{"__tostring", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_STATIC}};
+        lua_pushcfunction(L, nativeNamedClassToString, "__tostring");
+        lua_newclass(L, "@test/counting", "Named", named, 1, 0);
+        lua_setglobal(L, "Named");
+
+        REQUIRE(runNativeClassSource(L, "return tostring(Named), tostring(Named())", 2) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -2), "the Named class") == 0);
+        CHECK(strcmp(lua_tostring(L, -1), "the Named class") != 0);
+    }
+
+    SUBCASE("A native data size past 32 bits raises")
+    {
+        const lua_ClassMember none[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+        NativeClassCall huge{"@test/counting", "Huge", none, 1, size_t(UINT32_MAX) + 1};
+        CHECK(newNativeClassError(L, huge).find("can't have more than 4294967295 bytes of native data") != std::string::npos);
+        NativeClassCall largest{"@test/counting", "Largest", none, 1, UINT32_MAX};
+        CHECK(newNativeClassError(L, largest) == "");
     }
 
     SUBCASE("A method called with another value raises")
