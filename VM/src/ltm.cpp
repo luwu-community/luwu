@@ -28,6 +28,7 @@ const char* const luaT_typenames[] = {
     "vector",
 #endif
     "none",
+    "symbol",
 
     "string",
 
@@ -39,6 +40,7 @@ const char* const luaT_typenames[] = {
     "class",
     "object",
     "integer",
+    "symbol",
 
 #if LUA_VECTOR_DOUBLE == 1
     "vector",

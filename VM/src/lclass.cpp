@@ -12,6 +12,7 @@
 #include "lobject.h"
 #include "lstate.h"
 #include "lstring.h"
+#include "lsymbol.h"
 #include "ltable.h"
 #include "ltm.h"
 #include "lualib.h"
@@ -4023,11 +4024,15 @@ static unsigned int mixkeyhash(unsigned int h, unsigned int value)
 }
 
 // A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped, and a vector hashes to nothing
-// rather than reproduce its comparison. A nested bundle gives the hash it was built with.
-static unsigned int keyvaluehash(const TValue* value)
+// rather than reproduce its comparison. A nested bundle gives the hash it was built with, and a symbol hashes its
+// declaration and payload.
+unsigned int luaR_valuehash(const TValue* value)
 {
     switch (ttype(value))
     {
+    case LUA_TSYMBOL:
+    case LUA_TGCSYMBOL:
+        return luaY_hash(value);
     case LUA_TNUMBER:
     {
         double n = nvalue(value);
@@ -4069,7 +4074,7 @@ static LuauBundleKey bundlekeyof(const TValue* values, uint32_t n)
 
     for (uint32_t i = 0; i < n; i++)
     {
-        h = mixkeyhash(h, keyvaluehash(&values[i]));
+        h = mixkeyhash(h, luaR_valuehash(&values[i]));
 
         bool nested = ttisobject(&values[i]) && luaR_isbundle(objectvalue(&values[i]));
         weight += nested ? luaR_bundlekey(objectvalue(&values[i]))->weight : 1;

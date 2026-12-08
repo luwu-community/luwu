@@ -853,6 +853,8 @@ LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass
 // Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal
 // compares their values raw (no `__eq`), nested bundles by their values too.
 LUAI_FUNC unsigned int luaR_keyhash(const LuauObject* bundle);
+// A value's hash: raw-equal values hash the same (see the definition for what that drops)
+LUAI_FUNC unsigned int luaR_valuehash(const TValue* value);
 LUAI_FUNC bool luaR_keyequal(const LuauObject* a, const LuauObject* b);
 
 // Luwu bundles: whether comparing `bundle` by value could take too long, past a weight limit. Such a bundle is only equal

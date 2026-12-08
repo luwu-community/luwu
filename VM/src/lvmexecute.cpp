@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lclass.h"
 #include "linteger.h"
+#include "lsymbol.h"
 #include "lvm.h"
 
 #include "lstate.h"
@@ -1610,6 +1611,13 @@ reentry:
 
                     // Class objects are only ever physically equal, so check
                     // for pointer equality.
+                    // Luwu Symbols (rfcs/symbols.md): symbols have no `__eq`
+                    case LUA_TSYMBOL:
+                    case LUA_TGCSYMBOL:
+                        pc += luaY_rawequal(ra, rb) ? LUAU_INSN_D(insn) : 1;
+                        VM_ASSERT_PC(pc);
+                        VM_NEXT();
+
                     case LUA_TCLASS:
                         pc += classvalue(ra) == classvalue(rb) ? LUAU_INSN_D(insn) : 1;
                         VM_ASSERT_PC(pc);
@@ -1748,6 +1756,13 @@ reentry:
 
                     // Class objects are only ever physically equal, so check
                     // for pointer inequality.
+                    // Luwu Symbols (rfcs/symbols.md): symbols have no `__eq`
+                    case LUA_TSYMBOL:
+                    case LUA_TGCSYMBOL:
+                        pc += !luaY_rawequal(ra, rb) ? LUAU_INSN_D(insn) : 1;
+                        VM_ASSERT_PC(pc);
+                        VM_NEXT();
+
                     case LUA_TCLASS:
                         pc += classvalue(ra) != classvalue(rb) ? LUAU_INSN_D(insn) : 1;
                         VM_ASSERT_PC(pc);

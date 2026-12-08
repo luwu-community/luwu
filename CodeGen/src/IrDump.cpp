@@ -67,6 +67,10 @@ const char* getTagName(uint8_t tag)
         return "tvector";
     case LUA_TSYMNONE:
         return "tsymnone";
+    case LUA_TSYMBOL:
+        return "tsymbol";
+    case LUA_TGCSYMBOL:
+        return "tgcsymbol";
     case LUA_TSTRING:
         return "tstring";
     case LUA_TTABLE:

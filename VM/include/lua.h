@@ -88,6 +88,7 @@ enum lua_Type
     LUA_TVECTOR,
 #endif
     LUA_TSYMNONE,
+    LUA_TSYMBOL, // Luwu Symbols: a symbol whose payload isn't a GC object, or that has none
 
     LUA_TSTRING, // all types above this must be value types, all types below this must be GC types - see iscollectable
 
@@ -99,6 +100,7 @@ enum lua_Type
     LUA_TCLASS,
     LUA_TOBJECT,
     LUA_THEAPINTEGER,
+    LUA_TGCSYMBOL, // Luwu Symbols: a symbol whose payload is a GC object, which `value` points at
 
     // When vector components are 'double', it is a GCObject with heap-allocated data
 #if LUA_VECTOR_DOUBLE == 1
@@ -602,6 +604,24 @@ LUA_API int lua_isresulterr(lua_State* L, int idx);
 // Pushes the value a `Some`, `Ok` or `Err` at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for
 // any other value.
 LUA_API int lua_getpayload(lua_State* L, int idx);
+
+// Luwu Symbols (rfcs/symbols.md): symbols for embedders. A declaration is named by the id lua_newsymbol returns.
+// lua_newsymbol registers a bodyless declaration, `symbol Continue` or, with `hasfield`, `symbol Wins(count)`, and pushes
+// its value: `Continue` itself, or the constructor `Wins`. Ids are never freed, so declare each symbol once per state.
+LUA_API int lua_newsymbol(lua_State* L, const char* name, int hasfield);
+// Pushes the symbol of declaration `id` holding the value at `idx`. Raises if the declaration has no field.
+LUA_API void lua_pushsymbol(lua_State* L, int id, int idx);
+LUA_API int lua_issymbol(lua_State* L, int idx);
+// The declaration id of the symbol at `idx`, or -1 for any other value
+LUA_API int lua_symbolid(lua_State* L, int idx);
+// Pushes the value the symbol at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for a symbol
+// without one (`Continue`, the constructor `Wins`) and for any other value.
+LUA_API int lua_getsymbolpayload(lua_State* L, int idx);
+// The name of the symbol's declaration, or NULL for any other value
+LUA_API const char* lua_getsymbolname(lua_State* L, int idx);
+// Whether the value at `idx` is a symbol constructor: `Wins` for `symbol Wins(count)`, as opposed to `Wins(40)` or a
+// field-less `Continue`
+LUA_API int lua_issymbolconstructor(lua_State* L, int idx);
 
 // Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value
 // of the type in the comment, with no tag.

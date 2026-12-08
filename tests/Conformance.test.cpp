@@ -3189,6 +3189,153 @@ TEST_CASE("ApiType")
     CHECK(lua_type(L, -1) == LUA_TUSERDATA);
 }
 
+// Luwu Symbols (rfcs/symbols.md): the representation, through the C API
+TEST_CASE("ApiSymbols")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    int wins = lua_newsymbol(L, "Wins", 1); // 1: the constructor `Wins`
+    int losses = lua_newsymbol(L, "Losses", 1); // 2
+    int cont = lua_newsymbol(L, "Continue", 0); // 3
+    CHECK(wins != losses);
+
+    CHECK(lua_issymbol(L, 1));
+    CHECK(lua_type(L, 1) == LUA_TSYMBOL);
+    CHECK(strcmp(luaL_typename(L, 1), "symbol") == 0);
+    CHECK(lua_issymbolconstructor(L, 1));
+    CHECK(!lua_issymbolconstructor(L, 3));
+    CHECK(lua_toboolean(L, 3)); // symbols are truthy
+    CHECK(strcmp(luaL_tolstring(L, 1, NULL), "symbol Wins") == 0);
+    CHECK(strcmp(luaL_tolstring(L, 3, NULL), "Continue") == 0);
+    lua_pop(L, 2);
+
+    // Equality: the same declaration and raw-equal payloads
+    lua_pushnumber(L, 40);
+    lua_pushsymbol(L, wins, -1); // 5: Wins(40)
+    lua_pushsymbol(L, wins, 4);  // 6: Wins(40)
+    lua_pushsymbol(L, losses, 4); // 7: Losses(40)
+    CHECK(lua_rawequal(L, 5, 6));
+    CHECK(lua_equal(L, 5, 6));
+    CHECK(!lua_rawequal(L, 5, 7));
+    CHECK(!lua_rawequal(L, 5, 4)); // a symbol never equals its payload
+    CHECK(!lua_rawequal(L, 5, 1)); // or its constructor
+    CHECK(strcmp(luaL_tolstring(L, 5, NULL), "Wins(40)") == 0);
+    lua_pop(L, 1);
+
+    // An absent payload differs from a nil one
+    lua_pushnil(L);
+    lua_pushsymbol(L, wins, -1); // 9: Wins(nil)
+    CHECK(!lua_rawequal(L, 1, 9));
+    CHECK(lua_getsymbolpayload(L, 9) == LUA_TNIL);
+    CHECK(lua_getsymbolpayload(L, 1) == LUA_TNONE);
+    lua_settop(L, 7);
+
+    // Pushing a payload into a field-less symbol raises
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            lua_pushsymbol(L, int(lua_tointeger(L, 1)), 1);
+            return 0;
+        },
+        "pushcontinue"
+    );
+    lua_pushinteger(L, cont);
+    CHECK(lua_pcall(L, 1, 0, 0) != LUA_OK);
+    lua_pop(L, 1);
+
+    // Payloads of every kind come back unchanged: GC objects, integers keep their mode, boxed vectors and symbols
+    lua_pushstring(L, "name");
+    lua_pushsymbol(L, wins, -1);
+    CHECK(lua_type(L, -1) == LUA_TGCSYMBOL);
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Wins(\"name\")") == 0);
+    lua_pop(L, 3);
+
+    lua_pushinteger64(L, -7);
+    lua_pushsymbol(L, wins, -1);
+    CHECK(lua_getsymbolpayload(L, -1) == LUA_TINTEGER);
+    CHECK(lua_tointeger64(L, -1, NULL) == -7);
+    lua_pop(L, 3);
+
+    lua_pushvector(L, 1, 2, 3);
+    lua_pushsymbol(L, wins, -1);
+    lua_pushvector(L, 1, 2, 3);
+    lua_pushsymbol(L, wins, -1);
+    CHECK(lua_rawequal(L, -1, -3)); // boxed payloads compare by value
+    CHECK(lua_getsymbolpayload(L, -1) == LUA_TVECTOR);
+    CHECK(lua_tovector(L, -1)[2] == 3);
+    lua_pop(L, 5);
+
+    lua_pushsymbol(L, losses, 6); // Losses(Wins(40))
+    lua_pushsymbol(L, losses, 6);
+    CHECK(lua_rawequal(L, -1, -2));
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Losses(Wins(40))") == 0);
+    lua_settop(L, 7);
+
+    // Table keys hash by the same rule as equality
+    lua_newtable(L); // 8
+    lua_pushvalue(L, 5);
+    lua_pushstring(L, "won");
+    lua_rawset(L, 8);
+    lua_pushsymbol(L, wins, 4); // a separately built Wins(40)
+    lua_rawget(L, 8);
+    CHECK(strcmp(lua_tostring(L, -1), "won") == 0);
+    lua_pop(L, 1);
+    lua_pushvalue(L, 7); // Losses(40)
+    lua_rawget(L, 8);
+    CHECK(lua_isnil(L, -1));
+    lua_settop(L, 7);
+}
+
+// Luwu Symbols (rfcs/symbols.md): a symbol holding a GC object keeps it alive, and dead keys keep their declaration
+TEST_CASE("ApiSymbolsGc")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    int wins = lua_newsymbol(L, "Wins", 1);
+    int losses = lua_newsymbol(L, "Losses", 1);
+    lua_settop(L, 0);
+
+    // The symbol is the only reference to its table
+    lua_newtable(L);
+    lua_pushstring(L, "kept");
+    lua_setfield(L, -2, "value");
+    lua_pushsymbol(L, wins, -1);
+    lua_remove(L, 1);
+    for (int i = 0; i < 4; i++)
+        lua_gc(L, LUA_GCCOLLECT, 0);
+    CHECK(lua_getsymbolpayload(L, 1) == LUA_TTABLE);
+    lua_getfield(L, -1, "value");
+    CHECK(strcmp(lua_tostring(L, -1), "kept") == 0);
+    lua_settop(L, 0);
+
+    // `Wins(t)` and `Losses(t)` are different keys of one table, and `next` tells them apart after one is removed
+    lua_newtable(L); // 1: the map
+    lua_newtable(L); // 2: t
+    lua_pushsymbol(L, wins, 2);
+    lua_pushnumber(L, 1);
+    lua_rawset(L, 1);
+    lua_pushsymbol(L, losses, 2);
+    lua_pushnumber(L, 2);
+    lua_rawset(L, 1);
+
+    int seen = 0;
+    lua_pushnil(L);
+    while (lua_next(L, 1))
+    {
+        seen++;
+        lua_pop(L, 1);
+        // clear the entry we're on: its key becomes dead once the GC runs
+        lua_pushvalue(L, -1);
+        lua_pushnil(L);
+        lua_rawset(L, 1);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+    }
+    CHECK(seen == 2);
+}
+
 TEST_CASE("ApiBuffer")
 {
     StateRef globalState(luaL_newstate(), lua_close);

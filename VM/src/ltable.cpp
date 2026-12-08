@@ -27,6 +27,7 @@
 #include "linteger.h"
 
 #include "lstate.h"
+#include "lsymbol.h"
 #include "ldebug.h"
 #include "lgc.h"
 #include "lclass.h"
@@ -169,6 +170,9 @@ static LuaNode* mainposition(const LuaTable* t, const TValue* key)
     case LUA_TINTEGER:
     case LUA_THEAPINTEGER:
         return hashpow2(t, luaZ_hash(key));
+    case LUA_TSYMBOL:
+    case LUA_TGCSYMBOL:
+        return hashpow2(t, luaY_hash(key));
     case LUA_TVECTOR:
         return hashvec(t, vvalue(key));
     case LUA_TSTRING:
@@ -220,7 +224,11 @@ static int findindex(lua_State* L, LuaTable* t, StkId key)
         for (;;)
         { // check whether `key' is somewhere in the chain
             // key may be dead already, but it is ok to use it in `next'
-            if (luaO_rawequalKey(gkey(n), key) || (ttype(gkey(n)) == LUA_TDEADKEY && iscollectable(key) && gcvalue(gkey(n)) == gcvalue(key)))
+            // Luwu Symbols (rfcs/symbols.md): `Wins(t)` and `Losses(t)` point at the same `t`, and a dead key keeps its
+            // `extra`, which tells them apart
+            bool deadmatch = ttype(gkey(n)) == LUA_TDEADKEY && iscollectable(key) && gcvalue(gkey(n)) == gcvalue(key) &&
+                             (!ttissymbol(key) || gkey(n)->extra[0] == key->extra[0]);
+            if (luaO_rawequalKey(gkey(n), key) || deadmatch)
             {
                 i = cast_int(n - gnode(t, 0)); // key index in hash table
                 // hash elements are numbered after array ones

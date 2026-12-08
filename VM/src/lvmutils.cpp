@@ -6,6 +6,7 @@
 #include "lvm.h"
 
 #include "lstate.h"
+#include "lsymbol.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lvector.h"
@@ -558,6 +559,10 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
     case LUA_TINTEGER:
     case LUA_THEAPINTEGER:
         return luaZ_equal(t1, t2);
+    // Luwu Symbols (rfcs/symbols.md): a symbol has no `__eq`, so equal symbols are raw-equal ones
+    case LUA_TSYMBOL:
+    case LUA_TGCSYMBOL:
+        return luaY_rawequal(t1, t2);
     case LUA_TVECTOR:
         return luai_veceq(vvalue(t1), vvalue(t2));
     case LUA_TBOOLEAN:

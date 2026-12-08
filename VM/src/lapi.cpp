@@ -17,6 +17,7 @@
 #include "lbuffer.h"
 #include "lvector.h"
 #include "lclass.h"
+#include "lsymbol.h"
 
 #include "Luau/ClassMemberNames.h"
 #include "Luau/NativeNames.h"
@@ -2035,6 +2036,73 @@ int lua_getpayload(lua_State* L, int idx)
     api_incr_top(L);
     return ttype(payload);
 
+}
+
+int lua_newsymbol(lua_State* L, const char* name, int hasfield)
+{
+    ensure_stack(L, 1);
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    TString* tname = luaS_new(L, name);
+    int id = luaY_register(L, tname, NULL, hasfield != 0);
+    luaY_setsymbol(L, L->top, id, NULL);
+    api_incr_top(L);
+    return id;
+}
+
+void lua_pushsymbol(lua_State* L, int id, int idx)
+{
+    api_check(L, unsigned(id) < unsigned(L->global->symbolcount));
+    const TValue* payload = index2addr(L, idx);
+    api_check(L, payload != luaO_nilobject);
+
+    const LuwuSymbolInfo* info = luaY_info(L->global, id);
+    if (!info->hasfield)
+        luaG_runerror(L, "symbol '%s' has no field to hold a value", getstr(info->name));
+
+    ensure_stack(L, 1);
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    TValue sym;
+    luaY_setsymbol(L, &sym, id, payload);
+    setobj2s(L, L->top, &sym);
+    api_incr_top(L);
+}
+
+int lua_issymbol(lua_State* L, int idx)
+{
+    return ttissymbol(index2addr(L, idx));
+}
+
+int lua_symbolid(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    return ttissymbol(o) ? symbolid(o) : -1;
+}
+
+int lua_getsymbolpayload(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    TValue payload;
+    if (!ttissymbol(o) || !luaY_getpayload(o, &payload))
+        return LUA_TNONE;
+
+    ensure_stack(L, 1);
+    setobj2s(L, L->top, &payload);
+    api_incr_top(L);
+    return ttype(&payload);
+}
+
+const char* lua_getsymbolname(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    return ttissymbol(o) ? getstr(luaY_info(L->global, symbolid(o))->name) : NULL;
+}
+
+int lua_issymbolconstructor(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    return ttissymbol(o) && !symbolhaspayload(o) && luaY_info(L->global, symbolid(o))->hasfield;
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): whether `name` is an identifier that isn't a reserved word
