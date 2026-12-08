@@ -142,8 +142,7 @@ A generic class's member types use the class's generic parameters: a `type Item 
 
 A `class` or `trait` declared in a class or trait body is an `own const` member of the outer class value. `List.Node` reads it
 from the class value, and reading it through an object (`list.Node`) raises like any other missing field. In a trait it stays
-on the trait, and the classes implementing the trait don't get it. A nested class belongs to no object of the outer class and
-doesn't see the outer class's generic parameters.
+on the trait, and the classes implementing the trait don't get it. A nested class belongs to no object of the outer class.
 
 ```luwu
 class List
@@ -177,6 +176,26 @@ end
 class Host
     own const Guest = Stranger -- Host's code can't read a Guest's `secret`
 end
+```
+
+A nested class uses the outer class's generic parameters through lexical scope, like a member type does, unless it declares
+a parameter with the same name, which shadows the outer one. Its type takes the outer class's type arguments first:
+`List<number>.Node`. Generics are erased, so every instantiation shares the one class value, and a call like `List.Node(5)`
+infers the outer class's parameters from its arguments.
+
+```luwu
+class List<T>
+    public class Node(public value: T, public next: List<T>.Node?)
+    end
+
+    public head: Self.Node? = nil
+
+    public function push(self, value: T)
+        self.head = List.Node(value, self.head)
+    end
+end
+
+local node: List<number>.Node = List.Node(5, nil)
 ```
 
 ### The class library

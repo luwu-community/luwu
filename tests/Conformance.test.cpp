@@ -4684,6 +4684,7 @@ TEST_CASE("NestedDeclarations")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true},
     };
 
     runConformance("nested_declarations.luwu");

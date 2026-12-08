@@ -85,6 +85,8 @@ struct ClassDeclRecord
 
     // The class's own generics (e.g. the `T` in `class Box<T> ... end`), under
     // LuwuGenericNominals. Empty for non-generic classes.
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's start with the generics of the classes
+    // it's declared in, `outerTypeParamCount` of them. Its own come after.
     std::vector<GenericTypeDefinition> typeParams;
     std::vector<GenericTypePackDefinition> typePackParams;
 
@@ -104,6 +106,13 @@ struct ClassDeclRecord
     // Luwu Traits (rfcs/classes/traits.md): the types of the class or trait value's own metamethods (`function
     // __tostring(Self)`), which are in the value's metatable rather than members
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
+
+    size_t outerTypeParamCount = 0;
+    size_t outerTypePackParamCount = 0;
+
+    // the generics the class declares, without its outer classes'
+    std::vector<GenericTypeDefinition> ownTypeParams() const;
+    std::vector<GenericTypePackDefinition> ownTypePackParams() const;
 };
 
 struct ConstraintGenerator
@@ -471,11 +480,14 @@ private:
     // `function Trait.name`, and the ones its needed traits expect, which a trait declares as `scoped function name`
     void checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls);
     void checkDeclaredTypeName(const AstClassProperty& property, const Name& className);
+    // `outerTypeParams` and `outerTypePackParams` are a nested class's outer classes' generics, which it sees
     void prototypeClass(
         const ScopePtr& scope,
         AstStatClass* classDecl,
         DenseHashMap<Name, Location>& typeNameLocations,
-        bool declared
+        bool declared,
+        const std::vector<GenericTypeDefinition>& outerTypeParams = {},
+        const std::vector<GenericTypePackDefinition>& outerTypePackParams = {}
     );
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): prototypes the member types of the block's aliases and
@@ -511,7 +523,9 @@ private:
         const ScopePtr& defnScope,
         AstStatClass* classDecl,
         DenseHashMap<Name, Location>& typeNameLocations,
-        TableType::Props& staticProps
+        TableType::Props& staticProps,
+        const std::vector<GenericTypeDefinition>& typeParams,
+        const std::vector<GenericTypePackDefinition>& typePackParams
     );
 
     ControlFlow visitBlockWithoutChildScope(const ScopePtr& scope, AstStatBlock* block);

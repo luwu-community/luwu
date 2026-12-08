@@ -301,6 +301,42 @@ print(value, cache, fromObject)
     CHECK_EQ(result.errors[1].location.begin.line, 29);
 }
 
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_use_the_outer_classes_generics")
+{
+    CheckResult result = check(R"(
+class List<T>
+    public class Node(public value: T, public next: List<T>.Node?)
+        public function get(self): T
+            return self.value
+        end
+    end
+
+    -- its own `T` shadows the list's
+    public class Shadow<T>(public other: T)
+    end
+
+    public head: Self.Node? = nil
+
+    public function push(self, value: T)
+        self.head = List.Node(value, self.head)
+    end
+end
+
+local node: List<number>.Node = List.Node(5, nil)
+local value: number = node:get()
+local wrongNode: List<number>.Node = List.Node("x", nil)
+local shadow: List<number>.Shadow<string> = List.Shadow("str")
+local wrongShadow: List<number>.Shadow<string> = List.Shadow(1)
+local unapplied: List.Node = node
+print(value, wrongNode, shadow, wrongShadow, unapplied)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 21);
+    CHECK_EQ(result.errors[1].location.begin.line, 23);
+    CHECK(get<IncorrectGenericParameterCount>(result.errors[2]));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "class_parent_and_children_are_declared")
 {
     ScopedFastFlag flags[4]{

@@ -140,6 +140,22 @@ raises(function()
     return (Square :: any).Point
 end, "Point")
 
+-- a nested class uses the outer class's generics, which are erased
+class Stack<T>
+    class Entry(value: T)
+    end
+
+    items: { Stack<T>.Entry } = {}
+
+    function push(self, value: T)
+        table.insert(self.items, Stack.Entry(value))
+    end
+end
+
+local stack: Stack<number> = Stack()
+stack:push(2)
+assert(stack.items[1].value == 2)
+
 -- types declared in bodies, in table types and with dotted names compile to nothing
 export type Response =
     | Response.Success

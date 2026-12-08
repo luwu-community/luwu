@@ -1368,12 +1368,24 @@ void ConstraintGenerator::checkDeclaredTypeName(const AstClassProperty& property
 // Luwu Classes (rfcs/classes): the types of a class, created before any statement of its block is checked so that code
 // above the class can refer to it. `declared` is a `declare class` (rfcs/declare-statements.md), which gets the same
 // types and no value.
+std::vector<GenericTypeDefinition> ClassDeclRecord::ownTypeParams() const
+{
+    return std::vector<GenericTypeDefinition>(typeParams.begin() + outerTypeParamCount, typeParams.end());
+}
+
+std::vector<GenericTypePackDefinition> ClassDeclRecord::ownTypePackParams() const
+{
+    return std::vector<GenericTypePackDefinition>(typePackParams.begin() + outerTypePackParamCount, typePackParams.end());
+}
+
 void ConstraintGenerator::prototypeNestedClasses(
     const ScopePtr& scope,
     const ScopePtr& defnScope,
     AstStatClass* classDecl,
     DenseHashMap<Name, Location>& typeNameLocations,
-    TableType::Props& staticProps
+    TableType::Props& staticProps,
+    const std::vector<GenericTypeDefinition>& typeParams,
+    const std::vector<GenericTypePackDefinition>& typePackParams
 )
 {
     for (const AstClassNestedDeclaration& nested : classDecl->nestedDeclarations)
@@ -1382,9 +1394,10 @@ void ConstraintGenerator::prototypeNestedClasses(
         if (!inner)
             continue;
 
-        // The nested class's scope is the block's, so it doesn't see this class's generics or `Self`. The type checker
-        // finds a scope by where it's written, though, so it's found through this class's scope too.
-        prototypeClass(scope, inner, typeNameLocations, /* declared= */ false);
+        // The nested class's scope is the block's, so it doesn't see this class's `Self` or member types, and it gets
+        // this class's generics from `typeParams`. The type checker finds a scope by where it's written, though, so it's
+        // found through this class's scope too.
+        prototypeClass(scope, inner, typeNameLocations, /* declared= */ false, typeParams, typePackParams);
         if (ScopePtr* innerScope = astClassDefiningScopes.find(inner); innerScope && defnScope != scope)
             defnScope->children.emplace_back(innerScope->get());
 
@@ -1542,7 +1555,16 @@ void ConstraintGenerator::prototypeClassMemberTypes(
 
             const ScopePtr& bindingScope = isPrivate ? *defnScope : scope;
             bindingScope->importedTypeBindings[className][inner->declaredName()] = *innerFun;
-            (*defnScope)->importedTypeBindings["Self"][inner->declaredName()] = *innerFun;
+
+            // in the body, `Self.Node` takes only the nested class's generics: this class's are in scope already
+            std::unique_ptr<ClassDeclRecord>* innerRecord = classDeclRecords.find(inner->name);
+            TypeFun selfFun = *innerFun;
+            if (innerRecord)
+            {
+                selfFun.typeParams = (*innerRecord)->ownTypeParams();
+                selfFun.typePackParams = (*innerRecord)->ownTypePackParams();
+            }
+            (*defnScope)->importedTypeBindings["Self"][inner->declaredName()] = selfFun;
 
             bool innerExported = exported && !isPrivate;
             if (innerExported)
@@ -1714,7 +1736,9 @@ void ConstraintGenerator::prototypeClass(
     const ScopePtr& scope,
     AstStatClass* classDecl,
     DenseHashMap<Name, Location>& typeNameLocations,
-    bool declared
+    bool declared,
+    const std::vector<GenericTypeDefinition>& outerTypeParams,
+    const std::vector<GenericTypePackDefinition>& outerTypePackParams
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
@@ -1764,8 +1788,7 @@ void ConstraintGenerator::prototypeClass(
     TableType::Props instanceMetatableProps;
     DenseHashMap<AstName, TypeId> memberTypes{AstName{""}};
 
-    if (!declared)
-        prototypeNestedClasses(scope, defnScope, classDecl, typeNameLocations, staticProps);
+
     DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
     DenseHashMap<AstName, TypeId> classValueMethodTypes{AstName{""}};
@@ -1782,8 +1805,8 @@ void ConstraintGenerator::prototypeClass(
         copy.isPrivate = isPrivate;
         forTraitsProps[name.value] = copy;
     };
-    const bool isGenericClass = FFlag::LuwuGenericNominals &&
-                                (classDecl->generics.size != 0 || classDecl->genericPacks.size != 0);
+    const bool isGenericClass = FFlag::LuwuGenericNominals && (classDecl->generics.size != 0 || classDecl->genericPacks.size != 0 ||
+                                                               !outerTypeParams.empty() || !outerTypePackParams.empty());
     // Names of `props` entries that are actual fields (AstClassProperty), not methods.
     // See ClassFieldUserData's doc comment for why this needs tracking separately.
     std::set<Name> instanceFieldNames;
@@ -2125,8 +2148,23 @@ void ConstraintGenerator::prototypeClass(
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
     }
 
-    std::vector<GenericTypeDefinition> classTypeParams;
-    std::vector<GenericTypePackDefinition> classTypePackParams;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is generic over its outer classes' generics
+    // first. It sees them by name until one of its own shadows them: those are bound later, in visitClass.
+    std::vector<GenericTypeDefinition> classTypeParams = outerTypeParams;
+    std::vector<GenericTypePackDefinition> classTypePackParams = outerTypePackParams;
+
+    for (const GenericTypeDefinition& param : outerTypeParams)
+    {
+        if (const GenericType* generic = get<GenericType>(follow(param.ty)))
+            defnScope->privateTypeBindings[generic->name] = TypeFun{param.ty};
+    }
+
+    for (const GenericTypePackDefinition& param : outerTypePackParams)
+    {
+        if (const GenericTypePack* generic = get<GenericTypePack>(follow(param.tp)))
+            defnScope->privateTypePackBindings[generic->name] = param.tp;
+    }
+
     if (FFlag::LuwuGenericNominals)
     {
         // Not from the cache: it is keyed by name in the enclosing scope, so `class Box<T>` would get the `T` of an earlier
@@ -2151,6 +2189,9 @@ void ConstraintGenerator::prototypeClass(
         classInstanceEtv->hasUnresolvedGenerics =
             !classInstanceEtv->instantiatedTypeParams.empty() || !classInstanceEtv->instantiatedTypePackParams.empty();
     }
+
+    if (!declared)
+        prototypeNestedClasses(scope, defnScope, classDecl, typeNameLocations, staticProps, classTypeParams, classTypePackParams);
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` in a class is the class's own object type (`Box<T>` in `class Box<T>`).
     // In a trait it is whichever class implements it. The trait itself stands in for that class here, which is what a
@@ -2391,6 +2432,8 @@ void ConstraintGenerator::prototypeClass(
             std::move(valueMetamethodTypes)
         }
     );
+    classDeclRecords[classDecl->name]->outerTypeParamCount = outerTypeParams.size();
+    classDeclRecords[classDecl->name]->outerTypePackParamCount = outerTypePackParams.size();
 }
 
 // A trait named by an `implements` or `needs` entry, through the type it declares: `Trait` in this module, or
@@ -2582,11 +2625,11 @@ void ConstraintGenerator::recordNeededTypeArguments(
     scopes.emplace_back(ref.location, refScope);
     (*defnScope)->children.emplace_back(refScope.get());
 
-    const std::vector<GenericTypeDefinition>& typeParams = (*record)->typeParams;
+    std::vector<GenericTypeDefinition> typeParams = (*record)->ownTypeParams();
     for (size_t i = 0; i < trait->generics.size && i < typeParams.size(); ++i)
         refScope->privateTypeBindings[trait->generics.data[i]->name.value] = TypeFun{typeParams[i].ty};
 
-    const std::vector<GenericTypePackDefinition>& typePackParams = (*record)->typePackParams;
+    std::vector<GenericTypePackDefinition> typePackParams = (*record)->ownTypePackParams();
     for (size_t i = 0; i < trait->genericPacks.size && i < typePackParams.size(); ++i)
         refScope->privateTypePackBindings[trait->genericPacks.data[i]->name.value] = typePackParams[i].tp;
 
@@ -5591,7 +5634,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
         // This also resolves any defaults the parameter list was written with (`class Box<T = string>`).
         resolveGenericDefaultParameters(
-            bodyScope, statClass->generics, statClass->genericPacks, classDeclRecord->typeParams, classDeclRecord->typePackParams
+            bodyScope, statClass->generics, statClass->genericPacks, classDeclRecord->ownTypeParams(), classDeclRecord->ownTypePackParams()
         );
     }
 
