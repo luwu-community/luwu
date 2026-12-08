@@ -2091,13 +2091,20 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
         return shape;
 
     lua_createtable(L, int(classdef->numberofinstancemembers), 0);
+    int count = 0;
     for (uint32_t i = 0; i < classdef->numberofinstancemembers; i++)
     {
         uint32_t offset = shape == LUA_CLASSDATA_POSITIONAL ? classdef->positionalmembers[i] : i;
+
+        // Luwu Traits (rfcs/classes/traits.md): the slot of a trait's per-object scoped field has no name
+        TString* name = classdef->offsettomember[offset];
+        if (!name)
+            continue;
+
         ensure_stack(L, 1);
-        setsvalue(L, L->top, classdef->offsettomember[offset]);
+        setsvalue(L, L->top, name);
         api_incr_top(L);
-        lua_rawseti(L, -2, int(i + 1));
+        lua_rawseti(L, -2, ++count);
     }
 
     return shape;
