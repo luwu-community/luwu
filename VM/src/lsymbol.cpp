@@ -34,7 +34,7 @@ int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass
     global_State* g = L->global;
 
     if (g->symbolcount >= LUAY_MAX_ID)
-        luaG_runerror(L, "too many symbol declarations (the limit is %d)", LUAY_MAX_ID);
+        luaG_runerror(L, "Too many symbol declarations; the limit is %d", LUAY_MAX_ID);
 
     if (g->symbolcount == g->symbolcapacity)
     {

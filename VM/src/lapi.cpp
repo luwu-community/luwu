@@ -2059,7 +2059,7 @@ void lua_pushsymbol(lua_State* L, int id, int idx)
 
     const LuwuSymbolInfo* info = luaY_info(L->global, id);
     if (!info->field)
-        luaG_runerror(L, "symbol '%s' has no field to hold a value", getstr(info->name));
+        luaG_runerror(L, "Symbol '%s' has no field to hold a value", getstr(info->name));
 
     ensure_stack(L, 1);
     luaC_checkGC(L);
