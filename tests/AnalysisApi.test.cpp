@@ -932,6 +932,43 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_record_of_an_un
     CHECK(error.find("record 1's kind") != std::string::npos);
 }
 
+// A record's fields can come from __index, which can run a GC step that frees the strings read before it
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_copies_record_strings_before_reading_the_next_field")
+{
+    CHECK(run(R"(
+        local function churn()
+            local junk = {}
+            for i = 1, 300 do
+                junk[i] = string.rep("q", 100000 + i)
+            end
+            junk = nil
+            for _ = 1, 2000 do
+                local t = {}
+                for j = 1, 100 do
+                    t[j] = {}
+                end
+            end
+        end
+
+        local record = setmetatable({ kind = "Module" }, {
+            __index = function(_, key)
+                if key == "src" then
+                    return "local n: string = 1 -- " .. string.rep("x", 8000) .. "\nreturn n\n"
+                elseif key == "path" then
+                    churn()
+                    return "/v/" .. string.rep("m", 50)
+                elseif key == "language" then
+                    churn()
+                end
+                return nil
+            end,
+        })
+        types.register({ record })
+        local ok, found = types.analyze("/v/" .. string.rep("m", 50))
+        assert(ok == false and #found == 1 and found[1].kind == "TypeError" and found[1].line == 1)
+    )") == "");
+}
+
 TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_path_with_an_extension")
 {
     std::string error = run(R"(types.register({ { kind = "Module", path = "/v/main.luau", src = "return nil\n" } }))");
