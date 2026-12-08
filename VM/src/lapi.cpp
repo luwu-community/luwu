@@ -1781,6 +1781,8 @@ int lua_istrait(lua_State* L, int idx)
 void lua_packbundle(lua_State* L, int n)
 {
     api_checknelems(L, n);
+    // an empty bundle is a net push
+    ensure_stack(L, 1);
     luaC_checkGC(L);
     luaC_threadbarrier(L);
 
@@ -2410,6 +2412,7 @@ void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
 
 void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name)
 {
+    ensure_stack(L, 1);
     luaC_threadbarrier(L);
     TString* key = luaS_new(L, name);
     luaR_getqualified(L, L->top, index2addr(L, idx), index2addr(L, traitidx), key);
@@ -2456,6 +2459,7 @@ int lua_getfieldinfo(lua_State* L, int idx, int slot)
     if (!name)
         return -1;
 
+    ensure_stack(L, 1);
     luaC_threadbarrier(L);
     setsvalue(L, L->top, name);
     api_incr_top(L);
@@ -2473,6 +2477,7 @@ int lua_getfieldinfo(lua_State* L, int idx, int slot)
 
 int lua_getfieldslot(lua_State* L, int idx, int slot)
 {
+    ensure_stack(L, 1);
     const TValue* value = objectfieldslot(L, idx, slot);
     luaC_threadbarrier(L);
     setobj2s(L, L->top, value);

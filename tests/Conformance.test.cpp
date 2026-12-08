@@ -6405,6 +6405,61 @@ TEST_CASE("NativeClassMembersMustBeFunctions")
     CHECK(std::string(lua_tostring(L, -1)).find("member 'bump' of class 'Broken' needs a function, got number") != std::string::npos);
 }
 
+// Luwu Native Classes (rfcs/native-classes.md): each of these pushes one value and grows the stack for it
+TEST_CASE("ClassApiPushesGrowTheStack")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    // Where upstream's LuauAutoStack flag still exists, the C API grows the stack only with it on
+    struct AutoStack
+    {
+        Luau::FValue<bool>* flag = nullptr;
+        bool old = false;
+
+        AutoStack()
+        {
+            for (Luau::FValue<bool>* f = Luau::FValue<bool>::list; f; f = f->next)
+            {
+                if (strcmp(f->name, "LuauAutoStack") == 0)
+                    flag = f;
+            }
+            if (flag)
+            {
+                old = flag->value;
+                flag->value = true;
+            }
+        }
+
+        ~AutoStack()
+        {
+            if (flag)
+                flag->value = old;
+        }
+    } autoStack;
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    REQUIRE(runNativeClassSource(L, "class Point\n    public x = 1\nend\nreturn Point()\n", 1) == LUA_OK);
+    int point = lua_absindex(L, -1);
+
+    for (int i = 0; i < 400; i++)
+        lua_getfieldinfo(L, point, 1);
+    for (int i = 0; i < 400; i++)
+        lua_getfieldslot(L, point, 1);
+    for (int i = 0; i < 400; i++)
+        lua_packbundle(L, 0);
+    CHECK(lua_gettop(L) == 1201);
+    CHECK(strcmp(lua_tostring(L, 2), "x") == 0);
+    CHECK(lua_tonumber(L, 402) == 1);
+    CHECK(lua_isbundle(L, -1));
+}
+
 // Luwu Native Classes (rfcs/native-classes.md): C code reads and writes an object's fields by slot, private and const ones
 // included, which is how a format serializes a class it doesn't know
 TEST_CASE("ClassFieldSlotsFromC")
