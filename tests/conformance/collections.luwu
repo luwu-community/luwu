@@ -496,6 +496,15 @@ do
     raises(function()
         map:set(0 / 0, 1)
     end, "key can't be NaN")
+    -- a table refuses this key too, so it's checked before the map gives it an entry
+    raises(function()
+        map:set(vector.create(0 / 0, 0, 0), 1)
+    end, "key can't be a vector with a NaN component")
+    raises(function()
+        collections.OrderedMap({ bundle.pack(vector.create(0, 0 / 0, 0), 1) })
+    end, "key can't be a vector with a NaN component")
+    map:set("after", 4)
+    assert(#map == 4 and map:get("after") == 4 and map:get(t) == "table")
 end
 
 -- out-of-range positions and missing keys raise at the caller

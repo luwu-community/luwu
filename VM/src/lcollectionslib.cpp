@@ -982,13 +982,16 @@ static void omrenumber(LuauObject* map, uint32_t first, uint32_t last)
         positions[order[position - 1] - 1] = position;
 }
 
-// What's wrong with `key` as a map key, or NULL when it can be one
+// What's wrong with `key` as a map key, or NULL when it can be one. These are the keys luaH_newkey refuses, whose error
+// would hand the map's private OM_IDS table to the script.
 static const char* omkeyproblem(const TValue* key)
 {
     if (ttisnil(key))
         return "key can't be nil";
     if (ttisnumber(key) && nvalue(key) != nvalue(key))
         return "key can't be NaN";
+    if (ttisvector(key) && luai_vecisnan(vvalue(key)))
+        return "key can't be a vector with a NaN component";
     return NULL;
 }
 
