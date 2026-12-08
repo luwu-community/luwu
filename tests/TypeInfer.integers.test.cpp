@@ -532,6 +532,22 @@ ring:extend(ring)
     CHECK_EQ(result.errors[0].location.begin.line, 5);
 }
 
+// Both `from` overloads take the container's type as a second argument. With integers on, building the `collections`
+// declarations replaces `from` with the overloads, so the replacement has to find the declaration.
+TEST_CASE_FIXTURE(IntegersFixture, "collections_from_takes_a_type_with_integers_on")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+local bytes: collections.Vec<integer.u8> = collections.Vec.from("hi", nil)
+local small = collections.Vec.from({ 1, 2 }, integer.u8)
+local queued = collections.VecDeque.from(buffer.create(1), nil)
+)");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 // Luwu Integers (rfcs/integers.md): Lua 5.3's integer functions get an error of their own in a Lua module, instead of an
 // unknown property of `math`
 TEST_CASE_FIXTURE(BuiltinsFixture, "lua_integer_functions_get_an_error_naming_what_to_write")

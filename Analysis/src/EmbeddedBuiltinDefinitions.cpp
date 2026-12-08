@@ -1595,9 +1595,9 @@ std::string getCollectionsDefinitionSource()
         {
             // `from` gives a string's or a buffer's bytes as `u8` integers. Since class declarations can't overload
             // methods, `from` is a static field whose intersection type holds both signatures.
-            std::string from = std::string("public static function from<U>(items: {U} | Vec<U> | VecDeque<U>): ") + container + "<U>";
-            std::string overloads = std::string("public static from: ((items: string | buffer) -> ") + container +
-                                    "<integer<\"u8\">>) & (<U>(items: {U} | Vec<U> | VecDeque<U>) -> " + container + "<U>)";
+            std::string from = std::string("public static function from<U>(items: {U} | Vec<U> | VecDeque<U>, type: unknown?): ") + container + "<U>";
+            std::string overloads = std::string("public static from: ((items: string | buffer, type: unknown?) -> ") + container +
+                                    "<integer<\"u8\">>) & (<U>(items: {U} | Vec<U> | VecDeque<U>, type: unknown?) -> " + container + "<U>)";
             size_t at = source.find(from);
             LUAU_ASSERT(at != std::string::npos);
             source.replace(at, from.size(), overloads);
