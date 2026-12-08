@@ -850,8 +850,8 @@ typedef struct LuauClass
     bool isopaque;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, set when the
-    // outer class gets it as a member (LBC_CLASSMEMBER_NESTED). NULL for a class declared at the top level. The outer
-    // class's code may read this one's private members and the other way around (luaR_closureownsprivateaccess).
+    // outer class gets it as a member (LBC_CLASSMEMBER_NESTED), for `class.parent`. NULL for a class declared at the top
+    // level. Nesting gives no private access either way.
     struct LuauClass* outerclass;
 
 } LuauClass;

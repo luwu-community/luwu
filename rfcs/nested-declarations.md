@@ -160,23 +160,14 @@ class List
 end
 ```
 
-A nested class takes an access specifier and counts as a member for the all-or-none rule. `class.name` and error messages give
-its qualified name: `class.name(List.Node)` is `"List.Node"`. A nested class can only be declared in a class body at the top
-level of a module, never in a function or a control-flow block, like every class.
+A nested class takes an access specifier and counts as a member for the all-or-none rule. Its name is the one written after
+`class`: `class.name(List.Node)` is `"Node"`, and `class.parent(List.Node)` gives `List`. `typeof` gives `"class"`, as for
+every class a module declares. A nested class can only be declared in a class body at the top level of a module, never in a
+function or a control-flow block, like every class.
 
-**Private access works in both directions between classes declared in one top-level class.** A nested class counts as its outer
-class's, so `List`'s code reads `List.Cache`'s private fields, `List.Cache`'s code reads `List`'s, and two classes nested in
-`List` read each other's. This gives classes friends the way Java's nested classes do. To give a class that is a member of
-another no access, declare it outside the class and assign it to an `own const` member:
-
-```luwu
-class Stranger(private secret: number)
-end
-
-class Host
-    own const Guest = Stranger -- Host's code can't read a Guest's `secret`
-end
-```
+**Private means private.** Nesting gives no private access in either direction: `List`'s code can't read `List.Cache`'s private
+fields, `List.Cache`'s code can't read `List`'s, and two classes nested in `List` can't read each other's. An `internal` access
+specifier for members shared across a class and the classes nested in it is planned, but not designed yet.
 
 A nested class uses the outer class's generic parameters through lexical scope, like a member type does, unless it declares
 a parameter with the same name, which shadows the outer one. Its type takes the outer class's type arguments first:
@@ -225,7 +216,7 @@ it as a Luwu feature.
 
 ## Drawbacks
 
-- Friends come with nesting: a user who nests a class for naming alone also gives it private access.
+- Until `internal` exists, a nested class that needs an outer class's state reads it through public members.
 - A member type's qualified name can get long (`api.Response.Success.Animal`). Destructuring a type
   (`type .{Animal} = Response.Success`) is the planned way to name it shorter.
 
@@ -245,11 +236,12 @@ it as a Luwu feature.
 - `class.children` takes a builtin `class.MemberFilter` instead of the boolean on `native-and-builtin-classes`.
 - Member types of a trait from another module, and of a generic trait, reaching the classes that implement it.
 - Editor support in luwu-lsp: completion after `Response.`, hover, go to definition and highlighting.
+- An `internal` access specifier for members shared with the classes nested in a class.
 
 ## Prior art
 
 - **Protocol Buffers** declares nested messages inside a message's braces, next to its fields (`Response.Animal`).
 - **Zig** treats a struct type as a namespace: `const Animal = struct { ... };` inside a struct, used as `Response.Animal`.
-- **Swift, C#, Java and Kotlin** declare nested types in class bodies. Luwu follows Java's rule that the classes nested in
-  one class read each other's private members.
+- **Swift, C#, Java and Kotlin** declare nested types in class bodies. Java's nested classes read each other's private
+  members, and Luwu's don't.
 - **TypeScript** can't name a type inside a type alias without merging in a namespace.

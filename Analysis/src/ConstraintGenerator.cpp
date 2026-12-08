@@ -2323,16 +2323,14 @@ void ConstraintGenerator::prototypeClass(
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});
     getMutable<ExternType>(classInstanceTy)->relation.emplace(Klass{externTy});
 
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): the classes in one top-level class read each other's private
-    // members
-    if (classDecl->outerClass)
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): nesting gives no private access either way
+    for (const AstClassNestedDeclaration& nested : classDecl->nestedDeclarations)
     {
-        const AstStatClass* outermost = classDecl->outerClass;
-        while (outermost->outerClass)
-            outermost = outermost->outerClass;
+        if (!nested.classDecl)
+            continue;
 
-        getMutable<ExternType>(externTy)->outermostDefinitionLocation = outermost->location;
-        getMutable<ExternType>(classInstanceTy)->outermostDefinitionLocation = outermost->location;
+        getMutable<ExternType>(externTy)->nestedDefinitionLocations.push_back(nested.classDecl->location);
+        getMutable<ExternType>(classInstanceTy)->nestedDefinitionLocations.push_back(nested.classDecl->location);
     }
 
     // Luwu Traits (rfcs/classes/traits.md): `class<Trait>`, the class value of any class implementing the trait (see TraitInfo). It has the trait's
