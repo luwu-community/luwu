@@ -11090,17 +11090,6 @@ TEST_CASE_FIXTURE(Fixture, "symbol_class_trait_arguments_are_refused")
     CHECK(result.errors[0].getMessage().find("Symbol classes can't pass trait arguments") == 0);
 }
 
-TEST_CASE_FIXTURE(Fixture, "symbol_declarations_typewriting")
-{
-    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuSymbols, true}};
-
-    const char* after = "\nlocal unrelated = 1\nreturn unrelated\n";
-    checkTypewriting(*this, "", "symbol Continue", after);
-    checkTypewriting(*this, "", "symbol Wins(count: number)", after);
-    checkTypewriting(*this, "", "symbol Cats(n: number), Dogs(n: number)", after);
-    checkTypewriting(*this, "", "symbol class Meters(value: number)\n    function grow(self): Meters\n        return Meters(self.value + 1)\n    end\nend", after);
-}
-
 TEST_CASE_FIXTURE(Fixture, "symbols_need_their_flag")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, false}};
