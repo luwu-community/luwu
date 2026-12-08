@@ -4805,10 +4805,21 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             {
                 // Luwu Traits (rfcs/classes/traits.md): where a name can be declared (ClassMemberName::scopes). Nobody can
                 // declare an internal one, which the reserved-name error below says.
-                uint8_t scopeHere = isTrait ? ClassMemberName_InTraits : ClassMemberName_InClasses;
+                uint8_t scopeHere = isTrait ? ClassMemberName_InTraits
+                                    : symbolKind == AstSymbolKind::Class ? ClassMemberName_InSymbols
+                                                                         : ClassMemberName_InClasses;
                 bool misplaced = special && special->kind != ClassMemberNameKind::Internal && (special->scopes & scopeHere) == 0;
 
-                if (misplaced)
+                // Luwu Symbols (rfcs/symbols.md): a name classes take but symbol classes don't (`__eq`)
+                if (misplaced && symbolKind == AstSymbolKind::Class && (special->scopes & ClassMemberName_InClasses))
+                {
+                    report(
+                        name.location,
+                        "Symbol classes can't define '%s': symbols are equal when they come from the same declaration and hold equal values",
+                        name.name.value
+                    );
+                }
+                else if (misplaced)
                 {
                     const char* where = isTrait ? "classes" : "traits";
                     const char* hint = name.name == "__create" ? "; did you mean '__init'?" : "";
@@ -5018,6 +5029,31 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         noteEndClosing(start.begin);
     bool hasEnd = unterminated ? false : expectAndConsume(Lexeme::ReservedEnd, kind);
     Location location{start, end};
+
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's fields, in its parameter list or its body, are at most one. More
+    // parameters were reported with the list.
+    if (symbolKind == AstSymbolKind::Class && (!primaryConstructor || primaryConstructor->args.size <= 1))
+    {
+        std::vector<std::pair<AstName, Location>> fields;
+        if (primaryConstructor && primaryConstructor->args.size == 1)
+            fields.push_back({primaryConstructor->args.data[0]->name, primaryConstructor->args.data[0]->location});
+
+        for (const AstClassMember& member : declarations)
+        {
+            const AstClassProperty* prop = member.get_if<AstClassProperty>();
+            bool perValue = prop && prop->placement == AstClassMemberPlacement::Default && !prop->inheritPattern;
+            if (perValue && findPrimaryConstructorParam(prop->name) < 0)
+                fields.push_back({prop->name, prop->nameLocation});
+        }
+
+        if (fields.size() > 1)
+            report(
+                Location(fields[1].second, fields.back().second),
+                "A symbol holds at most one field; make '%s' a bundle of the values, like '%s: .(number, number)'",
+                fields[0].first.value,
+                fields[0].first.value
+            );
+    }
 
     return finishClass(location, hasEnd);
 }

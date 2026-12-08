@@ -31,6 +31,8 @@ enum ClassMemberNameScope : uint8_t
 {
     ClassMemberName_InClasses = 1 << 0,
     ClassMemberName_InTraits = 1 << 1,
+    // Luwu Symbols (rfcs/symbols.md): a symbol class
+    ClassMemberName_InSymbols = 1 << 2,
 };
 
 // Luwu Traits (rfcs/classes/traits.md): a member's placement, as `shared`, `static` and `own` write it
