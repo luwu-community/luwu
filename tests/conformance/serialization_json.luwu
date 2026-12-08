@@ -645,4 +645,21 @@ expectfail("lone high surrogate", lone, Json.decode, '"\\ud800"')
 expectfail("lone low surrogate", "a lone surrogate isn't a character", Json.decode, '"a\\udc00"')
 expectfail("high surrogate before another escape", "a lone surrogate isn't a character", Json.decode, '"\\ud800\\u0041"')
 
+-- a trait's scoped field has an unnamed slot, which the default deserialize leaves out of the class's field names
+trait Counted
+    scoped count = 0
+end
+
+class Crate implements Counted, serialization.Json
+    public label = "x"
+end
+
+assert(Crate:Json:decode('{"label": "y"}').label == "y")
+
+-- and a primary constructor whose parameters are every named field still decodes positionally
+class Tally(public x: number) implements Counted, serialization.Json
+end
+
+assert(Tally:Json:decode('{"x": 1}').x == 1)
+
 return "OK"

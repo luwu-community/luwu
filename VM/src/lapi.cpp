@@ -1920,6 +1920,8 @@ int lua_istrait(lua_State* L, int idx)
 void lua_packbundle(lua_State* L, int n)
 {
     api_checknelems(L, n);
+    // an empty bundle is a net push
+    ensure_stack(L, 1);
     luaC_checkGC(L);
     luaC_threadbarrier(L);
 
@@ -2103,10 +2105,22 @@ static bool classhasmethods(const LuauClass* classdef)
     return false;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the object fields a data file can name. The slot of a trait's per-object scoped
+// field has no name.
+static uint32_t namedobjectfields(const LuauClass* classdef)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < classdef->numberofinstancemembers; i++)
+        count += classdef->offsettomember[i] ? 1 : 0;
+    return count;
+}
+
 int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 {
-    const LuauClass* classdef = classofvalue(index2addr(L, idx));
-    api_check(L, classdef);
+    const TValue* o = index2addr(L, idx);
+    const LuauClass* classdef = classofvalue(o);
+    if (!classdef)
+        luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
     *hasmethods = classhasmethods(classdef);
 
@@ -2115,7 +2129,7 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
     int shape = LUA_CLASSDATA_TABLE;
     if (classdef->numberofpositional >= 0)
     {
-        bool coversfields = uint32_t(classdef->numberofpositional) == classdef->numberofinstancemembers;
+        bool coversfields = uint32_t(classdef->numberofpositional) == namedobjectfields(classdef);
         shape = coversfields ? LUA_CLASSDATA_POSITIONAL : LUA_CLASSDATA_NONE;
     }
     else if (classdef->hascustominit)
@@ -2124,14 +2138,21 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
     if (shape == LUA_CLASSDATA_NONE)
         return shape;
 
-    lua_createtable(L, int(classdef->numberofinstancemembers), 0);
-    for (uint32_t i = 0; i < classdef->numberofinstancemembers; i++)
+    uint32_t slots = shape == LUA_CLASSDATA_POSITIONAL ? uint32_t(classdef->numberofpositional) : classdef->numberofinstancemembers;
+    lua_createtable(L, int(slots), 0);
+    int count = 0;
+    for (uint32_t i = 0; i < slots; i++)
     {
         uint32_t offset = shape == LUA_CLASSDATA_POSITIONAL ? classdef->positionalmembers[i] : i;
+
+        TString* name = classdef->offsettomember[offset];
+        if (!name)
+            continue;
+
         ensure_stack(L, 1);
-        setsvalue(L, L->top, classdef->offsettomember[offset]);
+        setsvalue(L, L->top, name);
         api_incr_top(L);
-        lua_rawseti(L, -2, int(i + 1));
+        lua_rawseti(L, -2, ++count);
     }
 
     return shape;
@@ -2145,6 +2166,8 @@ const char* lua_getclasstypeof(lua_State* L, int idx)
 
 int lua_classof(lua_State* L, int idx)
 {
+    // growing the stack moves it, so this goes before `o` points into it
+    ensure_stack(L, 1);
     const TValue* o = index2addr(L, idx);
     if (!ttisobject(o))
         return 0;
@@ -2444,6 +2467,9 @@ static void newnativeclass(
         luaG_runerror(L, "'%s' isn't a valid %s name: use an identifier", name, kind);
     if (!isvalidnamespace(namespacename))
         luaG_runerror(L, "'%s' isn't a valid namespace for %s '%s': use a require-by-string path, like '@std/fs'", namespacename, kind, name);
+    // LuauClass::nativesize is 32 bits
+    if (nativesize > UINT32_MAX)
+        luaG_runerror(L, "class '%s' can't have more than %u bytes of native data", name, unsigned(UINT32_MAX));
 
     int numfunctions = 0;
     for (int i = 0; i < count; i++)
@@ -2459,6 +2485,18 @@ static void newnativeclass(
         }
     }
     api_checknelems(L, numfunctions);
+
+    // The class builder writes into each function's proto, so every function member's value must be a function
+    int checked = 0;
+    for (int i = 0; i < count; i++)
+    {
+        if (!isfunctionmember(members[i]) || isexpectedmember(members[i]))
+            continue;
+
+        const TValue* value = L->top - numfunctions + checked++;
+        if (!ttisfunction(value))
+            luaG_runerror(L, "member '%s' of %s '%s' needs a function, got %s", members[i].name, kind, name, luaT_objtypename(L, value));
+    }
 
     luaC_checkGC(L);
     luaC_threadbarrier(L);
@@ -2672,6 +2710,7 @@ void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name)
 
 void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name)
 {
+    ensure_stack(L, 1);
     luaC_threadbarrier(L);
     TString* key = luaS_new(L, name);
     luaR_getqualified(L, L->top, index2addr(L, idx), index2addr(L, traitidx), key);
@@ -2718,6 +2757,7 @@ int lua_getfieldinfo(lua_State* L, int idx, int slot)
     if (!name)
         return -1;
 
+    ensure_stack(L, 1);
     luaC_threadbarrier(L);
     setsvalue(L, L->top, name);
     api_incr_top(L);
@@ -2735,6 +2775,7 @@ int lua_getfieldinfo(lua_State* L, int idx, int slot)
 
 int lua_getfieldslot(lua_State* L, int idx, int slot)
 {
+    ensure_stack(L, 1);
     const TValue* value = objectfieldslot(L, idx, slot);
     luaC_threadbarrier(L);
     setobj2s(L, L->top, value);

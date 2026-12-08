@@ -28,6 +28,7 @@
 #include "Luau/Normalize.h"
 #include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/OverloadResolver.h"
+#include "Luau/PrettyPrinter.h"
 #include "Luau/Subtyping.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
@@ -1675,6 +1676,41 @@ static std::string describeIteratee(TypeId iteratee, const AstArray<AstExpr*>& v
     return "";
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): loop variable `i` as written, which is its pattern when it has one. None
+// for a pattern written over several lines, which doesn't fit in a message.
+static std::optional<std::string> loopVariableSource(AstStatForIn* forIn, size_t i)
+{
+    if (i >= forIn->destructure.size || !forIn->destructure.data[i])
+        return std::string(forIn->vars.data[i]->name.value);
+
+    const AstDestructurePattern& pattern = *forIn->destructure.data[i];
+    bool oneLine = !pattern.location || pattern.local->location.begin.line == pattern.location->end.line;
+    if (!oneLine)
+        return std::nullopt;
+    return toString(pattern);
+}
+
+// The loop's variables as written, without its first `extra` placeholders. None when one of them can't be quoted.
+static std::optional<std::string> keptLoopVariables(AstStatForIn* forIn, size_t extra)
+{
+    std::string kept;
+    size_t dropped = 0;
+    for (size_t i = 0; i < forIn->vars.size; i++)
+    {
+        if (forIn->vars.data[i]->name == "_" && dropped < extra)
+        {
+            ++dropped;
+            continue;
+        }
+
+        std::optional<std::string> var = loopVariableSource(forIn, i);
+        if (!var)
+            return std::nullopt;
+        kept += (kept.empty() ? "" : ", ") + *var;
+    }
+    return kept;
+}
+
 static std::string countOfValues(size_t count)
 {
     if (count == 1)
@@ -1702,21 +1738,13 @@ static TypeError tooManyLoopVariablesError(AstStatForIn* forIn, size_t produced,
 
     // Dropping the first `extra` placeholders keeps every named variable, so it's the fix to suggest.
     std::optional<std::string> quote = quotedIteratees(forIn->values);
+    std::optional<std::string> kept;
     if (placeholders >= extra && quote)
-    {
-        std::string kept;
-        size_t dropped = 0;
-        for (AstLocal* var : vars)
-        {
-            if (var->name == "_" && dropped < extra)
-            {
-                ++dropped;
-                continue;
-            }
-            kept += (kept.empty() ? "" : ", ") + std::string(var->name.value);
-        }
+        kept = keptLoopVariables(forIn, extra);
 
-        std::string message = "Did you mean 'for " + kept + " in " + *quote + "' without the placeholder" + (extra == 1 ? "" : "s") + "? " +
+    if (kept)
+    {
+        std::string message = "Did you mean 'for " + *kept + " in " + *quote + "' without the placeholder" + (extra == 1 ? "" : "s") + "? " +
                               subject + " only produces " + countOfValues(produced) + counts;
         Location header{forIn->location.begin, forIn->values.data[forIn->values.size - 1]->location.end};
         return TypeError{header, GenericError{message}};

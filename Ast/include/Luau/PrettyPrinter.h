@@ -12,6 +12,7 @@ namespace Luau
 class AstNode;
 class AstStatBlock;
 struct AstMatchArm;
+struct AstDestructurePattern;
 
 struct PrettyPrintResult
 {
@@ -29,6 +30,8 @@ std::string toStringCaseHead(const AstMatchArm& arm);
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `node` without the `_` placeholders its patterns don't
 // need (`x is Cat(_ is string)` prints as `x is Cat(is string)`)
 std::string toStringWithoutPlaceholders(AstNode* node);
+// Luwu Destructuring (rfcs/destructuring.md): a pattern as written, with its name if it has one, without type annotations
+std::string toString(const AstDestructurePattern& pattern);
 
 // Never fails on a well-formed AST
 std::string prettyPrint(AstStatBlock& block);

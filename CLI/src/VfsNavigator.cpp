@@ -141,6 +141,10 @@ static std::string getModulePath(std::string filePath)
         if (hasSuffix(pathView, suffix))
         {
             pathView.remove_suffix(suffix.size());
+            // Luwu: an `init` file at the root stands for the root, `/`. Upstream gives an empty module path, which
+            // getRealPath asserts on. Only a root `init` file reaches this upstream, but types.register can name one.
+            if (pathView.empty())
+                return "/";
             return std::string(pathView);
         }
     }

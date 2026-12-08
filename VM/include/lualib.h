@@ -48,7 +48,8 @@ LUALIB_API void* luaL_checkudatatagged(lua_State* L, int ud, int tag);
 
 LUALIB_API void* luaL_checkbuffer(lua_State* L, int narg, size_t* len);
 // Luwu Native Classes (rfcs/native-classes.md): the native data of argument `narg`, raising unless it's an object of the
-// native class `name` of `namespacename` (lua_isnativeobject)
+// native class `name` of `namespacename` (lua_isnativeobject). Raises for a NULL namespace or name, and for a class built
+// without native data.
 LUALIB_API void* luaL_checknativeobject(lua_State* L, int narg, const char* namespacename, const char* name);
 LUALIB_API void* luaL_checkbuffermutable(lua_State* L, int narg, size_t* len);
 

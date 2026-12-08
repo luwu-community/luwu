@@ -990,6 +990,33 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_path_with_an_ex
     CHECK(error.find("without the extension") != std::string::npos);
 }
 
+// The root has no parent directory, so it can't hold a config's path
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_config_at_the_root")
+{
+    CHECK(run(R"(
+        for i = 1, 20 do
+            types.register({ { kind = "Module", path = "/" .. string.rep("z", 20 * i), src = "return nil" } })
+            for _, path in { "/", "//../../" } do
+                local ok, message = pcall(types.register, { { kind = "Config", path = path, schema = ".luaurc", src = "{}" } })
+                assert(not ok)
+                assert(string.find(tostring(message), "Register a config at '/.config'", 1, true))
+            end
+        end
+    )") == "");
+}
+
+// An `init` module at the root stands for the root directory
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_takes_an_init_module_at_the_root")
+{
+    CHECK(run(R"(
+        types.register({
+            { kind = "Module", path = "/init", src = "local x = require('../x')\nlocal y = require('./y')\nreturn nil\n" },
+            { kind = "Module", path = "/y", src = "return 1\n" },
+        })
+        types.analyze("/init")
+    )") == "");
+}
+
 TEST_CASE_FIXTURE(AnalysisApiFixture, "registering_a_module_lists_the_modules_its_doc_comments_require")
 {
     ScopedFastFlag docs{FFlag::LuwuInLuwuDocs, true};
