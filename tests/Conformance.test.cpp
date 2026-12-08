@@ -3274,6 +3274,17 @@ TEST_CASE("ApiStack")
     }
 }
 
+// Luwu Classes (rfcs/classes): an index past the top has no value for luaL_tolstring's private `__tostring` check
+TEST_CASE("ApiToLStringPastTheTop")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_pushnumber(L, 1);
+    CHECK(luaL_tolstring(L, 3, nullptr) != nullptr);
+    CHECK(lua_gettop(L) == 2);
+}
+
 TEST_CASE("ApiAlloc")
 {
     int ud = 0;
@@ -6404,6 +6415,7 @@ struct NativeClassCall
     const char* name;
     const lua_ClassMember* members;
     int count;
+    size_t nativesize = 0;
 };
 
 static int newNativeClassFromCall(lua_State* L)
@@ -6414,7 +6426,7 @@ static int newNativeClassFromCall(lua_State* L)
         if (call->members[i].flags & (LUA_CLASSMEMBER_METHOD | LUA_CLASSMEMBER_FUNCTION))
             lua_pushcfunction(L, nativeCounterZero, call->members[i].name);
     }
-    lua_newclass(L, call->namespacename, call->name, call->members, call->count, 0);
+    lua_newclass(L, call->namespacename, call->name, call->members, call->count, call->nativesize);
     return 1;
 }
 
@@ -6427,6 +6439,37 @@ static std::string newNativeClassError(lua_State* L, const NativeClassCall& call
     std::string message = status == LUA_OK ? "" : lua_tostring(L, -1);
     lua_pop(L, 1);
     return message;
+}
+
+// luaL_checknativeobject on argument 1, with the namespace and the name in upvalues 1 and 2 (nil passes NULL)
+static int checkNativeObjectWith(lua_State* L)
+{
+    luaL_checknativeobject(L, 1, lua_tostring(L, lua_upvalueindex(1)), lua_tostring(L, lua_upvalueindex(2)));
+    return 0;
+}
+
+// The error luaL_checknativeobject raises for the value on top of the stack, which it pops, or "" when it doesn't
+static std::string checkNativeObjectError(lua_State* L, const char* namespacename, const char* name)
+{
+    for (const char* upvalue : {namespacename, name})
+    {
+        if (upvalue)
+            lua_pushstring(L, upvalue);
+        else
+            lua_pushnil(L);
+    }
+    lua_pushcclosure(L, checkNativeObjectWith, "checkNativeObjectWith", 2);
+    lua_insert(L, -2);
+    int status = lua_pcall(L, 1, 0, 0);
+    std::string message = status == LUA_OK ? "" : lua_tostring(L, -1);
+    lua_pop(L, status == LUA_OK ? 0 : 1);
+    return message;
+}
+
+static int nativeNamedClassToString(lua_State* L)
+{
+    lua_pushliteral(L, "the Named class");
+    return 1;
 }
 
 // Builds a class of 15 methods from a C function, whose frame has only the room every C function gets (LUA_MINSTACK)
@@ -6506,6 +6549,43 @@ TEST_CASE("NativeClassesCApi")
         CHECK(!lua_isnativeobject(L, -1, nullptr, nullptr));
     }
 
+    SUBCASE("luaL_checknativeobject needs a class name and a class with native data")
+    {
+        REQUIRE(runNativeClassSource(L, "return Counter()", 1) == LUA_OK);
+        lua_pushvalue(L, -1);
+        CHECK(checkNativeObjectError(L, "@test/counting", "Counter") == "");
+        lua_pushvalue(L, -1);
+        CHECK(checkNativeObjectError(L, nullptr, nullptr).find("needs a namespace and a class name") != std::string::npos);
+        lua_pushvalue(L, -1);
+        CHECK(checkNativeObjectError(L, "@test/counting", nullptr).find("needs a namespace and a class name") != std::string::npos);
+
+        const lua_ClassMember fieldOnly[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+        lua_newclass(L, "@test/counting", "Plain", fieldOnly, 1, 0);
+        lua_call(L, 0, 1);
+        CHECK(checkNativeObjectError(L, "@test/counting", "Plain").find("has no native data") != std::string::npos);
+    }
+
+    SUBCASE("A class-only __tostring formats the class value, not its objects")
+    {
+        const lua_ClassMember named[] = {{"__tostring", LUA_CLASSMEMBER_FUNCTION | LUA_CLASSMEMBER_STATIC}};
+        lua_pushcfunction(L, nativeNamedClassToString, "__tostring");
+        lua_newclass(L, "@test/counting", "Named", named, 1, 0);
+        lua_setglobal(L, "Named");
+
+        REQUIRE(runNativeClassSource(L, "return tostring(Named), tostring(Named())", 2) == LUA_OK);
+        CHECK(strcmp(lua_tostring(L, -2), "the Named class") == 0);
+        CHECK(strcmp(lua_tostring(L, -1), "the Named class") != 0);
+    }
+
+    SUBCASE("A native data size past 32 bits raises")
+    {
+        const lua_ClassMember none[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+        NativeClassCall huge{"@test/counting", "Huge", none, 1, size_t(UINT32_MAX) + 1};
+        CHECK(newNativeClassError(L, huge).find("can't have more than 4294967295 bytes of native data") != std::string::npos);
+        NativeClassCall largest{"@test/counting", "Largest", none, 1, UINT32_MAX};
+        CHECK(newNativeClassError(L, largest) == "");
+    }
+
     SUBCASE("A method called with another value raises")
     {
         REQUIRE(runNativeClassSource(L, "return pcall(Counter().bump, {})", 2) == LUA_OK);
@@ -6561,6 +6641,87 @@ static int readFirstFieldSlot(lua_State* L)
 {
     lua_getfieldslot(L, 1, 1);
     return 1;
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): lua_newclass raises for a method value that isn't a function
+static int newClassWithNumberMethod(lua_State* L)
+{
+    const lua_ClassMember members[] = {
+        {"bump", LUA_CLASSMEMBER_METHOD},
+    };
+    lua_pushnumber(L, 42);
+    lua_newclass(L, "@test/broken", "Broken", members, 1, 0);
+    return 1;
+}
+
+TEST_CASE("NativeClassMembersMustBeFunctions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_pushcfunction(L, newClassWithNumberMethod, "newClassWithNumberMethod");
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_ERRRUN);
+    CHECK(std::string(lua_tostring(L, -1)).find("member 'bump' of class 'Broken' needs a function, got number") != std::string::npos);
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): each of these pushes one value and grows the stack for it
+TEST_CASE("ClassApiPushesGrowTheStack")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    // Where upstream's LuauAutoStack flag still exists, the C API grows the stack only with it on
+    struct AutoStack
+    {
+        Luau::FValue<bool>* flag = nullptr;
+        bool old = false;
+
+        AutoStack()
+        {
+            for (Luau::FValue<bool>* f = Luau::FValue<bool>::list; f; f = f->next)
+            {
+                if (strcmp(f->name, "LuauAutoStack") == 0)
+                    flag = f;
+            }
+            if (flag)
+            {
+                old = flag->value;
+                flag->value = true;
+            }
+        }
+
+        ~AutoStack()
+        {
+            if (flag)
+                flag->value = old;
+        }
+    } autoStack;
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    REQUIRE(runNativeClassSource(L, "class Point\n    public x = 1\nend\nreturn Point()\n", 1) == LUA_OK);
+    int point = lua_absindex(L, -1);
+
+    for (int i = 0; i < 400; i++)
+        lua_getfieldinfo(L, point, 1);
+    for (int i = 0; i < 400; i++)
+        lua_getfieldslot(L, point, 1);
+    for (int i = 0; i < 400; i++)
+        lua_packbundle(L, 0);
+    CHECK(lua_gettop(L) == 1201);
+    CHECK(strcmp(lua_tostring(L, 2), "x") == 0);
+    CHECK(lua_tonumber(L, 402) == 1);
+    CHECK(lua_isbundle(L, -1));
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): C code reads and writes an object's fields by slot, private and const ones
