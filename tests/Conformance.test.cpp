@@ -3272,6 +3272,17 @@ TEST_CASE("ApiStack")
     }
 }
 
+// Luwu Classes (rfcs/classes): an index past the top has no value for luaL_tolstring's private `__tostring` check
+TEST_CASE("ApiToLStringPastTheTop")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_pushnumber(L, 1);
+    CHECK(luaL_tolstring(L, 3, nullptr) != nullptr);
+    CHECK(lua_gettop(L) == 2);
+}
+
 TEST_CASE("ApiAlloc")
 {
     int ud = 0;
