@@ -656,4 +656,10 @@ end
 
 assert(Crate:Json:decode('{"label": "y"}').label == "y")
 
+-- and a primary constructor whose parameters are every named field still decodes positionally
+class Tally(public x: number) implements Counted, serialization.Json
+end
+
+assert(Tally:Json:decode('{"x": 1}').x == 1)
+
 return "OK"

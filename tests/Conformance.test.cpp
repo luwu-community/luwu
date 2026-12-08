@@ -8665,6 +8665,53 @@ TEST_CASE("FlagPresetsByName")
         flag->value = value;
 }
 
+static int classDataShapeOfArgument(lua_State* L)
+{
+    int hasmethods = 0;
+    lua_pushinteger(L, lua_getclassdatashape(L, 1, &hasmethods));
+    return 1;
+}
+
+// Luwu object notation: how lua_getclassdatashape describes a class
+TEST_CASE("ClassDataShape")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    SUBCASE("A value that isn't a class or an object raises")
+    {
+        lua_pushcfunction(L, classDataShapeOfArgument, "classDataShapeOfArgument");
+        lua_pushnumber(L, 1);
+        REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_ERRRUN);
+        CHECK(std::string(lua_tostring(L, -1)).find("expected a class or object, got number") != std::string::npos);
+    }
+
+    SUBCASE("A trait's scoped field doesn't keep a primary constructor from covering the fields")
+    {
+        const char* source = R"(
+            trait Counted
+                scoped count = 0
+            end
+            class Tally(public x: number) implements Counted
+            end
+            return Tally
+        )";
+        REQUIRE(runNativeClassSource(L, source, 1) == LUA_OK);
+
+        int hasmethods = 0;
+        REQUIRE(lua_getclassdatashape(L, -1, &hasmethods) == LUA_CLASSDATA_POSITIONAL);
+        CHECK(lua_objlen(L, -1) == 1);
+        lua_rawgeti(L, -1, 1);
+        CHECK(strcmp(lua_tostring(L, -1), "x") == 0);
+    }
+}
+
 TEST_SUITE_END();
 
 // Luwu bundles: an embedder packs and unpacks bundles with no Lua frame

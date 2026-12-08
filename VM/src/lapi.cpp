@@ -2069,10 +2069,22 @@ static bool classhasmethods(const LuauClass* classdef)
     return false;
 }
 
+// Luwu Traits (rfcs/classes/traits.md): the object fields a data file can name. The slot of a trait's per-object scoped
+// field has no name.
+static uint32_t namedobjectfields(const LuauClass* classdef)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < classdef->numberofinstancemembers; i++)
+        count += classdef->offsettomember[i] ? 1 : 0;
+    return count;
+}
+
 int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 {
-    const LuauClass* classdef = classofvalue(index2addr(L, idx));
-    api_check(L, classdef);
+    const TValue* o = index2addr(L, idx);
+    const LuauClass* classdef = classofvalue(o);
+    if (!classdef)
+        luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
     *hasmethods = classhasmethods(classdef);
 
@@ -2081,7 +2093,7 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
     int shape = LUA_CLASSDATA_TABLE;
     if (classdef->numberofpositional >= 0)
     {
-        bool coversfields = uint32_t(classdef->numberofpositional) == classdef->numberofinstancemembers;
+        bool coversfields = uint32_t(classdef->numberofpositional) == namedobjectfields(classdef);
         shape = coversfields ? LUA_CLASSDATA_POSITIONAL : LUA_CLASSDATA_NONE;
     }
     else if (classdef->hascustominit)
@@ -2090,13 +2102,13 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
     if (shape == LUA_CLASSDATA_NONE)
         return shape;
 
-    lua_createtable(L, int(classdef->numberofinstancemembers), 0);
+    uint32_t slots = shape == LUA_CLASSDATA_POSITIONAL ? uint32_t(classdef->numberofpositional) : classdef->numberofinstancemembers;
+    lua_createtable(L, int(slots), 0);
     int count = 0;
-    for (uint32_t i = 0; i < classdef->numberofinstancemembers; i++)
+    for (uint32_t i = 0; i < slots; i++)
     {
         uint32_t offset = shape == LUA_CLASSDATA_POSITIONAL ? classdef->positionalmembers[i] : i;
 
-        // Luwu Traits (rfcs/classes/traits.md): the slot of a trait's per-object scoped field has no name
         TString* name = classdef->offsettomember[offset];
         if (!name)
             continue;
