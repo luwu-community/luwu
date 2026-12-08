@@ -35,3 +35,8 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuBundles)
 // Luwu: the `@[inline(reason)]` attribute. The compiler weighs a marked function by a third of its size at its call sites,
 // and a call it still can't inline is a compile error at the call. In progress, so a Debug flag.
 LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): types, classes and traits declared inside class and trait
+// bodies, type entries in table types and dotted type declarations. In progress, so a Debug flag; while it is on, the
+// compiler emits WIP bytecode (version 200) for nested classes.
+LUAU_FASTFLAGVARIABLE(DebugLuwuNestedDeclarations)

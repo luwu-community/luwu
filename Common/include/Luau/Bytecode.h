@@ -80,6 +80,7 @@
 //   Luwu bundles: LBF_BUNDLE_PACK and LBF_BUNDLE_UNPACK.
 //   Luwu ok operators: OKTEST.
 //   Luwu collections: LBF_VEC_PUSH to LBF_COLLECTION_BACK, the `Vec` and `VecDeque` method builtins.
+//   Luwu Nested Declarations (rfcs/nested-declarations.md): the NESTED member flag.
 
 // # Bytecode type information history
 // Version 1: (from bytecode version 4) Type information for function signature. Currently supported.
@@ -853,6 +854,10 @@ enum LuwuBytecodeTag
 // Luwu Traits (rfcs/classes/traits.md): the member is a field, of each object or on the class value. A static slot
 // holds either a field (`static count = 0`) or a function, and their placements can be the same.
 #define LBC_CLASSMEMBER_FIELD (1 << 13)
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a const field on the class value that holds a class or trait
+// declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
+// class (`class.parent`). Only with LBC_CLASSMEMBER_FIELD and LBC_CLASSMEMBER_CONST.
+#define LBC_CLASSMEMBER_NESTED (1 << 14)
 
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, in the shape's expect targets
 // (LBC_CLASSSHAPE_EXPECTTARGETS). An expected member that isn't listed may be provided by anyone.
