@@ -278,6 +278,14 @@ private:
     // return [explist]
     AstStat* parseReturn();
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `[export] type Slot = T` as a table type's entry
+    bool typeEntryFollows();
+    AstStatTypeAlias* parseTypeEntry();
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Reason = T` where a type is expected, which is an error.
+    // Called with the `type` keyword parsed; returns the declared type.
+    bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
+    AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
+
     // type Name `=' Type
     AstStat* parseTypeAlias(
         const Location& start,
@@ -297,7 +305,8 @@ private:
         const AstArray<AstAttr*>& classAttributes = {nullptr, 0},
         bool declared = false,
         bool isTrait = false,
-        AstSymbolKind symbolKind = AstSymbolKind::None
+        AstSymbolKind symbolKind = AstSymbolKind::None,
+        AstLocal* outerClassLocal = nullptr
     );
 
     // Luwu Symbols (rfcs/symbols.md): `symbol Name`, `symbol A, B` or `symbol Name(...) ... end`, with the current token
@@ -312,7 +321,11 @@ private:
 
     // True when the class body is looking at something that reads as a statement rather than a class
     // member, which means the class was never closed. See its definition.
-    bool classBodyLooksLikeStatement();
+    // Given where the declaration of the class whose body is being parsed starts
+    bool classBodyLooksLikeStatement(const Location& classStart);
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): whether a `type`, `class` or `trait` declaration starts here in a
+    // class or trait body
+    bool nestedClassDeclarationFollows();
 
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
@@ -818,6 +831,34 @@ private:
     };
     std::optional<SelfClassContext> selfClass;
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): what the type being parsed is the type of, which says
+    // where to move a `type X = T` written there instead (parseMisplacedTypeDeclaration)
+    enum class TypeDeclarationSite
+    {
+        Statement,
+        TableField,
+        ConstructorParameter,
+    };
+    TypeDeclarationSite typeDeclarationSite = TypeDeclarationSite::Statement;
+
+    struct TypeDeclarationSiteGuard
+    {
+        Parser& parser;
+        TypeDeclarationSite enclosing;
+
+        TypeDeclarationSiteGuard(Parser& parser, TypeDeclarationSite site)
+            : parser(parser)
+            , enclosing(parser.typeDeclarationSite)
+        {
+            parser.typeDeclarationSite = site;
+        }
+
+        ~TypeDeclarationSiteGuard()
+        {
+            parser.typeDeclarationSite = enclosing;
+        }
+    };
+
     std::vector<ParseError> parseErrors;
 
     std::vector<unsigned int> matchRecoveryStopOnToken;
@@ -860,6 +901,10 @@ private:
     std::vector<AstExprTable::Item> scratchItem;
     std::vector<CstExprTable::Item> scratchCstItem;
     std::vector<AstArgumentName> scratchArgName;
+    std::vector<AstQualifierName> scratchQualifierNames;
+    std::vector<AstTypeReferenceQualifier> scratchTypeReferenceQualifiers;
+    std::vector<AstStatTypeAlias*> scratchTypeDeclarations;
+    std::vector<AstClassNestedDeclaration> scratchNestedDeclarations;
     std::vector<AstGenericType*> scratchGenericTypes;
     std::vector<AstGenericTypePack*> scratchGenericTypePacks;
     std::vector<std::optional<AstArgumentName>> scratchOptArgName;

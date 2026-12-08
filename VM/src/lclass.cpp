@@ -129,6 +129,7 @@ LuauClass* luaR_newclass(
     classdef->nativedtor = NULL;
     classdef->nativenamespace = NULL;
     classdef->isopaque = false;
+    classdef->outerclass = NULL;
 
     classdef->offsettomember = luaM_newarray(L, classdef->numberofallmembers, TString*, classdef->memcat);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
@@ -978,6 +979,17 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
     TValue* slot = &classdef->staticmembers[offsetint - classdef->numberofinstancemembers];
     setobj(L, slot, value);
     luaC_barrier(L, classdef, value);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body
+    if (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED)
+    {
+        LUAU_ASSERT(ttisclass(value));
+        LuauClass* nested = classvalue(value);
+        // a class is a constant of the chunk that declares it, so running the chunk again gives it the same outer class
+        LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
+        nested->outerclass = classdef;
+        luaC_objbarrier(L, nested, classdef);
+    }
 }
 
 void luaR_setclassfield(lua_State* L, LuauClass* classdef, const TValue* key, const Closure* cl, uint32_t offset, const TValue* value)
