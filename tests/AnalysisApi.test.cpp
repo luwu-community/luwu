@@ -989,6 +989,21 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_path_with_an_ex
     CHECK(error.find("without the extension") != std::string::npos);
 }
 
+// The root has no parent directory, so it can't hold a config's path
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_config_at_the_root")
+{
+    CHECK(run(R"(
+        for i = 1, 20 do
+            types.register({ { kind = "Module", path = "/" .. string.rep("z", 20 * i), src = "return nil" } })
+            for _, path in { "/", "//../../" } do
+                local ok, message = pcall(types.register, { { kind = "Config", path = path, schema = ".luaurc", src = "{}" } })
+                assert(not ok)
+                assert(string.find(tostring(message), "Register a config at '/.config'", 1, true))
+            end
+        end
+    )") == "");
+}
+
 TEST_CASE("the_analysis_api_gives_no_checker_without_its_flag")
 {
     ScopedFastFlag runtimeAnalysis{FFlag::DebugLuwuRuntimeAnalysis, false};

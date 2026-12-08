@@ -802,8 +802,9 @@ struct luwu_Analysis
         std::optional<std::string> directory = getParentPath(modulePath);
         bool namesConfig = directory && lastComponent(modulePath) == kConfigModuleName;
         int config = options ? options->config : LUWU_CONFIG_NONE;
+        // The root has no parent directory and names no config. registerConfig refuses it and names the root as the directory.
         if (namesConfig || config != LUWU_CONFIG_NONE)
-            return registerConfig(path, *directory, namesConfig, source, length, config);
+            return registerConfig(path, directory.value_or(modulePath), namesConfig, source, length, config);
 
         int language = options && options->compile ? options->compile->language : LUA_LANGUAGE_LUWU;
         bool knownLanguage = language == LUA_LANGUAGE_LUWU || language == LUA_LANGUAGE_LUAU || language == LUA_LANGUAGE_LUA;
