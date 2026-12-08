@@ -21,6 +21,8 @@ LUAU_FASTFLAG(LuauHigherOrderGenericInference)
 LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuauBidirectionalInferenceVariadics)
@@ -10277,6 +10279,83 @@ TEST_CASE_FIXTURE(ClassesFixture, "reflected_operators_are_typed_without_cascade
 {
     const char* before = "class V(public x: number)\n    public function __rmul(self, other: number): V\n        return V(other * self.x)\n    end\nend\n";
     checkTypewriting(*this, before, "local scaled = 3 * V(2)", "\nlocal unrelated = 1\nprint(unrelated)\n");
+}
+
+// Luwu Symbols (rfcs/symbols.md): a symbol is a class type, and a symbol without a field names its one value
+TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_class_types")
+{
+    ScopedFastFlag symbols{FFlag::DebugLuwuSymbols, true};
+
+    CheckResult result = check(R"(
+        symbol Continue
+        symbol Wins(count: number) end
+        symbol Meters(value: number)
+            function add(self, other: Meters): Meters
+                return Meters(self.value + other.value)
+            end
+        end
+
+        local c: Continue = Continue
+        local w = Wins(4)
+        local n: number = w.count
+        local m = Meters(1):add(Meters(2))
+        local same: boolean = c == Continue and w == Wins(4) and m == Meters(3)
+        print(c, n, same)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Wins", toString(requireType("w")));
+    CHECK_EQ("Meters", toString(requireType("m")));
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "symbols_nest_in_class_bodies")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        class Status
+            symbol Start(date: number) end
+            symbol InProgress
+        end
+
+        local s: Status.Start = Status.Start(1)
+        local p: Status.InProgress = Status.InProgress
+        local d: number = s.date
+        local bad: string = Status.Start(2).date
+        print(s, p, d, bad)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 9);
+}
+
+TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_not_callable")
+{
+    ScopedFastFlag symbols{FFlag::DebugLuwuSymbols, true};
+
+    CheckResult result = check(R"(
+        symbol Continue
+        symbol Wins(count: number) end
+        symbol Meters(value: number)
+            function grow(self)
+                self.value += 1
+            end
+        end
+
+        local bad = Continue()
+        local w = Wins(4)
+        w.count = 5
+        print(bad)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK(get<ConstPropertyAssignment>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 5);
+    CHECK(get<CannotCallNonFunction>(result.errors[1]));
+    CHECK_EQ(result.errors[1].location.begin.line, 9);
+    CHECK(get<ConstPropertyAssignment>(result.errors[2]));
+    CHECK_EQ(result.errors[2].location.begin.line, 11);
 }
 
 TEST_SUITE_END();

@@ -32,7 +32,7 @@ static void validateref(global_State* g, GCObject* f, TValue* v)
 {
     if (iscollectable(v))
     {
-        LUAU_ASSERT(ttype(v) == gcvalue(v)->gch.tt);
+        LUAU_ASSERT(gcheadertag(v) == gcvalue(v)->gch.tt);
         validateobjref(g, f, gcvalue(v));
     }
 }
