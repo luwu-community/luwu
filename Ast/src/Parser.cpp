@@ -3358,8 +3358,10 @@ AstStat* Parser::parseSymbolStat(const Location& start, bool exported, const Loc
     // `symbol Cats(n), Dogs(n)` declares each name. parseBlockNoScope appends the later ones after the first.
     while (lexer.current().type == ',')
     {
+        // each later declaration starts at its comma, where a printer writes it
+        Location comma = lexer.current().location;
         nextLexeme();
-        AstStat* next = parseClassStat(lexer.current().location, exported, symbolLocation, {nullptr, 0}, false, false, AstSymbolKind::Bodyless);
+        AstStat* next = parseClassStat(comma, exported, symbolLocation, {nullptr, 0}, false, false, AstSymbolKind::Bodyless);
         if (AstStatClass* cls = next->as<AstStatClass>())
             cls->continuesSymbolList = true;
         markExported(next);
@@ -3696,6 +3698,18 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         cls->extendsBase = extendsBase;
         cls->symbolKind = symbolKind;
         cls->symbolLocation = symbolLocation;
+
+        // Luwu Symbols (rfcs/symbols.md): a symbol's field is const. Set once the body is parsed, so a body line restating
+        // the parameter doesn't have to say `const`.
+        for (size_t i = 0; symbolKind != AstSymbolKind::None && primaryConstructor && i < primaryConstructor->argsQualifiers.size; i++)
+            primaryConstructor->argsQualifiers.data[i].isConst = true;
+
+        for (size_t i = 0; symbolKind == AstSymbolKind::Class && i < cls->members.size; i++)
+        {
+            AstClassProperty* prop = cls->members.data[i].get_if<AstClassProperty>();
+            if (prop && prop->placement == AstClassMemberPlacement::Default && !prop->inheritPattern)
+                prop->isConst = true;
+        }
 
         // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
         // class's type name is reported by the type checker.

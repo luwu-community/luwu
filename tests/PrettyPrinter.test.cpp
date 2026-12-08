@@ -11,6 +11,7 @@
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(LuauTableEntriesDontNeedToMatchIndent)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
@@ -2303,6 +2304,28 @@ class Point
     end
     private @native function scaled(self)
         return 100
+    end
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+// Luwu Symbols (rfcs/symbols.md)
+TEST_CASE("symbol_round_trip")
+{
+    ScopedFastFlag fflags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    std::string code = R"(
+symbol Continue
+export symbol Wins(count: number)
+symbol Cats(n: number), Dogs(n: number)
+symbol class Meters(value: number)
+    function add(self, other: Meters): Meters
+        return Meters(self.value + other.value)
     end
 end
     )";
