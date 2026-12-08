@@ -874,6 +874,18 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_at_and_types_completions_take_one_
     )") == "");
 }
 
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_at_and_types_completions_refuse_positions_below_one")
+{
+    std::string error = run(R"(
+        types.register({ { kind = "Module", path = "/v/main", src = "local count = 1\n", language = "luau" } })
+        assert(not pcall(types.at, "/v/main", 0, 1))
+        assert(not pcall(types.completions, "/v/main", 1, -2147483648))
+        types.at("/v/main", -2147483648, 1)
+    )");
+
+    CHECK(error.find("lines start at 1") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(TypesLibraryFixture, "types_definitions_and_configs_register_too")
 {
     CHECK(run(R"(

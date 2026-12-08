@@ -1682,15 +1682,24 @@ static int typesAnalyze(lua_State* L)
     return returnDiagnostics(L, analysis->diagnostics);
 }
 
+// The one-based line or column argument at `arg`, made zero-based
+static int checkPositionPart(lua_State* L, int arg, const char* problem)
+{
+    int value = luaL_checkinteger(L, arg);
+    if (value < 1)
+        luaL_argerrorL(L, arg, problem);
+    return value - 1;
+}
+
 // `types.at(path, line, column)`: the type at a one-based position as text, or nil
 static int typesAt(lua_State* L)
 {
     const char* path = luaL_checkstring(L, 1);
-    int line = luaL_checkinteger(L, 2);
-    int column = luaL_checkinteger(L, 3);
+    int line = checkPositionPart(L, 2, "lines start at 1");
+    int column = checkPositionPart(L, 3, "columns start at 1");
 
     luwu_Analysis* analysis = typesAnalysis(L);
-    const char* type = luwu_analysis_typeat(analysis, path, line - 1, column - 1);
+    const char* type = luwu_analysis_typeat(analysis, path, line, column);
     if (!type && luwu_analysis_lasterror(analysis))
         raiseLastError(L, "at");
     if (!type)
@@ -1743,11 +1752,11 @@ static const char* completionMatchName(luwu_CompletionMatch match)
 static int typesCompletions(lua_State* L)
 {
     const char* path = luaL_checkstring(L, 1);
-    int line = luaL_checkinteger(L, 2);
-    int column = luaL_checkinteger(L, 3);
+    int line = checkPositionPart(L, 2, "lines start at 1");
+    int column = checkPositionPart(L, 3, "columns start at 1");
 
     luwu_Analysis* analysis = typesAnalysis(L);
-    if (luwu_analysis_completemodule(analysis, path, line - 1, column - 1) != 0)
+    if (luwu_analysis_completemodule(analysis, path, line, column) != 0)
         raiseLastError(L, "completions");
 
     lua_createtable(L, int(analysis->completions.size()), 0);
