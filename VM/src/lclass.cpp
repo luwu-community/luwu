@@ -344,16 +344,6 @@ bool luaR_isvminternalfunction(lua_State* L, const Closure* cl)
     return !cl->isC && (cl->l.p->flags & LPF_VM_INTERNAL) != 0;
 }
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): the top-level class or trait `classdef` is declared in, or
-// `classdef` itself
-static const LuauClass* luaR_outermostclass(const LuauClass* classdef)
-{
-    while (classdef->outerclass)
-        classdef = classdef->outerclass;
-
-    return classdef;
-}
-
 bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
 {
     // deviaze: Since we're eating the expense of a prop on every proto to keep track of class ownership
@@ -361,20 +351,7 @@ bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
 
     // Covers all closures lexically scoped inside a private access owning closure
     // as well (luaR_stampownerclass stamps every proto nested in a method).
-    if (cl->isC)
-        return false;
-
-    const LuauClass* owner = cl->l.p->ownerclass;
-    if (owner == classdef)
-        return true;
-
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class counts as its outer class's, so the classes
-    // declared in one top-level class all read each other's private members, like Java's nested classes. Native code
-    // takes the `owner == classdef` path alone and falls back here.
-    if (!owner || (!owner->outerclass && !classdef->outerclass))
-        return false;
-
-    return luaR_outermostclass(owner) == luaR_outermostclass(classdef);
+    return !cl->isC && cl->l.p->ownerclass == classdef;
 }
 
 // Finds the Luwu code on whose behalf a VM-internal C function is acting: the nearest Lua frame,

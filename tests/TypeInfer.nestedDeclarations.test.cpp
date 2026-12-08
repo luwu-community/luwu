@@ -296,9 +296,12 @@ local fromObject = List().Node
 print(value, cache, fromObject)
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(2, result);
-    CHECK_EQ(toString(result.errors[0]), "Class 'Cache' of class 'List' is private; using it here will raise a runtime error");
-    CHECK_EQ(result.errors[1].location.begin.line, 29);
+    // private means private: neither the nested class nor the outer one reads the other's private fields
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK_EQ(toString(result.errors[0]), "Field 'count' of class 'List' is private; accessing it here will raise a runtime error");
+    CHECK_EQ(toString(result.errors[1]), "Field 'size' of class 'List.Cache' is private; accessing it here will raise a runtime error");
+    CHECK_EQ(toString(result.errors[2]), "Class 'Cache' of class 'List' is private; using it here will raise a runtime error");
+    CHECK_EQ(result.errors[3].location.begin.line, 29);
 }
 
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_use_the_outer_classes_generics")

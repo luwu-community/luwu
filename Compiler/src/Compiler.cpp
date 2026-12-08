@@ -5659,7 +5659,9 @@ struct Compiler
         bytecode.emitAux(0xDEADBEEF);
 
         BytecodeBuilder::ClassShape shape;
-        shape.className = bytecode.addConstantString(sref(decl->name->name));
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's name is the one written after `class`,
+        // `Node` for `List.Node`. `class.parent` finds the class it's in.
+        shape.className = bytecode.addConstantString(sref(names.getOrAdd(decl->declaredName())));
         checkConstant(shape.className, decl->name->location);
         shape.isTrait = decl->isTrait;
         shape.implementsTraits = decl->implements.size > 0;

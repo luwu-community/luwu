@@ -14,16 +14,13 @@ class List
     public type Value = number
 
     public class Node(public value: Self.Value)
-        -- the outer class's private fields are the nested class's to read
+        -- private means private: nesting gives no access to the outer class's private fields
         public function first(list: List): unknown
             return list.head
         end
     end
 
     private class Cache(private size: number)
-        public function sizeof(cache: List.Cache): number
-            return cache.size
-        end
     end
 
     -- a static field's value can use a nested class: they get their values first
@@ -34,25 +31,23 @@ class List
         self.count += 1
     end
 
-    -- and the nested class's private fields are the outer class's
-    public function cached(n: number): number
-        return List.Cache(n).size
+    -- the outer class can use its private nested class, but not the nested class's private fields
+    public function cache(n: number)
+        return List.Cache(n)
     end
 
-    public function cache_class()
-        return List.Cache
+    public function cached(n: number): number
+        return List.Cache(n).size
     end
 end
 
 local list = List()
 list:push(3)
-assert(List.Node.first(list).value == 3)
-assert(List.cached(7) == 7)
 assert(List.empty.value == 0)
 
--- the qualified name
-assert(class.name(List.Node) == "List.Node")
-assert(class.name(List.Node(1)) == "List.Node")
+-- a nested class's name is the one written after `class`
+assert(class.name(List.Node) == "Node")
+assert(class.name(List.Node(1)) == "Node")
 assert(typeof(List.Node) == "class")
 
 -- the nested class is a constant member of the class value only
@@ -65,8 +60,16 @@ end, "const")
 raises(function()
     return List.Cache
 end, "private")
+
+-- no private access across nesting, in either direction
 raises(function()
-    return List.cache_class()(1).size
+    return List.Node.first(list)
+end, "private")
+raises(function()
+    return List.cached(7)
+end, "private")
+raises(function()
+    return List.cache(1).size
 end, "private")
 
 -- class.parent and class.children
@@ -75,9 +78,9 @@ assert(class.parent(List) == nil)
 local children = class.children(List)
 assert(#children == 1 and children[1] == List.Node)
 local all = class.children(List, true)
-assert(#all == 2 and all[1] == List.Node and all[2] == List.cache_class())
+assert(#all == 2 and all[1] == List.Node and class.name(all[2]) == "Cache")
 
--- siblings and deeper nesting share private access with the top-level class
+-- siblings and deeper nesting
 class Outer
     class Middle
         class Inner(private secret: number)
@@ -95,30 +98,25 @@ class Outer
     end
 end
 
-assert(Outer.Middle.peek(4) == 4)
-assert(Outer.Sibling.peek(5) == 5)
-assert(class.name(Outer.Middle.Inner) == "Outer.Middle.Inner")
-assert(class.parent(class.parent(Outer.Middle.Inner)) == Outer)
 raises(function()
-    return Outer.Middle.Inner(1).secret
+    return Outer.Middle.peek(4)
 end, "private")
+raises(function()
+    return Outer.Sibling.peek(5)
+end, "private")
+assert(class.name(Outer.Middle.Inner) == "Inner")
+assert(class.parent(class.parent(Outer.Middle.Inner)) == Outer)
 
--- a class assigned to an `own const` member isn't nested, so it gets no access
+-- a class assigned to an `own const` member isn't nested
 class Stranger(private secret: number)
 end
 
 class Host
     own const Guest = Stranger
-
-    function peek(n: number): unknown
-        return Host.Guest(n).secret
-    end
 end
 
 assert(class.parent(Stranger) == nil)
-raises(function()
-    return Host.peek(1)
-end, "private")
+assert(Host.Guest == Stranger)
 
 -- a trait's nested classes stay on the trait
 trait Shape
