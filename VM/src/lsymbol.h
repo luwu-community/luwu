@@ -18,6 +18,12 @@ struct LuwuSymbolInfo
     struct LuauClass* lclass; // NULL for a bodyless `symbol`
 };
 
+// The symbol class of `sym`, NULL for a bodyless symbol
+inline struct LuauClass* luaY_classof(global_State* g, const TValue* sym)
+{
+    return g->symbols[symbolid(sym)].lclass;
+}
+
 // Registers a declaration and returns its id. Raises when every id is taken.
 LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass);
 LUAI_FUNC const LuwuSymbolInfo* luaY_info(global_State* g, int id);
@@ -33,8 +39,13 @@ LUAI_FUNC int luaY_getpayload(const TValue* sym, TValue* out);
 // (`Wins`), and `__call` otherwise. Raises for a symbol without a field.
 LUAI_FUNC const TValue* luaY_gettmcall(lua_State* L, const TValue* func);
 
-// `sym[key]`: the payload for the field's name. Raises for any other key.
-LUAI_FUNC void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val);
+// NEWOBJECT for a symbol class: writes the symbol its FIELDS or DEFAULT `form` builds from the `aux` values above
+// `ra` to `ra`. A missing or nil field takes the field's default.
+LUAI_FUNC void luaY_newclasssymbol(lua_State* L, struct LuauClass* classdef, StkId ra, int form, uint32_t aux);
+
+// `sym[key]`: the payload for the field's name, and a symbol class's functions and the members its objects could read.
+// Raises for any other key, and for a private member `accessor` can't read.
+LUAI_FUNC void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, const Closure* accessor);
 
 // Two symbols are equal when they come from the same declaration and their payloads are raw-equal
 LUAI_FUNC int luaY_rawequal(const TValue* t1, const TValue* t2);

@@ -928,6 +928,8 @@ enum LuauClassExpectTarget
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)
 #define LBC_CLASSSHAPE_IMPLEMENTS (1 << 1)
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
+// Luwu Symbols (rfcs/symbols.md): the class is a symbol class, whose values are symbols. The loader registers it.
+#define LBC_CLASSSHAPE_SYMBOL (1 << 3)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.

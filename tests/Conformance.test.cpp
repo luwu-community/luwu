@@ -8443,6 +8443,7 @@ TEST_CASE("Symbols")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuSymbols, true},
     };
 

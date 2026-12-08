@@ -3069,6 +3069,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         ScopedRegX64 flags{regs, SizeX64::qword};
         ScopedRegX64 offset{regs, SizeX64::qword};
 
+        // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols, which the fallback builds
+        build.cmp(dword[classReg + offsetof(LuauClass, symbolid)], -1);
+        build.jcc(ConditionX64::NotEqual, fail);
+
         // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented
         if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
             build.cmp(byte[classReg + offsetof(LuauClass, traitspending)], 0);

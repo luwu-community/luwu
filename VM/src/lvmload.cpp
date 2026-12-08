@@ -891,6 +891,13 @@ static int loadsafe(
                     }
                 }
 
+                // Luwu Symbols (rfcs/symbols.md): its field is the first property, when it has one
+                if (shapeFlags & LBC_CLASSSHAPE_SYMBOL)
+                {
+                    TString* field = numProperties > 0 ? lco->offsettomember[0] : NULL;
+                    lco->symbolid = luaY_register(L, lco->name, field, lco);
+                }
+
                 luaR_sealclassshape(L, lco);
                 setclassvalue(L, &p->k[j], lco);
                 break;

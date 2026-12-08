@@ -5,6 +5,7 @@
 
 #include "lobject.h"
 #include "lstate.h"
+#include "lsymbol.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lapi.h"
@@ -299,10 +300,15 @@ int luaL_getmetafield(lua_State* L, int obj, const char* event)
     // nothing new. That includes a private `__tostring`, since C code can read private members.
     // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own metamethods (`function __tostring(Self)`) are in its
     // metatable, which lua_getmetatable doesn't expose either
-    if (lua_isobject(L, obj) || lua_isclass(L, obj))
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values have its objects' metamethods too
+    if (lua_isobject(L, obj) || lua_isclass(L, obj) || lua_issymbol(L, obj))
     {
         const TValue* value = luaA_toobject(L, obj);
-        LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->instancemetatable : classvalue(value)->metatable;
+        LuauClass* symbolclass = ttissymbol(value) ? luaY_classof(L->global, value) : NULL;
+        LuaTable* mt = ttisobject(value) ? objectvalue(value)->lclass->instancemetatable
+                       : ttisclass(value) ? classvalue(value)->metatable
+                       : symbolclass      ? symbolclass->instancemetatable
+                                          : NULL;
         const TValue* field = mt ? luaH_getstr(mt, luaS_new(L, event)) : luaO_nilobject;
         if (ttisnil(field))
             return 0;

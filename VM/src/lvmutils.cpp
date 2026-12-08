@@ -157,7 +157,7 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
         // Luwu Symbols (rfcs/symbols.md): a symbol's field reads its payload
         else if (LUAU_UNLIKELY(ttissymbol(t)))
         {
-            luaY_index(L, t, key, val);
+            luaY_index(L, t, key, val, accessor);
             return;
         }
         else if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))

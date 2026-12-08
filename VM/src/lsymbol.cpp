@@ -10,6 +10,8 @@
 #include "ltable.h"
 #include "ltm.h"
 
+#include "lbytecode.h"
+
 // A payload that needs `extra` itself can't share the symbol's TValue
 static bool needsbox(int tag)
 {
@@ -145,13 +147,61 @@ const TValue* luaY_gettmcall(lua_State* L, const TValue* func)
     return luaT_gettmbyobj(L, func, TM_CALL);
 }
 
-void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val)
+void luaY_newclasssymbol(lua_State* L, LuauClass* classdef, StkId ra, int form, uint32_t aux)
+{
+    const LuwuSymbolInfo* info = luaY_info(L->global, classdef->symbolid);
+
+    if (form != LBC_NEWOBJECT_FIELDS && form != LBC_NEWOBJECT_DEFAULT)
+        luaG_runerror(L, "Symbol class '%s' can't have '__init' or implement traits yet", getstr(info->name));
+
+    if (!info->field)
+    {
+        luaY_setsymbol(L, ra, classdef->symbolid, NULL);
+        return;
+    }
+
+    // FIELDS passes the field's value, and DEFAULT a table of fields, when it has an argument
+    TValue field;
+    setnilvalue(&field);
+    if (aux == 1 && form == LBC_NEWOBJECT_FIELDS)
+    {
+        setobj(L, &field, ra + 1);
+    }
+    else if (aux == 1 && ttistable(ra + 1))
+    {
+        setobj(L, &field, luaH_getstr(hvalue(ra + 1), info->field));
+    }
+
+    if (ttisnil(&field) && classdef->memberdefaults)
+        setobj(L, &field, &classdef->memberdefaults[0]);
+
+    luaY_setsymbol(L, ra, classdef->symbolid, &field);
+}
+
+void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, const Closure* accessor)
 {
     const LuwuSymbolInfo* info = luaY_info(L->global, symbolid(sym));
     const char* name = getstr(info->name);
 
     if (!ttisstring(key))
         luaG_runerror(L, "Can't index symbol '%s' with a %s: its field is read by name", name, luaT_objtypename(L, key));
+
+    // A symbol class's field is its first member, and the members after the fields are on the class value
+    const LuauClass* lclass = info->lclass;
+    if (lclass)
+    {
+        const TValue* offsettval = luaH_get(lclass->memberstooffset, key);
+        uint32_t offset = ttisnil(offsettval) ? UINT32_MAX : uint32_t(nvalue(offsettval));
+
+        if (offset < lclass->numberofobjectmembers)
+            luaR_checkprivateaccessfast(L, key, lclass, accessor, offset);
+
+        if (offset >= lclass->numberofinstancemembers && offset < lclass->numberofobjectmembers)
+        {
+            setobj2s(L, val, &lclass->staticmembers[offset - lclass->numberofinstancemembers]);
+            return;
+        }
+    }
 
     if (tsvalue(key) == info->field)
     {

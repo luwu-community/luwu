@@ -3378,6 +3378,11 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 tempw = regs.allocTemp(KindA64::w);
         RegisterA64 tempx = regs.allocTemp(KindA64::x);
 
+        // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols, which the fallback builds
+        build.ldr(tempw, mem(classReg, offsetof(LuauClass, symbolid)));
+        build.cmn(tempw, 1);
+        build.b(ConditionA64::NotEqual, fail);
+
         if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
         {
             build.ldrb(tempw, mem(classReg, offsetof(LuauClass, traitspending)));

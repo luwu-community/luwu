@@ -516,6 +516,11 @@ struct TypeMapVisitor : AstVisitor
             // The class value itself (the module-scoped `ClassName` local) is a `class`; typing it lets
             // static-member access (`ClassName.method`) take the class fast path in native codegen.
             localTypes[decl->name] = LBC_TYPE_CLASS;
+
+            // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols, not objects
+            if (decl->symbolKind != AstSymbolKind::None)
+                continue;
+
             classNames.insert(decl->name->name);
             classDecls[decl->name->name] = decl;
         }
@@ -567,11 +572,12 @@ struct TypeMapVisitor : AstVisitor
         // types the leading `self` param as an object. See getFunctionType.
         for (const AstClassMember& member : node->members)
         {
-            if (const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member))
-            {
-                if (method->function->args.size > 0 && method->function->args.data[0]->name == "self")
-                    classMethods.insert(method->function);
-            }
+            const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member);
+
+            // Luwu Symbols (rfcs/symbols.md): a symbol class's `self` is a symbol
+            bool objectSelf = method && node->symbolKind == AstSymbolKind::None;
+            if (objectSelf && method->function->args.size > 0 && method->function->args.data[0]->name == "self")
+                classMethods.insert(method->function);
         }
 
         // Descend here rather than returning true, so the class's generics are in scope for exactly its

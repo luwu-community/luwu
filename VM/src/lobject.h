@@ -810,6 +810,10 @@ typedef struct LuauClass
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
 
+    // Luwu Symbols (rfcs/symbols.md): the id of a symbol class's declaration (luaY_register), whose values are symbols; -1
+    // for any other class
+    int symbolid;
+
     // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget
     // per member offset (0 when anyone may). NULL when no member says. A trait's layout never changes, so the offsets
     // stay valid. Owned by this class; freed in luaR_freeclass.

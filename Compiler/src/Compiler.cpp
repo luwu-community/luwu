@@ -1881,6 +1881,10 @@ struct Compiler
     // decide whether this closure may write it.
     int classInstanceMemberOffset(AstStatClass* decl, const AstName& name, bool forWrite)
     {
+        // Luwu Symbols (rfcs/symbols.md): a symbol holds its field in the TValue, not at an offset
+        if (decl->symbolKind != AstSymbolKind::None)
+            return -1;
+
         int offset = 0;
 
         for (const AstClassMember& member : decl->members)
@@ -5945,6 +5949,7 @@ struct Compiler
         shape.className = bytecode.addConstantString(sref(decl->name->name));
         checkConstant(shape.className, decl->name->location);
         shape.isTrait = decl->isTrait;
+        shape.isSymbol = decl->symbolKind == AstSymbolKind::Class;
         shape.implementsTraits = decl->implements.size > 0;
 
         // non-null when this class's field defaults are all compile-time constants (see below)

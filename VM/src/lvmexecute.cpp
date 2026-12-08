@@ -4044,6 +4044,11 @@ reentry:
                 {
                     VM_NEXT();
                 }
+                // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols
+                else if (!classmethod && ttissymbol(self) && symbolid(self) == classdef->symbolid)
+                {
+                    VM_NEXT();
+                }
                 else if (classmethod)
                 {
                     VM_PROTECT_PC();
@@ -4143,6 +4148,13 @@ reentry:
                 }
 
                 VM_PROTECT_PC(); // the allocation below may fail due to OOM
+
+                // Luwu Symbols (rfcs/symbols.md): a symbol class's value is a symbol holding its field
+                if (LUAU_UNLIKELY(classdef->symbolid >= 0))
+                {
+                    VM_PROTECT(luaY_newclasssymbol(L, classdef, ra, form, aux));
+                    VM_NEXT();
+                }
 
                 // When the construction site supplies every member (the FIELDS form) and the class has
                 // no constant defaults to preserve, the members are written here from registers -- so

@@ -5,6 +5,7 @@
 #include "lfunc.h"
 #include "linteger.h"
 #include "lstate.h"
+#include "lsymbol.h"
 #include "lstring.h"
 #include "lua.h"
 #include "ludata.h"
@@ -156,6 +157,14 @@ const TValue* luaT_gettmbyobj(lua_State* L, const TValue* o, TMS event)
     case LUA_TOBJECT:
         mt = objectvalue(o)->lclass->instancemetatable;
         break;
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values have its objects' metamethods
+    case LUA_TSYMBOL:
+    case LUA_TGCSYMBOL:
+    {
+        LuauClass* lclass = luaY_classof(L->global, o);
+        mt = lclass ? lclass->instancemetatable : NULL;
+        break;
+    }
     default:
         mt = L->global->mt[ttype(o)];
     }

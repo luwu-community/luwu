@@ -69,4 +69,66 @@ end
 symbol Later(n: number)
 assert(make(2) == Later(2))
 
+-- Symbol classes: methods and metamethods with the payload as the field
+symbol class Meters(value: number)
+    function add(self, other: Meters): Meters
+        return Meters(self.value + other.value)
+    end
+
+    function __add(a: Meters, b: Meters): Meters
+        return Meters(a.value + b.value)
+    end
+
+    function __lt(a: Meters, b: Meters): boolean
+        return a.value < b.value
+    end
+
+    function __tostring(self): string
+        return `{self.value}m`
+    end
+end
+
+const m = Meters(3)
+assert(m == Meters(3))
+assert(m.value == 3)
+assert(type(m) == "symbol")
+assert(type(Meters) == "class")
+assert(m:add(Meters(4)) == Meters(7))
+assert(m + Meters(10) == Meters(13))
+assert(m < Meters(4))
+assert(tostring(m) == "3m")
+const lengths = { [Meters(1)] = "one" }
+assert(lengths[Meters(1)] == "one")
+assert(not pcall(function()
+    return m.nope
+end))
+
+-- A private primary constructor with static functions as the public constructors
+symbol class Color private (
+    public bits: number
+)
+    public static function grey(v: number): Color
+        return Color(v)
+    end
+
+    public function double(self): Color
+        return Color(self.bits * 2)
+    end
+end
+
+assert(Color.grey(4):double().bits == 8)
+assert(not pcall(function()
+    return Color(5)
+end))
+
+-- A symbol class without a field has one value
+symbol class Pending
+    function describe(self): string
+        return "pending"
+    end
+end
+
+assert(Pending() == Pending())
+assert(Pending():describe() == "pending")
+
 return "OK"

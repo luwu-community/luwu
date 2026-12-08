@@ -842,6 +842,7 @@ enum class IrCmd : uint8_t
     // Luwu Classes (rfcs/classes): guard that NEWOBJECT's FIELDS form can construct this class
     // natively, as a plain member-by-member copy. The compiler guarantees the class's shape (see
     // VM_CASE(LOP_NEWOBJECT)). Two things are left to check at runtime:
+    //  - the class isn't a symbol class (Luwu Symbols, rfcs/symbols.md), whose values aren't objects,
     //  - the class has no constant defaults to preserve, and
     //  - if its `__init` is private, the construction happens inside the class
     //    (luaR_checkprivateconstructor's rule).

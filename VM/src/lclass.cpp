@@ -99,6 +99,7 @@ LuauClass* luaR_newclass(
     classdef->podimplementsoffset = 0;
     classdef->memberdefaults = NULL;
     classdef->istrait = false;
+    classdef->symbolid = -1;
     classdef->expecttargets = NULL;
     classdef->fromtraits = NULL;
     classdef->fromtraitsby = NULL;
@@ -526,9 +527,12 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
     const LuauClass* classdef = nullptr;
     bool isprivate = false;
 
-    if (ttisobject(value))
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values hide its private `__tostring` like its objects would
+    LuauClass* symbolclass = ttissymbol(value) ? luaY_classof(L->global, value) : NULL;
+
+    if (ttisobject(value) || symbolclass)
     {
-        classdef = objectvalue(value)->lclass;
+        classdef = symbolclass ? symbolclass : objectvalue(value)->lclass;
         if (!classdef->hasprivatemembers)
             return false;
 
