@@ -318,6 +318,8 @@ struct Compiler
     {
         AstExpr* classExpr;
         AstName methodName;
+        // Luwu Symbols (rfcs/symbols.md): the method's class is a symbol class (LBC_SELFCLASS_SYMBOL)
+        bool symbol = false;
     };
 
     // Luwu Traits (rfcs/classes/traits.md): a class's copy of one of its traits' functions, compiled as the class's own
@@ -710,7 +712,7 @@ struct Compiler
                 // capture forced on a method that would otherwise have none (which would cost it
                 // DUPCLOSURE sharing). See LBC_SELFCLASS_OWNER. Inline sites cannot use this form --
                 // they run under the caller's proto -- and still pass a register.
-                emitSelfClassCheck(selfCheck->methodName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location);
+                emitSelfClassCheck(selfCheck->methodName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location, false, selfCheck->symbol);
             }
             else if (const AstClassMethod* classMethod = classMethodOf(func))
             {
@@ -2646,7 +2648,8 @@ struct Compiler
         uint8_t classReg,
         bool selfCall,
         const Location& location,
-        bool classMethod = false
+        bool classMethod = false,
+        bool symbolSelf = false
     )
     {
         int32_t methodNameCid = bytecode.addConstantString(sref(methodName));
@@ -2655,6 +2658,8 @@ struct Compiler
             CompileError::raise(location, "Exceeded constant limit; simplify the code to compile");
 
         uint8_t form = classMethod ? LBC_SELFCLASS_CLASSMETHOD : selfCall ? 1 : 0;
+        if (symbolSelf)
+            form |= LBC_SELFCLASS_SYMBOL;
         bytecode.emitABC(LOP_CHECKSELFCLASS, selfReg, classReg, form);
         bytecode.emitAux(methodNameCid);
     }
@@ -2857,7 +2862,7 @@ struct Compiler
                 // check being emitted belongs to this call, and that's the line its error must blame
                 setDebugLine(expr);
 
-                emitSelfClassCheck(selfCheck->methodName, selfReg, classReg, expr->self, expr->location);
+                emitSelfClassCheck(selfCheck->methodName, selfReg, classReg, expr->self, expr->location, false, selfCheck->symbol);
 
                 if (boundReg >= 0)
                     selfProvenClass = classMethodOwner.find(func);
@@ -11618,7 +11623,7 @@ struct Compiler
 
             AstExpr* classExpr = allocator.alloc<AstExprLocal>(loc, node->name, /* upvalue= */ true);
 
-            return SelfClassCheck{classExpr, method.functionName};
+            return SelfClassCheck{classExpr, method.functionName, node->symbolKind == AstSymbolKind::Class};
         }
 
         // Finds the primary constructor parameter a class member restates, if any. `class Card(hash:

@@ -414,6 +414,8 @@ const char* getCmdName(IrCmd cmd)
         return "CHECK_NODE_VALUE";
     case IrCmd::CHECK_OBJECT_CLASS:
         return "CHECK_OBJECT_CLASS";
+    case IrCmd::CHECK_SYMBOL_CLASS:
+        return "CHECK_SYMBOL_CLASS";
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
         return "TRY_OBJECT_MEMBER_ADDR";
     case IrCmd::OBJECT_MEMBER_ADDR:

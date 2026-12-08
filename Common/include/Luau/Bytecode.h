@@ -509,6 +509,7 @@ enum LuauOpcode
     //    Proto::ownerclass instead (see LBC_SELFCLASS_OWNER). A register always holds a class (the VM asserts it).
     // C: 1 at an inline site of a `:` call, 0 everywhere else; only affects the error message. Luwu Traits
     //    (rfcs/classes/traits.md): LBC_SELFCLASS_CLASSMETHOD in a class method's prologue, where A holds the class itself.
+    //    Luwu Symbols (rfcs/symbols.md): with LBC_SELFCLASS_SYMBOL set for a symbol class's method.
     // AUX: string constant index of the method's name, for the error message
     LOP_CHECKSELFCLASS,
 
@@ -953,6 +954,9 @@ enum LuauClassExpectTarget
 // Luwu Traits (rfcs/classes/traits.md): operand C of LOP_CHECKSELFCLASS in a class method's prologue (`function f(Self)`),
 // which checks that A holds the class itself rather than one of its objects
 #define LBC_SELFCLASS_CLASSMETHOD 2
+// Luwu Symbols (rfcs/symbols.md): a bit of operand C of LOP_CHECKSELFCLASS: the class is a symbol class, so `self` is a
+// symbol. The check accepts objects of the class either way; the bit tells native code which to test for.
+#define LBC_SELFCLASS_SYMBOL 4
 
 // Type table tags
 enum LuauBytecodeType

@@ -2847,6 +2847,15 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
         break;
     }
+    case IrCmd::CHECK_SYMBOL_CLASS:
+    {
+        ScopedRegX64 tmp{regs, SizeX64::dword};
+        build.mov(tmp.reg, regOp(OP_A(inst)));
+        build.shr(tmp.reg, LUAY_ID_SHIFT);
+        build.cmp(tmp.reg, dword[regOp(OP_B(inst)) + offsetof(LuauClass, symbolid)]);
+        jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
+        break;
+    }
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     {
         Label abort; // used when guard aborts execution

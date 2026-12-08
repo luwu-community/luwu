@@ -4058,7 +4058,7 @@ reentry:
                 {
                     // cold: always raises
                     VM_PROTECT_PC();
-                    luaG_selfclasserror(L, self, classdef, tsvalue(VM_KV(aux)), LUAU_INSN_C(insn) != 0);
+                    luaG_selfclasserror(L, self, classdef, tsvalue(VM_KV(aux)), (LUAU_INSN_C(insn) & 1) != 0);
                 }
             }
 

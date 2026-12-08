@@ -3259,6 +3259,30 @@ void translateInstCheckSelfClass(IrBuilder& build, const Instruction* pc, int pc
     // Luwu Traits (rfcs/classes/traits.md): a class method's `Self` is the class itself
     bool classMethod = LUAU_INSN_C(*pc) == LBC_SELFCLASS_CLASSMETHOD;
 
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's method checks its `self` is a symbol of the class. An object of the
+    // class, which only its `__init` sees, leaves for the interpreter.
+    if (LUAU_INSN_C(*pc) & LBC_SELFCLASS_SYMBOL)
+    {
+        IrOp selfTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(selfReg));
+        IrOp check = build.block(IrBlockKind::Internal);
+        IrOp notPlain = build.block(IrBlockKind::Internal);
+        IrOp mismatch = build.fallbackBlock(pcpos);
+
+        build.inst(IrCmd::JUMP_EQ_TAG, selfTag, build.constTag(LUA_TSYMBOL), check, notPlain);
+        build.beginBlock(notPlain);
+        build.inst(IrCmd::JUMP_EQ_TAG, selfTag, build.constTag(LUA_TGCSYMBOL), check, mismatch);
+
+        build.beginBlock(mismatch);
+        build.inst(IrCmd::JUMP, fail);
+
+        build.beginBlock(check);
+        IrOp classPtr = classReg == LBC_SELFCLASS_OWNER ? build.inst(IrCmd::LOAD_OWNER_CLASS)
+                                                        : build.inst(IrCmd::LOAD_POINTER, build.vmReg(classReg));
+        IrOp extra = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(selfReg));
+        build.inst(IrCmd::CHECK_SYMBOL_CLASS, extra, classPtr, fail);
+        return;
+    }
+
     // note the LOAD_TAG: CHECK_TAG's operand has to be an SSA value, not a raw VmReg. Liveness
     // (visitVmRegDefsUses) has no case for CHECK_TAG, so a register operand reaches its default
     // branch and trips CODEGEN_ASSERT(op.kind != IrOpKind::VmReg); the register use is meant to be

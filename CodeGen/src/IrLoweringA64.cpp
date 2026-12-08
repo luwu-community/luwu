@@ -3049,6 +3049,19 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         finalizeTargetLabel(OP_C(inst), index, fresh);
         break;
     }
+    case IrCmd::CHECK_SYMBOL_CLASS:
+    {
+        Label fresh; // used when guard aborts execution or jumps to a VM exit
+        Label& fail = getTargetLabel(OP_C(inst), index, fresh);
+        RegisterA64 id = regs.allocTemp(KindA64::w);
+        RegisterA64 expected = regs.allocTemp(KindA64::w);
+        build.lsr(id, regOp(OP_A(inst)), uint8_t(LUAY_ID_SHIFT));
+        build.ldr(expected, mem(regOp(OP_B(inst)), offsetof(LuauClass, symbolid)));
+        build.cmp(id, expected);
+        build.b(ConditionA64::NotEqual, fail);
+        finalizeTargetLabel(OP_C(inst), index, fresh);
+        break;
+    }
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     {
         Label abort; // used when guard aborts execution

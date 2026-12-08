@@ -3093,10 +3093,13 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         const char* form = "";
         if (LUAU_INSN_C(insn) == LBC_SELFCLASS_CLASSMETHOD)
             form = " CLASS";
-        else if (LUAU_INSN_C(insn) != 0)
+        else if (LUAU_INSN_C(insn) & 1)
             form = " SELF";
 
-        formatAppend(result, "]%s\n", form);
+        // Luwu Symbols (rfcs/symbols.md): a symbol class's check is marked SYMBOL
+        const char* symbol = (LUAU_INSN_C(insn) & LBC_SELFCLASS_SYMBOL) ? " SYMBOL" : "";
+
+        formatAppend(result, "]%s%s\n", form, symbol);
         break;
     }
 
