@@ -483,6 +483,9 @@ public:
             Indexer,
             Property,
             StringProperty,
+            // Luwu Nested Declarations (rfcs/nested-declarations.md): a `type Slot = T` entry (AstTypeTable::declarations);
+            // only its separator is stored here
+            Declaration,
         };
 
         Kind kind;

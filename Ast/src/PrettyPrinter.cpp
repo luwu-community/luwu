@@ -1454,6 +1454,17 @@ struct Printer
                     advance(cstNode->typeKeywordPosition);
 
                 writer.keyword("type");
+
+                // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Response.Success = T`
+                for (const AstQualifierName& qualifier : a->qualifiers)
+                {
+                    advance(qualifier.location.begin);
+                    writer.identifier(qualifier.name.value);
+                    if (qualifier.dotPosition.hasValue())
+                        advance(qualifier.dotPosition);
+                    writer.symbol(".");
+                }
+
                 advance(a->nameLocation.begin);
                 writer.identifier(a->name.value);
                 if (a->generics.size > 0 || a->genericPacks.size > 0)
@@ -1588,7 +1599,7 @@ struct Printer
             writer.advance(c->keywordLocation.begin);
             writer.keyword(c->isTrait ? "trait" : "class");
             writer.advance(c->name->location.begin);
-            writer.identifier(c->name->name.value);
+            writer.identifier(c->declaredName());
 
             if (writeTypes)
                 visualizeClassGenerics(*c);
@@ -1644,7 +1655,7 @@ struct Printer
             if (c->needsLocation)
                 visualizeClassTraitRefs(*c->needsLocation, "needs", c->needs);
 
-            for (const auto& member : c->members)
+            auto visualizeMember = [&](const AstClassMember& member)
             {
                 visit(
                     overloaded{
@@ -1725,6 +1736,42 @@ struct Printer
                     },
                     member
                 );
+            };
+
+            // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type, class or trait in the body
+            auto visualizeNested = [&](const AstClassNestedDeclaration& nested)
+            {
+                visualizeClassQualifiers(nested.qualifierLocation, nested.visibility, std::nullopt);
+                visualizePlacementAndFinal({std::nullopt, nested.placement, nested.placementLocation, nested.inheritPattern, std::nullopt});
+
+                if (nested.typeAlias)
+                    visualize(*nested.typeAlias);
+                else
+                    visualize(*nested.classDecl);
+            };
+
+            // the members and the nested declarations, in source order
+            const AstClassNestedDeclaration* nested = c->nestedDeclarations.begin();
+            for (const auto& member : c->members)
+            {
+                const AstClassProperty* prop = member.get_if<AstClassProperty>();
+                Position memberStart = prop ? prop->nameLocation.begin : member.get_if<AstClassMethod>()->keywordLocation.begin;
+
+                for (; nested != c->nestedDeclarations.end() && nested->location().begin < memberStart; ++nested)
+                    visualizeNested(*nested);
+
+                visualizeMember(member);
+            }
+
+            for (; nested != c->nestedDeclarations.end(); ++nested)
+                visualizeNested(*nested);
+
+            // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's `end` is indented with the class
+            if (c->outerClass && c->hasEnd)
+            {
+                advance(Position{c->location.end.line, c->location.end.column - 3});
+                writer.keyword("end");
+                return;
             }
 
             writer.newline();
@@ -2410,25 +2457,18 @@ struct Printer
         {
             const auto cstNode = lookupCstNode<CstTypeReference>(a);
 
-            if (a->prefix)
+            auto visualizeParameters = [&](const AstArray<AstTypeOrPack>& parameters,
+                                           const Position* commaPositions,
+                                           Position openPosition,
+                                           Position closePosition)
             {
-                writer.write(a->prefix->value);
-                if (cstNode)
-                    advance(cstNode->prefixPointPosition);
-                writer.symbol(".");
-            }
-
-            advance(a->nameLocation.begin);
-            writer.write(a->name.value);
-            if (a->parameters.size > 0 || a->hasParameterList)
-            {
-                CommaSeparatorInserter comma(writer, cstNode ? cstNode->parametersCommaPositions.begin() : nullptr);
+                CommaSeparatorInserter comma(writer, cstNode ? commaPositions : nullptr);
 
                 if (cstNode)
-                    advance(cstNode->openParametersPosition);
+                    advance(openPosition);
                 writer.symbol("<");
 
-                for (auto o : a->parameters)
+                for (auto o : parameters)
                 {
                     comma();
 
@@ -2439,10 +2479,45 @@ struct Printer
                 }
 
                 if (cstNode)
-                    maybeAdvanceAndWrite(cstNode->closeParametersPosition, ">");
+                    maybeAdvanceAndWrite(closePosition, ">");
                 else
                     writer.symbol(">");
+            };
+
+            // Luwu Nested Declarations (rfcs/nested-declarations.md): `m.Response<number>.Success`
+            for (const AstTypeReferenceQualifier& qualifier : a->qualifiers)
+            {
+                advance(qualifier.location.begin);
+                writer.write(qualifier.name.value);
+                if (qualifier.hasParameterList)
+                    visualizeParameters(
+                        qualifier.parameters,
+                        qualifier.parametersCommaPositions.begin(),
+                        qualifier.openParametersPosition,
+                        qualifier.closeParametersPosition
+                    );
+                if (qualifier.dotPosition.hasValue())
+                    advance(qualifier.dotPosition);
+                writer.symbol(".");
             }
+
+            if (a->prefix && a->qualifiers.size == 0)
+            {
+                writer.write(a->prefix->value);
+                if (cstNode)
+                    advance(cstNode->prefixPointPosition);
+                writer.symbol(".");
+            }
+
+            advance(a->nameLocation.begin);
+            writer.write(a->name.value);
+            if (a->parameters.size > 0 || a->hasParameterList)
+                visualizeParameters(
+                    a->parameters,
+                    cstNode ? cstNode->parametersCommaPositions.begin() : nullptr,
+                    cstNode ? cstNode->openParametersPosition : Position::missing(),
+                    cstNode ? cstNode->closeParametersPosition : Position::missing()
+                );
         }
         else if (const auto& a = typeAnnotation.as<AstTypeFunction>())
         {
@@ -2523,9 +2598,22 @@ struct Printer
                 else
                 {
                     const AstTableProp* prop = a->props.begin();
+                    AstStatTypeAlias* const* declaration = a->declarations.begin();
 
                     for (const CstTypeTable::Item& item : cstNode->items)
                     {
+                        // Luwu Nested Declarations (rfcs/nested-declarations.md): a `type Slot = T` entry
+                        if (item.kind == CstTypeTable::Item::Kind::Declaration)
+                        {
+                            LUAU_ASSERT(declaration != a->declarations.end());
+                            visualize(**declaration);
+                            ++declaration;
+
+                            if (item.separator != CstExprTable::Separator::Missing)
+                                maybeAdvanceAndWrite(item.separatorPosition, item.separator == CstExprTable::Separator::Comma ? "," : ";", true);
+                            continue;
+                        }
+
                         // we store indexer as part of items to preserve property ordering
                         if (item.kind == CstTypeTable::Item::Kind::Indexer)
                         {
@@ -2605,13 +2693,20 @@ struct Printer
             }
             else
             {
-                if (a->props.size == 0 && indexType && indexType->name == "number")
+                if (a->props.size == 0 && a->declarations.size == 0 && indexType && indexType->name == "number")
                 {
                     visualizeTypeAnnotation(*a->indexer->resultType);
                 }
                 else
                 {
                     CommaSeparatorInserter comma(writer);
+
+                    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Slot = T` entries
+                    for (AstStatTypeAlias* declaration : a->declarations)
+                    {
+                        comma();
+                        visualize(*declaration);
+                    }
 
                     for (size_t i = 0; i < a->props.size; ++i)
                     {
