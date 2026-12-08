@@ -5316,6 +5316,45 @@ Yielder_ = Yielder
         CHECK(lua_gettop(L) == 5);
     }
 
+    SUBCASE("lua_classof grows the stack")
+    {
+        // Where upstream's LuauAutoStack flag still exists, the C API grows the stack only with it on
+        struct AutoStack
+        {
+            Luau::FValue<bool>* flag = nullptr;
+            bool old = false;
+
+            AutoStack()
+            {
+                for (Luau::FValue<bool>* f = Luau::FValue<bool>::list; f; f = f->next)
+                {
+                    if (strcmp(f->name, "LuauAutoStack") == 0)
+                        flag = f;
+                }
+                if (flag)
+                {
+                    old = flag->value;
+                    flag->value = true;
+                }
+            }
+
+            ~AutoStack()
+            {
+                if (flag)
+                    flag->value = old;
+            }
+        } autoStack;
+
+        lua_getglobal(L, "Hidden_");
+        lua_pushnumber(L, 1);
+        lua_pushliteral(L, "a");
+        lua_newobject(L, 1);
+        REQUIRE(lua_gettop(L) == 1);
+        for (int i = 0; i < 400; i++)
+            CHECK(lua_classof(L, 1) == 1);
+        CHECK(lua_gettop(L) == 401);
+    }
+
     SUBCASE("lua_classis")
     {
         lua_getglobal(L, "Hidden_");

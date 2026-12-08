@@ -1841,6 +1841,8 @@ const char* lua_getclassname(lua_State* L, int idx)
 
 int lua_classof(lua_State* L, int idx)
 {
+    // growing the stack moves it, so this goes before `o` points into it
+    ensure_stack(L, 1);
     const TValue* o = index2addr(L, idx);
     if (!ttisobject(o))
         return 0;
