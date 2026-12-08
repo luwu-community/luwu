@@ -756,6 +756,13 @@ enum class IrCmd : uint8_t
     // When undef is specified instead of a block, execution is aborted on check failure
     CHECK_OBJECT_CLASS,
 
+    // Luwu Symbols (rfcs/symbols.md): guard against a symbol not being a value of a specific symbol class
+    // A: int (the symbol's `extra`, which holds its declaration's id)
+    // B: pointer (LuauClass, the expected class)
+    // C: block/vmexit/undef
+    // When undef is specified instead of a block, execution is aborted on check failure
+    CHECK_SYMBOL_CLASS,
+
     // Try to get the address of an instance member (field) on a Luwu Classes object using the cached
     // member slot at the given bytecode position, or jump if the slot is stale (out of range for
     // instance members, or doesn't name the expected member) -- see rfcs/classes. Also jumps if
@@ -855,6 +862,7 @@ enum class IrCmd : uint8_t
     // Luwu Classes (rfcs/classes): guard that NEWOBJECT's FIELDS form can construct this class
     // natively, as a plain member-by-member copy. The compiler guarantees the class's shape (see
     // VM_CASE(LOP_NEWOBJECT)). Two things are left to check at runtime:
+    //  - the class isn't a symbol class (Luwu Symbols, rfcs/symbols.md), whose values aren't objects,
     //  - the class has no constant defaults to preserve, and
     //  - if its `__init` is private, the construction happens inside the class
     //    (luaR_checkprivateconstructor's rule).

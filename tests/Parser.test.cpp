@@ -38,6 +38,7 @@ LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
@@ -46,6 +47,7 @@ LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuDecimalsNeedLeadingZero)
 
 LUAU_FASTFLAG(LuwuOctalLiterals)
@@ -13222,6 +13224,292 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_typewriting")
         "\n    read: (string) -> string,\n    readfile: (string) -> string,\n}\n"
     );
     checkTypewriting(*this, "--", "@[deprecated]", "\ntype Old = number\n");
+}
+
+// Luwu Symbols (rfcs/symbols.md)
+TEST_CASE_FIXTURE(Fixture, "symbol_declarations_parse")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}, {FFlag::LuauExportValueSyntax, true}};
+
+    AstStatBlock* block = parse(R"(
+        symbol Continue
+        symbol Wins(count: number) end
+        symbol Cats, Dogs
+        export symbol Shared
+        symbol Meters(value: number)
+            function __add(a: Meters, b: Meters): Meters
+                return Meters(a.value + b.value)
+            end
+        end
+        symbol Ping() end
+    )");
+
+    REQUIRE_EQ(block->body.size, 7);
+
+    AstStatClass* cont = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(cont);
+    CHECK(cont->symbolKind == AstSymbolKind::Bodyless);
+    CHECK(!cont->primaryConstructor);
+
+    AstStatClass* wins = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(wins);
+    CHECK(wins->symbolKind == AstSymbolKind::Class);
+    REQUIRE(wins->primaryConstructor);
+    CHECK_EQ(wins->primaryConstructor->args.size, 1);
+
+    AstStatClass* dogs = block->body.data[3]->as<AstStatClass>();
+    REQUIRE(dogs);
+    CHECK_EQ(std::string(dogs->name->name.value), "Dogs");
+    CHECK(dogs->continuesSymbolList);
+
+    AstStatClass* shared = block->body.data[4]->as<AstStatClass>();
+    REQUIRE(shared);
+    CHECK(shared->exported);
+
+    AstStatClass* meters = block->body.data[5]->as<AstStatClass>();
+    REQUIRE(meters);
+    CHECK(meters->symbolKind == AstSymbolKind::Class);
+    CHECK_EQ(meters->members.size, 1);
+
+    AstStatClass* ping = block->body.data[6]->as<AstStatClass>();
+    REQUIRE(ping);
+    CHECK(ping->symbolKind == AstSymbolKind::Class);
+    REQUIRE(ping->primaryConstructor);
+    CHECK_EQ(ping->primaryConstructor->args.size, 0);
+
+    // `symbol` is only a keyword where a declaration starts
+    CHECK(tryParse("local symbol = 1\nsymbol = symbol + 1\nprint(symbol)").errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "symbol_declaration_errors")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuSymbols, true}};
+
+    auto onlyError = [&](const char* code) -> std::string
+    {
+        ParseResult result = tryParse(code);
+        REQUIRE_MESSAGE(result.errors.size() == 1, code);
+        return result.errors[0].getMessage();
+    };
+
+    CHECK(onlyError("symbol Point(x: number, y: number) end").find("A symbol holds at most one field") == 0);
+    CHECK(onlyError("symbol Point(x: number)\n    y: number\nend").find("A symbol holds at most one field") == 0);
+    CHECK(onlyError("symbol Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Symbol classes can't define '__eq'") == 0);
+    CHECK(onlyError("symbol Wins implements Thing").find("Only a symbol class can implement traits") == 0);
+    CHECK(onlyError("symbol Cats, Dogs(n: number)").find("A symbol class can't be part of a comma list") == 0);
+    CHECK_EQ(onlyError("symbol class Meters(value: number) end"), "Remove 'class': 'symbol Name(...) ... end' declares a symbol class");
+
+    // Static members and restated parameters aren't fields
+    CHECK(tryParse("symbol Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
+}
+
+TEST_CASE_FIXTURE(Fixture, "symbol_stray_end_recovery")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}};
+
+    ParseResult sameLine = tryParse("symbol Name end");
+    REQUIRE_EQ(sameLine.errors.size(), 1);
+    CHECK_EQ(sameLine.errors[0].getMessage(), "Remove this 'end' or make 'Name' a symbol class");
+    CHECK_EQ(sameLine.errors[0].getLocation(), Location({0, 12}, {0, 15}));
+
+    // The functions were meant to be its methods
+    ParseResult functions = tryParse(R"(symbol Name
+    function foo(self) end
+end)");
+    REQUIRE_EQ(functions.errors.size(), 1);
+    CHECK_EQ(functions.errors[0].getMessage(), "Put '()' here to make 'Name' a symbol class with its own body and functions");
+    CHECK_EQ(functions.errors[0].getLocation(), Location({0, 11}, {0, 11}));
+
+    // An `end` that isn't after a bodyless symbol keeps the usual error
+    ParseResult other = tryParse("symbol Name\nlocal x = 1\nend");
+    REQUIRE_EQ(other.errors.size(), 1);
+    CHECK(other.errors[0].getMessage().find("Expected <eof>") == 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "symbol_class_trait_arguments_are_refused")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuSymbols, true}};
+
+    ParseResult result = tryParse("trait Tagged(tag: string)\nend\nsymbol Meters(value: number) implements Tagged(\"m\")\nend");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("Symbol classes can't pass trait arguments") == 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "symbols_nest_in_class_bodies")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+        class Status
+            symbol Start(date: number) end
+            symbol InProgress
+            symbol Paused, Cancelled
+        end
+    )");
+
+    REQUIRE_EQ(block->body.size, 1);
+    AstStatClass* status = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(status);
+    REQUIRE_EQ(status->nestedDeclarations.size, 4);
+    CHECK(status->nestedDeclarations.data[0].classDecl->symbolKind == AstSymbolKind::Class);
+    CHECK(status->nestedDeclarations.data[1].classDecl->symbolKind == AstSymbolKind::Bodyless);
+    CHECK_EQ(std::string(status->nestedDeclarations.data[3].classDecl->declaredName()), "Cancelled");
+    CHECK(status->nestedDeclarations.data[3].classDecl->continuesSymbolList);
+}
+
+TEST_CASE_FIXTURE(Fixture, "symbols_need_their_flag")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, false}};
+
+    ParseResult result = tryParse("symbol Wins(count: number) end");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK(result.errors[0].getMessage().find("DebugLuwuSymbols") != std::string::npos);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md)
+TEST_CASE_FIXTURE(Fixture, "nested_type_declarations_parse")
+{
+    ScopedFastFlag nestedDeclarations{FFlag::DebugLuwuNestedDeclarations, true};
+
+    AstStatBlock* block = parse(R"(
+export type Response.Success = {
+    export type Animal = { name: string },
+    type Reason = | "A" | "B";
+    content: { Animal },
+}
+local a: m.Response<number>.Success.Animal
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 2);
+
+    AstStatTypeAlias* success = block->body.data[0]->as<AstStatTypeAlias>();
+    REQUIRE(success);
+    CHECK(success->exported);
+    REQUIRE_EQ(success->qualifiers.size, 1);
+    CHECK_EQ(std::string(success->qualifiers.data[0].name.value), "Response");
+    CHECK_EQ(std::string(success->name.value), "Success");
+
+    AstTypeTable* table = success->type->as<AstTypeTable>();
+    REQUIRE(table);
+    REQUIRE_EQ(table->declarations.size, 2);
+    CHECK(table->declarations.data[0]->exported);
+    CHECK_EQ(std::string(table->declarations.data[1]->name.value), "Reason");
+    // a union value ends at the entry's separator
+    REQUIRE(table->declarations.data[1]->type->is<AstTypeUnion>());
+    CHECK_EQ(table->declarations.data[1]->type->as<AstTypeUnion>()->types.size, 2);
+    REQUIRE_EQ(table->props.size, 1);
+
+    AstStatLocal* local = block->body.data[1]->as<AstStatLocal>();
+    REQUIRE(local);
+    AstTypeReference* ref = local->vars.data[0]->annotation->as<AstTypeReference>();
+    REQUIRE(ref);
+    REQUIRE_EQ(ref->qualifiers.size, 3);
+    CHECK_EQ(std::string(ref->prefix->value), "m");
+    CHECK(ref->qualifiers.data[1].hasParameterList);
+    CHECK_EQ(ref->qualifiers.data[1].parameters.size, 1);
+    CHECK_EQ(ref->prefixKey(), "m.Response.Success");
+    CHECK_EQ(std::string(ref->name.value), "Animal");
+    std::vector<AstTypeOrPack> storage;
+    CHECK_EQ(ref->allParameters(storage).size, 1);
+}
+
+TEST_CASE_FIXTURE(Fixture, "nested_class_declarations_parse")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+class List
+    public type Value = number
+    private static type Cached = number
+    public class Node(public value: number)
+        public type Id = string
+    end
+    private trait Visitor
+    end
+    public head: List.Node? = nil
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 1);
+
+    AstStatClass* list = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(list);
+    REQUIRE_EQ(list->nestedDeclarations.size, 4);
+    REQUIRE_EQ(list->members.size, 1);
+
+    const AstClassNestedDeclaration& cached = list->nestedDeclarations.data[1];
+    REQUIRE(cached.typeAlias);
+    CHECK(cached.visibility == AstClassMemberVisibility::Private);
+    CHECK(cached.placement == AstClassMemberPlacement::Static);
+
+    AstStatClass* node = list->nestedDeclarations.data[2].classDecl;
+    REQUIRE(node);
+    CHECK_EQ(std::string(node->name->name.value), "List.Node");
+    CHECK_EQ(std::string(node->declaredName()), "Node");
+    CHECK_EQ(node->outerClass, list);
+    CHECK_EQ(node->nestedDeclarations.size, 1);
+
+    AstStatClass* visitor = list->nestedDeclarations.data[3].classDecl;
+    REQUIRE(visitor);
+    CHECK(visitor->isTrait);
+}
+
+TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    matchParseError(
+        "type T = { err: type Reason = string }",
+        "Declare 'Reason' as an entry in these braces and write 'Reason' here: types can't be declared at a field's type"
+    );
+    matchParseError(
+        "class P(gold: type Gold = number) end",
+        "Declare 'Gold' in the class body and write 'Self.Gold' here: types can't be declared at a parameter's type"
+    );
+    matchParseError(
+        "local x: type X = number",
+        "Declare 'X' in a 'type' statement and write 'X' here: types can't be declared where a type is expected"
+    );
+    matchParseError("class C const type X = number end", "Remove 'const': types are always immutable");
+    matchParseError("class C type X.Y = number end", "Write 'type Y' here: a type in a class body declares a member of the class");
+    matchParseError("class C static class D end end", "Remove 'static': a nested class is always an 'own' member");
+    matchParseError("class C const class D end end", "Remove 'const': a nested class is always const");
+    matchParseError("class C type X = number type X = string end", "Duplicate member type 'X' in class 'C'");
+    matchParseError("class C class D end static D = 1 end", "Duplicate class member 'D'");
+    matchParseError("type T = { type A.B = number }", "Write 'type B' here: an entry declares a member of the type whose braces it's in");
+    matchParseError("type T = { type A = number a: A }", "Expected ',' after 'type A = ...', got 'a'");
+    matchParseError(
+        "class C\n    private x = 1\n    class D end\nend",
+        "This class contains non-public members; put the 'public' or 'private' keyword in front of this class to prevent ambiguity"
+    );
+}
+
+TEST_CASE_FIXTURE(Fixture, "nested_declarations_report_the_disabled_feature")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, false}};
+
+    for (const char* code : {"type A.B = number", "type T = { type A = number }", "local a: A.B.C", "local a: A<number>.B", "class C type X = number end"})
+    {
+        ParseResult result = tryParse(code);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK(result.errors[0].getMessage().find("DebugLuwuNestedDeclarations") != std::string::npos);
+    }
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a class whose `end` is missing ends before a declaration that
+// isn't indented into its body
+TEST_CASE_FIXTURE(Fixture, "unindented_declaration_after_a_class_is_not_nested")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    ParseResult result = tryParse(R"(
+class A
+    x = 1
+class B
+end
+)");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getMessage(), "Expected 'end' (to close 'class' at line 2), got 'class'");
 }
 
 // Luwu: a number literal in a Luwu file starts with a digit

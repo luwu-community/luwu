@@ -12,6 +12,7 @@
 #include "lobject.h"
 #include "lstate.h"
 #include "lstring.h"
+#include "lsymbol.h"
 #include "ltable.h"
 #include "ltm.h"
 #include "lualib.h"
@@ -98,6 +99,7 @@ LuauClass* luaR_newclass(
     classdef->podimplementsoffset = 0;
     classdef->memberdefaults = NULL;
     classdef->istrait = false;
+    classdef->symbolid = -1;
     classdef->expecttargets = NULL;
     classdef->fromtraits = NULL;
     classdef->fromtraitsby = NULL;
@@ -131,6 +133,7 @@ LuauClass* luaR_newclass(
     classdef->nativedtor = NULL;
     classdef->nativenamespace = NULL;
     classdef->isopaque = false;
+    classdef->outerclass = NULL;
 
     classdef->offsettomember = luaM_newarray(L, classdef->numberofallmembers, TString*, classdef->memcat);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
@@ -548,9 +551,12 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
     const LuauClass* classdef = nullptr;
     bool isprivate = false;
 
-    if (ttisobject(value))
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values hide its private `__tostring` like its objects would
+    LuauClass* symbolclass = ttissymbol(value) ? luaY_classof(L->global, value) : NULL;
+
+    if (ttisobject(value) || symbolclass)
     {
-        classdef = objectvalue(value)->lclass;
+        classdef = symbolclass ? symbolclass : objectvalue(value)->lclass;
         if (!classdef->hasprivatemembers)
             return false;
 
@@ -996,6 +1002,17 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
     TValue* slot = &classdef->staticmembers[offsetint - classdef->numberofinstancemembers];
     setobj(L, slot, value);
     luaC_barrier(L, classdef, value);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body.
+    // Luwu Symbols (rfcs/symbols.md): or a bodyless symbol, which has no class to point back here.
+    if ((classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED) && ttisclass(value))
+    {
+        LuauClass* nested = classvalue(value);
+        // a class is a constant of the chunk that declares it, so running the chunk again gives it the same outer class
+        LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
+        nested->outerclass = classdef;
+        luaC_objbarrier(L, nested, classdef);
+    }
 }
 
 void luaR_setclassfield(lua_State* L, LuauClass* classdef, const TValue* key, const Closure* cl, uint32_t offset, const TValue* value)
@@ -3209,6 +3226,34 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
     }
 }
 
+// Luwu Symbols (rfcs/symbols.md): raises for the first per-value field one of the `numtraits` traits at `traits` would add
+// to the symbol class `classdef`
+static l_noret luaR_symboltraitfielderror(lua_State* L, const LuauClass* classdef, StkId traits, int numtraits)
+{
+    for (int i = 0; i < numtraits; i++)
+    {
+        const LuauClass* trait = classvalue(traits + i);
+
+        for (uint32_t off = 0; off < trait->numberofallmembers; off++)
+        {
+            TString* name = trait->offsettomember[off];
+            bool perValue = off < trait->numberofinstancemembers || luaR_isscopedobjectfield(trait, off);
+            if (!perValue || (name && !ttisnil(luaH_getstr(classdef->memberstooffset, name))))
+                continue;
+
+            luaG_runerror(
+                L,
+                "Symbol class '%s' can't implement '%s': its field '%s' would be stored in each value, and a symbol holds one field",
+                getstr(classdef->name),
+                getstr(trait->name),
+                name ? getstr(name) : "?"
+            );
+        }
+    }
+
+    luaG_runerror(L, "Symbol class '%s' can't implement traits that add fields to each value", getstr(classdef->name));
+}
+
 void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint32_t n)
 {
     LUAU_ASSERT(!classdef->istrait);
@@ -3470,6 +3515,10 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
 
     uint32_t firstscoped = ownninst + newfields;
     uint32_t newninst = firstscoped + newscoped;
+
+    // Luwu Symbols (rfcs/symbols.md): a symbol holds its one field in the TValue, so no trait can add one per value
+    if (classdef->symbolid >= 0 && newninst > ownninst)
+        luaR_symboltraitfielderror(L, classdef, L->base + first, numtraits);
     uint32_t newnstatic = ownnstatic + newstatics;
     uint32_t newall = newninst + newnstatic;
 
@@ -4048,11 +4097,15 @@ static unsigned int mixkeyhash(unsigned int h, unsigned int value)
 }
 
 // A value's hash. Values that are raw equal hash the same: the sign of a zero is dropped, and a vector hashes to nothing
-// rather than reproduce its comparison. A nested bundle gives the hash it was built with.
-static unsigned int keyvaluehash(const TValue* value)
+// rather than reproduce its comparison. A nested bundle gives the hash it was built with, and a symbol hashes its
+// declaration and payload.
+unsigned int luaR_valuehash(const TValue* value)
 {
     switch (ttype(value))
     {
+    case LUA_TSYMBOL:
+    case LUA_TGCSYMBOL:
+        return luaY_hash(value);
     case LUA_TNUMBER:
     {
         double n = nvalue(value);
@@ -4094,7 +4147,7 @@ static LuauBundleKey bundlekeyof(const TValue* values, uint32_t n)
 
     for (uint32_t i = 0; i < n; i++)
     {
-        h = mixkeyhash(h, keyvaluehash(&values[i]));
+        h = mixkeyhash(h, luaR_valuehash(&values[i]));
 
         bool nested = ttisobject(&values[i]) && luaR_isbundle(objectvalue(&values[i]));
         weight += nested ? luaR_bundlekey(objectvalue(&values[i]))->weight : 1;

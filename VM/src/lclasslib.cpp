@@ -11,6 +11,7 @@
 #include "ltable.h"
 
 #include <string.h>
+#include "lsymbol.h"
 
 #include "Luau/Common.h"
 #include "Luau/LuwuFlags.h"
@@ -18,15 +19,24 @@
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 static int class_isinstance(lua_State* L)
 {
     luaL_checkany(L, 1);
-    luaL_checktype(L, 2, LUA_TCLASS);
     const TValue* inst = luaA_toobject(L, 1);
     const TValue* obj = luaA_toobject(L, 2);
+
+    // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's declaration value is a type too
+    if (obj && ttissymbol(obj) && luaY_istype(L->global, obj))
+    {
+        lua_pushboolean(L, luaY_isinstance(L->global, inst, obj));
+        return 1;
+    }
+
+    luaL_checktype(L, 2, LUA_TCLASS);
     const LuauClass* lclass = classvalue(obj);
-    bool isInstance = ttisobject(inst) && objectvalue(inst)->lclass == lclass;
+    bool isInstance = (ttisobject(inst) && objectvalue(inst)->lclass == lclass) || luaY_isinstance(L->global, inst, obj);
     lua_pushboolean(L, isInstance);
     return 1;
 }
@@ -44,8 +54,9 @@ static int class_implements(lua_State* L)
     if (!trait->istrait)
         luaL_error(L, "class.implements expects a trait, but '%s' is a class; use class.isinstance", getstr(trait->name));
 
-    bool implements = ttisobject(value) ? luaR_implements(objectvalue(value)->lclass, trait)
-                                         : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values implement its traits
+    LuauClass* instanceclass = luaY_instanceclass(L->global, value);
+    bool implements = instanceclass ? luaR_implements(instanceclass, trait) : ttisclass(value) && luaR_valueimplements(L, classvalue(value), trait);
     lua_pushboolean(L, implements);
     return 1;
 }
@@ -53,6 +64,14 @@ static int class_implements(lua_State* L)
 static int class_of(lua_State* L)
 {
     luaL_checkany(L, 1);
+
+    // Luwu Symbols (rfcs/symbols.md): a symbol's class, or its declaration value without a class
+    if (lua_issymbol(L, 1))
+    {
+        luaY_pushdeclaration(L, luaA_toobject(L, 1));
+        return 1;
+    }
+
     if (!lua_isobject(L, 1))
     {
         lua_pushnil(L);
@@ -599,6 +618,51 @@ static int class_name(lua_State* L)
     return 1;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil
+static int class_parent(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TCLASS);
+    const LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+
+    if (lclass->outerclass)
+        luaA_pushclass(L, lclass->outerclass);
+    else
+        lua_pushnil(L);
+    return 1;
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): class.children(C, include_private) -> the classes and traits
+// declared in C's body, in declaration order. Private ones are left out unless include_private is true.
+static int class_children(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TCLASS);
+    const LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+    bool includeprivate = luaL_optboolean(L, 2, false);
+
+    lua_createtable(L, 0, 0);
+
+    int count = 0;
+    for (uint32_t offset = lclass->numberofinstancemembers; offset < lclass->numberofallmembers; offset++)
+    {
+        uint16_t flags = lclass->memberflags[offset];
+        if (!(flags & LBC_CLASSMEMBER_NESTED))
+            continue;
+
+        if ((flags & LBC_CLASSMEMBER_PRIVATE) && !includeprivate)
+            continue;
+
+        const TValue* nested = &lclass->staticmembers[offset - lclass->numberofinstancemembers];
+        // nil until the outer class statement gives the member its value
+        if (!ttisclass(nested))
+            continue;
+
+        luaA_pushvalue(L, nested);
+        lua_rawseti(L, -2, ++count);
+    }
+
+    return 1;
+}
+
 static const luaL_Reg classlib[] = {
     {"isinstance", class_isinstance},
     {"implements", class_implements},
@@ -644,6 +708,7 @@ int luaopen_class(lua_State* L)
         lua_setfield(L, -2, "classof");
     }
 
+
     // Luwu class reflection (rfcs/classes): a class.Member's modifiers are a bundle and its value an option
     if (FFlag::DebugLuwuBundles && FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
     {
@@ -662,5 +727,14 @@ int luaopen_class(lua_State* L)
 
     pushopaquetrait(L);
     lua_setfield(L, -2, "Opaque");
+
+    if (FFlag::DebugLuwuNestedDeclarations)
+    {
+        lua_pushcfunction(L, class_parent, "parent");
+        lua_setfield(L, -2, "parent");
+        lua_pushcfunction(L, class_children, "children");
+        lua_setfield(L, -2, "children");
+    }
+
     return 1;
 }

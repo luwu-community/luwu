@@ -32,7 +32,7 @@ static void validateref(global_State* g, GCObject* f, TValue* v)
 {
     if (iscollectable(v))
     {
-        LUAU_ASSERT(ttype(v) == gcvalue(v)->gch.tt);
+        LUAU_ASSERT(gcheadertag(v) == gcvalue(v)->gch.tt);
         validateobjref(g, f, gcvalue(v));
     }
 }
@@ -173,6 +173,8 @@ static void validateclass(global_State* g, LuauClass* lco)
         validateobjref(g, obj, obj2gco(lco->metatable));
     if (lco->instancemetatable)
         validateobjref(g, obj, obj2gco(lco->instancemetatable));
+    if (lco->outerclass)
+        validateobjref(g, obj, obj2gco(lco->outerclass));
 }
 
 static void validateobject(global_State* g, LuauObject* inst)
@@ -1096,6 +1098,8 @@ static void enumclass(EnumContext* ctx, LuauClass* lco)
         enumedge(ctx, obj, obj2gco(lco->metatable), "metatable");
     if (lco->instancemetatable)
         enumedge(ctx, obj, obj2gco(lco->instancemetatable), "instancemetatable");
+    if (lco->outerclass)
+        enumedge(ctx, obj, obj2gco(lco->outerclass), "outerclass");
 }
 
 static void enumobject(EnumContext* ctx, LuauObject* inst)

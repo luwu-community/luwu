@@ -364,7 +364,7 @@ typedef struct global_State
     struct lua_State* mainthread;
     UpVal uvhead; // head of double-linked list of all open upvalues
     struct LuaTable* mt[LUA_T_COUNT]; // metatables for basic types
-    TString* ttname[LUA_T_COUNT]; // names for basic types, as returned by tostring()/error messages (LUA_TSYMNONE reports as "none")
+    TString* ttname[LUA_T_COUNT]; // names for basic types, as returned by tostring()/error messages
     TString* ttypename[LUA_T_COUNT]; // names for basic types, as returned by type() (matches luaT_typenames verbatim)
     TString* traittypename;          // Luwu Traits (rfcs/classes/traits.md): "trait", which type() and typeof() give for a trait
     TString* integermodename[IntegerMode_U64 + 1]; // Luwu Integers (rfcs/integers.md): "int", "u8", ..., which typeof() gives
@@ -374,6 +374,12 @@ typedef struct global_State
     // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
     // NULL until then. A GC root, like builtinclasses.
     struct LuauObject* integermodes[IntegerMode_U64 + 1];
+    // Luwu Symbols (rfcs/symbols.md): every symbol declaration that has run, indexed by the id in a symbol's `extra`.
+    // A GC root: a symbol value doesn't reference its declaration, so nothing else keeps a declaration's class alive.
+    struct LuwuSymbolInfo* symbols;
+    int symbolcount;
+    int symbolcapacity;
+    bool symbolsgray; // a declaration ran since markroot, so the atomic phase marks the registry again
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names

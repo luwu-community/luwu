@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Linter.h"
 #include "Luau/BuiltinDefinitions.h"
+#include "Luau/LuwuOnlyApi.h"
 
 #include "ClassesFixture.h"
 #include "Fixture.h"
@@ -10,6 +11,8 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSerialization)
@@ -6625,6 +6628,10 @@ return removed, frozen, shadowed, owner, check
     std::vector<LintWarning> inLua = luwuOnly("game/c", Language::Lua);
     REQUIRE_EQ(inLua.size(), 3);
     CHECK_EQ(inLua[0].text, "'table.discard' only exists in Luwu, but this is a Lua file; rename it to '.luwu' if it's Luwu code");
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md)
+    CHECK(isLuwuOnlyMember("class", "parent"));
+    CHECK(isLuwuOnlyMember("class", "children"));
 }
 
 // Luwu String Extensions (rfcs/string-extensions.md): the new string functions and methods are Luwu-only too
@@ -8689,6 +8696,28 @@ return covered, missed
     REQUIRE(1 == result.warnings.size());
     CHECK_EQ(result.warnings[0].location.begin.line, 15);
     CHECK(result.warnings[0].text.find("'missed'") != std::string::npos);
+}
+
+// Luwu Symbols (rfcs/symbols.md)
+TEST_CASE_FIXTURE(Fixture, "MisleadingIndentationUnderABodylessSymbol")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    LintResult result = lint(R"(
+class Foo
+    symbol Name
+        function foo(self)
+        end
+    symbol Other
+    function bar(self)
+    end
+end
+)");
+
+    REQUIRE(1 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_MisleadingIndentation);
+    CHECK_EQ(result.warnings[0].text, "Did you mean to make 'Name' a symbol class?");
+    CHECK_EQ(result.warnings[0].location.begin.line, 2);
 }
 
 TEST_SUITE_END();

@@ -361,6 +361,22 @@ private:
     AstStat* parseReturn();
     AstStatReturn* finishReturn(const Location& start, TempVector<AstExpr*>& list, TempVector<Position>& commaPositions);
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `[export] type Slot = T` as a table type's entry
+    bool typeEntryFollows();
+    AstStatTypeAlias* parseTypeEntry();
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Reason = T` where a type is expected, which is an error.
+    // Called with the `type` keyword parsed; returns the declared type.
+    bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
+    AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `[export] type Slot = T` as a table type's entry
+    bool typeEntryFollows();
+    AstStatTypeAlias* parseTypeEntry();
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Reason = T` where a type is expected, which is an error.
+    // Called with the `type` keyword parsed; returns the declared type.
+    bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
+    AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
+
     // type Name `=' Type
     AstStat* parseTypeAlias(
         const Location& start,
@@ -374,21 +390,35 @@ private:
 
     // `declared` parses the shape of a `declare class` (see AstStatDeclareClass) and returns the AstStatClass for it.
     // Luwu Traits (rfcs/classes/traits.md): `isTrait` parses `trait Name ... end`, which is a class with trait members.
+    // Luwu Symbols (rfcs/symbols.md): `symbolKind` parses a bodyless `symbol Name` or a symbol class.
     AstStat* parseClassStat(
         const Location& start,
         bool exported,
         const Location& classKeywordLocation,
         const AstArray<AstAttr*>& classAttributes = {nullptr, 0},
         bool declared = false,
-        bool isTrait = false
+        bool isTrait = false,
+        AstSymbolKind symbolKind = AstSymbolKind::None,
+        AstLocal* outerClassLocal = nullptr
     );
+
+    // Luwu Symbols (rfcs/symbols.md): `symbol Name`, `symbol A, B` or `symbol Name(...) ... end`, with the current token
+    // after `symbol`
+    AstStat* parseSymbolStat(const Location& start, bool exported, const Location& symbolLocation, const AstArray<AstAttr*>& attributes);
+    // Luwu Symbols (rfcs/symbols.md): reports the unmatched `end` the chunk stopped at when it follows a bodyless symbol and
+    // functions, which most likely meant to close a symbol class. Returns whether it did.
+    bool reportEndAfterBodylessSymbol(AstStatBlock* chunk);
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
     AstArray<AstClassTraitRef> parseClassTraitRefs(bool allowArgs, AstClassPrimaryConstructor* primaryConstructor);
 
     // True when the class body is looking at something that reads as a statement rather than a class
     // member, which means the class was never closed. See its definition.
-    bool classBodyLooksLikeStatement();
+    // Given where the declaration of the class whose body is being parsed starts
+    bool classBodyLooksLikeStatement(const Location& classStart);
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): whether a `type`, `class` or `trait` declaration starts here in a
+    // class or trait body
+    bool nestedClassDeclarationFollows();
 
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);
@@ -1273,6 +1303,34 @@ private:
     };
     std::optional<SelfClassContext> selfClass;
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): what the type being parsed is the type of, which says
+    // where to move a `type X = T` written there instead (parseMisplacedTypeDeclaration)
+    enum class TypeDeclarationSite
+    {
+        Statement,
+        TableField,
+        ConstructorParameter,
+    };
+    TypeDeclarationSite typeDeclarationSite = TypeDeclarationSite::Statement;
+
+    struct TypeDeclarationSiteGuard
+    {
+        Parser& parser;
+        TypeDeclarationSite enclosing;
+
+        TypeDeclarationSiteGuard(Parser& parser, TypeDeclarationSite site)
+            : parser(parser)
+            , enclosing(parser.typeDeclarationSite)
+        {
+            parser.typeDeclarationSite = site;
+        }
+
+        ~TypeDeclarationSiteGuard()
+        {
+            parser.typeDeclarationSite = enclosing;
+        }
+    };
+
     std::vector<ParseError> parseErrors;
 
     std::vector<unsigned int> matchRecoveryStopOnToken;
@@ -1318,6 +1376,10 @@ private:
     std::vector<AstExprTable::Item> scratchItem;
     std::vector<CstExprTable::Item> scratchCstItem;
     std::vector<AstArgumentName> scratchArgName;
+    std::vector<AstQualifierName> scratchQualifierNames;
+    std::vector<AstTypeReferenceQualifier> scratchTypeReferenceQualifiers;
+    std::vector<AstStatTypeAlias*> scratchTypeDeclarations;
+    std::vector<AstClassNestedDeclaration> scratchNestedDeclarations;
     std::vector<AstGenericType*> scratchGenericTypes;
     std::vector<AstGenericTypePack*> scratchGenericTypePacks;
     std::vector<std::optional<AstArgumentName>> scratchOptArgName;
@@ -1375,6 +1437,9 @@ private:
     // and a destructuring to one `local` per name. parseStat returns the first, and parseBlockNoScope appends these right
     // after it.
     std::vector<AstStat*> pendingStatements;
+
+    // Luwu Destructuring (rfcs/destructuring.md): parseModulePath is reading the module a type destructuring names
+    bool parsingModulePath = false;
 };
 
 } // namespace Luau

@@ -15,13 +15,14 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuAstLibrary)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDeclareStatements)
-LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(DebugLuwuSerialization)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(DebugLuwuRuntimeAnalysis)
 LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
-LUAU_FASTFLAG(DebugLuwuSerialization)
 
 namespace Luau
 {
@@ -307,12 +308,6 @@ static constexpr const char* kBuiltinDefinitionBufferSrcIsFrozen = R"BUILTIN_SRC
     isfrozen: @checked (b: buffer) -> boolean,
 )BUILTIN_SRC";
 
-// Luwu buffer.order buffer.equals (rfcs/buffer-comparison.md):
-static constexpr const char* kBuiltinDefinitionBufferSrcComparison = R"BUILTIN_SRC(
-    order: @checked (b1: buffer, b2: buffer, offset1: number?, offset2: number?, count: number?) -> "less" | "same" | "greater",
-    equals: @checked (b1: buffer, b2: buffer, offset1: number?, offset2: number?, count: number?) -> boolean,
-)BUILTIN_SRC";
-
 // Luwu Batched Buffer Read/Write (rfcs/buffer-batched.md): `unpack*` returns `...number`, `pack*` takes the batch as
 // trailing `...number` arguments. The declared open pack is what a variable batch size gets; when the size is a
 // number literal, MagicUnpack (BuiltinDefinitions.cpp) narrows the return to exactly that many numbers.
@@ -333,6 +328,12 @@ static constexpr const char* kBuiltinDefinitionBufferSrcBatched = R"BUILTIN_SRC(
     packu32: @checked (b: buffer, offset: number, ...number) -> (),
     packf32: @checked (b: buffer, offset: number, ...number) -> (),
     packf64: @checked (b: buffer, offset: number, ...number) -> (),
+)BUILTIN_SRC";
+
+// Luwu buffer.order buffer.equals (rfcs/buffer-comparison.md):
+static constexpr const char* kBuiltinDefinitionBufferSrcComparison = R"BUILTIN_SRC(
+    order: @checked (b1: buffer, b2: buffer, offset1: number?, offset2: number?, count: number?) -> "less" | "same" | "greater",
+    equals: @checked (b1: buffer, b2: buffer, offset1: number?, offset2: number?, count: number?) -> boolean,
 )BUILTIN_SRC";
 
 // Luwu Integers (rfcs/integers.md): `mode` is an `integer.Mode`, which the `integer` library's own definitions declare
@@ -487,6 +488,23 @@ declare class: {
 )CLASS_SRC";
 
 static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the `class` library's `parent` and `children`, which read the
+// classes and traits declared in one another. Empty without the feature.
+static std::string nestedDeclarationEntries()
+{
+    if (!FFlag::DebugLuwuNestedDeclarations)
+        return "";
+
+    return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
+           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+}
+
+// The `class` library's entries with traits, without its closing brace
+static std::string classTraitsEntries()
+{
+    return kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
+}
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
 static const char* kBuiltinDefinitionOpaqueSrc = R"CLASS_SRC(
@@ -1071,10 +1089,10 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     result += kBuiltinDefinitionBufferSrcCore;
     if (FFlag::LuwuBufferIsFrozen)
         result += kBuiltinDefinitionBufferSrcIsFrozen;
-    if (FFlag::DebugLuwuBufferComparison)
-        result += kBuiltinDefinitionBufferSrcComparison;
     if (FFlag::DebugLuwuBufferBatched)
         result += kBuiltinDefinitionBufferSrcBatched;
+    if (FFlag::DebugLuwuBufferComparison)
+        result += kBuiltinDefinitionBufferSrcComparison;
     if (integerLibraryEnabled())
         result += kBuiltinDefinitionBufferSrcIntegers;
     result += kBuiltinDefinitionBufferSrcClose;
@@ -1088,7 +1106,7 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         // with traits, the library is a builtin module (getClassDefinitionSource)
         if (!classLibraryModule)
         {
-            result += FFlag::LuwuTraits ? kBuiltinDefinitionClassTraitsSrc : kBuiltinDefinitionClassSrc;
+            result += FFlag::LuwuTraits ? classTraitsEntries() : std::string(kBuiltinDefinitionClassSrc);
             if (luauClassCompat())
                 result += kBuiltinDefinitionClassSrcClassof;
             result += kBuiltinDefinitionClassSrcClose;
@@ -1108,23 +1126,6 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     }
 
     return result;
-}
-
-std::string getTypesLibraryDefinitionSource()
-{
-    std::string result;
-    std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
-    if (FFlag::DebugLuwuRuntimeAnalysis)
-    {
-        result += kBuiltinDefinitionRuntimeAnalysisSrc;
-        addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
-    }
-
-    // Luwu try expressions: the collections library adds the types of containers of options and of results
-    if (FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuTryExpressions)
-        addDeclaredFields(runtimeTypes, "    read option: PrimitiveType,\n    read result: PrimitiveType,\n");
-
-    return result + runtimeTypes;
 }
 
 // Luwu Serialization (rfcs/serialization.md): the `serialization` library (Serialization/src/Serialization.cpp). Its traits
@@ -1319,6 +1320,74 @@ bool serializationLibraryEnabled(SolverMode solver)
 bool classReflectionEnabled()
 {
     return FFlag::LuwuTraits && FFlag::DebugLuwuBundles && resultLibraryEnabled();
+std::string getTypesLibraryDefinitionSource()
+{
+    std::string result;
+    std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
+    if (FFlag::DebugLuwuRuntimeAnalysis)
+    {
+        result += kBuiltinDefinitionRuntimeAnalysisSrc;
+        addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
+    }
+
+    // Luwu try expressions: the collections library adds the types of containers of options and of results
+    if (FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuTryExpressions)
+        addDeclaredFields(runtimeTypes, "    read option: PrimitiveType,\n    read result: PrimitiveType,\n");
+
+    return result + runtimeTypes;
+}
+
+// TODO: split into separate tagged unions when the new solver can appropriately handle that.
+static constexpr const char* kBuiltinDefinitionTypeMethodSrc = R"BUILTIN_SRC(
+
+export type type = {
+    tag: "nil" | "unknown" | "never" | "any" | "boolean" | "number" | "integer" | "string" | "buffer" | "thread" |
+         "singleton" | "negation" | "union" | "intersection" | "table" | "function" | "extern" | "generic",
+
+    is: (self: type, arg: string) -> boolean,
+    issubtypeof: (self: type, arg: type) -> boolean,
+
+    -- for singleton type
+    value: (self: type) -> (string | boolean | nil),
+
+    -- for negation type
+    inner: (self: type) -> type,
+
+    -- for union and intersection types
+    components: (self: type) -> {type},
+
+    -- for table type
+    setproperty: (self: type, key: type, value: type?) -> (),
+    setreadproperty: (self: type, key: type, value: type?) -> (),
+    setwriteproperty: (self: type, key: type, value: type?) -> (),
+    readproperty: (self: type, key: type) -> type?,
+    writeproperty: (self: type, key: type) -> type?,
+    properties: (self: type) -> { [type]: { read: type?, write: type? } },
+    setindexer: (self: type, index: type, result: type) -> (),
+    setreadindexer: (self: type, index: type, result: type) -> (),
+    setwriteindexer: (self: type, index: type, result: type) -> (),
+    indexer: (self: type) -> { index: type, readresult: type, writeresult: type }?,
+    readindexer: (self: type) -> { index: type, result: type }?,
+    writeindexer: (self: type) -> { index: type, result: type }?,
+    setmetatable: (self: type, arg: type) -> (),
+    metatable: (self: type) -> type?,
+
+    -- for function type
+    setparameters: (self: type, head: {type}?, tail: type?) -> (),
+    parameters: (self: type) -> { head: {type}?, tail: type? },
+    setreturns: (self: type, head: {type}?, tail: type? ) -> (),
+    returns: (self: type) -> { head: {type}?, tail: type? },
+    setgenerics: (self: type, {type}?) -> (),
+    generics: (self: type) -> {type},
+
+    -- for class type
+    -- 'properties', 'metatable', 'indexer', 'readindexer' and 'writeindexer' are shared with table type
+    readparent: (self: type) -> type?,
+    writeparent: (self: type) -> type?,
+
+    -- for generic type
+    name: (self: type) -> string?,
+    ispack: (self: type) -> boolean,
 }
 
 bool resultLibraryEnabled()
@@ -1513,9 +1582,9 @@ std::string getClassDefinitionSource()
 {
     std::string source = kBuiltinDefinitionOpaqueSrc;
     if (classReflectionEnabled())
-        source += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc;
+        source += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + nestedDeclarationEntries();
     else
-        source += kBuiltinDefinitionClassTraitsSrc;
+        source += classTraitsEntries();
 
     if (luauClassCompat())
         source += kBuiltinDefinitionClassSrcClassof;

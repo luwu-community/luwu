@@ -88,6 +88,7 @@ enum lua_Type
     LUA_TVECTOR,
 #endif
     LUA_TSYMNONE,
+    LUA_TSYMBOL, // Luwu Symbols: a symbol whose payload isn't a GC object, or that has none
 
     LUA_TSTRING, // all types above this must be value types, all types below this must be GC types - see iscollectable
 
@@ -99,6 +100,7 @@ enum lua_Type
     LUA_TCLASS,
     LUA_TOBJECT,
     LUA_THEAPINTEGER,
+    LUA_TGCSYMBOL, // Luwu Symbols: a symbol whose payload is a GC object, which `value` points at
 
     // When vector components are 'double', it is a GCObject with heap-allocated data
 #if LUA_VECTOR_DOUBLE == 1
@@ -638,6 +640,23 @@ LUA_API int lua_isresulterr(lua_State* L, int idx);
 // Pushes the value a `Some`, `Ok` or `Err` at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for
 // any other value.
 LUA_API int lua_getpayload(lua_State* L, int idx);
+
+// Luwu Symbols (rfcs/symbols.md): symbols for embedders. A declaration is named by the id these return. Ids are never
+// freed, so declare each symbol once per state. lua_newsymbol declares a bodyless symbol, `symbol Continue`, and pushes
+// it. lua_newsymboltype declares a symbol holding a field named `field`, without a class, and pushes nothing:
+// lua_pushsymbol builds its values.
+LUA_API int lua_newsymbol(lua_State* L, const char* name);
+LUA_API int lua_newsymboltype(lua_State* L, const char* name, const char* field);
+// Pushes the symbol of declaration `id` holding the value at `idx`. Raises if the declaration has no field.
+LUA_API void lua_pushsymbol(lua_State* L, int id, int idx);
+LUA_API int lua_issymbol(lua_State* L, int idx);
+// The declaration id of the symbol at `idx`, or -1 for any other value
+LUA_API int lua_symbolid(lua_State* L, int idx);
+// Pushes the value the symbol at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for a symbol
+// without one (`Continue`) and for any other value.
+LUA_API int lua_getsymbolpayload(lua_State* L, int idx);
+// The name of the symbol's declaration, or NULL for any other value
+LUA_API const char* lua_getsymbolname(lua_State* L, int idx);
 
 // Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value
 // of the type in the comment, with no tag.

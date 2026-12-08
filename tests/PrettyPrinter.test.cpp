@@ -18,6 +18,9 @@ LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
+LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDefaultArguments)
@@ -2260,6 +2263,38 @@ local json = cat:[traits[1]]:encode()
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+TEST_CASE("nested_declarations_print_as_written")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    std::string code = R"(
+export type Response<T> =
+    | Response<T>.Success
+    | Response.Failure< T >
+
+export type Response.Success = {
+    export type Animal = { name: string },
+    type Tag = | "a" | "b";
+    ok: true,
+    content: { Animal },
+}
+type Response . Failure = { type Reason = string, err: Reason }
+local a: m.Response<number>.Success.Animal
+class List
+    public  type Value = number
+    private static type Cached = { Self.Value }
+    public class Node(public value: Self.Value)
+        public  type Id = string
+    end
+    private  trait Visitor
+        function visit(self) end
+    end
+    public head: List.Node? = nil
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 TEST_CASE("remixed_simple_class")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -2315,6 +2350,29 @@ class Point
     end
     private @native function scaled(self)
         return 100
+    end
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+// Luwu Symbols (rfcs/symbols.md)
+TEST_CASE("symbol_round_trip")
+{
+    ScopedFastFlag fflags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    std::string code = R"(
+symbol Continue
+export symbol Wins(count: number)
+end
+symbol Cats, Dogs
+symbol Meters(value: number)
+    function add(self, other: Meters): Meters
+        return Meters(self.value + other.value)
     end
 end
     )";

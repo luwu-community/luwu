@@ -13,6 +13,7 @@
 #include <string.h>
 
 LUAU_FASTFLAG(LuauCallFeedback)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 
 namespace Luau
 {
@@ -923,6 +924,25 @@ void IrBuilder::beginBlock(IrOp block)
 void IrBuilder::loadAndCheckTag(IrOp loc, uint8_t tag, IrOp fallback)
 {
     inst(IrCmd::CHECK_TAG, inst(IrCmd::LOAD_TAG, loc), constTag(tag), fallback);
+}
+
+void IrBuilder::exitIfSymbolTag(IrOp tag, int pcpos)
+{
+    if (!FFlag::DebugLuwuSymbols)
+        return;
+
+    IrOp symbolExit = fallbackBlock(pcpos);
+    IrOp notSymbol = block(IrBlockKind::Internal);
+    IrOp notGcSymbol = block(IrBlockKind::Internal);
+
+    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TSYMBOL), symbolExit, notSymbol);
+    beginBlock(notSymbol);
+    inst(IrCmd::JUMP_EQ_TAG, tag, constTag(LUA_TGCSYMBOL), symbolExit, notGcSymbol);
+
+    beginBlock(symbolExit);
+    inst(IrCmd::JUMP, vmExit(pcpos));
+
+    beginBlock(notGcSymbol);
 }
 
 void IrBuilder::checkSafeEnv(int pcpos)
