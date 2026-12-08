@@ -4097,6 +4097,13 @@ reentry:
 
                 LuauClass* classdef = classvalue(classReg);
 
+                // Luwu Symbols (rfcs/symbols.md): see LBC_NEWOBJECT_SYMBOL
+                if (form == LBC_NEWOBJECT_SYMBOL)
+                {
+                    VM_PROTECT(luaY_newclasssymbol(L, classdef, ra, form, aux));
+                    VM_NEXT();
+                }
+
                 // The APPLY form finishes a POD object the ALLOC form started: the site has stored its trait fields and
                 // defaults since, and the argument, when there is one, is in the register above the object.
                 if (applyform)
@@ -4149,8 +4156,9 @@ reentry:
 
                 VM_PROTECT_PC(); // the allocation below may fail due to OOM
 
-                // Luwu Symbols (rfcs/symbols.md): a symbol class's value is a symbol holding its field
-                if (LUAU_UNLIKELY(classdef->symbolid >= 0))
+                // Luwu Symbols (rfcs/symbols.md): a symbol class's value is a symbol holding its field. With `__init`, the
+                // INIT form builds an object for it to fill in, and the SYMBOL form after its call takes the field.
+                if (LUAU_UNLIKELY(classdef->symbolid >= 0 && !custominit))
                 {
                     VM_PROTECT(luaY_newclasssymbol(L, classdef, ra, form, aux));
                     VM_NEXT();

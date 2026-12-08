@@ -155,4 +155,19 @@ for _ = 1, 3 do
     assert(isWins(Wins(1)) and not isWins(Wins) and not isWins(Meters(1)))
 end
 
+-- `__init` fills in the field, and the value is the symbol holding it
+symbol class Celsius
+    value: number
+
+    function __init(self, degrees: number)
+        self.value = math.floor(degrees * 10) / 10
+    end
+end
+
+assert(Celsius(21.47) == Celsius(21.4))
+assert(Celsius(21.47).value == 21.4)
+assert(type(Celsius(1)) == "symbol")
+local ok, built = pcall(Celsius, 5)
+assert(ok and built == Celsius(5))
+
 return "OK"

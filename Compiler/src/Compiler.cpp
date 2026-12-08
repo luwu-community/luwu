@@ -4152,6 +4152,16 @@ struct Compiler
         setDebugLine(expr);
         bytecode.emitABC(LOP_CALL, uint8_t(base + 1), multCall ? 0 : uint8_t(argCount + 2), 1);
 
+        // Luwu Symbols (rfcs/symbols.md): `__init` filled in an object, whose field becomes the symbol. The call may have
+        // reused the class operand's register, so it's read again.
+        AstStatClass* decl = classBindingOf(expr->func);
+        if (decl && decl->symbolKind == AstSymbolKind::Class)
+        {
+            uint8_t symbolClassReg = compileClassOperand(unwrapGroups(expr->func), rs);
+            bytecode.emitABC(LOP_NEWOBJECT, base, symbolClassReg, LBC_NEWOBJECT_SYMBOL);
+            bytecode.emitAux(0);
+        }
+
         if (base != target)
             bytecode.emitABC(LOP_MOVE, target, base, 0);
     }

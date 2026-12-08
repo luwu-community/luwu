@@ -151,12 +151,22 @@ void luaY_newclasssymbol(lua_State* L, LuauClass* classdef, StkId ra, int form, 
 {
     const LuwuSymbolInfo* info = luaY_info(L->global, classdef->symbolid);
 
-    if (form != LBC_NEWOBJECT_FIELDS && form != LBC_NEWOBJECT_DEFAULT)
-        luaG_runerror(L, "Symbol class '%s' can't have '__init' or implement traits yet", getstr(info->name));
+    if (form == LBC_NEWOBJECT_ALLOC)
+        luaG_runerror(L, "Symbol class '%s' can't implement traits yet", getstr(info->name));
 
     if (!info->field)
     {
         luaY_setsymbol(L, ra, classdef->symbolid, NULL);
+        return;
+    }
+
+    // the object `__init` filled in
+    if (form == LBC_NEWOBJECT_SYMBOL)
+    {
+        LUAU_ASSERT(ttisobject(ra) && objectvalue(ra)->lclass == classdef);
+        TValue field;
+        setobj(L, &field, &luaR_members(objectvalue(ra))[0]);
+        luaY_setsymbol(L, ra, classdef->symbolid, &field);
         return;
     }
 

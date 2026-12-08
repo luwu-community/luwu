@@ -40,7 +40,8 @@ LUAI_FUNC int luaY_getpayload(const TValue* sym, TValue* out);
 LUAI_FUNC const TValue* luaY_gettmcall(lua_State* L, const TValue* func);
 
 // NEWOBJECT for a symbol class: writes the symbol its FIELDS or DEFAULT `form` builds from the `aux` values above
-// `ra` to `ra`. A missing or nil field takes the field's default.
+// `ra` to `ra`, or the SYMBOL form builds from the object `__init` filled in. A missing or nil field takes the field's
+// default.
 LUAI_FUNC void luaY_newclasssymbol(lua_State* L, struct LuauClass* classdef, StkId ra, int form, uint32_t aux);
 
 // `sym[key]`: the payload for the field's name, and a symbol class's functions and the members its objects could read.

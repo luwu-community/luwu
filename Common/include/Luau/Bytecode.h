@@ -558,6 +558,9 @@ enum LuauOpcode
     //   LBC_NEWOBJECT_APPLY - finishes a POD instance (no `__init`) the ALLOC form started, once the site has stored
     //       its trait fields and defaults: A holds the instance and B its class. AUX is the argument count (0 or 1),
     //       and the table of field values, if AUX is 1, is in A + 1. Applying it can run `__index`.
+    //   LBC_NEWOBJECT_SYMBOL - Luwu Symbols (rfcs/symbols.md): finishes a symbol class's construction after the INIT form
+    //       and its CALL: A holds the object `__init` filled in and B its class, and A gets the symbol holding the
+    //       object's field. AUX is 0. FIELDS and DEFAULT build a symbol class's symbol directly.
     LOP_NEWOBJECT,
 
     // GETOBJECTMEMBER: read an instance member at a known offset, for a receiver whose class the
@@ -713,6 +716,7 @@ enum LuauResultGetForm
 #define LBC_NEWOBJECT_FIELDS 2
 #define LBC_NEWOBJECT_ALLOC 3
 #define LBC_NEWOBJECT_APPLY 4
+#define LBC_NEWOBJECT_SYMBOL 5
 
 // Auxilary 16-bit constant index and 16-bit cachedslot
 // Used in LOP_GETUDATAKS, LOP_SETUDATAKS and LOP_NAMECALLUDATA

@@ -1077,6 +1077,13 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
 
     LuauClass* classdef = classvalue(classReg);
 
+    // Luwu Symbols (rfcs/symbols.md): see VM_CASE(LOP_NEWOBJECT)
+    if (form == LBC_NEWOBJECT_SYMBOL)
+    {
+        VM_PROTECT(luaY_newclasssymbol(L, classdef, ra, form, aux));
+        return pc;
+    }
+
     // See VM_CASE(LOP_NEWOBJECT): the APPLY form finishes a POD object the ALLOC form started
     if (applyform)
     {
@@ -1117,7 +1124,7 @@ const Instruction* executeNEWOBJECT(lua_State* L, const Instruction* pc, StkId b
     VM_PROTECT_PC(); // the allocation below may fail due to OOM
 
     // Luwu Symbols (rfcs/symbols.md): see VM_CASE(LOP_NEWOBJECT)
-    if (LUAU_UNLIKELY(classdef->symbolid >= 0))
+    if (LUAU_UNLIKELY(classdef->symbolid >= 0 && !custominit))
     {
         luaY_newclasssymbol(L, classdef, ra, form, aux);
         return pc;
