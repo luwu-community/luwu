@@ -1004,6 +1004,18 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_refuses_a_config_at_the_r
     )") == "");
 }
 
+// An `init` module at the root stands for the root directory
+TEST_CASE_FIXTURE(TypesLibraryFixture, "types_register_takes_an_init_module_at_the_root")
+{
+    CHECK(run(R"(
+        types.register({
+            { kind = "Module", path = "/init", src = "local x = require('../x')\nlocal y = require('./y')\nreturn nil\n" },
+            { kind = "Module", path = "/y", src = "return 1\n" },
+        })
+        types.analyze("/init")
+    )") == "");
+}
+
 TEST_CASE("the_analysis_api_gives_no_checker_without_its_flag")
 {
     ScopedFastFlag runtimeAnalysis{FFlag::DebugLuwuRuntimeAnalysis, false};
