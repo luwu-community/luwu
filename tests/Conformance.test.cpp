@@ -112,6 +112,7 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -4700,6 +4701,19 @@ TEST_CASE("Traits")
     };
 
     runConformance("traits.luwu");
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): classes and traits declared in class and trait bodies
+TEST_CASE("NestedDeclarations")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    runConformance("nested_declarations.luwu");
 }
 
 TEST_CASE("TraitsClassValues")

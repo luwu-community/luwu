@@ -16,6 +16,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuSerialization)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 namespace Luau
 {
@@ -396,6 +397,23 @@ declare class: {
 )CLASS_SRC";
 
 static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the `class` library's `parent` and `children`, which read the
+// classes and traits declared in one another. Empty without the feature.
+static std::string nestedDeclarationEntries()
+{
+    if (!FFlag::DebugLuwuNestedDeclarations)
+        return "";
+
+    return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
+           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+}
+
+// The `class` library's entries with traits, without its closing brace
+static std::string classTraitsEntries()
+{
+    return kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
+}
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
 static const char* kBuiltinDefinitionOpaqueSrc = R"CLASS_SRC(
@@ -840,7 +858,7 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     {
         // with traits, the library is a builtin module (getClassDefinitionSource)
         if (!classLibraryModule && FFlag::LuwuTraits)
-            result += std::string(kBuiltinDefinitionClassTraitsSrc) + kBuiltinDefinitionClassTraitsEnd;
+            result += classTraitsEntries() + kBuiltinDefinitionClassTraitsEnd;
         else if (!classLibraryModule)
             result += kBuiltinDefinitionClassSrc;
     }
@@ -1196,9 +1214,9 @@ std::string getClassDefinitionSource()
 {
     std::string source = kBuiltinDefinitionOpaqueSrc;
     if (classReflectionEnabled())
-        source += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc;
+        source += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + nestedDeclarationEntries();
     else
-        source += kBuiltinDefinitionClassTraitsSrc;
+        source += classTraitsEntries();
 
     return source + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
 }
