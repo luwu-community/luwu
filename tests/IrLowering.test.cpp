@@ -20,8 +20,7 @@
 #include <sstream>
 #include <string_view>
 
-LUAU_FASTFLAG(LuauIntegerFastcalls)
-LUAU_FASTFLAG(LuauCodegenInteger3)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAG(LuauCallFeedback)
@@ -7052,8 +7051,7 @@ _()
 
 TEST_CASE_FIXTURE(LoweringFixture, "FuzzTest26")
 {
-    ScopedFastFlag luauIntegerFastcalls{FFlag::LuauIntegerFastcalls, true};
-    ScopedFastFlag LuauCodegenInteger3{FFlag::LuauCodegenInteger3, true};
+    ScopedFastFlag debugLuwuIntegers{FFlag::DebugLuwuIntegers, true};
     ScopedFastFlag luauIntegerType{FFlag::LuauIntegerType2, true};
 
     CHECK(
@@ -7061,7 +7059,7 @@ TEST_CASE_FIXTURE(LoweringFixture, "FuzzTest26")
             R"(
 local function foo(...)
     local _ = ...
-    buffer.readu32(_,_,_,nil,integer.max(0i,_,_,_,_,_,_,_,_,_,_,_,_,_,nil,- _,_,_),_)
+    buffer.readu32(_,_,_,nil,integer.max(0i64,_,_,_,_,_,_,_,_,_,_,_,_,_,nil,- _,_,_),_)
 end
 )"
         )
@@ -8218,110 +8216,9 @@ bb_2:
     );
 }
 
-TEST_CASE_FIXTURE(LoweringFixture, "IntegerMultiargValidate")
-{
-    ScopedFastFlag luauIntegerFastcalls{FFlag::LuauIntegerFastcalls, true};
-    ScopedFastFlag LuauCodegenInteger3{FFlag::LuauCodegenInteger3, true};
-    ScopedFastFlag luauIntegerType{FFlag::LuauIntegerType2, true};
-
-    CHECK_EQ(
-        "\n" + getCodegenAssembly(
-                   R"(
-local function f(a, b)
-    return integer.bxor(a, b, a)
-end
-)"
-               ),
-        R"(
-; function f(a, b) line 2
-bb_bytecode_0:
-  implicit CHECK_SAFE_ENV exit(0)
-  CHECK_TAG R0, tinteger, exit(2)
-  CHECK_TAG R1, tinteger, exit(2)
-  %7 = LOAD_INT64 R0
-  %8 = LOAD_INT64 R1
-  %9 = BITXOR_INT64 %7, %8
-  %11 = BITXOR_INT64 %9, %7
-  STORE_INT64 R2, %11
-  STORE_TAG R2, tinteger
-  INTERRUPT 8u
-  RETURN R2, 1i
-)"
-    );
-}
-
-TEST_CASE_FIXTURE(LoweringFixture, "IntegerMultiargValidate2")
-{
-    ScopedFastFlag luauIntegerFastcalls{FFlag::LuauIntegerFastcalls, true};
-    ScopedFastFlag LuauCodegenInteger3{FFlag::LuauCodegenInteger3, true};
-    ScopedFastFlag luauIntegerType{FFlag::LuauIntegerType2, true};
-
-    CHECK_EQ(
-        "\n" + getCodegenAssembly(
-                   R"(
-local function f(a, b)
-    return integer.clamp(a, b, a)
-end
-)"
-               ),
-        R"(
-; function f(a, b) line 2
-bb_bytecode_0:
-  implicit CHECK_SAFE_ENV exit(0)
-  CHECK_TAG R0, tinteger, exit(2)
-  CHECK_TAG R1, tinteger, exit(2)
-  %7 = LOAD_INT64 R0
-  %8 = LOAD_INT64 R1
-  CHECK_CMP_INT64 %8, %7, le, exit(2)
-  %11 = SELECT_INT64 %7, %8, %7, %8, lt
-  %12 = SELECT_INT64 %11, %7, %11, %7, gt
-  STORE_INT64 R2, %12
-  STORE_TAG R2, tinteger
-  INTERRUPT 8u
-  RETURN R2, 1i
-)"
-    );
-}
-
-TEST_CASE_FIXTURE(LoweringFixture, "IntegerMultiargValidate3")
-{
-    ScopedFastFlag luauIntegerFastcalls{FFlag::LuauIntegerFastcalls, true};
-    ScopedFastFlag LuauCodegenInteger3{FFlag::LuauCodegenInteger3, true};
-    ScopedFastFlag luauIntegerType{FFlag::LuauIntegerType2, true};
-
-    CHECK_EQ(
-        "\n" + getCodegenAssembly(
-                   R"(
-local function f(a, b)
-    return integer.mul(integer.min(a, b, a), integer.max(a, b, a))
-end
-)"
-               ),
-        R"(
-; function f(a, b) line 2
-bb_bytecode_0:
-  implicit CHECK_SAFE_ENV exit(0)
-  CHECK_TAG R0, tinteger, exit(2)
-  CHECK_TAG R1, tinteger, exit(2)
-  %7 = LOAD_INT64 R0
-  %8 = LOAD_INT64 R1
-  %9 = SELECT_INT64 %7, %8, %8, %7, le
-  %11 = SELECT_INT64 %7, %9, %9, %7, le
-  %24 = SELECT_INT64 %7, %8, %8, %7, gt
-  %26 = SELECT_INT64 %7, %24, %24, %7, gt
-  %37 = MUL_INT64 %11, %26
-  STORE_INT64 R2, %37
-  STORE_TAG R2, tinteger
-  INTERRUPT 21u
-  RETURN R2, 1i
-)"
-    );
-}
-
 TEST_CASE_FIXTURE(LoweringFixture, "IntegerFastcallWrongConst")
 {
-    ScopedFastFlag luauIntegerFastcalls{FFlag::LuauIntegerFastcalls, true};
-    ScopedFastFlag LuauCodegenInteger3{FFlag::LuauCodegenInteger3, true};
+    ScopedFastFlag debugLuwuIntegers{FFlag::DebugLuwuIntegers, true};
 
     // Check that this compiles with no assertions
     CHECK(
@@ -8369,7 +8266,7 @@ end
 
 TEST_CASE_FIXTURE(LoweringFixture, "NumberFastcallWrongConst")
 {
-    ScopedFastFlag LuauCodegenInteger3{FFlag::LuauCodegenInteger3, true};
+    ScopedFastFlag debugLuwuIntegers{FFlag::DebugLuwuIntegers, true};
     ScopedFastFlag luauIntegerType{FFlag::LuauIntegerType2, true};
 
     // Check that this compiles with no assertions
@@ -8377,81 +8274,44 @@ TEST_CASE_FIXTURE(LoweringFixture, "NumberFastcallWrongConst")
         getCodegenAssembly(R"(
 local function f(...)
     -- 2-arg math
-    math.pow(..., 5i)
-    math.fmod(..., 5i)
-    math.atan2(..., 5i)
-    math.ldexp(..., 5i)
-    math.min(..., 5i)
-    math.max(..., 5i)
+    math.pow(..., 5i64)
+    math.fmod(..., 5i64)
+    math.atan2(..., 5i64)
+    math.ldexp(..., 5i64)
+    math.min(..., 5i64)
+    math.max(..., 5i64)
 
     -- bit32 multiarg
-    bit32.band(..., 5i)
-    bit32.bor(..., 5i)
-    bit32.bxor(..., 5i)
-    bit32.btest(..., 5i)
+    bit32.band(..., 5i64)
+    bit32.bor(..., 5i64)
+    bit32.bxor(..., 5i64)
+    bit32.btest(..., 5i64)
 
     -- bit32 shift/rotate
-    bit32.lshift(..., 5i)
-    bit32.rshift(..., 5i)
-    bit32.arshift(..., 5i)
-    bit32.lrotate(..., 5i)
-    bit32.rrotate(..., 5i)
+    bit32.lshift(..., 5i64)
+    bit32.rshift(..., 5i64)
+    bit32.arshift(..., 5i64)
+    bit32.lrotate(..., 5i64)
+    bit32.rrotate(..., 5i64)
 
     -- bit32 extract (2-arg)
-    bit32.extract(..., 5i)
+    bit32.extract(..., 5i64)
 
     -- vector constructor (2-arg)
-    vector.create(..., 5i)
+    vector.create(..., 5i64)
 
     -- buffer reads (offset is checked as double)
-    buffer.readi8(..., 5i)
-    buffer.readu8(..., 5i)
-    buffer.readi16(..., 5i)
-    buffer.readu16(..., 5i)
-    buffer.readi32(..., 5i)
-    buffer.readu32(..., 5i)
-    buffer.readf32(..., 5i)
-    buffer.readf64(..., 5i)
+    buffer.readi8(..., 5i64)
+    buffer.readu8(..., 5i64)
+    buffer.readi16(..., 5i64)
+    buffer.readu16(..., 5i64)
+    buffer.readi32(..., 5i64)
+    buffer.readu32(..., 5i64)
+    buffer.readf32(..., 5i64)
+    buffer.readf64(..., 5i64)
 end
 )")
             .size() > 0
-    );
-}
-
-TEST_CASE_FIXTURE(LoweringFixture, "IntegerFastcallConstant")
-{
-    ScopedFastFlag luauIntegerFastcalls{FFlag::LuauIntegerFastcalls, true};
-    ScopedFastFlag LuauCodegenInteger3{FFlag::LuauCodegenInteger3, true};
-    ScopedFastFlag luauIntegerType{FFlag::LuauIntegerType2, true};
-
-    CHECK_EQ(
-        "\n" + getCodegenAssembly(
-                   R"(
-local function foo(x: integer)
-    return integer.band(x, 5i)
-end
-)",
-                   true,
-                   1,
-                   2
-               ),
-        R"(
-; function foo(x) line 2
-; R0: integer [argument 'x']
-bb_0:
-  CHECK_TAG R0, tinteger, exit(entry)
-  JUMP bb_2
-bb_2:
-  JUMP bb_bytecode_1
-bb_bytecode_1:
-  implicit CHECK_SAFE_ENV exit(0)
-  %7 = LOAD_INT64 R0
-  %8 = BITAND_INT64 %7, 5i
-  STORE_INT64 R1, %8
-  STORE_TAG R1, tinteger
-  INTERRUPT 7u
-  RETURN R1, 1i
-)"
     );
 }
 
@@ -8643,54 +8503,79 @@ bb_fallback_3:
   %30 = LOAD_STORAGE %29
   %31 = LOAD_STORAGE_INT %30, 12i
   %32 = BITAND_UINT %31, 255i
-  JUMP_CMP_INT %32, 4i, eq, bb_fallback_10, bb_fallback_9
+  JUMP_CMP_INT %32, 4i, eq, bb_fallback_12, bb_fallback_9
 bb_fallback_9:
   %34 = LOAD_POINTER R0
   %35 = LOAD_STORAGE %34
-  %36 = LOAD_TAG R1
-  %37 = LOAD_POINTER R1
-  CHECK_STORAGE_ELEMENT %35, %36, %37, bb_fallback_2
-  %39 = LOAD_STORAGE_INT %35, 16i
-  CHECK_CMP_INT %39, 0i, eq, bb_fallback_2
-  %41 = LOAD_STORAGE_INT %35, 0i
-  %42 = LOAD_STORAGE_INT %35, 4i
-  CHECK_CMP_INT %41, %42, u_lt, bb_fallback_2
-  %44 = LOAD_TVALUE R4
-  STORE_STORAGE_PAYLOAD %35, %41, %44
-  %46 = ADD_INT %41, 1i
-  STORE_STORAGE_INT %35, 0i, %46
-  JUMP bb_fallback_11
+  %36 = LOAD_STORAGE_INT %35, 12i
+  %37 = BITRSHIFT_UINT %36, 8i
+  %38 = BITAND_UINT %37, 255i
+  JUMP_CMP_INT %38, 254i, eq, bb_fallback_10, bb_fallback_11
 bb_fallback_10:
-  %49 = LOAD_POINTER R0
-  %50 = LOAD_STORAGE %49
-  %51 = LOAD_TAG R1
-  %52 = LOAD_POINTER R1
-  CHECK_STORAGE_ELEMENT %50, %51, %52, bb_fallback_2
-  %54 = LOAD_STORAGE_INT %50, 0i
-  %55 = LOAD_STORAGE_INT %50, 4i
-  CHECK_CMP_INT %54, %55, u_lt, bb_fallback_2
-  %57 = GET_STORAGE_ENTRY_ADDR %50, %54
-  %58 = LOAD_TVALUE R4
-  STORE_TVALUE %57, %58
-  %60 = ADD_INT %54, 1i
-  STORE_STORAGE_INT %50, 0i, %60
-  JUMP bb_fallback_11
+  %40 = LOAD_POINTER R0
+  %41 = LOAD_STORAGE %40
+  CHECK_TAG R1, tinteger, bb_fallback_2
+  %44 = LOAD_EXTRA R1
+  %45 = LOAD_STORAGE_INT %41, 12i
+  %46 = BITRSHIFT_UINT %45, 16i
+  CHECK_CMP_INT %44, %46, eq, bb_fallback_2
+  %48 = LOAD_STORAGE_INT %41, 16i
+  CHECK_CMP_INT %48, 0i, eq, bb_fallback_2
+  %50 = LOAD_STORAGE_INT %41, 0i
+  %51 = LOAD_STORAGE_INT %41, 4i
+  CHECK_CMP_INT %50, %51, u_lt, bb_fallback_2
+  %53 = LOAD_INT64 R1
+  STORE_STORAGE_INTEGER %41, %50, %53
+  %55 = ADD_INT %50, 1i
+  STORE_STORAGE_INT %41, 0i, %55
+  JUMP bb_fallback_13
 bb_fallback_11:
-  %63 = LOAD_POINTER R0
-  BARRIER_OBJ %63, R1, undef
+  %58 = LOAD_POINTER R0
+  %59 = LOAD_STORAGE %58
+  %60 = LOAD_TAG R1
+  %61 = LOAD_POINTER R1
+  CHECK_STORAGE_ELEMENT %59, %60, %61, bb_fallback_2
+  %63 = LOAD_STORAGE_INT %59, 16i
+  CHECK_CMP_INT %63, 0i, eq, bb_fallback_2
+  %65 = LOAD_STORAGE_INT %59, 0i
+  %66 = LOAD_STORAGE_INT %59, 4i
+  CHECK_CMP_INT %65, %66, u_lt, bb_fallback_2
+  %68 = LOAD_TVALUE R4
+  STORE_STORAGE_PAYLOAD %59, %65, %68
+  %70 = ADD_INT %65, 1i
+  STORE_STORAGE_INT %59, 0i, %70
+  JUMP bb_fallback_13
+bb_fallback_12:
+  %73 = LOAD_POINTER R0
+  %74 = LOAD_STORAGE %73
+  %75 = LOAD_TAG R1
+  %76 = LOAD_POINTER R1
+  CHECK_STORAGE_ELEMENT %74, %75, %76, bb_fallback_2
+  %78 = LOAD_STORAGE_INT %74, 0i
+  %79 = LOAD_STORAGE_INT %74, 4i
+  CHECK_CMP_INT %78, %79, u_lt, bb_fallback_2
+  %81 = GET_STORAGE_ENTRY_ADDR %74, %78
+  %82 = LOAD_TVALUE R4
+  STORE_TVALUE %81, %82
+  %84 = ADD_INT %78, 1i
+  STORE_STORAGE_INT %74, 0i, %84
+  JUMP bb_fallback_13
+bb_fallback_13:
+  %87 = LOAD_POINTER R0
+  BARRIER_OBJ %87, R1, undef
   JUMP bb_4
 bb_fallback_8:
-  %66 = LOAD_POINTER R0
-  %67 = INVOKE_FAST_METHOD %66, 1u, R2, 1i, 0i
-  CHECK_CMP_INT %67, 0i, ge, bb_fallback_7
+  %90 = LOAD_POINTER R0
+  %91 = INVOKE_FAST_METHOD %90, 1u, R2, 1i, 0i
+  CHECK_CMP_INT %91, 0i, ge, bb_fallback_7
   JUMP bb_4
 bb_fallback_7:
-  %70 = LOAD_POINTER R0
-  %71 = TRY_OBJECT_NAMECALL_ADDR %70, 1u, K0 ('push'), bb_fallback_2
-  STORE_POINTER R3, %70
+  %94 = LOAD_POINTER R0
+  %95 = TRY_OBJECT_NAMECALL_ADDR %94, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %94
   STORE_TAG R3, tobject
-  %74 = LOAD_TVALUE %71
-  STORE_TVALUE R2, %74
+  %98 = LOAD_TVALUE %95
+  STORE_TVALUE R2, %98
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
