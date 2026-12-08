@@ -433,16 +433,21 @@ declare class: {
 
 static const char* kBuiltinDefinitionClassTraitsEnd = "}\n";
 
-// The `class` library's entries with traits, without its closing brace. Luwu Nested Declarations
-// (rfcs/nested-declarations.md): `parent` and `children` read the classes and traits declared in one another.
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the `class` library's `parent` and `children`, which read the
+// classes and traits declared in one another. Empty without the feature.
+static std::string nestedDeclarationEntries()
+{
+    if (!FFlag::DebugLuwuNestedDeclarations)
+        return "";
+
+    return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
+           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+}
+
+// The `class` library's entries with traits, without its closing brace
 static std::string classTraitsEntries()
 {
-    std::string entries = kBuiltinDefinitionClassTraitsSrc;
-    if (FFlag::DebugLuwuNestedDeclarations)
-        entries += "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-                   "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
-
-    return entries;
+    return kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
 }
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
