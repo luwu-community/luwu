@@ -1041,6 +1041,9 @@ private:
     // and a destructuring to one `local` per name. parseStat returns the first, and parseBlockNoScope appends these right
     // after it.
     std::vector<AstStat*> pendingStatements;
+
+    // Luwu Destructuring (rfcs/destructuring.md): parseModulePath is reading the module a type destructuring names
+    bool parsingModulePath = false;
 };
 
 } // namespace Luau
