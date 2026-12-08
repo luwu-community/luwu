@@ -355,7 +355,7 @@ typedef struct global_State
     struct lua_State* mainthread;
     UpVal uvhead; // head of double-linked list of all open upvalues
     struct LuaTable* mt[LUA_T_COUNT]; // metatables for basic types
-    TString* ttname[LUA_T_COUNT]; // names for basic types, as returned by tostring()/error messages (LUA_TSYMNONE reports as "none")
+    TString* ttname[LUA_T_COUNT]; // names for basic types, as returned by tostring()/error messages
     TString* ttypename[LUA_T_COUNT]; // names for basic types, as returned by type() (matches luaT_typenames verbatim)
     TString* traittypename;          // Luwu Traits (rfcs/classes/traits.md): "trait", which type() and typeof() give for a trait
     TString* integermodename[IntegerMode_U64 + 1]; // Luwu Integers (rfcs/integers.md): "int", "u8", ..., which typeof() gives
