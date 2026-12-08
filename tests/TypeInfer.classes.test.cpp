@@ -9900,8 +9900,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_class_types")
 
     CheckResult result = check(R"(
         symbol Continue
-        symbol Wins(count: number)
-        symbol class Meters(value: number)
+        symbol Wins(count: number) end
+        symbol Meters(value: number)
             function add(self, other: Meters): Meters
                 return Meters(self.value + other.value)
             end
@@ -9926,8 +9926,8 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_
 
     CheckResult result = check(R"(
         symbol Continue
-        symbol Wins(count: number)
-        symbol class Meters(value: number)
+        symbol Wins(count: number) end
+        symbol Meters(value: number)
             function grow(self)
                 self.value += 1
             end

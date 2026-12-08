@@ -2322,8 +2322,9 @@ TEST_CASE("symbol_round_trip")
     std::string code = R"(
 symbol Continue
 export symbol Wins(count: number)
-symbol Cats(n: number), Dogs(n: number)
-symbol class Meters(value: number)
+end
+symbol Cats, Dogs
+symbol Meters(value: number)
     function add(self, other: Meters): Meters
         return Meters(self.value + other.value)
     end

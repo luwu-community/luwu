@@ -936,11 +936,9 @@ static int loadsafe(
                 // Luwu Symbols (rfcs/symbols.md): loading a chunk declares its bodyless symbols, each load anew. The
                 // constant is the symbol without a payload.
                 uint32_t nameid = readVarInt(data, size, offset);
-                uint32_t fieldid = readVarInt(data, size, offset);
-                LUAU_ASSERT(nameid >= 1 && nameid <= strings.count && fieldid <= strings.count);
+                LUAU_ASSERT(nameid >= 1 && nameid <= strings.count);
 
-                TString* field = fieldid ? strings.data[fieldid - 1] : NULL;
-                int id = luaY_register(L, strings.data[nameid - 1], field, NULL);
+                int id = luaY_register(L, strings.data[nameid - 1], NULL, NULL);
                 luaY_setsymbol(L, &p->k[j], id, NULL);
                 break;
             }

@@ -605,24 +605,22 @@ LUA_API int lua_isresulterr(lua_State* L, int idx);
 // any other value.
 LUA_API int lua_getpayload(lua_State* L, int idx);
 
-// Luwu Symbols (rfcs/symbols.md): symbols for embedders. A declaration is named by the id lua_newsymbol returns.
-// lua_newsymbol registers a bodyless declaration, `symbol Continue` or, with a `field` name, `symbol Wins(count)`, and
-// pushes its value: `Continue` itself, or the constructor `Wins`. Ids are never freed, so declare each symbol once per
-// state. `field` may be NULL.
-LUA_API int lua_newsymbol(lua_State* L, const char* name, const char* field);
+// Luwu Symbols (rfcs/symbols.md): symbols for embedders. A declaration is named by the id these return. Ids are never
+// freed, so declare each symbol once per state. lua_newsymbol declares a bodyless symbol, `symbol Continue`, and pushes
+// it. lua_newsymboltype declares a symbol holding a field named `field`, without a class, and pushes nothing:
+// lua_pushsymbol builds its values.
+LUA_API int lua_newsymbol(lua_State* L, const char* name);
+LUA_API int lua_newsymboltype(lua_State* L, const char* name, const char* field);
 // Pushes the symbol of declaration `id` holding the value at `idx`. Raises if the declaration has no field.
 LUA_API void lua_pushsymbol(lua_State* L, int id, int idx);
 LUA_API int lua_issymbol(lua_State* L, int idx);
 // The declaration id of the symbol at `idx`, or -1 for any other value
 LUA_API int lua_symbolid(lua_State* L, int idx);
 // Pushes the value the symbol at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for a symbol
-// without one (`Continue`, the constructor `Wins`) and for any other value.
+// without one (`Continue`) and for any other value.
 LUA_API int lua_getsymbolpayload(lua_State* L, int idx);
 // The name of the symbol's declaration, or NULL for any other value
 LUA_API const char* lua_getsymbolname(lua_State* L, int idx);
-// Whether the value at `idx` is a symbol constructor: `Wins` for `symbol Wins(count)`, as opposed to `Wins(40)` or a
-// field-less `Continue`
-LUA_API int lua_issymbolconstructor(lua_State* L, int idx);
 
 // Luwu collections: element types the host reads and writes directly in a `Vec` or `VecDeque`. Each entry is a C value
 // of the type in the comment, with no tag.

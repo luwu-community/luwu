@@ -19,7 +19,7 @@ static int class_isinstance(lua_State* L)
     const TValue* obj = luaA_toobject(L, 2);
 
     // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's declaration value is a type too
-    if (obj && ttissymbol(obj) && luaY_istype(obj))
+    if (obj && ttissymbol(obj) && luaY_istype(L->global, obj))
     {
         lua_pushboolean(L, luaY_isinstance(L->global, inst, obj));
         return 1;

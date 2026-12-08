@@ -904,8 +904,8 @@ bool Parser::reportEndAfterBodylessSymbol(AstStatBlock* chunk)
             report(lexer.current().location, "Remove this 'end' or make '%s' a symbol class", name);
         else
             report(
-                Location(symbol->keywordLocation.end, symbol->name->location.begin),
-                "Put the 'class' keyword here to make '%s' a symbol class with its own body and functions",
+                Location(symbol->name->location.end, symbol->name->location.end),
+                "Put '()' here to make '%s' a symbol class with its own body and functions",
                 name
             );
 
@@ -1271,7 +1271,7 @@ AstStat* Parser::parseStat()
     if (ident == "trait" && traitsEnabled() && lexer.current().type == Lexeme::Name)
         return parseClassStat(start, /* exported= */ false, start, {nullptr, 0}, /* declared= */ false, /* isTrait= */ true);
 
-    // Luwu Symbols (rfcs/symbols.md): `symbol Name` and `symbol class Name`. `symbol` is only a keyword where a declaration
+    // Luwu Symbols (rfcs/symbols.md): `symbol Name` and `symbol Name(...) ... end`. `symbol` is only a keyword where a declaration
     // starts, so a variable named `symbol` keeps working.
     if (ident == "symbol" && FFlag::LuwuClasses && lexer.current().type == Lexeme::Name)
         return parseSymbolStat(start, /* exported= */ false, start, commentAttributes);
@@ -3342,20 +3342,27 @@ AstStat* Parser::parseSymbolStat(const Location& start, bool exported, const Loc
         cls->name->isExported = true;
     };
 
+    // `symbol class Name` is a symbol with a stray `class`
     bool classFollows = lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class" && lexer.lookahead().type == Lexeme::Name;
     if (classFollows)
     {
-        Location classKeywordLocation = lexer.current().location;
+        report(lexer.current().location, "Remove 'class': 'symbol Name(...) ... end' declares a symbol class");
         nextLexeme();
-        AstStat* stat = parseClassStat(start, exported, classKeywordLocation, attributes, false, false, AstSymbolKind::Class, symbolLocation);
-        markExported(stat);
-        return stat;
     }
 
-    AstStat* first = parseClassStat(start, exported, symbolLocation, attributes, false, false, AstSymbolKind::Bodyless, symbolLocation);
+    // Parentheses, generics or a constructor's access specifier after the name make a symbol class, with a body and `end`
+    Lexeme next = lexer.lookahead();
+    bool accessSpecifier = next.type == Lexeme::Name && (AstName(next.name) == "public" || AstName(next.name) == "private");
+    bool symbolClass = next.type == '(' || next.type == '<' || accessSpecifier;
+    AstSymbolKind kind = symbolClass ? AstSymbolKind::Class : AstSymbolKind::Bodyless;
+
+    AstStat* first = parseClassStat(start, exported, symbolLocation, attributes, false, false, kind);
     markExported(first);
 
-    // `symbol Cats(n), Dogs(n)` declares each name. parseBlockNoScope appends the later ones after the first.
+    if (symbolClass)
+        return first;
+
+    // `symbol Cats, Dogs` declares each name. parseBlockNoScope appends the later ones after the first.
     while (lexer.current().type == ',')
     {
         // each later declaration starts at its comma, where a printer writes it
@@ -3378,8 +3385,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     const AstArray<AstAttr*>& classAttributes,
     bool declared,
     bool isTrait,
-    AstSymbolKind symbolKind,
-    std::optional<Location> symbolLocation
+    AstSymbolKind symbolKind
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
@@ -3544,19 +3550,22 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         rejectImplements();
     }
 
+    // Luwu Symbols (rfcs/symbols.md): a later name in a comma list is parsed without a body, so parentheses after it
+    // (`symbol A, B(x)`) are an error
+    if (bodyless && primaryConstructor)
+    {
+        report(
+            primaryConstructor->argLocation,
+            "A symbol class can't be part of a comma list; declare 'symbol %s(...)' on its own line and close it with 'end'",
+            name->name.value
+        );
+        primaryConstructor = nullptr;
+    }
+
     // Luwu Symbols (rfcs/symbols.md): a symbol holds at most one value, in the TValue itself
     if (symbolKind != AstSymbolKind::None && primaryConstructor)
     {
-        if (bodyless && primaryConstructor->args.size == 0)
-        {
-            report(
-                primaryConstructor->argLocation,
-                "Did you mean 'symbol %s'? A symbol without a field is written without parentheses",
-                name->name.value
-            );
-            primaryConstructor = nullptr;
-        }
-        else if (primaryConstructor->args.size > 1)
+        if (primaryConstructor->args.size > 1)
         {
             AstLocal* second = primaryConstructor->args.data[1];
             report(
@@ -3704,7 +3713,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         cls->extendsLocation = extendsLocation;
         cls->extendsBase = extendsBase;
         cls->symbolKind = symbolKind;
-        cls->symbolLocation = symbolLocation;
 
         // Luwu Symbols (rfcs/symbols.md): a symbol's field is const. Set once the body is parsed, so a body line restating
         // the parameter doesn't have to say `const`.
@@ -3748,7 +3756,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     if (bodyless)
     {
         if (implementsKeywordLocation)
-            report(*implementsKeywordLocation, "Only a symbol class can implement traits; write 'symbol class %s' and close it with 'end'", name->name.value);
+            report(*implementsKeywordLocation, "Only a symbol class can implement traits; write 'symbol %s()' and close it with 'end'", name->name.value);
 
         return finishClass(Location(start, lexer.previousLocation()), /* hasEnd= */ true);
     }
@@ -4881,8 +4889,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     if (isOptional)
                         report(name.location, "An expected '__init' can't be optional");
 
-                    // The primary constructor already defines this class's `__init`.
-                    if (primaryConstructor && !isTrait)
+                    // The primary constructor already defines this class's `__init`. Luwu Symbols (rfcs/symbols.md): a
+                    // symbol class's empty parentheses only mark it as a symbol class, so they make way for `__init`.
+                    bool markerOnly = symbolKind == AstSymbolKind::Class && primaryConstructor && primaryConstructor->args.size == 0 &&
+                                      !primaryConstructor->qualifierLocation;
+                    if (markerOnly)
+                        primaryConstructor = nullptr;
+                    else if (primaryConstructor && !isTrait)
                         report(
                             name.location,
                             "Cannot define an '__init' constructor because this class defines a primary constructor on line %d; remove the "

@@ -969,7 +969,7 @@ LUAU_NOINLINE int luaV_tryfuncTM(lua_State* L, StkId func, StkId argtop)
     if (ttisclass(func) && luaR_prepareclasscall(L, func, argtop))
         return 0;
 
-    // Luwu Symbols (rfcs/symbols.md): a call on a symbol constructor (`Wins` in `Wins(40)`) builds the symbol
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values have its `__call`, and a bodyless symbol raises
     const TValue* tm = ttissymbol(func) ? luaY_gettmcall(L, func) : luaT_gettmbyobj(L, func, TM_CALL);
     if (!ttisfunction(tm))
         luaG_typeerror(L, func, "call");

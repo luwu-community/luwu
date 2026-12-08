@@ -371,7 +371,6 @@ typedef struct global_State
     int symbolcount;
     int symbolcapacity;
     bool symbolsgray; // a declaration ran since markroot, so the atomic phase marks the registry again
-    TValue symbolconstructor; // the C function a call on a symbol constructor runs, nil until the first call
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names

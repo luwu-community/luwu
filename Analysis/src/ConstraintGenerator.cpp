@@ -2021,7 +2021,7 @@ void ConstraintGenerator::prototypeClass(
         LUAU_ASSERT(bt->getOwner() == nullptr);
 
         // Luwu Symbols (rfcs/symbols.md): `symbol Continue` names its one value, not a class
-        bool namesValue = classDecl->symbolKind == AstSymbolKind::Bodyless && !classDecl->primaryConstructor;
+        bool namesValue = classDecl->symbolKind == AstSymbolKind::Bodyless;
         emplaceType<BoundType>(asMutable(theTy), namesValue ? classInstanceTy : externTy);
     }
 

@@ -961,7 +961,6 @@ static void marktaggetmt(global_State* g)
 static void marksymbols(global_State* g)
 {
     g->symbolsgray = false;
-    markvalue(g, &g->symbolconstructor);
     for (int i = 0; i < g->symbolcount; i++)
     {
         const LuwuSymbolInfo& info = g->symbols[i];

@@ -109,40 +109,11 @@ int luaY_getpayload(const TValue* sym, TValue* out)
     return 1;
 }
 
-// A call on a symbol constructor: the constructor is the first argument and the payload the second, nil when missing
-static int constructsymbol(lua_State* L)
-{
-    const TValue* constructor = L->base;
-    const TValue* payload = L->base + 1 < L->top ? L->base + 1 : luaO_nilobject;
-    LUAU_ASSERT(ttissymbol(constructor) && !symbolhaspayload(constructor));
-
-    TValue sym;
-    luaY_setsymbol(L, &sym, symbolid(constructor), payload);
-    setobj2s(L, L->top, &sym);
-    L->top++;
-    return 1;
-}
-
 const TValue* luaY_gettmcall(lua_State* L, const TValue* func)
 {
-    global_State* g = L->global;
-
-    if (!symbolhaspayload(func))
-    {
-        const LuwuSymbolInfo* info = luaY_info(g, symbolid(func));
-        if (!info->field)
-            luaG_runerror(L, "Can't call symbol '%s': it has no field, so write '%s' without parentheses", getstr(info->name), getstr(info->name));
-
-        if (ttisnil(&g->symbolconstructor))
-        {
-            Closure* cl = luaF_newCclosure(L, 0, L->gt);
-            cl->c.f = constructsymbol;
-            cl->c.debugname = "symbol";
-            setclvalue(L, &g->symbolconstructor, cl);
-        }
-
-        return &g->symbolconstructor;
-    }
+    const LuwuSymbolInfo* info = luaY_info(L->global, symbolid(func));
+    if (!info->lclass && !symbolhaspayload(func))
+        luaG_runerror(L, "Can't call symbol '%s': it's a value, so write '%s' without parentheses", getstr(info->name), getstr(info->name));
 
     return luaT_gettmbyobj(L, func, TM_CALL);
 }
@@ -213,12 +184,9 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
         }
     }
 
-    if (tsvalue(key) == info->field)
+    TValue payload;
+    if (tsvalue(key) == info->field && luaY_getpayload(sym, &payload))
     {
-        TValue payload;
-        if (!luaY_getpayload(sym, &payload))
-            luaG_runerror(L, "Can't read '%s' from the constructor '%s'; read it from a value, like '%s(...).%s'", getstr(info->field), name, name, getstr(info->field));
-
         setobj2s(L, val, &payload);
         return;
     }
@@ -226,9 +194,12 @@ void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, c
     luaG_runerror(L, "Symbol '%s' has no field '%s'", name, svalue(key));
 }
 
-bool luaY_istype(const TValue* type)
+bool luaY_istype(global_State* g, const TValue* type)
 {
-    return (ttisclass(type) && classvalue(type)->symbolid >= 0) || (ttissymbol(type) && !symbolhaspayload(type));
+    if (ttisclass(type))
+        return classvalue(type)->symbolid >= 0;
+
+    return ttissymbol(type) && !symbolhaspayload(type) && !luaY_info(g, symbolid(type))->field;
 }
 
 bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type)
@@ -239,22 +210,24 @@ bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type)
     if (ttisclass(type))
         return classvalue(type)->symbolid == symbolid(value);
 
-    LUAU_ASSERT(luaY_istype(type));
-    if (symbolid(type) != symbolid(value))
-        return false;
-
-    return luaY_info(g, symbolid(type))->field ? symbolhaspayload(value) : true;
+    LUAU_ASSERT(luaY_istype(g, type));
+    return symbolid(type) == symbolid(value);
 }
 
 void luaY_pushdeclaration(lua_State* L, const TValue* sym)
 {
-    if (LuauClass* lclass = luaY_classof(L->global, sym))
+    const LuwuSymbolInfo* info = luaY_info(L->global, symbolid(sym));
+    if (info->lclass)
     {
-        setclassvalue(L, L->top, lclass);
+        setclassvalue(L, L->top, info->lclass);
+    }
+    else if (!info->field)
+    {
+        luaY_setsymbol(L, L->top, symbolid(sym), NULL);
     }
     else
     {
-        luaY_setsymbol(L, L->top, symbolid(sym), NULL);
+        setnilvalue(L->top);
     }
     L->top++;
 }

@@ -4395,8 +4395,8 @@ reentry:
                 if (aux & LBC_JUMPXISA_CHECKCLASS)
                 {
                     // a class the compiler couldn't resolve: raise exactly what the builtin would. Luwu Symbols
-                    // (rfcs/symbols.md): a bodyless symbol's declaration value tests like a class.
-                    if (LUAU_UNLIKELY(!ttisclass(classReg) && !luaY_istype(classReg)))
+                    // (rfcs/symbols.md): a bodyless symbol tests like a class, matching itself.
+                    if (LUAU_UNLIKELY(!ttisclass(classReg) && !luaY_istype(L->global, classReg)))
                     {
                         VM_PROTECT_PC();
                         luaG_runerror(L, "invalid argument #2 to 'isinstance' (class expected, got %s)", luaT_objtypename(L, classReg));

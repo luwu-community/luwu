@@ -2040,17 +2040,24 @@ int lua_getpayload(lua_State* L, int idx)
 
 }
 
-int lua_newsymbol(lua_State* L, const char* name, const char* field)
+int lua_newsymbol(lua_State* L, const char* name)
 {
     ensure_stack(L, 1);
     luaC_checkGC(L);
     luaC_threadbarrier(L);
     TString* tname = luaS_new(L, name);
-    TString* tfield = field ? luaS_new(L, field) : NULL;
-    int id = luaY_register(L, tname, tfield, NULL);
+    int id = luaY_register(L, tname, NULL, NULL);
     luaY_setsymbol(L, L->top, id, NULL);
     api_incr_top(L);
     return id;
+}
+
+int lua_newsymboltype(lua_State* L, const char* name, const char* field)
+{
+    luaC_checkGC(L);
+    TString* tname = luaS_new(L, name);
+    TString* tfield = luaS_new(L, field);
+    return luaY_register(L, tname, tfield, NULL);
 }
 
 void lua_pushsymbol(lua_State* L, int id, int idx)
@@ -2102,11 +2109,6 @@ const char* lua_getsymbolname(lua_State* L, int idx)
     return ttissymbol(o) ? getstr(luaY_info(L->global, symbolid(o))->name) : NULL;
 }
 
-int lua_issymbolconstructor(lua_State* L, int idx)
-{
-    const TValue* o = index2addr(L, idx);
-    return ttissymbol(o) && !symbolhaspayload(o) && luaY_info(L->global, symbolid(o))->field != NULL;
-}
 
 // Luwu Native Classes (rfcs/native-classes.md): whether `name` is an identifier that isn't a reserved word
 static bool isvalidclassname(const char* name)

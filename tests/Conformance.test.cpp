@@ -3196,20 +3196,19 @@ TEST_CASE("ApiSymbols")
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
 
-    int wins = lua_newsymbol(L, "Wins", "count"); // 1: the constructor `Wins`
-    int losses = lua_newsymbol(L, "Losses", "count"); // 2
-    int cont = lua_newsymbol(L, "Continue", NULL); // 3
+    int wins = lua_newsymboltype(L, "Wins", "count");
+    int losses = lua_newsymboltype(L, "Losses", "count");
+    int cont = lua_newsymbol(L, "Continue"); // 1
+    lua_pushnil(L); // 2 and 3 keep the indices below
+    lua_pushnil(L);
     CHECK(wins != losses);
 
     CHECK(lua_issymbol(L, 1));
     CHECK(lua_type(L, 1) == LUA_TSYMBOL);
     CHECK(strcmp(luaL_typename(L, 1), "symbol") == 0);
-    CHECK(lua_issymbolconstructor(L, 1));
-    CHECK(!lua_issymbolconstructor(L, 3));
-    CHECK(lua_toboolean(L, 3)); // symbols are truthy
-    CHECK(strcmp(luaL_tolstring(L, 1, NULL), "symbol Wins") == 0);
-    CHECK(strcmp(luaL_tolstring(L, 3, NULL), "Continue") == 0);
-    lua_pop(L, 2);
+    CHECK(lua_toboolean(L, 1)); // symbols are truthy
+    CHECK(strcmp(luaL_tolstring(L, 1, NULL), "Continue") == 0);
+    lua_pop(L, 1);
 
     // Equality: the same declaration and raw-equal payloads
     lua_pushnumber(L, 40);
@@ -3220,14 +3219,12 @@ TEST_CASE("ApiSymbols")
     CHECK(lua_equal(L, 5, 6));
     CHECK(!lua_rawequal(L, 5, 7));
     CHECK(!lua_rawequal(L, 5, 4)); // a symbol never equals its payload
-    CHECK(!lua_rawequal(L, 5, 1)); // or its constructor
     CHECK(strcmp(luaL_tolstring(L, 5, NULL), "Wins(40)") == 0);
     lua_pop(L, 1);
 
     // An absent payload differs from a nil one
     lua_pushnil(L);
     lua_pushsymbol(L, wins, -1); // 9: Wins(nil)
-    CHECK(!lua_rawequal(L, 1, 9));
     CHECK(lua_getsymbolpayload(L, 9) == LUA_TNIL);
     CHECK(lua_getsymbolpayload(L, 1) == LUA_TNONE);
     lua_settop(L, 7);
@@ -3295,9 +3292,8 @@ TEST_CASE("ApiSymbolsGc")
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
 
-    int wins = lua_newsymbol(L, "Wins", "count");
-    int losses = lua_newsymbol(L, "Losses", "count");
-    lua_settop(L, 0);
+    int wins = lua_newsymboltype(L, "Wins", "count");
+    int losses = lua_newsymboltype(L, "Losses", "count");
 
     // The symbol is the only reference to its table
     lua_newtable(L);

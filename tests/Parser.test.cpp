@@ -10996,17 +10996,18 @@ TEST_CASE_FIXTURE(Fixture, "symbol_declarations_parse")
 
     AstStatBlock* block = parse(R"(
         symbol Continue
-        symbol Wins(count: number)
-        symbol Cats(n: number), Dogs(n: number)
+        symbol Wins(count: number) end
+        symbol Cats, Dogs
         export symbol Shared
-        symbol class Meters(value: number)
+        symbol Meters(value: number)
             function __add(a: Meters, b: Meters): Meters
                 return Meters(a.value + b.value)
             end
         end
+        symbol Ping() end
     )");
 
-    REQUIRE_EQ(block->body.size, 6);
+    REQUIRE_EQ(block->body.size, 7);
 
     AstStatClass* cont = block->body.data[0]->as<AstStatClass>();
     REQUIRE(cont);
@@ -11015,6 +11016,7 @@ TEST_CASE_FIXTURE(Fixture, "symbol_declarations_parse")
 
     AstStatClass* wins = block->body.data[1]->as<AstStatClass>();
     REQUIRE(wins);
+    CHECK(wins->symbolKind == AstSymbolKind::Class);
     REQUIRE(wins->primaryConstructor);
     CHECK_EQ(wins->primaryConstructor->args.size, 1);
 
@@ -11030,8 +11032,13 @@ TEST_CASE_FIXTURE(Fixture, "symbol_declarations_parse")
     AstStatClass* meters = block->body.data[5]->as<AstStatClass>();
     REQUIRE(meters);
     CHECK(meters->symbolKind == AstSymbolKind::Class);
-    CHECK(meters->symbolLocation);
     CHECK_EQ(meters->members.size, 1);
+
+    AstStatClass* ping = block->body.data[6]->as<AstStatClass>();
+    REQUIRE(ping);
+    CHECK(ping->symbolKind == AstSymbolKind::Class);
+    REQUIRE(ping->primaryConstructor);
+    CHECK_EQ(ping->primaryConstructor->args.size, 0);
 
     // `symbol` is only a keyword where a declaration starts
     CHECK(tryParse("local symbol = 1\nsymbol = symbol + 1\nprint(symbol)").errors.empty());
@@ -11048,14 +11055,15 @@ TEST_CASE_FIXTURE(Fixture, "symbol_declaration_errors")
         return result.errors[0].getMessage();
     };
 
-    CHECK_EQ(onlyError("symbol InProgress()"), "Did you mean 'symbol InProgress'? A symbol without a field is written without parentheses");
-    CHECK(onlyError("symbol Point(x: number, y: number)").find("A symbol holds at most one field") == 0);
-    CHECK(onlyError("symbol class Point(x: number)\n    y: number\nend").find("A symbol holds at most one field") == 0);
-    CHECK(onlyError("symbol class Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Symbol classes can't define '__eq'") == 0);
-    CHECK(onlyError("symbol Wins(n: number) implements Thing").find("Only a symbol class can implement traits") == 0);
+    CHECK(onlyError("symbol Point(x: number, y: number) end").find("A symbol holds at most one field") == 0);
+    CHECK(onlyError("symbol Point(x: number)\n    y: number\nend").find("A symbol holds at most one field") == 0);
+    CHECK(onlyError("symbol Weird(x: number)\n    function __eq(a, b) return true end\nend").find("Symbol classes can't define '__eq'") == 0);
+    CHECK(onlyError("symbol Wins implements Thing").find("Only a symbol class can implement traits") == 0);
+    CHECK(onlyError("symbol Cats, Dogs(n: number)").find("A symbol class can't be part of a comma list") == 0);
+    CHECK_EQ(onlyError("symbol class Meters(value: number) end"), "Remove 'class': 'symbol Name(...) ... end' declares a symbol class");
 
     // Static members and restated parameters aren't fields
-    CHECK(tryParse("symbol class Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
+    CHECK(tryParse("symbol Meters(value: number)\n    value: number\n    static unit = \"m\"\nend").errors.empty());
 }
 
 TEST_CASE_FIXTURE(Fixture, "symbol_stray_end_recovery")
@@ -11068,12 +11076,12 @@ TEST_CASE_FIXTURE(Fixture, "symbol_stray_end_recovery")
     CHECK_EQ(sameLine.errors[0].getLocation(), Location({0, 12}, {0, 15}));
 
     // The functions were meant to be its methods
-    ParseResult functions = tryParse(R"(symbol Name(x: number)
+    ParseResult functions = tryParse(R"(symbol Name
     function foo(self) end
 end)");
     REQUIRE_EQ(functions.errors.size(), 1);
-    CHECK_EQ(functions.errors[0].getMessage(), "Put the 'class' keyword here to make 'Name' a symbol class with its own body and functions");
-    CHECK_EQ(functions.errors[0].getLocation(), Location({0, 6}, {0, 7}));
+    CHECK_EQ(functions.errors[0].getMessage(), "Put '()' here to make 'Name' a symbol class with its own body and functions");
+    CHECK_EQ(functions.errors[0].getLocation(), Location({0, 11}, {0, 11}));
 
     // An `end` that isn't after a bodyless symbol keeps the usual error
     ParseResult other = tryParse("symbol Name\nlocal x = 1\nend");
@@ -11085,7 +11093,7 @@ TEST_CASE_FIXTURE(Fixture, "symbol_class_trait_arguments_are_refused")
 {
     ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuSymbols, true}};
 
-    ParseResult result = tryParse("trait Tagged(tag: string)\nend\nsymbol class Meters(value: number) implements Tagged(\"m\")\nend");
+    ParseResult result = tryParse("trait Tagged(tag: string)\nend\nsymbol Meters(value: number) implements Tagged(\"m\")\nend");
     REQUIRE_EQ(result.errors.size(), 1);
     CHECK(result.errors[0].getMessage().find("Symbol classes can't pass trait arguments") == 0);
 }
@@ -11094,7 +11102,7 @@ TEST_CASE_FIXTURE(Fixture, "symbols_need_their_flag")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, false}};
 
-    ParseResult result = tryParse("symbol Wins(count: number)");
+    ParseResult result = tryParse("symbol Wins(count: number) end");
     REQUIRE_EQ(result.errors.size(), 1);
     CHECK(result.errors[0].getMessage().find("DebugLuwuSymbols") != std::string::npos);
 }

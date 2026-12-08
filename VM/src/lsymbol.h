@@ -44,8 +44,7 @@ LUAI_FUNC void luaY_setsymbol(lua_State* L, TValue* out, int id, const TValue* p
 // Writes the payload of `sym` to `out` and returns 1, or returns 0 when it has none.
 LUAI_FUNC int luaY_getpayload(const TValue* sym, TValue* out);
 
-// What a call on the symbol `func` runs: the constructor of a symbol with a field when `func` is its constructor
-// (`Wins`), and `__call` otherwise. Raises for a symbol without a field.
+// What a call on the symbol `func` runs: its symbol class's `__call`. Raises for a bodyless symbol.
 LUAI_FUNC const TValue* luaY_gettmcall(lua_State* L, const TValue* func);
 
 // NEWOBJECT for a symbol class: writes the symbol its FIELDS or DEFAULT `form` builds from the `aux` values above
@@ -57,12 +56,12 @@ LUAI_FUNC void luaY_newclasssymbol(lua_State* L, struct LuauClass* classdef, Stk
 // Raises for any other key, and for a private member `accessor` can't read.
 LUAI_FUNC void luaY_index(lua_State* L, const TValue* sym, const TValue* key, StkId val, const Closure* accessor);
 
-// Whether `type` names a kind of symbol: a symbol class, or a bodyless symbol's declaration value (`Wins`, `Continue`)
-LUAI_FUNC bool luaY_istype(const TValue* type);
-// `class.isinstance(value, type)` for a symbol `type` (luaY_istype). `Wins` matches the values built with a payload and
-// `Continue` matches itself.
+// Whether `type` names a kind of symbol: a symbol class, or a bodyless symbol (`Continue`), which is its one value
+LUAI_FUNC bool luaY_istype(global_State* g, const TValue* type);
+// `class.isinstance(value, type)` for a symbol `type` (luaY_istype). A bodyless symbol matches itself.
 LUAI_FUNC bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type);
-// `class.of(sym)`: pushes the symbol class, or the declaration value of a bodyless symbol
+// `class.of(sym)`: pushes the symbol class, the bodyless symbol itself, or nil for a symbol an embedder declared with a
+// field and no class (lua_newsymboltype)
 LUAI_FUNC void luaY_pushdeclaration(lua_State* L, const TValue* sym);
 
 // Two symbols are equal when they come from the same declaration and their payloads are raw-equal

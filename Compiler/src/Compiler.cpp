@@ -5936,9 +5936,7 @@ struct Compiler
         // Luwu Symbols (rfcs/symbols.md): a bodyless symbol is a constant the loader registers, so there's no class to build
         if (decl->symbolKind == AstSymbolKind::Bodyless)
         {
-            const AstClassPrimaryConstructor* ctor = decl->primaryConstructor;
-            AstName field = ctor && ctor->args.size > 0 ? ctor->args.data[0]->name : AstName();
-            int32_t cid = bytecode.addConstantSymbol(sref(decl->name->name), field.value ? sref(field) : BytecodeBuilder::StringRef{"", 0});
+            int32_t cid = bytecode.addConstantSymbol(sref(decl->name->name));
             checkConstant(cid, decl->name->location);
             emitLoadK(dest, cid);
             classLocalFinalized[*classLocal] = true;

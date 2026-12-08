@@ -711,14 +711,12 @@ void luaL_pushresultsize(luaL_Strbuf* B, size_t size)
 // }======================================================
 
 // Luwu Symbols (rfcs/symbols.md): the constructor call, `Wins(40)`, or the bare name of a symbol without a field,
-// `Continue`. The constructor `Wins` itself shows as its declaration, `symbol Wins`.
+// `Continue`
 static void pushsymbolstring(lua_State* L, int idx)
 {
     idx = lua_absindex(L, idx);
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
-    if (lua_issymbolconstructor(L, idx))
-        luaL_addstring(&b, "symbol ");
     luaL_addstring(&b, lua_getsymbolname(L, idx));
 
     if (lua_getsymbolpayload(L, idx) != LUA_TNONE)
