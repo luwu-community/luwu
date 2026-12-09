@@ -857,7 +857,7 @@ std::optional<std::string> fixedElementContainerName(TypeArena* arena, const Sco
     return std::nullopt;
 }
 
-std::optional<std::string> builtinEnumPlural(const Scope* scope, TypeId ty)
+std::optional<BuiltinVariant> builtinVariant(const Scope* scope, TypeId ty)
 {
     const ExternType* object = get<ExternType>(follow(ty));
     if (!object)
@@ -868,14 +868,26 @@ std::optional<std::string> builtinEnumPlural(const Scope* scope, TypeId ty)
     while (globalScope->parent)
         globalScope = globalScope->parent.get();
 
-    const std::pair<const char*, const char*> variants[] = {{"Some", "options"}, {"Ok", "results"}, {"Err", "results"}};
-    for (const auto& [name, plural] : variants)
+    for (const char* name : {"Some", "Ok", "Err"})
     {
         std::optional<TypeFun> declared = globalScope->lookupType(name);
-        if (declared && follow(declared->type) == objectTemplate)
-            return std::string(plural);
+        if (!declared || follow(declared->type) != objectTemplate)
+            continue;
+
+        std::optional<TypeId> value;
+        if (object->instantiatedTypeParams.size() == 1)
+            value = object->instantiatedTypeParams[0];
+        return BuiltinVariant{name, value};
     }
     return std::nullopt;
+}
+
+std::optional<std::string> builtinEnumPlural(const Scope* scope, TypeId ty)
+{
+    std::optional<BuiltinVariant> variant = builtinVariant(scope, ty);
+    if (!variant)
+        return std::nullopt;
+    return std::string(variant->name == std::string_view("Some") ? "options" : "results");
 }
 
 // Luwu bundles: the position a literal number names, or nullopt for anything else
