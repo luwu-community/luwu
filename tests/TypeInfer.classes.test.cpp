@@ -8239,13 +8239,18 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "disabled_collections_library_names_its_flags
     CheckResult result = check(R"(
         --!strict
         local list = collections.Vec()
+        local typed: collections.Vec<number>? = nil
     )");
 
-    LUAU_REQUIRE_ERROR_COUNT(1, result);
-    const UnknownSymbol* error = get<UnknownSymbol>(result.errors[0]);
-    REQUIRE(error);
-    CHECK_EQ(error->disabledFlags, std::vector<std::string>{"DebugLuwuBuiltinClasses"});
-    CHECK(toString(result.errors[0]).find("'collections' is currently disabled") != std::string::npos);
+    // the library as a value, then as the prefix of a type
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    for (const TypeError& typeError : result.errors)
+    {
+        const UnknownSymbol* error = get<UnknownSymbol>(typeError);
+        REQUIRE(error);
+        CHECK_EQ(error->disabledFlags, std::vector<std::string>{"DebugLuwuBuiltinClasses"});
+        CHECK(toString(typeError).find("'collections' is currently disabled") != std::string::npos);
+    }
 }
 
 // Luwu collections: `at` raises for a position out of range, so it gives the element type, and `get` gives nil there
