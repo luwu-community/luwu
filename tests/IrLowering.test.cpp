@@ -9158,6 +9158,89 @@ TEST_CASE("ClassLoweringsReserveScratchRegistersBeforeRejoiningBranches")
     }
 }
 
+// Luwu Classes (rfcs/classes): CLASS_ISINSTANCE branches past its class comparison when the value isn't an object. An
+// operand evicted by an earlier call has to be restored before that branch. Restored after it, the operand is loaded on
+// the object path alone, while the allocator counts it as loaded on both, so a later use of the class pointer reads a
+// stale register.
+TEST_CASE("ClassIsinstanceRestoresOperandsBeforeItsTagBranch")
+{
+    using namespace Luau::CodeGen;
+
+    if (!Luau::CodeGen::isSupported())
+        return;
+
+    const std::regex branchToLabel(R"(^\s+(b\.\w+|j\w+)\s.*(\.L\d+)\s*$)");
+    // a reload from the VM registers or a spill slot: a64 `ldr x15,[x25]` or `ldr w13,[sp,#80]`, x64
+    // `mov rcx,qword ptr [r14+010h]` or `mov eax,dword ptr [rsp+050h]`
+    const std::regex restore(R"(^\s+(ldr\s+[wx]\d+,\[(x25|sp)\b|mov\s+\w+,\w+ ptr \[(r14|rsp)\b))");
+
+    for (AssemblyOptions::Target target : {AssemblyOptions::A64, AssemblyOptions::X64_SystemV})
+    {
+        CAPTURE(int(target));
+
+        HostIrHooks hooks;
+        IrBuilder build(hooks);
+
+        IrOp entry = build.block(IrBlockKind::Internal);
+        build.beginBlock(entry);
+
+        IrOp tag = build.inst(IrCmd::LOAD_TAG, build.vmReg(0));
+        IrOp ptr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(0));
+        IrOp cls = build.inst(IrCmd::LOAD_POINTER, build.vmReg(1));
+        // the call evicts every live register, the operands of CLASS_ISINSTANCE included
+        IrOp table = build.inst(IrCmd::NEW_TABLE, build.constUint(0), build.constUint(0));
+        build.inst(IrCmd::STORE_POINTER, build.vmReg(2), table);
+        build.inst(IrCmd::STORE_TAG, build.vmReg(2), build.constTag(LUA_TTABLE));
+        build.inst(IrCmd::STORE_INT, build.vmReg(3), build.inst(IrCmd::CLASS_ISINSTANCE, tag, ptr, cls));
+        // the class pointer is used again after the check
+        build.inst(IrCmd::STORE_POINTER, build.vmReg(4), cls);
+        build.inst(IrCmd::RETURN, build.vmReg(2), build.constInt(3));
+
+        updateUseCounts(build.function);
+
+        AssemblyOptions options;
+        options.target = target;
+        options.outputBinary = false;
+        options.includeAssembly = true;
+        options.includeIr = true;
+        options.includeRegSpills = true;
+        options.includeIrPrefix = IncludeIrPrefix::No;
+        options.includeUseInfo = IncludeUseInfo::No;
+        options.includeCfgInfo = IncludeCfgInfo::No;
+        options.includeRegFlowInfo = IncludeRegFlowInfo::No;
+
+        std::string text = getAssemblyFromIr(build, options);
+        INFO(text);
+
+        size_t start = text.find(getCmdName(IrCmd::CLASS_ISINSTANCE));
+        REQUIRE(start != std::string::npos);
+        size_t end = text.find("STORE_POINTER", start);
+        REQUIRE(end != std::string::npos);
+
+        std::vector<std::string> lines;
+        std::istringstream segment(text.substr(start, end - start));
+        for (std::string line; std::getline(segment, line);)
+            lines.push_back(line);
+
+        bool branched = false;
+        int restoresBefore = 0;
+
+        for (const std::string& line : lines)
+        {
+            if (std::regex_match(line, branchToLabel))
+                branched = true;
+            else if (std::regex_search(line, restore) && !branched)
+                restoresBefore++;
+            else if (std::regex_search(line, restore))
+                FAIL_CHECK("restore after the tag branch: " << line);
+        }
+
+        CHECK(branched);
+        // the value and the class pointer
+        CHECK(restoresBefore >= 2);
+    }
+}
+
 TEST_CASE_FIXTURE(LoweringFixture, "ReassignedLocalOfOtherTypeIsNotRefined")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
