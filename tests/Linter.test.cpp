@@ -5456,6 +5456,30 @@ return f
     CHECK_EQ(warnings[4], "Consider 'path:startswith(\"./\")' instead of a manual prefix check");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuaStringHelperSearchesInAssert")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};
+
+    std::vector<std::string> warnings = luaStringHelpers(lint(R"(
+local function f(path: string)
+    assert(string.find(tostring(path), "plain message", 1, true), "should keep its message")
+    assert(not path:find("/", 1, true))
+    local at = assert(path:find(".", 1, true), "should have an extension")
+    return at
+end
+
+return f
+)"));
+
+    // `at` reads the position the assert passes on
+    REQUIRE_EQ(warnings.size(), 2);
+    CHECK_EQ(
+        warnings[0],
+        "Consider 'tostring(path):contains(\"plain message\")' for a substring check instead of 'string.find' with plain matching"
+    );
+    CHECK_EQ(warnings[1], "Consider 'not path:contains(\"/\")' for a substring check instead of 'path:find' with plain matching");
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuaStringHelperTrimAndReplace")
 {
     ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};

@@ -9049,6 +9049,17 @@ private:
         return true;
     }
 
+    // `assert(s:find(x, 1, true), "message")` as a statement only reads whether the search found something. An assert
+    // whose result is used passes the search's position on.
+    bool visit(AstStatExpr* node) override
+    {
+        AstExprCall* call = node->expr->as<AstExprCall>();
+        AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
+        if (callee && callee->name == "assert" && call->args.size > 0)
+            checkCondition(call->args.data[0]);
+        return true;
+    }
+
     bool visit(AstStatLocalFunction* node) override
     {
         checkHelperDefinition(node->name->name, node->name->location, node->func);
