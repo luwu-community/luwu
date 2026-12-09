@@ -276,6 +276,10 @@ std::string getBundleDefinitionSource();
 bool integerLibraryEnabled();
 // Luwu Integers (rfcs/integers.md): the `integer` library's declarations, a definition file of its own
 std::string getIntegerDefinitionSource();
+
+// Luwu runtime types library: `declare types` and its types (`types.PrimitiveType`, `types.Diagnostic`, ...), loaded into
+// a scope of their own whose types are imported under `types`
+std::string getTypesLibraryDefinitionSource();
 std::string getTypeFunctionDefinitionSource();
 
 void addGlobalBinding(GlobalTypes& globals, const std::string& name, TypeId ty, const std::string& packageName);
