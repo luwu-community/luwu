@@ -9,6 +9,8 @@ namespace CodeGen
 {
 
 bool forgLoopTableIter(lua_State* L, LuaTable* h, int index, TValue* ra);
+// Luwu Symbols (rfcs/symbols.md): luaC_barriersymbol for a symbol native code holds as its parts
+void barrierSymbol(lua_State* L, uint64_t value, int extra, int tag);
 bool forgLoopNodeIter(lua_State* L, LuaTable* h, int index, TValue* ra);
 int forgLoopNonTableFallback(lua_State* L, int insnA, int aux);
 bool forgLoopNonTableFallback_DEPRECATED(lua_State* L, int insnA, int aux);

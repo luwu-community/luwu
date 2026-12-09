@@ -57,7 +57,7 @@ static LuauBytecodeType getType(
     const DenseHashMap<AstName, uint8_t>& userdataTypes,
     BytecodeBuilder& bytecode,
     DenseHashSet<AstName>& seenAliases,
-    const DenseHashSet<AstName>& classNames,
+    const DenseHashMap<AstName, LuauBytecodeType>& nominalTypes,
     const DenseHashSet<AstName>& classGenerics
 )
 {
@@ -76,7 +76,7 @@ static LuauBytecodeType getType(
             else
             {
                 seenAliases.insert(ref->name);
-                return getType((*alias)->type, (*alias)->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics);
+                return getType((*alias)->type, (*alias)->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
             }
         }
 
@@ -95,9 +95,9 @@ static LuauBytecodeType getType(
         // Luwu Classes (rfcs/classes): a type annotation naming a declared class (`x: Account`)
         // refers to an instance of that class, i.e. an object, not host userdata. The LBC_TYPE_USERDATA
         // guess below would make native codegen guard entry arguments against LUA_TUSERDATA, which every
-        // real object fails.
-        if (classNames.contains(ref->name))
-            return LBC_TYPE_OBJECT;
+        // real object fails. Luwu Symbols (rfcs/symbols.md): a symbol is `any`, since no bytecode type tags it.
+        if (const LuauBytecodeType* nominal = nominalTypes.find(ref->name))
+            return *nominal;
 
         if (const uint8_t* userdataIndex = userdataTypes.find(ref->name))
         {
@@ -123,7 +123,7 @@ static LuauBytecodeType getType(
 
         for (AstType* ty : un->types)
         {
-            LuauBytecodeType et = getType(ty, generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics);
+            LuauBytecodeType et = getType(ty, generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
 
             if (et == LBC_TYPE_NIL)
             {
@@ -152,7 +152,7 @@ static LuauBytecodeType getType(
     }
     else if (const AstTypeGroup* group = ty->as<AstTypeGroup>())
     {
-        return getType(group->type, generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics);
+        return getType(group->type, generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
     }
     else if (const AstTypeOptional* optional = ty->as<AstTypeOptional>())
     {
@@ -177,7 +177,7 @@ static std::string getFunctionType(
     const DenseHashMap<AstName, uint8_t>& userdataTypes,
     BytecodeBuilder& bytecode,
     bool isClassMethod,
-    const DenseHashSet<AstName>& classNames,
+    const DenseHashMap<AstName, LuauBytecodeType>& nominalTypes,
     const DenseHashSet<AstName>& classGenerics
 )
 {
@@ -209,7 +209,7 @@ static std::string getFunctionType(
         {
             DenseHashSet<AstName> seenAliases{AstName()};
             ty = arg->annotation
-                     ? getType(arg->annotation, func->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics)
+                     ? getType(arg->annotation, func->generics, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics)
                      : LBC_TYPE_ANY;
         }
 
@@ -278,6 +278,9 @@ struct TypeMapVisitor : AstVisitor
     // direct constructor call (`Account(...)`) resolves to an object, not the LBC_TYPE_USERDATA guess
     // used for unrecognized type names. Filled by declareClasses before the walk.
     DenseHashSet<AstName> classNames{AstName()};
+    // The bytecode type an annotation naming a class or symbol gets: `object`, or `any` for a symbol (Luwu Symbols,
+    // rfcs/symbols.md)
+    DenseHashMap<AstName, LuauBytecodeType> nominalTypes{AstName()};
     // Generic type parameters of the class whose body is being visited (see visit(AstStatClass)); getType
     // treats them like a function's own generics.
     DenseHashSet<AstName> classGenerics{AstName()};
@@ -377,7 +380,7 @@ struct TypeMapVisitor : AstVisitor
         resolvedExprs[expr] = ty;
 
         DenseHashSet<AstName> seenAliases{AstName()};
-        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics);
+        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
         exprTypes[expr] = bty;
         return bty;
     }
@@ -389,7 +392,7 @@ struct TypeMapVisitor : AstVisitor
         resolvedLocals[local] = ty;
 
         DenseHashSet<AstName> seenAliases{AstName()};
-        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, classNames, classGenerics);
+        LuauBytecodeType bty = getType(ty, {}, typeAliases, hostVectorType, userdataTypes, bytecode, seenAliases, nominalTypes, classGenerics);
 
         if (bty != LBC_TYPE_ANY)
             localTypes[local] = bty;
@@ -498,7 +501,7 @@ struct TypeMapVisitor : AstVisitor
 
     bool visit(AstExprFunction* node) override
     {
-        std::string type = getFunctionType(node, typeAliases, hostVectorType, userdataTypes, bytecode, classMethods.contains(node), classNames, classGenerics);
+        std::string type = getFunctionType(node, typeAliases, hostVectorType, userdataTypes, bytecode, classMethods.contains(node), nominalTypes, classGenerics);
 
         if (!type.empty())
             functionTypes[node] = std::move(type);
@@ -518,9 +521,19 @@ struct TypeMapVisitor : AstVisitor
             if (!decl || !decl->name)
                 continue;
 
+            // Luwu Symbols (rfcs/symbols.md): a bodyless symbol's local holds a symbol, not a class
+            nominalTypes[decl->name->name] = decl->symbolKind == AstSymbolKind::None ? LBC_TYPE_OBJECT : LBC_TYPE_ANY;
+            if (decl->symbolKind == AstSymbolKind::Bodyless)
+                continue;
+
             // The class value itself (the module-scoped `ClassName` local) is a `class`; typing it lets
             // static-member access (`ClassName.method`) take the class fast path in native codegen.
             localTypes[decl->name] = LBC_TYPE_CLASS;
+
+            // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols, not objects
+            if (decl->symbolKind != AstSymbolKind::None)
+                continue;
+
             classNames.insert(decl->name->name);
             classDecls[decl->name->name] = decl;
         }
@@ -572,11 +585,12 @@ struct TypeMapVisitor : AstVisitor
         // types the leading `self` param as an object. See getFunctionType.
         for (const AstClassMember& member : node->members)
         {
-            if (const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member))
-            {
-                if (method->function->args.size > 0 && method->function->args.data[0]->name == "self")
-                    classMethods.insert(method->function);
-            }
+            const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member);
+
+            // Luwu Symbols (rfcs/symbols.md): a symbol class's `self` is a symbol
+            bool objectSelf = method && node->symbolKind == AstSymbolKind::None;
+            if (objectSelf && method->function->args.size > 0 && method->function->args.data[0]->name == "self")
+                classMethods.insert(method->function);
         }
 
         // Descend here rather than returning true, so the class's generics are in scope for exactly its
