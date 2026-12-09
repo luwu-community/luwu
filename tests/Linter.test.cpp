@@ -4065,6 +4065,29 @@ return two(), t, u, v, a, b, c
     CHECK_EQ(found[5].location.begin.line, 19);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedValuesSkipsAssertWithMessage")
+{
+    // `assert(string.find(...), message)` checks that the call found something
+    LintResult result = lint(R"(
+local function check(s: string, message: string, code: number)
+    assert(string.find(s, ","), "no comma")
+    assert(string.find(s, ","), `no comma in {s}`)
+    assert(string.find(s, ","), message)
+    assert(string.find(s, ","), code)
+end
+return check
+)");
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : result.warnings)
+        if (warning.code == LintWarning::Code_DiscardedValues)
+            found.push_back(warning);
+
+    // only the assert whose second argument isn't a message
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].location.begin.line, 5);
+}
+
 // Luwu: `and` and `or` give one value, so a call on the right of one keeps only its first where the last value of a list would
 // keep them all
 TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedValuesReportsCallsOnTheRightOfAndOr")

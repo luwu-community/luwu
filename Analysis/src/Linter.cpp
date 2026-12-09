@@ -7793,9 +7793,25 @@ private:
         return true;
     }
 
+    // `assert(string.find(s, x), "message")` tests the call's first value on purpose
+    bool assertsWithMessage(AstExprCall* call)
+    {
+        AstExprGlobal* callee = call->func->as<AstExprGlobal>();
+        if (!callee || callee->name != "assert" || call->args.size < 2)
+            return false;
+
+        AstExpr* message = call->args.data[1];
+        if (message->is<AstExprConstantString>() || message->is<AstExprInterpString>())
+            return true;
+
+        std::optional<TypeId> messageType = context->getType(message);
+        return messageType && isString(*messageType);
+    }
+
     bool visit(AstExprCall* node) override
     {
-        checkList(node->args, kEveryValue);
+        if (!assertsWithMessage(node))
+            checkList(node->args, kEveryValue);
         return true;
     }
 
