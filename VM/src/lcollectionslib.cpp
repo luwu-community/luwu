@@ -12,6 +12,7 @@
 #include "linteger.h"
 #include "lobject.h"
 #include "lstate.h"
+#include "lsymbol.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "ltm.h"
@@ -318,10 +319,12 @@ static BuiltinEnum enumof(lua_State* L, const TValue* value)
 {
     if (ttissymnone(value))
         return ENUM_OPTION;
-    if (!ttisobject(value))
+
+    // Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` may be a symbol
+    const LuauClass* classdef = luaY_instanceclass(L->global, value);
+    if (!classdef)
         return NOT_AN_ENUM;
 
-    const LuauClass* classdef = objectvalue(value)->lclass;
     if (classdef == builtinclass(L, LUWU_BUILTIN_SOME))
         return ENUM_OPTION;
     if (classdef == builtinclass(L, LUWU_BUILTIN_OK) || classdef == builtinclass(L, LUWU_BUILTIN_ERR))
@@ -561,6 +564,13 @@ void luaR_addvaluetype(luaL_Strbuf* b, const TValue* value)
     {
         char name[128];
         snprintf(name, sizeof(name), "'%s' object", getstr(objectvalue(value)->lclass->name));
+        luaR_addarticle(b, name);
+    }
+    // Luwu Symbols (rfcs/symbols.md): "an 'Ok' symbol"
+    else if (ttissymbol(value))
+    {
+        char name[128];
+        snprintf(name, sizeof(name), "'%s' symbol", getstr(luaY_info(b->L->global, symbolid(value))->name));
         luaR_addarticle(b, name);
     }
     else
@@ -1112,6 +1122,8 @@ static const char* omkeyproblem(const TValue* key)
         return "key can't be NaN";
     if (ttisvector(key) && luai_vecisnan(vvalue(key)))
         return "key can't be a vector with a NaN component";
+    if (ttissymbol(key) && luaY_hasnan(key))
+        return "key can't be a symbol whose payload is NaN";
     return NULL;
 }
 
@@ -1667,8 +1679,7 @@ static LuauStorage* setstoragetyped(lua_State* L, LuauObject* container, LuauSto
     elementtypeof(L, storage, &type);
     if (builtinclass(L, LUWU_BUILTIN_SOME))
     {
-        LuauObject* some = luaR_newpayload(L, LUWU_BUILTIN_SOME, &type);
-        setobjectvalue(L, &type, some);
+        luaR_setpayload(L, &type, LUWU_BUILTIN_SOME, &type);
     }
     setfield(L, container, kTypeMember, &type);
     return storage;
@@ -4126,7 +4137,7 @@ static int containerunpack(lua_State* L, LuauObject* container)
 }
 
 // `v:dedupe()`: removes every entry equal to an earlier one and keeps the order of the rest. Entries compare as table
-// keys do, without `__eq`, so every NaN and every vector with a NaN component stays.
+// keys do, without `__eq`, so every NaN, every vector with a NaN component and every symbol with a NaN payload stays.
 static int containerdedupe(lua_State* L, LuauObject* container)
 {
     uint32_t count = countof(container);
@@ -4141,7 +4152,8 @@ static int containerdedupe(lua_State* L, LuauObject* container)
         TValue entry;
         luaR_storageread(storage, offset, &entry);
         bool isnan = (ttisnumber(&entry) && luai_numisnan(nvalue(&entry))) || (ttisvector(&entry) && luai_vecisnan(vvalue(&entry)));
-        if (!isnan)
+        bool unequal = isnan || (ttissymbol(&entry) && luaY_hasnan(&entry));
+        if (!unequal)
         {
             luaA_pushvalue(L, &entry);
             lua_pushvalue(L, -1);

@@ -10716,6 +10716,62 @@ private:
     }
 };
 
+// Luwu Symbols (rfcs/symbols.md): a class member indented under a bodyless symbol declared in the class body, which reads
+// as the symbol's own when only a symbol class (`symbol Name() ... end`) has a body
+class LintMisleadingIndentation : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintMisleadingIndentation pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    bool visit(AstStatClass* node) override
+    {
+        // every member's start, in source order
+        std::vector<Position> starts;
+        for (const AstClassMember& member : node->members)
+        {
+            // a member starts at its access specifier, when it has one
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
+                starts.push_back(prop->qualifierLocation ? prop->qualifierLocation->begin : prop->nameLocation.begin);
+            else if (const AstClassMethod* method = member.get_if<AstClassMethod>())
+                starts.push_back(method->qualifierLocation ? method->qualifierLocation->begin : method->keywordLocation.begin);
+        }
+        for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
+            starts.push_back(nested.location().begin);
+
+        std::sort(starts.begin(), starts.end());
+
+        for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
+        {
+            const AstStatClass* symbol = nested.classDecl;
+            if (!symbol || symbol->symbolKind != AstSymbolKind::Bodyless)
+                continue;
+
+            auto next = std::upper_bound(starts.begin(), starts.end(), symbol->location.end);
+            bool indentedUnder = next != starts.end() && next->line > symbol->location.end.line &&
+                                 next->column > symbol->keywordLocation.begin.column;
+            if (indentedUnder)
+                emitWarning(
+                    *context,
+                    LintWarning::Code_MisleadingIndentation,
+                    symbol->name->location,
+                    "Did you mean to make '%s' a symbol class?",
+                    symbol->declaredName()
+                );
+        }
+
+        return true;
+    }
+};
+
 class LintLuwuOnlyApi : AstVisitor
 {
 public:
@@ -13641,6 +13697,9 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_StringOperations))
         LintStringOperations::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_MisleadingIndentation))
+        LintMisleadingIndentation::process(context);
 
     if (context.warningEnabled(LintWarning::Code_LuaIntegerUse))
         LintLuaIntegerUse::process(context);
