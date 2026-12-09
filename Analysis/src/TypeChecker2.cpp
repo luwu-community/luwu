@@ -3133,6 +3133,15 @@ void TypeChecker2::visit(AstStatClass* stat)
 
     visitGenerics(stat->generics, stat->genericPacks);
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member types, classes and traits declared in the body
+    for (const AstClassNestedDeclaration& nested : stat->nestedDeclarations)
+    {
+        if (nested.typeAlias)
+            visit(nested.typeAlias);
+        else if (nested.classDecl)
+            visit(nested.classDecl);
+    }
+
     // Luwu Classes (rfcs/classes): a primary constructor's parameters are checked like default
     // function arguments -- annotation resolved, default checked against it.
     if (const AstClassPrimaryConstructor* primaryConstructor = stat->primaryConstructor)
@@ -4758,7 +4767,14 @@ void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string&
             // a class's functions are its only read-only members; its fields are always read-write,
             // even `const` ones (see ConstraintGenerator)
             if (found->isPrivate && !isInsideClassDeclaration(cls, module->name, location))
-                reportError(PrivatePropertyAccess{tableTy, prop, found->isReadOnly(), cls->name}, location);
+            {
+                PrivatePropertyAccess error{tableTy, prop, found->isReadOnly(), cls->name};
+                // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a read-only member too
+                const char* kind = found->readTy ? luwuNominalKind(*found->readTy) : nullptr;
+                if (kind && (strcmp(kind, "class") == 0 || strcmp(kind, "trait") == 0))
+                    error.nestedKind = kind;
+                reportError(std::move(error), location);
+            }
             return;
         }
 
@@ -6914,7 +6930,11 @@ void TypeChecker2::visit(AstTypeReference* ty)
         return;
     }
 
-    for (const AstTypeOrPack& param : ty->parameters)
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `Response<T>.Success` passes `T` to `Success` too
+    std::vector<AstTypeOrPack> qualifiedParameters;
+    AstArray<AstTypeOrPack> parameters = ty->allParameters(qualifiedParameters);
+
+    for (const AstTypeOrPack& param : parameters)
     {
         if (param.type)
             visit(param.type);
@@ -6922,7 +6942,7 @@ void TypeChecker2::visit(AstTypeReference* ty)
             visit(param.typePack);
     }
 
-    std::optional<TypeFun> alias = (ty->prefix) ? scope->lookupImportedType(ty->prefix->value, ty->name.value) : scope->lookupType(ty->name.value);
+    std::optional<TypeFun> alias = (ty->prefix) ? scope->lookupImportedType(ty->prefixKey(), ty->name.value) : scope->lookupType(ty->name.value);
 
     if (alias.has_value())
     {
@@ -6933,7 +6953,7 @@ void TypeChecker2::visit(AstTypeReference* ty)
         size_t extraTypes = 0;
         size_t packsProvided = 0;
 
-        for (const AstTypeOrPack& p : ty->parameters)
+        for (const AstTypeOrPack& p : parameters)
         {
             if (p.type)
             {
@@ -7001,14 +7021,16 @@ void TypeChecker2::visit(AstTypeReference* ty)
         }
 
         // If the type parameter list is explicitly provided, allow an empty type pack to satisfy the expected pack count.
-        if (extraTypes == 0 && packsProvided + 1 == packsRequired && ty->hasParameterList)
+        if (extraTypes == 0 && packsProvided + 1 == packsRequired && ty->hasAnyParameterList())
             packsProvided += 1;
 
         if (typesProvided != typesRequired || packsProvided != packsRequired)
         {
+            // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type is named with its outer types
+            std::string name = ty->qualifiers.size > 0 ? ty->prefixKey() + "." + ty->name.value : ty->name.value;
             reportError(
                 IncorrectGenericParameterCount{
-                    /* name */ ty->name.value,
+                    /* name */ std::move(name),
                     /* typeFun */ *alias,
                     /* actualParameters */ typesProvided,
                     /* actualPackParameters */ packsProvided,
@@ -7042,6 +7064,10 @@ void TypeChecker2::visit(AstTypeTable* table)
 
     for (const AstTableProp& prop : table->props)
         visit(prop.type);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Slot = T` entries
+    for (AstStatTypeAlias* declaration : table->declarations)
+        visit(declaration);
 
     if (table->indexer)
     {
