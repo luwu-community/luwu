@@ -363,6 +363,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_NODE_NO_NEXT:
     case IrCmd::CHECK_NODE_VALUE:
     case IrCmd::CHECK_OBJECT_CLASS:
+    case IrCmd::CHECK_SYMBOL_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::STORE_STORAGE_INT:

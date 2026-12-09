@@ -1996,6 +1996,16 @@ struct AstClassTraitRef
     Location argsLocation;
 };
 
+// Luwu Symbols (rfcs/symbols.md): which kind of symbol a class declaration declares, if any
+enum class AstSymbolKind
+{
+    None,
+    // `symbol Continue`: no body, no `end`, and no class at runtime
+    Bodyless,
+    // `symbol Meters(value: number) ... end`: a class whose values are symbols
+    Class,
+};
+
 class AstStatClass;
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a type, class or trait declared in a class or trait body. One
@@ -2074,6 +2084,11 @@ public:
     std::optional<Location> openLocation = std::nullopt;
     std::optional<Location> extendsLocation = std::nullopt;
     AstExpr* extendsBase = nullptr;
+    // Luwu Symbols (rfcs/symbols.md): a symbol or symbol class, whose `keywordLocation` is its `symbol`
+    AstSymbolKind symbolKind = AstSymbolKind::None;
+    // Luwu Symbols (rfcs/symbols.md): this bodyless symbol follows the previous one after a comma
+    // (`symbol Cats(n), Dogs(n)` is two declarations)
+    bool continuesSymbolList = false;
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
     // declaration order
