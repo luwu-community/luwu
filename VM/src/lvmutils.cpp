@@ -7,6 +7,7 @@
 
 #include "lstate.h"
 #include "lsymbol.h"
+#include "lbytecode.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lvector.h"
@@ -215,10 +216,40 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
 
 void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
 {
+    // Luwu Symbols (rfcs/symbols.md): `.0` and the first position read a symbol's field, privacy included
+    if (ttissymbol(t))
+    {
+        const LuwuSymbolInfo* info = luaY_info(L->global, symbolid(t));
+        if ((position == 0 || position == LBC_POSITION_ZERO) && info->field)
+        {
+            TValue key;
+            setsvalue(L, &key, info->field);
+            luaY_index(L, t, &key, val, isLua(L->ci) ? clvalue(L->ci->func) : nullptr);
+            return;
+        }
+
+        if (!info->field)
+            luaG_runerror(L, "Symbol '%s' has no positions: it has no field", getstr(info->name));
+
+        luaG_runerror(L, "Symbol '%s' has no position %d; read its field with '.0' or '.1'", getstr(info->name), position + 1);
+    }
+
+    if (position == LBC_POSITION_ZERO)
+        luaG_runerror(L, "Can't read '.0' of a %s; only a symbol has a '.0'", luaT_objtypename(L, t));
+
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
     {
         LuauObject* inst = objectvalue(t);
         LuauClass* lco = inst->lclass;
+
+        // Luwu bundles: a bundle's positions are its values
+        if (luaR_isbundle(inst))
+        {
+            TValue key;
+            setnvalue(&key, double(position + 1));
+            luaR_getbundleposition(L, inst, &key, val);
+            return;
+        }
 
         // a class without a primary constructor has -1 positions
         if (position >= lco->numberofpositional)
@@ -651,6 +682,12 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
 
 void luaV_concat(lua_State* L, int total, int last)
 {
+    // Luwu Text: `text .. a .. b` adds the operands to the Text in place without joining them into a string first. The
+    // Text is already where the result goes.
+    StkId first = L->base + last - total + 1;
+    if (ttisobject(first) && objectvalue(first)->storagekind == LUAR_STORAGE_TEXT && luaR_textappend(L, objectvalue(first), first + 1, total - 1))
+        return;
+
     do
     {
         StkId top = L->base + last + 1;
