@@ -1137,6 +1137,8 @@ private:
     Position statementStart{0, 0};
 
     unsigned int recursionCounter;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): how many class bodies the declaration being parsed is in
+    unsigned int nestedDeclarationDepth;
 
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): where the expression directly inside the innermost `(` being parsed
     // starts, so a `do` expression can tell it is parenthesized.

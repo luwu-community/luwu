@@ -13,6 +13,7 @@
 #include "lgc.h"
 #include "lnumutils.h"
 #include "ldebug.h"
+#include "ldo.h"
 
 #include <string.h>
 
@@ -711,6 +712,13 @@ void luaL_pushresultsize(luaL_Strbuf* B, size_t size)
 // `Continue`
 static void pushsymbolstring(lua_State* L, int idx)
 {
+    // A payload can be another symbol, nested as deep as a list: each level is a C call
+    if (++L->nCcalls >= LUAI_MAXCCALLS)
+        luaD_checkCstack(L);
+
+    // the payload and the text of each level stay on the stack until the outermost one finishes
+    luaL_checkstack(L, 4, "nested symbols");
+
     idx = lua_absindex(L, idx);
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
@@ -724,6 +732,7 @@ static void pushsymbolstring(lua_State* L, int idx)
     }
 
     luaL_pushresult(&b);
+    L->nCcalls--;
 }
 
 const char* luaL_tolstring(lua_State* L, int idx, size_t* len)

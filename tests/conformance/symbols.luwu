@@ -217,4 +217,17 @@ assert(Status.Paused ~= Status.Cancelled)
 assert(tostring(Status.InProgress) == "InProgress")
 assert(class.parent(Status.Start) == Status)
 
+-- A chain of symbols as deep as a list compares, hashes and prints without overflowing the C stack
+symbol Nest(inner: unknown) end
+local deep_a: unknown, deep_b: unknown = 1, 1
+for _ = 1, 300000 do
+    deep_a = Nest(deep_a)
+    deep_b = Nest(deep_b)
+end
+assert(deep_a == deep_b)
+assert(deep_a ~= Nest(deep_b))
+const deep_keys = { [deep_a] = true }
+assert(deep_keys[deep_b])
+assert(not pcall(tostring, deep_a))
+
 return "OK"
