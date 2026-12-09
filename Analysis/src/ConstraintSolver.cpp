@@ -829,7 +829,7 @@ void ConstraintSolver::initFreeTypeTracking()
         unsolvedConstraints.emplace_back(c);
         NotNull<const Constraint> borrow{c.get()};
 
-        auto [types, typePacks] = c->getMaybeMutatedTypes();
+        auto [types, typePacks] = c->getMaybeMutatedTypes(arena);
 
         for (auto ty : types)
         {

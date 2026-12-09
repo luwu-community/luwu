@@ -42,8 +42,8 @@ namespace
 
 size_t HashBlockedConstraintId::operator()(const BlockedConstraintId& bci) const
 {
-    // Luwu: mix the address bits. Upstream hashes a vertex by its address alone. DenseHash keeps only the low bits
-    // of a hash, where arena-allocated types differ by a fixed stride: most buckets stay empty and lookups probe.
+    // Luwu: mix the address bits. Upstream hashes a vertex by its address alone. DenseHash keeps only a hash's low bits,
+    // and arena-allocated types differ by a fixed stride in those bits: most buckets stay empty and lookups probe.
     DenseHashPointer hash;
 
     if (const TypeId* ty = get_if<TypeId>(&bci))
@@ -406,7 +406,7 @@ void ConstraintGraph::shiftReferences(T source, T target)
 
     TypeIds mutatedTypes;
     TypePackIds mutatedTypePacks;
-    ReferenceCountInitializer rci{NotNull{&mutatedTypes}, NotNull{&mutatedTypePacks}};
+    ReferenceCountInitializer rci{source->owningArena, NotNull{&mutatedTypes}, NotNull{&mutatedTypePacks}};
     rci.traverse(target);
     copyDependenciesToReachableTypes(source, NotNull{sourceDependencies}, std::move(mutatedTypes), std::move(mutatedTypePacks));
 
@@ -466,7 +466,7 @@ void ConstraintGraph::copyDependenciesOf(T source, T target)
 
     TypeIds mutatedTypes;
     TypePackIds mutatedTypePacks;
-    ReferenceCountInitializer rci{NotNull{&mutatedTypes}, NotNull{&mutatedTypePacks}};
+    ReferenceCountInitializer rci{source->owningArena, NotNull{&mutatedTypes}, NotNull{&mutatedTypePacks}};
     rci.traverse(target);
     // We do not want to _delete_ the original vertex, so we pass nullopt here.
     copyDependenciesToReachableTypes(std::nullopt, NotNull{sourceDependencies}, std::move(mutatedTypes), std::move(mutatedTypePacks));
