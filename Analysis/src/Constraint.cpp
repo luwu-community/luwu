@@ -16,11 +16,21 @@ Constraint::Constraint(NotNull<Scope> scope, const Location& location, Constrain
 {
 }
 
-ReferenceCountInitializer::ReferenceCountInitializer(NotNull<TypeIds> mutatedTypes, NotNull<TypePackIds> mutatedTypePacks)
+ReferenceCountInitializer::ReferenceCountInitializer(
+    const TypeArena* currentArena,
+    NotNull<TypeIds> mutatedTypes,
+    NotNull<TypePackIds> mutatedTypePacks
+)
     : TypeOnceVisitor("ReferenceCountInitializer", /* skipBoundTypes */ true)
+    , currentArena(currentArena)
     , mutatedTypes(mutatedTypes)
     , mutatedTypePacks(mutatedTypePacks.get())
 {
+}
+
+bool ReferenceCountInitializer::visit(TypeId ty)
+{
+    return !currentArena || ty->owningArena == currentArena;
 }
 
 bool ReferenceCountInitializer::visit(TypeId ty, const FreeType&)
@@ -84,7 +94,7 @@ bool isReferenceCountedType(const TypeId typ)
     return get<FreeType>(typ) || get<BlockedType>(typ) || get<PendingExpansionType>(typ);
 }
 
-std::pair<TypeIds, TypePackIds> Constraint::getMaybeMutatedTypes() const
+std::pair<TypeIds, TypePackIds> Constraint::getMaybeMutatedTypes(const TypeArena* currentArena) const
 {
     // For the purpose of this function and reference counting in general, we are only considering
     // mutations that affect the _bounds_ of the free type, and not something that may bind the free
@@ -97,7 +107,7 @@ std::pair<TypeIds, TypePackIds> Constraint::getMaybeMutatedTypes() const
     // adding this local, but we do not modify it.
     TypePackIds typePacks;
 
-    ReferenceCountInitializer rci{NotNull{&types}, NotNull{&typePacks}};
+    ReferenceCountInitializer rci{currentArena, NotNull{&types}, NotNull{&typePacks}};
 
     if (auto ec = get<EqualityConstraint>(*this))
     {

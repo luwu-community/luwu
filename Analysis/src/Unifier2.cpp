@@ -334,6 +334,12 @@ template TypePackId Unifier2::instantiateWithBoundTypes(TypePackId ty);
 template<typename TID>
 TID Unifier2::instantiateWithBoundTypes(TID ty)
 {
+    // If `genericSubstitutions` and `genericPackSubstitutions` are both empty,
+    // then we don't need to do any instantiation for `ty`, we can return it
+    // immediately.
+    if (genericSubstitutions.empty() && genericPackSubstitutions.empty())
+        return ty;
+
     Replacer r{arena, NotNull{&genericSubstitutions}, NotNull{&genericPackSubstitutions}};
     if (auto newTy = r.substitute(ty))
         return *newTy;

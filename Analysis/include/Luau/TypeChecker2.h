@@ -8,6 +8,7 @@
 #include "Luau/NotNull.h"
 #include "Luau/Subtyping.h"
 #include "Luau/Type.h"
+#include "Luau/TypeFunction.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeUtils.h"
 #include "Luau/UnknownVariable.h"
@@ -115,6 +116,7 @@ struct TypeChecker2
     mutable DenseHashMap<const AstExprFunction*, DenseHashSet<const AstLocal*>> initSelfAliases{nullptr};
 
     DenseHashSet<TypeId> seenTypeFunctionInstances{nullptr};
+    TypeFunctionAbsenceCache typeFunctionAbsenceCache;
     // Luwu: see requiredProperties
     DenseHashMap<const TableType*, std::vector<std::string>> requiredPropertiesCache{nullptr};
 

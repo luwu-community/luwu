@@ -253,8 +253,8 @@ private:
 
     /**
      * Luwu: the dependencies of [vertex], or nullptr when it has never had any.
-     * Upstream's queries call [findDependencyList], which adds an empty list
-     * for every vertex they ask about and grows both maps.
+     * Upstream's queries use [findDependencyList] and add an empty list to
+     * both maps for every vertex they ask about.
      */
     ConstraintList* lookupDependencyList(ConstraintVertex vertex);
 
