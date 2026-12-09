@@ -10,6 +10,21 @@ using namespace Luau;
 
 TEST_SUITE_BEGIN("BuiltinDefinitionsTest");
 
+// Luwu: each builtin module is a definition module of its own, listed with its source so a language server can read its
+// doc comments
+TEST_CASE_FIXTURE(BuiltinsFixture, "builtin_modules_list_their_sources")
+{
+    for (const auto& [moduleName, source] : getFrontend().globals.builtinModules)
+    {
+        CHECK(moduleName.compare(0, 6, "@luau/") == 0);
+        SourceModule sourceModule = parseDefinitionSource(moduleName, source);
+        CHECK(sourceModule.root != nullptr);
+        CHECK(sourceModule.name == moduleName);
+        if (source.find("---") != std::string::npos)
+            CHECK(!sourceModule.commentLocations.empty());
+    }
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "lib_documentation_symbols")
 {
     CHECK(!getFrontend().globals.globalScope->bindings.empty());
