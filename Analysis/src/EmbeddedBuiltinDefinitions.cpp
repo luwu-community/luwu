@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/BuiltinDefinitions.h"
 
+#include <algorithm>
+
 LUAU_FASTFLAG(LuauIntegerLibrary)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -1005,14 +1007,44 @@ std::string getBundleDefinitionSource()
     return kBuiltinDefinitionBundleSrc;
 }
 
+// Luwu builtin classes: the flags each gated builtin turns on with
+using BuiltinGate = std::initializer_list<const FValue<bool>*>;
+static const BuiltinGate kCollectionsGate = {&FFlag::LuwuClasses, &FFlag::LuwuTraits, &FFlag::DebugLuwuBuiltinClasses, &FFlag::LuwuDeclareStatements};
+static const BuiltinGate kBundleGate = {&FFlag::LuwuClasses, &FFlag::DebugLuwuBundles, &FFlag::LuwuDeclareStatements};
+
+static bool allOn(BuiltinGate gate)
+{
+    return std::all_of(gate.begin(), gate.end(), [](const FValue<bool>* flag) { return flag->value; });
+}
+
+static void appendOff(std::vector<const char*>& off, BuiltinGate gate)
+{
+    for (const FValue<bool>* flag : gate)
+    {
+        bool listed = std::find(off.begin(), off.end(), flag->name) != off.end();
+        if (!flag->value && !listed)
+            off.push_back(flag->name);
+    }
+}
+
+std::vector<const char*> disabledBuiltinFlags(std::string_view name)
+{
+    std::vector<const char*> off;
+    if (name == "collections")
+        appendOff(off, kCollectionsGate);
+    else if (name == "bundle")
+        appendOff(off, kBundleGate);
+    return off;
+}
+
 bool collectionsLibraryEnabled()
 {
-    return FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::DebugLuwuBuiltinClasses && FFlag::LuwuDeclareStatements;
+    return allOn(kCollectionsGate);
 }
 
 bool bundleLibraryEnabled()
 {
-    return FFlag::LuwuClasses && FFlag::DebugLuwuBundles && FFlag::LuwuDeclareStatements;
+    return allOn(kBundleGate);
 }
 
 bool classLibraryIsModule(SolverMode solver)

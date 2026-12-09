@@ -427,6 +427,25 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
     return help;
 }
 
+std::string disabledBuiltinMessage(const std::string& name, const std::vector<std::string>& flags, bool showHelp)
+{
+    std::string flagList;
+    for (size_t i = 0; i < flags.size(); ++i)
+    {
+        if (i > 0)
+            flagList += i + 1 == flags.size() ? " and " : ", ";
+        flagList += "'" + flags[i] + "'";
+    }
+
+    const char* flagWord = flags.size() == 1 ? "FFlag" : "FFlags";
+    std::string enable = "If this environment supports '" + name + "' at runtime, enable the " + flagList + " " + flagWord +
+                         " in your editor's configuration options";
+
+    std::string message = "'" + name + "' is currently disabled";
+    Helpifier{showHelp}.appendTo(message, "Disabled Luwu feature", {enable});
+    return message;
+}
+
 std::string mismatchNotationLegend(uint8_t notation, const Helpifier& helpifier)
 {
     // At most one part per kind of notation, and one for the roots
@@ -1104,6 +1123,9 @@ struct ErrorConverter
 
     std::string operator()(const Luau::UnknownProperty& e) const
     {
+        if (!e.disabledFlags.empty())
+            return disabledBuiltinMessage(e.library + "." + e.key, e.disabledFlags, e.showHelp);
+
         TypeId t = follow(e.table);
         if (get<TableType>(t))
             return "Key '" + e.key + "' not found in table '" + Luau::toString(t) + "'";
@@ -2382,7 +2404,7 @@ bool TypeMismatch::Explained::operator==(const Explained& rhs) const
 bool UnknownSymbol::operator==(const UnknownSymbol& rhs) const
 {
     return name == rhs.name && qualifier == rhs.qualifier && unbound == rhs.unbound && meant == rhs.meant && definition == rhs.definition &&
-           traitQualifier == rhs.traitQualifier && showHelp == rhs.showHelp;
+           traitQualifier == rhs.traitQualifier && disabledFlags == rhs.disabledFlags && showHelp == rhs.showHelp;
 }
 
 // Luwu (helpful subtyping errors): the type names in scope at `scope`, nearest first.
@@ -2469,7 +2491,8 @@ UnknownSymbol unknownTypeReference(const Scope& scope, const AstTypeReference& r
 bool UnknownProperty::operator==(const UnknownProperty& rhs) const
 {
     return *table == *rhs.table && key == rhs.key && fieldOfItsObjects == rhs.fieldOfItsObjects &&
-           functionOfItsObjects == rhs.functionOfItsObjects && traitScoped == rhs.traitScoped;
+           functionOfItsObjects == rhs.functionOfItsObjects && traitScoped == rhs.traitScoped && disabledFlags == rhs.disabledFlags &&
+           library == rhs.library;
 }
 
 bool PropertyAccessViolation::operator==(const PropertyAccessViolation& rhs) const
