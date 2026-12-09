@@ -1936,6 +1936,8 @@ static bool fitsExpectedType(NotNull<Subtyping> subtyping, NotNull<Scope> scope,
     return true;
 }
 
+static std::optional<TypeId> selectExpectedNominal(const FunctionType* ftv, TypeId expectedType);
+
 // Argument matching alone often leaves a generic nominal type's type argument totally
 // unconstrained (e.g. `E` in `function ok<T, E>(value: T): Result<T, E>` -- nothing about the
 // call site's arguments says anything about `E`). Left alone, that generic defaults to
@@ -1953,10 +1955,14 @@ static void patchUnconstrainedGenericsFromExpectedType(
     NotNull<Scope> scope
 )
 {
-    const ExternType* retEt = returnedNominal(get<FunctionType>(overloadFn));
-    const ExternType* expectedEt = get<ExternType>(follow(expectedType));
-    if (!namesSameNominal(retEt, expectedEt))
+    // `Ok(nil)` returned as an `Ok<T?> | Err<E>` takes the union's `Ok<T?>`
+    const FunctionType* overload = get<FunctionType>(overloadFn);
+    std::optional<TypeId> expected = selectExpectedNominal(overload, expectedType);
+    if (!expected)
         return;
+
+    const ExternType* retEt = returnedNominal(overload);
+    const ExternType* expectedEt = get<ExternType>(*expected);
 
     for (size_t i = 0; i < retEt->instantiatedTypeParams.size(); ++i)
     {
@@ -2040,7 +2046,6 @@ static void patchUnconstrainedGenericsFromDefaults(TypeId overloadFn, NotNull<Sc
     }
 }
 
-static std::optional<TypeId> selectExpectedNominal(const FunctionType* ftv, TypeId expectedType);
 
 // Luwu: the first type function in an argument the solver hasn't reduced yet (`Same<'a>` in `Box<Same<'a>>`)
 struct PendingTypeFunctionFinder : TypeOnceVisitor
