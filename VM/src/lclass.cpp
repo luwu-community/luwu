@@ -2218,19 +2218,24 @@ const TValue* luaR_traitcopy(lua_State* L, LuauClass* trait, const TValue* key, 
     if (!ttisstring(key))
         luaG_missingmembererror(L, &t, key);
 
+    // `key` can be a stack slot, and resolving can run the trait's `__needs`, which can reallocate the stack
+    TValue keycopy;
+    setobj(L, &keycopy, key);
+    TString* name = tsvalue(&keycopy);
+
     luaR_resolvetraitcopies(L, trait);
 
-    const TValue* copy = trait->fromtraits ? luaH_getstr(trait->fromtraits, tsvalue(key)) : luaO_nilobject;
+    const TValue* copy = trait->fromtraits ? luaH_getstr(trait->fromtraits, name) : luaO_nilobject;
     if (ttisnil(copy))
-        luaG_missingmembererror(L, &t, key);
+        luaG_missingmembererror(L, &t, &keycopy);
 
     // A private copy is read by the trait's code and the declaring trait's
-    const LuauClass* provider = classvalue(luaH_getstr(trait->fromtraitsby, tsvalue(key)));
-    const TValue* offset = luaR_classvalueoffset(provider, tsvalue(key));
+    const LuauClass* provider = classvalue(luaH_getstr(trait->fromtraitsby, name));
+    const TValue* offset = luaR_classvalueoffset(provider, name);
     bool isprivate = (provider->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
     bool owns = cl && (cl->isC || luaR_closureownsprivateaccess(trait, cl) || luaR_closureownsprivateaccess(provider, cl));
     if (isprivate && !owns)
-        luaG_privateaccesserror(L, key, trait->name);
+        luaG_privateaccesserror(L, &keycopy, trait->name);
 
     return copy;
 }
