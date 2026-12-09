@@ -11248,6 +11248,38 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
     );
 }
 
+TEST_CASE_FIXTURE(Fixture, "deeply_nested_declarations_hit_the_recursion_limit")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+    ScopedFastInt sfis{FInt::LuauRecursionLimit, 10};
+
+    // each nested class is indented one column more than the one it's in
+    std::string code;
+    for (int i = 0; i < 20; i++)
+        code += std::string(i, ' ') + "class C" + std::to_string(i) + "\n";
+    for (int i = 19; i >= 0; i--)
+        code += std::string(i, ' ') + "end\n";
+
+    matchParseError(code, "Exceeded allowed recursion depth; simplify your nested declarations to make the code compile");
+}
+
+TEST_CASE_FIXTURE(Fixture, "deeply_nested_symbol_declarations_hit_the_recursion_limit")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}, {FFlag::DebugLuwuSymbols, true}
+    };
+    ScopedFastInt sfis{FInt::LuauRecursionLimit, 10};
+
+    // each nested symbol class is indented one column more than the one it's in
+    std::string code;
+    for (int i = 0; i < 20; i++)
+        code += std::string(i, ' ') + "symbol S" + std::to_string(i) + "(x: number)\n";
+    for (int i = 19; i >= 0; i--)
+        code += std::string(i, ' ') + "end\n";
+
+    matchParseError(code, "Exceeded allowed recursion depth; simplify your nested declarations to make the code compile");
+}
+
 TEST_CASE_FIXTURE(Fixture, "nested_declarations_report_the_disabled_feature")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, false}};

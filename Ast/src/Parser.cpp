@@ -813,6 +813,7 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
     , allocator(allocator)
     , names(names)
     , recursionCounter(0)
+    , nestedDeclarationDepth(0)
     , endMismatchSuspect(Lexeme(Location(), Lexeme::Eof))
     , localMap(AstName())
     , declaredExportBindings(AstName())
@@ -4420,6 +4421,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 return true;
             };
 
+            // A nested declaration's depth is counted here instead of in recursionCounter: parseClassStat reads recursionCounter to
+            // tell a top-level class from one in a block
+            auto enterNestedDeclaration = [&]()
+            {
+                nestedDeclarationDepth++;
+                if (nestedDeclarationDepth > unsigned(FInt::LuauRecursionLimit))
+                    ParseError::raise(
+                        keywordLocation, "Exceeded allowed recursion depth; simplify your nested declarations to make the code compile"
+                    );
+            };
+
             // Luwu Symbols (rfcs/symbols.md): `symbol Continue`, `symbol A, B` or `symbol Wins(count: number) ... end`
             if (declaresSymbol)
             {
@@ -4429,6 +4441,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 bool symbolClass = next.type == '(' || next.type == '<' || accessSpecifier;
                 AstSymbolKind symbolKind = symbolClass ? AstSymbolKind::Class : AstSymbolKind::Bodyless;
                 Location declarationStart = written.empty() ? keywordLocation : written.front().location;
+
+                enterNestedDeclaration();
 
                 for (bool first = true; first || (!symbolClass && lexer.current().type == ','); first = false)
                 {
@@ -4447,6 +4461,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     nested.classDecl->continuesSymbolList = !first;
                     addNested(nested, nested.classDecl->name->location, names.getOrAdd(nested.classDecl->declaredName()));
                 }
+                nestedDeclarationDepth--;
                 continue;
             }
 
@@ -4478,8 +4493,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 nextLexeme(); // `class` or `trait`
                 // the declaration starts at its first modifier, which is where its body's indentation is measured from
                 Location declarationStart = written.empty() ? keywordLocation : written.front().location;
+                enterNestedDeclaration();
                 AstStat* stat =
                     parseClassStat(declarationStart, /* exported= */ false, keywordLocation, {nullptr, 0}, declared, word == "trait", AstSymbolKind::None, nameLocal);
+                nestedDeclarationDepth--;
                 nested.classDecl = stat->as<AstStatClass>();
 
                 // a duplicate name is reported and the class dropped (classesWithinModule)
