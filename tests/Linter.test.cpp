@@ -3921,6 +3921,34 @@ return f
     CHECK_EQ(0, countWarnings(noHints, LintWarning::Code_InefficientTableRemove));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
+{
+    // `..` on an object or a table calls its `__concat`, which can append without copying
+    loadDefinition(R"(
+declare extern type Text with
+    function __concat(self, other: string): Text
+end
+)");
+
+    LintResult result = lint(R"(
+type Builder = typeof(setmetatable({}, {} :: { __concat: (any, string) -> any }))
+
+local function f(names: { string }, builder: Builder, text: Text, maybe: string | Text)
+    for _, name in names do
+        builder ..= name
+        text ..= name
+        text = text .. name
+        maybe ..= name
+    end
+    return builder, text, maybe
+end
+
+return f
+)");
+
+    CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "FloatIndexReportsDivisionInIndexArithmetic")
 {
     LintResult result = lint(R"(

@@ -5644,9 +5644,25 @@ private:
             context->result.back().hint = true;
     }
 
-    void reportConcat(AstExpr* target, const Location& location)
+    // Whether `ty` is never a string: its `..` calls a `__concat` metamethod, which can append in place
+    // (`collections.Text` does)
+    static bool neverString(TypeId ty)
+    {
+        ty = follow(ty);
+        if (const UnionType* options = get<UnionType>(ty))
+            return std::all_of(begin(options), end(options), neverString);
+
+        return get<ExternType>(ty) || get<TableType>(ty) || get<MetatableType>(ty);
+    }
+
+    // `read` is where the concatenation reads `target`, whose type says whether it's a string
+    void reportConcat(AstExpr* target, AstExpr* read, const Location& location)
     {
         if (!concat || !outlivesInnermostLoop(target) || silencedByBinding(target, LintWarning::Code_LoopConcat))
+            return;
+
+        std::optional<TypeId> readType = context->getType(read);
+        if (readType && neverString(*readType))
             return;
 
         size_t warningsBefore = context->result.size();
@@ -5669,7 +5685,7 @@ private:
     bool visit(AstStatCompoundAssign* node) override
     {
         if (node->op == AstExprBinary::Concat)
-            reportConcat(node->var, node->location);
+            reportConcat(node->var, node->var, node->location);
         return true;
     }
 
@@ -5681,7 +5697,7 @@ private:
 
         AstExprBinary* value = unwrapGroup(node->values.data[0])->as<AstExprBinary>();
         if (value && value->op == AstExprBinary::Concat && sameTarget(value->left, node->vars.data[0]))
-            reportConcat(node->vars.data[0], node->location);
+            reportConcat(node->vars.data[0], value->left, node->location);
 
         return true;
     }
