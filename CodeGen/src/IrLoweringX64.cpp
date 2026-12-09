@@ -2620,7 +2620,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         tmp1.free();
 
-        if (OP_C(inst).kind == IrOpKind::Undef || isGCO(tagOp(OP_C(inst))))
+        if (OP_C(inst).kind == IrOpKind::Undef || needsBarrier(tagOp(OP_C(inst))))
         {
             callBarrierObject(
                 regs, build, tmp2.release(), {}, regOp(OP_B(inst)), OP_B(inst), OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst))
@@ -3461,12 +3461,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         // such as SET_UPVALUE. This is the same code as BARRIER_TABLE_FORWARD except for the barrier
         // function it calls.
         Label skip;
+        Label symbol;
+        int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst));
 
         ScopedRegX64 tmp{regs, SizeX64::qword};
 
-        checkObjectBarrierConditions(
-            build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst)), skip
-        );
+        checkObjectBarrierConditions(build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), ratag, skip, symbol);
 
         {
             ScopedSpills spillGuard(regs);
@@ -3478,6 +3478,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaC_barrierf)]);
         }
 
+        callBarrierSymbol(regs, build, noreg, OP_B(inst), ratag, skip, symbol);
         build.setLabel(skip);
         break;
     }
@@ -3487,12 +3488,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     case IrCmd::BARRIER_TABLE_FORWARD:
     {
         Label skip;
+        Label symbol;
+        int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst));
 
         ScopedRegX64 tmp{regs, SizeX64::qword};
 
-        checkObjectBarrierConditions(
-            build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst)), skip
-        );
+        checkObjectBarrierConditions(build, tmp.reg, regOp(OP_A(inst)), noreg, OP_B(inst), ratag, skip, symbol);
 
         {
             ScopedSpills spillGuard(regs);
@@ -3504,6 +3505,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaC_barriertable)]);
         }
 
+        callBarrierSymbol(regs, build, noreg, OP_B(inst), ratag, skip, symbol);
         build.setLabel(skip);
         break;
     }

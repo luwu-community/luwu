@@ -425,6 +425,8 @@ LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TStrin
 // Luwu Classes (rfcs/classes): whether `tostring` leaves out `value`'s `__tostring` because it's private and the Luwu code
 // asking is outside its class. That code then gets the default text.
 LUAI_FUNC bool luaR_hidesprivatetostring(lua_State* L, const TValue* value);
+// Luwu Symbols (rfcs/symbols.md): whether `tostring` hides the private field of the symbol `sym` from the code asking
+LUAI_FUNC bool luaR_hidessymbolfield(lua_State* L, const TValue* sym);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): writes the field at `offset` of the class value `classdef`, `Cat.species = v`.

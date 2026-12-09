@@ -2278,7 +2278,7 @@ int lua_newsymbol(lua_State* L, const char* name)
     luaC_checkGC(L);
     luaC_threadbarrier(L);
     TString* tname = luaS_new(L, name);
-    int id = luaY_register(L, tname, NULL, NULL);
+    int id = luaY_register(L, tname, NULL, NULL, /* pinned= */ true);
     luaY_setsymbol(L, L->top, id, NULL);
     api_incr_top(L);
     return id;
@@ -2289,12 +2289,12 @@ int lua_newsymboltype(lua_State* L, const char* name, const char* field)
     luaC_checkGC(L);
     TString* tname = luaS_new(L, name);
     TString* tfield = luaS_new(L, field);
-    return luaY_register(L, tname, tfield, NULL);
+    return luaY_register(L, tname, tfield, NULL, /* pinned= */ true);
 }
 
 void lua_pushsymbol(lua_State* L, int id, int idx)
 {
-    api_check(L, unsigned(id) < unsigned(L->global->symbolcount));
+    api_check(L, unsigned(id) < unsigned(L->global->symbolcount) && L->global->symbols[id].name);
     const TValue* payload = index2addr(L, idx);
     api_check(L, payload != luaO_nilobject);
 

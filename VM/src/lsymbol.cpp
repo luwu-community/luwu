@@ -13,6 +13,8 @@
 
 #include "lbytecode.h"
 
+#include <string.h>
+
 // A payload that needs `extra` itself can't share the symbol's TValue
 static bool needsbox(int tag)
 {
@@ -30,9 +32,22 @@ static bool needsbox(int tag)
     }
 }
 
-int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass)
+// One mark bit per id
+static int markwords(int capacity)
+{
+    return (capacity + 31) / 32;
+}
+
+static int newid(lua_State* L)
 {
     global_State* g = L->global;
+
+    if (g->symbolfree >= 0)
+    {
+        int id = g->symbolfree;
+        g->symbolfree = g->symbols[id].nextfree;
+        return id;
+    }
 
     if (g->symbolcount >= LUAY_MAX_ID)
         luaG_runerror(L, "Too many symbol declarations; the limit is %d", LUAY_MAX_ID);
@@ -40,22 +55,32 @@ int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass
     if (g->symbolcount == g->symbolcapacity)
     {
         int newcapacity = g->symbolcapacity ? g->symbolcapacity * 2 : 16;
+        int oldwords = markwords(g->symbolcapacity);
+        int newwords = markwords(newcapacity);
+
         luaM_reallocarray(L, g->symbols, g->symbolcapacity, newcapacity, LuwuSymbolInfo, 0);
+        luaM_reallocarray(L, g->symbolmarks, oldwords, newwords, uint32_t, 0);
+        memset(g->symbolmarks + oldwords, 0, (newwords - oldwords) * sizeof(uint32_t));
         g->symbolcapacity = newcapacity;
     }
 
-    int id = g->symbolcount++;
-    g->symbols[id] = {name, field, lclass};
+    return g->symbolcount++;
+}
 
-    // The registry is a GC root that markroot has already read when the declaration runs mid-cycle, so the atomic
-    // phase marks it again
-    g->symbolsgray = true;
+int luaY_register(lua_State* L, TString* name, TString* field, LuauClass* lclass, bool pinned)
+{
+    int id = newid(L);
+    global_State* g = L->global;
+    g->symbols[id] = {name, field, lclass, pinned, -1};
+
+    // marking may have passed the code declaring it already, so this cycle keeps it
+    luaC_marksymbol(g, id);
     return id;
 }
 
 const LuwuSymbolInfo* luaY_info(global_State* g, int id)
 {
-    LUAU_ASSERT(unsigned(id) < unsigned(g->symbolcount));
+    LUAU_ASSERT(unsigned(id) < unsigned(g->symbolcount) && g->symbols[id].name);
     return &g->symbols[id];
 }
 
@@ -324,4 +349,5 @@ void luaY_free(lua_State* L)
 {
     global_State* g = L->global;
     luaM_freearray(L, g->symbols, g->symbolcapacity, LuwuSymbolInfo, 0);
+    luaM_freearray(L, g->symbolmarks, markwords(g->symbolcapacity), uint32_t, 0);
 }

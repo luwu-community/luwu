@@ -1,0 +1,99 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Symbols (rfcs/symbols.md): the GC frees a declaration once nothing holds a value, class or constant of it
+print("testing symbols and the GC")
+
+const source = [[
+symbol Tick(n: unknown)
+    function next(self): Tick
+        return Tick(self.n + 1)
+    end
+end
+symbol Done
+return Tick, Done
+]]
+
+const function declare()
+    const chunk = loadstring(source)
+    return chunk()
+end
+
+const function tick_of(n: unknown)
+    const Tick = declare()
+    return Tick(n)
+end
+
+-- Values outlive the chunk that declared them, in plain and weak tables
+const kept = {}
+const weak = setmetatable({}, { __mode = "kv" })
+do
+    const Tick, Done = declare()
+    table.insert(kept, Tick(1))
+    table.insert(kept, Done)
+    table.insert(kept, Tick({ "payload" }))
+    weak[Tick(2)] = Done
+    weak[1] = Tick(3)
+end
+
+-- Declaring again and again frees the declarations nothing holds, so memory stays flat
+collectgarbage()
+const before = collectgarbage("count")
+for i = 1, 2000 do
+    const Tick, Done = declare()
+    assert(Tick(i):next() == Tick(i + 1))
+    assert(Done ~= kept[2])
+
+    if i % 250 == 0 then
+        collectgarbage()
+        validate_gc()
+    end
+end
+collectgarbage()
+const grown = collectgarbage("count") - before
+assert(grown < 1024, `2000 declarations kept {grown} KB`)
+
+-- The kept values still have their declarations, though their ids may have been reused since
+assert(tostring(kept[1]) == "Tick(1)")
+assert(kept[1]:next().n == 2)
+assert(tostring(kept[2]) == "Done")
+assert(kept[3].n[1] == "payload")
+
+const Tick, Done = declare()
+assert(Tick(1) ~= kept[1])
+assert(Done ~= kept[2])
+
+-- A weak table keeps symbols, as it keeps strings
+local weak_count = 0
+for key, value in weak do
+    weak_count += 1
+    assert(tostring(key) == "Tick(2)" and value == kept[2] or key == 1 and tostring(value) == "Tick(3)")
+end
+assert(weak_count == 2)
+
+-- Symbols moved into a table while marking is under way keep their declarations. The values are a cycle old, so only
+-- the write barrier can keep them once they leave `stage`.
+const sink = {}
+for round = 1, 4 do
+    const stage = {}
+    for i = 1, 100 do
+        stage[i] = tick_of(round * 1000 + i)
+    end
+    collectgarbage()
+
+    for i = 1, 100 do
+        sink[round * 1000 + i] = stage[i]
+        stage[i] = nil
+        collectgarbage("step", 1)
+    end
+end
+collectgarbage()
+validate_gc()
+
+local sunk = 0
+for n, tick in sink do
+    sunk += 1
+    assert(tostring(tick) == `Tick({n})`)
+    assert(tick:next().n == n + 1)
+end
+assert(sunk == 400)
+
+return "OK"

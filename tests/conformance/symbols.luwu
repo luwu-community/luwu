@@ -140,6 +140,25 @@ assert(not pcall(function()
     return Color(5)
 end))
 
+-- `tostring` shows a private field only to its class's code
+symbol PinCode(
+    private digits: number
+)
+    public static function make(digits: number): PinCode
+        return PinCode(digits)
+    end
+
+    public function show(self): string
+        return tostring(self)
+    end
+end
+
+const pin = PinCode.make(1234)
+assert(tostring(pin) == "PinCode(<private>)")
+assert(`{pin}` == "PinCode(<private>)")
+assert(tostring(Losses(pin)) == "Losses(PinCode(<private>))")
+assert(pin:show() == "PinCode(1234)")
+
 -- A symbol class without a field has one value
 symbol Pending()
     function describe(self): string

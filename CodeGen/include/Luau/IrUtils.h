@@ -228,6 +228,11 @@ bool anyArgumentMatch(IrInst& inst, F&& func)
 }
 
 bool isGCO(uint8_t tag);
+// Luwu Symbols (rfcs/symbols.md): whether writing a value with `tag` to a heap object needs a GC barrier. A symbol needs
+// one to keep its declaration alive, even when it isn't a GC object.
+bool needsBarrier(uint8_t tag);
+// Whether a value with `tag` is a symbol; -1 is an unknown tag
+bool maybeSymbol(int tag);
 
 // Optional bit has to be cleared at call site, otherwise, this will return 'false' for 'userdata?'
 bool isUserdataBytecodeType(uint8_t ty);

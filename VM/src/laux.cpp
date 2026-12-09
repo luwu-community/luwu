@@ -724,7 +724,12 @@ static void pushsymbolstring(lua_State* L, int idx)
     luaL_buffinit(L, &b);
     luaL_addstring(&b, lua_getsymbolname(L, idx));
 
-    if (lua_getsymbolpayload(L, idx) != LUA_TNONE)
+    // a private field is shown only to its class's code
+    if (luaR_hidessymbolfield(L, luaA_toobject(L, idx)))
+    {
+        luaL_addstring(&b, "(<private>)");
+    }
+    else if (lua_getsymbolpayload(L, idx) != LUA_TNONE)
     {
         luaL_addchar(&b, '(');
         luaR_addshowntop(&b);
