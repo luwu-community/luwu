@@ -152,6 +152,13 @@ struct UnknownSymbol
         NotAModule,
         // `x` is a required module that exports no type `A`
         NotExported,
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): `x` is a type with no member type `A`
+        NoMemberType,
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): `x.A` is a private member type of the class `x`
+        PrivateMemberType,
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): `A` alone in a class's body, where its member type is
+        // `Self.A`
+        SelfMemberType,
     };
     Qualifier qualifier = Qualifier::Unknown;
     Name module;
@@ -619,6 +626,8 @@ struct PrivatePropertyAccess
     bool isFunction = false;
     // the class that declares the member, which may be an ancestor of `table`'s class
     Name className;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): "class" or "trait" for a nested class or trait, or nullptr
+    const char* nestedKind = nullptr;
 
     bool operator==(const PrivatePropertyAccess& rhs) const;
 };
