@@ -3541,7 +3541,7 @@ static int containerunpack(lua_State* L, LuauObject* container)
 }
 
 // `v:dedupe()`: removes every entry equal to an earlier one and keeps the order of the rest. Entries compare as table
-// keys do, without `__eq`, so every NaN stays.
+// keys do, without `__eq`, so every NaN and every vector with a NaN component stays.
 static int containerdedupe(lua_State* L, LuauObject* container)
 {
     uint32_t count = countof(container);
@@ -3555,7 +3555,7 @@ static int containerdedupe(lua_State* L, LuauObject* container)
     {
         TValue entry;
         luaR_storageread(storage, offset, &entry);
-        bool isnan = ttisnumber(&entry) && nvalue(&entry) != nvalue(&entry);
+        bool isnan = (ttisnumber(&entry) && luai_numisnan(nvalue(&entry))) || (ttisvector(&entry) && luai_vecisnan(vvalue(&entry)));
         if (!isnan)
         {
             luaA_pushvalue(L, &entry);
