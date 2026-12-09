@@ -518,12 +518,24 @@ private:
     {
         for (TypeId& ty : t->options)
             ty = shallowClone(ty);
+
+        for (TypeId& itp : t->instantiatedTypeParams)
+            itp = shallowClone(itp);
+
+        for (TypePackId& itp : t->instantiatedTypePackParams)
+            itp = shallowClone(itp);
     }
 
     void cloneChildren(IntersectionType* t)
     {
         for (TypeId& ty : t->parts)
             ty = shallowClone(ty);
+
+        for (TypeId& itp : t->instantiatedTypeParams)
+            itp = shallowClone(itp);
+
+        for (TypePackId& itp : t->instantiatedTypePackParams)
+            itp = shallowClone(itp);
     }
 
     virtual void cloneChildren(LazyType* t)
