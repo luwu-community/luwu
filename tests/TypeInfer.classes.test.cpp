@@ -586,6 +586,37 @@ t.name = "bye"
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// The union member naming the constructed class is the expected type, so `Ok(nil)` returned as `Ok<T?> | Err<E>` works
+TEST_CASE_FIXTURE(ClassesFixture, "class_generic_parameter_takes_the_matching_union_member")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+
+type Thing = { path: string }
+
+local function empty(): Box<Thing?> | string
+    return Box(nil)
+end
+
+local function full(thing: Thing): Box<Thing?> | string
+    return Box(thing)
+end
+
+local held: Box<number?> | string = Box(1)
+local wrong: Box<number> | string = Box("x")
+    )");
+
+    // only `Box("x")`, whose argument doesn't fit `number`
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 15);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "class_generic_parameter_is_inferred_from_constructor")
 {
     ScopedFastFlag sffs[] = {
