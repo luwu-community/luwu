@@ -304,12 +304,13 @@ struct InstantiationQueuer : IterativeTypeVisitor
     {
     }
 
-    // Luwu: skip types from other arenas. A foreign type belongs to a module that finished solving, and this solver
-    // can't expand or reduce it. Upstream walks foreign types on every call. On large imported types that walk
-    // dominated solving.
+    // Luwu: skip types that another module's solver made. That module finished solving, and this solver can't expand
+    // or reduce its types. Upstream walks them on every call. On large imported types that walk dominated solving.
+    // Persistent types are still walked: global definitions (the type function `types` library among them) hold
+    // aliases that are expanded where they're used.
     bool isLocal(TypeId ty) const
     {
-        return ty->owningArena == solver->arena;
+        return ty->owningArena == solver->arena || ty->persistent;
     }
 
     bool visit(TypeId ty) override
