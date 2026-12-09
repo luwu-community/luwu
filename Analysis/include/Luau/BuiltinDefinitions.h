@@ -49,6 +49,18 @@ struct MagicClassFields final : MagicFunction
 // the same reason as MagicClassFields.
 // Luwu class reflection (rfcs/classes): types `class.member(x, "name")` as `ClassMember<T>`, with `T` the member's type,
 // and reports a name the class doesn't have
+// Luwu Text: `s:text()` gives the `collections.Text` class of the module that calls it
+struct MagicStringText final : MagicFunction
+{
+    std::optional<WithPredicate<TypePackId>> handleOldSolver(
+        struct TypeChecker&,
+        const std::shared_ptr<struct Scope>&,
+        const class AstExprCall&,
+        WithPredicate<TypePackId>
+    ) override;
+    bool infer(const MagicFunctionCallContext& context) override;
+};
+
 struct MagicClassMember final : MagicFunction
 {
     std::optional<WithPredicate<TypePackId>> handleOldSolver(
