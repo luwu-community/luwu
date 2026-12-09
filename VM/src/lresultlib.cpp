@@ -1667,7 +1667,7 @@ static int payloadsymbol(lua_State* L)
 static void makesymbolclass(lua_State* L, LuwuBuiltinClass kind, lua_CFunction construct)
 {
     LuauClass* classdef = builtinclass(L, kind);
-    classdef->symbolid = luaY_register(L, classdef->name, luaS_newliteral(L, "value"), classdef);
+    classdef->symbolid = luaY_register(L, classdef->name, luaS_newliteral(L, "value"), classdef, /* pinned= */ true);
 
     Closure* constructor = luaF_newCclosure(L, 0, L->gt);
     constructor->c.f = construct;

@@ -526,6 +526,16 @@ bool isGCO(uint8_t tag)
     return tag >= LUA_TSTRING;
 }
 
+bool needsBarrier(uint8_t tag)
+{
+    return isGCO(tag) || tag == LUA_TSYMBOL;
+}
+
+bool maybeSymbol(int tag)
+{
+    return tag == -1 || tag == LUA_TSYMBOL || tag == LUA_TGCSYMBOL;
+}
+
 bool isUserdataBytecodeType(uint8_t ty)
 {
     return ty == LBC_TYPE_USERDATA || isCustomUserdataBytecodeType(ty);

@@ -365,12 +365,14 @@ typedef struct global_State
     // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
     // NULL until then. A GC root, like builtinclasses.
     struct LuauObject* integermodes[IntegerMode_U64 + 1];
-    // Luwu Symbols (rfcs/symbols.md): every symbol declaration that has run, indexed by the id in a symbol's `extra`.
-    // A GC root: a symbol value doesn't reference its declaration, so nothing else keeps a declaration's class alive.
+    // Luwu Symbols (rfcs/symbols.md): the symbol declarations, indexed by the id in a symbol's `extra`. A symbol value
+    // doesn't reference its declaration, so the GC marks an id when it reaches a value, class or constant of it
+    // (luaC_marksymbol), and the atomic phase frees the ids it didn't reach.
     struct LuwuSymbolInfo* symbols;
+    uint32_t* symbolmarks; // one bit per id, set once this cycle's marking reached it
     int symbolcount;
     int symbolcapacity;
-    bool symbolsgray; // a declaration ran since markroot, so the atomic phase marks the registry again
+    int symbolfree; // the first freed id, or -1
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names

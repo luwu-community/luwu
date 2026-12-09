@@ -605,16 +605,17 @@ LUA_API int lua_isresulterr(lua_State* L, int idx);
 // any other value.
 LUA_API int lua_getpayload(lua_State* L, int idx);
 
-// Luwu Symbols (rfcs/symbols.md): symbols for embedders. A declaration is named by the id these return. Ids are never
-// freed, so declare each symbol once per state. lua_newsymbol declares a bodyless symbol, `symbol Continue`, and pushes
-// it. lua_newsymboltype declares a symbol holding a field named `field`, without a class, and pushes nothing:
-// lua_pushsymbol builds its values.
+// Luwu Symbols (rfcs/symbols.md): symbols for embedders. A declaration is named by the id these return. lua_newsymbol
+// declares a bodyless symbol, `symbol Continue`, and pushes it. lua_newsymboltype declares a symbol holding a field
+// named `field`, without a class, and pushes nothing: lua_pushsymbol builds its values. The GC never frees these ids:
+// declare each symbol once per state.
 LUA_API int lua_newsymbol(lua_State* L, const char* name);
 LUA_API int lua_newsymboltype(lua_State* L, const char* name, const char* field);
 // Pushes the symbol of declaration `id` holding the value at `idx`. Raises if the declaration has no field.
 LUA_API void lua_pushsymbol(lua_State* L, int id, int idx);
 LUA_API int lua_issymbol(lua_State* L, int idx);
-// The declaration id of the symbol at `idx`, or -1 for any other value
+// The declaration id of the symbol at `idx`, or -1 for any other value. The GC frees a script's declaration once no
+// value, class or constant of it is left, and a later declaration can then get the same id.
 LUA_API int lua_symbolid(lua_State* L, int idx);
 // Pushes the value the symbol at `idx` holds and returns its type. Pushes nothing and returns LUA_TNONE for a symbol
 // without one (`Continue`) and for any other value.

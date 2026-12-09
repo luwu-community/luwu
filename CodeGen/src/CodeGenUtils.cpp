@@ -77,6 +77,15 @@ namespace Luau
 namespace CodeGen
 {
 
+void barrierSymbol(lua_State* L, uint64_t value, int extra, int tag)
+{
+    TValue v;
+    memcpy(&v.value, &value, sizeof(value));
+    v.extra[0] = extra;
+    v.tt = tag;
+    luaC_barriersymbol(L, &v);
+}
+
 bool forgLoopTableIter(lua_State* L, LuaTable* h, int index, TValue* ra)
 {
     int sizearray = h->sizearray;

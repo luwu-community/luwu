@@ -10,12 +10,15 @@
 //
 // The encoding is in lobject.h (`symbolid`, `symbolpayloadtag`).
 
-// What a declaration registered: its name for tostring/typeof, and the class holding a `symbol class`'s methods
+// What a declaration registered: its name for tostring/typeof, and the class holding a `symbol class`'s methods. A
+// freed entry has no name.
 struct LuwuSymbolInfo
 {
     TString* name;
     TString* field;           // `count` for `symbol Wins(count: number)`, NULL for `symbol Continue`
     struct LuauClass* lclass; // NULL for a bodyless `symbol`
+    bool pinned;              // declared by the embedder or a builtin library, so the GC never frees it
+    int nextfree;             // once freed, the next freed id, or -1
 };
 
 // The symbol class of `sym`, NULL for a bodyless symbol
@@ -33,8 +36,9 @@ inline struct LuauClass* luaY_instanceclass(global_State* g, const TValue* o)
     return ttissymbol(o) ? luaY_classof(g, o) : NULL;
 }
 
-// Registers a declaration and returns its id. Raises when every id is taken.
-LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass);
+// Registers a declaration and returns its id, reusing a freed one first. Raises when every id is taken. A pinned
+// declaration is never freed; any other lasts while the GC reaches a value of it, its class or a constant holding it.
+LUAI_FUNC int luaY_register(lua_State* L, TString* name, TString* field, struct LuauClass* lclass, bool pinned);
 LUAI_FUNC const LuwuSymbolInfo* luaY_info(global_State* g, int id);
 
 // Writes the symbol with declaration `id` and `payload` to `out`. A NULL payload builds the payload-less value: a

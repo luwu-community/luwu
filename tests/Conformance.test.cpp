@@ -8493,6 +8493,32 @@ TEST_CASE("Symbols")
     runConformance("symbols.luwu");
 }
 
+// Luwu Symbols (rfcs/symbols.md): `validate_gc` checks the heap, which includes every live symbol's declaration
+TEST_CASE("SymbolsGc")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    auto setup = [](lua_State* L)
+    {
+        lua_pushcfunction(
+            L,
+            [](lua_State* L)
+            {
+                luaC_validate(L);
+                return 0;
+            },
+            "validate_gc"
+        );
+        lua_setglobal(L, "validate_gc");
+    };
+
+    runConformance("symbols_gc.luwu", setup);
+}
+
 TEST_CASE("None")
 {
     ScopedFastFlag sff{FFlag::LuwuNonePrimitive, true};
