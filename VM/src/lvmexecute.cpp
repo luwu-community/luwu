@@ -4318,9 +4318,9 @@ reentry:
                 StkId rc = VM_REG(LUAU_INSN_C(insn));
 
                 // fast-path: a plain table answers without the bundle, but only once the bundle library is open, since
-                // building one raises until then
+                // building one raises until then, and while the environment is safe, since `bundle.pack` may be replaced
                 bool bundlesopen = L->global->builtinclasses[LUWU_BUILTIN_BUNDLE0] != NULL;
-                if (LUAU_LIKELY(bundlesopen && ttistable(rb) && !hvalue(rb)->metatable))
+                if (LUAU_LIKELY(bundlesopen && cl->env->safeenv && ttistable(rb) && !hvalue(rb)->metatable))
                 {
                     setobj2s(L, ra, luaH_getbundle(hvalue(rb), rc, int(aux)));
                     VM_NEXT();
