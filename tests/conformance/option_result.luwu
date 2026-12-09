@@ -52,7 +52,8 @@ do
     assert(tostring(Ok) == "builtin class Ok")
     assert(tostring(Err) == "builtin class Err")
     assert(typeof(Some(1)) == "some" and typeof(Ok(1)) == "ok" and typeof(Err("x")) == "err")
-    assert(type(Some(1)) == "object")
+    -- Luwu Symbols (rfcs/symbols.md): with symbols, a `Some` is one
+    assert(type(Some(1)) == (if symbols then "symbol" else "object"))
 end
 
 -- a result is an `Ok` or an `Err` object
@@ -150,7 +151,7 @@ do
     assert(#options == 4 and options:at(1) == none and options:at(2):get() == 1 and options:at(4):get() == none)
     raises(function()
         options:push(Ok(1))
-    end, "Vec:push: expected 'value' to be an option, but got an 'Ok' object")
+    end, `Vec:push: expected 'value' to be an option, but got an 'Ok' {if symbols then "symbol" else "object"}`)
     raises(function()
         options:push(nil)
     end, "Vec:push: expected 'value' to be an option, but got nil")
@@ -167,7 +168,7 @@ do
     pairs:pushback(bundle.pack(1, 2))
     raises(function()
         pairs:pushback(Some(1))
-    end, "VecDeque:pushback: expected 'value' to be a bundle of 2 values, but got a 'Some' object")
+    end, `VecDeque:pushback: expected 'value' to be a bundle of 2 values, but got a 'Some' {if symbols then "symbol" else "object"}`)
 end
 
 -- a container method that only takes some element types raises `Error.UnexpectedType` about `self`

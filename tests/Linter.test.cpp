@@ -10,6 +10,8 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSerialization)
@@ -8346,6 +8348,28 @@ return covered, missed
     REQUIRE(1 == result.warnings.size());
     CHECK_EQ(result.warnings[0].location.begin.line, 15);
     CHECK(result.warnings[0].text.find("'missed'") != std::string::npos);
+}
+
+// Luwu Symbols (rfcs/symbols.md)
+TEST_CASE_FIXTURE(Fixture, "MisleadingIndentationUnderABodylessSymbol")
+{
+    ScopedFastFlag flags[] = {{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    LintResult result = lint(R"(
+class Foo
+    symbol Name
+        function foo(self)
+        end
+    symbol Other
+    function bar(self)
+    end
+end
+)");
+
+    REQUIRE(1 == result.warnings.size());
+    CHECK_EQ(result.warnings[0].code, LintWarning::Code_MisleadingIndentation);
+    CHECK_EQ(result.warnings[0].text, "Did you mean to make 'Name' a symbol class?");
+    CHECK_EQ(result.warnings[0].location.begin.line, 2);
 }
 
 TEST_SUITE_END();
