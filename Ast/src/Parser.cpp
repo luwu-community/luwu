@@ -6,6 +6,7 @@
 #include "Luau/Common.h"
 #include "Luau/LuwuFlags.h"
 #include "Luau/IntegerParsing.h"
+#include "Luau/LuwonSyntax.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
 
@@ -782,6 +783,9 @@ ParseResult Parser::parseOnce(
 
 ParseResult Parser::finishParse(Parser& p, AstStatBlock* root, const char* buffer, size_t bufferSize)
 {
+    if (p.options.luwon)
+        checkLuwonSyntax(root, p.parseErrors);
+
     size_t lines = p.lexer.current().location.end.line + (bufferSize > 0 && buffer[bufferSize - 1] != '\n');
 
     return ParseResult{root, lines, std::move(p.hotcomments), std::move(p.parseErrors), std::move(p.commentLocations), std::move(p.cstNodeMap)};
@@ -6123,6 +6127,12 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 report(propName->location, "%s fields cannot start with '__'", isTrait ? "Trait" : "Class");
             else if ((fieldName || builtinTraitField) && !qualifiedTrait)
                 checkSpecialNameAccess(*special, propName->name, propName->location, visibility, qualifierLocation, placement, nullptr);
+
+            // Luwu Serialization (rfcs/serialization.md): a special field the registry puts on the class value (`__tag`) is
+            // written `static`, since nothing applies the registry's placement for it
+            bool classField = fieldName && !qualifiedTrait && special->placement == ClassMemberNamePlacement::Static;
+            if (classField && placement != AstClassMemberPlacement::Static)
+                report(propName->location, "Write 'static %s': it belongs to the class, not to each object", propName->name.value);
 
             if (expectLocation && equalsLocation)
                 report(*equalsLocation, "Expected fields can't have default values");
