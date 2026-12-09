@@ -8375,6 +8375,19 @@ static void checkElementRead(AstStatLocal* local, const char* name, AstStatLocal
     CHECK_EQ(object->local, from->vars.data[0]);
 }
 
+TEST_CASE_FIXTURE(Fixture, "long_position_chains_hit_the_recursion_limit")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+    ScopedFastInt sfis{FInt::LuauRecursionLimit, 10};
+
+    // the lexer reads `.1.1.1...` as one number
+    std::string code = "local v = x";
+    for (int i = 0; i < 20; i++)
+        code += ".1";
+
+    matchParseError(code, "Exceeded allowed recursion depth; simplify your expression to make the code compile");
+}
+
 TEST_CASE_FIXTURE(Fixture, "positional_destructuring_reads_each_element_by_position")
 {
     ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};

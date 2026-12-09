@@ -7488,6 +7488,15 @@ AstExpr* Parser::parsePositionIndex(Position start, AstExpr* expr)
 {
     Lexeme number = lexer.current();
     std::string written(number.data, number.getLength());
+
+    // The lexer reads the whole chain as one number, so each `.N` after the first counts toward the recursion limit here,
+    // as a suffix does in parsePrimaryExpr
+    for (size_t i = 1; i < written.size(); i++)
+    {
+        if (written[i] == '.')
+            incrementRecursionCounter("expression");
+    }
+
     nextLexeme();
 
     // each `.N` covers its dot and digits, which sit on one line
