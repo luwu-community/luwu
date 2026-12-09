@@ -202,6 +202,18 @@ std::optional<std::string> fixedElementContainerName(TypeArena* arena, const Sco
 // nullopt for any other type. `scope` is any scope of the module.
 std::optional<std::string> builtinEnumPlural(const Scope* scope, TypeId ty);
 
+// Luwu try expressions: the builtin variant class `Some`, `Ok` or `Err` an object belongs to, and the type of the value it
+// holds when `ty` is an instantiation (`ConfigFileAliases?` for `Ok<ConfigFileAliases?>`)
+struct BuiltinVariant
+{
+    const char* name;
+    std::optional<TypeId> value;
+};
+
+// Luwu try expressions: the builtin variant of type `ty`, or nullopt for any other type. `scope` is any scope of the
+// module.
+std::optional<BuiltinVariant> builtinVariant(const Scope* scope, TypeId ty);
+
 // Luwu bundles: the most values a bundle with a class of its size holds (LUWU_BUNDLE_FIXED_MAX in the VM). Larger
 // bundles share the class `BigBundle`.
 constexpr size_t kBundleFixedMax = 6;
