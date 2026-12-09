@@ -164,6 +164,31 @@ struct AstTypeOrPack
 
 using AstArgumentName = std::pair<AstName, Location>; // TODO: remove and replace when we get a common struct for this pair instead of AstName
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a qualifier in a dotted declaration, the `Response` of
+// `type Response.Success = T`
+struct AstQualifierName
+{
+    AstName name;
+    Location location;
+    // the `.` after the name
+    Position dotPosition = Position::missing();
+};
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a qualifier of a type reference written with type arguments
+// or after another qualifier: each of `m`, `Response<number>` in `m.Response<number>.Success`
+struct AstTypeReferenceQualifier
+{
+    AstName name;
+    Location location;
+    bool hasParameterList = false;
+    AstArray<AstTypeOrPack> parameters{nullptr, 0};
+    // the `<`, commas and `>` of the type arguments, and the `.` after the qualifier
+    Position openParametersPosition = Position::missing();
+    AstArray<Position> parametersCommaPositions{nullptr, 0};
+    Position closeParametersPosition = Position::missing();
+    Position dotPosition = Position::missing();
+};
+
 extern int gAstRttiIndex;
 
 template<typename T>
@@ -1492,6 +1517,10 @@ public:
 
     // The `module.Name` a destructured alias reads, or null for any other alias.
     class AstTypeReference* destructuredReference() const;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the types that `type Response.Success = T` declares
+    // `Success` in, outermost first. Empty for a plain alias.
+    AstArray<AstQualifierName> qualifiers{nullptr, 0};
 };
 
 class AstStatTypeFunction : public AstStat
@@ -1862,6 +1891,28 @@ struct AstClassTraitRef
     Location argsLocation;
 };
 
+class AstStatClass;
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a type, class or trait declared in a class or trait body. One
+// of `typeAlias` and `classDecl` is set.
+struct AstClassNestedDeclaration
+{
+    std::optional<Location> qualifierLocation = std::nullopt;
+    AstClassMemberVisibility visibility = AstClassMemberVisibility::Public;
+    // `own` unless written otherwise; a nested class or trait is always `own const`
+    AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
+    std::optional<Location> placementLocation = std::nullopt;
+    AstClassInheritPattern* inheritPattern = nullptr;
+    AstStatTypeAlias* typeAlias = nullptr;
+    AstStatClass* classDecl = nullptr;
+
+    Location location() const;
+};
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether a member type of a trait is a member type of the
+// classes implementing it too (`static`, `shared` or an `inherit(...)` with `classes`)
+bool reachesImplementingClasses(const AstClassNestedDeclaration& nested);
+
 class AstStatClass : public AstStat
 {
 public:
@@ -1918,6 +1969,16 @@ public:
     std::optional<Location> openLocation = std::nullopt;
     std::optional<Location> extendsLocation = std::nullopt;
     AstExpr* extendsBase = nullptr;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits declared in the body, in
+    // declaration order
+    AstArray<AstClassNestedDeclaration> nestedDeclarations{nullptr, 0};
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, or nullptr. A
+    // nested class's `name` is its qualified name, `List.Node`, which no expression can spell.
+    AstStatClass* outerClass = nullptr;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the name as written after `class`, `Node` for `List.Node`
+    const char* declaredName() const;
 };
 
 // Luwu Declare Statements (rfcs/declare-statements.md): `[export] declare class`, a class that exists at runtime but
@@ -2041,6 +2102,21 @@ public:
     AstName name;
     Location nameLocation;
     AstArray<AstTypeOrPack> parameters;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): every qualifier of `A.B.C` or `A<T>.B`, outermost first.
+    // Empty for `name` and `prefix.name`; when it isn't, `prefix` is the first qualifier's name.
+    AstArray<AstTypeReferenceQualifier> qualifiers{nullptr, 0};
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the key a type's scope binds this reference's prefix under
+    // (Scope::importedTypeBindings), the qualifiers joined with `.`: `m.Response` for `m.Response.Success`. Only for a
+    // reference with a prefix.
+    std::string prefixKey() const;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the type arguments of every qualifier and then the
+    // reference's, which is the order a member type's parameters are in (the outer type's come first). That's
+    // `parameters` when there are no qualifiers, and otherwise a copy in `storage`.
+    AstArray<AstTypeOrPack> allParameters(std::vector<AstTypeOrPack>& storage) const;
+    // whether any qualifier or the name has a type argument list
+    bool hasAnyParameterList() const;
 };
 
 struct AstTableProp
@@ -2066,6 +2142,10 @@ public:
 
     AstArray<AstTableProp> props;
     AstTableIndexer* indexer;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the `type Slot = T` entries in the braces, in order. Each is
+    // a member type of the alias the table belongs to, and the entries in the braces name each other unqualified.
+    AstArray<AstStatTypeAlias*> declarations{nullptr, 0};
 };
 
 class AstTypeFunction : public AstType
