@@ -13,6 +13,7 @@
 #include "lbuffer.h"
 #include "lbigint.h"
 #include "lclass.h"
+#include "lsymbol.h"
 #include "lvector.h"
 
 #include <string.h>
@@ -984,6 +985,21 @@ static void marktaggetmt(global_State* g)
     }
 }
 
+// Luwu Symbols (rfcs/symbols.md): every declaration's name and class
+static void marksymbols(global_State* g)
+{
+    g->symbolsgray = false;
+    for (int i = 0; i < g->symbolcount; i++)
+    {
+        const LuwuSymbolInfo& info = g->symbols[i];
+        markobject(g, info.name);
+        if (info.field)
+            markobject(g, info.field);
+        if (info.lclass)
+            markobject(g, info.lclass);
+    }
+}
+
 // Luwu structured runtime errors: the recorded error's values, which nothing else may hold until it's caught
 static void markerrorrecord(global_State* g)
 {
@@ -1024,6 +1040,7 @@ static void markroot(lua_State* L)
             markobject(g, g->integermodes[i]);
     }
     markerrorrecord(g);
+    marksymbols(g);
     if (g->nativeclassids)
         markobject(g, g->nativeclassids);
     g->gc_ref_gray = 0;
@@ -1146,6 +1163,10 @@ static size_t atomic(lua_State* L)
     // made after markroot is only marked here
     if (g->nativeclassids)
         markobject(g, g->nativeclassids);
+
+    // Luwu Symbols (rfcs/symbols.md): a declaration that ran after markroot is only marked here
+    if (g->symbolsgray)
+        marksymbols(g);
 
     work += propagateall(g);
 
