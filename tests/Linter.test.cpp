@@ -3857,6 +3857,40 @@ return f
     CHECK_EQ(0, countWarnings(noHints, LintWarning::Code_InefficientTableRemove));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "InefficientTableInsertSuggestsVecDequeWhenCollectionsHasIt")
+{
+    const std::string source = R"(
+local function f(queue: { number })
+    for i = 1, 10 do
+        table.insert(queue, 1, i)
+        table.remove(queue, 1)
+    end
+end
+
+return f
+)";
+
+    auto vecDequeHelps = [&]
+    {
+        int count = 0;
+        for (const LintWarning& warning : lint(source).warnings)
+        {
+            if (warning.text.find("Use a `collections.VecDeque` instead") != std::string::npos)
+                ++count;
+        }
+        return count;
+    };
+
+    CHECK_EQ(vecDequeHelps(), 0);
+
+    loadDefinition(R"(
+declare collections: { VecDeque: any }
+)");
+
+    // the insert's help says `pushfront` and the remove's `popfront`
+    CHECK_EQ(vecDequeHelps(), 2);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
 {
     // `..` on an object or a table calls its `__concat`, which can append without copying
