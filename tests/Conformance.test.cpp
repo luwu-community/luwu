@@ -11,6 +11,7 @@
 #include "luacode.h"
 #include "luacodegen.h"
 #include "luajitinliner.h"
+#include "luwuserialization.h"
 
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/DenseHash.h"
@@ -106,6 +107,7 @@ LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuSerialization)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
@@ -5111,6 +5113,76 @@ TEST_CASE("Collections")
     runConformance("collections.luwu");
 }
 
+// Luwu Serialization (rfcs/serialization.md): serialization.Json, opened as luaopen_require would
+TEST_CASE("SerializationJson")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuDefaultArguments, true},
+    };
+
+    runConformance(
+        "serialization_json.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_serialization(L));
+        }
+    );
+}
+
+// Luwu Serialization (rfcs/serialization.md): `collections`' data structures, lossy and lossless, in every format
+TEST_CASE("SerializationCollections")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    runConformance(
+        "serialization_collections.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_serialization(L));
+        }
+    );
+}
+
+// Luwu Serialization (rfcs/serialization.md): serialization.Luwon
+TEST_CASE("SerializationLuwon")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuSerialization, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    runConformance(
+        "serialization_luwon.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_serialization(L));
+        }
+    );
+}
+
 TEST_CASE("TryExpressions")
 {
     ScopedFastFlag sffs[] = {
@@ -9102,6 +9174,53 @@ TEST_CASE("FlagPresetsByName")
 
     for (const auto& [flag, value] : saved)
         flag->value = value;
+}
+
+static int classDataShapeOfArgument(lua_State* L)
+{
+    int hasmethods = 0;
+    lua_pushinteger(L, lua_getclassdatashape(L, 1, &hasmethods));
+    return 1;
+}
+
+// Luwu object notation: how lua_getclassdatashape describes a class
+TEST_CASE("ClassDataShape")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    SUBCASE("A value that isn't a class or an object raises")
+    {
+        lua_pushcfunction(L, classDataShapeOfArgument, "classDataShapeOfArgument");
+        lua_pushnumber(L, 1);
+        REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_ERRRUN);
+        CHECK(std::string(lua_tostring(L, -1)).find("expected a class or object, got number") != std::string::npos);
+    }
+
+    SUBCASE("A trait's scoped field doesn't keep a primary constructor from covering the fields")
+    {
+        const char* source = R"(
+            trait Counted
+                scoped count = 0
+            end
+            class Tally(public x: number) implements Counted
+            end
+            return Tally
+        )";
+        REQUIRE(runNativeClassSource(L, source, 1) == LUA_OK);
+
+        int hasmethods = 0;
+        REQUIRE(lua_getclassdatashape(L, -1, &hasmethods) == LUA_CLASSDATA_POSITIONAL);
+        CHECK(lua_objlen(L, -1) == 1);
+        lua_rawgeti(L, -1, 1);
+        CHECK(strcmp(lua_tostring(L, -1), "x") == 0);
+    }
 }
 
 TEST_SUITE_END();
