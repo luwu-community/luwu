@@ -1372,14 +1372,22 @@ bool ConstraintSolver::tryDispatch(const NameConstraint& c, NotNull<const Constr
         if (c.synthetic && !utv->name)
             utv->syntheticName = c.name;
         else
+        {
             utv->name = c.name;
+            utv->instantiatedTypeParams = c.typeParameters;
+            utv->instantiatedTypePackParams = c.typePackParameters;
+        }
     }
     else if (IntersectionType* itv = getMutable<IntersectionType>(target))
     {
         if (c.synthetic && !itv->name)
             itv->syntheticName = c.name;
         else
+        {
             itv->name = c.name;
+            itv->instantiatedTypeParams = c.typeParameters;
+            itv->instantiatedTypePackParams = c.typePackParameters;
+        }
     }
     else if (FunctionType* ftv = getMutable<FunctionType>(target))
     {

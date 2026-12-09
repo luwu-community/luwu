@@ -44,9 +44,9 @@ std::optional<std::string> aliasName(TypeId ty)
     // A metatable type's alias name can only be stored as its `syntheticName`.
     if (const MetatableType* metatable = get<MetatableType>(ty))
         return metatable->syntheticName;
-    if (const UnionType* u = get<UnionType>(ty))
+    if (const UnionType* u = get<UnionType>(ty); u && u->instantiatedTypeParams.empty() && u->instantiatedTypePackParams.empty())
         return u->name;
-    if (const IntersectionType* i = get<IntersectionType>(ty))
+    if (const IntersectionType* i = get<IntersectionType>(ty); i && i->instantiatedTypeParams.empty() && i->instantiatedTypePackParams.empty())
         return i->name;
     return std::nullopt;
 }
