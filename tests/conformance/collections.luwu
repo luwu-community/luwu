@@ -1641,6 +1641,18 @@ do
     ring:pushback(4, 0.5)
     ring:dedupe()
     assert(ring:concat(",") == "0.5,4,5,6,7,8,9,10")
+
+    const nan_vector = vector.create(0 / 0, 0, 0)
+    const vectors = collections.Vec(
+        vector.create(1, 0, 0),
+        vector.create(1, 0, 0),
+        vector.create(2, 0, 0),
+        nan_vector,
+        nan_vector,
+        vector.create(2, 0, 0)
+    )
+    vectors:dedupe()
+    assert(#vectors == 4 and vectors:at(2) == vector.create(2, 0, 0) and vectors:at(3) ~= vectors:at(3) and vectors:at(4) ~= vectors:at(4))
 end
 
 -- `swap` exchanges two entries, and `swapremove` fills the hole with the last entry
