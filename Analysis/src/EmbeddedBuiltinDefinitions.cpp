@@ -9,6 +9,7 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuwuTableDiscard)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 
 namespace Luau
 {
@@ -434,7 +435,22 @@ std::string getBuiltinDefinitionSource()
 
     if (FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass)
     {
-        result += FFlag::LuwuTraits ? kBuiltinDefinitionClassTraitsSrc : kBuiltinDefinitionClassSrc;
+        std::string classSrc = FFlag::LuwuTraits ? kBuiltinDefinitionClassTraitsSrc : kBuiltinDefinitionClassSrc;
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): the classes and traits declared in one another
+        if (FFlag::LuwuTraits && FFlag::DebugLuwuNestedDeclarations)
+        {
+            const std::string lastEntry = "fields: @checked (o: class | object | trait) -> ({ [string]: unknown }, boolean)";
+            size_t lastEntryPos = classSrc.find(lastEntry);
+            LUAU_ASSERT(lastEntryPos != std::string::npos);
+            classSrc.insert(
+                lastEntryPos + lastEntry.size(),
+                ",\n    parent: @checked (c: class | trait) -> (class | trait)?,\n"
+                "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait }"
+            );
+        }
+
+        result += classSrc;
         if (luauClassCompat())
             result += kBuiltinDefinitionClassSrcClassof;
         result += kBuiltinDefinitionClassSrcClose;
