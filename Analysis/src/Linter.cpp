@@ -2,6 +2,7 @@
 #include "Luau/Linter.h"
 
 #include "Luau/AstQuery.h"
+#include "Luau/Helpifier.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
 #include "Luau/Module.h"
@@ -5224,37 +5225,30 @@ private:
             return;
 
         std::string callee = toString(call->func);
+        std::string message;
+        constexpr std::string_view inlinesOneValue = "The compiler only inlines calls proven to return 1 value";
+        constexpr std::string_view truncates = "Parentheses truncate calls to their first value at runtime";
         switch (use)
         {
         case AllValuesUse::Return:
-            emitWarning(
-                *context,
-                LintWarning::Code_MethodsNotInlined,
-                call->location,
-                "Write 'return (%s(...))' so the compiler can inline this call: the parentheses keep only its first value",
-                callee.c_str()
-            );
+            message = format("Wrap this return in parentheses so the compiler can inline the call: 'return (%s(...))'", callee.c_str());
+            Helpifier{}.appendTo(message, "return not inlined", {inlinesOneValue, truncates});
             break;
         case AllValuesUse::Argument:
-            emitWarning(
-                *context,
-                LintWarning::Code_MethodsNotInlined,
-                call->location,
-                "Write '(%s(...))' or pass another argument after it so the compiler can inline this call: the parentheses "
-                "keep only its first value",
-                callee.c_str()
+            message = format("Wrap this argument in parentheses so the compiler can inline the call: '(%s(...))'", callee.c_str());
+            Helpifier{}.appendTo(
+                message,
+                "argument not inlined",
+                {inlinesOneValue, truncates, "Passing another argument after the call also truncates it"}
             );
             break;
         case AllValuesUse::TableItem:
-            emitWarning(
-                *context,
-                LintWarning::Code_MethodsNotInlined,
-                call->location,
-                "Write '(%s(...))' so the compiler can inline this call: the parentheses keep only its first value",
-                callee.c_str()
-            );
+            message = format("Wrap this item in parentheses so the compiler can inline the call: '(%s(...))'", callee.c_str());
+            Helpifier{}.appendTo(message, "table item not inlined", {inlinesOneValue, truncates});
             break;
         }
+
+        emitWarning(*context, LintWarning::Code_MethodsNotInlined, call->location, "%s", message.c_str());
     }
 
     // `self.pos:add(...)` several times in one function: a field can't be proven in place, so none of the calls are
@@ -5542,9 +5536,25 @@ private:
             context->result.back().hint = true;
     }
 
-    void reportConcat(AstExpr* target, const Location& location)
+    // Whether `ty` is never a string: its `..` calls a `__concat` metamethod, which can append in place
+    // (`collections.Text` does)
+    static bool neverString(TypeId ty)
+    {
+        ty = follow(ty);
+        if (const UnionType* options = get<UnionType>(ty))
+            return std::all_of(begin(options), end(options), neverString);
+
+        return get<ExternType>(ty) || get<TableType>(ty) || get<MetatableType>(ty);
+    }
+
+    // `read` is where the concatenation reads `target`, whose type says whether it's a string
+    void reportConcat(AstExpr* target, AstExpr* read, const Location& location)
     {
         if (!concat || !outlivesInnermostLoop(target) || silencedByBinding(target, LintWarning::Code_LoopConcat))
+            return;
+
+        std::optional<TypeId> readType = context->getType(read);
+        if (readType && neverString(*readType))
             return;
 
         size_t warningsBefore = context->result.size();
@@ -5567,7 +5577,7 @@ private:
     bool visit(AstStatCompoundAssign* node) override
     {
         if (node->op == AstExprBinary::Concat)
-            reportConcat(node->var, node->location);
+            reportConcat(node->var, node->var, node->location);
         return true;
     }
 
@@ -5579,7 +5589,7 @@ private:
 
         AstExprBinary* value = unwrapGroup(node->values.data[0])->as<AstExprBinary>();
         if (value && value->op == AstExprBinary::Concat && sameTarget(value->left, node->vars.data[0]))
-            reportConcat(node->vars.data[0], node->location);
+            reportConcat(node->vars.data[0], value->left, node->location);
 
         return true;
     }
@@ -7675,9 +7685,25 @@ private:
         return true;
     }
 
+    // `assert(string.find(s, x), "message")` tests the call's first value on purpose
+    bool assertsWithMessage(AstExprCall* call)
+    {
+        AstExprGlobal* callee = call->func->as<AstExprGlobal>();
+        if (!callee || callee->name != "assert" || call->args.size < 2)
+            return false;
+
+        AstExpr* message = call->args.data[1];
+        if (message->is<AstExprConstantString>() || message->is<AstExprInterpString>())
+            return true;
+
+        std::optional<TypeId> messageType = context->getType(message);
+        return messageType && isString(*messageType);
+    }
+
     bool visit(AstExprCall* node) override
     {
-        checkList(node->args, kEveryValue);
+        if (!assertsWithMessage(node))
+            checkList(node->args, kEveryValue);
         return true;
     }
 
