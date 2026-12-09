@@ -76,3 +76,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
 // bodies, type entries in table types and dotted type declarations. In progress, so a Debug flag; while it is on, the
 // compiler emits WIP bytecode (version 200) for nested classes.
 LUAU_FASTFLAGVARIABLE(DebugLuwuNestedDeclarations)
+
+// Luwu: string.format and interpolated strings compile to a fastcall (LBF_STRING_FORMAT). While it is on, the compiler
+// emits WIP bytecode (version 200), which a VM without the builtin can't run.
+LUAU_FASTFLAGVARIABLE(LuwuStringFormatFastcall)
