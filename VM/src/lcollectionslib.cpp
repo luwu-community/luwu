@@ -12,6 +12,7 @@
 #include "linteger.h"
 #include "lobject.h"
 #include "lstate.h"
+#include "lsymbol.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "ltm.h"
@@ -318,10 +319,12 @@ static BuiltinEnum enumof(lua_State* L, const TValue* value)
 {
     if (ttissymnone(value))
         return ENUM_OPTION;
-    if (!ttisobject(value))
+
+    // Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` may be a symbol
+    const LuauClass* classdef = luaY_instanceclass(L->global, value);
+    if (!classdef)
         return NOT_AN_ENUM;
 
-    const LuauClass* classdef = objectvalue(value)->lclass;
     if (classdef == builtinclass(L, LUWU_BUILTIN_SOME))
         return ENUM_OPTION;
     if (classdef == builtinclass(L, LUWU_BUILTIN_OK) || classdef == builtinclass(L, LUWU_BUILTIN_ERR))
@@ -561,6 +564,13 @@ void luaR_addvaluetype(luaL_Strbuf* b, const TValue* value)
     {
         char name[128];
         snprintf(name, sizeof(name), "'%s' object", getstr(objectvalue(value)->lclass->name));
+        luaR_addarticle(b, name);
+    }
+    // Luwu Symbols (rfcs/symbols.md): "an 'Ok' symbol"
+    else if (ttissymbol(value))
+    {
+        char name[128];
+        snprintf(name, sizeof(name), "'%s' symbol", getstr(luaY_info(b->L->global, symbolid(value))->name));
         luaR_addarticle(b, name);
     }
     else
@@ -1667,8 +1677,7 @@ static LuauStorage* setstoragetyped(lua_State* L, LuauObject* container, LuauSto
     elementtypeof(L, storage, &type);
     if (builtinclass(L, LUWU_BUILTIN_SOME))
     {
-        LuauObject* some = luaR_newpayload(L, LUWU_BUILTIN_SOME, &type);
-        setobjectvalue(L, &type, some);
+        luaR_setpayload(L, &type, LUWU_BUILTIN_SOME, &type);
     }
     setfield(L, container, kTypeMember, &type);
     return storage;

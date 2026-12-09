@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 196 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 201 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -36,7 +36,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (66)
+## Luwu's flags (68)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -61,6 +61,7 @@ upstream hasn't taken.
 | `DebugLuwuRuntimeAnalysis` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-12-06 |  | `types-at-runtime` | Turns on the Analysis C API (`luaanalysis.h`) for type checking and linting from a runtime (a prototype). |
 | `DebugLuwuRuntimeTypesLibrary` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-06 |  | `types-at-runtime` | Opens and declares the runtime `types` library: the values `v.type` gives for primitive types (a prototype). |
 | `DebugLuwuSerialization` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-29 |  | `serialization` | Opens the `serialization` library: `Json`, `Jsonc` and `Luwon` formats that classes read and write themselves in, with comments kept in Jsonc and Luwon. Needs `DebugLuwuBuiltinClasses`, `DebugLuwuBundles` and `DebugLuwuTryExpressions`. |
+| `DebugLuwuSymbols` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-12-08 |  | `symbols` | Enables `symbol Name(field: T)` and `symbol class`, values that compare by declaration and payload and are stored in the TValue (in progress). |
 | `DebugLuwuTryExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-30 | WorkInProgress | `try-expressions` | Enables `try` expressions, which give an `Ok` or an `Err`, and the `Ok`, `Err`, `Some` and `None` globals, using WIP bytecode protected ranges. |
 | `DebugLuwuUnicodeIdentifiers` | FFlag | Ast | Feature | Dev Chrysalis Dalal | 2026-12-01 | WorkInProgress | `full-unicode-support` | Lets names in .luwu files use letters from every script (`XID_Start`/`XID_Continue`), normalized to NFC. |
 | `DebugLuwuUnicodeText` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-01 | WorkInProgress | `full-unicode-support` | Adds `string.lowercase`, `uppercase`, `casefold`, `encoding`, `transcode`, `textlen` and `textsub`, and `utf8.graphemes`, `normalize`, `sub`, `reverse` and `unicodeversion`. |
