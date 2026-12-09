@@ -11,6 +11,7 @@
 #include "Fixture.h"
 
 #include "ScopedFlags.h"
+#include "Typewriter.h"
 #include "doctest.h"
 
 using namespace Luau;
@@ -5221,6 +5222,177 @@ TEST_CASE_FIXTURE(Fixture, "a_reassigned_local_doesnt_end_a_code_path")
 
     REQUIRE(!result.errors.empty());
     CHECK(get<FunctionExitsWithoutReturning>(result.errors[0]));
+}
+
+// Luwu exhaustive fallthrough: an `if` chain without an `else` doesn't fall through when the path that skips every
+// branch can't run, because a local its conditions test has no type left there
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_exhaustive_if_chain_doesnt_fall_through")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        local function chain(x: string | number): number
+            if type(x) == "string" then
+                return 1
+            elseif type(x) == "number" then
+                return 2
+            end
+        end
+
+        local function afterGuard(x: string | number | boolean): number
+            if type(x) ~= "string" and type(x) ~= "number" then
+                error("bad")
+            end
+            if type(x) == "string" then
+                return 1
+            elseif type(x) == "number" then
+                return 2
+            end
+        end
+
+        local function nested(x: string | number, flag: boolean): number
+            if flag then
+                if type(x) == "string" then
+                    return 1
+                elseif type(x) == "number" then
+                    return 2
+                end
+            else
+                return 0
+            end
+        end
+
+        local function single(x: string): number
+            if type(x) == "string" then
+                return 1
+            end
+        end
+
+        local function reassignedInBranch(x: string | number): number
+            if type(x) == "string" then
+                x = 5
+                return x
+            elseif type(x) == "number" then
+                return x
+            end
+        end
+
+        return { chain, afterGuard, nested, single, reassignedInBranch }
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_if_chain_that_misses_a_type_still_falls_through")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        local function f(x: string | number | boolean): number
+            if type(x) == "string" then
+                return 1
+            elseif type(x) == "number" then
+                return 2
+            end
+        end
+
+        return f
+    )");
+
+    // One error on the function's `end`, and one on the `elseif` chain that falls through
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<FunctionExitsWithoutReturning>(result.errors[0]));
+    CHECK(get<FunctionExitsWithoutReturning>(result.errors[1]));
+}
+
+// The skip path's types are the types of the locals when the conditions run, so a reassignment before the chain counts
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_if_chain_over_a_reassigned_local_falls_through")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        local function f(x: string | number, other: boolean): number
+            local v: string | number | boolean = x
+            v = other
+            if type(v) == "string" then
+                return 1
+            elseif type(v) == "number" then
+                return 2
+            end
+        end
+
+        return f
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<FunctionExitsWithoutReturning>(result.errors[0]));
+    CHECK(get<FunctionExitsWithoutReturning>(result.errors[1]));
+}
+
+// Only locals the conditions test directly count: a field can change between the tests
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_if_chain_over_a_field_falls_through")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        type Shape = { kind: "circle", radius: number } | { kind: "square", side: number }
+
+        local function area(shape: Shape): number
+            if shape.kind == "circle" then
+                return shape.radius
+            elseif shape.kind == "square" then
+                return shape.side
+            end
+        end
+
+        return area
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<FunctionExitsWithoutReturning>(result.errors[0]));
+    CHECK(get<FunctionExitsWithoutReturning>(result.errors[1]));
+}
+
+// Only an `if` that ends the function counts. An exhaustive one followed by more code still lets that code run.
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_exhaustive_if_chain_before_more_code_falls_through")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        local function f(x: string | number): number
+            if type(x) == "string" then
+                return 1
+            elseif type(x) == "number" then
+                return 2
+            end
+            print("unreachable")
+        end
+
+        return f
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<FunctionExitsWithoutReturning>(result.errors[0]));
+    CHECK(get<FunctionExitsWithoutReturning>(result.errors[1]));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_exhaustive_if_chain_typewriting")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    checkTypewriting(
+        *this,
+        "",
+        "local function f(x: string | number): number\n"
+        "if type(x) == \"string\" then\n"
+        "return 1\n"
+        "elseif type(x) == \"number\" then\n"
+        "return 2\n"
+        "end\n"
+        "end\n"
+        "print(f)",
+        "\nlocal after = 2\nprint(after)\n"
+    );
 }
 
 TEST_SUITE_END();
