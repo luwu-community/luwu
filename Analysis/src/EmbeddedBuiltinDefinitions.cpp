@@ -1128,6 +1128,23 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     return result;
 }
 
+std::string getTypesLibraryDefinitionSource()
+{
+    std::string result;
+    std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
+    if (FFlag::DebugLuwuRuntimeAnalysis)
+    {
+        result += kBuiltinDefinitionRuntimeAnalysisSrc;
+        addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
+    }
+
+    // Luwu try expressions: the collections library adds the types of containers of options and of results
+    if (FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuTryExpressions)
+        addDeclaredFields(runtimeTypes, "    read option: PrimitiveType,\n    read result: PrimitiveType,\n");
+
+    return result + runtimeTypes;
+}
+
 // Luwu Serialization (rfcs/serialization.md): the `serialization` library (Serialization/src/Serialization.cpp). Its traits
 // are native ones the library builds, and their types are the module's exports.
 static const char* kBuiltinDefinitionSerializationSrc = R"BUILTIN_SRC(
@@ -1320,74 +1337,6 @@ bool serializationLibraryEnabled(SolverMode solver)
 bool classReflectionEnabled()
 {
     return FFlag::LuwuTraits && FFlag::DebugLuwuBundles && resultLibraryEnabled();
-std::string getTypesLibraryDefinitionSource()
-{
-    std::string result;
-    std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
-    if (FFlag::DebugLuwuRuntimeAnalysis)
-    {
-        result += kBuiltinDefinitionRuntimeAnalysisSrc;
-        addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
-    }
-
-    // Luwu try expressions: the collections library adds the types of containers of options and of results
-    if (FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuTryExpressions)
-        addDeclaredFields(runtimeTypes, "    read option: PrimitiveType,\n    read result: PrimitiveType,\n");
-
-    return result + runtimeTypes;
-}
-
-// TODO: split into separate tagged unions when the new solver can appropriately handle that.
-static constexpr const char* kBuiltinDefinitionTypeMethodSrc = R"BUILTIN_SRC(
-
-export type type = {
-    tag: "nil" | "unknown" | "never" | "any" | "boolean" | "number" | "integer" | "string" | "buffer" | "thread" |
-         "singleton" | "negation" | "union" | "intersection" | "table" | "function" | "extern" | "generic",
-
-    is: (self: type, arg: string) -> boolean,
-    issubtypeof: (self: type, arg: type) -> boolean,
-
-    -- for singleton type
-    value: (self: type) -> (string | boolean | nil),
-
-    -- for negation type
-    inner: (self: type) -> type,
-
-    -- for union and intersection types
-    components: (self: type) -> {type},
-
-    -- for table type
-    setproperty: (self: type, key: type, value: type?) -> (),
-    setreadproperty: (self: type, key: type, value: type?) -> (),
-    setwriteproperty: (self: type, key: type, value: type?) -> (),
-    readproperty: (self: type, key: type) -> type?,
-    writeproperty: (self: type, key: type) -> type?,
-    properties: (self: type) -> { [type]: { read: type?, write: type? } },
-    setindexer: (self: type, index: type, result: type) -> (),
-    setreadindexer: (self: type, index: type, result: type) -> (),
-    setwriteindexer: (self: type, index: type, result: type) -> (),
-    indexer: (self: type) -> { index: type, readresult: type, writeresult: type }?,
-    readindexer: (self: type) -> { index: type, result: type }?,
-    writeindexer: (self: type) -> { index: type, result: type }?,
-    setmetatable: (self: type, arg: type) -> (),
-    metatable: (self: type) -> type?,
-
-    -- for function type
-    setparameters: (self: type, head: {type}?, tail: type?) -> (),
-    parameters: (self: type) -> { head: {type}?, tail: type? },
-    setreturns: (self: type, head: {type}?, tail: type? ) -> (),
-    returns: (self: type) -> { head: {type}?, tail: type? },
-    setgenerics: (self: type, {type}?) -> (),
-    generics: (self: type) -> {type},
-
-    -- for class type
-    -- 'properties', 'metatable', 'indexer', 'readindexer' and 'writeindexer' are shared with table type
-    readparent: (self: type) -> type?,
-    writeparent: (self: type) -> type?,
-
-    -- for generic type
-    name: (self: type) -> string?,
-    ispack: (self: type) -> boolean,
 }
 
 bool resultLibraryEnabled()

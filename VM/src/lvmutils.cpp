@@ -7,6 +7,7 @@
 
 #include "lstate.h"
 #include "lsymbol.h"
+#include "lbytecode.h"
 #include "lstring.h"
 #include "ltable.h"
 #include "lvector.h"
@@ -215,6 +216,24 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
 
 void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
 {
+    // Luwu Symbols (rfcs/symbols.md): `.0` and the first position read a symbol's field, privacy included
+    if (ttissymbol(t))
+    {
+        const LuwuSymbolInfo* info = luaY_info(L->global, symbolid(t));
+        if ((position == 0 || position == LBC_POSITION_ZERO) && info->field)
+        {
+            TValue key;
+            setsvalue(L, &key, info->field);
+            luaY_index(L, t, &key, val, isLua(L->ci) ? clvalue(L->ci->func) : nullptr);
+            return;
+        }
+
+        luaG_runerror(L, "Symbol '%s' has no position %d; '.0' reads its field", getstr(info->name), position == LBC_POSITION_ZERO ? 0 : position + 1);
+    }
+
+    if (position == LBC_POSITION_ZERO)
+        luaG_runerror(L, "Positions start at 1; only a symbol has a '.0', which reads its field");
+
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
     {
         LuauObject* inst = objectvalue(t);

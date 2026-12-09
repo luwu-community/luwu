@@ -4197,8 +4197,8 @@ void Parser::parseBindingTest(DestructureTarget& target)
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): the most positions `x.1` and `.{ 1 as a }` can name, which is the most
-// LOP_GETPOSITIONAL reads
-static constexpr unsigned kMaxPosition = 256;
+// LOP_GETPOSITIONAL reads. Luwu Symbols (rfcs/symbols.md): its last operand value is `.0` (LBC_POSITION_ZERO).
+static constexpr unsigned kMaxPosition = 255;
 
 static bool isDigitChar(char c)
 {
@@ -16180,8 +16180,11 @@ AstExpr* Parser::parsePositionIndex(Position start, AstExpr* expr)
         Position segmentEnd{number.location.begin.line, number.location.begin.column + unsigned(next)};
         Location digits{Position{segmentBegin.line, segmentBegin.column + 1}, segmentEnd};
 
-        unsigned position = parsePositionNumber(Location(segmentBegin, segmentEnd), written.substr(dot + 1, next - dot - 1), "x.1");
-        if (position == 0)
+        // Luwu Symbols (rfcs/symbols.md): `.0` reads a symbol's field
+        std::string segment = written.substr(dot + 1, next - dot - 1);
+        bool zero = FFlag::DebugLuwuSymbols && segment == "0";
+        unsigned position = zero ? 0 : parsePositionNumber(Location(segmentBegin, segmentEnd), segment, "x.1");
+        if (position == 0 && !zero)
             return allocator.alloc<AstExprError>(Location(start, number.location.end), copy({expr}), unsigned(parseErrors.size() - 1));
 
         AstExpr* index = allocator.alloc<AstExprConstantNumber>(digits, double(position));

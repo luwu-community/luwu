@@ -4628,7 +4628,8 @@ reentry:
                 int matches = 0;
                 if (ttisclass(rb))
                 {
-                    matches = ttisobject(ra) && objectvalue(ra)->lclass == classvalue(rb);
+                    // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols
+                    matches = ttisobject(ra) ? objectvalue(ra)->lclass == classvalue(rb) : luaY_isinstance(L->global, ra, rb);
                 }
                 else if (ttisinteger(ra) && ttisobject(rb))
                 {

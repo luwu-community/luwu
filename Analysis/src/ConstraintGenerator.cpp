@@ -8513,9 +8513,10 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprIndexExpr* in
     {
         // Luwu Destructuring (rfcs/destructuring.md): the parser writes the position as a constant
         const AstExprConstantNumber* number = indexExpr->index->as<AstExprConstantNumber>();
-        LUAU_ASSERT(number && number->value >= 1);
+        LUAU_ASSERT(number && number->value >= 0);
+        // Luwu Symbols (rfcs/symbols.md): `.0` reads a symbol's field, its first position
         if (number)
-            position = size_t(number->value) - 1;
+            position = number->value >= 1 ? size_t(number->value) - 1 : 0;
     }
 
     auto c = addConstraint(scope, indexExpr->expr->location, HasIndexerConstraint{result, obj, indexType, position});
@@ -10971,31 +10972,6 @@ TypeId ConstraintGenerator::resolveTableType(const ScopePtr& outerScope, AstType
     TableType::Props props;
     std::optional<TableIndexer> indexer;
     std::vector<std::pair<Name, LiteralCheck>> literalFields;
-
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): a type alias's entries are its member types, prototyped with
-    // it. Anywhere else, only the table's braces name its entries.
-    ScopePtr scope = outerScope;
-    bool hasLocalEntries = false;
-    for (AstStatTypeAlias* entry : tab->declarations)
-        hasLocalEntries |= !memberTypeDeclarations.contains(entry);
-
-    if (ScopePtr* entryScope = tableEntryScopes.find(tab))
-    {
-        scope = *entryScope;
-    }
-    else if (hasLocalEntries)
-    {
-        scope = childScope(tab, outerScope);
-        tableEntryScopes[tab] = scope;
-        MemberTypeParent parent{scope, {}, {}, /* exported */ false};
-        MemberTypeParents parents;
-
-        for (AstStatTypeAlias* entry : tab->declarations)
-            prototypeMemberType(scope, scope, "", parent, entry, /* exported */ false, scope, parents);
-    }
-
-    for (AstStatTypeAlias* entry : tab->declarations)
-        resolveMemberType(entry);
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a type alias's entries are its member types, prototyped with
     // it. Anywhere else, only the table's braces name its entries.

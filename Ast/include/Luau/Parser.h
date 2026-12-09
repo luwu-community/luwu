@@ -369,14 +369,6 @@ private:
     bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
     AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
 
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): `[export] type Slot = T` as a table type's entry
-    bool typeEntryFollows();
-    AstStatTypeAlias* parseTypeEntry();
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): `type Reason = T` where a type is expected, which is an error.
-    // Called with the `type` keyword parsed; returns the declared type.
-    bool misplacedTypeDeclarationFollows(const Location& typeKeywordLocation);
-    AstType* parseMisplacedTypeDeclaration(const Location& typeKeywordLocation);
-
     // type Name `=' Type
     AstStat* parseTypeAlias(
         const Location& start,

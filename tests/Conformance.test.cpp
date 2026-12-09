@@ -6040,7 +6040,7 @@ TEST_CASE("OptionAndResultSymbols")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
-        {FFlag::LuauYieldIter2, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
         {FFlag::DebugLuwuSymbols, true},
     };
 
@@ -9596,6 +9596,23 @@ TEST_CASE("TableComprehensions")
     runConformance("table_comprehensions.luwu");
 }
 
+// Luwu Symbols (rfcs/symbols.md): `is` patterns on symbols
+TEST_CASE("SymbolPatterns")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    runConformance("symbols_patterns.luwu");
+}
+
 TEST_CASE("MatchExpressions")
 {
     ScopedFastFlag sffs[] = {
@@ -9650,6 +9667,19 @@ TEST_CASE("Symbols")
     };
 
     runConformance("symbols.luwu");
+}
+
+// Luwu Symbols (rfcs/symbols.md): `.0` and positions on symbols
+TEST_CASE("SymbolPositions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    runConformance("symbols_positions.luwu");
 }
 
 TEST_CASE("None")

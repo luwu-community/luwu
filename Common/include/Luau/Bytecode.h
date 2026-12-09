@@ -707,7 +707,7 @@ enum LuauOpcode
     // last parameter, raises. For any other value, B[C + 1], like GETTABLEN.
     // A: target register
     // B: register holding the value
-    // C: position - 1 (0..255)
+    // C: position - 1 (0..254), or LBC_POSITION_ZERO for `.0`
     LOP_GETPOSITIONAL,
 
     // PUSH: Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `A <+ values`. Calls A's `__push` once with every
@@ -951,6 +951,8 @@ enum LuwuBytecodeTag
 // Its position, 0 for the first parameter, follows the flags (after the constant default's index, when it has one). A
 // positional pattern `.(a, b)` reads members in that order (LOP_GETPOSITIONAL).
 #define LBC_CLASSMEMBER_POSITIONAL (1 << 14)
+// Luwu Symbols (rfcs/symbols.md): operand C of LOP_GETPOSITIONAL for `x.0`, which reads a symbol's field
+#define LBC_POSITION_ZERO 255
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a const field on the class value that holds a class or trait
 // declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
 // class (`class.parent`). Only with LBC_CLASSMEMBER_FIELD and LBC_CLASSMEMBER_CONST.

@@ -5245,10 +5245,11 @@ TypeId TypeChecker2::stripFromNilAndReport(TypeId ty, const Location& location)
 bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
 {
     const AstExprConstantNumber* number = indexExpr->index->as<AstExprConstantNumber>();
-    if (!number || number->value < 1)
+    if (!number || number->value < 0)
         return false;
 
-    size_t position = size_t(number->value) - 1;
+    // Luwu Symbols (rfcs/symbols.md): `.0` reads a symbol's field, its first position
+    size_t position = number->value >= 1 ? size_t(number->value) - 1 : 0;
 
     std::vector<TypeId> options;
     TypeId exprType = follow(lookupType(indexExpr->expr));

@@ -6630,9 +6630,11 @@ struct Compiler
             // order, which differs from member order when the body restates a parameter.
             // Luwu Traits (rfcs/classes/traits.md): only a class has positions. A trait's parameters become fields of the
             // classes implementing it, which have their own constructors.
+            // Luwu Symbols (rfcs/symbols.md): a symbol's field isn't at an offset, and the VM reads its first position.
             shape.propertyPositions.assign(shape.propertyNames.size(), -1);
+            bool hasPositions = !decl->isTrait && decl->symbolKind == AstSymbolKind::None;
 
-            for (size_t i = 0; i < decl->primaryConstructor->args.size && !decl->isTrait; ++i)
+            for (size_t i = 0; i < decl->primaryConstructor->args.size && hasPositions; ++i)
             {
                 int offset = classInstanceMemberOffset(decl, decl->primaryConstructor->args.data[i]->name, /* forWrite= */ false);
                 LUAU_ASSERT(offset >= 0 && size_t(offset) < shape.propertyNames.size());
@@ -10842,6 +10844,15 @@ struct Compiler
             cv.valueNumber = number->value;
         }
 
+        // Luwu Symbols (rfcs/symbols.md): `x.0` reads a symbol's field, which the VM finds
+        if (expr->positional && cv.type == Constant::Type_Number && cv.valueNumber == 0)
+        {
+            uint8_t rt = compileExprAuto(expr->expr, rs);
+            setDebugLine(expr);
+            bytecode.emitABC(LOP_GETPOSITIONAL, target, rt, LBC_POSITION_ZERO);
+            return;
+        }
+
         if (expr->positional)
         {
             // Luwu collections: an element of a bundle this code built and destructured is already in a register
@@ -10850,7 +10861,7 @@ struct Compiler
 
             // Luwu Destructuring (rfcs/destructuring.md): the parser writes the position as a constant, and a pattern has
             // fewer elements than a function has registers
-            LUAU_ASSERT(cv.type == Constant::Type_Number && cv.valueNumber >= 1 && cv.valueNumber <= 256);
+            LUAU_ASSERT(cv.type == Constant::Type_Number && cv.valueNumber >= 1 && cv.valueNumber <= 255);
             size_t position = size_t(cv.valueNumber) - 1;
 
             // Luwu try expressions: an element of a try result kept in registers
