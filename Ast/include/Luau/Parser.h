@@ -773,6 +773,8 @@ private:
     Position statementStart{0, 0};
 
     unsigned int recursionCounter;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): how many class bodies the declaration being parsed is in
+    unsigned int nestedDeclarationDepth;
 
     AstName nameSelf;
     AstName nameSelfClass;
