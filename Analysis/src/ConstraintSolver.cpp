@@ -4787,6 +4787,10 @@ bool ConstraintSolver::isBlocked(TypeId ty) const
 
     if (auto tfit = get<TypeFunctionInstanceType>(ty))
     {
+        // Luwu: an instance another module's solver made never blocks anything. Nothing in this module can reduce it or
+        // change its state.
+        if (ty->owningArena != arena && !ty->persistent)
+            return false;
         if (tfit->state != TypeFunctionInstanceState::Unsolved)
             return false;
         return uninhabitedTypeFunctions.contains(ty) == false;
@@ -4800,7 +4804,7 @@ bool ConstraintSolver::isBlocked(TypePackId tp) const
     tp = follow(tp);
 
     if (get<TypeFunctionInstanceTypePack>(tp))
-        return uninhabitedTypeFunctions.contains(tp) == false;
+        return (tp->owningArena == arena || tp->persistent) && uninhabitedTypeFunctions.contains(tp) == false;
 
     return nullptr != get<BlockedTypePack>(tp);
 }
