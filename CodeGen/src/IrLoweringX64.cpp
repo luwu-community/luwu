@@ -2867,6 +2867,15 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
         break;
     }
+    case IrCmd::CHECK_SYMBOL_CLASS:
+    {
+        ScopedRegX64 tmp{regs, SizeX64::dword};
+        build.mov(tmp.reg, regOp(OP_A(inst)));
+        build.shr(tmp.reg, LUAY_ID_SHIFT);
+        build.cmp(tmp.reg, dword[regOp(OP_B(inst)) + offsetof(LuauClass, symbolid)]);
+        jumpOrAbortOnUndef(ConditionX64::NotEqual, OP_C(inst), index, next);
+        break;
+    }
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     {
         Label abort; // used when guard aborts execution
@@ -3095,6 +3104,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         // after a branch to it would be stored only on the path that skipped it
         ScopedRegX64 flags{regs, SizeX64::qword};
         ScopedRegX64 offset{regs, SizeX64::qword};
+
+        // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols, which the fallback builds
+        build.cmp(dword[classReg + offsetof(LuauClass, symbolid)], -1);
+        build.jcc(ConditionX64::NotEqual, fail);
 
         // Luwu Traits (rfcs/classes/traits.md): ALLOC keeps the constant defaults, but needs the traits implemented
         if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)

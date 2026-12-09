@@ -5,11 +5,13 @@
 #include "lclass.h"
 #include "ldebug.h"
 #include "ldo.h"
+#include "lfunc.h"
 #include "lgc.h"
 #include "linteger.h"
 #include "lobject.h"
 #include "lstate.h"
 #include "lstring.h"
+#include "lsymbol.h"
 #include "ltm.h"
 #include "ltable.h"
 #include "lnumutils.h"
@@ -18,6 +20,8 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+
+LUAU_FASTFLAG(DebugLuwuSymbols)
 
 // Luwu try expressions: options and results, the builtin classes `Some`, `Ok` and `Err` (luaR_newnativeclass) and the
 // `None` global. A full option is a `Some` object and an empty one is the `none` primitive itself, so an empty option
@@ -63,45 +67,77 @@ static int payloadinit(lua_State* L)
     return 0;
 }
 
-LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* value)
+void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TValue* value)
 {
     LuauClass* classdef = builtinclass(L, kind);
     if (!classdef)
         luaG_runerror(L, "open the result library (luaopen_result) before building an Ok, Err or Some");
 
+    // Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` is a symbol, which allocates nothing. `value` may be `out`.
+    TValue payload = *value;
+    if (classdef->symbolid >= 0)
+    {
+        luaY_setsymbol(L, out, classdef->symbolid, &payload);
+        return;
+    }
+
     // A new object is white, so storing into it needs no barrier
     LuauObject* object = luaR_newobjectuninit(L, classdef);
     TValue* members = luaR_members(object);
-    setobj(L, &members[kPayload], value);
+    setobj(L, &members[kPayload], &payload);
     for (int i = kPayload + 1; i < int(object->numberofmembers); i++)
         setnilvalue(&members[i]);
-    return object;
+    setobjectvalue(L, out, object);
 }
 
 void luaR_wrapresult(lua_State* L, StkId ra, bool caught)
 {
-    LuauObject* result = luaR_newpayload(L, caught ? LUWU_BUILTIN_ERR : LUWU_BUILTIN_OK, ra);
-    if (caught)
+    if (!caught)
     {
-        // the module, line and traceback fields follow the payload; a new object needs no barrier
-        LUAU_ASSERT(result->numberofmembers >= kPayload + 4);
-        TValue* members = luaR_members(result);
-        for (int i = 1; i <= 3; i++)
-            setobj(L, &members[kPayload + i], ra + i);
+        luaR_setpayload(L, ra, LUWU_BUILTIN_OK, ra);
+        return;
     }
 
-    setobjectvalue(L, ra, result);
+    // the module, line and traceback fields follow the payload; a new object needs no barrier
+    TValue result;
+    luaR_setpayload(L, &result, LUWU_BUILTIN_ERR, ra);
+    LuauObject* object = objectvalue(&result);
+    LUAU_ASSERT(object->numberofmembers >= kPayload + 4);
+    TValue* members = luaR_members(object);
+    for (int i = 1; i <= 3; i++)
+        setobj(L, &members[kPayload + i], ra + i);
+
+    setobj2s(L, ra, &result);
 }
 
-const TValue* luaR_payload(lua_State* L, const TValue* value)
+bool luaR_getpayload(lua_State* L, const TValue* value, TValue* out)
 {
-    if (!ttisobject(value))
-        return NULL;
+    // Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` that's a symbol
+    LuauClass* classdef = luaY_instanceclass(L->global, value);
+    bool holdsPayload = classdef && (classdef == builtinclass(L, LUWU_BUILTIN_SOME) || classdef == builtinclass(L, LUWU_BUILTIN_OK) ||
+                                     classdef == builtinclass(L, LUWU_BUILTIN_ERR));
+    if (!holdsPayload)
+        return false;
 
-    LuauObject* object = objectvalue(value);
-    bool holdsPayload = object->lclass == builtinclass(L, LUWU_BUILTIN_SOME) || object->lclass == builtinclass(L, LUWU_BUILTIN_OK) ||
-                        object->lclass == builtinclass(L, LUWU_BUILTIN_ERR);
-    return holdsPayload ? &luaR_members(object)[kPayload] : NULL;
+    if (ttissymbol(value))
+        return luaY_getpayload(value, out) != 0;
+
+    *out = luaR_members(objectvalue(value))[kPayload];
+    return true;
+}
+
+// The payload of `self` for a method of `Kind`: a `Some` or `Ok` may be a symbol (Luwu Symbols, rfcs/symbols.md)
+template<LuwuBuiltinClass Kind>
+static TValue selfpayload(lua_State* L, const char* method)
+{
+    TValue payload;
+    if (L->base < L->top && ttissymbol(L->base) && luaY_classof(L->global, L->base) == builtinclass(L, Kind))
+    {
+        luaY_getpayload(L->base, &payload);
+        return payload;
+    }
+
+    return luaR_members(checkpayload<Kind>(L, method))[kPayload];
 }
 
 // `get` of a `Some` and `ok` of an `Ok`: the value
@@ -109,16 +145,17 @@ template<LuwuBuiltinClass Kind>
 static int payloadget(lua_State* L)
 {
     const char* method = Kind == LUWU_BUILTIN_SOME ? "get" : "ok";
-    luaA_pushvalue(L, &luaR_members(checkpayload<Kind>(L, method))[kPayload]);
+    TValue payload = selfpayload<Kind>(L, method);
+    luaA_pushvalue(L, &payload);
     return 1;
 }
 
 template<LuwuBuiltinClass Kind>
 static int payloadexpect(lua_State* L)
 {
-    LuauObject* holder = checkpayload<Kind>(L, "expect");
+    TValue payload = selfpayload<Kind>(L, "expect");
     luaL_optstring(L, 2, NULL);
-    luaA_pushvalue(L, &luaR_members(holder)[kPayload]);
+    luaA_pushvalue(L, &payload);
     return 1;
 }
 
@@ -139,18 +176,19 @@ static int payloadeq(lua_State* L)
 template<LuwuBuiltinClass Kind>
 static int payloadtostring(lua_State* L)
 {
-    LuauObject* holder = checkpayload<Kind>(L, "__tostring");
+    TValue payload = selfpayload<Kind>(L, "__tostring");
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
-    luaL_addstring(&b, getstr(holder->lclass->name));
+    luaL_addstring(&b, getstr(builtinclass(L, Kind)->name));
     luaL_addchar(&b, '(');
-    luaA_pushvalue(L, &luaR_members(holder)[kPayload]);
+    luaA_pushvalue(L, &payload);
     luaR_addshowntop(&b);
     luaL_addchar(&b, ')');
 
+    // an `Err` is always an object
     if (Kind == LUWU_BUILTIN_ERR)
     {
-        const TValue* members = luaR_members(holder);
+        const TValue* members = luaR_members(objectvalue(L->base));
         if (ttisstring(&members[kErrModule]))
         {
             luaL_addstring(&b, " at ");
@@ -176,7 +214,7 @@ static int payloadtostring(lua_State* L)
 // `err` of an `Ok`: there's no error
 static int okerr(lua_State* L)
 {
-    checkpayload<LUWU_BUILTIN_OK>(L, "err");
+    selfpayload<LUWU_BUILTIN_OK>(L, "err");
     lua_pushsymnone(L);
     return 1;
 }
@@ -511,9 +549,10 @@ static void addmissingmembermessage(luaL_Strbuf* b, lua_State* L, const VariantF
         classdef = classvalue(object);
         onobject = fields.subkind == 1;
     }
-    else if (ttisobject(object))
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's value misses a member like an object
+    else if (const LuauClass* instanceclass = luaY_instanceclass(L->global, object))
     {
-        classdef = objectvalue(object)->lclass;
+        classdef = instanceclass;
         onobject = true;
     }
 
@@ -554,7 +593,8 @@ static void addreadonlymessage(luaL_Strbuf* b, const VariantFields& fields)
 {
     const TValue* target = fields.at(0);
     const TValue* name = fields.at(1);
-    const LuauClass* classdef = ttisobject(target) ? objectvalue(target)->lclass : ttisclass(target) ? classvalue(target) : NULL;
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's value names its class like an object
+    const LuauClass* classdef = ttisclass(target) ? classvalue(target) : luaY_instanceclass(b->L->global, target);
     if (!classdef || !ttisstring(name))
     {
         luaL_addstring(b, "attempt to modify a readonly table");
@@ -1126,6 +1166,8 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
             luaL_addstring(b, "table index is NaN");
         else if (ttisvector(second) && luai_vecisnan(vvalue(second)))
             luaL_addstring(b, "table index contains NaN");
+        else if (ttissymbol(second) && luaY_hasnan(second))
+            luaL_addstring(b, "table index is a symbol whose payload is NaN");
         else
             luaL_addstring(b, "invalid table index");
         break;
@@ -1607,10 +1649,48 @@ static void addclass(
     lua_setglobal(L, name);
 }
 
+// Luwu Symbols (rfcs/symbols.md): a call on `Some` or `Ok` that's a symbol class. The value is the first argument, nil
+// without one.
+template<LuwuBuiltinClass Kind>
+static int payloadsymbol(lua_State* L)
+{
+    TValue value;
+    setnilvalue(&value);
+    if (L->base < L->top)
+        value = *L->base;
+
+    luaD_checkstack(L, 1);
+    luaR_setpayload(L, L->top, Kind, &value);
+    L->top++;
+    return 1;
+}
+
+// Luwu Symbols (rfcs/symbols.md): makes the builtin class `kind` a symbol class whose field is `value`, built by
+// `construct`
+static void makesymbolclass(lua_State* L, LuwuBuiltinClass kind, lua_CFunction construct)
+{
+    LuauClass* classdef = builtinclass(L, kind);
+    classdef->symbolid = luaY_register(L, classdef->name, luaS_newliteral(L, "value"), classdef);
+
+    Closure* constructor = luaF_newCclosure(L, 0, L->gt);
+    constructor->c.f = construct;
+    constructor->c.debugname = getstr(classdef->name);
+    classdef->constructor = constructor;
+    luaC_objbarrier(L, classdef, constructor);
+}
+
 int luaopen_result(lua_State* L)
 {
     addclass(L, LUWU_BUILTIN_SOME, "Some", "some", kSomeMembers, payloadinit);
     addclass(L, LUWU_BUILTIN_OK, "Ok", "ok", kOkMembers, payloadinit);
+
+    // Luwu Symbols (rfcs/symbols.md): `Some` and `Ok` hold one value and nothing else, so they're symbols and allocate
+    // nothing. `Err` has its position fields too and stays an object.
+    if (FFlag::DebugLuwuSymbols)
+    {
+        makesymbolclass(L, LUWU_BUILTIN_SOME, payloadsymbol<LUWU_BUILTIN_SOME>);
+        makesymbolclass(L, LUWU_BUILTIN_OK, payloadsymbol<LUWU_BUILTIN_OK>);
+    }
     addclass(L, LUWU_BUILTIN_ERR, "Err", "err", kErrMembers, luaR_fieldsinit);
 
     lua_createtable(L, 0, int(sizeof(kErrorVariants) / sizeof(kErrorVariants[0])) + 1);

@@ -86,6 +86,7 @@ LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(DebugLuwuIntegers)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauCodegenBufferInteger)
@@ -3811,6 +3812,149 @@ TEST_CASE("ApiType")
     CHECK(lua_type(L, -1) == LUA_TUSERDATA);
 }
 
+// Luwu Symbols (rfcs/symbols.md): the representation, through the C API
+TEST_CASE("ApiSymbols")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    int wins = lua_newsymboltype(L, "Wins", "count");
+    int losses = lua_newsymboltype(L, "Losses", "count");
+    int cont = lua_newsymbol(L, "Continue"); // 1
+    lua_pushnil(L); // 2 and 3 keep the indices below
+    lua_pushnil(L);
+    CHECK(wins != losses);
+
+    CHECK(lua_issymbol(L, 1));
+    CHECK(lua_type(L, 1) == LUA_TSYMBOL);
+    CHECK(strcmp(luaL_typename(L, 1), "symbol") == 0);
+    CHECK(lua_toboolean(L, 1)); // symbols are truthy
+    CHECK(strcmp(luaL_tolstring(L, 1, NULL), "Continue") == 0);
+    lua_pop(L, 1);
+
+    // Equality: the same declaration and raw-equal payloads
+    lua_pushnumber(L, 40);
+    lua_pushsymbol(L, wins, -1); // 5: Wins(40)
+    lua_pushsymbol(L, wins, 4);  // 6: Wins(40)
+    lua_pushsymbol(L, losses, 4); // 7: Losses(40)
+    CHECK(lua_rawequal(L, 5, 6));
+    CHECK(lua_equal(L, 5, 6));
+    CHECK(!lua_rawequal(L, 5, 7));
+    CHECK(!lua_rawequal(L, 5, 4)); // a symbol never equals its payload
+    CHECK(strcmp(luaL_tolstring(L, 5, NULL), "Wins(40)") == 0);
+    lua_pop(L, 1);
+
+    // An absent payload differs from a nil one
+    lua_pushnil(L);
+    lua_pushsymbol(L, wins, -1); // 9: Wins(nil)
+    CHECK(lua_getsymbolpayload(L, 9) == LUA_TNIL);
+    CHECK(lua_getsymbolpayload(L, 1) == LUA_TNONE);
+    lua_settop(L, 7);
+
+    // Pushing a payload into a field-less symbol raises
+    lua_pushcfunction(
+        L,
+        [](lua_State* L) -> int
+        {
+            lua_pushsymbol(L, int(lua_tointeger(L, 1)), 1);
+            return 0;
+        },
+        "pushcontinue"
+    );
+    lua_pushinteger(L, cont);
+    CHECK(lua_pcall(L, 1, 0, 0) != LUA_OK);
+    lua_pop(L, 1);
+
+    // Payloads of every kind come back unchanged: GC objects, integers keep their mode, boxed vectors and symbols
+    lua_pushstring(L, "name");
+    lua_pushsymbol(L, wins, -1);
+    CHECK(lua_type(L, -1) == LUA_TGCSYMBOL);
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Wins(\"name\")") == 0);
+    lua_pop(L, 3);
+
+    lua_pushinteger64(L, -7);
+    lua_pushsymbol(L, wins, -1);
+    CHECK(lua_getsymbolpayload(L, -1) == LUA_TINTEGER);
+    CHECK(lua_tointeger64(L, -1, NULL) == -7);
+    lua_pop(L, 3);
+
+    lua_pushvector(L, 1, 2, 3);
+    lua_pushsymbol(L, wins, -1);
+    lua_pushvector(L, 1, 2, 3);
+    lua_pushsymbol(L, wins, -1);
+    CHECK(lua_rawequal(L, -1, -3)); // boxed payloads compare by value
+    CHECK(lua_getsymbolpayload(L, -1) == LUA_TVECTOR);
+    CHECK(lua_tovector(L, -1)[2] == 3);
+    lua_pop(L, 5);
+
+    lua_pushsymbol(L, losses, 6); // Losses(Wins(40))
+    lua_pushsymbol(L, losses, 6);
+    CHECK(lua_rawequal(L, -1, -2));
+    CHECK(strcmp(luaL_tolstring(L, -1, NULL), "Losses(Wins(40))") == 0);
+    lua_settop(L, 7);
+
+    // Table keys hash by the same rule as equality
+    lua_newtable(L); // 8
+    lua_pushvalue(L, 5);
+    lua_pushstring(L, "won");
+    lua_rawset(L, 8);
+    lua_pushsymbol(L, wins, 4); // a separately built Wins(40)
+    lua_rawget(L, 8);
+    CHECK(strcmp(lua_tostring(L, -1), "won") == 0);
+    lua_pop(L, 1);
+    lua_pushvalue(L, 7); // Losses(40)
+    lua_rawget(L, 8);
+    CHECK(lua_isnil(L, -1));
+    lua_settop(L, 7);
+}
+
+// Luwu Symbols (rfcs/symbols.md): a symbol holding a GC object keeps it alive, and dead keys keep their declaration
+TEST_CASE("ApiSymbolsGc")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    int wins = lua_newsymboltype(L, "Wins", "count");
+    int losses = lua_newsymboltype(L, "Losses", "count");
+
+    // The symbol is the only reference to its table
+    lua_newtable(L);
+    lua_pushstring(L, "kept");
+    lua_setfield(L, -2, "value");
+    lua_pushsymbol(L, wins, -1);
+    lua_remove(L, 1);
+    for (int i = 0; i < 4; i++)
+        lua_gc(L, LUA_GCCOLLECT, 0);
+    CHECK(lua_getsymbolpayload(L, 1) == LUA_TTABLE);
+    lua_getfield(L, -1, "value");
+    CHECK(strcmp(lua_tostring(L, -1), "kept") == 0);
+    lua_settop(L, 0);
+
+    // `Wins(t)` and `Losses(t)` are different keys of one table, and `next` tells them apart after one is removed
+    lua_newtable(L); // 1: the map
+    lua_newtable(L); // 2: t
+    lua_pushsymbol(L, wins, 2);
+    lua_pushnumber(L, 1);
+    lua_rawset(L, 1);
+    lua_pushsymbol(L, losses, 2);
+    lua_pushnumber(L, 2);
+    lua_rawset(L, 1);
+
+    int seen = 0;
+    lua_pushnil(L);
+    while (lua_next(L, 1))
+    {
+        seen++;
+        lua_pop(L, 1);
+        // clear the entry we're on: its key becomes dead once the GC runs
+        lua_pushvalue(L, -1);
+        lua_pushnil(L);
+        lua_rawset(L, 1);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+    }
+    CHECK(seen == 2);
+}
+
 TEST_CASE("ApiBuffer")
 {
     StateRef globalState(luaL_newstate(), lua_close);
@@ -5713,6 +5857,36 @@ TEST_CASE("OptionAndResult")
     };
 
     runConformance("option_result.luwu");
+}
+
+// Luwu Symbols (rfcs/symbols.md): `Some` and `Ok` are symbols. The scripts read the `symbols` global where that shows.
+TEST_CASE("OptionAndResultSymbols")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuauYieldIter2, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    auto setup = [](lua_State* L)
+    {
+        lua_pushboolean(L, 1);
+        lua_setglobal(L, "symbols");
+        lua_pushcfunction(L, resumeerror, "resumeerror");
+        lua_setglobal(L, "resumeerror");
+    };
+
+    runConformance("option_result.luwu", setup);
+    runConformance("try.luwu", setup);
+    runConformance("try_variants.luwu", setup);
+    runConformance("try_inlined.luwu", setup);
+    runConformance("try_errors.luwu", setup);
 }
 
 TEST_CASE("CollectionsFastPaths")
@@ -9264,6 +9438,20 @@ TEST_CASE("DoExpressionsCursed")
     };
 
     runConformance("do_expr_cursed.luwu");
+}
+
+// Luwu Symbols (rfcs/symbols.md)
+TEST_CASE("Symbols")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+    };
+
+    runConformance("symbols.luwu");
 }
 
 TEST_CASE("None")
