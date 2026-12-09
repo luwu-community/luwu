@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Error.h"
 
+#include "Luau/BuiltinDefinitions.h"
 #include "Luau/Clone.h"
 #include "Luau/Common.h"
 #include "Luau/FileResolver.h"
@@ -1096,6 +1097,9 @@ struct ErrorConverter
                 return unknownTraitQualifierMessage(e, *e.traitQualifier);
             return unknownVariableMessage(e);
         case UnknownSymbol::Type:
+            if (!e.disabledFlags.empty())
+                return disabledBuiltinMessage(e.qualifier == UnknownSymbol::Qualifier::NotAModule ? e.module : e.name, e.disabledFlags, e.showHelp);
+
             switch (e.qualifier)
             {
             case UnknownSymbol::Qualifier::NotAModule:
@@ -2458,6 +2462,12 @@ UnknownSymbol unknownTypeReference(const Scope& scope, const AstTypeReference& r
 
     if (error.qualifier == UnknownSymbol::Qualifier::Unknown)
         error.qualifier = UnknownSymbol::Qualifier::NotAModule;
+
+    // Luwu builtin classes: `collections.Vec` while the library is off, or `collections.Text` while `Text` is
+    std::vector<const char*> off = disabledBuiltinFlags(module);
+    if (off.empty() && error.qualifier == UnknownSymbol::Qualifier::NotExported)
+        off = disabledBuiltinFlags(module + "." + member);
+    error.disabledFlags.assign(off.begin(), off.end());
 
     error.module = std::move(module);
     error.member = std::move(member);
