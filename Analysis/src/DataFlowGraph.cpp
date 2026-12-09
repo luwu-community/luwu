@@ -451,6 +451,8 @@ ControlFlow DataFlowGraphBuilder::visit(AstStat* s)
         return visit(c);
     else if (auto p = s->as<AstStatPush>())
         return visit(p);
+    else if (auto o = s->as<AstStatOkAssign>())
+        return visit(o);
     else if (auto f = s->as<AstStatFunction>())
         return visit(f);
     else if (auto l = s->as<AstStatLocalFunction>())
@@ -830,6 +832,16 @@ ControlFlow DataFlowGraphBuilder::visit(AstStatPush* p)
 
     for (AstExpr* value : p->values)
         (void)visitExpr(value);
+
+    return ControlFlow::None;
+}
+
+// Luwu ok operators: `read` is the old value, and `var` gets a new definition
+ControlFlow DataFlowGraphBuilder::visit(AstStatOkAssign* o)
+{
+    (void)visitExpr(o->read);
+    DefId value = visitExpr(o->value).def;
+    visitLValue(o->var, value);
 
     return ControlFlow::None;
 }
@@ -1216,6 +1228,14 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExpr* e)
             return visitExpr(c);
         else if (auto t = e->as<AstExprTry>())
             return visitExpr(t);
+        else if (auto o = e->as<AstExprOkStep>())
+            return visitExpr(o);
+        else if (auto o = e->as<AstExprOkTest>())
+            return visitExpr(o);
+        else if (auto o = e->as<AstExprOkChain>())
+            return visitExpr(o);
+        else if (auto o = e->as<AstExprOkCoalesce>())
+            return visitExpr(o);
         else if (auto error = e->as<AstExprError>())
             return visitExpr(error);
         else
@@ -1714,6 +1734,36 @@ DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprTry* t)
     visitExpr(t->expr);
 
     return {defArena->freshCell(Symbol{}, t->location), nullptr};
+}
+
+// Luwu ok operators: nothing refines through a chain or a `?`
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprOkStep* o)
+{
+    visitExpr(o->expr);
+
+    return {defArena->freshCell(Symbol{}, o->location), nullptr};
+}
+
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprOkTest* o)
+{
+    visitExpr(o->expr);
+
+    return {defArena->freshCell(Symbol{}, o->location), nullptr};
+}
+
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprOkChain* o)
+{
+    visitExpr(o->expr);
+
+    return {defArena->freshCell(Symbol{}, o->location), nullptr};
+}
+
+DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprOkCoalesce* o)
+{
+    visitExpr(o->left);
+    visitExpr(o->right);
+
+    return {defArena->freshCell(Symbol{}, o->location), nullptr};
 }
 
 DataFlowResult DataFlowGraphBuilder::visitExpr(AstExprInterpString* i)
