@@ -811,6 +811,7 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
     , allocator(allocator)
     , names(names)
     , recursionCounter(0)
+    , nestedDeclarationDepth(0)
     , endMismatchSuspect(Lexeme(Location(), Lexeme::Eof))
     , localMap(AstName())
     , declaredExportBindings(AstName())
@@ -4207,8 +4208,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 nextLexeme(); // `class` or `trait`
                 // the declaration starts at its first modifier, which is where its body's indentation is measured from
                 Location declarationStart = written.empty() ? keywordLocation : written.front().location;
+                // A nested class's depth is counted here instead of in recursionCounter: parseClassStat reads recursionCounter to
+                // tell a top-level class from one in a block
+                nestedDeclarationDepth++;
+                if (nestedDeclarationDepth > unsigned(FInt::LuauRecursionLimit))
+                    ParseError::raise(
+                        keywordLocation, "Exceeded allowed recursion depth; simplify your nested declarations to make the code compile"
+                    );
+
                 AstStat* stat =
                     parseClassStat(declarationStart, /* exported= */ false, keywordLocation, {nullptr, 0}, declared, word == "trait", nameLocal);
+                nestedDeclarationDepth--;
                 nested.classDecl = stat->as<AstStatClass>();
 
                 // a duplicate name is reported and the class dropped (classesWithinModule)
