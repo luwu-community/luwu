@@ -3,6 +3,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/Common.h
     Common/include/Luau/Bytecode.h
     Common/include/Luau/BytecodeUtils.h
+    Common/include/Luau/TypesLibraryNames.h
     Common/include/Luau/BytecodeWire.h
     Common/include/Luau/ClassMemberNames.h
     Common/include/Luau/CollectionMethods.h
@@ -419,6 +420,7 @@ target_sources(Luwu.VM PRIVATE
     VM/include/luaconf.h
     VM/include/lualib.h
     VM/include/lapix.h
+    VM/src/ltypeslib.h
 
     VM/src/lapi.cpp
     VM/src/lapix.cpp
@@ -467,6 +469,7 @@ target_sources(Luwu.VM PRIVATE
     VM/src/lclasslib.cpp
     VM/src/lcollectionslib.cpp
     VM/src/lresultlib.cpp
+    VM/src/ltypeslib.cpp
     VM/src/lvector.cpp
     VM/src/lvmload.cpp
     VM/src/lvmutils.cpp
@@ -539,12 +542,20 @@ endif()
 if(TARGET Luwu.Analyze.CLI)
     # Luwu.Analyze.CLI Sources
     target_sources(Luwu.Analyze.CLI PRIVATE
-        CLI/include/Luau/AnalyzeRequirer.h
-
         CLI/src/Analyze.cpp
-        CLI/src/AnalyzeRequirer.cpp
     )
 endif()
+
+# Luwu Analysis C API sources
+target_sources(Luwu.AnalysisApi PRIVATE
+    AnalysisApi/include/luaanalysis.h
+    CLI/include/Luau/AnalyzeRequirer.h
+    CLI/include/Luau/AnalyzeResolvers.h
+
+    AnalysisApi/src/AnalysisApi.cpp
+    CLI/src/AnalyzeRequirer.cpp
+    CLI/src/AnalyzeResolvers.cpp
+)
 
 if(TARGET Luwu.Ast.CLI)
     # Luwu.Ast.CLI Sources
@@ -625,6 +636,7 @@ if(TARGET Luwu.UnitTest)
         tests/Typewriter.test.cpp
         tests/TypeFunction.test.cpp
         tests/TypeFunction.user.test.cpp
+        tests/RuntimeTypes.test.cpp
         tests/TypeInfer.aliases.test.cpp
         tests/TypeInfer.annotations.test.cpp
         tests/TypeInfer.anyerror.test.cpp
@@ -703,6 +715,7 @@ if(TARGET Luwu.CLI.Test)
         CLI/src/Repl.cpp
         CLI/src/ReplRequirer.cpp
 
+        tests/AnalysisApi.test.cpp
         tests/RegisterCallbacks.h
         tests/RegisterCallbacks.cpp
         tests/Repl.test.cpp
