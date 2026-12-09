@@ -2,6 +2,7 @@
 #include "Luau/Linter.h"
 
 #include "Luau/AstQuery.h"
+#include "Luau/Helpifier.h"
 #include "Luau/LinterConfig.h"
 #include "Luau/LuwuOnlyApi.h"
 #include "Luau/Module.h"
@@ -5326,37 +5327,30 @@ private:
             return;
 
         std::string callee = toString(call->func);
+        std::string message;
+        constexpr std::string_view inlinesOneValue = "The compiler only inlines calls proven to return 1 value";
+        constexpr std::string_view truncates = "Parentheses truncate calls to their first value at runtime";
         switch (use)
         {
         case AllValuesUse::Return:
-            emitWarning(
-                *context,
-                LintWarning::Code_MethodsNotInlined,
-                call->location,
-                "Write 'return (%s(...))' so the compiler can inline this call: the parentheses keep only its first value",
-                callee.c_str()
-            );
+            message = format("Wrap this return in parentheses so the compiler can inline the call: 'return (%s(...))'", callee.c_str());
+            Helpifier{}.appendTo(message, "return not inlined", {inlinesOneValue, truncates});
             break;
         case AllValuesUse::Argument:
-            emitWarning(
-                *context,
-                LintWarning::Code_MethodsNotInlined,
-                call->location,
-                "Write '(%s(...))' or pass another argument after it so the compiler can inline this call: the parentheses "
-                "keep only its first value",
-                callee.c_str()
+            message = format("Wrap this argument in parentheses so the compiler can inline the call: '(%s(...))'", callee.c_str());
+            Helpifier{}.appendTo(
+                message,
+                "argument not inlined",
+                {inlinesOneValue, truncates, "Passing another argument after the call also truncates it"}
             );
             break;
         case AllValuesUse::TableItem:
-            emitWarning(
-                *context,
-                LintWarning::Code_MethodsNotInlined,
-                call->location,
-                "Write '(%s(...))' so the compiler can inline this call: the parentheses keep only its first value",
-                callee.c_str()
-            );
+            message = format("Wrap this item in parentheses so the compiler can inline the call: '(%s(...))'", callee.c_str());
+            Helpifier{}.appendTo(message, "table item not inlined", {inlinesOneValue, truncates});
             break;
         }
+
+        emitWarning(*context, LintWarning::Code_MethodsNotInlined, call->location, "%s", message.c_str());
     }
 
     // `self.pos:add(...)` several times in one function: a field can't be proven in place, so none of the calls are
