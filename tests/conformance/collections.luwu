@@ -1425,6 +1425,45 @@ do
         end)
     end, "Vec:sort: invalid state: the comparator changed the container")
 
+    -- replacing every entry with as many new ones still raises, and the new entries stay
+    const vec = collections.Vec(3, 1, 2)
+    local replaced = false
+    raises(function()
+        vec:sort(function(a, b)
+            if not replaced then
+                replaced = true
+                vec:clear()
+                vec:push(100, 200, 300)
+            end
+            return a < b
+        end)
+    end, "Vec:sort: invalid state: the comparator changed the container")
+    assert(vec:concat(",") == "100,200,300")
+
+    const deque = collections.VecDeque(3, 1, 2)
+    replaced = false
+    raises(function()
+        deque:sort(function(a, b)
+            if not replaced then
+                replaced = true
+                deque:clear()
+                deque:pushback(100, 200, 300)
+            end
+            return a < b
+        end)
+    end, "VecDeque:sort: invalid state: the comparator changed the container")
+    assert(deque:concat(",") == "100,200,300")
+
+    -- putting the same value back changes nothing, and a NaN matches itself
+    const nan = 0 / 0
+    const same = collections.Vec(3, nan, 1)
+    same:sort(function(a, b)
+        same:pop()
+        same:push(1)
+        return a < b
+    end)
+    assert(#same == 3)
+
     -- a comparator that isn't a consistent order can't break the sort
     const random = collections.Vec()
     for i = 1, 200 do
