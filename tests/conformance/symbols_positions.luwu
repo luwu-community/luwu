@@ -37,6 +37,14 @@ assert(not pcall(function()
     return secret.0
 end))
 
+-- a bodyless symbol has no positions, and a symbol class's value has one
+assert(not pcall(function()
+    return Continue.0
+end))
+assert(not pcall(function()
+    return w.2
+end))
+
 -- `.0` on anything else raises
 assert(not pcall(function()
     local t: any = { 1 }

@@ -228,11 +228,14 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
             return;
         }
 
-        luaG_runerror(L, "Symbol '%s' has no position %d; '.0' reads its field", getstr(info->name), position == LBC_POSITION_ZERO ? 0 : position + 1);
+        if (!info->field)
+            luaG_runerror(L, "Symbol '%s' has no positions: it has no field", getstr(info->name));
+
+        luaG_runerror(L, "Symbol '%s' has no position %d; read its field with '.0' or '.1'", getstr(info->name), position + 1);
     }
 
     if (position == LBC_POSITION_ZERO)
-        luaG_runerror(L, "Positions start at 1; only a symbol has a '.0', which reads its field");
+        luaG_runerror(L, "Can't read '.0' of a %s; only a symbol has a '.0'", luaT_objtypename(L, t));
 
     if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
     {
