@@ -5619,9 +5619,10 @@ return f
     CHECK_EQ(hints[2].location.begin.line, 27);
     CHECK(hints[2].text.find("'return (self:grow(...))'") != std::string::npos);
     CHECK_EQ(hints[3].location.begin.line, 32);
-    CHECK(hints[3].text.find("or pass another argument after it") != std::string::npos);
+    CHECK(hints[3].text.find("Wrap this argument in parentheses") != std::string::npos);
+    CHECK(hints[3].text.find("Help (argument not inlined):") != std::string::npos);
     CHECK_EQ(hints[4].location.begin.line, 33);
-    CHECK(hints[4].text.find("Write '(half(...))'") != std::string::npos);
+    CHECK(hints[4].text.find("'(half(...))'") != std::string::npos);
     CHECK_EQ(hints[5].location.begin.line, 40);
 
     // without `--!optimize 2` or `--!native` nothing is inlined, so there's nothing to hint
@@ -5818,6 +5819,118 @@ return f
     CHECK_EQ(0, countWarnings(noHints, LintWarning::Code_InefficientTableRemove));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
+{
+    // `..` on an object or a table calls its `__concat`, which can append without copying
+    loadDefinition(R"(
+declare extern type Text with
+    function __concat(self, other: string): Text
+end
+)");
+
+    LintResult result = lint(R"(
+type Builder = typeof(setmetatable({}, {} :: { __concat: (any, string) -> any }))
+
+local function f(names: { string }, builder: Builder, text: Text, maybe: string | Text)
+    for _, name in names do
+        builder ..= name
+        text ..= name
+        text = text .. name
+        maybe ..= name
+    end
+    return builder, text, maybe
+end
+
+return f
+)");
+
+    CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
+{
+    // `..` on an object or a table calls its `__concat`, which can append without copying
+    loadDefinition(R"(
+declare extern type Text with
+    function __concat(self, other: string): Text
+end
+)");
+
+    LintResult result = lint(R"(
+type Builder = typeof(setmetatable({}, {} :: { __concat: (any, string) -> any }))
+
+local function f(names: { string }, builder: Builder, text: Text, maybe: string | Text)
+    for _, name in names do
+        builder ..= name
+        text ..= name
+        text = text .. name
+        maybe ..= name
+    end
+    return builder, text, maybe
+end
+
+return f
+)");
+
+    CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
+{
+    // `..` on an object or a table calls its `__concat`, which can append without copying
+    loadDefinition(R"(
+declare extern type Text with
+    function __concat(self, other: string): Text
+end
+)");
+
+    LintResult result = lint(R"(
+type Builder = typeof(setmetatable({}, {} :: { __concat: (any, string) -> any }))
+
+local function f(names: { string }, builder: Builder, text: Text, maybe: string | Text)
+    for _, name in names do
+        builder ..= name
+        text ..= name
+        text = text .. name
+        maybe ..= name
+    end
+    return builder, text, maybe
+end
+
+return f
+)");
+
+    CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
+{
+    // `..` on an object or a table calls its `__concat`, which can append without copying
+    loadDefinition(R"(
+declare extern type Text with
+    function __concat(self, other: string): Text
+end
+)");
+
+    LintResult result = lint(R"(
+type Builder = typeof(setmetatable({}, {} :: { __concat: (any, string) -> any }))
+
+local function f(names: { string }, builder: Builder, text: Text, maybe: string | Text)
+    for _, name in names do
+        builder ..= name
+        text ..= name
+        text = text .. name
+        maybe ..= name
+    end
+    return builder, text, maybe
+end
+
+return f
+)");
+
+    CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "FloatIndexReportsDivisionInIndexArithmetic")
 {
     LintResult result = lint(R"(
@@ -5932,6 +6045,29 @@ return two(), t, u, v, a, b, c
     CHECK_EQ(found[3].location.begin.line, 15);
     CHECK_EQ(found[4].location.begin.line, 17);
     CHECK_EQ(found[5].location.begin.line, 19);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedValuesSkipsAssertWithMessage")
+{
+    // `assert(string.find(...), message)` checks that the call found something
+    LintResult result = lint(R"(
+local function check(s: string, message: string, code: number)
+    assert(string.find(s, ","), "no comma")
+    assert(string.find(s, ","), `no comma in {s}`)
+    assert(string.find(s, ","), message)
+    assert(string.find(s, ","), code)
+end
+return check
+)");
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : result.warnings)
+        if (warning.code == LintWarning::Code_DiscardedValues)
+            found.push_back(warning);
+
+    // only the assert whose second argument isn't a message
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].location.begin.line, 5);
 }
 
 // Luwu: `and` and `or` give one value, so a call on the right of one keeps only its first where the last value of a list would
@@ -8285,6 +8421,30 @@ return f
     CHECK_EQ(warnings[2], "Consider 'path:contains(\"/\")' for a substring check instead of 'string.find' with plain matching");
     CHECK_EQ(warnings[3], "Consider 'path:contains(\"\\n\")' for a substring check instead of 'path:find' with plain matching");
     CHECK_EQ(warnings[4], "Consider 'path:startswith(\"./\")' instead of a manual prefix check");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuaStringHelperSearchesInAssert")
+{
+    ScopedFastFlag stringExtensions{FFlag::LuwuStringExtensions, true};
+
+    std::vector<std::string> warnings = luaStringHelpers(lint(R"(
+local function f(path: string)
+    assert(string.find(tostring(path), "plain message", 1, true), "should keep its message")
+    assert(not path:find("/", 1, true))
+    local at = assert(path:find(".", 1, true), "should have an extension")
+    return at
+end
+
+return f
+)"));
+
+    // `at` reads the position the assert passes on
+    REQUIRE_EQ(warnings.size(), 2);
+    CHECK_EQ(
+        warnings[0],
+        "Consider 'tostring(path):contains(\"plain message\")' for a substring check instead of 'string.find' with plain matching"
+    );
+    CHECK_EQ(warnings[1], "Consider 'not path:contains(\"/\")' for a substring check instead of 'path:find' with plain matching");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuaStringHelperTrimAndReplace")

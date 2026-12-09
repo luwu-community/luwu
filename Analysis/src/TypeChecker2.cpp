@@ -5741,6 +5741,25 @@ void TypeChecker2::checkPrivateConstructorAccess(TypeId classTy, const Location&
         reportError(PrivateConstructorAccess{classTy}, location);
 }
 
+// Luwu builtin classes: `collections.Text` while a flag `Text` needs is off names the flags
+bool TypeChecker2::reportDisabledLibraryMember(AstExpr* expr, const std::string& propName, const Location& location)
+{
+    AstExprGlobal* library = expr->as<AstExprGlobal>();
+    if (!library)
+        return false;
+
+    std::vector<const char*> off = disabledBuiltinFlags(std::string(library->name.value) + "." + propName);
+    if (off.empty())
+        return false;
+
+    UnknownProperty error{lookupType(expr), propName};
+    error.library = library->name.value;
+    error.disabledFlags.assign(off.begin(), off.end());
+    error.showHelp = helpifier.enabled;
+    reportError(std::move(error), location);
+    return true;
+}
+
 void TypeChecker2::visitExprName(
     AstExpr* expr,
     Location location,
@@ -5754,6 +5773,9 @@ void TypeChecker2::visitExprName(
     TypeId leftType = stripWeakUnknown(stripFromNilAndReport(lookupType(expr), location));
     if (reportImproperUse(expr, leftType, ImproperUse::Index))
         return;
+    if (reportDisabledLibraryMember(expr, propName, location))
+        return;
+
     std::string receiver;
     if (std::optional<std::string> name = separator ? bindingName(expr) : std::nullopt)
         receiver = *name + separator;

@@ -5,6 +5,8 @@
 #include "Luau/Type.h"
 
 #include <optional>
+#include <string_view>
+#include <vector>
 
 namespace Luau
 {
@@ -215,6 +217,11 @@ std::string getErrorDefinitionSource();
 bool serializationLibraryEnabled(SolverMode solver);
 // Luwu Serialization (rfcs/serialization.md): the `serialization` library's declarations, a builtin module of its own
 std::string getSerializationDefinitionSource();
+
+// Luwu builtin classes: the fast flags still off that the builtin library or library member `name` (`collections`,
+// `collections.Text`) needs, so an error can name them. Empty when it's on or isn't gated.
+std::vector<const char*> disabledBuiltinFlags(std::string_view name);
+
 // Luwu collections: whether Analysis has the `collections` library: the flags the VM opens it with
 // (luaL_openlibs), and LuwuDeclareStatements, which parses its declarations
 bool collectionsLibraryEnabled();

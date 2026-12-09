@@ -62,6 +62,22 @@ bool mentions(const TypeError& error, const std::string& text)
 
 TEST_SUITE_BEGIN("TypeInferIntegers");
 
+// The `integer` library while one of its flags is off names that flag instead of being an unknown variable
+TEST_CASE_FIXTURE(IntegersWithoutTryFixture, "disabled_integer_library_names_its_flags")
+{
+    ScopedFastFlag off{FFlag::DebugLuwuIntegers, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local n = integer.tonumber(1)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const UnknownSymbol* error = get<UnknownSymbol>(result.errors[0]);
+    REQUIRE(error);
+    CHECK_EQ(error->disabledFlags, std::vector<std::string>{"DebugLuwuIntegers"});
+}
+
 TEST_CASE_FIXTURE(IntegersFixture, "integer_literals_have_their_mode_type")
 {
     CheckResult result = check(R"(
@@ -585,6 +601,25 @@ local d = math.maxinteger
     // A Lua module gets the LuaIntegerUse lint instead
     CheckResult lua = check("game/c", Language::Lua);
     LUAU_REQUIRE_NO_ERRORS(lua);
+}
+
+// Luwu Text: `collections.Text` while Unicode text is off names the flag instead of a missing key
+TEST_CASE_FIXTURE(IntegersFixture, "disabled_collections_text_names_its_flags")
+{
+    ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
+    ScopedFastFlag traits{FFlag::LuwuTraits, true};
+    ScopedFastFlag unicode{FFlag::DebugLuwuUnicodeText, false};
+
+    CheckResult result = check(R"(
+local text = collections.Text()
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const UnknownProperty* error = get<UnknownProperty>(result.errors[0]);
+    REQUIRE(error);
+    CHECK_EQ(error->key, "Text");
+    CHECK_EQ(error->disabledFlags, std::vector<std::string>{"DebugLuwuUnicodeText"});
+    CHECK(toString(result.errors[0]).find("'collections.Text' is currently disabled") != std::string::npos);
 }
 
 // Luwu Text: `collections.Text` takes strings, Texts and codepoints, and its bytes are a `Vec<u8>`
