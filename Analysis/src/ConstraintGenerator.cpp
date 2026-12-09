@@ -2270,7 +2270,8 @@ void ConstraintGenerator::prototypeClass(
     auto classFieldUserData = std::make_shared<ClassFieldUserData>();
     classFieldUserData->fieldNames = std::move(instanceFieldNames);
 
-    if (classDecl->primaryConstructor)
+    // Luwu Traits (rfcs/classes/traits.md): only a class is destructured by position (see compileClassDeclaration)
+    if (classDecl->primaryConstructor && !classDecl->isTrait)
     {
         std::vector<Name> positionalFields;
         for (AstLocal* param : classDecl->primaryConstructor->args)
@@ -10502,6 +10503,31 @@ TypeId ConstraintGenerator::resolveTableType(const ScopePtr& outerScope, AstType
     TableType::Props props;
     std::optional<TableIndexer> indexer;
     std::vector<std::pair<Name, LiteralCheck>> literalFields;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a type alias's entries are its member types, prototyped with
+    // it. Anywhere else, only the table's braces name its entries.
+    ScopePtr scope = outerScope;
+    bool hasLocalEntries = false;
+    for (AstStatTypeAlias* entry : tab->declarations)
+        hasLocalEntries |= !memberTypeDeclarations.contains(entry);
+
+    if (ScopePtr* entryScope = tableEntryScopes.find(tab))
+    {
+        scope = *entryScope;
+    }
+    else if (hasLocalEntries)
+    {
+        scope = childScope(tab, outerScope);
+        tableEntryScopes[tab] = scope;
+        MemberTypeParent parent{scope, {}, {}, /* exported */ false};
+        MemberTypeParents parents;
+
+        for (AstStatTypeAlias* entry : tab->declarations)
+            prototypeMemberType(scope, scope, "", parent, entry, /* exported */ false, scope, parents);
+    }
+
+    for (AstStatTypeAlias* entry : tab->declarations)
+        resolveMemberType(entry);
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a type alias's entries are its member types, prototyped with
     // it. Anywhere else, only the table's braces name its entries.
