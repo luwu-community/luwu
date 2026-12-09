@@ -361,16 +361,27 @@ struct InternalTypeFunctionFinder : TypeOnceVisitor
     DenseHashSet<TypePackId> internalPackFunctions{nullptr};
     DenseHashSet<TypeId> mentionedFunctions{nullptr};
     DenseHashSet<TypePackId> mentionedFunctionPacks{nullptr};
+    // The mentioned functions are only consulted for an instance with a generic argument.
+    const std::vector<TypeId>* unscannedDeclStack = nullptr;
 
-    explicit InternalTypeFunctionFinder(std::vector<TypeId>& declStack)
+    explicit InternalTypeFunctionFinder(const std::vector<TypeId>& declStack)
         : TypeOnceVisitor("InternalTypeFunctionFinder", /* skipBoundTypes */ true)
+        , unscannedDeclStack(&declStack)
     {
+    }
+
+    void ensureMentionedFunctions()
+    {
+        if (!unscannedDeclStack)
+            return;
+
         TypeFunctionFinder f;
-        for (TypeId fn : declStack)
+        for (TypeId fn : *unscannedDeclStack)
             f.traverse(fn);
 
         mentionedFunctions = std::move(f.mentionedFunctions);
         mentionedFunctionPacks = std::move(f.mentionedFunctionPacks);
+        unscannedDeclStack = nullptr;
     }
 
     bool visit(TypeId ty, const TypeFunctionInstanceType& tfit) override
@@ -397,6 +408,7 @@ struct InternalTypeFunctionFinder : TypeOnceVisitor
 
         if (hasGeneric)
         {
+            ensureMentionedFunctions();
             for (TypeId mentioned : mentionedFunctions)
             {
                 const TypeFunctionInstanceType* mentionedTfit = get<TypeFunctionInstanceType>(mentioned);
@@ -437,6 +449,7 @@ struct InternalTypeFunctionFinder : TypeOnceVisitor
 
         if (hasGeneric)
         {
+            ensureMentionedFunctions();
             for (TypePackId mentioned : mentionedFunctionPacks)
             {
                 const TypeFunctionInstanceTypePack* mentionedTfitp = get<TypeFunctionInstanceTypePack>(mentioned);
