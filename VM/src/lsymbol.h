@@ -70,6 +70,9 @@ LUAI_FUNC l_noret luaY_assignerror(lua_State* L, const TValue* sym, const TValue
 
 // Two symbols are equal when they come from the same declaration and their payloads are raw-equal
 LUAI_FUNC int luaY_rawequal(const TValue* t1, const TValue* t2);
+// Whether the payload at the end of `sym`'s chain of nested symbols is NaN or a vector with a NaN component. Such a
+// symbol never equals itself, so it can't be a table key.
+LUAI_FUNC bool luaY_hasnan(const TValue* sym);
 LUAI_FUNC unsigned luaY_hash(const TValue* sym);
 
 LUAI_FUNC void luaY_free(lua_State* L);

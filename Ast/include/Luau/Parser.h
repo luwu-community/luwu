@@ -312,6 +312,8 @@ private:
     // Luwu Symbols (rfcs/symbols.md): `symbol Name`, `symbol A, B` or `symbol Name(...) ... end`, with the current token
     // after `symbol`
     AstStat* parseSymbolStat(const Location& start, bool exported, const Location& symbolLocation, const AstArray<AstAttr*>& attributes);
+    // Luwu Symbols (rfcs/symbols.md): whether the symbol whose name is the current lexeme declares a symbol class
+    bool symbolDeclaresClass();
     // Luwu Symbols (rfcs/symbols.md): reports the unmatched `end` the chunk stopped at when it follows a bodyless symbol and
     // functions, which most likely meant to close a symbol class. Returns whether it did.
     bool reportEndAfterBodylessSymbol(AstStatBlock* chunk);

@@ -773,7 +773,8 @@ TValue* luaH_set(lua_State* L, LuaTable* t, const TValue* key)
 
 TValue* luaH_newkey(lua_State* L, LuaTable* t, const TValue* key)
 {
-    bool invalid = ttisnil(key) || (ttisnumber(key) && luai_numisnan(nvalue(key))) || (ttisvector(key) && luai_vecisnan(vvalue(key)));
+    bool isnan = (ttisnumber(key) && luai_numisnan(nvalue(key))) || (ttisvector(key) && luai_vecisnan(vvalue(key)));
+    bool invalid = ttisnil(key) || isnan || (ttissymbol(key) && luaY_hasnan(key));
     if (invalid)
     {
         TValue indexed;

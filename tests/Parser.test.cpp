@@ -11121,6 +11121,33 @@ TEST_CASE_FIXTURE(Fixture, "symbols_nest_in_class_bodies")
     CHECK(status->nestedDeclarations.data[3].classDecl->continuesSymbolList);
 }
 
+TEST_CASE_FIXTURE(Fixture, "an_access_specifier_on_the_next_line_starts_a_member")
+{
+    ScopedFastFlag _[3]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+        symbol P(public x: number)
+            public symbol Q
+            public function f(self)
+                return 1
+            end
+        end
+        symbol Color private (
+            public bits: number
+        ) end
+        print(P.Q)
+    )");
+
+    REQUIRE_EQ(block->body.size, 3);
+    AstStatClass* p = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(p);
+    REQUIRE_EQ(p->nestedDeclarations.size, 1);
+    CHECK(p->nestedDeclarations.data[0].classDecl->symbolKind == AstSymbolKind::Bodyless);
+    AstStatClass* color = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(color);
+    CHECK(color->symbolKind == AstSymbolKind::Class);
+}
+
 TEST_CASE_FIXTURE(Fixture, "symbols_need_their_flag")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::DebugLuwuSymbols, false}};

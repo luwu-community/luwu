@@ -1122,6 +1122,8 @@ static const char* omkeyproblem(const TValue* key)
         return "key can't be NaN";
     if (ttisvector(key) && luai_vecisnan(vvalue(key)))
         return "key can't be a vector with a NaN component";
+    if (ttissymbol(key) && luaY_hasnan(key))
+        return "key can't be a symbol whose payload is NaN";
     return NULL;
 }
 
@@ -4135,7 +4137,7 @@ static int containerunpack(lua_State* L, LuauObject* container)
 }
 
 // `v:dedupe()`: removes every entry equal to an earlier one and keeps the order of the rest. Entries compare as table
-// keys do, without `__eq`, so every NaN and every vector with a NaN component stays.
+// keys do, without `__eq`, so every NaN, every vector with a NaN component and every symbol with a NaN payload stays.
 static int containerdedupe(lua_State* L, LuauObject* container)
 {
     uint32_t count = countof(container);
@@ -4150,7 +4152,8 @@ static int containerdedupe(lua_State* L, LuauObject* container)
         TValue entry;
         luaR_storageread(storage, offset, &entry);
         bool isnan = (ttisnumber(&entry) && luai_numisnan(nvalue(&entry))) || (ttisvector(&entry) && luai_vecisnan(vvalue(&entry)));
-        if (!isnan)
+        bool unequal = isnan || (ttissymbol(&entry) && luaY_hasnan(&entry));
+        if (!unequal)
         {
             luaA_pushvalue(L, &entry);
             lua_pushvalue(L, -1);

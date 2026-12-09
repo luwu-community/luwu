@@ -781,8 +781,8 @@ static int luaR_traitmethod(lua_State* L)
     const LuauClass* cls = NULL;
     if (receiver && classmethod && ttisclass(receiver) && !classvalue(receiver)->istrait)
         cls = classvalue(receiver);
-    else if (receiver && !classmethod && ttisobject(receiver))
-        cls = objectvalue(receiver)->lclass;
+    else if (receiver && !classmethod)
+        cls = luaY_instanceclass(L->global, receiver);
 
     if (!cls || !luaR_implements(cls, trait))
         luaL_error(
