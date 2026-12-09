@@ -14,6 +14,7 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(DebugLuwuBufferComparison)
 
 namespace Luau
 {
@@ -310,6 +311,12 @@ static constexpr const char* kBuiltinDefinitionBufferSrcBatched = R"BUILTIN_SRC(
     packu32: @checked (b: buffer, offset: number, ...number) -> (),
     packf32: @checked (b: buffer, offset: number, ...number) -> (),
     packf64: @checked (b: buffer, offset: number, ...number) -> (),
+)BUILTIN_SRC";
+
+// Luwu buffer.order buffer.equals (rfcs/buffer-comparison.md):
+static constexpr const char* kBuiltinDefinitionBufferSrcComparison = R"BUILTIN_SRC(
+    order: @checked (b1: buffer, b2: buffer, offset1: number?, offset2: number?, count: number?) -> "less" | "same" | "greater",
+    equals: @checked (b1: buffer, b2: buffer, offset1: number?, offset2: number?, count: number?) -> boolean,
 )BUILTIN_SRC";
 
 static constexpr const char* kBuiltinDefinitionBufferSrcClose = R"BUILTIN_SRC(
@@ -627,6 +634,8 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
         result += kBuiltinDefinitionBufferSrcIsFrozen;
     if (FFlag::LuwuBufferBatched)
         result += kBuiltinDefinitionBufferSrcBatched;
+    if (FFlag::DebugLuwuBufferComparison)
+        result += kBuiltinDefinitionBufferSrcComparison;
     result += kBuiltinDefinitionBufferSrcClose;
 
     result += kBuiltinDefinitionVectorSrc;
