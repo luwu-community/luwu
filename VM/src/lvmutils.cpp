@@ -206,11 +206,63 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
     luaG_runerror(L, "'__index' chain too long; possible loop");
 }
 
+// Luwu bundles: whether `.(...)` can build a bundle; when it can't, building one raises
+static bool bundlesopen(lua_State* L)
+{
+    return L->global->builtinclasses[LUWU_BUILTIN_BUNDLE0] != NULL;
+}
+
+// Luwu bundles: whether the running function's `bundle.pack` is the builtin one. Like a fastcall, the key opcodes only
+// assume it while the environment is safe: `getfenv` or `setfenv` can replace `bundle`.
+static bool builtinbundlekeys(lua_State* L)
+{
+    return bundlesopen(L) && clvalue(L->ci->func)->env->safeenv;
+}
+
+// Luwu bundles: pushes the environment's `bundle.pack(...)` of the `n` values at `values`, for a key opcode whose
+// environment isn't safe. It reads `bundle.pack` like GETIMPORT does when the environment isn't safe.
+static void pushenvbundlekey(lua_State* L, StkId values, int n)
+{
+    ptrdiff_t valuesslot = savestack(L, values);
+
+    // the stack always has EXTRA_STACK slots past the top
+    StkId func = L->top;
+    setnilvalue(func);
+    L->top++;
+
+    TValue env;
+    sethvalue(L, &env, clvalue(L->ci->func)->env);
+    TValue name;
+    setsvalue(L, &name, luaS_newliteral(L, "bundle"));
+    luaV_gettable(L, &env, &name, func);
+
+    func = L->top - 1;
+    setsvalue(L, &name, luaS_newliteral(L, "pack"));
+    luaV_gettable(L, func, &name, func);
+
+    luaD_checkstack(L, n);
+    values = restorestack(L, valuesslot);
+    for (int i = 0; i < n; i++)
+        setobj2s(L, L->top + i, values + i);
+    L->top += n;
+
+    luaD_call(L, L->top - n - 1, 1);
+}
+
 // Luwu bundles: runs `op` with a new bundle of the `n` values at `values` as its key, anchored on the stack. For the
-// lookups that need the key itself: a metamethod, a table that isn't plain, or a key to insert.
+// lookups that need the key itself: a metamethod, a table that isn't plain, a key to insert, or an environment whose
+// `bundle.pack` builds the key.
 template<typename Op>
 static void withbundlekey(lua_State* L, StkId values, int n, Op op)
 {
+    if (!clvalue(L->ci->func)->env->safeenv)
+    {
+        pushenvbundlekey(L, values, n);
+        op(L->top - 1);
+        L->top--;
+        return;
+    }
+
     // a new object is white, so filling it needs no barrier
     LuauObject* bundle = luaR_newbundleuninit(L, n, "bundle.pack");
     for (int i = 0; i < n; i++)
@@ -227,16 +279,10 @@ static void withbundlekey(lua_State* L, StkId values, int n, Op op)
     L->top--;
 }
 
-// Luwu bundles: whether `.(...)` can build a bundle; when it can't, building one raises
-static bool bundlesopen(lua_State* L)
-{
-    return L->global->builtinclasses[LUWU_BUILTIN_BUNDLE0] != NULL;
-}
-
 void luaV_gettablebundle(lua_State* L, StkId t, StkId values, int n, StkId val)
 {
     // A plain table answers without the bundle. So does a hit in any table, since `__index` only runs on a miss.
-    if (bundlesopen(L) && ttistable(t))
+    if (builtinbundlekeys(L) && ttistable(t))
     {
         LuaTable* h = hvalue(t);
         const TValue* res = luaH_getbundle(h, values, n);
@@ -263,7 +309,7 @@ void luaV_gettablebundle(lua_State* L, StkId t, StkId values, int n, StkId val)
 void luaV_settablebundle(lua_State* L, StkId t, StkId values, int n, StkId val)
 {
     // an existing key is assigned in place, as luaV_settable does without consulting `__newindex`
-    if (bundlesopen(L) && ttistable(t) && !hvalue(t)->readonly)
+    if (builtinbundlekeys(L) && ttistable(t) && !hvalue(t)->readonly)
     {
         LuaTable* h = hvalue(t);
         TValue* slot = const_cast<TValue*>(luaH_getbundle(h, values, n));
