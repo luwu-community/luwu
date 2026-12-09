@@ -2152,6 +2152,101 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `Self` prints as written, whether it's the class or a trait method's `class.of(self)`
+TEST_CASE("self_class_values_print_as_written")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    std::string code = R"(
+class Point
+    function copy(self)
+        return Self { x = self.x }
+    end
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+
+    std::string trait = R"(
+trait Cloner
+    function clone(self)
+        return Self(self)
+    end
+end
+    )";
+    CHECK_EQ(trait, prettyPrint(trait, {}, true).code);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): `inherit(...)` prints its words as written
+TEST_CASE("inherit_patterns_print_as_written")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    std::string code = R"(
+trait Counter
+    inherit(own & classes) count = 0
+    inherit( own&classes &   objects ) kind = "counter"
+    inherit(own) function registry()
+    end
+    inherit = 1
+end
+)";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): traits, `needs` and `implements` lists, and every member modifier print as written
+TEST_CASE("traits_and_member_modifiers_print_as_written")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    std::string code = R"(
+trait Animal
+    shared sound = "..."
+    static registry = {}
+    own hooks = 0
+    shared final kind = "animal"
+    own function count()
+        return Animal.hooks
+    end
+    scoped function encode(self)
+        return "json"
+    end
+    expect scoped species: string
+    scoped legs = 4
+    scoped shared total = 0
+    scoped static const tag = "a"
+    scoped static function make()
+        return 1
+    end
+end
+trait Pet needs Animal
+end
+class Cat implements Pet, Animal
+    shared sound = "meow"
+    static const MAX = 10
+    Animal.species = "Felis Catus"
+    shared Animal.total = 1
+    static Animal.tag = "b"
+    static count = 0
+    count = 1
+    function make(Self)
+        return Self
+    end
+    shared function noise()
+        return "meow"
+    end
+    function Animal.encode(self)
+        return "cat"
+    end
+end
+local cat = Cat()
+cat:Animal.legs = 3
+cat:Animal.legs += 1
+Cat:[traits.animal].total = 2
+local json = cat:[traits[1]]:encode()
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 TEST_CASE("remixed_simple_class")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
