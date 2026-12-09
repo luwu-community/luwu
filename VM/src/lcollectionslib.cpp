@@ -3585,10 +3585,42 @@ static bool callcomesbefore(lua_State* L, int a, int b)
     return before;
 }
 
+// Whether `a` and `b` are the same value. Numbers and vectors compare by their bits: a NaN matches itself, and -0
+// doesn't match 0.
+static bool samevalue(const TValue* a, const TValue* b)
+{
+    if (a->tt != b->tt)
+        return false;
+    if (ttisnumber(a))
+        return memcmp(&a->value.n, &b->value.n, sizeof(double)) == 0;
+    if (ttisvector(a))
+        return memcmp(&a->value, &b->value, sizeof(a->value)) == 0 && memcmp(a->extra, b->extra, sizeof(a->extra)) == 0;
+    return luaO_rawequalObj(a, b) != 0;
+}
+
+// Whether the container holds exactly the `count` entries of the table at stack index 3, in order
+static bool entriesunchanged(lua_State* L, LuauObject* container, uint32_t count)
+{
+    if (countof(container) != count)
+        return false;
+
+    LuauStorage* storage = luaR_storage(container);
+    LuaTable* copy = hvalue(L->base + 2);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        TValue entry;
+        luaR_storageread(storage, i, &entry);
+        if (!samevalue(&entry, luaH_getnum(copy, int(i + 1))))
+            return false;
+    }
+    return true;
+}
+
 // `v:sort(comesbefore)`. Without `comesbefore`, numbers sort ascending and strings by their bytes, in C. With it, a stable
 // merge sort calls `comesbefore(a, b)`, which says whether `a` goes first. The entries are sorted as a copy that the
-// stack holds, so a comparator that isn't consistent or that changes the container can't break the sort; changing it
-// raises when the sorted entries are put back.
+// stack holds, so a comparator that isn't consistent or that changes the container can't break the sort. A comparator
+// that changes the container's entries raises once the sort ends: the container must still hold the copied entries in
+// their old order. A comparator that removes a value and puts the same value back changes nothing.
 static int containersort(lua_State* L, LuauObject* container)
 {
     bool hascomparator = !lua_isnoneornil(L, 2);
@@ -3640,7 +3672,7 @@ static int containersort(lua_State* L, LuauObject* container)
         std::swap(from, to);
     }
 
-    if (countof(container) != count)
+    if (!entriesunchanged(L, container, count))
     {
         char functionname[96];
         runningfunction(L, functionname, sizeof(functionname));
