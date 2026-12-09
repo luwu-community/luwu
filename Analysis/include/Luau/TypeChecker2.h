@@ -424,6 +424,7 @@ private:
     );
     // Luwu (helpful subtyping errors): reports `error` for a property `tableTy` doesn't have, or a typo when it has one
     // spelled almost the same.
+    bool reportDisabledLibraryMember(AstExpr* expr, const std::string& propName, const Location& location);
     void reportMissingProperty(TypeErrorData error, TypeId tableTy, const std::string& prop, const std::string& receiver, const Location& location);
     // If the named property is `private` on some user-defined class in tableTy's hierarchy, and
     // `location` falls outside of that class's own definition block, report an error.
