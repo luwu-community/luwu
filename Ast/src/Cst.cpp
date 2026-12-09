@@ -428,6 +428,8 @@ std::string toString(CstTypeTable::Item::Kind kind)
         return "property";
     case CstTypeTable::Item::Kind::StringProperty:
         return "stringProperty";
+    case CstTypeTable::Item::Kind::Declaration:
+        return "declaration";
     }
     return "unknown";
 }
@@ -441,6 +443,8 @@ std::optional<CstTypeTable::Item::Kind> fromString<CstTypeTable::Item::Kind>(std
         return CstTypeTable::Item::Kind::Property;
     if (s == "stringProperty")
         return CstTypeTable::Item::Kind::StringProperty;
+    if (s == "declaration")
+        return CstTypeTable::Item::Kind::Declaration;
     return std::nullopt;
 }
 
