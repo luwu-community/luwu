@@ -10002,6 +10002,50 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_error_hints")
 }
 
 // Luwu try expressions: an `Err` can say where its error was raised, with optional fields after the error
+// Luwu try expressions: a value that fits an expected `Ok<T>`'s or `Err<E>`'s value says to wrap it
+TEST_CASE_FIXTURE(BuiltinsFixture, "result_mismatch_says_to_wrap_the_value")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuHelpfulSubtypingErrors, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local function value(): Ok<number?> | Err<string>
+            return nil
+        end
+        local function problem(): Ok<number> | Err<string>
+            return "bad"
+        end
+        local function either(): Ok<string> | Err<string>
+            return "x"
+        end
+        local function neither(): Ok<number> | Err<string>
+            return true
+        end
+        local function already(): Ok<number> | Err<string>
+            return Ok("x")
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(5, result);
+    auto has = [&](size_t i, const std::string& text)
+    {
+        return toString(result.errors[i]).find(text) != std::string::npos;
+    };
+    CHECK(has(0, "Wrap this in 'Ok(...)' to make it fit 'Ok<number?>'"));
+    CHECK(has(1, "Wrap this in 'Err(...)' to make it fit 'Err<string>'"));
+    CHECK(has(2, "Wrap this in 'Ok(...)' or 'Err(...)'"));
+    // nothing to wrap: `true` fits neither, and an `Ok` is never wrapped again
+    CHECK(!has(3, "Wrap this"));
+    CHECK(!has(4, "Wrap this"));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "err_has_optional_position_fields")
 {
     ScopedFastFlag sffs[] = {
@@ -10875,6 +10919,46 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_
     CHECK_EQ(result.errors[1].location.begin.line, 9);
     CHECK(get<ConstPropertyAssignment>(result.errors[2]));
     CHECK_EQ(result.errors[2].location.begin.line, 11);
+}
+
+// Calls that should take their type arguments from the expected type and don't yet. `may_fail` keeps CI green until the
+// solver rework lands; each failing case gets its own expectation when it's fixed.
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_calls_take_the_expected_type_everywhere" * doctest::may_fail())
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+
+type Thing = { path: string }
+
+local function same_class_twice(): Box<Thing?> | Box<string>
+    return Box(nil)
+end
+
+local function nested(): Box<Box<number?>>
+    return Box(Box(nil))
+end
+
+local function array(): { Box<number?> }
+    return { Box(nil), Box(1) }
+end
+
+local function take(b: Box<number?>) end
+local function argument()
+    take(Box(nil))
+end
+
+local function property(): { b: Box<number?> }
+    return { b = Box(nil) }
+end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_SUITE_END();
