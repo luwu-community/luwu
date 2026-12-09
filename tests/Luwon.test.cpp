@@ -23,6 +23,7 @@ LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 
 using namespace Luau;
 
@@ -131,6 +132,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "luwon_builds_collections_with_the_calls_loss
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     fileResolver.source["game/data.luwon"] = R"(
