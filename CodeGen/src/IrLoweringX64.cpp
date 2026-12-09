@@ -2174,6 +2174,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         if (knownTag && tagOp(OP_A(inst)) != LUA_TOBJECT)
             break;
 
+        // Every operand is loaded before the tag branch. A spilled one restored after it would be restored on the object
+        // path alone, while the allocator counts it as restored on both, so later uses would read a stale register.
+        RegisterX64 value = regOp(OP_B(inst));
+        RegisterX64 classdef = regOp(OP_C(inst));
         Label done;
 
         if (!knownTag)
@@ -2182,7 +2186,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.jcc(ConditionX64::NotEqual, done);
         }
 
-        build.cmp(regOp(OP_C(inst)), qword[regOp(OP_B(inst)) + offsetof(LuauObject, lclass)]);
+        build.cmp(classdef, qword[value + offsetof(LuauObject, lclass)]);
         build.setcc(ConditionX64::Equal, byteReg(inst.regX64));
 
         build.setLabel(done);
