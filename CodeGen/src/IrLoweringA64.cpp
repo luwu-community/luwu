@@ -3337,6 +3337,12 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 expected = regs.allocTemp(KindA64::x);
         bool knownNotObject = OP_B(inst).kind == IrOpKind::Constant && tagOp(OP_B(inst)) != LUA_TOBJECT;
 
+        // Every operand is loaded before the first branch. A spilled one restored after `matched`'s branch would be
+        // restored on the object path alone, while the allocator counts it as restored on both.
+        RegisterA64 object = noreg;
+        if (!knownNotObject)
+            object = regOp(OP_C(inst));
+
         build.ldrb(temp, mem(storage, offsetof(LuauStorage, elementtag)));
         if (OP_B(inst).kind == IrOpKind::Constant)
             build.cmp(temp, uint16_t(tagOp(OP_B(inst))));
@@ -3348,7 +3354,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         {
             build.cmp(temp, uint16_t(LUA_TOBJECT));
             build.b(ConditionA64::NotEqual, matched);
-            build.ldr(lclass, mem(regOp(OP_C(inst)), offsetof(LuauObject, lclass)));
+            build.ldr(lclass, mem(object, offsetof(LuauObject, lclass)));
             build.ldr(expected, mem(storage, offsetof(LuauStorage, elementclass)));
             build.cmp(lclass, expected);
             build.b(ConditionA64::NotEqual, fail);

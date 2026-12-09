@@ -6449,6 +6449,9 @@ TEST_CASE("ClassesNativeData")
         {FFlag::LuwuClasses, true},
     };
 
+    // outlives the state: lua_close runs the destructors that count into it
+    int destroyed = 0;
+
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
     luaL_openlibs(L);
@@ -6470,8 +6473,6 @@ TEST_CASE("ClassesNativeData")
     };
     luaR_newnativeclass(L, "Plain", plainMembers, 1, nullptr);
     lua_setglobal(L, "Plain");
-
-    int destroyed = 0;
 
     SUBCASE("lua_getclasstypeof gives typeof of a native class's objects")
     {
