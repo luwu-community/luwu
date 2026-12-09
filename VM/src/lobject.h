@@ -80,6 +80,32 @@ typedef struct lua_TValue
 #define ttisclass(o) (ttype(o) == LUA_TCLASS)
 #define ttisobject(o) (ttype(o) == LUA_TOBJECT)
 
+// Luwu Symbols (rfcs/symbols.md): a symbol's `extra[0]`, from the lowest bit:
+// - bits 0-4: the payload's tag, or LUAY_PAYLOAD_ABSENT or LUAY_PAYLOAD_BOXED
+// - bits 5-8: the payload's integer mode, when the payload is an integer
+// - bits 9-31: the declaration's id, an index into global_State::symbols
+//
+// A payload that needs `extra` itself (a float vector, a light userdata, another symbol) is boxed: the symbol is a
+// LUA_TGCSYMBOL pointing at a one-slot table that holds the payload. Whether a payload is boxed depends only on its
+// tag, so a symbol value has one representation and equality never has to compare a boxed form with an unboxed one.
+
+#define LUAY_PAYLOAD_ABSENT 31
+#define LUAY_PAYLOAD_BOXED 30
+
+#define LUAY_TAG_BITS 5
+#define LUAY_MODE_BITS 4
+#define LUAY_ID_SHIFT (LUAY_TAG_BITS + LUAY_MODE_BITS)
+#define LUAY_MAX_ID ((1 << (32 - LUAY_ID_SHIFT)) - 1)
+
+static_assert(LUA_T_COUNT < LUAY_PAYLOAD_BOXED, "symbol payload tags must fit below the reserved codes");
+static_assert(IntegerMode_U64 < (1 << LUAY_MODE_BITS), "integer modes must fit in a symbol's mode bits");
+
+#define ttissymbol(o) (ttype(o) == LUA_TSYMBOL || ttype(o) == LUA_TGCSYMBOL)
+
+#define symbolid(o) check_exp(ttissymbol(o), int(unsigned((o)->extra[0]) >> LUAY_ID_SHIFT))
+#define symbolpayloadtag(o) check_exp(ttissymbol(o), int(unsigned((o)->extra[0]) & ((1 << LUAY_TAG_BITS) - 1)))
+#define symbolhaspayload(o) (symbolpayloadtag(o) != LUAY_PAYLOAD_ABSENT)
+
 // Macros to access values
 #define ttype(o) ((o)->tt)
 #define gcvalue(o) check_exp(iscollectable(o), (o)->value.gc)
@@ -105,12 +131,23 @@ typedef struct lua_TValue
 // Internal tags used by the VM
 #define LU_TAG_ITERATOR LUA_UTAG_LIMIT
 
+// The header tag of the GC object a collectable value or key points at. Only a symbol's differs from its own tag.
+template<typename T>
+inline int gcheadertag(const T* o)
+{
+    if (ttype(o) != LUA_TGCSYMBOL)
+        return ttype(o);
+
+    int tag = int(unsigned(o->extra[0]) & ((1 << LUAY_TAG_BITS) - 1));
+    return tag == LUAY_PAYLOAD_BOXED ? int(LUA_TTABLE) : tag;
+}
+
 /*
 ** for internal debug only
 */
-#define checkconsistency(obj) LUAU_ASSERT(!iscollectable(obj) || (ttype(obj) == (obj)->value.gc->gch.tt))
+#define checkconsistency(obj) LUAU_ASSERT(!iscollectable(obj) || (gcheadertag(obj) == (obj)->value.gc->gch.tt))
 
-#define checkliveness(g, obj) LUAU_ASSERT(!iscollectable(obj) || ((ttype(obj) == (obj)->value.gc->gch.tt) && !isdead(g, (obj)->value.gc)))
+#define checkliveness(g, obj) LUAU_ASSERT(!iscollectable(obj) || ((gcheadertag(obj) == (obj)->value.gc->gch.tt) && !isdead(g, (obj)->value.gc)))
 
 // Macros to set values
 #define setnilvalue(obj) ((obj)->tt = LUA_TNIL)
@@ -795,6 +832,10 @@ typedef struct LuauClass
     // Luwu Traits (rfcs/classes/traits.md): this class value is a trait. A trait is never constructed, and only its
     // functions can be read through it (the VM sets LBC_CLASSMEMBER_UNREADABLE on the others): implementing classes get copies.
     bool istrait;
+
+    // Luwu Symbols (rfcs/symbols.md): the id of a symbol class's declaration (luaY_register), whose values are symbols; -1
+    // for any other class
+    int symbolid;
 
     // Luwu Traits (rfcs/classes/traits.md): who may provide each of a trait's expected members, a LuauClassExpectTarget
     // per member offset (0 when anyone may). NULL when no member says. A trait's layout never changes, so the offsets

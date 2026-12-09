@@ -323,6 +323,8 @@ struct Compiler
     {
         AstExpr* classExpr;
         AstName methodName;
+        // Luwu Symbols (rfcs/symbols.md): the method's class is a symbol class (LBC_SELFCLASS_SYMBOL)
+        bool symbol = false;
     };
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a class or trait declared in a class's body, and the
@@ -730,7 +732,7 @@ struct Compiler
                 // capture forced on a method that would otherwise have none (which would cost it
                 // DUPCLOSURE sharing). See LBC_SELFCLASS_OWNER. Inline sites cannot use this form --
                 // they run under the caller's proto -- and still pass a register.
-                emitSelfClassCheck(selfCheck->methodName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location);
+                emitSelfClassCheck(selfCheck->methodName, args, LBC_SELFCLASS_OWNER, /* selfCall= */ false, func->location, false, selfCheck->symbol);
             }
             else if (const AstClassMethod* classMethod = classMethodOf(func))
             {
@@ -1904,6 +1906,10 @@ struct Compiler
     // decide whether this closure may write it.
     int classInstanceMemberOffset(AstStatClass* decl, const AstName& name, bool forWrite)
     {
+        // Luwu Symbols (rfcs/symbols.md): a symbol holds its field in the TValue, not at an offset
+        if (decl->symbolKind != AstSymbolKind::None)
+            return -1;
+
         int offset = 0;
 
         for (const AstClassMember& member : decl->members)
@@ -2665,7 +2671,8 @@ struct Compiler
         uint8_t classReg,
         bool selfCall,
         const Location& location,
-        bool classMethod = false
+        bool classMethod = false,
+        bool symbolSelf = false
     )
     {
         int32_t methodNameCid = bytecode.addConstantString(sref(methodName));
@@ -2674,6 +2681,8 @@ struct Compiler
             CompileError::raise(location, "Exceeded constant limit; simplify the code to compile");
 
         uint8_t form = classMethod ? LBC_SELFCLASS_CLASSMETHOD : selfCall ? 1 : 0;
+        if (symbolSelf)
+            form |= LBC_SELFCLASS_SYMBOL;
         bytecode.emitABC(LOP_CHECKSELFCLASS, selfReg, classReg, form);
         bytecode.emitAux(methodNameCid);
     }
@@ -2964,7 +2973,7 @@ struct Compiler
                 // check being emitted belongs to this call, and that's the line its error must blame
                 setDebugLine(expr);
 
-                emitSelfClassCheck(selfCheck->methodName, selfReg, classReg, expr->self, expr->location);
+                emitSelfClassCheck(selfCheck->methodName, selfReg, classReg, expr->self, expr->location, false, selfCheck->symbol);
 
                 if (boundReg >= 0)
                     selfProvenClass = classMethodOwner.find(func);
@@ -3560,7 +3569,7 @@ struct Compiler
 
         uint8_t classReg = compileClassOperand(callee, rs);
 
-        if (decl->implements.size > 0)
+        if (decl->implements.size > 0 && decl->symbolKind == AstSymbolKind::None)
         {
             // Luwu Traits (rfcs/classes/traits.md): the trait fields come between allocation and the class's own, which
             // are then stored one by one. A nil value is skipped, which keeps the field's current value, as it does
@@ -3964,7 +3973,7 @@ struct Compiler
 
         // Luwu Traits (rfcs/classes/traits.md): a class's trait fields are initialized before its own initializers run,
         // so the object has to exist first. The class's own fields are stored into it afterwards.
-        bool allocForm = decl->implements.size > 0;
+        bool allocForm = decl->implements.size > 0 && decl->symbolKind == AstSymbolKind::None;
 
         if (allocForm)
         {
@@ -4264,6 +4273,16 @@ struct Compiler
         setDebugLine(expr);
         bytecode.emitABC(LOP_CALL, uint8_t(base + 1), multCall ? 0 : uint8_t(argCount + 2), 1);
 
+        // Luwu Symbols (rfcs/symbols.md): `__init` filled in an object, whose field becomes the symbol. The call may have
+        // reused the class operand's register, so it's read again.
+        AstStatClass* decl = classBindingOf(expr->func);
+        if (decl && decl->symbolKind == AstSymbolKind::Class)
+        {
+            uint8_t symbolClassReg = compileClassOperand(unwrapGroups(expr->func), rs);
+            bytecode.emitABC(LOP_NEWOBJECT, base, symbolClassReg, LBC_NEWOBJECT_SYMBOL);
+            bytecode.emitAux(0);
+        }
+
         if (base != target)
             bytecode.emitABC(LOP_MOVE, target, base, 0);
     }
@@ -4297,7 +4316,7 @@ struct Compiler
 
         AstExpr* callee = unwrapGroups(expr->func);
         bool computedDefaults = classPodDefaultsFn.contains(decl);
-        bool hasTraits = decl->implements.size > 0;
+        bool hasTraits = decl->implements.size > 0 && decl->symbolKind == AstSymbolKind::None;
 
         // the class's own fields with their slots, in declaration order: its named fields come first in its layout, and its
         // per-object scoped values (Luwu Traits, rfcs/classes/traits.md) have the slots after them
@@ -6295,6 +6314,16 @@ struct Compiler
 
         RegScope _(this);
 
+        // Luwu Symbols (rfcs/symbols.md): a bodyless symbol is a constant the loader registers, so there's no class to build
+        if (decl->symbolKind == AstSymbolKind::Bodyless)
+        {
+            int32_t cid = bytecode.addConstantSymbol(sref(AstName(decl->declaredName())));
+            checkConstant(cid, decl->name->location);
+            emitLoadK(dest, cid);
+            classLocalFinalized[*classLocal] = true;
+            return;
+        }
+
         bytecode.emitAD(LOP_LOADKX, dest, 0);
 
         // The class's real write has now been emitted (in program order); any closure compiled
@@ -6316,6 +6345,7 @@ struct Compiler
         shape.className = bytecode.addConstantString(sref(names.getOrAdd(decl->declaredName())));
         checkConstant(shape.className, decl->name->location);
         shape.isTrait = decl->isTrait;
+        shape.isSymbol = decl->symbolKind == AstSymbolKind::Class;
         shape.implementsTraits = decl->implements.size > 0;
 
         // non-null when this class's field defaults are all compile-time constants (see below)
@@ -13751,7 +13781,7 @@ struct Compiler
 
             AstExpr* classExpr = allocator.alloc<AstExprLocal>(loc, node->name, /* upvalue= */ true);
 
-            return SelfClassCheck{classExpr, method.functionName};
+            return SelfClassCheck{classExpr, method.functionName, node->symbolKind == AstSymbolKind::Class};
         }
 
         // Finds the primary constructor parameter a class member restates, if any. `class Card(hash:
@@ -14130,6 +14160,10 @@ struct Compiler
 
         bool visit(AstStatClass* node) override
         {
+            // Luwu Symbols (rfcs/symbols.md): a bodyless symbol is a constant, not a class
+            if (node->symbolKind == AstSymbolKind::Bodyless)
+                return false;
+
             // Luwu Traits (rfcs/classes/traits.md): a trait is never constructed and its members are copied into classes at
             // runtime, so none of the class paths below apply, and it is not a class for construction or isinstance.
             if (node->isTrait)
