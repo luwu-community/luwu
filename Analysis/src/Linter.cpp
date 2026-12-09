@@ -5488,6 +5488,7 @@ public:
         pass.concat = context.warningEnabled(LintWarning::Code_LoopConcat);
         pass.tableInsert = context.warningEnabled(LintWarning::Code_InefficientTableInsert);
         pass.tableRemove = context.warningEnabled(LintWarning::Code_InefficientTableRemove);
+        pass.vecDeque = hasVecDeque(context);
 
         context.root->visit(&pass);
     }
@@ -5497,6 +5498,18 @@ private:
     bool concat = false;
     bool tableInsert = false;
     bool tableRemove = false;
+    // Whether the builtin `collections` library has `VecDeque`, which adds and removes at its front without moving
+    // anything
+    bool vecDeque = false;
+
+    static bool hasVecDeque(LintContext& context)
+    {
+        // `builtinGlobals` only has the globals the module names, and a module can need a VecDeque without naming
+        // `collections` yet
+        std::optional<Binding> collections = context.scope ? context.scope->linearSearchForBinding("collections") : std::nullopt;
+        const TableType* library = collections ? get<TableType>(follow(collections->typeId)) : nullptr;
+        return library && library->props.count("VecDeque") > 0;
+    }
 
     // The loops around the code being visited in the function being visited, outermost first
     std::vector<AstStat*> loops;
@@ -5766,10 +5779,12 @@ private:
                 node->location,
                 "Inserting at the front of %s in a loop is %s because it moves every element every iteration\n\n"
                 "Help (expensive loop insert):\n"
+                "%s"
                 "  - Append to the end instead, then loop backwards (`for i = #%s, 1, -1`) or reverse the table once at the end\n"
                 "%s",
                 describe(target, "the table").c_str(),
                 cost(target).c_str(),
+                vecDeque ? "  - Use a `collections.VecDeque` instead: its `pushfront` adds to the front without moving anything\n" : "",
                 name.c_str(),
                 silenceHint(target, "InefficientTableInsert").c_str()
             );
@@ -5781,12 +5796,14 @@ private:
                 node->location,
                 "Removing the first element of %s in a loop is %s because it moves every other element every iteration\n\n"
                 "Help (expensive loop remove):\n"
+                "%s"
                 "  - Keep the index of the next item instead of removing it: `local item = %s[head]; head += 1`\n"
                 "  - Leave taken items in place: nils at the start of a table break `#%s`\n"
                 "  - For a queue that keeps filling: push onto `inbox`, pop from the end of `outbox`, refill `outbox` from `inbox` reversed\n"
                 "%s",
                 describe(target, "the table").c_str(),
                 cost(target).c_str(),
+                vecDeque ? "  - Use a `collections.VecDeque` instead: its `popfront` removes the first element without moving anything\n" : "",
                 name.c_str(),
                 name.c_str(),
                 silenceHint(target, "InefficientTableRemove").c_str()
