@@ -143,7 +143,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (31)
+## Backported from upstream (33)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -159,6 +159,8 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Reference counting stops at other arenas | 0.740 | `LuauReferenceCountInitializerIsIterative` (its arena check only) | none | Every constraint and every rebinding searched whole builtin and imported types for free types that only the module's arena can hold. |
 | Cached absence of type functions | 0.742 | `LuauTypeFunctionsAbsenceCache` | none | The type checker walked every type it looked up for type function instances, including types it had already walked. |
 | Instantiation skipped without generics to substitute | 0.745 | `LuauEarlyExitUnifierInstantiation` | none | Unifying with a free type ran a substitution over the whole type even when there was nothing to substitute. With the rows above and Luwu's constraint graph changes, discord-luau's check went from 36.1s to 26.9s of CPU. |
+| Refinements wait only on blocked types they use | 0.734, fixed in [#3027](https://github.com/luau-lang/luau/pull/3027) | `LuauDontBlockRefinementUnconditionally`, `LuauRefineNotNilWaitsForBlockedTarget` | none | Every refinement walked its whole target type for blocked types and waited on any it found. It now waits only on blocked types left after normalizing, or in a `~= nil` target's union. |
+| A separate internal error reporter for each module check | 0.742 | `LuauSplitIceHandler` | none | Modules checked on several threads all wrote the module name into the Frontend's one reporter. The race corrupted the heap: luwu-analyze crashed in about 1 of 60 runs on a 37-module project. |
 | Tag propagation through fallback blocks | 0.734, fixed in 0.742 | `LuauCodegenPropagateFallbackTags` | none | Native code forgot every register's tag where a fallback block rejoined the fast path and checked them again. Guards that exit to the VM in a loop-heavy benchmark went from 61 to 31. 0.742's fix is for constant propagation limits, which Luwu doesn't have yet. |
 | Move elision around inlined calls | 0.736, fixed in 0.742 | `LuauCompileMoveElision`, `LuauCompileMoveElisionFix` | none | An inlined call copied its result into the call's target, and copied a reassigned argument into a fresh register. Interpreted color math ran 35% slower than upstream. Under native code, each copy's 16-byte load can't be forwarded from the two smaller stores before it, which costs about 9 cycles per copy on Zen 3. |
 | GC check on loop back-edges made permanent | 0.731, flag removed in 0.743 | `LuauBackedgeHeapCheck` | none | Upstream checks for a GC step on every loop back-edge and dropped the flag in 0.743. Luwu still tested the flag in the interpreter on every back-edge, which made a loop-heavy benchmark run 1.2% more instructions than upstream for identical bytecode. |

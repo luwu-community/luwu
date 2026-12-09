@@ -1896,6 +1896,10 @@ ModulePtr Frontend::check(
                 prepareModuleScope(name, scope, forAutocomplete);
         };
 
+        // Upstream 0.742 (LuauSplitIceHandler): each check gets its own reporter. Modules are checked on several threads,
+        // and the reporter stores the name of the module it reports for.
+        InternalErrorReporter moduleIceHandler{iceHandler.onInternalError, sourceModule.name};
+
         try
         {
             return Luau::check(
@@ -1903,7 +1907,7 @@ ModulePtr Frontend::check(
                 mode,
                 requireCycles,
                 builtinTypes,
-                NotNull{&iceHandler},
+                NotNull{&moduleIceHandler},
                 NotNull{forAutocomplete ? &moduleResolverForAutocomplete : &moduleResolver},
                 NotNull{fileResolver},
                 environmentScope ? *environmentScope : globals.globalScope,
@@ -1925,11 +1929,12 @@ ModulePtr Frontend::check(
     }
     else
     {
+        InternalErrorReporter moduleIceHandler{iceHandler.onInternalError, sourceModule.name};
         TypeChecker typeChecker(
             forAutocomplete ? globalsForAutocomplete.globalScope : globals.globalScope,
             forAutocomplete ? &moduleResolverForAutocomplete : &moduleResolver,
             builtinTypes,
-            &iceHandler
+            &moduleIceHandler
         );
 
         if (prepareModuleScope)
