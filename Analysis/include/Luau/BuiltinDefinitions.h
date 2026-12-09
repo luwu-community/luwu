@@ -5,6 +5,8 @@
 #include "Luau/Type.h"
 
 #include <optional>
+#include <string_view>
+#include <vector>
 
 namespace Luau
 {
@@ -142,6 +144,10 @@ void assignPropDocumentationSymbols(TableType::Props& props, const std::string& 
 // Luwu Traits (rfcs/classes/traits.md): `classLibraryModule` leaves out the `class` library, which getClassDefinitionSource
 // declares as a builtin module instead
 std::string getBuiltinDefinitionSource(bool classLibraryModule = false);
+
+// Luwu builtin classes: the fast flags still off that the builtin library or library member `name` (`collections`,
+// `collections.Text`) needs, so an error can name them. Empty when it's on or isn't gated.
+std::vector<const char*> disabledBuiltinFlags(std::string_view name);
 
 // Luwu collections: whether Analysis has the `collections` library: the flags the VM opens it with
 // (luaL_openlibs), and LuwuDeclareStatements, which parses its declarations
