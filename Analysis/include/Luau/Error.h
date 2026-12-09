@@ -38,6 +38,9 @@ enum MismatchNotation : uint8_t
 // The legend for `notation`, a help; an empty string when it uses none of the notation or help is off.
 std::string mismatchNotationLegend(uint8_t notation, const Helpifier& helpifier);
 
+// Luwu builtin classes: the message for a builtin library or library member `name` that `flags` turn on
+std::string disabledBuiltinMessage(const std::string& name, const std::vector<std::string>& flags, bool showHelp);
+
 // Luwu (helpful subtyping errors): the `TypeMismatch::contextVerb` phrases for a mismatch in a function's
 // parameters and in its return values. The renderer words the rest of the message by which one it is.
 inline constexpr const char* mismatchContextFunctionTakes = "this function to take";
@@ -198,6 +201,8 @@ struct UnknownSymbol
         }
     };
     std::optional<TraitQualifier> traitQualifier;
+    // Luwu builtin classes: the fast flags still off for a builtin library this names (`collections`)
+    std::vector<std::string> disabledFlags;
     // Luwu: whether the message carries help (see Helpifier)
     bool showHelp = true;
 
@@ -218,6 +223,10 @@ struct UnknownProperty
     // Luwu Traits (rfcs/classes/traits.md): `key` names a trait the object's class implements (`cat.Animal`), so the help
     // suggests a trait-scoped read (`cat:Animal.species`)
     bool traitScoped = false;
+    // Luwu builtin classes: the fast flags still off for a builtin library member this names (`collections.Text`), and
+    // that library
+    std::vector<std::string> disabledFlags;
+    Name library;
     // Luwu: whether the message carries help (see Helpifier)
     bool showHelp = true;
 

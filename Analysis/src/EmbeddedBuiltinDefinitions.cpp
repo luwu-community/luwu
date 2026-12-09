@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/BuiltinDefinitions.h"
 
+#include <algorithm>
+
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -980,12 +982,6 @@ declare bundle: {
 }
 )BUILTIN_SRC";
 
-bool integerLibraryEnabled()
-{
-    return FFlag::LuauIntegerType2 && FFlag::DebugLuwuIntegers && FFlag::LuwuClasses && FFlag::LuwuGenericNominals &&
-           FFlag::LuwuDeclareStatements;
-}
-
 std::string getIntegerDefinitionSource()
 {
     // `integer.tonumber` gives a `Result` and the error hints name `Error` variants, which only the try expressions'
@@ -1031,14 +1027,54 @@ std::string getBundleDefinitionSource()
     return kBuiltinDefinitionBundleSrc;
 }
 
+// Luwu builtin classes: the flags each gated builtin turns on with
+using BuiltinGate = std::initializer_list<const FValue<bool>*>;
+static const BuiltinGate kCollectionsGate = {&FFlag::LuwuClasses, &FFlag::LuwuTraits, &FFlag::DebugLuwuBuiltinClasses, &FFlag::LuwuDeclareStatements};
+static const BuiltinGate kBundleGate = {&FFlag::LuwuClasses, &FFlag::DebugLuwuBundles, &FFlag::LuwuDeclareStatements};
+// Luwu Integers (rfcs/integers.md)
+static const BuiltinGate kIntegerGate =
+    {&FFlag::LuauIntegerType2, &FFlag::DebugLuwuIntegers, &FFlag::LuwuClasses, &FFlag::LuwuGenericNominals, &FFlag::LuwuDeclareStatements};
+
+static bool allOn(BuiltinGate gate)
+{
+    return std::all_of(gate.begin(), gate.end(), [](const FValue<bool>* flag) { return flag->value; });
+}
+
+static void appendOff(std::vector<const char*>& off, BuiltinGate gate)
+{
+    for (const FValue<bool>* flag : gate)
+    {
+        bool listed = std::find(off.begin(), off.end(), flag->name) != off.end();
+        if (!flag->value && !listed)
+            off.push_back(flag->name);
+    }
+}
+
+std::vector<const char*> disabledBuiltinFlags(std::string_view name)
+{
+    std::vector<const char*> off;
+    if (name == "collections")
+        appendOff(off, kCollectionsGate);
+    else if (name == "bundle")
+        appendOff(off, kBundleGate);
+    else if (name == "integer")
+        appendOff(off, kIntegerGate);
+    return off;
+}
+
 bool collectionsLibraryEnabled()
 {
-    return FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::DebugLuwuBuiltinClasses && FFlag::LuwuDeclareStatements;
+    return allOn(kCollectionsGate);
 }
 
 bool bundleLibraryEnabled()
 {
-    return FFlag::LuwuClasses && FFlag::DebugLuwuBundles && FFlag::LuwuDeclareStatements;
+    return allOn(kBundleGate);
+}
+
+bool integerLibraryEnabled()
+{
+    return allOn(kIntegerGate);
 }
 
 bool classLibraryIsModule(SolverMode solver)
