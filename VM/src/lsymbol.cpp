@@ -254,29 +254,49 @@ void luaY_pushdeclaration(lua_State* L, const TValue* sym)
     L->top++;
 }
 
+// Equality and hashing walk a chain of nested symbols in a loop: a payload can be another symbol, nested as deep as a list
 int luaY_rawequal(const TValue* t1, const TValue* t2)
 {
-    // The same declaration, payload tag and integer mode
-    if (ttype(t1) != ttype(t2) || t1->extra[0] != t2->extra[0])
-        return 0;
+    TValue a = *t1;
+    TValue b = *t2;
 
-    TValue p1, p2;
-    if (!luaY_getpayload(t1, &p1))
-        return 1;
+    for (;;)
+    {
+        // The same declaration, payload tag and integer mode
+        if (ttype(&a) != ttype(&b) || a.extra[0] != b.extra[0])
+            return 0;
 
-    luaY_getpayload(t2, &p2);
-    return luaO_rawequalObj(&p1, &p2);
+        TValue p1, p2;
+        if (!luaY_getpayload(&a, &p1))
+            return 1;
+
+        luaY_getpayload(&b, &p2);
+        if (!ttissymbol(&p1))
+            return luaO_rawequalObj(&p1, &p2);
+
+        a = p1;
+        b = p2;
+    }
 }
 
 unsigned luaY_hash(const TValue* sym)
 {
-    unsigned h = unsigned(symbolid(sym)) * 0x9E3779B1u;
+    TValue value = *sym;
+    unsigned h = 0;
 
-    TValue payload;
-    if (luaY_getpayload(sym, &payload))
-        h ^= luaR_valuehash(&payload) + 0x7F4A7C15u + (h << 6) + (h >> 2);
+    for (;;)
+    {
+        h = (h * 0x01000193u) ^ (unsigned(symbolid(&value)) * 0x9E3779B1u);
 
-    return h;
+        TValue payload;
+        if (!luaY_getpayload(&value, &payload))
+            return h;
+
+        if (!ttissymbol(&payload))
+            return h ^ (luaR_valuehash(&payload) + 0x7F4A7C15u + (h << 6) + (h >> 2));
+
+        value = payload;
+    }
 }
 
 void luaY_free(lua_State* L)
