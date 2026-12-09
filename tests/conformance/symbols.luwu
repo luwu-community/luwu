@@ -41,6 +41,31 @@ assert(t[Wins(1)] == "one")
 assert(t[Losses(1)] == nil)
 assert(t[Continue] == "continue")
 
+-- A symbol whose payload is NaN never equals itself, so it can't be a key, nested or in an OrderedMap
+const nan_keyed = {}
+assert(not pcall(function()
+    nan_keyed[Wins(0 / 0)] = 1
+    return true
+end))
+assert(not pcall(function()
+    nan_keyed[Wins(Losses(vector.create(0 / 0, 0, 0)))] = 1
+    return true
+end))
+assert(next(nan_keyed) == nil)
+const nan_map = collections.OrderedMap()
+assert(not pcall(function()
+    nan_map:set(Wins(0 / 0), 1)
+    return true
+end))
+assert(#nan_map == 0)
+const nan_entries = collections.Vec()
+nan_entries:push(Wins(0 / 0))
+nan_entries:push(Wins(0 / 0))
+nan_entries:push(Wins(1))
+nan_entries:push(Wins(1))
+nan_entries:dedupe()
+assert(#nan_entries == 3)
+
 -- A symbol keeps a GC payload alive, and payloads that need boxing compare by value
 const held = Wins({ value = "kept" })
 collectgarbage()
@@ -184,6 +209,8 @@ assert(Feet(3):describe() == "this is 3 feet")
 assert(Feet.kind == "describable")
 assert(class.implements(Feet(3), Describe))
 assert(Feet(3) == Feet(3))
+assert(Describe.describe(Feet(3)) == "this is 3 feet")
+assert(not pcall(Describe.describe, Celsius(1)))
 
 -- A trait that adds a field to each value can't be implemented: the class statement raises
 const tagged = loadstring([[

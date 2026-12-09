@@ -5250,10 +5250,7 @@ AstStat* Parser::parseSymbolStat(const Location& start, bool exported, const Loc
         nextLexeme();
     }
 
-    // Parentheses, generics or a constructor's access specifier after the name make a symbol class, with a body and `end`
-    Lexeme next = lexer.lookahead();
-    bool accessSpecifier = next.type == Lexeme::Name && (AstName(next.name) == "public" || AstName(next.name) == "private");
-    bool symbolClass = next.type == '(' || next.type == '<' || accessSpecifier;
+    bool symbolClass = symbolDeclaresClass();
     AstSymbolKind kind = symbolClass ? AstSymbolKind::Class : AstSymbolKind::Bodyless;
 
     AstStat* first = parseClassStat(start, exported, symbolLocation, attributes, false, false, kind);
@@ -5276,6 +5273,17 @@ AstStat* Parser::parseSymbolStat(const Location& start, bool exported, const Loc
     }
 
     return first;
+}
+
+// Parentheses, generics or a constructor's access specifier after the name make a symbol class, with a body and `end`.
+// The access specifier has to be on the name's line: on the next line, `public` or `private` starts the enclosing
+// class's next member, after a bodyless `symbol Name`.
+bool Parser::symbolDeclaresClass()
+{
+    Lexeme next = lexer.lookahead();
+    bool sameLine = next.location.begin.line == lexer.current().location.end.line;
+    bool accessSpecifier = next.type == Lexeme::Name && (AstName(next.name) == "public" || AstName(next.name) == "private");
+    return next.type == '(' || next.type == '<' || (accessSpecifier && sameLine);
 }
 
 LUAU_NOINLINE AstStat* Parser::parseClassStat(
@@ -6294,9 +6302,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             if (declaresSymbol)
             {
                 nextLexeme(); // `symbol`
-                Lexeme next = lexer.lookahead();
-                bool accessSpecifier = next.type == Lexeme::Name && (AstName(next.name) == "public" || AstName(next.name) == "private");
-                bool symbolClass = next.type == '(' || next.type == '<' || accessSpecifier;
+                bool symbolClass = symbolDeclaresClass();
                 AstSymbolKind symbolKind = symbolClass ? AstSymbolKind::Class : AstSymbolKind::Bodyless;
                 Location declarationStart = written.empty() ? keywordLocation : written.front().location;
 

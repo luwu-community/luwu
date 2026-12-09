@@ -6,6 +6,7 @@
 #include "ldebug.h"
 #include "lgc.h"
 #include "lmem.h"
+#include "lnumutils.h"
 #include "lstate.h"
 #include "ltable.h"
 #include "ltm.h"
@@ -277,6 +278,26 @@ int luaY_rawequal(const TValue* t1, const TValue* t2)
         a = p1;
         b = p2;
     }
+}
+
+bool luaY_hasnan(const TValue* sym)
+{
+    TValue value = *sym;
+    TValue payload;
+    while (luaY_getpayload(&value, &payload))
+    {
+        if (ttisnumber(&payload))
+            return luai_numisnan(nvalue(&payload));
+
+        if (ttisvector(&payload))
+            return luai_vecisnan(vvalue(&payload));
+
+        if (!ttissymbol(&payload))
+            return false;
+
+        value = payload;
+    }
+    return false;
 }
 
 unsigned luaY_hash(const TValue* sym)

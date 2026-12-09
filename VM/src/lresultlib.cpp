@@ -1167,6 +1167,8 @@ static void addvariantmessage(luaL_Strbuf* b, LuwuBuiltinClass kind, const Varia
             luaL_addstring(b, "table index is NaN");
         else if (ttisvector(second) && luai_vecisnan(vvalue(second)))
             luaL_addstring(b, "table index contains NaN");
+        else if (ttissymbol(second) && luaY_hasnan(second))
+            luaL_addstring(b, "table index is a symbol whose payload is NaN");
         else
             luaL_addstring(b, "invalid table index");
         break;
