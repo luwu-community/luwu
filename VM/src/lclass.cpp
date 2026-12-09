@@ -523,6 +523,23 @@ void luaR_checkclassvalueaccess(lua_State* L, const TValue* key, const LuauClass
     luaR_checkprivateaccess(L, key, classdef, cl, offset);
 }
 
+static bool isprivatemember(const LuauClass* classdef, TString* name)
+{
+    if (!classdef->hasprivatemembers)
+        return false;
+
+    const TValue* offset = luaH_getstr(classdef->memberstooffset, name);
+    return !ttisnil(offset) && (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
+}
+
+// Whether the Lua code asking may not see `classdef`'s private members. See luaR_checkprivateaccess for why native code
+// is trusted.
+static bool callerlacksprivateaccess(lua_State* L, const LuauClass* classdef)
+{
+    const Closure* cl = luaR_callinglua(L);
+    return cl && !luaR_closureownsprivateaccess(classdef, cl);
+}
+
 bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
 {
     const LuauClass* classdef = nullptr;
@@ -534,11 +551,7 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
     if (ttisobject(value) || symbolclass)
     {
         classdef = symbolclass ? symbolclass : objectvalue(value)->lclass;
-        if (!classdef->hasprivatemembers)
-            return false;
-
-        const TValue* offset = luaH_getstr(classdef->memberstooffset, luaS_newliteral(L, "__tostring"));
-        isprivate = !ttisnil(offset) && (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_PRIVATE) != 0;
+        isprivate = isprivatemember(classdef, luaS_newliteral(L, "__tostring"));
     }
     else if (ttisclass(value))
     {
@@ -546,12 +559,14 @@ bool luaR_hidesprivatetostring(lua_State* L, const TValue* value)
         isprivate = classdef->hasprivatevaluetostring;
     }
 
-    if (!isprivate)
-        return false;
+    return isprivate && callerlacksprivateaccess(L, classdef);
+}
 
-    // See luaR_checkprivateaccess for why native code is trusted
-    const Closure* cl = luaR_callinglua(L);
-    return cl && !luaR_closureownsprivateaccess(classdef, cl);
+bool luaR_hidessymbolfield(lua_State* L, const TValue* sym)
+{
+    const LuauClass* classdef = luaY_classof(L->global, sym);
+    TString* field = luaY_info(L->global, symbolid(sym))->field;
+    return classdef && field && isprivatemember(classdef, field) && callerlacksprivateaccess(L, classdef);
 }
 
 void luaR_checkprivateconstructor(lua_State* L, const LuauClass* classdef, const Closure* cl)
