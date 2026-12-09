@@ -59,6 +59,22 @@ bool mentions(const TypeError& error, const std::string& text)
 
 TEST_SUITE_BEGIN("TypeInferIntegers");
 
+// The `integer` library while one of its flags is off names that flag instead of being an unknown variable
+TEST_CASE_FIXTURE(IntegersWithoutTryFixture, "disabled_integer_library_names_its_flags")
+{
+    ScopedFastFlag off{FFlag::DebugLuwuIntegers, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        local n = integer.tonumber(1)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const UnknownSymbol* error = get<UnknownSymbol>(result.errors[0]);
+    REQUIRE(error);
+    CHECK_EQ(error->disabledFlags, std::vector<std::string>{"DebugLuwuIntegers"});
+}
+
 TEST_CASE_FIXTURE(IntegersFixture, "integer_literals_have_their_mode_type")
 {
     CheckResult result = check(R"(

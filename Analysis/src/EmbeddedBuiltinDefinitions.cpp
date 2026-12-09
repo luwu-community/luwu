@@ -1031,6 +1031,9 @@ std::string getBundleDefinitionSource()
 using BuiltinGate = std::initializer_list<const FValue<bool>*>;
 static const BuiltinGate kCollectionsGate = {&FFlag::LuwuClasses, &FFlag::LuwuTraits, &FFlag::DebugLuwuBuiltinClasses, &FFlag::LuwuDeclareStatements};
 static const BuiltinGate kBundleGate = {&FFlag::LuwuClasses, &FFlag::DebugLuwuBundles, &FFlag::LuwuDeclareStatements};
+// Luwu Integers (rfcs/integers.md)
+static const BuiltinGate kIntegerGate =
+    {&FFlag::LuauIntegerType2, &FFlag::DebugLuwuIntegers, &FFlag::LuwuClasses, &FFlag::LuwuGenericNominals, &FFlag::LuwuDeclareStatements};
 
 static bool allOn(BuiltinGate gate)
 {
@@ -1054,6 +1057,8 @@ std::vector<const char*> disabledBuiltinFlags(std::string_view name)
         appendOff(off, kCollectionsGate);
     else if (name == "bundle")
         appendOff(off, kBundleGate);
+    else if (name == "integer")
+        appendOff(off, kIntegerGate);
     return off;
 }
 
@@ -1069,8 +1074,7 @@ bool bundleLibraryEnabled()
 
 bool integerLibraryEnabled()
 {
-    return FFlag::LuauIntegerType2 && FFlag::DebugLuwuIntegers && FFlag::LuwuClasses && FFlag::LuwuGenericNominals &&
-           FFlag::LuwuDeclareStatements;
+    return allOn(kIntegerGate);
 }
 
 bool classLibraryIsModule(SolverMode solver)
