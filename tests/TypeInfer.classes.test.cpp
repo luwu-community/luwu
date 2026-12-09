@@ -8163,6 +8163,28 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_classes_are_typed_from_their_dec
     CHECK_EQ(toString(requireType("front")), "string?");
 }
 
+// Luwu builtin classes: a builtin library whose flags are off names them instead of being an unknown variable
+TEST_CASE_FIXTURE(BuiltinsFixture, "disabled_collections_library_names_its_flags")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, false},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local list = collections.Vec()
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const UnknownSymbol* error = get<UnknownSymbol>(result.errors[0]);
+    REQUIRE(error);
+    CHECK_EQ(error->disabledFlags, std::vector<std::string>{"DebugLuwuBuiltinClasses"});
+    CHECK(toString(result.errors[0]).find("'collections' is currently disabled") != std::string::npos);
+}
+
 // Luwu collections: `at` raises for a position out of range, so it gives the element type, and `get` gives nil there
 TEST_CASE_FIXTURE(BuiltinsFixture, "collections_at_gives_the_element_and_get_an_optional")
 {
