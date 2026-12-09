@@ -7956,4 +7956,35 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_field_some_members_of_an_intersected_union
     );
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "oss_2597_constraint_forcing_bad_refinement")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    ScopedFastFlag _{FFlag::DebugLuauAssertOnForcedConstraint, true};
+
+    LUAU_REQUIRE_NO_ERRORS(check(R"(
+        const MyClass = {
+            __index = {},
+        }
+
+        type MyClass<T> = setmetatable<{ _t: T }, typeof(MyClass)>
+
+        type MyFunction<T> = (class: MyClass<T>) -> () | {
+            fn: ((class: MyClass<T>) -> ())?,
+        }
+
+        function MyClass.__index.call<T>(self: MyClass<T>, f: MyFunction<T>): ()
+            if type(f) == "function" then
+                f(self)
+            elseif f.fn then
+                const thevalue = f.fn
+                local _ = thevalue
+                f.fn(self)
+            end
+        end
+    )"));
+
+    CHECK_EQ("({ @metatable MyClass, { _t: T } }) -> ()", toString(requireTypeAtPosition({16, 28})));
+}
+
 TEST_SUITE_END();
