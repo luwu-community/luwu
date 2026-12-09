@@ -175,9 +175,9 @@ do
     const tables = collections.Vec({})
     const result = try tables:concat()
     const e = result.error
-    assert(class.isinstance(e, Error.UnexpectedType) and e.expected == "Vec of strings or numbers")
+    assert(class.isinstance(e, Error.UnexpectedType) and e.expected == "Vec of strings, numbers or integers")
     assert(e.context.functionname == "Vec:concat" and e.context.argument == "self" and e.context.value == tables)
-    assert(tostring(e) == "Vec:concat: expected 'self' to be a Vec of strings or numbers, but got a Vec of tables")
+    assert(tostring(e) == "Vec:concat: expected 'self' to be a Vec of strings, numbers or integers, but got a Vec of tables")
 end
 
 -- every collection error is an error variant `try` catches as an object
