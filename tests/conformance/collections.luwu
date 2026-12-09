@@ -225,6 +225,24 @@ do
     end
 end
 
+-- a bundle key is built by the environment's `bundle.pack` once `setfenv` or `getfenv` could have replaced it
+do
+    const function store(t)
+        t[bundle.pack(1, 2)] = "stored"
+        return t[bundle.pack(1, 2)]
+    end
+    setfenv(store, {
+        bundle = {
+            pack = function(a, b)
+                return a + b
+            end,
+        },
+    })
+
+    const sums = {}
+    assert(store(sums) == "stored" and sums[3] == "stored" and sums[bundle.pack(1, 2)] == nil)
+end
+
 -- iterating a bundle gives every slot in order, nil included, and starting a loop allocates nothing
 do
     const seen = {}
