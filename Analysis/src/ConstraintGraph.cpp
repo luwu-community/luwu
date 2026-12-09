@@ -42,18 +42,19 @@ namespace
 
 size_t HashBlockedConstraintId::operator()(const BlockedConstraintId& bci) const
 {
-    size_t result = 0;
+    // Luwu: mix the address bits. Upstream hashes a vertex by its address alone. DenseHash keeps only the low bits
+    // of a hash, where arena-allocated types differ by a fixed stride: most buckets stay empty and lookups probe.
+    DenseHashPointer hash;
 
     if (const TypeId* ty = get_if<TypeId>(&bci))
-        result = std::hash<TypeId>()(*ty);
+        return hash(*ty);
     else if (const TypePackId* tp = get_if<TypePackId>(&bci))
-        result = std::hash<TypePackId>()(*tp);
+        return hash(*tp);
     else if (Constraint const* const* c = get_if<const Constraint*>(&bci))
-        result = std::hash<const Constraint*>()(*c);
-    else
-        LUAU_ASSERT(!"Should be unreachable");
+        return hash(*c);
 
-    return result;
+    LUAU_ASSERT(!"Should be unreachable");
+    return 0;
 }
 
 ConstraintList::Iterator::Iterator(NotNull<ConstraintList> cl, size_t index)
@@ -85,12 +86,12 @@ bool ConstraintList::Iterator::operator!=(const Iterator& rhs) const
 
 ConstraintList::Iterator::value_type ConstraintList::Iterator::operator*()
 {
-    return cl->order[index];
+    return cl->order[index].first;
 }
 
 void ConstraintList::Iterator::advanceUntilPresentOrEnd()
 {
-    while (index < cl->order.size() && !cl->contains(cl->order[index]))
+    while (index < cl->order.size() && !cl->order[index].second)
         index++;
     return;
 }
@@ -102,37 +103,45 @@ ConstraintGraph::ConstraintGraph(NotNull<BuiltinTypes> builtinTypes)
 
 bool ConstraintList::contains(ConstraintVertex vertex) const
 {
-    if (auto entry = present.find(vertex))
-        return *entry;
+    if (auto index = indices.find(vertex))
+        return order[*index].second;
     return false;
 }
 
 void ConstraintList::insert(ConstraintVertex vertex)
 {
-    auto [entry, fresh] = present.try_insert(vertex, true);
+    auto [index, fresh] = indices.try_insert(vertex, order.size());
     if (fresh)
     {
-        order.emplace_back(vertex);
+        // If this insert is fresh, then we've seen this vertex for the first
+        // time, and need to make a new entry for it.
+        order.emplace_back(vertex, true);
         entries++;
+        return;
     }
-    else if (!entry)
+
+    // Otherwise, if the insert is *not* fresh, check to see if we're
+    // adding a vertex we previously removed. If so, set the entry to
+    // true and increment the number of entries.
+    auto& entry = order[index];
+    if (!entry.second)
     {
-        entry = true;
+        entry.second = true;
         entries++;
     }
-    // If the entry was *not* fresh and its value was already true, then do
-    // nothing: the set state has not changed.
 }
 
 void ConstraintList::remove(ConstraintVertex vertex)
 {
-    if (auto entry = present.find(vertex))
+    if (auto index = indices.find(vertex))
     {
-        // If the entry is true then we also need to decrement the number of
-        // entries in the constraint list.
-        if (*entry)
+        // If the entry's second value is true, then we also need to
+        // decrement the number of entries in the constraint list.
+        if (auto& entry = order[*index]; entry.second)
+        {
+            entry.second = false;
             entries--;
-        *entry = false;
+        }
     }
 }
 
@@ -144,7 +153,7 @@ size_t ConstraintList::size() const
 void ConstraintList::clear()
 {
     order.clear();
-    present.clear();
+    indices.clear();
     entries = 0;
 }
 
@@ -193,7 +202,10 @@ bool ConstraintGraph::addDependencyOf(Constraint* dependency, Constraint* target
  */
 void ConstraintGraph::inheritBlocks(ConstraintVertex existingVertex, ConstraintVertex newVertex)
 {
-    auto existingReverseDeps = findReverseDependencyList(existingVertex);
+    ConstraintList* existingReverseDeps = lookupReverseDependencyList(existingVertex);
+    if (!existingReverseDeps || existingReverseDeps->size() == 0)
+        return;
+
     auto newReverseDeps = findReverseDependencyList(newVertex);
 
     // For each reverse dependency of [existingVertex] ...
@@ -226,7 +238,10 @@ ConstraintGraph::UnblockedTypes ConstraintGraph::unblockConstraint(NotNull<const
     // The reverse dependencies of this constraint should contain all of the types
     // and type packs that this constraint may mutate, either as a free type or
     // as a blocked type.
-    auto reverseDeps = findReverseDependencyList(c.get());
+    ConstraintList* reverseDeps = lookupReverseDependencyList(c.get());
+    if (!reverseDeps)
+        return result;
+
     for (auto rdep : *reverseDeps)
     {
         if (auto ty = rdep.get_if<TypeId>())
@@ -287,12 +302,15 @@ ConstraintGraph::UnblockedTypes ConstraintGraph::unblockConstraint(NotNull<const
 
 bool ConstraintGraph::hasUnsolvedDependencies(ConstraintVertex vertex)
 {
-    auto deps = findDependencyList(vertex);
+    ConstraintList* deps = lookupDependencyList(vertex);
+    if (!deps)
+        return false;
+
     if (!FFlag::LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
     {
         if (auto c = vertex.get_if<const Constraint*>())
         {
-            if (auto ptc = (*c)->c.get_if<DEPRECATED_PrimitiveTypeConstraint>())
+            if ((*c)->c.get_if<DEPRECATED_PrimitiveTypeConstraint>())
                 return deps->size() > 1;
         }
     }
@@ -354,7 +372,9 @@ void ConstraintGraph::clearReverseDependenciesOf(ConstraintVertex vertex)
 {
     LUAU_ASSERT(vertex.get_if<const Constraint*>() == nullptr);
 
-    auto revDeps = findReverseDependencyList(vertex);
+    ConstraintList* revDeps = lookupReverseDependencyList(vertex);
+    if (!revDeps)
+        return;
 
     // For all of the reverse dependencies of vertex (vertices that depend on vertex) ...
     for (auto rdep : *revDeps)
@@ -376,13 +396,19 @@ void ConstraintGraph::shiftReferences(T source, T target)
     if (source == target)
         return;
 
-    auto sourceDependencies = findDependencyList(source);
+    // With nothing to copy, the types reachable from the target are never used.
+    ConstraintList* sourceDependencies = lookupDependencyList(source);
+    if (!sourceDependencies || sourceDependencies->size() == 0)
+    {
+        clearReverseDependenciesOf(source);
+        return;
+    }
 
     TypeIds mutatedTypes;
     TypePackIds mutatedTypePacks;
     ReferenceCountInitializer rci{NotNull{&mutatedTypes}, NotNull{&mutatedTypePacks}};
     rci.traverse(target);
-    copyDependenciesToReachableTypes(source, sourceDependencies, std::move(mutatedTypes), std::move(mutatedTypePacks));
+    copyDependenciesToReachableTypes(source, NotNull{sourceDependencies}, std::move(mutatedTypes), std::move(mutatedTypePacks));
 
     // Types in the constraint graph are always dynamically discovered, so
     // when we shift a reference over, we'll remove it from the dependencies
@@ -433,13 +459,17 @@ template<typename T>
 void ConstraintGraph::copyDependenciesOf(T source, T target)
 {
     static_assert(std::is_same_v<T, TypeId> || std::is_same_v<T, TypePackId>, "Copying dependencies can only be used with types or type packs.");
-    auto sourceDependencies = findDependencyList(source);
+    // With nothing to copy, the types reachable from the target are never used.
+    ConstraintList* sourceDependencies = lookupDependencyList(source);
+    if (!sourceDependencies || sourceDependencies->size() == 0)
+        return;
+
     TypeIds mutatedTypes;
     TypePackIds mutatedTypePacks;
     ReferenceCountInitializer rci{NotNull{&mutatedTypes}, NotNull{&mutatedTypePacks}};
     rci.traverse(target);
     // We do not want to _delete_ the original vertex, so we pass nullopt here.
-    copyDependenciesToReachableTypes(std::nullopt, sourceDependencies, std::move(mutatedTypes), std::move(mutatedTypePacks));
+    copyDependenciesToReachableTypes(std::nullopt, NotNull{sourceDependencies}, std::move(mutatedTypes), std::move(mutatedTypePacks));
 }
 
 template void ConstraintGraph::copyDependenciesOf(TypeId source, TypeId target);
@@ -455,6 +485,20 @@ NotNull<ConstraintList> ConstraintGraph::findDependencyList(ConstraintVertex ver
     auto [it, fresh] = dependencies.try_insert(vertex, newlist.get());
     LUAU_ASSERT(fresh);
     return NotNull{newlist};
+}
+
+ConstraintList* ConstraintGraph::lookupDependencyList(ConstraintVertex vertex)
+{
+    if (auto dep = dependencies.find(vertex))
+        return *dep;
+    return nullptr;
+}
+
+ConstraintList* ConstraintGraph::lookupReverseDependencyList(ConstraintVertex vertex)
+{
+    if (auto rdep = reverseDependencies.find(vertex))
+        return *rdep;
+    return nullptr;
 }
 
 NotNull<ConstraintList> ConstraintGraph::findReverseDependencyList(ConstraintVertex vertex)
