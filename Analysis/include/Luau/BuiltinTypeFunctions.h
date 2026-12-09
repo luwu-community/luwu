@@ -64,6 +64,10 @@ struct BuiltinTypeFunctions
     // Luwu Traits (rfcs/classes/traits.md): `qualified<V, "name">` types `obj:[expr].name` and `obj:[expr]:name()`, where
     // `expr` has type V: the member of the trait V is the value of, or `unknown` when V isn't a trait
     TypeFunction qualifiedFunc;
+    // Luwu ok operators: `okpart<T>` is T without the members whose `__ok` is `false`, and `notokpart<T>` is the members
+    // whose `__ok` can be `false` (`false`, `boolean` or a function)
+    TypeFunction okpartFunc;
+    TypeFunction notokpartFunc;
 
     // Luwu: `oneof<A, B, ...>`, the union of its arguments where each table member has the others' fields as `nil`
     TypeFunction oneofFunc;
