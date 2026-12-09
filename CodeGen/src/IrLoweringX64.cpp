@@ -3031,6 +3031,13 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         Label fresh;
         Label matched;
         ScopedRegX64 tmp{regs, SizeX64::qword};
+        bool mayBeObject = OP_B(inst).kind != IrOpKind::Constant || tagOp(OP_B(inst)) == LUA_TOBJECT;
+
+        // Every operand is loaded before the first branch. A spilled one restored after `matched`'s branch would be
+        // restored on the object path alone, while the allocator counts it as restored on both.
+        RegisterX64 object = noreg;
+        if (mayBeObject)
+            object = regOp(OP_C(inst));
 
         if (OP_B(inst).kind == IrOpKind::Constant)
             build.mov(dwordReg(tmp.reg), tagOp(OP_B(inst)));
@@ -3039,11 +3046,11 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.cmp(byte[storage + offsetof(LuauStorage, elementtag)], byteReg(tmp.reg));
         jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_D(inst), index, next, fresh);
 
-        if (OP_B(inst).kind != IrOpKind::Constant || tagOp(OP_B(inst)) == LUA_TOBJECT)
+        if (mayBeObject)
         {
             build.cmp(dwordReg(tmp.reg), LUA_TOBJECT);
             build.jcc(ConditionX64::NotEqual, matched);
-            build.mov(tmp.reg, qword[regOp(OP_C(inst)) + offsetof(LuauObject, lclass)]);
+            build.mov(tmp.reg, qword[object + offsetof(LuauObject, lclass)]);
             build.cmp(tmp.reg, qword[storage + offsetof(LuauStorage, elementclass)]);
             jumpOrAbortOnUndefNoFinalize(ConditionX64::NotEqual, OP_D(inst), index, next, fresh);
             build.setLabel(matched);
