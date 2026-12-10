@@ -2438,6 +2438,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.cmp(memRegTagOp(OP_A(inst)), LUA_TNIL);
             jumpOrAbortOnUndef(ConditionX64::Equal, OP_C(inst), index, next);
 
+            // Luwu: `none` is falsy (l_isfalse)
+            build.cmp(memRegTagOp(OP_A(inst)), LUA_TSYMNONE);
+            jumpOrAbortOnUndef(ConditionX64::Equal, OP_C(inst), index, next);
+
             // Skip value test if it's not a boolean (truthy)
             build.cmp(memRegTagOp(OP_A(inst)), LUA_TBOOLEAN);
             build.jcc(ConditionX64::NotEqual, skip);

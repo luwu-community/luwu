@@ -2543,6 +2543,10 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             CODEGEN_ASSERT(LUA_TNIL == 0);
             build.cbz(regOp(OP_A(inst)), target);
 
+            // Luwu: `none` is falsy (l_isfalse)
+            build.cmp(regOp(OP_A(inst)), uint16_t(LUA_TSYMNONE));
+            build.b(ConditionA64::Equal, target);
+
             // skip value test if it's not a boolean (truthy)
             build.cmp(regOp(OP_A(inst)), uint16_t(LUA_TBOOLEAN));
             build.b(ConditionA64::NotEqual, skip);
