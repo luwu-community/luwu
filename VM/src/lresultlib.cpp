@@ -886,6 +886,18 @@ static const char* gotphrase(LuwuBuiltinClass kind)
     }
 }
 
+// Luwu Symbols (rfcs/symbols.md): whether `value` is a symbol whose declaration has the name `expected` gives, as in
+// "'Tmp' symbol". Two declarations can share a name, and an UnexpectedType between them would read as one.
+static bool isnamesakesymbol(lua_State* L, const TValue* value, const TValue* expected)
+{
+    if (!ttissymbol(value) || !ttisstring(expected))
+        return false;
+
+    char name[128];
+    snprintf(name, sizeof(name), "'%s' symbol", getstr(luaY_info(L->global, symbolid(value))->name));
+    return strcmp(name, svalue(expected)) == 0;
+}
+
 // Adds ", but got a negative number: -3" for the context's value. An UnexpectedType gives the value's type, and a NaN
 // says "NaN".
 static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& fields)
@@ -897,9 +909,14 @@ static void addgot(luaL_Strbuf* b, LuwuBuiltinClass kind, const VariantFields& f
         // an opaque value's placeholder is named by its type; anything else as luaR_addvaluetype names it: "nothing"
         // for a missing argument, "a Vec of tables", "an 'Account' object"
         if (fields.isopaque(LUWU_CONTEXT_VALUE))
+        {
             luaR_addarticle(b, fields.type(b->L, LUWU_CONTEXT_VALUE));
-        else
-            luaR_addvaluetype(b, value);
+            return;
+        }
+
+        luaR_addvaluetype(b, value);
+        if (isnamesakesymbol(b->L, value, fields.own(0)))
+            luaL_addstring(b, " from a different declaration");
         return;
     }
     if (kind == LUWU_BUILTIN_ERR_NAN)
