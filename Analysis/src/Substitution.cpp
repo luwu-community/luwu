@@ -144,6 +144,8 @@ static TypeId shallowClone(TypeId ty, TypeArena& dest, const TxnLog* log, bool t
             clone.options = a.options;
             clone.name = a.name;
             clone.syntheticName = a.syntheticName;
+            clone.instantiatedTypeParams = a.instantiatedTypeParams;
+            clone.instantiatedTypePackParams = a.instantiatedTypePackParams;
             return dest.addType(std::move(clone));
         }
         else if constexpr (std::is_same_v<T, IntersectionType>)
@@ -152,6 +154,8 @@ static TypeId shallowClone(TypeId ty, TypeArena& dest, const TxnLog* log, bool t
             clone.parts = a.parts;
             clone.name = a.name;
             clone.syntheticName = a.syntheticName;
+            clone.instantiatedTypeParams = a.instantiatedTypeParams;
+            clone.instantiatedTypePackParams = a.instantiatedTypePackParams;
             return dest.addType(std::move(clone));
         }
         else if constexpr (std::is_same_v<T, ExternType>)
@@ -327,11 +331,23 @@ void Tarjan::visitChildren(TypeId ty, int index)
     {
         for (TypeId opt : utv->options)
             visitChild(opt);
+
+        for (TypeId itp : utv->instantiatedTypeParams)
+            visitChild(itp);
+
+        for (TypePackId itp : utv->instantiatedTypePackParams)
+            visitChild(itp);
     }
     else if (const IntersectionType* itv = get<IntersectionType>(ty))
     {
         for (TypeId part : itv->parts)
             visitChild(part);
+
+        for (TypeId itp : itv->instantiatedTypeParams)
+            visitChild(itp);
+
+        for (TypePackId itp : itv->instantiatedTypePackParams)
+            visitChild(itp);
     }
     else if (const PendingExpansionType* petv = get<PendingExpansionType>(ty))
     {
@@ -1042,11 +1058,23 @@ void Substitution::replaceChildren(TypeId ty)
     {
         for (TypeId& opt : utv->options)
             opt = replace(opt);
+
+        for (TypeId& itp : utv->instantiatedTypeParams)
+            itp = replace(itp);
+
+        for (TypePackId& itp : utv->instantiatedTypePackParams)
+            itp = replace(itp);
     }
     else if (IntersectionType* itv = getMutable<IntersectionType>(ty))
     {
         for (TypeId& part : itv->parts)
             part = replace(part);
+
+        for (TypeId& itp : itv->instantiatedTypeParams)
+            itp = replace(itp);
+
+        for (TypePackId& itp : itv->instantiatedTypePackParams)
+            itp = replace(itp);
     }
     else if (PendingExpansionType* petv = getMutable<PendingExpansionType>(ty))
     {
