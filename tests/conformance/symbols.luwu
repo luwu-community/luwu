@@ -80,6 +80,17 @@ const _, mixed = pcall(function()
 end)
 assert(string.find(tostring(mixed), "expected 'value' to be a 'Tick' symbol, but got a 'Wins' symbol", 1, true))
 
+-- A symbol of another declaration with the same name says so
+const tmp_source = "symbol Tmp(n: unknown) end return Tmp"
+const first_tmp, second_tmp = loadstring(tmp_source)(), loadstring(tmp_source)()
+const tmps = collections.Vec()
+tmps:push(first_tmp(1))
+const _, namesake = pcall(function()
+    tmps:push(second_tmp(1))
+    return true
+end)
+assert(string.find(tostring(namesake), "expected 'value' to be a 'Tmp' symbol, but got a 'Tmp' symbol from a different declaration", 1, true))
+
 const queued = collections.VecDeque()
 queued:pushback(Continue)
 queued:pushback(Continue)

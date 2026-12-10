@@ -15644,6 +15644,30 @@ RETURN R0 1
 )");
 }
 
+// A constant no JUMPXEQK* can hold (a vector) is compared in a register
+TEST_CASE("MatchOnAVectorConstant")
+{
+    ScopedFastFlag match{FFlag::DebugLuwuMatchExpressions, true};
+
+    const char* source = R"(
+local v = ...
+const V = vector.create(1, 2, 3)
+return match v
+    case is V then "a"
+    else "b"
+)";
+
+    CHECK_EQ("\n" + compileFunction(source, 0, 2), R"(
+GETVARARGS R0 1
+LOADK R2 K0 [1, 2, 3]
+JUMPIFNOTEQ R0 R2 L0
+LOADK R1 K1 ['a']
+RETURN R1 1
+L0: LOADK R1 K2 ['b']
+RETURN R1 1
+)");
+}
+
 TEST_CASE("OpenEndedBundlePatternLoadsAFarCountConstant")
 {
     ScopedFastFlag sffs[] = {
