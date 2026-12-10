@@ -75,4 +75,20 @@ do
     assert(describe("x") == "other")
 end
 
+-- An integer literal, or a name holding one, matches the integers equal to it
+do
+    const SEVEN = 7u8
+    local function name(v: unknown): string
+        return match v
+            case is 5u8 then "five"
+            case is SEVEN then "seven"
+            else "other"
+    end
+
+    assert(name(5u8) == "five")
+    assert(name(7u8) == "seven")
+    assert(name(6u8) == "other")
+    assert(name("5") == "other")
+end
+
 return "OK"
