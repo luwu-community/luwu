@@ -227,6 +227,21 @@ static std::vector<TypePackId> genericPacksOf(const std::vector<GenericTypePackD
     return packs;
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): makes a generic class or extern type the instantiation in its
+// generics (`Box<T>`) that `self` is in its methods
+static void instantiateWithOwnGenerics(
+    ExternType& etv,
+    const std::vector<GenericTypeDefinition>& typeParams,
+    const std::vector<GenericTypePackDefinition>& typePackParams
+)
+{
+    std::vector<TypeId> types = genericTypesOf(typeParams);
+    std::vector<TypePackId> packs = genericPacksOf(typePackParams);
+    etv.instantiatedTypeParams.insert(etv.instantiatedTypeParams.end(), types.begin(), types.end());
+    etv.instantiatedTypePackParams.insert(etv.instantiatedTypePackParams.end(), packs.begin(), packs.end());
+    etv.hasUnresolvedGenerics = !etv.instantiatedTypeParams.empty() || !etv.instantiatedTypePackParams.empty();
+}
+
 // Luwu Traits (rfcs/classes/traits.md): whether a method leaves out a parameter or return annotation, which an overridden
 // function can fill in
 static bool hasUnannotatedSignature(AstExprFunction* fn)
@@ -792,15 +807,22 @@ TypePackId ConstraintGenerator::addTypePack(std::vector<TypeId> head, std::optio
 
 ScopePtr ConstraintGenerator::childScope(AstNode* node, const ScopePtr& parent)
 {
+    ScopePtr scope = childScope(node->location, parent);
+    module->astScopes[node] = scope.get();
+
+    return scope;
+}
+
+ScopePtr ConstraintGenerator::childScope(Location location, const ScopePtr& parent)
+{
     auto scope = std::make_shared<Scope>(parent);
-    scopes.emplace_back(node->location, scope);
-    scope->location = node->location;
+    scopes.emplace_back(location, scope);
+    scope->location = location;
 
     scope->returnType = parent->returnType;
     scope->varargPack = parent->varargPack;
 
     parent->children.emplace_back(scope.get());
-    module->astScopes[node] = scope.get();
 
     return scope;
 }
@@ -1719,13 +1741,7 @@ void ConstraintGenerator::prototypeClass(
         // calling a method on `Box<number>` fails to match against `self`, since neither
         // side would look like the other nominally. See the equivalent handling for
         // `declare extern type` above.
-        ExternType* classInstanceEtv = getMutable<ExternType>(classInstanceTy);
-        for (const GenericTypeDefinition& param : classTypeParams)
-            classInstanceEtv->instantiatedTypeParams.push_back(param.ty);
-        for (const GenericTypePackDefinition& param : classTypePackParams)
-            classInstanceEtv->instantiatedTypePackParams.push_back(param.tp);
-        classInstanceEtv->hasUnresolvedGenerics =
-            !classInstanceEtv->instantiatedTypeParams.empty() || !classInstanceEtv->instantiatedTypePackParams.empty();
+        instantiateWithOwnGenerics(*getMutable<ExternType>(classInstanceTy), classTypeParams, classTypePackParams);
     }
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` in a class is the class's own object type (`Box<T>` in `class Box<T>`).
@@ -2078,10 +2094,7 @@ void ConstraintGenerator::recordNeededTypeArguments(
     // The type arguments are written in the trait's own generics. The trait's body binds those only after resolving their
     // defaults, so this scope binds them for the entry alone. It is registered under the entry's location, so it encloses
     // nothing else.
-    ScopePtr refScope = std::make_shared<Scope>(*defnScope);
-    refScope->location = ref.location;
-    scopes.emplace_back(ref.location, refScope);
-    (*defnScope)->children.emplace_back(refScope.get());
+    ScopePtr refScope = childScope(ref.location, *defnScope);
 
     const std::vector<GenericTypeDefinition>& typeParams = (*record)->typeParams;
     for (size_t i = 0; i < trait->generics.size && i < typeParams.size(); ++i)
@@ -3693,11 +3706,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
         // generic extern type, `self` needs to be `Box<T>` (applied to the type's own generics),
         // not the bare, unparameterized `Box` -- otherwise calling a method on `Box<number>`
         // fails to match against `self`, since neither side would look like the other nominally.
-        for (const GenericTypeDefinition& param : bindingIt->second.typeParams)
-            etv->instantiatedTypeParams.push_back(param.ty);
-        for (const GenericTypePackDefinition& param : bindingIt->second.typePackParams)
-            etv->instantiatedTypePackParams.push_back(param.tp);
-        etv->hasUnresolvedGenerics = !etv->instantiatedTypeParams.empty() || !etv->instantiatedTypePackParams.empty();
+        instantiateWithOwnGenerics(*etv, bindingIt->second.typeParams, bindingIt->second.typePackParams);
     }
 
     if (declaredExternType->indexer)
@@ -3988,17 +3997,12 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
     if (const AstClassPrimaryConstructor* primaryConstructor = statClass->primaryConstructor)
     {
-        // Deliberately not childScope(): that would register the scope under the *class's* location,
+        // Not childScope(statClass): that would register the scope under the *class's* location,
         // and TypeChecker2's findInnermostScope would then hand it to everything inside the class,
         // method bodies included -- which loses their return types. Registering it under the
         // parameter list's own location keeps it owned (so types referring to it stay valid) without
         // it enclosing anything it has no business enclosing.
-        initializerScope = std::make_shared<Scope>(bodyScope);
-        initializerScope->location = primaryConstructor->argLocation;
-        initializerScope->returnType = bodyScope->returnType;
-        initializerScope->varargPack = bodyScope->varargPack;
-        bodyScope->children.emplace_back(initializerScope.get());
-        scopes.emplace_back(primaryConstructor->argLocation, initializerScope);
+        initializerScope = childScope(primaryConstructor->argLocation, bodyScope);
 
         for (size_t i = 0; i < primaryConstructor->args.size; ++i)
         {

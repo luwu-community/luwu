@@ -291,6 +291,9 @@ private:
      * @param parent the parent scope of the new scope. Must not be null.
      */
     ScopePtr childScope(AstNode* node, const ScopePtr& parent);
+    // Luwu: a child scope of `parent` for something that isn't an AST node, like a primary constructor's parameter list or
+    // a trait's `needs` entry. It is registered under `location` alone and encloses nothing else.
+    ScopePtr childScope(Location location, const ScopePtr& parent);
 
     std::optional<TypeId> lookup(const ScopePtr& scope, Location location, DefId def, bool prototype = true);
 
