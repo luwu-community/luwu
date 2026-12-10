@@ -997,7 +997,10 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
         if (const Scope::PropertyTests* earlier = scope->lookupPropertyTests(def))
             tests = *earlier;
         for (const auto& [path, discriminant] : partition.propertyTests)
-            tests[path].push_back(discriminant);
+        {
+            std::shared_ptr<const Scope::PropertyTest>& last = tests[path];
+            last = std::make_shared<const Scope::PropertyTest>(Scope::PropertyTest{discriminant, last, std::nullopt});
+        }
         scope->propertyTests[def] = std::move(tests);
     }
 
@@ -1033,11 +1036,10 @@ TypeId ConstraintGenerator::refineUnlessContradicted(
     for (const auto& [path, discriminant] : partition.propertyTests)
     {
         auto it = earlier->find(path);
-        if (it == earlier->end())
+        if (it == earlier->end() || !it->second)
             continue;
-        std::vector<TypeId> tests = it->second;
-        tests.push_back(discriminant);
-        args.push_back(createTypeFunctionInstance(builtinTypes->typeFunctions->intersectFunc, std::move(tests), {}, scope, location));
+        TypeId before = intersectPropertyTests(scope, location, *it->second);
+        args.push_back(createTypeFunctionInstance(builtinTypes->typeFunctions->intersectFunc, {before, discriminant}, {}, scope, location));
     }
     if (args.size() == 2)
         return refined;
@@ -1046,6 +1048,32 @@ TypeId ConstraintGenerator::refineUnlessContradicted(
     fallbackArgs.insert(fallbackArgs.end(), partition.discriminantTypes.begin(), partition.discriminantTypes.end());
     args[1] = createTypeFunctionInstance(builtinTypes->typeFunctions->refineFunc, std::move(fallbackArgs), {}, scope, location);
     return createTypeFunctionInstance(builtinTypes->typeFunctions->unlessneverFunc, std::move(args), {}, scope, location);
+}
+
+// Luwu: the intersection of `last` and every property test before it. Each test's intersection is made once, from the
+// one before it, so the arms of an `elseif` chain on one property share their intersections instead of each arm
+// intersecting every earlier test again.
+TypeId ConstraintGenerator::intersectPropertyTests(const ScopePtr& scope, Location location, const Scope::PropertyTest& last)
+{
+    // The tests back to the nearest one whose intersection is made already, newest first
+    std::vector<const Scope::PropertyTest*> pending;
+    const Scope::PropertyTest* test = &last;
+    for (; test && !test->intersection; test = test->previous.get())
+        pending.push_back(test);
+
+    std::optional<TypeId> result = test ? test->intersection : std::nullopt;
+    for (auto it = pending.rbegin(); it != pending.rend(); ++it)
+    {
+        const Scope::PropertyTest* next = *it;
+        if (result)
+            result = createTypeFunctionInstance(builtinTypes->typeFunctions->intersectFunc, {*result, next->discriminant}, {}, scope, location);
+        else
+            result = next->discriminant;
+        next->intersection = result;
+    }
+
+    LUAU_ASSERT(result);
+    return *result;
 }
 
 /*
