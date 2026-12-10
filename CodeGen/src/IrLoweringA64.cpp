@@ -2187,6 +2187,10 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         // reserved before the tag branch, which skips to `done` on the main line
         RegisterA64 temp = regs.allocTemp(KindA64::x);
+        // Every operand is loaded before the tag branch too. A spilled one restored after it would be restored on the
+        // object path alone, while the allocator counts it as restored on both, so later uses would read a stale register.
+        RegisterA64 value = regOp(OP_B(inst));
+        RegisterA64 classdef = regOp(OP_C(inst));
         Label done;
 
         if (!knownTag)
@@ -2195,8 +2199,8 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.b(ConditionA64::NotEqual, done);
         }
 
-        build.ldr(temp, mem(regOp(OP_B(inst)), offsetof(LuauObject, lclass)));
-        build.cmp(temp, regOp(OP_C(inst)));
+        build.ldr(temp, mem(value, offsetof(LuauObject, lclass)));
+        build.cmp(temp, classdef);
         build.cset(inst.regA64, ConditionA64::Equal);
 
         build.setLabel(done);
@@ -2772,6 +2776,10 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             // fail to fallback on 'nil' (falsy)
             CODEGEN_ASSERT(LUA_TNIL == 0);
             build.cbz(regOp(OP_A(inst)), target);
+
+            // Luwu: `none` is falsy (l_isfalse)
+            build.cmp(regOp(OP_A(inst)), uint16_t(LUA_TSYMNONE));
+            build.b(ConditionA64::Equal, target);
 
             // skip value test if it's not a boolean (truthy)
             build.cmp(regOp(OP_A(inst)), uint16_t(LUA_TBOOLEAN));
