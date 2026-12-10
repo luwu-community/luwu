@@ -8,6 +8,7 @@
 #include "Luau/StringUtils.h"
 #include "Luau/Type.h"
 #include "Luau/TypePack.h"
+#include "Luau/TypeUtils.h"
 
 #include <algorithm>
 #include <functional>
@@ -25,15 +26,6 @@ bool belongsToTraitAlone(const std::string& name)
 bool belongsToTraitAlone(const ExternType::TraitInfo& info, const std::string& name)
 {
     return belongsToTraitAlone(name) || info.traitOnly.count(name) > 0;
-}
-
-ExternType* classValueTypeOf(const ExternType* objectType)
-{
-    if (!objectType->relation)
-        return nullptr;
-
-    const Klass* klass = get_if<Klass>(&*objectType->relation);
-    return klass ? getMutable<ExternType>(follow(klass->ty)) : nullptr;
 }
 
 AstClassTraitRef qualifierTraitRef(AstExpr* qualifier)
@@ -258,7 +250,7 @@ void TraitResolver::linkTraitNeeds(
         pushNeeds(traitType, std::nullopt);
 
         // A trait's value implements each trait it needs that gives it everything (traitDescribesTraitValues)
-        if (ExternType* traitValueType = classValueTypeOf(traitType))
+        if (ExternType* traitValueType = declaringValueOf(traitType))
         {
             for (TypeId listed : traitType->implementedTraits)
             {
@@ -349,7 +341,7 @@ void TraitResolver::linkTraitNeeds(
 
             // `inherit(traits)`: this trait's value gets a copy of each member the needed trait gives the traits needing
             // it, unless it has the name itself, and is a `trait<Needed>`
-            ExternType* traitValueType = classValueTypeOf(traitType);
+            ExternType* traitValueType = declaringValueOf(traitType);
             const ExternType::TraitInfo* neededInfo = neededType->traitInfo ? &*neededType->traitInfo : nullptr;
             if (traitValueType && neededInfo && neededInfo->implementorTrait)
             {
@@ -747,7 +739,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
         return data ? &data->fieldNames : nullptr;
     };
 
-    ExternType* classValueType = classValueTypeOf(classType);
+    ExternType* classValueType = declaringValueOf(classType);
     TableType* classMetatable = classType->metatable ? getMutable<TableType>(follow(*classType->metatable)) : nullptr;
     std::set<Name>* classFields = fieldNamesOf(classType);
 
@@ -891,7 +883,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
                 addProvider(name, /* isStatic */ false);
         }
 
-        if (const ExternType* traitValueType = classValueTypeOf(traitType))
+        if (const ExternType* traitValueType = declaringValueOf(traitType))
         {
             for (const auto& [name, _] : traitValueType->props())
             {
@@ -1035,7 +1027,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
                 classFields->insert(name);
         }
 
-        ExternType* traitValueType = classValueTypeOf(traitType);
+        const ExternType* traitValueType = declaringValueOf(traitType);
         if (traitValueType && classValueType)
         {
             // the class value gets the trait value's members implementing classes' values read, and the ones only they read

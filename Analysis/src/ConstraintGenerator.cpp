@@ -2171,7 +2171,7 @@ void ConstraintGenerator::checkQualifiedImplementation(
         else if (auto found = scoped ? scoped->find(name) : std::map<Name, TypeId>::const_iterator{};
                  scoped && found != scoped->end() && get<FunctionType>(follow(found->second)))
             expected = follow(found->second);
-        else if (const ExternType* traitValue = classValueTypeOf(traitType))
+        else if (const ExternType* traitValue = declaringValueOf(traitType))
         {
             auto prop = traitValue->props().find(name);
             if (prop != traitValue->props().end() && prop->second.readTy && get<FunctionType>(follow(*prop->second.readTy)))
@@ -5174,12 +5174,8 @@ Inference ConstraintGenerator::checkIndexName(
 static std::optional<TypeId> receiverClassObject(NotNull<BuiltinTypes> builtinTypes, TypeId receiver)
 {
     std::optional<TypeId> object = objectTypeOfClassValue(builtinTypes, receiver);
-    if (!object)
-    {
-        const ExternType* type = get<ExternType>(follow(receiver));
-        bool isObject = type && type->relation && type->relation->get_if<Klass>();
-        object = isObject ? std::optional<TypeId>{receiver} : std::nullopt;
-    }
+    if (!object && declaringValueOf(receiver))
+        object = receiver;
 
     const ExternType* objectType = object ? get<ExternType>(follow(*object)) : nullptr;
     if (!objectType || objectType->traitInfo)
@@ -6207,14 +6203,11 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
     if (FFlag::LuwuTraits && enclosingClass && hasClassParameter(*fn))
     {
         const ExternType* objectType = get<ExternType>(follow(enclosingClass->ty));
-        const Klass* klass = objectType && objectType->relation ? get_if<Klass>(&*objectType->relation) : nullptr;
         bool forTraitsOnly = forTraitsOnlyFunctions.contains(fn);
         if (objectType && objectType->traitInfo && forTraitsOnly)
             classMethodSelf = objectType->traitInfo->implementorTrait;
-        else if (objectType && objectType->traitInfo)
-            classMethodSelf = objectType->traitInfo->implementorClass;
-        else if (klass)
-            classMethodSelf = klass->ty;
+        else
+            classMethodSelf = classValueOfObjectType(builtinTypes, enclosingClass->ty);
     }
 
     for (size_t i = 0; i < fn->args.size; ++i)
@@ -6517,10 +6510,11 @@ TypeId ConstraintGenerator::resolveReferenceType(
 
         // Luwu Traits (rfcs/classes/traits.md): `class<Trait>` is the class value of any class implementing the trait
         const ExternType* traitType = get<ExternType>(follow(objectTy));
-        if (traitType && traitType->traitInfo && traitType->traitInfo->implementorClass)
+        std::optional<TypeId> implementorClass = traitType && traitType->traitInfo ? classValueOfObjectType(builtinTypes, objectTy) : std::nullopt;
+        if (implementorClass)
         {
-            module->astResolvedTypes[ty] = *traitType->traitInfo->implementorClass;
-            return *traitType->traitInfo->implementorClass;
+            module->astResolvedTypes[ty] = *implementorClass;
+            return *implementorClass;
         }
 
         // createTypeFunctionInstance already queues the ReduceConstraint.
@@ -6536,10 +6530,9 @@ TypeId ConstraintGenerator::resolveReferenceType(
         {
             TypeId objectTy = follow(resolveType_(scope, ref->parameters.data[0].type, /*inTypeArguments*/ false));
             const ExternType* traitType = get<ExternType>(objectTy);
-            const Klass* klass = traitType && traitType->traitInfo && traitType->relation ? get_if<Klass>(&*traitType->relation) : nullptr;
-
-            if (klass)
-                traitValueTy = klass->ty;
+            std::optional<TypeId> traitValue = traitType && traitType->traitInfo ? declaringValueOf(objectTy) : std::nullopt;
+            if (traitValue)
+                traitValueTy = *traitValue;
         }
 
         if (traitValueTy == builtinTypes->errorType)

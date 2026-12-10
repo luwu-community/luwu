@@ -5881,11 +5881,8 @@ private:
         if (externType->metatable)
             result += "; metatable " + toString(*externType->metatable, exact);
 
-        if (describeClassValue && externType->relation)
-        {
-            if (const Klass* klass = externType->relation->get_if<Klass>())
-                result += "; class " + describeType(klass->ty, /* describeClassValue= */ false);
-        }
+        if (std::optional<TypeId> declaration = describeClassValue ? declaringValueOf(ty) : std::nullopt)
+            result += "; class " + describeType(*declaration, /* describeClassValue= */ false);
 
         return result;
     }

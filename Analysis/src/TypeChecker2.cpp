@@ -1799,12 +1799,8 @@ void TypeChecker2::checkTraitConstructorExpectation(
     bool expectsInit = traitType->traitInfo->expectations.count("__init") && expectedInit != traitType->props().end() && expectedInit->second.readTy;
     const FunctionType* expected = expectsInit ? get<FunctionType>(follow(*expectedInit->second.readTy)) : nullptr;
 
-    const Klass* klass = classType->relation ? get_if<Klass>(&*classType->relation) : nullptr;
-    const ExternType* classValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
-    const TableType* metatable = classValue && classValue->metatable ? get<TableType>(follow(*classValue->metatable)) : nullptr;
-    auto call = metatable ? metatable->props.find("__call") : TableType::Props::const_iterator{};
-    bool hasCall = metatable && call != metatable->props.end() && call->second.readTy;
-    const FunctionType* ctor = hasCall ? get<FunctionType>(follow(*call->second.readTy)) : nullptr;
+    std::optional<TypeId> call = classValueCallType(builtinTypes, declaringValueOf(classType));
+    const FunctionType* ctor = call ? get<FunctionType>(follow(*call)) : nullptr;
 
     if (!expected || !ctor)
         return;
@@ -2001,8 +1997,7 @@ std::optional<TypeId> TypeChecker2::selfFieldFor(const ExternType* traitType, Ty
 // `objectType`, where its statics are
 static const Property* classValueMember(const ExternType* objectType, const Name& name)
 {
-    const Klass* klass = objectType->relation ? get_if<Klass>(&*objectType->relation) : nullptr;
-    const ExternType* classValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
+    const ExternType* classValue = declaringValueOf(objectType);
     return classValue ? findNominalMember(classValue, name) : nullptr;
 }
 
@@ -2029,8 +2024,7 @@ static bool traitDefinesOwnMember(const ExternType* classType, const ExternType*
         if (!traitType || traitType == expecting || !traitType->traitInfo || traitType->traitInfo->expectations.count(name))
             continue;
 
-        const Klass* klass = traitType->relation ? get_if<Klass>(&*traitType->relation) : nullptr;
-        const ExternType* traitValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
+        const ExternType* traitValue = declaringValueOf(traitType);
         if (traitValue && traitValue->props().count(name))
             return true;
     }
@@ -2178,8 +2172,7 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
 // copy from a trait between them, both of which its value has
 void TypeChecker2::checkForwardedExpectations(AstStatClass* stat, const ExternType* listed, const Location& location)
 {
-    const Klass* klass = listed->relation ? get_if<Klass>(&*listed->relation) : nullptr;
-    const ExternType* listedValue = klass ? get<ExternType>(follow(klass->ty)) : nullptr;
+    const ExternType* listedValue = declaringValueOf(listed);
     if (!listedValue)
         return;
 
@@ -2525,7 +2518,7 @@ void TypeChecker2::checkTraitRefs(AstStatClass* stat, const AstArray<AstClassTra
 
                 isBrokenTrait = get<ErrorType>(follow(found->type)) != nullptr;
 
-                isClass = foundType && foundType->relation && get_if<Klass>(&*foundType->relation);
+                isClass = declaringValueOf(foundType) != nullptr;
                 // a type of that name with no value of it, which the runtime reads as nil
                 if (!isClass && global && !globalValue)
                     got = "nil";
@@ -4971,14 +4964,11 @@ static std::optional<TypeQuery> matchTypeQuery(AstExpr* expr)
 static std::optional<std::string> luwuNominalCheckHint(TypeId queriedTy)
 {
     const ExternType* etv = get<ExternType>(follow(queriedTy));
-    if (!etv || !etv->relation)
+    std::optional<TypeId> declaration = declaringValueOf(queriedTy);
+    if (!declaration)
         return std::nullopt;
 
-    const Klass* klass = etv->relation->get_if<Klass>();
-    if (!klass)
-        return std::nullopt;
-
-    const char* declarationKind = luwuNominalKind(klass->ty);
+    const char* declarationKind = luwuNominalKind(*declaration);
     bool isTrait = declarationKind && std::string_view(declarationKind) == "trait";
     return luwuNominalCheckSuggestion(etv->name, isTrait);
 }

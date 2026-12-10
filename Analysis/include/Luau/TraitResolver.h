@@ -118,8 +118,6 @@ private:
 bool belongsToTraitAlone(const std::string& name);
 // Luwu Traits (rfcs/classes/traits.md): a trait's members that implementing classes don't get, with its `own` ones
 bool belongsToTraitAlone(const ExternType::TraitInfo& info, const std::string& name);
-// The class or trait value of the object type `objectType`, or nullptr
-ExternType* classValueTypeOf(const ExternType* objectType);
 // Luwu Traits (rfcs/classes/traits.md): a qualifier (`Json` in `function Json.name`) as the entry `implements Json` would be
 AstClassTraitRef qualifierTraitRef(AstExpr* qualifier);
 

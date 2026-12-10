@@ -517,10 +517,27 @@ void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attribut
 std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* argument);
 
 /**
+ * Luwu Classes (rfcs/classes): the value of the class or trait that declares the object type `objectType`, from its `Klass`
+ * relation. Nothing for any other type. A trait's object type gives the trait's value, where classValueOfObjectType gives
+ * `class<Trait>`.
+ */
+std::optional<TypeId> declaringValueOf(TypeId objectType);
+const ExternType* declaringValueOf(const ExternType* objectType);
+ExternType* declaringValueOf(ExternType* objectType);
+
+/**
+ * Luwu Classes (rfcs/classes): the class value that makes objects of type `objectType`. `class<T>` reduces a single type
+ * to it. `never` gives `never`, `object` gives `class`, an object typed as a trait gives `class<Trait>`, and an
+ * object of a class gives the class's value. Nothing for any other type, a union included.
+ */
+std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId objectType);
+
+/**
  * Luwu Classes (rfcs/classes): what calling the class or trait value `ty` calls -- the class's constructor, or a trait's
  * `__create` -- as its `__call` metamethod, taking the value itself first. Nothing for any other type.
  */
 std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, TypeId ty);
+std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, const ExternType* etv);
 
 /**
  * Luwu Classes (rfcs/classes): the function type `fnTy` without its first parameter (a method's `self`, or the class value
