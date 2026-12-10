@@ -1557,6 +1557,11 @@ uint8_t classPlacementBits(const AstClassMethod& method);
 // and it isn't scoped to a trait or a class's value of a trait's scoped field
 bool isObjectField(const AstClassProperty& prop);
 
+// Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `self` first, as a method does
+bool hasSelfParameter(const AstExprFunction& fn);
+// Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `Self` first, as a class method does
+bool hasClassParameter(const AstExprFunction& fn);
+
 // Luwu Traits (rfcs/classes/traits.md): whether only the class or trait value reads a member, by the placement written on
 // it: `static`, `own`, or a pattern with `own` or `classes` and no `objects`. Such a member may share an object field's name.
 bool isClassOnlyPlacement(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern);

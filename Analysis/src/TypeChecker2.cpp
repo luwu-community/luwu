@@ -3044,8 +3044,7 @@ void TypeChecker2::visit(AstStatClass* stat)
                 for (const AstClassMember& member : trait->members)
                 {
                     const AstClassMethod* method = member.get_if<AstClassMethod>();
-                    bool runsAsTrait = method && !method->expectLocation &&
-                                       (method->function->args.size == 0 || method->function->args.data[0]->name != "self");
+                    bool runsAsTrait = method && !method->expectLocation && !hasSelfParameter(*method->function);
                     if (runsAsTrait)
                         method->function->visit(&finder);
                 }

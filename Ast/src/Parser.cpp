@@ -4609,7 +4609,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         report(name.location, "'__create' can't be expected");
                     else if (primaryConstructor)
                         report(name.location, "Traits with parameters can't define '__create'");
-                    else if (body->args.size > 0 && body->args.data[0]->name == "self")
+                    else if (hasSelfParameter(*body))
                         report(name.location, "'__create' can't take 'self'");
                 }
                 else if (name.name == "__implemented")
@@ -4620,7 +4620,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         report(name.location, "'__implemented' can't be expected");
                     else if (!finalLocation)
                         report(name.location, "'__implemented' must be final: write 'final function __implemented'");
-                    else if (body->args.size > 0 && body->args.data[0]->name == "self")
+                    else if (hasSelfParameter(*body))
                         report(name.location, "'__implemented' can't take 'self'; it's given the implementing class");
                 }
                 else if (name.name == "__init" && isTrait && !expectLocation)
@@ -4646,8 +4646,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     // `__init` is not a metamethod (it applies to the class itself, not its
                     // instances), but it's a valid special method to define: it overrides the
                     // class's constructor. Once its parameter list is closed, it must take `self` as its first parameter.
-                    bool takesSelf = body->args.size > 0 && body->args.data[0]->name == "self";
-                    if (!takesSelf && body->argLocation)
+                    if (!hasSelfParameter(*body) && body->argLocation)
                         report(name.location, "'__init' must take 'self' as its first parameter");
                 }
                 else if (special && special->kind == ClassMemberNameKind::ForbiddenMetamethod)

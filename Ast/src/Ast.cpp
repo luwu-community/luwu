@@ -1297,6 +1297,16 @@ AstClassMemberPlacement classMemberPlacementIn(bool isTrait, AstClassMemberPlace
     return placement;
 }
 
+bool hasSelfParameter(const AstExprFunction& fn)
+{
+    return fn.args.size > 0 && fn.args.data[0]->name == "self";
+}
+
+bool hasClassParameter(const AstExprFunction& fn)
+{
+    return fn.args.size > 0 && fn.args.data[0]->name == "Self";
+}
+
 AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
 {
     if (method.placement != AstClassMemberPlacement::Default)
@@ -1306,12 +1316,10 @@ AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
     if (!FFlag::LuwuTraits)
         return AstClassMemberPlacement::Shared;
 
-    bool takesClass = method.function->args.size > 0 && method.function->args.data[0]->name == "Self";
-
     if (const ClassMemberName* special = findClassMemberName(method.functionName.value))
     {
         // the class value's own metamethod takes the class as `Self`
-        if (special->onValues && takesClass)
+        if (special->onValues && hasClassParameter(*method.function))
             return AstClassMemberPlacement::Static;
 
         switch (special->placement)
@@ -1325,8 +1333,7 @@ AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
         }
     }
 
-    bool takesSelf = method.function->args.size > 0 && method.function->args.data[0]->name == "self";
-    return takesSelf ? AstClassMemberPlacement::Shared : AstClassMemberPlacement::Static;
+    return hasSelfParameter(*method.function) ? AstClassMemberPlacement::Shared : AstClassMemberPlacement::Static;
 }
 
 uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern, bool isField)

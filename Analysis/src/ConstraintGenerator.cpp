@@ -155,32 +155,21 @@ static std::optional<TypePackId> variadicTailOf(const FunctionType* function)
     return std::nullopt;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): whether one of a trait's members that implementing classes get needs an object:
-// a field of each object, a member only objects read or a method taking `self`
-static bool traitMemberNeedsObject(const AstStatClass* trait)
+// Luwu Traits (rfcs/classes/traits.md): whether a trait member that `readers` read lacks the reader `required` or is a
+// method taking `self`
+static bool needsOtherThan(uint8_t bits, bool takesSelf, uint8_t readers, uint8_t required)
 {
-    for (const AstClassMember& member : trait->members)
-    {
-        const AstClassMethod* method = member.get_if<AstClassMethod>();
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
-        if (method && belongsToTraitAlone(method->functionName.value))
-            continue;
-
-        uint8_t bits = method ? classPlacementBits(*method) : prop ? classPlacementBits(*prop) : 0;
-        if ((bits & (AstClassInherit_Classes | AstClassInherit_Objects)) == 0)
-            continue;
-
-        bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
-        if ((bits & AstClassInherit_Classes) == 0 || takesSelf)
-            return true;
-    }
-    return false;
+    return (bits & readers) != 0 && ((bits & required) == 0 || takesSelf);
 }
 
-// Luwu Traits (rfcs/classes/traits.md): whether one of a trait's members isn't copied onto the values of traits needing
-// it: anything placed other than `inherit(traits)` or `own`, or a method taking `self`
-static bool traitMemberNotOnTraits(const AstStatClass* trait)
+// Luwu Traits (rfcs/classes/traits.md): TraitInfo::needsObject and TraitInfo::notOnTraitValues, in one pass over the
+// trait's members. A member implementing classes get needs an object when it is a field of each object, a member only
+// objects read or a method taking `self`. A member isn't copied onto the values of traits needing the trait when it's
+// placed other than `inherit(traits)` or `own`, or when it's a method taking `self`.
+static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::TraitInfo& info)
 {
+    const uint8_t classesAndObjects = AstClassInherit_Classes | AstClassInherit_Objects;
+
     for (const AstClassMember& member : trait->members)
     {
         const AstClassMethod* method = member.get_if<AstClassMethod>();
@@ -188,15 +177,11 @@ static bool traitMemberNotOnTraits(const AstStatClass* trait)
         if (method && belongsToTraitAlone(method->functionName.value))
             continue;
 
-        uint8_t bits = method ? classPlacementBits(*method) : prop ? classPlacementBits(*prop) : 0;
-        if ((bits & (AstClassInherit_Classes | AstClassInherit_Objects | AstClassInherit_Traits)) == 0)
-            continue;
-
-        bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
-        if ((bits & AstClassInherit_Traits) == 0 || takesSelf)
-            return true;
+        uint8_t bits = method ? classPlacementBits(*method) : classPlacementBits(*prop);
+        bool takesSelf = method && hasSelfParameter(*method->function);
+        info.needsObject |= needsOtherThan(bits, takesSelf, classesAndObjects, AstClassInherit_Classes);
+        info.notOnTraitValues |= needsOtherThan(bits, takesSelf, classesAndObjects | AstClassInherit_Traits, AstClassInherit_Traits);
     }
-    return false;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. A static
@@ -224,13 +209,6 @@ static bool onDeclaringValue(const AstStatClass* decl, uint8_t bits)
     return (bits & words) != 0;
 }
 
-
-// Luwu Traits (rfcs/classes/traits.md): whether objects can read a class's or trait's function. A method is shared and a
-// function without `self` static, unless it says otherwise; a metamethod is found on its own.
-static bool isClassFunctionReadableThroughObjects(const AstClassMethod& method)
-{
-    return !method.scopedLocation && (classPlacementBits(method) & AstClassInherit_Objects) != 0;
-}
 
 // Luwu Traits (rfcs/classes/traits.md): whether a method leaves out a parameter or return annotation, which an overridden
 // function can fill in
@@ -1531,7 +1509,7 @@ void ConstraintGenerator::prototypeClass(
                     // class value, with the same type (`self` is the object type): `Cls.method(obj)`
                     // and `Cls.method` as a value are how it is called without method-call syntax.
                     // A metamethod stays on the instance metatable only.
-                    const bool takesSelf = method.function->args.size >= 1 && method.function->args.data[0]->name == "self";
+                    const bool takesSelf = hasSelfParameter(*method.function);
                     const bool isMetamethod = isValidClassMetamethod(method.functionName.value);
                     // Luwu Traits (rfcs/classes/traits.md): a trait's expected function only exists in implementing classes
                     // A scoped one belongs to implementing classes and is only read qualified.
@@ -1544,7 +1522,7 @@ void ConstraintGenerator::prototypeClass(
                         classesOnlyProps[method.functionName.value] = prop;
                     // Luwu Traits (rfcs/classes/traits.md): a method is shared, and a function without `self` static, unless
                     // it says otherwise. Objects can't read a static, trait-only or scoped one.
-                    const bool readableThroughObjects = isClassFunctionReadableThroughObjects(method);
+                    const bool readableThroughObjects = !scoped && (placementBits & AstClassInherit_Objects) != 0;
                     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): nothing instantiates a generic class's generics
                     // when a method is read through the class value, so it gets a type of its own that is generic over them
                     // (quantifyOverClassGenerics). A static (`function make(v: T): Box<T>`) needs it as much as a method does.
@@ -1705,8 +1683,7 @@ void ConstraintGenerator::prototypeClass(
 
         info.classesOnlyProps = std::move(classesOnlyProps);
         info.forTraitsProps = forTraitsProps;
-        info.needsObject = traitMemberNeedsObject(classDecl);
-        info.notOnTraitValues = traitMemberNotOnTraits(classDecl);
+        recordTraitMemberReaders(classDecl, info);
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
     }
 
@@ -6211,7 +6188,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
 
     if (FFlag::LuwuClasses)
     {
-        hasExplicitSelf = enclosingClass != nullptr && fn->args.size > 0 && fn->args.data[0]->name == "self";
+        hasExplicitSelf = enclosingClass != nullptr && hasSelfParameter(*fn);
         hasSelf = hasExplicitSelf || fn->self != nullptr;
 
         if (hasSelf)
@@ -6260,7 +6237,7 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
     // Luwu Traits (rfcs/classes/traits.md): a class method's `Self` (`function f(Self)`) is the class value: the class's own,
     // or in a trait, that of any class implementing it
     std::optional<TypeId> classMethodSelf;
-    if (FFlag::LuwuTraits && enclosingClass && fn->args.size > 0 && fn->args.data[0]->name == "Self")
+    if (FFlag::LuwuTraits && enclosingClass && hasClassParameter(*fn))
     {
         const ExternType* objectType = get<ExternType>(follow(enclosingClass->ty));
         const Klass* klass = objectType && objectType->relation ? get_if<Klass>(&*objectType->relation) : nullptr;
