@@ -373,9 +373,13 @@ private:
     );
     void recordNeededTypeArguments(AstStatClass* trait, const AstClassTraitRef& ref, TypeId needed, ExternType* traitType) override;
     // Luwu Traits (rfcs/classes/traits.md): the trait an `implements`/`needs` entry names, as its object type, or nullptr.
-    std::optional<TypeFun> lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref);
+    std::optional<TypeFun> lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) override;
     TypeId resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) override;
-    std::optional<TraitInstantiation> instantiateTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) override;
+    std::optional<TraitInstantiation> instantiateTraitRef(
+        const ScopePtr& scope,
+        const AstClassTraitRef& ref,
+        const std::optional<TypeFun>& traitFun
+    ) override;
     // Luwu Traits (rfcs/classes/traits.md): the type of `self` in each trait method generic over `Self` (`Self & Trait`).
     // `class.of(self)(...)` there makes another object of self's class, so it has that type too (checkPack).
     DenseHashSet<TypeId> traitSelfTypes{nullptr};
@@ -408,7 +412,9 @@ private:
     ) override;
     // Luwu Traits (rfcs/classes/traits.md): checks the arguments of each `implements` entry against its trait's parameters,
     // in the scope the class's field initializers are checked in
-    void checkTraitArguments(const ScopePtr& initializerScope, AstStatClass* cls);
+    // Luwu Traits (rfcs/classes/traits.md): checks the trait arguments of a class's `implements` entries. `implemented` is
+    // the type each entry names.
+    void checkTraitArguments(const ScopePtr& initializerScope, AstStatClass* cls, const std::vector<std::optional<TypeFun>>& implemented);
     // Luwu Traits (rfcs/classes/traits.md): a class's `function Json.name`, checked like an override of trait Json's `name`
     // with `self` the class
     void checkQualifiedImplementation(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record, const AstClassMethod& method, bool declared);

@@ -1943,12 +1943,15 @@ TraitResolver ConstraintGenerator::traitResolver()
 // A trait named by an `implements` or `needs` entry, through the type it declares: `Trait` in this module, or
 // `mod.Trait` from a module this one requires. Returns the trait's object type, or nullptr when the entry names
 // nothing known to be a trait.
-std::optional<TraitInstantiation> ConstraintGenerator::instantiateTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref)
+std::optional<TraitInstantiation> ConstraintGenerator::instantiateTraitRef(
+    const ScopePtr& scope,
+    const AstClassTraitRef& ref,
+    const std::optional<TypeFun>& traitFun
+)
 {
     if (!FFlag::LuwuGenericNominals || ref.typeArguments.size == 0)
         return std::nullopt;
 
-    std::optional<TypeFun> traitFun = lookupTraitRef(scope, ref);
     if (!traitFun || traitFun->typeParams.empty())
         return std::nullopt;
 
@@ -2071,7 +2074,7 @@ void ConstraintGenerator::recordNeededTypeArguments(
     for (size_t i = 0; i < trait->genericPacks.size && i < typePackParams.size(); ++i)
         refScope->privateTypePackBindings[trait->genericPacks.data[i]->name.value] = typePackParams[i].tp;
 
-    if (std::optional<TraitInstantiation> instantiation = instantiateTraitRef(refScope, ref))
+    if (std::optional<TraitInstantiation> instantiation = instantiateTraitRef(refScope, ref, lookupTraitRef(refScope, ref)))
         traitType->traitInfo->neededTypeArguments.emplace_back(needed, std::move(instantiation->args));
 }
 
@@ -2228,11 +2231,16 @@ NotNull<Constraint> ConstraintGenerator::addGeneralization(
     return added;
 }
 
-void ConstraintGenerator::checkTraitArguments(const ScopePtr& initializerScope, AstStatClass* cls)
+void ConstraintGenerator::checkTraitArguments(
+    const ScopePtr& initializerScope,
+    AstStatClass* cls,
+    const std::vector<std::optional<TypeFun>>& implemented
+)
 {
-    for (const AstClassTraitRef& ref : cls->implements)
+    for (size_t entry = 0; entry < cls->implements.size && entry < implemented.size(); ++entry)
     {
-        std::optional<TypeFun> traitFun = lookupTraitRef(initializerScope, ref);
+        const AstClassTraitRef& ref = cls->implements.data[entry];
+        const std::optional<TypeFun>& traitFun = implemented[entry];
         TypeId trait = traitObjectType(traitFun);
         const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
         const ExternType::TraitInfo* info = traitType ? &*traitType->traitInfo : nullptr;
@@ -2328,11 +2336,21 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
         statements = AstArray<AstStat*>{withNestedDeclarations.data(), withNestedDeclarations.size()};
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): the block's `local`s and traits, for linking the traits once all are prototyped
+    std::vector<AstStatLocal*> locals;
+    std::vector<AstStatClass*> traits;
+
     // In order to enable mutually-recursive type aliases, we need to
     // populate the type bindings before we actually check any of the
     // alias statements.
     for (AstStat* stat : statements)
     {
+        if (AstStatLocal* local = stat->as<AstStatLocal>())
+        {
+            locals.push_back(local);
+            continue;
+        }
+
         if (auto alias = stat->as<AstStatTypeAlias>())
         {
             if (FFlag::LuauDisallowRedefiningBuiltinTypes && globalScope->builtinTypeNames.contains(alias->name.value))
@@ -2488,6 +2506,8 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
         else if (auto classDecl = stat->as<AstStatClass>())
         {
             prototypeClass(scope, classDecl, typeNameLocations, /* declared= */ false);
+            if (classDecl->isTrait)
+                traits.push_back(classDecl);
         }
         else if (auto declaredClass = stat->as<AstStatDeclareClass>())
         {
@@ -2496,25 +2516,26 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
                 continue;
 
             prototypeClass(scope, declaredClass->shape, typeNameLocations, /* declared= */ true);
+            if (declaredClass->shape->isTrait)
+                traits.push_back(declaredClass->shape);
         }
     }
 
     if (FFlag::LuwuTraits)
     {
         // Luwu Traits (rfcs/classes/traits.md): a trait can need one another module exports (`needs core.Element`), so the
-        // block's requires are imported before its traits are linked. Visiting each `local` imports it again, to the same
-        // types.
-        for (AstStat* stat : statements)
-        {
-            if (AstStatLocal* statLocal = stat->as<AstStatLocal>())
-                importRequiredTypes(scope, statLocal);
-        }
+        // block's requires are imported before its traits are linked
+        for (AstStatLocal* local : locals)
+            importRequiredTypes(scope, local);
 
-        traitResolver().linkTraitNeeds(scope, statements, declaresFileGlobals() && scope.get() != rootScope);
+        if (!traits.empty())
+            traitResolver().linkTraitNeeds(scope, traits);
     }
 
-    if (hasTypeFunction)
-        typeFunctionEnvScope = std::make_shared<Scope>(typeFunctionRuntime->rootScope);
+    if (!hasTypeFunction)
+        return;
+
+    typeFunctionEnvScope = std::make_shared<Scope>(typeFunctionRuntime->rootScope);
 
     std::vector<TypeFunctionInstanceType*> createdTypeFunctions;
     DenseHashMap<AstStatTypeFunction*, const TypeFunctionInstanceType*> referencedTypeFunctions{nullptr};
@@ -3967,9 +3988,14 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
     // Luwu Traits (rfcs/classes/traits.md): before anything uses the class's members. This is the second pass, so a trait
     // from a required module is resolvable now, which it isn't while prototyping.
+    // Luwu Traits (rfcs/classes/traits.md): the type each `implements` entry names, looked up once for every check below
+    std::vector<std::optional<TypeFun>> implemented;
+    for (const AstClassTraitRef& ref : statClass->implements)
+        implemented.push_back(lookupTraitRef(bodyScope, ref));
+
     std::map<Name, TypeId> traitFieldTypes;
     if (FFlag::LuwuTraits && statClass->implements.size > 0)
-        traitFieldTypes = traitResolver().implementTraits(bodyScope, statClass, classDeclRecord);
+        traitFieldTypes = traitResolver().implementTraits(bodyScope, statClass, classDeclRecord, implemented);
 
     // Luwu Classes (rfcs/classes): a primary constructor's parameters are in scope for the class's
     // field initializer expressions and nowhere else, so they are bound in a scope of their own that
@@ -4027,10 +4053,18 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
     }
 
     if (FFlag::LuwuTraits && statClass->implements.size > 0)
-        checkTraitArguments(initializerScope, statClass);
+        checkTraitArguments(initializerScope, statClass, implemented);
 
     if (FFlag::LuwuTraits)
-        traitResolver().checkScopedExpectations(bodyScope, statClass);
+    {
+        std::vector<TypeId> listed;
+        for (const std::optional<TypeFun>& traitFun : implemented)
+            listed.push_back(traitObjectType(traitFun));
+        for (const AstClassTraitRef& ref : statClass->needs)
+            listed.push_back(resolveTraitRef(bodyScope, ref));
+
+        traitResolver().checkScopedExpectations(bodyScope, statClass, listed);
+    }
 
     // Which parameter, if any, a class member restates -- `class Card(hash: string) private const hash
     // end` names one field, declared by the parameter and given its access by the restatement.

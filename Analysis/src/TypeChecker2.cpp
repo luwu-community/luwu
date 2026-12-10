@@ -2165,38 +2165,33 @@ void TypeChecker2::checkForwardedExpectations(AstStatClass* stat, const ExternTy
     if (!listedValue)
         return;
 
-    std::set<const ExternType*> visited{listed};
-    std::vector<const ExternType*> pending{listed};
-    while (!pending.empty())
+    auto checkNeeded = [&](TypeId neededTy, const ExternType*) -> const ExternType*
     {
-        const ExternType* from = pending.back();
-        pending.pop_back();
+        const ExternType* needed = get<ExternType>(follow(neededTy));
+        if (!needed || !needed->traitInfo)
+            return nullptr;
 
-        for (TypeId neededTy : from->implementedTraits)
+        for (const Name& name : needed->traitInfo->forTraitsExpectations)
         {
-            const ExternType* needed = get<ExternType>(follow(neededTy));
-            if (!needed || !needed->traitInfo || !visited.insert(needed).second)
+            if (listedValue->props().count(name))
                 continue;
 
-            pending.push_back(needed);
-            for (const Name& name : needed->traitInfo->forTraitsExpectations)
-            {
-                if (listedValue->props().count(name))
-                    continue;
-
-                reportError(
-                    GenericError{format(
-                        "Define 'own %s' in trait '%s' for class '%s': every trait that needs '%s' has to",
-                        name.c_str(),
-                        listed->name.c_str(),
-                        stat->name->name.value,
-                        needed->name.c_str()
-                    )},
-                    location
-                );
-            }
+            reportError(
+                GenericError{format(
+                    "Define 'own %s' in trait '%s' for class '%s': every trait that needs '%s' has to",
+                    name.c_str(),
+                    listed->name.c_str(),
+                    stat->name->name.value,
+                    needed->name.c_str()
+                )},
+                location
+            );
         }
-    }
+
+        return needed;
+    };
+
+    forEachNeededTrait({listed}, NeededTraitOrder::DepthFirst, checkNeeded);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether `function` can be called as `as` is: it takes what `as` is passed (`self`
@@ -2558,24 +2553,22 @@ void TypeChecker2::checkTraitOverrides(AstStatClass* stat, const AstClassMemberI
     if (!traitType || !traitType->traitInfo)
         return;
 
-    // every trait this one needs, once each however the `needs` graph branches
+    // every trait this one needs, once each however the `needs` graph branches. A trait needed with type arguments is
+    // listed as an instantiation (`Base<T>`), whose members have them.
     std::vector<const ExternType*> needed;
-    std::vector<TypeId> pending{traitType->implementedTraits.begin(), traitType->implementedTraits.end()};
-    DenseHashSet<const ExternType*> visited{nullptr};
-    while (!pending.empty())
-    {
-        const ExternType* current = get<ExternType>(follow(pending.back()));
-        // a trait needed with type arguments is listed as an instantiation (`Base<T>`), once per trait listing it
-        const ExternType* currentTrait = get<ExternType>(traitTemplateOf(pending.back()));
-        pending.pop_back();
+    forEachNeededTrait(
+        {traitType},
+        NeededTraitOrder::DepthFirst,
+        [&](TypeId listed, const ExternType*) -> const ExternType*
+        {
+            const ExternType* current = get<ExternType>(follow(listed));
+            if (!current || !current->traitInfo)
+                return nullptr;
 
-        if (!current || !current->traitInfo || visited.contains(currentTrait) || currentTrait == traitType)
-            continue;
-
-        visited.insert(currentTrait);
-        needed.push_back(current);
-        pending.insert(pending.end(), current->implementedTraits.begin(), current->implementedTraits.end());
-    }
+            needed.push_back(current);
+            return current;
+        }
+    );
 
     // What this trait writes itself: its fields and functions, and its parameters, each of which declares a field. A
     // trait's field always has a value (the parser refuses one without), so an overriding field does too.

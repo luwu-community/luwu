@@ -38,9 +38,17 @@ struct TraitConstraints
 {
     virtual ~TraitConstraints() = default;
 
+    // the type an `implements`/`needs` entry names. It need not be a trait.
+    virtual std::optional<TypeFun> lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) = 0;
     // the trait an `implements`/`needs` entry names, as its object type, or nullptr
     virtual TypeId resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) = 0;
-    virtual std::optional<TraitInstantiation> instantiateTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) = 0;
+    // the instantiation of a generic trait that an entry with type arguments names (`implements Listable<string>`).
+    // `traitFun` is the type the entry names.
+    virtual std::optional<TraitInstantiation> instantiateTraitRef(
+        const ScopePtr& scope,
+        const AstClassTraitRef& ref,
+        const std::optional<TypeFun>& traitFun
+    ) = 0;
     // `trait` instantiated with `args`, for a trait implied through `needs`. `copiedReferences` are alias references
     // substituting the arguments copied, which this expands with the rest.
     virtual TraitInstantiation instantiateImpliedTrait(
@@ -76,12 +84,16 @@ public:
         NotNull<TraitConstraints> constraints
     );
 
-    // After the traits of a block are prototyped, record the traits each one needs. The file's block links the
-    // `declare trait`s of the blocks inside it, so a nested block passes `fileBlockLinksDeclarations` to skip them.
-    void linkTraitNeeds(const ScopePtr& scope, const AstArray<AstStat*>& statements, bool fileBlockLinksDeclarations);
-    // Record the traits a class implements and give it the members they provide. Returns the types of the fields the
-    // traits expect, by name.
-    std::map<Name, TypeId> implementTraits(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record);
+    // After the traits of a block are prototyped, record the traits each one needs
+    void linkTraitNeeds(const ScopePtr& scope, const std::vector<AstStatClass*>& traits);
+    // Record the traits a class implements and give it the members they provide. `implemented` is the type each
+    // `implements` entry names. Returns the types of the fields the traits expect, by name.
+    std::map<Name, TypeId> implementTraits(
+        const ScopePtr& scope,
+        AstStatClass* cls,
+        ClassDeclRecord* record,
+        const std::vector<std::optional<TypeFun>>& implemented
+    );
     // The trait a class's qualified member `name` names, or nullptr after reporting that it names no trait the class
     // implements. `what` says what the member does to the trait, for the message.
     TypeId qualifiedMemberTrait(
@@ -94,7 +106,8 @@ public:
     );
     // The scoped functions the class's listed traits expect, which it implements as `function Trait.name`, and the ones
     // its needed traits expect, which a trait declares as `scoped function name`
-    void checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls);
+    // `listed` is the trait each entry of the list names, or nullptr.
+    void checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls, const std::vector<TypeId>& listed);
     // Type calling `class<Trait>` from the trait's expected `__init` signature
     void bindTraitImplementorConstructor(ClassDeclRecord* traitRecord, TypeId initSignature);
 

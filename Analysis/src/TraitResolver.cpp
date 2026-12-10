@@ -113,46 +113,162 @@ Property TraitResolver::instantiateTraitProperty(
     return result;
 }
 
-void TraitResolver::linkTraitNeeds(
-    const ScopePtr& scope,
-    const AstArray<AstStat*>& statements,
-    bool fileBlockLinksDeclarations
-)
+// Luwu Traits (rfcs/classes/traits.md): the traits `trait` lists in `needs`, by template
+static std::vector<TypeId> neededTemplates(TypeId trait)
 {
-    // A trait statement, or a `declare trait` or `trait type` (Luwu Declare Statements, rfcs/declare-statements.md),
-    // which the file's own block links, like it prototypes it.
-    auto traitOf = [&](AstStat* stat) -> AstStatClass*
+    std::vector<TypeId> needed;
+    if (const ExternType* traitType = get<ExternType>(trait))
     {
-        AstStatClass* trait = stat->as<AstStatClass>();
-        if (AstStatDeclareClass* declared = stat->as<AstStatDeclareClass>())
+        for (TypeId listed : traitType->implementedTraits)
+            needed.push_back(traitTemplateOf(listed));
+    }
+    return needed;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the traits on the shortest path of `needs` from `from` to `target`, both
+// included; empty when there is none. A breadth-first search with a visited set, so cycles elsewhere in the graph end it.
+static std::vector<TypeId> needsPath(TypeId from, TypeId target)
+{
+    // each trait reached, with the index of the trait it was reached from
+    const size_t noParent = ~size_t(0);
+    std::vector<std::pair<TypeId, size_t>> reached{{follow(from), noParent}};
+    DenseHashSet<TypeId> visited{nullptr};
+    visited.insert(follow(from));
+
+    for (size_t i = 0; i < reached.size(); ++i)
+    {
+        TypeId current = reached[i].first;
+
+        if (current == target)
         {
-            trait = fileBlockLinksDeclarations ? nullptr : declared->shape;
+            std::vector<TypeId> path;
+            for (size_t at = i; at != noParent; at = reached[at].second)
+                path.push_back(reached[at].first);
+            std::reverse(path.begin(), path.end());
+            return path;
         }
 
-        return trait && trait->isTrait ? trait : nullptr;
+        for (TypeId next : neededTemplates(current))
+        {
+            if (visited.contains(next))
+                continue;
+
+            visited.insert(next);
+            reached.emplace_back(next, i);
+        }
+    }
+
+    return {};
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the strongly connected components of the `needs` graph reachable from `roots`, as
+// the index of each trait's component. Two traits that need each other, directly or not, are in one component. Tarjan's
+// algorithm, with an explicit stack in place of recursion.
+static DenseHashMap<TypeId, size_t> needsComponents(const std::vector<TypeId>& roots)
+{
+    DenseHashMap<TypeId, size_t> componentOf{nullptr};
+    DenseHashMap<TypeId, size_t> indexOf{nullptr};
+    DenseHashMap<TypeId, size_t> lowLink{nullptr};
+    // the traits found whose component isn't known yet (Tarjan's stack)
+    std::vector<TypeId> stack;
+    size_t nextIndex = 0;
+    size_t nextComponent = 0;
+
+    // a trait being searched, its needed traits and how many of them are done
+    struct Frame
+    {
+        TypeId trait;
+        std::vector<TypeId> needed;
+        size_t next = 0;
     };
 
-    for (AstStat* stat : statements)
+    auto enter = [&](std::vector<Frame>& frames, TypeId trait)
     {
-        AstStatClass* trait = traitOf(stat);
-        if (!trait || trait->needs.size == 0)
+        indexOf[trait] = nextIndex;
+        lowLink[trait] = nextIndex;
+        ++nextIndex;
+        stack.push_back(trait);
+        frames.push_back({trait, neededTemplates(trait), 0});
+    };
+
+    for (TypeId root : roots)
+    {
+        if (indexOf.contains(root))
             continue;
 
+        std::vector<Frame> frames;
+        enter(frames, root);
+
+        while (!frames.empty())
+        {
+            Frame& frame = frames.back();
+            if (frame.next < frame.needed.size())
+            {
+                TypeId needed = frame.needed[frame.next++];
+                if (!indexOf.contains(needed))
+                    enter(frames, needed);
+                else if (!componentOf.contains(needed))
+                    lowLink[frame.trait] = std::min(lowLink[frame.trait], indexOf[needed]);
+                continue;
+            }
+
+            TypeId trait = frame.trait;
+            frames.pop_back();
+            if (!frames.empty())
+                lowLink[frames.back().trait] = std::min(lowLink[frames.back().trait], lowLink[trait]);
+
+            if (lowLink[trait] != indexOf[trait])
+                continue;
+
+            // `trait` is the first of its component on the stack
+            while (!stack.empty())
+            {
+                TypeId member = stack.back();
+                stack.pop_back();
+                componentOf[member] = nextComponent;
+                if (member == trait)
+                    break;
+            }
+            ++nextComponent;
+        }
+    }
+
+    return componentOf;
+}
+
+void TraitResolver::linkTraitNeeds(const ScopePtr& scope, const std::vector<AstStatClass*>& traitDecls)
+{
+    // A trait of the block that was prototyped, and the trait each of its `needs` entries names (nullptr for none)
+    struct BlockTrait
+    {
+        AstStatClass* decl;
+        ClassDeclRecord* record;
+        ExternType* type;
+        std::vector<TypeId> needed;
+    };
+
+    std::vector<BlockTrait> traits;
+    for (AstStatClass* trait : traitDecls)
+    {
         const std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(trait->name);
         ExternType* traitType = record ? getMutable<ExternType>(follow((*record)->ty)) : nullptr;
-        if (!traitType)
-            continue;
+        if (traitType)
+            traits.push_back({trait, record->get(), traitType, {}});
+    }
 
-        for (const AstClassTraitRef& ref : trait->needs)
+    for (BlockTrait& trait : traits)
+    {
+        for (const AstClassTraitRef& ref : trait.decl->needs)
         {
             TypeId needed = constraints->resolveTraitRef(scope, ref);
+            trait.needed.push_back(needed);
             if (!needed)
                 continue;
 
-            traitType->implementedTraits.push_back(needed);
+            trait.type->implementedTraits.push_back(needed);
 
-            if (traitType->traitInfo && ref.typeArguments.size > 0)
-                constraints->recordNeededTypeArguments(trait, ref, needed, traitType);
+            if (trait.type->traitInfo && ref.typeArguments.size > 0)
+                constraints->recordNeededTypeArguments(trait.decl, ref, needed, trait.type);
         }
     }
 
@@ -160,19 +276,14 @@ void TraitResolver::linkTraitNeeds(
     // `needs Base<T>`), so its own instantiations are subtypes of the needed trait's (`Mut<string>` of `Base<string>`). An
     // instantiation copies its template's list when it is made, so a needed trait's list is instantiated before the list
     // of a trait needing it. Traits from elsewhere were linked when their own block was.
-    DenseHashMap<const ExternType*, AstStatClass*> traitDecls{nullptr};
-    for (AstStat* stat : statements)
-    {
-        AstStatClass* trait = traitOf(stat);
-        const std::unique_ptr<ClassDeclRecord>* record = trait ? classDeclRecords.find(trait->name) : nullptr;
-        if (const ExternType* traitType = record ? get<ExternType>(follow((*record)->ty)) : nullptr)
-            traitDecls[traitType] = trait;
-    }
+    DenseHashMap<const ExternType*, AstStatClass*> declOf{nullptr};
+    for (const BlockTrait& trait : traits)
+        declOf[trait.type] = trait.decl;
 
     DenseHashSet<const ExternType*> needsInstantiated{nullptr};
     std::function<void(ExternType*)> instantiateNeeds = [&](ExternType* traitType)
     {
-        AstStatClass** trait = traitType ? traitDecls.find(traitType) : nullptr;
+        AstStatClass** trait = traitType ? declOf.find(traitType) : nullptr;
         if (!trait || needsInstantiated.contains(traitType))
             return;
 
@@ -192,62 +303,27 @@ void TraitResolver::linkTraitNeeds(
         }
     };
 
-    for (AstStat* stat : statements)
-    {
-        AstStatClass* trait = traitOf(stat);
-        const std::unique_ptr<ClassDeclRecord>* record = trait ? classDeclRecords.find(trait->name) : nullptr;
-        if (record)
-            instantiateNeeds(getMutable<ExternType>(follow((*record)->ty)));
-    }
+    for (const BlockTrait& trait : traits)
+        instantiateNeeds(trait.type);
 
     // A trait-typed value has the members of the traits it needs, metamethods included, which every implementing class
     // implements too. Each needed trait is visited once, however the `needs` graph branches or loops.
-    for (AstStat* stat : statements)
+    for (const BlockTrait& blockTrait : traits)
     {
-        AstStatClass* trait = traitOf(stat);
-        const std::unique_ptr<ClassDeclRecord>* record = trait ? classDeclRecords.find(trait->name) : nullptr;
-        ExternType* traitType = record ? getMutable<ExternType>(follow((*record)->ty)) : nullptr;
-        if (!traitType || !traitType->traitInfo || traitType->implementedTraits.empty())
+        AstStatClass* trait = blockTrait.decl;
+        ExternType* traitType = blockTrait.type;
+        if (!traitType->traitInfo || traitType->implementedTraits.empty())
             continue;
 
-        const AstClassMemberIndex& traitMembers = (*record)->members;
+        const AstClassMemberIndex& traitMembers = blockTrait.record->members;
 
         TableType* traitMetatable = traitType->metatable ? getMutable<TableType>(follow(*traitType->metatable)) : nullptr;
         Location location = trait->name->location;
 
-        // A needed trait, with the type arguments its `needs` entry gives it, in this trait's generics (`needs Base<T>`)
-        struct Needed
-        {
-            TypeId ty;
-            std::optional<std::vector<TypeId>> args;
-            std::vector<TypeId> copiedReferences;
-        };
-
-        std::vector<Needed> pending;
-        DenseHashSet<const ExternType*> visited{nullptr};
-        visited.insert(traitType);
         // the needed trait each `inherit(traits)` copy came from
         std::map<Name, const ExternType*> copiedFrom;
-
-        // `from`'s needs. `fromArgs` are `from`'s own type arguments in this trait's generics, substituted into its entries.
-        auto pushNeeds = [&](const ExternType* from, const std::optional<std::vector<TypeId>>& fromArgs)
-        {
-            for (TypeId listed : from->implementedTraits)
-            {
-                TypeId neededTy = traitTemplateOf(listed);
-                const ExternType* neededType = get<ExternType>(neededTy);
-                if (!neededType || visited.contains(neededType))
-                    continue;
-
-                visited.insert(neededType);
-
-                Needed needed{neededTy, std::nullopt, {}};
-                needed.args = neededTraitTypeArguments(arena, *from, neededTy, fromArgs.value_or(std::vector<TypeId>{}), needed.copiedReferences);
-                pending.push_back(std::move(needed));
-            }
-        };
-
-        pushNeeds(traitType, std::nullopt);
+        // the type arguments each needed trait's entry gives it, in this trait's generics (`needs Base<T>`)
+        DenseHashMap<const ExternType*, std::optional<std::vector<TypeId>>> argumentsOf{nullptr};
 
         // A trait's value implements each trait it needs that gives it everything (traitDescribesTraitValues)
         if (ExternType* traitValueType = declaringValueOf(traitType))
@@ -286,22 +362,27 @@ void TraitResolver::linkTraitNeeds(
             }
         }
 
-        while (!pending.empty())
+        auto visitNeeded = [&](TypeId listed, const ExternType* needing) -> const ExternType*
         {
-            Needed needed = std::move(pending.back());
-            pending.pop_back();
+            TypeId neededTy = traitTemplateOf(listed);
+            const ExternType* neededType = get<ExternType>(neededTy);
 
-            const ExternType* neededType = get<ExternType>(needed.ty);
-            LUAU_ASSERT(neededType);
+            // `needing`'s type arguments in this trait's generics are substituted into its entry
+            const std::optional<std::vector<TypeId>>* needingArgs = argumentsOf.find(needing);
+            std::vector<TypeId> copiedReferences;
+            std::optional<std::vector<TypeId>> args = neededTraitTypeArguments(
+                arena, *needing, neededTy, needingArgs && *needingArgs ? **needingArgs : std::vector<TypeId>{}, copiedReferences
+            );
+            argumentsOf[neededType] = args;
 
             // `trait Mut<T> needs Base<T>`: Mut's copy of Base's `first(self): T?` returns Mut's `T`
             std::optional<TraitInstantiation> instantiation;
-            if (needed.args)
-                instantiation = constraints->instantiateImpliedTrait(scope, location, needed.ty, *needed.args, std::move(needed.copiedReferences));
+            if (args)
+                instantiation = constraints->instantiateImpliedTrait(scope, location, neededTy, *args, std::move(copiedReferences));
 
             auto asSeenHere = [&](const Property& prop)
             {
-                return instantiation ? instantiateTraitProperty(scope, location, needed.ty, *instantiation, prop) : prop;
+                return instantiation ? instantiateTraitProperty(scope, location, neededTy, *instantiation, prop) : prop;
             };
 
             // `expect class to implement`: only an implementing class may provide the member, not this trait
@@ -386,75 +467,41 @@ void TraitResolver::linkTraitNeeds(
                 }
             }
 
-            pushNeeds(neededType, needed.args);
-        }
+            return neededType;
+        };
+
+        forEachNeededTrait({traitType}, NeededTraitOrder::DepthFirst, visitNeeded);
     }
 
-    // Traits that need each other are always implemented together, so they should be one trait (the runtime raises too).
-    // The traits on the shortest path of `needs` from `from` to `target`, both included; empty when there is none. A
-    // breadth-first search with a visited set, so cycles elsewhere in the graph end it.
-    auto needsPath = [](TypeId from, TypeId target)
+    // Traits that need each other are always implemented together, so they should be one trait (the runtime raises too). An
+    // entry closes a cycle when the trait it names is in the trait's component of the `needs` graph.
+    std::vector<TypeId> roots;
+    for (const BlockTrait& trait : traits)
+        roots.push_back(follow(trait.record->ty));
+    DenseHashMap<TypeId, size_t> componentOf = needsComponents(roots);
+
+    for (const BlockTrait& trait : traits)
     {
-        // each trait reached, with the index of the trait it was reached from
-        const size_t noParent = ~size_t(0);
-        std::vector<std::pair<TypeId, size_t>> reached{{follow(from), noParent}};
-        DenseHashSet<TypeId> visited{nullptr};
-        visited.insert(follow(from));
+        TypeId traitTy = follow(trait.record->ty);
 
-        for (size_t i = 0; i < reached.size(); ++i)
+        for (size_t i = 0; i < trait.needed.size(); ++i)
         {
-            TypeId current = reached[i].first;
-
-            if (current == target)
-            {
-                std::vector<TypeId> path;
-                for (size_t at = i; at != noParent; at = reached[at].second)
-                    path.push_back(reached[at].first);
-                std::reverse(path.begin(), path.end());
-                return path;
-            }
-
-            const ExternType* currentType = get<ExternType>(current);
-            if (!currentType)
-                continue;
-
-            for (TypeId listed : currentType->implementedTraits)
-            {
-                TypeId next = traitTemplateOf(listed);
-                if (visited.contains(next))
-                    continue;
-
-                visited.insert(next);
-                reached.emplace_back(next, i);
-            }
-        }
-
-        return std::vector<TypeId>{};
-    };
-
-    for (AstStat* stat : statements)
-    {
-        AstStatClass* trait = traitOf(stat);
-        if (!trait || trait->needs.size == 0)
-            continue;
-
-        const std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(trait->name);
-        if (!record)
-            continue;
-
-        TypeId traitTy = follow((*record)->ty);
-
-        for (const AstClassTraitRef& ref : trait->needs)
-        {
-            TypeId needed = constraints->resolveTraitRef(scope, ref);
+            TypeId needed = trait.needed[i];
+            const AstClassTraitRef& ref = trait.decl->needs.data[i];
             if (!needed)
                 continue;
 
             if (needed == traitTy)
             {
-                constraints->reportError(ref.trait->location, GenericError{format("Trait '%s' needs itself", trait->name->name.value)});
+                constraints->reportError(ref.trait->location, GenericError{format("Trait '%s' needs itself", trait.decl->name->name.value)});
                 continue;
             }
+
+            const size_t* neededComponent = componentOf.find(needed);
+            const size_t* traitComponent = componentOf.find(traitTy);
+            bool closesCycle = neededComponent && traitComponent && *neededComponent == *traitComponent;
+            if (!closesCycle)
+                continue;
 
             // this trait, then the traits from `needed` back around to it
             std::vector<TypeId> cycle = needsPath(needed, traitTy);
@@ -525,35 +572,41 @@ TypeId TraitResolver::qualifiedMemberTrait(
     return trait;
 }
 
-void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls)
+void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls, const std::vector<TypeId>& listed)
 {
-    // whether `cls` declares the scoped member `name` for `trait`: `scoped function name` or `scoped name` in a trait, or
-    // its version `function Trait.name` or `Trait.name = value` in a class or a trait that needs `trait`
+    // The scoped members `cls` declares. A trait declares `scoped function name` and `scoped name`. A class, or a trait
+    // needing `Trait`, declares `function Trait.name` and `Trait.name = value` for `Trait`. They are collected when the first
+    // scoped expectation is checked.
+    std::optional<std::set<std::pair<TypeId, Name>>> qualified;
+    std::set<Name> scoped;
     auto declares = [&](TypeId trait, const Name& name)
     {
-        for (const AstClassMember& member : cls->members)
+        if (!qualified)
         {
-            const AstClassMethod* method = member.get_if<AstClassMethod>();
-            const AstClassProperty* prop = member.get_if<AstClassProperty>();
-            AstName memberName = method ? method->functionName : prop->name;
-            if (memberName != name.c_str())
-                continue;
+            qualified.emplace();
+            for (const AstClassMember& member : cls->members)
+            {
+                const AstClassMethod* method = member.get_if<AstClassMethod>();
+                const AstClassProperty* prop = member.get_if<AstClassProperty>();
+                const char* memberName = method ? method->functionName.value : prop->name.value;
+                bool isScoped = method ? method->scopedLocation.has_value() : prop->scopedLocation.has_value();
+                AstExpr* qualifiedTrait = method ? method->qualifiedTrait : prop->qualifiedTrait;
 
-            bool scoped = method ? method->scopedLocation.has_value() : prop->scopedLocation.has_value();
-            AstExpr* qualifiedTrait = method ? method->qualifiedTrait : prop->qualifiedTrait;
-            if (cls->isTrait && scoped)
-                return true;
-            if (qualifiedTrait && constraints->resolveTraitRef(scope, qualifierTraitRef(qualifiedTrait)) == trait)
-                return true;
+                if (cls->isTrait && isScoped)
+                    scoped.insert(memberName);
+                if (TypeId qualifier = qualifiedTrait ? constraints->resolveTraitRef(scope, qualifierTraitRef(qualifiedTrait)) : nullptr)
+                    qualified->emplace(qualifier, memberName);
+            }
         }
 
-        return false;
+        return scoped.count(name) > 0 || qualified->count({trait, name}) > 0;
     };
 
     const AstArray<AstClassTraitRef>& refs = cls->isTrait ? cls->needs : cls->implements;
-    for (const AstClassTraitRef& ref : refs)
+    for (size_t i = 0; i < refs.size && i < listed.size(); ++i)
     {
-        TypeId trait = constraints->resolveTraitRef(scope, ref);
+        const AstClassTraitRef& ref = refs.data[i];
+        TypeId trait = listed[i];
         const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
         if (!traitType || !traitType->traitInfo)
             continue;
@@ -586,7 +639,12 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
 
 // The checks mirror luaR_implementtraits's, which raise at runtime; each error underlines the `implements` entry of the
 // trait it is about (for a trait implied through `needs`, the entry that implied it).
-std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record)
+std::map<Name, TypeId> TraitResolver::implementTraits(
+    const ScopePtr& scope,
+    AstStatClass* cls,
+    ClassDeclRecord* record,
+    const std::vector<std::optional<TypeFun>>& implemented
+)
 {
     std::map<Name, TypeId> expectedFieldTypes;
 
@@ -604,16 +662,17 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
     // instantiation, and what it gets from the trait has the arguments substituted for the trait's generics
     std::map<TypeId, TraitInstantiation> instantiations;
 
-    for (const AstClassTraitRef& ref : cls->implements)
+    for (size_t i = 0; i < cls->implements.size && i < implemented.size(); ++i)
     {
-        TypeId trait = constraints->resolveTraitRef(scope, ref);
+        const AstClassTraitRef& ref = cls->implements.data[i];
+        TypeId trait = traitObjectType(implemented[i]);
         if (!trait || seen.contains(trait))
             continue;
 
         seen.insert(trait);
         traits.emplace_back(trait, ref.trait->location);
 
-        if (std::optional<TraitInstantiation> instantiation = constraints->instantiateTraitRef(scope, ref))
+        if (std::optional<TraitInstantiation> instantiation = constraints->instantiateTraitRef(scope, ref, implemented[i]))
             instantiations.emplace(trait, std::move(*instantiation));
     }
 
@@ -670,37 +729,42 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
         return instantiateWithSelf(trait, self, prop, location);
     };
 
+    // the index in `traits` of each trait in it
+    DenseHashMap<const ExternType*, size_t> entryOf{nullptr};
+    std::vector<const ExternType*> listedTraits;
     for (size_t i = 0; i < traits.size(); ++i)
     {
-        const ExternType* traitType = get<ExternType>(traits[i].first);
-        LUAU_ASSERT(traitType);
-
-        for (TypeId listed : traitType->implementedTraits)
-        {
-            TypeId needed = traitTemplateOf(listed);
-            const ExternType* neededType = get<ExternType>(needed);
-            bool implied = neededType && neededType->traitInfo && !neededType->traitInfo->hasParameters;
-
-            if (!implied || seen.contains(needed))
-                continue;
-
-            seen.insert(needed);
-            traits.emplace_back(needed, traits[i].second);
-
-            // `implements Mut<string>`, where `Mut<T>` needs `Base<T>`, implements `Base<string>`. A mismatch with a
-            // listed `Base<...>` is reported by TypeChecker2, once the arguments are solved.
-            auto needing = instantiations.find(traits[i].first);
-            std::vector<TypeId> needingArguments = needing != instantiations.end() ? needing->second.args : std::vector<TypeId>{};
-            std::vector<TypeId> copiedReferences;
-            std::optional<std::vector<TypeId>> arguments =
-                neededTraitTypeArguments(arena, *traitType, needed, needingArguments, copiedReferences);
-            if (!arguments)
-                continue;
-
-            Location location = traits[i].second;
-            instantiations.emplace(needed, constraints->instantiateImpliedTrait(scope, location, needed, std::move(*arguments), std::move(copiedReferences)));
-        }
+        listedTraits.push_back(get<ExternType>(traits[i].first));
+        entryOf[listedTraits.back()] = i;
     }
+
+    auto addImplied = [&](TypeId listed, const ExternType* needing) -> const ExternType*
+    {
+        TypeId needed = traitTemplateOf(listed);
+        const ExternType* neededType = get<ExternType>(needed);
+        bool implied = neededType->traitInfo && !neededType->traitInfo->hasParameters;
+        if (!implied)
+            return nullptr;
+
+        // the trait is reported on the entry that implied it
+        auto [needingTrait, location] = traits[entryOf[needing]];
+        entryOf[neededType] = traits.size();
+        traits.emplace_back(needed, location);
+
+        // `implements Mut<string>`, where `Mut<T>` needs `Base<T>`, implements `Base<string>`. A mismatch with a
+        // listed `Base<...>` is reported by TypeChecker2, once the arguments are solved.
+        auto needingInstantiation = instantiations.find(needingTrait);
+        std::vector<TypeId> needingArguments =
+            needingInstantiation != instantiations.end() ? needingInstantiation->second.args : std::vector<TypeId>{};
+        std::vector<TypeId> copiedReferences;
+        std::optional<std::vector<TypeId>> arguments = neededTraitTypeArguments(arena, *needing, needed, needingArguments, copiedReferences);
+        if (arguments)
+            instantiations.emplace(needed, constraints->instantiateImpliedTrait(scope, location, needed, std::move(*arguments), std::move(copiedReferences)));
+
+        return neededType;
+    };
+
+    forEachNeededTrait(listedTraits, NeededTraitOrder::BreadthFirst, addImplied);
 
 
     auto fieldNamesOf = [](const ExternType* objectType) -> std::set<Name>*
