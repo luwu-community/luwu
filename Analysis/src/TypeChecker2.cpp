@@ -7,6 +7,7 @@
 
 #include "Luau/ApplyTypeFunction.h"
 #include "Luau/Ast.h"
+#include "Luau/NativeNames.h"
 #include "Luau/AstUtils.h"
 #include "Luau/AstQuery.h"
 #include "Luau/Parser.h"
@@ -2093,6 +2094,7 @@ void TypeChecker2::visit(AstStatDeclareClass* stat)
 {
     AstStatClass* shape = stat->shape;
     visitGenerics(shape->generics, shape->genericPacks);
+    checkSerializationTag(shape);
 
     if (shape->primaryConstructor)
     {
@@ -3188,11 +3190,86 @@ void TypeChecker2::reportMissingTraitMembers(const ExternType* classType, const 
     reportError(GenericError{message}, group.location);
 }
 
+// Luwu Serialization (rfcs/serialization.md): whether `cls` implements `serialization.Codec`, which every format needs,
+// directly or through the traits it implements and those need
+static bool implementsCodec(const ExternType* cls)
+{
+    std::vector<const ExternType*> pending{cls};
+    DenseHashSet<const ExternType*> visited{nullptr};
+    while (!pending.empty())
+    {
+        const ExternType* current = pending.back();
+        pending.pop_back();
+        for (TypeId implemented : current->implementedTraits)
+        {
+            const ExternType* trait = get<ExternType>(follow(implemented));
+            if (!trait || visited.contains(trait))
+                continue;
+            if (trait->name == "Codec" && trait->definitionModuleName == "@luau/serialization")
+                return true;
+            visited.insert(trait);
+            pending.push_back(trait);
+        }
+    }
+    return false;
+}
+
+void TypeChecker2::checkSerializationTag(AstStatClass* stat)
+{
+    const AstClassProperty* tag = nullptr;
+    for (const AstClassMember& member : stat->members)
+    {
+        const AstClassProperty* property = member.get_if<AstClassProperty>();
+        if (property && property->name == "__tag")
+            tag = property;
+    }
+    if (!tag)
+        return;
+
+    // A class's tag is a string it gives, or a declaration's singleton type
+    const char* text = nullptr;
+    size_t length = 0;
+    if (const AstExprConstantString* given = tag->defaultValue ? tag->defaultValue->as<AstExprConstantString>() : nullptr)
+    {
+        text = given->value.data;
+        length = given->value.size;
+    }
+    else if (const AstTypeSingletonString* declared = !tag->defaultValue && tag->ty ? tag->ty->as<AstTypeSingletonString>() : nullptr)
+    {
+        text = declared->value.data;
+        length = declared->value.size;
+    }
+    const char* className = stat->name->name.value;
+    size_t nameStart = 0;
+    if (!text)
+        reportError(GenericError{format("Write '__tag' as a string, like 'static __tag = \"my_lib.%s\"'", className)}, tag->nameLocation);
+    else if (!isValidNativeClassName(text, length) && !isValidNativeTypeName(text, length, nameStart))
+        reportError(
+            GenericError{format(
+                "Write '__tag' as a class name, or a namespace, '.' and a class name, like \"my_lib.%s\": '%.*s' isn't one",
+                className,
+                int(length),
+                text
+            )},
+            tag->nameLocation
+        );
+
+    NotNull<Scope> scope{findInnermostScope(stat->location)};
+    std::optional<TypeFun> classType = scope->lookupType(className);
+    const ExternType* object = classType ? get<ExternType>(follow(classType->type)) : nullptr;
+    if (object && !implementsCodec(object))
+        reportError(
+            GenericError{format("Implement a serialization format, like 'serialization.Luwon', for '%s' to be written with its '__tag'", className)},
+            tag->nameLocation
+        );
+}
+
 void TypeChecker2::visit(AstStatClass* stat)
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
 
     visitGenerics(stat->generics, stat->genericPacks);
+    checkSerializationTag(stat);
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the member types, classes and traits declared in the body
     for (const AstClassNestedDeclaration& nested : stat->nestedDeclarations)
