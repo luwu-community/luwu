@@ -4379,7 +4379,7 @@ struct Compiler
             int8_t tableReg = getLocalReg(&exportTableLocal);
             LUAU_ASSERT(tableReg >= 0);
 
-            bytecode.emitAD(LOP_LOADK, dest, classConst);
+            emitLoadK(dest, classConst);
             bytecode.emitABC(LOP_SETTABLEKS, dest, tableReg, uint8_t(BytecodeBuilder::getStringHash(sref(decl->name->name))));
             bytecode.emitAux(shape.className);
         }
