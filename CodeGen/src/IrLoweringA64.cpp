@@ -1072,9 +1072,12 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         Label fresh;
         Label& fail = getTargetLabel(OP_C(inst), index, fresh);
 
+        // Every register is allocated before the first branch. An eviction after it would happen on the narrow path
+        // alone, while the allocator counts it on both.
         RegisterA64 lhs = tempInt64(OP_A(inst));
         RegisterA64 rhs = tempInt64(OP_B(inst));
         RegisterA64 narrowed = regs.allocTemp(KindA64::x);
+        inst.regA64 = regs.allocReg(KindA64::x, index);
 
         build.sbfx(narrowed, lhs, 0, 32);
         build.cmp(narrowed, lhs);
@@ -1083,7 +1086,6 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.cmp(narrowed, rhs);
         build.b(ConditionA64::NotEqual, fail);
 
-        inst.regA64 = regs.allocReg(KindA64::x, index);
         build.mul(inst.regA64, lhs, rhs);
 
         finalizeTargetLabel(OP_C(inst), index, fresh);
