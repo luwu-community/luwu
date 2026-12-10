@@ -321,6 +321,26 @@ local function boundchecksnonconst(size, minus1, minusbig, intmax)
   assert(ecall(function() buffer.writei32(b, minus1, 0) end) == "buffer access out of bounds")
   assert(ecall(function() buffer.writei32(b, minusbig, 0) end) == "buffer access out of bounds")
 
+  -- a NaN or far out-of-range offset is never in-bounds, and converting it to an int the usual way is
+  -- undefined behavior
+  local nan = 0/0
+  local huge = 2^60
+  assert(ecall(function() buffer.readi32(b, nan) end) == "buffer access out of bounds")
+  assert(ecall(function() buffer.readi32(b, huge) end) == "buffer access out of bounds")
+  assert(ecall(function() buffer.writei32(b, nan, 0) end) == "buffer access out of bounds")
+  assert(ecall(function() buffer.writei32(b, huge, 0) end) == "buffer access out of bounds")
+  assert(ecall(function() buffer.readf64(b, nan) end) == "buffer access out of bounds")
+  assert(ecall(function() buffer.readf64(b, huge) end) == "buffer access out of bounds")
+
+  -- the same goes for values written as integers, which are written as 0, and for offsets near INT_MIN, which leave no
+  -- bytes for the default size
+  call(function() buffer.writeu32(b, 0, nan) end)
+  assert(call(function() return buffer.readu32(b, 0) end) == 0)
+  call(function() buffer.writeu32(b, 0, 2^70) end)
+  assert(call(function() return buffer.readu32(b, 0) end) == 0)
+  assert(ecall(function() buffer.fill(b, -2147483648, 0) end) == "buffer access out of bounds")
+  assert(ecall(function() buffer.copy(b, 0, b, -2147483648) end) == "buffer access out of bounds")
+
   -- f32
   assert(call(function() return buffer.readf32(b, size-4) end) == 0)
   assert(ecall(function() buffer.readf32(b, size-3) end) == "buffer access out of bounds")
@@ -946,6 +966,15 @@ local function testslowcalls()
   fill()
   misc(table.create(16, 0))
   bitops(16, 0)
+end
+
+-- Luwu: a NaN or out-of-range bit offset is out of bounds, instead of an undefined C++ conversion
+do
+  local b = buffer.create(8)
+  for _, offset in { 0/0, 1e300, -1e300, 2^63 } do
+    assert(not pcall(buffer.readbits, b, offset, 1))
+    assert(not pcall(buffer.writebits, b, offset, 1, 1))
+  end
 end
 
 testslowcalls()
