@@ -17,6 +17,7 @@
 #include "Luau/Refinement.h"
 #include "Luau/Set.h"
 #include "Luau/Symbol.h"
+#include "Luau/TraitResolver.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeIds.h"
 #include "Luau/TypeStateMap.h"
@@ -106,7 +107,7 @@ struct ClassDeclRecord
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
 };
 
-struct ConstraintGenerator
+struct ConstraintGenerator final : TraitConstraints
 {
     // A list of all the scopes in the module. This vector holds ownership of the
     // scope pointers; the scopes themselves borrow pointers to other scopes to
@@ -352,30 +353,13 @@ private:
     );
 
     LUAU_NOINLINE void prototypeTypeDefinitions(const ScopePtr& scope, AstStatBlock* block);
-    // Luwu Traits (rfcs/classes/traits.md): after the traits of a block are prototyped, record the traits each one needs.
-    void linkTraitNeeds(const ScopePtr& scope, const AstArray<AstStat*>& statements);
-    // Luwu Traits (rfcs/classes/traits.md): record the type arguments `trait`'s `needs` entry `ref` gives the trait it
-    // names (`needs Base<T>`), on `traitType`
-    void recordNeededTypeArguments(AstStatClass* trait, const AstClassTraitRef& ref, TypeId needed, ExternType* traitType);
+    // Luwu Traits (rfcs/classes/traits.md): links and implements traits, calling back here for the parts that add constraints
+    TraitResolver traitResolver();
+    void recordNeededTypeArguments(AstStatClass* trait, const AstClassTraitRef& ref, TypeId needed, ExternType* traitType) override;
     // Luwu Traits (rfcs/classes/traits.md): the trait an `implements`/`needs` entry names, as its object type, or nullptr.
     std::optional<TypeFun> lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref);
-    TypeId resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref);
-    // Luwu Traits (rfcs/classes/traits.md): type calling `class<Trait>` from the trait's expected `__init` signature.
-    void bindTraitImplementorConstructor(ClassDeclRecord* traitRecord, TypeId initSignature);
-    // Luwu Traits (rfcs/classes/traits.md): record the traits a class implements and give it the members they provide.
-    // Returns the types of the fields the traits expect, by name.
-    std::map<Name, TypeId> implementTraits(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record);
-
-    // Luwu Traits (rfcs/classes/traits.md): a generic trait instantiated by an `implements` entry's type arguments
-    struct TraitInstantiation
-    {
-        // the instantiated trait, expanded by the solver
-        TypeId instantiated;
-        // the trait's generics, and the type each one stands for here
-        std::vector<TypeId> params;
-        std::vector<TypeId> args;
-    };
-    std::optional<TraitInstantiation> instantiateTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref);
+    TypeId resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) override;
+    std::optional<TraitInstantiation> instantiateTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) override;
     // Luwu Traits (rfcs/classes/traits.md): the type of `self` in each trait method generic over `Self` (`Self & Trait`).
     // `class.of(self)(...)` there makes another object of self's class, so it has that type too (checkPack).
     DenseHashSet<TypeId> traitSelfTypes{nullptr};
@@ -392,30 +376,20 @@ private:
 
     // Luwu Traits (rfcs/classes/traits.md): records the template of a trait field naming `Self` (TraitInfo::selfFieldTemplates)
     void resolveSelfFieldTemplate(const ScopePtr& traitScope, ClassDeclRecord* trait, const AstClassProperty& field);
-    // Luwu Traits (rfcs/classes/traits.md): `trait` instantiated with `args`, for a trait implied through `needs`.
-    // `copiedReferences` are alias references substituting the arguments copied, which this expands with the rest.
     TraitInstantiation instantiateImpliedTrait(
         const ScopePtr& scope,
         Location location,
         TypeId trait,
         std::vector<TypeId> args,
         std::vector<TypeId> copiedReferences
-    );
-    // Luwu Traits (rfcs/classes/traits.md): `ty`, a type from `trait`'s declaration, as `instantiation` of it sees it
+    ) override;
     TypeId instantiateTraitMember(
         const ScopePtr& scope,
         Location location,
         TypeId trait,
         const TraitInstantiation& instantiation,
         TypeId ty
-    );
-    Property instantiateTraitProperty(
-        const ScopePtr& scope,
-        Location location,
-        TypeId trait,
-        const TraitInstantiation& instantiation,
-        const Property& prop
-    );
+    ) override;
     // Luwu Traits (rfcs/classes/traits.md): checks the arguments of each `implements` entry against its trait's parameters,
     // in the scope the class's field initializers are checked in
     void checkTraitArguments(const ScopePtr& initializerScope, AstStatClass* cls);
@@ -425,19 +399,6 @@ private:
     // Luwu Traits (rfcs/classes/traits.md): a class's `Animal.species = value`, which has to set a scoped field of trait Animal
     // with a value of its type
     void checkQualifiedField(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record, const AstClassProperty& prop);
-    // Luwu Traits (rfcs/classes/traits.md): the trait a class's qualified member `name` names, or nullptr after reporting
-    // that it names no trait the class implements. `what` says what the member does to the trait, for the message.
-    TypeId qualifiedMemberTrait(
-        const ScopePtr& scope,
-        AstStatClass* cls,
-        ClassDeclRecord* record,
-        AstExpr* qualifiedTrait,
-        const char* name,
-        const char* what
-    );
-    // Luwu Traits (rfcs/classes/traits.md): the scoped functions the class's listed traits expect, which it implements as
-    // `function Trait.name`, and the ones its needed traits expect, which a trait declares as `scoped function name`
-    void checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls);
     void checkDeclaredTypeName(const AstClassProperty& property, const Name& className);
     void prototypeClass(
         const ScopePtr& scope,
@@ -683,7 +644,7 @@ private:
 
     Inference flattenPack(const ScopePtr& scope, Location location, InferencePack pack);
 
-    void reportError(Location location, TypeErrorData err);
+    void reportError(Location location, TypeErrorData err) override;
     void reportCodeTooComplex(Location location);
 
     // make a union type function of these two types
