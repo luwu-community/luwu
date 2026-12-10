@@ -1392,6 +1392,93 @@ bool isValueMetamethod(const AstClassMethod& method)
     return placement == AstClassMemberPlacement::Static || placement == AstClassMemberPlacement::TraitOnly;
 }
 
+// The name and location of the name of `member`
+static std::pair<const char*, Location> classMemberName(const AstClassMember& member)
+{
+    if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
+        return {prop->name.value, prop->nameLocation};
+
+    const AstClassMethod* method = member.get_if<AstClassMethod>();
+    return {method->functionName.value, method->nameLocation};
+}
+
+AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
+    : primaryConstructor(cls.primaryConstructor)
+{
+    hasConstructor = primaryConstructor != nullptr;
+
+    for (const AstClassMember& member : cls.members)
+    {
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        const AstClassMethod* method = member.get_if<AstClassMethod>();
+        bool expected = prop ? prop->expectLocation.has_value() : method->expectLocation.has_value();
+
+        if (method && method->functionName == "__init")
+        {
+            hasConstructor = true;
+            expectsInit |= expected;
+        }
+        else if (method && method->functionName == "__create" && !expected)
+            definesCreate = true;
+
+        bool qualified = prop ? prop->qualifiedTrait != nullptr : method->qualifiedTrait != nullptr;
+        if (qualified)
+            continue;
+
+        Entry& entry = entries[classMemberName(member).first];
+        if (!entry.member)
+            entry.member = &member;
+        if (!entry.provided && !expected)
+            entry.provided = &member;
+
+        if (prop)
+        {
+            entry.objectField |= isObjectField(*prop);
+            entry.fieldHasDefault |= prop->defaultValue != nullptr;
+        }
+    }
+
+    if (primaryConstructor)
+    {
+        for (size_t i = 0; i < primaryConstructor->args.size; ++i)
+        {
+            Entry& entry = entries[primaryConstructor->args.data[i]->name.value];
+            if (!entry.parameter)
+                entry.parameter = i;
+        }
+    }
+}
+
+const AstClassMemberIndex::Entry* AstClassMemberIndex::find(std::string_view name) const
+{
+    auto it = entries.find(name);
+    return it != entries.end() ? &it->second : nullptr;
+}
+
+std::optional<Location> AstClassMemberIndex::location(std::string_view name) const
+{
+    const Entry* entry = find(name);
+    if (entry && entry->member)
+        return classMemberName(*entry->member).second;
+
+    if (primaryConstructor && name == "__init")
+        return primaryConstructor->argLocation;
+
+    if (entry && entry->parameter)
+        return primaryConstructor->args.data[*entry->parameter]->location;
+
+    return std::nullopt;
+}
+
+std::optional<Location> AstClassMemberIndex::providedLocation(std::string_view name) const
+{
+    const Entry* entry = find(name);
+    if (entry && entry->provided)
+        return classMemberName(*entry->provided).second;
+
+    return std::nullopt;
+}
+
 template<>
 std::optional<AstClassMemberVisibility> fromString<AstClassMemberVisibility>(std::string_view s)
 {

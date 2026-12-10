@@ -1298,6 +1298,7 @@ void ConstraintGenerator::prototypeClass(
         return;
     }
     typeNameLocations[declName] = classDecl->location;
+    AstClassMemberIndex memberIndex{*classDecl};
 
     // Luwu Declare Statements (rfcs/declare-statements.md): a declared class is a type and nothing else; its class
     // value is reached through `class<T>` (a cast, or a module's type).
@@ -1366,12 +1367,8 @@ void ConstraintGenerator::prototypeClass(
     // resolved; see visit(AstStatClass*).
     auto restatedInBody = [&](const AstName& name)
     {
-        for (const AstClassMember& member : classDecl->members)
-            if (const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                prop && prop->name == name && isObjectField(*prop))
-                return true;
-
-        return false;
+        const AstClassMemberIndex::Entry* entry = memberIndex.find(name.value);
+        return entry && entry->objectField;
     };
 
     for (const auto& member : classDecl->members)
@@ -1723,15 +1720,7 @@ void ConstraintGenerator::prototypeClass(
 
     // A primary constructor counts here too: its `__init` is synthesized from the parameter
     // list, so neither it nor the constructor is the POD table constructor below.
-    bool hasCustomInit = classDecl->primaryConstructor != nullptr;
-    for (const auto& member : classDecl->members)
-    {
-        if (const auto* method = member.get_if<AstClassMethod>(); method && method->functionName == "__init")
-        {
-            hasCustomInit = true;
-            break;
-        }
-    }
+    bool hasCustomInit = memberIndex.hasConstructor;
 
     // Blocked alongside ctorTy, and filled in with it once the parameters resolve.
     TypeId primaryInitTy = nullptr;
@@ -1756,20 +1745,10 @@ void ConstraintGenerator::prototypeClass(
     // visit(AstStatClass*)), so we leave this blocked for now.
     // Luwu Traits (rfcs/classes/traits.md): a trait is only callable when it defines `__create`, a factory whose type is known once its signature
     // is (visitClass)
-    bool traitHasCreate = false;
-    if (classDecl->isTrait)
-    {
-        for (const auto& member : classDecl->members)
-        {
-            if (const auto* method = member.get_if<AstClassMethod>(); method && method->functionName == "__create" && !method->expectLocation)
-                traitHasCreate = true;
-        }
-    }
-
     TypeId ctorTy = nullptr;
     if (classDecl->isTrait)
     {
-        if (traitHasCreate)
+        if (memberIndex.definesCreate)
             ctorTy = arena->addType(BlockedType{});
     }
     else if (hasCustomInit)
@@ -1852,18 +1831,11 @@ void ConstraintGenerator::prototypeClass(
         for (const auto& [name, prop] : traitInfo.classesOnlyProps)
             implementorProps[name] = prop;
 
-        bool expectsInit = false;
         for (const AstClassMember& member : classDecl->members)
         {
             const AstClassMethod* method = member.get_if<AstClassMethod>();
-            if (!method || !method->expectLocation)
+            if (!method || !method->expectLocation || method->functionName == "__init")
                 continue;
-
-            if (method->functionName == "__init")
-            {
-                expectsInit = true;
-                continue;
-            }
 
             bool scoped = method->scopedLocation.has_value();
             bool classOnly = isClassOnlyPlacement(method->placement, method->inheritPattern);
@@ -1877,7 +1849,7 @@ void ConstraintGenerator::prototypeClass(
         }
 
         TableType::Props implementorMetatableProps;
-        if (expectsInit)
+        if (memberIndex.expectsInit)
             implementorMetatableProps["__call"] = Property::readonly(arena->addType(BlockedType{}));
 
         TypeId implementorMetatable =
@@ -1938,7 +1910,8 @@ void ConstraintGenerator::prototypeClass(
             std::move(classValueMethodTypes),
             std::move(staticMemberTypes),
             std::move(scopedMemberTypes),
-            std::move(valueMetamethodTypes)
+            std::move(valueMetamethodTypes),
+            std::move(memberIndex)
         }
     );
 }
@@ -4050,14 +4023,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
     // end` names one field, declared by the parameter and given its access by the restatement.
     auto primaryCtorParamIndex = [&](const AstName& name) -> std::optional<size_t>
     {
-        if (!statClass->primaryConstructor)
-            return std::nullopt;
-
-        for (size_t i = 0; i < statClass->primaryConstructor->args.size; ++i)
-            if (statClass->primaryConstructor->args.data[i]->name == name)
-                return i;
-
-        return std::nullopt;
+        const AstClassMemberIndex::Entry* entry = classDeclRecord->members.find(name.value);
+        return entry ? entry->parameter : std::nullopt;
     };
 
     for (const auto& member : statClass->members)

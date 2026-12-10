@@ -62,23 +62,6 @@ static bool definesOwnMember(const AstStatClass* trait, const std::string& name)
     return false;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): where a class or trait declares a member `name` it provides, rather than expects
-static std::optional<Location> providedMemberLocation(const AstStatClass* decl, const std::string& name)
-{
-    for (const AstClassMember& member : decl->members)
-    {
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
-        if (prop && !prop->expectLocation && !prop->qualifiedTrait && name == prop->name.value)
-            return prop->nameLocation;
-
-        const AstClassMethod* method = member.get_if<AstClassMethod>();
-        if (method && !method->expectLocation && !method->qualifiedTrait && name == method->functionName.value)
-            return method->nameLocation;
-    }
-
-    return std::nullopt;
-}
-
 // Luwu Traits (rfcs/classes/traits.md): "Traits 'A', 'B' and 'C' are codependent. ..." for traits that need each
 // other, in the order the cycle goes. luaR_checkneedscycles words the runtime's error the same way.
 static std::string codependentTraitsMessage(const std::vector<TypeId>& cycle)
@@ -235,6 +218,8 @@ void TraitResolver::linkTraitNeeds(
         if (!traitType || !traitType->traitInfo || traitType->implementedTraits.empty())
             continue;
 
+        const AstClassMemberIndex& traitMembers = (*record)->members;
+
         TableType* traitMetatable = traitType->metatable ? getMutable<TableType>(follow(*traitType->metatable)) : nullptr;
         Location location = trait->name->location;
 
@@ -334,8 +319,11 @@ void TraitResolver::linkTraitNeeds(
             {
                 for (const auto& [name, provider] : neededType->traitInfo->expectTargets)
                 {
-                    std::optional<Location> declared = providedMemberLocation(trait, name);
-                    if (provider != ExternType::TraitInfo::Provider::Class || !declared)
+                    if (provider != ExternType::TraitInfo::Provider::Class)
+                        continue;
+
+                    std::optional<Location> declared = traitMembers.providedLocation(name);
+                    if (!declared)
                         continue;
 
                     constraints->reportError(
@@ -801,33 +789,14 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
     // and in its metatable, so it is met twice.
     std::set<Name> accessReported;
 
-    // Where the class declares its own member `name`: a field, a function, or a primary constructor parameter
-    auto ownMemberLocation = [&](const Name& name) -> std::optional<Location>
-    {
-        for (const AstClassMember& member : cls->members)
-        {
-            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && name == prop->name.value && !prop->qualifiedTrait)
-                return prop->nameLocation;
-            if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && name == method->functionName.value && !method->qualifiedTrait)
-                return method->nameLocation;
-        }
-
-        if (cls->primaryConstructor)
-        {
-            for (AstLocal* param : cls->primaryConstructor->args)
-                if (name == param->name.value)
-                    return param->location;
-        }
-
-        return std::nullopt;
-    };
+    const AstClassMemberIndex& members = record->members;
 
     // An error about the class's own member `name` goes on the trait it breaks and on the member itself
     auto reportOnMember = [&](const Name& name, Location traitLocation, const std::string& message)
     {
         constraints->reportError(traitLocation, GenericError{message});
 
-        if (std::optional<Location> memberLocation = ownMemberLocation(name))
+        if (std::optional<Location> memberLocation = members.location(name))
             constraints->reportError(*memberLocation, GenericError{message});
     };
 
@@ -857,21 +826,8 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
     // Whether the class gives its own field `name` a value: a default, or the primary constructor parameter it restates
     auto ownFieldHasValue = [&](const Name& name)
     {
-        for (const AstClassMember& member : cls->members)
-        {
-            const AstClassProperty* prop = member.get_if<AstClassProperty>();
-            if (prop && name == prop->name.value && prop->defaultValue && !prop->qualifiedTrait)
-                return true;
-        }
-
-        if (cls->primaryConstructor)
-        {
-            for (AstLocal* param : cls->primaryConstructor->args)
-                if (name == param->name.value)
-                    return true;
-        }
-
-        return false;
+        const AstClassMemberIndex::Entry* entry = members.find(name);
+        return entry && (entry->fieldHasDefault || entry->parameter);
     };
 
     // A class field that overrides a trait's keeps what the trait promises about it: whether it is public, whether it
@@ -905,12 +861,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
     };
 
     // An expected `__init` asks for a constructor; the POD table constructor's `__init` doesn't count
-    bool hasConstructor = cls->primaryConstructor != nullptr;
-    for (const AstClassMember& member : cls->members)
-    {
-        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->functionName == "__init")
-            hasConstructor = true;
-    }
+    bool hasConstructor = members.hasConstructor;
 
     // Every trait that provides each name the class doesn't define itself
     std::map<Name, std::vector<const ExternType*>> providers;
