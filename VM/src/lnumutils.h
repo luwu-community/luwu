@@ -168,7 +168,14 @@ inline uint64_t luai_num2uint64(double d)
         i = (unsigned int)l; \
     }
 #else
-#define luai_num2unsigned(i, n) ((i) = (unsigned)(long long)(n))
+// Luwu: NaN and values outside long long's range give 0, which is what x86 gives them. Upstream casts them through long
+// long, which is undefined behavior.
+inline unsigned luai_num2unsignedchecked(double n)
+{
+    bool inrange = n >= -9223372036854775808.0 && n < 9223372036854775808.0;
+    return inrange ? unsigned((long long)n) : 0;
+}
+#define luai_num2unsigned(i, n) ((i) = luai_num2unsignedchecked(n))
 #endif
 
 #define LUAI_MAXNUM2STR 48
