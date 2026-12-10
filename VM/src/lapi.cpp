@@ -1552,6 +1552,112 @@ int lua_next(lua_State* L, int idx)
     return more;
 }
 
+int lua_arraylength(lua_State* L, int idx)
+{
+    StkId t = index2addr(L, idx);
+    api_check(L, ttistable(t));
+    LuaTable* h = hvalue(t);
+
+    int length = luaH_getn(h);
+    int count = 0;
+    for (int i = 0; i < h->sizearray; i++)
+    {
+        if (ttisnil(&h->array[i]))
+            continue;
+        if (i >= length)
+            return -1;
+        count++;
+    }
+
+    // items past the array part are in the hash part, under the numbers after it
+    int sizenode = 1 << h->lsizenode;
+    for (int i = 0; i < sizenode; i++)
+    {
+        LuaNode* n = &h->node[i];
+        if (ttisnil(gval(n)))
+            continue;
+        if (!ttisnumber(gkey(n)))
+            return -1;
+        double key = nvalue(gkey(n));
+        bool item = key >= double(h->sizearray + 1) && key <= double(length) && key == double(int(key));
+        if (!item)
+            return -1;
+        count++;
+    }
+
+    return count == length ? length : -1;
+}
+
+// Reads `o` into `out` for lua_rawiterscalars and lua_rawgetiscalar
+static void readscalar(const TValue* o, lua_Scalar* out)
+{
+    out->type = ttype(o);
+    switch (ttype(o))
+    {
+    case LUA_TBOOLEAN:
+        out->boolean = bvalue(o);
+        break;
+    case LUA_TNUMBER:
+        out->number = nvalue(o);
+        break;
+    case LUA_TINTEGER:
+        out->integer = lvalue(o);
+        break;
+    case LUA_TSTRING:
+        out->string = svalue(o);
+        out->length = tsvalue(o)->len;
+        break;
+    default:
+        break;
+    }
+}
+
+int lua_rawiterscalars(lua_State* L, int idx, int iter, lua_Scalar* key, lua_Scalar* value)
+{
+    StkId t = index2addr(L, idx);
+    api_check(L, ttistable(t));
+    api_check(L, iter >= 0);
+
+    LuaTable* h = hvalue(t);
+    int sizearray = h->sizearray;
+
+    for (; unsigned(iter) < unsigned(sizearray); ++iter)
+    {
+        TValue* e = &h->array[iter];
+        if (!ttisnil(e))
+        {
+            key->type = LUA_TNUMBER;
+            key->number = double(iter + 1);
+            readscalar(e, value);
+            return iter + 1;
+        }
+    }
+
+    int sizenode = 1 << h->lsizenode;
+    for (; unsigned(iter - sizearray) < unsigned(sizenode); ++iter)
+    {
+        LuaNode* n = &h->node[iter - sizearray];
+        if (!ttisnil(gval(n)))
+        {
+            TValue k;
+            getnodekey(L, &k, n);
+            readscalar(&k, key);
+            readscalar(gval(n), value);
+            return iter + 1;
+        }
+    }
+
+    return -1;
+}
+
+int lua_rawgetiscalar(lua_State* L, int idx, int n, lua_Scalar* value)
+{
+    StkId t = index2addr(L, idx);
+    api_check(L, ttistable(t));
+    readscalar(luaH_getnum(hvalue(t), n), value);
+    return value->type;
+}
+
 int lua_rawiter(lua_State* L, int idx, int iter)
 {
     luaC_threadbarrier(L);
@@ -1945,6 +2051,76 @@ const char* lua_getclassname(lua_State* L, int idx)
 {
     LuauClass* classdef = classofvalue(index2addr(L, idx));
     return classdef ? getstr(classdef->name) : NULL;
+}
+
+// Whether the class has members that are functions, other than the constructor and the defaults a POD class computes
+static bool classhasmethods(const LuauClass* classdef)
+{
+    if (classdef->instancemetatable)
+        return true;
+
+    for (uint32_t offset = classdef->numberofinstancemembers; offset < classdef->numberofallmembers; offset++)
+    {
+        bool constructor = offset == classdef->initoffset;
+        bool defaults = classdef->haspoddefaultsfn && offset == classdef->poddefaultsoffset;
+        if (!constructor && !defaults && ttisfunction(&classdef->staticmembers[offset - classdef->numberofinstancemembers]))
+            return true;
+    }
+
+    return false;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): the object fields a data file can name. The slot of a trait's per-object scoped
+// field has no name.
+static uint32_t namedobjectfields(const LuauClass* classdef)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < classdef->numberofinstancemembers; i++)
+        count += classdef->offsettomember[i] ? 1 : 0;
+    return count;
+}
+
+int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
+{
+    const TValue* o = index2addr(L, idx);
+    const LuauClass* classdef = classofvalue(o);
+    if (!classdef)
+        luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
+
+    *hasmethods = classhasmethods(classdef);
+
+    // Luwu Destructuring (rfcs/destructuring.md): a primary constructor's parameters are the class's positional members,
+    // which a data file writes in parameter order (LuauClass::positionalmembers)
+    int shape = LUA_CLASSDATA_TABLE;
+    if (classdef->numberofpositional >= 0)
+    {
+        bool coversfields = uint32_t(classdef->numberofpositional) == namedobjectfields(classdef);
+        shape = coversfields ? LUA_CLASSDATA_POSITIONAL : LUA_CLASSDATA_NONE;
+    }
+    else if (classdef->hascustominit)
+        shape = LUA_CLASSDATA_NONE;
+
+    if (shape == LUA_CLASSDATA_NONE)
+        return shape;
+
+    uint32_t slots = shape == LUA_CLASSDATA_POSITIONAL ? uint32_t(classdef->numberofpositional) : classdef->numberofinstancemembers;
+    lua_createtable(L, int(slots), 0);
+    int count = 0;
+    for (uint32_t i = 0; i < slots; i++)
+    {
+        uint32_t offset = shape == LUA_CLASSDATA_POSITIONAL ? classdef->positionalmembers[i] : i;
+
+        TString* name = classdef->offsettomember[offset];
+        if (!name)
+            continue;
+
+        ensure_stack(L, 1);
+        setsvalue(L, L->top, name);
+        api_incr_top(L);
+        lua_rawseti(L, -2, ++count);
+    }
+
+    return shape;
 }
 
 const char* lua_getclasstypeof(lua_State* L, int idx)
