@@ -6,6 +6,7 @@
 #include "lapi.h"
 #include "ldo.h"
 #include "linteger.h"
+#include "lnumutils.h"
 #include "lstate.h"
 
 #if defined(LUAU_BIG_ENDIAN)
@@ -389,6 +390,13 @@ static int buffer_len(lua_State* L)
     return 1;
 }
 
+// Luwu: the bytes from `offset` to the end of a buffer of `len` bytes, or -1 when `offset` is outside the buffer, which
+// the callers' size check rejects. Upstream computes int(len) - offset, which overflows for an offset near INT_MIN.
+static int remainingbytes(size_t len, int offset)
+{
+    return offset >= 0 && unsigned(offset) <= len ? int(len) - offset : -1;
+}
+
 static int buffer_copy(lua_State* L)
 {
     size_t tlen = 0;
@@ -399,7 +407,7 @@ static int buffer_copy(lua_State* L)
     void* sbuf = luaL_checkbuffer(L, 3, &slen);
     int soffset = luaL_optinteger(L, 4, 0);
 
-    int size = luaL_optinteger(L, 5, int(slen) - soffset);
+    int size = luaL_optinteger(L, 5, remainingbytes(slen, soffset));
 
     if (size < 0)
         luaL_error(L, "buffer access out of bounds");
@@ -496,7 +504,7 @@ static int buffer_fill(lua_State* L)
     void* buf = luaL_checkbuffermutable(L, 1, &len);
     int offset = luaL_checkinteger(L, 2);
     unsigned value = luaL_checkunsigned(L, 3);
-    int size = luaL_optinteger(L, 4, int(len) - offset);
+    int size = luaL_optinteger(L, 4, remainingbytes(len, offset));
 
     if (size < 0)
         luaL_error(L, "buffer access out of bounds");
@@ -512,7 +520,7 @@ static int buffer_readbits(lua_State* L)
 {
     size_t len = 0;
     void* buf = luaL_checkbuffer(L, 1, &len);
-    int64_t bitoffset = (int64_t)luaL_checknumber(L, 2);
+    int64_t bitoffset = luai_num2int64(luaL_checknumber(L, 2));
     int bitcount = luaL_checkinteger(L, 3);
 
     if (bitoffset < 0)
@@ -547,7 +555,7 @@ static int buffer_writebits(lua_State* L)
 {
     size_t len = 0;
     void* buf = luaL_checkbuffermutable(L, 1, &len);
-    int64_t bitoffset = (int64_t)luaL_checknumber(L, 2);
+    int64_t bitoffset = luai_num2int64(luaL_checknumber(L, 2));
     int bitcount = luaL_checkinteger(L, 3);
     unsigned value = luaL_checkunsigned(L, 4);
 
