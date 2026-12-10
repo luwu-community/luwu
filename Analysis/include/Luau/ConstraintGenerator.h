@@ -429,6 +429,9 @@ private:
     ControlFlow visit(const ScopePtr& scope, AstStatBlock* block);
     ControlFlow visit(const ScopePtr& scope, AstStatLocal* local);
     void importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal);
+    // Luwu Traits (rfcs/classes/traits.md): the `local`s whose required types are imported. A block's prologue imports them
+    // before linking its traits: a trait can need a trait from a required module.
+    DenseHashSet<AstStatLocal*> importedRequires{nullptr};
     ControlFlow visit(const ScopePtr& scope, AstStatFor* for_);
     ControlFlow visit(const ScopePtr& scope, AstStatForIn* forIn);
     ControlFlow visit(const ScopePtr& scope, AstStatWhile* while_);

@@ -2882,6 +2882,11 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
 
 void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal)
 {
+    if (importedRequires.contains(statLocal))
+        return;
+
+    importedRequires.insert(statLocal);
+
     // To correctly handle 'require', we need to import the exported type bindings into the variable 'namespace'.
     for (size_t i = 0; i < statLocal->values.size && i < statLocal->vars.size; ++i)
     {
