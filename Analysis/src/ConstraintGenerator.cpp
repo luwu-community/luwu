@@ -7133,11 +7133,18 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprDo* doExpr, s
     giveContexts.push_back({scope.get(), expectedType, {}});
     visitBlockWithoutChildScope(bodyScope, doExpr->body);
 
-    std::vector<TypeId> gives = std::move(giveContexts.back().gives);
+    GiveContext context = std::move(giveContexts.back());
     giveContexts.pop_back();
 
+    // Each assignment makes a new def whose type is set once, so copying each scope once here copies what every `give` saw
+    for (Scope* exited : context.exitScopes)
+    {
+        for (const auto& [def, assigned] : exited->lvalueTypes)
+            scope->lvalueTypes[def] = assigned;
+    }
+
     TypeId result = builtinTypes->neverType;
-    for (TypeId give : gives)
+    for (TypeId give : context.gives)
         result = makeUnion(scope, doExpr->location, result, give);
 
     return Inference{result};
@@ -7146,7 +7153,8 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprDo* doExpr, s
 // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): `give` leaves its block like `return` does, so the statements after it
 // in the block don't see what it skipped. Code after the whole `do` expression does run after a `give`, though: the
 // assignments made on its way there are copied to the scope the expression is checked in, where the data flow graph
-// joins them (DataFlowGraphBuilder::visit(AstStatGive*)).
+// joins them (DataFlowGraphBuilder::visit(AstStatGive*)). The `give` records the scopes it leaves through, and
+// check(AstExprDo*) copies them once the whole block is checked.
 ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatGive* give)
 {
     if (giveContexts.empty())
@@ -7169,11 +7177,15 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatGive* give)
         giveContexts.back().gives.push_back(ty);
     }
 
-    Scope* outer = giveContexts.back().outer;
-    for (Scope* path = scope.get(); path && path != outer; path = path->parent.get())
+    GiveContext& context = giveContexts.back();
+    for (Scope* path = scope.get(); path && path != context.outer; path = path->parent.get())
     {
-        for (const auto& [def, assigned] : path->lvalueTypes)
-            outer->lvalueTypes[def] = assigned;
+        // An earlier `give` that left through this scope recorded its parents too
+        if (context.exitScopeSet.contains(path))
+            break;
+
+        context.exitScopeSet.insert(path);
+        context.exitScopes.push_back(path);
     }
 
     return ControlFlow::Returns;

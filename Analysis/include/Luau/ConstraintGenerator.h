@@ -114,12 +114,15 @@ struct ConstraintGenerator
     std::vector<std::pair<Location, ScopePtr>> scopes;
 
     // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): the `do` expressions being checked, innermost last. `outer` is the
-    // scope the expression is checked in; `gives` collects the type of each `give` in its block.
+    // scope the expression is checked in; `gives` collects the type of each `give` in its block. `exitScopes` lists each
+    // scope a `give` leaves through once, and `exitScopeSet` holds the same scopes for lookups.
     struct GiveContext
     {
         Scope* outer;
         std::optional<TypeId> expectedType;
         std::vector<TypeId> gives;
+        std::vector<Scope*> exitScopes;
+        DenseHashSet<Scope*> exitScopeSet{nullptr};
     };
     std::vector<GiveContext> giveContexts;
 
