@@ -10460,4 +10460,44 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_
     CHECK_EQ(result.errors[2].location.begin.line, 11);
 }
 
+// Calls that should take their type arguments from the expected type and don't yet. `may_fail` keeps CI green until the
+// solver rework lands; each failing case gets its own expectation when it's fixed.
+TEST_CASE_FIXTURE(ClassesFixture, "generic_constructor_calls_take_the_expected_type_everywhere" * doctest::may_fail())
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    auto result = check(R"(
+class Box<T>(public const value: T)
+end
+
+type Thing = { path: string }
+
+local function same_class_twice(): Box<Thing?> | Box<string>
+    return Box(nil)
+end
+
+local function nested(): Box<Box<number?>>
+    return Box(Box(nil))
+end
+
+local function array(): { Box<number?> }
+    return { Box(nil), Box(1) }
+end
+
+local function take(b: Box<number?>) end
+local function argument()
+    take(Box(nil))
+end
+
+local function property(): { b: Box<number?> }
+    return { b = Box(nil) }
+end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_SUITE_END();
