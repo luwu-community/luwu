@@ -66,6 +66,50 @@ nan_entries:push(Wins(1))
 nan_entries:dedupe()
 assert(#nan_entries == 3)
 
+-- A Vec or VecDeque takes the symbols of one declaration, whether or not their payloads are GC objects
+symbol Tick(n: unknown) end
+const ticks = collections.Vec()
+ticks:push(Tick(1))
+ticks:push(Tick({}))
+ticks:push(Tick(nil))
+assert(#ticks == 3)
+assert(ticks.type == Tick)
+const _, mixed = pcall(function()
+    ticks:push(Wins(1))
+    return true
+end)
+assert(string.find(tostring(mixed), "expected 'value' to be a 'Tick' symbol, but got a 'Wins' symbol", 1, true))
+
+const queued = collections.VecDeque()
+queued:pushback(Continue)
+queued:pushback(Continue)
+assert(queued.type == Continue)
+assert(not pcall(function()
+    queued:pushback(Cats)
+    return true
+end))
+
+const of_ticks = collections.Vec.of(Tick)
+of_ticks:push(Tick("x"))
+of_ticks:push(Tick(2))
+assert(#of_ticks == 2)
+assert(not pcall(function()
+    of_ticks:push(Wins(1))
+    return true
+end))
+
+-- Sorting with a comparator checks the container kept its entries, and a symbol with a NaN payload is still the same
+-- entry
+const nan_ticks = collections.Vec()
+nan_ticks:push(Tick(0 / 0))
+nan_ticks:push(Tick(1))
+nan_ticks:push(Tick(Wins(0 / 0)))
+nan_ticks:sort(function(a, b)
+    return false
+end)
+assert(#nan_ticks == 3)
+assert(nan_ticks:get(2) == Tick(1))
+
 -- A symbol keeps a GC payload alive, and payloads that need boxing compare by value
 const held = Wins({ value = "kept" })
 collectgarbage()

@@ -1018,8 +1018,8 @@ typedef struct LuauStorage
     // (luaR_slotshiftof). Native code reads it with `elementtag` and `elementenum` as one uint32.
     uint8_t slotshift;
     // The type the first value fixed (see lcollectionslib.cpp): the tag every entry has, LUAR_STORAGE_ENUM when the
-    // entries are the values of a builtin enum, or LUAR_STORAGE_INTEGER for integers. Entries tagged LUA_TOBJECT are
-    // objects of `elementclass`.
+    // entries are the values of a builtin enum, LUAR_STORAGE_INTEGER for integers, or LUAR_STORAGE_SYMBOL for symbols of
+    // the declaration `elementsymbol`. Entries tagged LUA_TOBJECT are objects of `elementclass`.
     uint8_t elementtag;
     // The builtin enum when `elementtag` is LUAR_STORAGE_ENUM, the IntegerMode when it is LUAR_STORAGE_INTEGER, and 0
     // otherwise
@@ -1033,6 +1033,9 @@ typedef struct LuauStorage
     uint8_t abandoned;
     // The memory category the block was allocated in, for the view that frees it
     uint8_t memcat;
+    // Luwu Symbols (rfcs/symbols.md): the declaration id (luaY_register) of every entry when `elementtag` is
+    // LUAR_STORAGE_SYMBOL, and -1 otherwise
+    int elementsymbol;
     struct LuauClass* elementclass;
     // `capacity` TValues, or `capacity` payloads or integers of 1 << slotshift bytes each
     TValue items[1];
@@ -1070,6 +1073,10 @@ inline uint8_t luaR_slotshiftof(IntegerMode mode)
 
 // Luwu try expressions: LuauStorage::elementtag for a builtin enum, which no value's tag matches
 #define LUAR_STORAGE_ENUM 0xff
+
+// Luwu Symbols (rfcs/symbols.md): LuauStorage::elementtag for the symbols of one declaration, which no value's tag
+// matches. A symbol is a LUA_TSYMBOL or a LUA_TGCSYMBOL depending on its payload, so the tag can't be the type.
+#define LUAR_STORAGE_SYMBOL 0xfd
 
 // Luwu collections: the slotshift of a block whose entries have the tag `tag`
 inline uint8_t luaR_slotshiftfortag(uint8_t tag)

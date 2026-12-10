@@ -8500,6 +8500,7 @@ TEST_CASE("SymbolsGc")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuSymbols, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
     };
 
     auto setup = [](lua_State* L)
