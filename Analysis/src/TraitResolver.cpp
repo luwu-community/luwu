@@ -636,55 +636,38 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
         return instantiateTraitProperty(scope, location, trait, it->second, prop);
     };
 
-    // A trait function generic over `Self`, as this class has it: the class for `Self` and for `self` (`Self & Trait`),
-    // so it isn't generic in the class
-    auto instantiateSelfFunction = [&](TypeId trait, const Property& prop, const ExternType::TraitInfo::SelfFunction& function, Location location)
+    // A member of `trait` as this class has it. One naming `Self` has the class for it (`self`), and the trait's arguments
+    // for the trait's generics: a function generic over `Self` isn't generic in the class, and a field gets its template.
+    auto instantiateWithSelf = [&](TypeId trait, const SelfSubstitution& self, const Property& prop, Location location)
     {
+        if (self.params.empty())
+            return instantiateProperty(trait, prop, location);
+
         TraitInstantiation instantiation;
         if (auto it = instantiations.find(trait); it != instantiations.end())
             instantiation = it->second;
         else
             instantiation.instantiated = trait;
 
-        instantiation.params.push_back(function.generic);
-        instantiation.args.push_back(record->ty);
-        if (function.selfType)
-        {
-            instantiation.params.push_back(function.selfType);
-            instantiation.args.push_back(record->ty);
-        }
-
-        return instantiateTraitProperty(scope, location, trait, instantiation, prop);
-    };
-
-    // A member of `trait` as this class has it
-    auto instantiateMemberOf = [&](TypeId trait, const ExternType* traitType, const Name& name, const Property& prop, Location location)
-    {
-        const ExternType::TraitInfo& info = *traitType->traitInfo;
-        if (auto function = info.selfFunctions.find(name); function != info.selfFunctions.end())
-            return instantiateSelfFunction(trait, prop, function->second, location);
-        return instantiateProperty(trait, prop, location);
-    };
-
-    // A trait field naming `Self`, as this class has it: the field's template with the class for `Self`, and the trait's
-    // arguments for its generics
-    auto instantiateSelfField = [&](TypeId trait, const Property& prop, TypeId fieldTemplate, TypeId selfMarker, Location location)
-    {
-        TraitInstantiation instantiation;
-        if (auto it = instantiations.find(trait); it != instantiations.end())
-            instantiation = it->second;
-        else
-            instantiation.instantiated = trait;
-
-        instantiation.params.push_back(selfMarker);
-        instantiation.args.push_back(record->ty);
+        instantiation.params.insert(instantiation.params.end(), self.params.begin(), self.params.end());
+        instantiation.args.insert(instantiation.args.end(), self.args.begin(), self.args.end());
 
         Property templated = prop;
-        templated.readTy = fieldTemplate;
-        if (prop.writeTy)
-            templated.writeTy = fieldTemplate;
+        if (self.fieldTemplate)
+        {
+            templated.readTy = self.fieldTemplate;
+            if (prop.writeTy)
+                templated.writeTy = self.fieldTemplate;
+        }
 
         return instantiateTraitProperty(scope, location, trait, instantiation, templated);
+    };
+
+    // A function of `trait` as this class has it
+    auto instantiateMemberOf = [&](TypeId trait, const ExternType* traitType, const Name& name, const Property& prop, Location location)
+    {
+        SelfSubstitution self = selfFunctionSubstitution(*traitType->traitInfo, name, /* scoped */ false, record->ty);
+        return instantiateWithSelf(trait, self, prop, location);
     };
 
     for (size_t i = 0; i < traits.size(); ++i)
@@ -1004,11 +987,10 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
             if (!provide(name, prop))
                 continue;
 
-            auto selfTemplate = info.selfFieldTemplates.find(name);
-            if (selfTemplate != info.selfFieldTemplates.end() && info.selfMarker)
-                classType->props()[name] = instantiateSelfField(trait, prop, selfTemplate->second, *info.selfMarker, location);
-            else
-                classType->props()[name] = instantiateMemberOf(trait, traitType, name, prop, location);
+            SelfSubstitution self = selfFieldSubstitution(info, name, record->ty);
+            if (self.params.empty())
+                self = selfFunctionSubstitution(info, name, /* scoped */ false, record->ty);
+            classType->props()[name] = instantiateWithSelf(trait, self, prop, location);
 
             if (classFields && isTraitField(name))
                 classFields->insert(name);

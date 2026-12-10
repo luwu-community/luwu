@@ -5147,21 +5147,13 @@ TypeId ConstraintGenerator::qualifiedMemberFor(
 {
     const ExternType::TraitInfo& info = *get<ExternType>(follow(trait))->traitInfo;
     const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
-    auto self = functions.find(indexName->index.value);
-    std::optional<TypeId> object = self != functions.end() ? receiverClassObject(builtinTypes, receiver) : std::nullopt;
+    bool namesSelf = functions.count(indexName->index.value) > 0;
+    std::optional<TypeId> object = namesSelf ? receiverClassObject(builtinTypes, receiver) : std::nullopt;
     if (!object)
         return member;
 
-    TraitInstantiation instantiation;
-    instantiation.instantiated = trait;
-    instantiation.params.push_back(self->second.generic);
-    instantiation.args.push_back(*object);
-    if (self->second.selfType)
-    {
-        instantiation.params.push_back(self->second.selfType);
-        instantiation.args.push_back(*object);
-    }
-
+    SelfSubstitution self = selfFunctionSubstitution(info, indexName->index.value, scoped, *object);
+    TraitInstantiation instantiation{trait, std::move(self.params), std::move(self.args)};
     return instantiateTraitMember(scope, indexName->location, trait, instantiation, member);
 }
 

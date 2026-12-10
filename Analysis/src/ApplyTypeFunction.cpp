@@ -205,6 +205,40 @@ TypeId instantiateGenericNominal(
     return result;
 }
 
+SelfSubstitution selfFieldSubstitution(const ExternType::TraitInfo& info, const Name& name, TypeId classTy)
+{
+    SelfSubstitution result;
+
+    auto fieldTemplate = info.selfFieldTemplates.find(name);
+    if (fieldTemplate == info.selfFieldTemplates.end() || !info.selfMarker)
+        return result;
+
+    result.params.push_back(*info.selfMarker);
+    result.args.push_back(classTy);
+    result.fieldTemplate = fieldTemplate->second;
+    return result;
+}
+
+SelfSubstitution selfFunctionSubstitution(const ExternType::TraitInfo& info, const Name& name, bool scoped, TypeId classTy)
+{
+    SelfSubstitution result;
+
+    const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
+    auto function = functions.find(name);
+    if (function == functions.end())
+        return result;
+
+    result.params.push_back(function->second.generic);
+    result.args.push_back(classTy);
+    if (function->second.selfType)
+    {
+        result.params.push_back(function->second.selfType);
+        result.args.push_back(classTy);
+    }
+
+    return result;
+}
+
 TypeId traitTemplateOf(TypeId trait)
 {
     trait = follow(trait);

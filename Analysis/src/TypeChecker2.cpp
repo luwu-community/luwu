@@ -1958,17 +1958,14 @@ static std::string conflictingTraitFunctionsMessage(
 // one of the trait's scoped functions.
 TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classTy, const Name& name, TypeId function, bool scoped)
 {
-    const ExternType::TraitInfo& info = *traitType->traitInfo;
-    const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
-    auto self = functions.find(name);
-    if (self == functions.end())
+    SelfSubstitution self = selfFunctionSubstitution(*traitType->traitInfo, name, scoped, classTy);
+    if (self.params.empty())
         return function;
 
     // As the class's copy of the trait function gets it (InstantiateNominalPropConstraint)
     ApplyTypeFunction substitution{module->internalTypes.get()};
-    substitution.typeArguments[self->second.generic] = classTy;
-    if (self->second.selfType)
-        substitution.typeArguments[self->second.selfType] = classTy;
+    for (size_t i = 0; i < self.params.size(); ++i)
+        substitution.typeArguments[self.params[i]] = self.args[i];
     std::optional<TypeId> substituted = substitution.substitute(function);
     if (!substituted)
         return function;
@@ -1981,16 +1978,16 @@ TypeId TypeChecker2::traitFunctionFor(const ExternType* traitType, TypeId classT
 // Luwu Traits (rfcs/classes/traits.md): a trait field naming `Self`, as `classTy` has it
 std::optional<TypeId> TypeChecker2::selfFieldFor(const ExternType* traitType, TypeId classTy, const Name& name)
 {
-    const ExternType::TraitInfo& info = *traitType->traitInfo;
-    auto fieldTemplate = info.selfFieldTemplates.find(name);
-    if (fieldTemplate == info.selfFieldTemplates.end() || !info.selfMarker)
+    SelfSubstitution self = selfFieldSubstitution(*traitType->traitInfo, name, classTy);
+    if (!self.fieldTemplate)
         return std::nullopt;
 
     DenseHashMap<TypeId, TypeId> replacements{nullptr};
     DenseHashMap<TypePackId, TypePackId> packReplacements{nullptr};
-    replacements[*info.selfMarker] = classTy;
+    for (size_t i = 0; i < self.params.size(); ++i)
+        replacements[self.params[i]] = self.args[i];
     Replacer replacer{NotNull{module->internalTypes.get()}, NotNull{&replacements}, NotNull{&packReplacements}};
-    return replacer.substitute(fieldTemplate->second);
+    return replacer.substitute(*self.fieldTemplate);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): the member `name` of the value of the class or trait whose object type is
