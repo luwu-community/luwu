@@ -6295,6 +6295,32 @@ struct UpstreamCompileOptions
 };
 static_assert(sizeof(lua_CompileOptions) == sizeof(UpstreamCompileOptions), "lua_CompileOptions must keep upstream 0.730's layout");
 
+TEST_CASE("ClassesFieldDefaultsGiveTheMainFunctionNoUpvalues")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    // with full debug info, a field default reading a constant local made the compiler give main an upvalue
+    const char* source = "local k = 5\nclass O\n    z = k\nend\nreturn O().z\n";
+
+    Luau::BytecodeBuilder bcb;
+    Luau::CompileOptions options;
+    options.optimizationLevel = 1;
+    options.debugLevel = 2;
+    compileOrThrow(bcb, source, options);
+
+    const std::string& bytecode = bcb.getBytecode();
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    REQUIRE(luau_load(L, "=ClassesFieldDefaults", bytecode.data(), bytecode.size(), 0) == 0);
+
+    // lua_getupvalue checks the index against the function's prototype, and the main closure has no upvalues
+    CHECK(lua_getupvalue(L, -1, 1) == nullptr);
+
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+    CHECK(lua_tonumber(L, -1) == 5);
+}
+
 TEST_CASE("ClassesCApi")
 {
     ScopedFastFlag sffs[] = {
@@ -6734,6 +6760,45 @@ Yielder_ = Yielder
         CHECK(lua_classof(L, 3) == 0);
         CHECK(lua_classof(L, 10) == 0); // an unused stack slot
         CHECK(lua_gettop(L) == 5);
+    }
+
+    SUBCASE("lua_classof grows the stack")
+    {
+        // Where upstream's LuauAutoStack flag still exists, the C API grows the stack only with it on
+        struct AutoStack
+        {
+            Luau::FValue<bool>* flag = nullptr;
+            bool old = false;
+
+            AutoStack()
+            {
+                for (Luau::FValue<bool>* f = Luau::FValue<bool>::list; f; f = f->next)
+                {
+                    if (strcmp(f->name, "LuauAutoStack") == 0)
+                        flag = f;
+                }
+                if (flag)
+                {
+                    old = flag->value;
+                    flag->value = true;
+                }
+            }
+
+            ~AutoStack()
+            {
+                if (flag)
+                    flag->value = old;
+            }
+        } autoStack;
+
+        lua_getglobal(L, "Hidden_");
+        lua_pushnumber(L, 1);
+        lua_pushliteral(L, "a");
+        lua_newobject(L, 1);
+        REQUIRE(lua_gettop(L) == 1);
+        for (int i = 0; i < 400; i++)
+            CHECK(lua_classof(L, 1) == 1);
+        CHECK(lua_gettop(L) == 401);
     }
 
     SUBCASE("lua_classis")
