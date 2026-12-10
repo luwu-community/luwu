@@ -85,6 +85,8 @@ struct ClassDeclRecord
 
     // The class's own generics (e.g. the `T` in `class Box<T> ... end`), under
     // LuwuGenericNominals. Empty for non-generic classes.
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's start with the generics of the classes
+    // it's declared in, `outerTypeParamCount` of them. Its own come after.
     std::vector<GenericTypeDefinition> typeParams;
     std::vector<GenericTypePackDefinition> typePackParams;
 
@@ -104,6 +106,13 @@ struct ClassDeclRecord
     // Luwu Traits (rfcs/classes/traits.md): the types of the class or trait value's own metamethods (`function
     // __tostring(Self)`), which are in the value's metatable rather than members
     DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
+
+    size_t outerTypeParamCount = 0;
+    size_t outerTypePackParamCount = 0;
+
+    // the generics the class declares, without its outer classes'
+    std::vector<GenericTypeDefinition> ownTypeParams() const;
+    std::vector<GenericTypePackDefinition> ownTypePackParams() const;
 };
 
 struct ConstraintGenerator
@@ -185,6 +194,38 @@ struct ConstraintGenerator
     // (e.g. a generic method's own type parameters) within its body. See LuwuExternTypeUseDefinitionScope.
     DenseHashMap<const AstStatDeclareExternType*, ScopePtr> astExternTypeDefiningScopes{nullptr};
     DenseHashMap<const AstStatClass*, ScopePtr> astClassDefiningScopes{nullptr};
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a member type (a table type's `type Slot = T` entry, a
+    // dotted `type Response.Success = T` or a class's `type UserId = T`), prototyped with the block's other types and
+    // resolved where it's written (resolveMemberType)
+    struct MemberTypeDeclaration
+    {
+        // `Response.Success`
+        std::string qualifiedName;
+        // a BlockedType until resolveMemberType binds it
+        TypeId type = nullptr;
+        // the outer types' parameters come first, then the parameters the member declares
+        std::vector<GenericTypeDefinition> typeParams;
+        std::vector<GenericTypePackDefinition> typePackParams;
+        std::vector<GenericTypeDefinition> ownTypeParams;
+        std::vector<GenericTypePackDefinition> ownTypePackParams;
+        bool resolved = false;
+    };
+    DenseHashMap<const AstStatTypeAlias*, MemberTypeDeclaration> memberTypeDeclarations{nullptr};
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a type that may have member types, while a block's types
+    // are prototyped (prototypeMemberTypes)
+    struct MemberTypeParent
+    {
+        ScopePtr defnScope;
+        std::vector<GenericTypeDefinition> typeParams;
+        std::vector<GenericTypePackDefinition> typePackParams;
+        bool exported = false;
+    };
+    using MemberTypeParents = std::unordered_map<std::string, MemberTypeParent>;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the scope where a table type outside a type alias names its
+    // entries (resolveTableType)
+    DenseHashMap<const AstTypeTable*, ScopePtr> tableEntryScopes{nullptr};
 
     // Luwu Classes (rfcs/classes): names bound by a class declaration. `checkGlobal` resolves a
     // class referenced past a control-flow join by its binding, and must not do that for any other
@@ -487,11 +528,52 @@ private:
     // `function Trait.name`, and the ones its needed traits expect, which a trait declares as `scoped function name`
     void checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls);
     void checkDeclaredTypeName(const AstClassProperty& property, const Name& className);
+    // `outerTypeParams` and `outerTypePackParams` are a nested class's outer classes' generics, which it sees
     void prototypeClass(
         const ScopePtr& scope,
         AstStatClass* classDecl,
         DenseHashMap<Name, Location>& typeNameLocations,
-        bool declared
+        bool declared,
+        const std::vector<GenericTypeDefinition>& outerTypeParams = {},
+        const std::vector<GenericTypePackDefinition>& outerTypePackParams = {}
+    );
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): prototypes the member types of the block's aliases and
+    // classes, and its dotted declarations, once every type the block declares is prototyped
+    void prototypeMemberTypes(const ScopePtr& scope, AstArray<AstStat*> statements);
+    // Prototypes `member` as a member type of the type `parentName`, and its entries as member types of `member`.
+    // `bindingScope` is where the qualified name resolves, `scope` is the block's scope, which exports it, and
+    // `unqualifiedScope` is where the member resolves by its name alone, or nullptr.
+    void prototypeMemberType(
+        const ScopePtr& scope,
+        const ScopePtr& bindingScope,
+        const std::string& parentName,
+        const MemberTypeParent& parent,
+        AstStatTypeAlias* member,
+        bool exported,
+        const ScopePtr& unqualifiedScope,
+        MemberTypeParents& parents
+    );
+    // the member types a class or trait declares, and those of the classes and traits nested in it
+    void prototypeClassMemberTypes(
+        const ScopePtr& scope,
+        AstStatClass* classDecl,
+        bool exported,
+        const DenseHashMap<AstName, AstStatClass*>& classesByName,
+        MemberTypeParents& parents
+    );
+    // the entries of the table types in `type`, but not the entries of those entries
+    static std::vector<AstStatTypeAlias*> collectTypeEntries(AstType* type);
+    void resolveMemberType(AstStatTypeAlias* member);
+    // the classes and traits declared in a class's body, which are `own const` fields of its class value
+    void prototypeNestedClasses(
+        const ScopePtr& scope,
+        const ScopePtr& defnScope,
+        AstStatClass* classDecl,
+        DenseHashMap<Name, Location>& typeNameLocations,
+        TableType::Props& staticProps,
+        const std::vector<GenericTypeDefinition>& typeParams,
+        const std::vector<GenericTypePackDefinition>& typePackParams
     );
 
     ControlFlow visitBlockWithoutChildScope(const ScopePtr& scope, AstStatBlock* block);
