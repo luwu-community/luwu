@@ -6891,7 +6891,7 @@ struct Compiler
             LUAU_ASSERT(exportReg >= 0);
             uint8_t tableReg = uint8_t(exportReg);
 
-            bytecode.emitAD(LOP_LOADK, dest, classConst);
+            emitLoadK(dest, classConst);
             bytecode.emitABC(LOP_SETTABLEKS, dest, tableReg, uint8_t(BytecodeBuilder::getStringHash(sref(decl->name->name))));
             bytecode.emitAux(shape.className);
         }
@@ -14365,6 +14365,13 @@ struct Compiler
         bool visit(AstExprFunction* node) override
         {
             // short-circuits the traversal to make it faster
+            return false;
+        }
+
+        // Luwu Classes (rfcs/classes): a class's field defaults and members compile into functions of their own, so their
+        // upvalue reads aren't this function's. A class is only declared in the main function, which has no upvalues.
+        bool visit(AstStatClass* node) override
+        {
             return false;
         }
 
