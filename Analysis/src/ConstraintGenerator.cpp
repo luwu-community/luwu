@@ -6032,7 +6032,8 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
     // implementing class, or the trait for a value typed as the trait.
     TypeId traitSelf = nullptr;
     TypeId traitSelfType = nullptr;
-    bool inferredSelfReturn = !fn->returnAnnotation && returnsOnlySelf(fn, methodSelf(fn));
+    bool inTrait = FFlag::LuwuTraits && isTraitRecord(enclosingClass);
+    bool inferredSelfReturn = inTrait && !fn->returnAnnotation && returnsOnlySelf(fn, methodSelf(fn));
     // An override of a function generic over its trait's `Self` (its expected type) is generic over its own
     std::vector<TypeId> overriddenSelves;
     if (expectedFunction)
@@ -6044,8 +6045,8 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
                 overriddenSelves.push_back(generic);
         }
     }
-    bool usesSelf = signatureNamesSelf(fn) || inferredSelfReturn || !overriddenSelves.empty();
-    if (FFlag::LuwuTraits && isTraitRecord(enclosingClass) && usesSelf && isOwnSelf(*signatureScope, enclosingClass))
+    bool usesSelf = inTrait && (!overriddenSelves.empty() || inferredSelfReturn || signatureNamesSelf(fn));
+    if (usesSelf && isOwnSelf(*signatureScope, enclosingClass))
     {
         traitSelf = arena->addType(GenericType{signatureScope.get(), "Self", Polarity::Mixed});
         getMutable<GenericType>(traitSelf)->traitSelf = true;
