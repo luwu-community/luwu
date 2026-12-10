@@ -5597,6 +5597,68 @@ return f
     CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "InefficientTableInsertSuggestsVecDequeWhenCollectionsHasIt")
+{
+    const std::string source = R"(
+local function f(queue: { number })
+    for i = 1, 10 do
+        table.insert(queue, 1, i)
+        table.remove(queue, 1)
+    end
+end
+
+return f
+)";
+
+    auto vecDequeHelps = [&]
+    {
+        int count = 0;
+        for (const LintWarning& warning : lint(source).warnings)
+        {
+            if (warning.text.find("Use a `collections.VecDeque` instead") != std::string::npos)
+                ++count;
+        }
+        return count;
+    };
+
+    CHECK_EQ(vecDequeHelps(), 0);
+
+    loadDefinition(R"(
+declare collections: { VecDeque: any }
+)");
+
+    // the insert's help says `pushfront` and the remove's `popfront`
+    CHECK_EQ(vecDequeHelps(), 2);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
+{
+    // `..` on an object or a table calls its `__concat`, which can append without copying
+    loadDefinition(R"(
+declare extern type Text with
+    function __concat(self, other: string): Text
+end
+)");
+
+    LintResult result = lint(R"(
+type Builder = typeof(setmetatable({}, {} :: { __concat: (any, string) -> any }))
+
+local function f(names: { string }, builder: Builder, text: Text, maybe: string | Text)
+    for _, name in names do
+        builder ..= name
+        text ..= name
+        text = text .. name
+        maybe ..= name
+    end
+    return builder, text, maybe
+end
+
+return f
+)");
+
+    CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "FloatIndexReportsDivisionInIndexArithmetic")
 {
     LintResult result = lint(R"(
@@ -5940,6 +6002,33 @@ return f
 )").empty());
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsLuwuGlobalsInLuauFiles")
+{
+    // A local named `collections` is the module's own
+    fileResolver.source["game/a"] = R"(
+local map = collections.OrderedMap()
+local function shadowed(collections: { Pair: () -> () })
+    collections.Pair()
+end
+local function count(list: collections.Vec<number>): number return #list end
+local point = bundle.pack(1, 2)
+return map, shadowed, count, point
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 3);
+    CHECK_EQ(found[0].text, "'collections' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+    CHECK_EQ(found[0].location, Location({1, 12}, {1, 23}));
+    CHECK_EQ(found[1].text, "'collections.Vec' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+    // `bundle` is a Luwu library too
+    CHECK_EQ(found[2].location, Location({6, 14}, {6, 20}));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsLuwuFunctionsInLuauFiles")
 {
     const std::string source = R"(
@@ -6020,6 +6109,21 @@ return a, b, c, d, e
 
     CHECK_EQ(luwuOnly("game/b", Language::Lua).size(), 3);
     CHECK(luwuOnly("game/c", Language::Luwu).empty());
+}
+
+// Luwu opaque values: `class.Opaque` is a Luwu trait
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsClassOpaqueInLuauFiles")
+{
+    fileResolver.source["game/a"] = "local opaque = class.Opaque\nreturn opaque\n";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    std::vector<LintWarning> found;
+    for (const LintWarning& warning : lintModule("game/a").warnings)
+        if (warning.code == LintWarning::Code_LuwuOnlyApi)
+            found.push_back(warning);
+
+    REQUIRE_EQ(found.size(), 1);
+    CHECK_EQ(found[0].text, "'class.Opaque' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
 }
 
 // Luwu: `--@[nolint(...)]` is the attribute as a comment, for Luau and Lua files, which upstream couldn't parse with
