@@ -332,6 +332,15 @@ local function boundchecksnonconst(size, minus1, minusbig, intmax)
   assert(ecall(function() buffer.readf64(b, nan) end) == "buffer access out of bounds")
   assert(ecall(function() buffer.readf64(b, huge) end) == "buffer access out of bounds")
 
+  -- the same goes for values written as integers, which are written as 0, and for offsets near INT_MIN, which leave no
+  -- bytes for the default size
+  call(function() buffer.writeu32(b, 0, nan) end)
+  assert(call(function() return buffer.readu32(b, 0) end) == 0)
+  call(function() buffer.writeu32(b, 0, 2^70) end)
+  assert(call(function() return buffer.readu32(b, 0) end) == 0)
+  assert(ecall(function() buffer.fill(b, -2147483648, 0) end) == "buffer access out of bounds")
+  assert(ecall(function() buffer.copy(b, 0, b, -2147483648) end) == "buffer access out of bounds")
+
   -- f32
   assert(call(function() return buffer.readf32(b, size-4) end) == 0)
   assert(ecall(function() buffer.readf32(b, size-3) end) == "buffer access out of bounds")
