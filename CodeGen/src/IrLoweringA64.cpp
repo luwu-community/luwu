@@ -2729,12 +2729,14 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.ldr(temp2, mem(temp1, offsetof(UpVal, v)));
         build.str(regOp(OP_B(inst)), temp2);
 
-        if (OP_C(inst).kind == IrOpKind::Undef || isGCO(tagOp(OP_C(inst))))
+        if (OP_C(inst).kind == IrOpKind::Undef || needsBarrier(tagOp(OP_C(inst))))
         {
             RegisterA64 value = regOp(OP_B(inst));
+            int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst));
 
             Label skip;
-            checkObjectBarrierConditions(temp1, temp2, value, OP_B(inst), OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst)), skip);
+            Label symbol;
+            checkObjectBarrierConditions(temp1, temp2, value, OP_B(inst), ratag, skip, symbol);
 
             size_t spills = regs.spill(index, {temp1, value}, /* keepLazyLocations */ true);
 
@@ -2745,6 +2747,8 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.blr(x3);
 
             regs.restore(spills); // need to restore before skip so that registers are in a consistent state
+
+            callBarrierSymbol(value, OP_B(inst), ratag, index, {temp1, value}, skip, symbol);
 
             // note: no emitUpdateBase necessary because luaC_ barriers do not reallocate stack
             build.setLabel(skip);
@@ -3085,6 +3089,19 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         finalizeTargetLabel(OP_C(inst), index, fresh);
         break;
     }
+    case IrCmd::CHECK_SYMBOL_CLASS:
+    {
+        Label fresh; // used when guard aborts execution or jumps to a VM exit
+        Label& fail = getTargetLabel(OP_C(inst), index, fresh);
+        RegisterA64 id = regs.allocTemp(KindA64::w);
+        RegisterA64 expected = regs.allocTemp(KindA64::w);
+        build.lsr(id, regOp(OP_A(inst)), uint8_t(LUAY_ID_SHIFT));
+        build.ldr(expected, mem(regOp(OP_B(inst)), offsetof(LuauClass, symbolid)));
+        build.cmp(id, expected);
+        build.b(ConditionA64::NotEqual, fail);
+        finalizeTargetLabel(OP_C(inst), index, fresh);
+        break;
+    }
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
     {
         Label abort; // used when guard aborts execution
@@ -3420,6 +3437,11 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 tempw = regs.allocTemp(KindA64::w);
         RegisterA64 tempx = regs.allocTemp(KindA64::x);
 
+        // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols, which the fallback builds
+        build.ldr(tempw, mem(classReg, offsetof(LuauClass, symbolid)));
+        build.cmn(tempw, 1);
+        build.b(ConditionA64::NotEqual, fail);
+
         if (inst.cmd == IrCmd::CHECK_CLASS_ALLOCATABLE)
         {
             build.ldrb(tempw, mem(classReg, offsetof(LuauClass, traitspending)));
@@ -3704,7 +3726,9 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 temp = regs.allocTemp(KindA64::x);
 
         Label skip;
-        checkObjectBarrierConditions(regOp(OP_A(inst)), temp, noreg, OP_B(inst), OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst)), skip);
+        Label symbol;
+        int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst));
+        checkObjectBarrierConditions(regOp(OP_A(inst)), temp, noreg, OP_B(inst), ratag, skip, symbol);
 
         RegisterA64 reg = regOp(OP_A(inst)); // note: we need to call regOp before spill so that we don't do redundant reloads
         size_t spills = regs.spill(index, {reg}, /* keepLazyLocations */ true);
@@ -3715,6 +3739,8 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.blr(x3);
 
         regs.restore(spills); // need to restore before skip so that registers are in a consistent state
+
+        callBarrierSymbol(noreg, OP_B(inst), ratag, index, {reg}, skip, symbol);
 
         // note: no emitUpdateBase necessary because luaC_ barriers do not reallocate stack
         build.setLabel(skip);
@@ -3748,7 +3774,9 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 temp = regs.allocTemp(KindA64::x);
 
         Label skip;
-        checkObjectBarrierConditions(regOp(OP_A(inst)), temp, noreg, OP_B(inst), OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst)), skip);
+        Label symbol;
+        int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : tagOp(OP_C(inst));
+        checkObjectBarrierConditions(regOp(OP_A(inst)), temp, noreg, OP_B(inst), ratag, skip, symbol);
 
         RegisterA64 reg = regOp(OP_A(inst)); // note: we need to call regOp before spill so that we don't do redundant reloads
         AddressA64 addr = tempAddr(OP_B(inst), offsetof(TValue, value));
@@ -3760,6 +3788,8 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.blr(x3);
 
         regs.restore(spills); // need to restore before skip so that registers are in a consistent state
+
+        callBarrierSymbol(noreg, OP_B(inst), ratag, index, {reg}, skip, symbol);
 
         // note: no emitUpdateBase necessary because luaC_ barriers do not reallocate stack
         build.setLabel(skip);
@@ -4762,12 +4792,19 @@ void IrLoweringA64::incrementCounterAt(size_t offset)
     regs.freeTemp(temp2);
 }
 
-void IrLoweringA64::checkObjectBarrierConditions(RegisterA64 object, RegisterA64 temp, RegisterA64 ra, IrOp raOp, int ratag, Label& skip)
+void IrLoweringA64::checkObjectBarrierConditions(
+    RegisterA64 object,
+    RegisterA64 temp,
+    RegisterA64 ra,
+    IrOp raOp,
+    int ratag,
+    Label& skip,
+    Label& symbol
+)
 {
     RegisterA64 tempw = castReg(KindA64::w, temp);
 
-    // iscollectable(ra)
-    if (ratag == -1 || !isGCO(ratag))
+    auto loadTag = [&]()
     {
         if (raOp.kind == IrOpKind::Inst)
         {
@@ -4778,14 +4815,35 @@ void IrLoweringA64::checkObjectBarrierConditions(RegisterA64 object, RegisterA64
             AddressA64 addr = tempAddr(raOp, offsetof(TValue, tt), temp);
             build.ldr(tempw, addr);
         }
+    };
 
-        build.cmp(tempw, uint16_t(LUA_TSTRING));
+    // iscollectable(ra), or a symbol. Luwu Symbols (rfcs/symbols.md): a symbol's tag is right below the GC types, and it
+    // goes to `symbol` once the object is black.
+    if (ratag == -1 || !needsBarrier(ratag))
+    {
+        loadTag();
+        build.cmp(tempw, uint16_t(LUA_TSYMBOL));
         build.b(ConditionA64::Less, skip);
     }
 
     // isblack(obj2gco(o))
     build.ldrb(tempw, mem(object, offsetof(GCheader, marked)));
     build.tbz(tempw, BLACKBIT, skip);
+
+    if (ratag == LUA_TSYMBOL || ratag == LUA_TGCSYMBOL)
+    {
+        build.b(symbol);
+        return;
+    }
+
+    if (ratag == -1)
+    {
+        loadTag();
+        build.cmp(tempw, uint16_t(LUA_TSYMBOL));
+        build.b(ConditionA64::Equal, symbol);
+        build.cmp(tempw, uint16_t(LUA_TGCSYMBOL));
+        build.b(ConditionA64::Equal, symbol);
+    }
 
     // iswhite(gcvalue(ra))
     if (raOp.kind == IrOpKind::Inst)
@@ -4801,6 +4859,44 @@ void IrLoweringA64::checkObjectBarrierConditions(RegisterA64 object, RegisterA64
     build.ldrb(tempw, mem(temp, offsetof(GCheader, marked)));
     build.tst(tempw, bit2mask(WHITE0BIT, WHITE1BIT));
     build.b(ConditionA64::Equal, skip); // Equal = Zero after tst
+}
+
+void IrLoweringA64::callBarrierSymbol(
+    RegisterA64 ra,
+    IrOp raOp,
+    int ratag,
+    uint32_t index,
+    std::initializer_list<RegisterA64> live,
+    Label& skip,
+    Label& symbol
+)
+{
+    if (!maybeSymbol(ratag))
+        return;
+
+    build.b(skip);
+    build.setLabel(symbol);
+
+    size_t spills = regs.spill(index, live);
+
+    if (raOp.kind == IrOpKind::Inst)
+    {
+        build.fmov(x1, castReg(KindA64::d, ra));
+        build.umov_4s(w2, ra, 2);
+        build.umov_4s(w3, ra, 3);
+    }
+    else
+    {
+        build.ldr(x1, tempAddr(raOp, offsetof(TValue, value), x4));
+        build.ldr(w2, tempAddr(raOp, offsetof(TValue, extra), x4));
+        build.ldr(w3, tempAddr(raOp, offsetof(TValue, tt), x4));
+    }
+
+    build.mov(x0, rState);
+    build.ldr(x4, mem(rNativeContext, offsetof(NativeContext, barrierSymbol)));
+    build.blr(x4);
+
+    regs.restore(spills); // need to restore before skip so that registers are in a consistent state
 }
 
 RegisterA64 IrLoweringA64::tempDouble(IrOp op)
