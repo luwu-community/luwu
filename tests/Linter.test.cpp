@@ -7,6 +7,8 @@
 
 #include "doctest.h"
 
+#include <algorithm>
+
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuClasses)
@@ -431,6 +433,86 @@ return bar()
 
     REQUIRE(1 == result.warnings.size());
     CHECK_EQ(result.warnings[0].text, "Variable 'a' shadows previous declaration at line 2");
+}
+
+// Luwu: the LocalShadow warnings `result` holds, ordered by line
+static std::vector<LintWarning> localShadows(const LintResult& result)
+{
+    std::vector<LintWarning> shadows;
+    for (const LintWarning& w : result.warnings)
+    {
+        if (w.code == LintWarning::Code_LocalShadow)
+            shadows.push_back(w);
+    }
+
+    std::sort(
+        shadows.begin(),
+        shadows.end(),
+        [](const LintWarning& a, const LintWarning& b)
+        {
+            return a.location.begin < b.location.begin;
+        }
+    );
+    return shadows;
+}
+
+// Luwu: a parameter is reported when it shadows a local of an enclosing function, whether the body reads it or not.
+// Upstream doesn't report shadowing across functions.
+TEST_CASE_FIXTURE(Fixture, "LocalShadowParameterAcrossFunctions")
+{
+    LintResult result = lint(R"(
+local shapes = 1
+local function make(shapes)
+    return shapes
+end
+local function ignore(shapes) end
+return make(shapes), ignore
+)");
+
+    std::vector<LintWarning> shadows = localShadows(result);
+    REQUIRE_EQ(shadows.size(), 2);
+    CHECK_EQ(shadows[0].location.begin.line, 2);
+    CHECK_EQ(shadows[0].text, "Parameter 'shapes' shadows previous declaration at line 2");
+    CHECK_EQ(shadows[1].location.begin.line, 5);
+}
+
+// Luwu: `self`, explicit or implicit, and parameters starting with `_` aren't reported
+TEST_CASE_FIXTURE(Fixture, "LocalShadowParameterSelfAndUnderscore")
+{
+    LintResult result = lint(R"(
+local self = {}
+local _unused = 1
+local obj = {}
+function obj:method(_unused)
+    local function inner(self)
+        return self
+    end
+    return inner(self)
+end
+return obj, self, _unused
+)");
+
+    CHECK(localShadows(result).empty());
+}
+
+// Luwu Classes (rfcs/classes): a primary constructor parameter named after a local is reported, read or not
+TEST_CASE_FIXTURE(Fixture, "LocalShadowPrimaryConstructorParameter")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    LintResult result = lint(R"(
+local count = 1
+local label = "a"
+class Counter(count: number, label: string)
+    text: string = label
+end
+return Counter, count, label
+)");
+
+    std::vector<LintWarning> shadows = localShadows(result);
+    REQUIRE_EQ(shadows.size(), 2);
+    CHECK_EQ(shadows[0].location.begin.line, 3);
+    CHECK_EQ(shadows[1].location.begin.line, 3);
 }
 
 TEST_CASE_FIXTURE(Fixture, "LocalShadowClass")

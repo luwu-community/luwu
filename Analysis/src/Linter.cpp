@@ -889,7 +889,9 @@ private:
 
             bool shadowsClass = l.second.defined && reportClassShadow(l.first);
 
-            if (l.second.used)
+            // Luwu: a parameter's name is checked even when the body never reads it
+            bool checksShadow = l.second.used || l.second.arg;
+            if (checksShadow)
             {
                 if (!shadowsClass)
                     reportUsedLocal(l.first, l.second);
@@ -934,12 +936,18 @@ private:
                 return;
 
             // don't warn on inter-function shadowing since it is much more fragile wrt refactoring
-            if (shadow->functionDepth == local->functionDepth)
+            bool sameFunction = shadow->functionDepth == local->functionDepth;
+            // Luwu: a parameter is reported across functions too, unlike upstream. Inside the function the outer name
+            // can't be reached, and a constructor parameter named after the root of its class's `implements a.T` entry
+            // means two things in one header. `self` and names starting with `_` aren't reported.
+            bool parameterHides = info.arg && local->name != "self" && local->name.value[0] != '_';
+            if (sameFunction || parameterHides)
                 emitWarning(
                     *context,
                     LintWarning::Code_LocalShadow,
                     local->location,
-                    "Variable '%s' shadows previous declaration at line %d",
+                    "%s '%s' shadows previous declaration at line %d",
+                    info.arg ? "Parameter" : "Variable",
                     local->name.value,
                     shadow->location.begin.line + 1
                 );
@@ -1079,6 +1087,14 @@ private:
     bool visit(AstStatClass* node) override
     {
         classes[node->name->name] = node;
+
+        // Luwu Classes (rfcs/classes): a primary constructor's parameters are parameters of every function it builds
+        if (node->primaryConstructor)
+        {
+            for (AstLocal* param : node->primaryConstructor->args)
+                locals[param].arg = true;
+        }
+
         return true;
     }
 
