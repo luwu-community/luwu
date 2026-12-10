@@ -1485,6 +1485,36 @@ std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, con
     return *call->second.readTy;
 }
 
+TypeId constructorFromSignature(
+    TypeArena& arena,
+    NotNull<BuiltinTypes> builtinTypes,
+    const FunctionType& signature,
+    bool replacesObject,
+    TypePackId returns,
+    std::vector<TypeId> generics,
+    std::vector<TypePackId> genericPacks
+)
+{
+    auto [params, tail] = flatten(signature.argTypes);
+    size_t skipped = replacesObject ? std::min<size_t>(1, params.size()) : 0;
+
+    std::vector<TypeId> ctorParams{builtinTypes->unknownType};
+    ctorParams.insert(ctorParams.end(), params.begin() + skipped, params.end());
+    TypePackId ctorParamPack = tail ? arena.addTypePack(std::move(ctorParams), *tail) : arena.addTypePack(std::move(ctorParams));
+
+    TypeId ctor = arena.addType(
+        FunctionType{std::move(generics), std::move(genericPacks), ctorParamPack, returns, /* defn */ std::nullopt, /* hasSelf */ true}
+    );
+
+    // the class value is where the object was, or comes first
+    FunctionType* ctorFtv = getMutable<FunctionType>(ctor);
+    if (!replacesObject)
+        ctorFtv->argNames.push_back(std::nullopt);
+    ctorFtv->argNames.insert(ctorFtv->argNames.end(), signature.argNames.begin(), signature.argNames.end());
+
+    return ctor;
+}
+
 TypeId withoutFirstParameter(TypeArena& arena, TypeId fnTy)
 {
     const FunctionType* fn = get<FunctionType>(follow(fnTy));

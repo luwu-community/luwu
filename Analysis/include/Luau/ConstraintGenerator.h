@@ -358,6 +358,16 @@ private:
     LUAU_NOINLINE void prototypeTypeDefinitions(const ScopePtr& scope, AstStatBlock* block);
     // Luwu Traits (rfcs/classes/traits.md): links and implements traits, calling back here for the parts that add constraints
     TraitResolver traitResolver();
+
+    // Luwu Classes (rfcs/classes): a class's constructor `(class, params...) -> objectType` and its `__init`
+    // `(objectType, params...) -> ()`, generic over the class's generics
+    std::pair<TypeId, TypeId> constructorAndInit(
+        TypeId objectType,
+        std::vector<TypeId> params,
+        std::vector<std::optional<FunctionArgument>> argNames,
+        std::vector<TypeId> generics,
+        std::vector<TypePackId> genericPacks
+    );
     void recordNeededTypeArguments(AstStatClass* trait, const AstClassTraitRef& ref, TypeId needed, ExternType* traitType) override;
     // Luwu Traits (rfcs/classes/traits.md): the trait an `implements`/`needs` entry names, as its object type, or nullptr.
     std::optional<TypeFun> lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref);

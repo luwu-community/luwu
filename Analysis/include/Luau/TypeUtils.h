@@ -540,6 +540,22 @@ std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, Typ
 std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, const ExternType* etv);
 
 /**
+ * Luwu Classes (rfcs/classes): the constructor `(class, ...) -> returns` that a class or trait value's `__call` has for
+ * the function `signature`, with the signature's parameter names. When `replacesObject` is set, the signature takes the
+ * object first (as `__init` does) and the class value takes its place. Otherwise the class value comes before the
+ * signature's parameters (as for `__create`).
+ */
+TypeId constructorFromSignature(
+    TypeArena& arena,
+    NotNull<BuiltinTypes> builtinTypes,
+    const FunctionType& signature,
+    bool replacesObject,
+    TypePackId returns,
+    std::vector<TypeId> generics,
+    std::vector<TypePackId> genericPacks
+);
+
+/**
  * Luwu Classes (rfcs/classes): the function type `fnTy` without its first parameter (a method's `self`, or the class value
  * a constructor's `__call` takes), or `fnTy` itself when it isn't a function taking one.
  */

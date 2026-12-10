@@ -476,26 +476,13 @@ void TraitResolver::bindTraitImplementorConstructor(ClassDeclRecord* traitRecord
     if (!traitType || !traitType->traitInfo || !traitType->traitInfo->implementorClass || !init)
         return;
 
-    const ExternType* implementor = get<ExternType>(follow(*traitType->traitInfo->implementorClass));
-    const TableType* metatable = implementor && implementor->metatable ? get<TableType>(follow(*implementor->metatable)) : nullptr;
-    auto call = metatable ? metatable->props.find("__call") : TableType::Props::const_iterator{};
-    bool callIsBlocked = metatable && call != metatable->props.end() && call->second.readTy && is<BlockedType>(follow(*call->second.readTy));
-    if (!callIsBlocked)
+    std::optional<TypeId> call = classValueCallType(builtinTypes, *traitType->traitInfo->implementorClass);
+    if (!call || !is<BlockedType>(follow(*call)))
         return;
 
     // `__init(self, ...)` becomes `(class, ...) -> Trait`, like a class's own constructor
-    auto [argHead, argTail] = flatten(init->argTypes);
-    std::vector<TypeId> ctorArgs{builtinTypes->unknownType};
-    if (argHead.size() > 1)
-        ctorArgs.insert(ctorArgs.end(), argHead.begin() + 1, argHead.end());
-
-    TypePackId ctorArgsPack = argTail ? arena->addTypePack(std::move(ctorArgs), *argTail) : arena->addTypePack(std::move(ctorArgs));
-    TypeId ctor = arena->addType(FunctionType{ctorArgsPack, arena->addTypePack({traitRecord->ty}), /* defn */ std::nullopt, /* hasSelf */ true});
-
-    if (FunctionType* ctorFtv = getMutable<FunctionType>(ctor))
-        ctorFtv->argNames = init->argNames;
-
-    emplaceType<BoundType>(asMutable(follow(*call->second.readTy)), ctor);
+    TypeId ctor = constructorFromSignature(*arena, builtinTypes, *init, /* replacesObject */ true, arena->addTypePack({traitRecord->ty}), {}, {});
+    emplaceType<BoundType>(asMutable(follow(*call)), ctor);
 }
 
 TypeId TraitResolver::qualifiedMemberTrait(

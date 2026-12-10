@@ -210,6 +210,23 @@ static bool onDeclaringValue(const AstStatClass* decl, uint8_t bits)
 }
 
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the types of a class's generics, for a function generic over them
+static std::vector<TypeId> genericTypesOf(const std::vector<GenericTypeDefinition>& params)
+{
+    std::vector<TypeId> types;
+    for (const GenericTypeDefinition& param : params)
+        types.push_back(param.ty);
+    return types;
+}
+
+static std::vector<TypePackId> genericPacksOf(const std::vector<GenericTypePackDefinition>& params)
+{
+    std::vector<TypePackId> packs;
+    for (const GenericTypePackDefinition& param : params)
+        packs.push_back(param.tp);
+    return packs;
+}
+
 // Luwu Traits (rfcs/classes/traits.md): whether a method leaves out a parameter or return annotation, which an overridden
 // function can fill in
 static bool hasUnannotatedSignature(AstExprFunction* fn)
@@ -1757,39 +1774,17 @@ void ConstraintGenerator::prototypeClass(
     }
     else
     {
-        std::vector<TypeId> podCtorGenerics;
-        std::vector<TypePackId> podCtorGenericPacks;
-        for (const GenericTypeDefinition& param : classTypeParams)
-            podCtorGenerics.push_back(param.ty);
-        for (const GenericTypePackDefinition& param : classTypePackParams)
-            podCtorGenericPacks.push_back(param.tp);
-
         // Classes with no members, or where every property has a default value, can be
         // constructed either with no arguments (`Empty()`) or with an argument table
         // (`Empty {}`); make the argument optional so both call shapes typecheck.
         TypeId ctorArgTyForCall = !anyRequiredCtorArg ? makeOption(builtinTypes, *arena, ctorArgTy) : ctorArgTy;
-        TypePackId ctorArgsPack = arena->addTypePack({builtinTypes->unknownType, ctorArgTyForCall});
-
-        ctorTy = arena->addType(FunctionType{
-            podCtorGenerics,
-            podCtorGenericPacks,
-            ctorArgsPack,
-            arena->addTypePack({classInstanceTy}),
-            /* defn */ std::nullopt,
-            /* hasSelf */ true
-        });
 
         // The default POD constructor is a real function like any other, so it should be
         // directly callable as `object:__init(...)`/`Class.__init(...)`, just like a
         // user-defined `__init` is.
-        TypeId initTy = arena->addType(FunctionType{
-            std::move(podCtorGenerics),
-            std::move(podCtorGenericPacks),
-            arena->addTypePack({classInstanceTy, ctorArgTyForCall}),
-            arena->addTypePack({}),
-            /* defn */ std::nullopt,
-            /* hasSelf */ true
-        });
+        TypeId initTy = nullptr;
+        std::tie(ctorTy, initTy) =
+            constructorAndInit(classInstanceTy, {ctorArgTyForCall}, {}, genericTypesOf(classTypeParams), genericPacksOf(classTypePackParams));
         Property initProp = Property::readonly(initTy);
         initProp.location = classDecl->location;
         if (ExternType* classInstanceEtv = getMutable<ExternType>(classInstanceTy))
@@ -1914,6 +1909,30 @@ void ConstraintGenerator::prototypeClass(
             std::move(memberIndex)
         }
     );
+}
+
+std::pair<TypeId, TypeId> ConstraintGenerator::constructorAndInit(
+    TypeId objectType,
+    std::vector<TypeId> params,
+    std::vector<std::optional<FunctionArgument>> argNames,
+    std::vector<TypeId> generics,
+    std::vector<TypePackId> genericPacks
+)
+{
+    std::vector<TypeId> ctorParams{builtinTypes->unknownType};
+    ctorParams.insert(ctorParams.end(), params.begin(), params.end());
+    TypeId ctor = arena->addType(FunctionType{
+        generics, genericPacks, arena->addTypePack(std::move(ctorParams)), arena->addTypePack({objectType}), /* defn */ std::nullopt, /* hasSelf */ true
+    });
+    getMutable<FunctionType>(ctor)->argNames = argNames;
+
+    params.insert(params.begin(), objectType);
+    TypeId init = arena->addType(FunctionType{
+        std::move(generics), std::move(genericPacks), arena->addTypePack(std::move(params)), arena->addTypePack({}), /* defn */ std::nullopt, /* hasSelf */ true
+    });
+    getMutable<FunctionType>(init)->argNames = std::move(argNames);
+
+    return {ctor, init};
 }
 
 TraitResolver ConstraintGenerator::traitResolver()
@@ -4200,24 +4219,10 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     const FunctionType* createSig = isTraitCreate ? get<FunctionType>(follow(sig.signature)) : nullptr;
                     if (createSig && classDeclRecord->ctorTy && is<BlockedType>(follow(classDeclRecord->ctorTy)))
                     {
-                        auto [argHead, argTail] = flatten(createSig->argTypes);
-
-                        std::vector<TypeId> ctorArgs{builtinTypes->unknownType};
-                        ctorArgs.insert(ctorArgs.end(), argHead.begin(), argHead.end());
-
-                        TypePackId ctorArgsPack = argTail ? arena->addTypePack(std::move(ctorArgs), *argTail) : arena->addTypePack(std::move(ctorArgs));
                         TypePackId ctorRets = method.function->returnAnnotation ? createSig->retTypes : arena->addTypePack({classDeclRecord->ty});
-
-                        TypeId ctor = arena->addType(FunctionType{
-                            createSig->generics, createSig->genericPacks, ctorArgsPack, ctorRets, /* defn */ std::nullopt, /* hasSelf */ true
-                        });
-
-                        if (FunctionType* ctorFtv = getMutable<FunctionType>(ctor))
-                        {
-                            ctorFtv->argNames.push_back(std::nullopt);
-                            ctorFtv->argNames.insert(ctorFtv->argNames.end(), createSig->argNames.begin(), createSig->argNames.end());
-                        }
-
+                        TypeId ctor = constructorFromSignature(
+                            *arena, builtinTypes, *createSig, /* replacesObject */ false, ctorRets, createSig->generics, createSig->genericPacks
+                        );
                         emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
                     }
 
@@ -4236,39 +4241,16 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
                         if (const FunctionType* initSig = get<FunctionType>(follow(sig.signature)); initSig && is<BlockedType>(follow(classDeclRecord->ctorTy)))
                         {
-                            auto [argHead, argTail] = flatten(initSig->argTypes);
-
-                            std::vector<TypeId> ctorArgs;
-                            ctorArgs.push_back(builtinTypes->unknownType);
-                            if (argHead.size() > 1)
-                                ctorArgs.insert(ctorArgs.end(), argHead.begin() + 1, argHead.end());
-
-                            TypePackId ctorArgsPack =
-                                argTail ? arena->addTypePack(std::move(ctorArgs), *argTail) : arena->addTypePack(std::move(ctorArgs));
-
-                            std::vector<TypeId> ctorGenerics;
-                            std::vector<TypePackId> ctorGenericPacks;
-                            for (const GenericTypeDefinition& param : classDeclRecord->typeParams)
-                                ctorGenerics.push_back(param.ty);
-                            for (const GenericTypePackDefinition& param : classDeclRecord->typePackParams)
-                                ctorGenericPacks.push_back(param.tp);
-
-                            TypeId newCtorTy = arena->addType(FunctionType{
-                                std::move(ctorGenerics),
-                                std::move(ctorGenericPacks),
-                                ctorArgsPack,
+                            // with `__init`'s parameter names for hover: `Cat(name: string, age: number)`
+                            TypeId newCtorTy = constructorFromSignature(
+                                *arena,
+                                builtinTypes,
+                                *initSig,
+                                /* replacesObject */ true,
                                 arena->addTypePack({classDeclRecord->ty}),
-                                /* defn */ std::nullopt,
-                                /* hasSelf */ true
-                            });
-
-                            // Preserve `__init`'s parameter names (e.g. `name`, `age`) on the
-                            // synthesized constructor type, so tooling that prints the
-                            // constructor's signature (e.g. hover) shows `Cat(name: string, age:
-                            // number)` rather than unnamed parameters.
-                            if (FunctionType* newCtorFtv = getMutable<FunctionType>(newCtorTy))
-                                newCtorFtv->argNames = initSig->argNames;
-
+                                genericTypesOf(classDeclRecord->typeParams),
+                                genericPacksOf(classDeclRecord->typePackParams)
+                            );
                             emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), newCtorTy);
                         }
                     }
@@ -4286,10 +4268,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         GeneralizationConstraint* gc = get_if<GeneralizationConstraint>(&c->c);
                         LUAU_ASSERT(gc);
                         gc->classValueMethodType = *classValueMethodTy;
-                        for (const GenericTypeDefinition& param : classDeclRecord->typeParams)
-                            gc->classGenerics.push_back(param.ty);
-                        for (const GenericTypePackDefinition& param : classDeclRecord->typePackParams)
-                            gc->classGenericPacks.push_back(param.tp);
+                        gc->classGenerics = genericTypesOf(classDeclRecord->typeParams);
+                        gc->classGenericPacks = genericPacksOf(classDeclRecord->typePackParams);
                     }
 
                     addAllAsDependenciesAndChainReturns(start, end, this, NotNull{c.get()});
@@ -4309,15 +4289,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
     // the RFC says it defines, and the field each parameter the class body didn't restate declares.
     if (const AstClassPrimaryConstructor* primaryConstructor = statClass->primaryConstructor)
     {
-        std::vector<TypeId> ctorArgs;
-        std::vector<TypeId> initArgs;
-        std::vector<std::optional<FunctionArgument>> argNames;
-
-        // the constructor is reached as the class value's `__call`, so its first argument is the
-        // class itself; `__init` takes the instance instead
-        ctorArgs.push_back(builtinTypes->unknownType);
-        initArgs.push_back(classDeclRecord->ty);
-        argNames.push_back(std::nullopt);
+        std::vector<TypeId> params;
+        std::vector<std::optional<FunctionArgument>> argNames{std::nullopt};
 
         for (size_t i = 0; i < primaryConstructor->args.size; ++i)
         {
@@ -4333,8 +4306,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             bool hasDefault = primaryConstructor->argsDefaults.data[i] || declaredDefault;
             TypeId argTy = hasDefault ? makeOption(builtinTypes, *arena, paramTy) : paramTy;
 
-            ctorArgs.push_back(argTy);
-            initArgs.push_back(argTy);
+            params.push_back(argTy);
             argNames.push_back(FunctionArgument{param->name.value, param->location});
 
             // the parameter's own field, when the class body doesn't restate it (a restatement
@@ -4347,40 +4319,17 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             }
         }
 
-        std::vector<TypeId> ctorGenerics;
-        std::vector<TypePackId> ctorGenericPacks;
-        for (const GenericTypeDefinition& param : classDeclRecord->typeParams)
-            ctorGenerics.push_back(param.ty);
-        for (const GenericTypePackDefinition& param : classDeclRecord->typePackParams)
-            ctorGenericPacks.push_back(param.tp);
-
-        TypeId newCtorTy = arena->addType(FunctionType{
-            ctorGenerics,
-            ctorGenericPacks,
-            arena->addTypePack(std::move(ctorArgs)),
-            arena->addTypePack({classDeclRecord->ty}),
-            /* defn */ std::nullopt,
-            /* hasSelf */ true
-        });
-
         // keep the parameter names, so tooling prints `Cat(name: string, age: number)`
-        if (FunctionType* newCtorFtv = getMutable<FunctionType>(newCtorTy))
-            newCtorFtv->argNames = argNames;
+        auto [newCtorTy, newInitTy] = constructorAndInit(
+            classDeclRecord->ty,
+            std::move(params),
+            std::move(argNames),
+            genericTypesOf(classDeclRecord->typeParams),
+            genericPacksOf(classDeclRecord->typePackParams)
+        );
 
         if (classDeclRecord->ctorTy && is<BlockedType>(follow(classDeclRecord->ctorTy)))
             emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), newCtorTy);
-
-        TypeId newInitTy = arena->addType(FunctionType{
-            std::move(ctorGenerics),
-            std::move(ctorGenericPacks),
-            arena->addTypePack(std::move(initArgs)),
-            arena->addTypePack({}),
-            /* defn */ std::nullopt,
-            /* hasSelf */ true
-        });
-
-        if (FunctionType* newInitFtv = getMutable<FunctionType>(newInitTy))
-            newInitFtv->argNames = std::move(argNames);
 
         if (classDeclRecord->primaryInitTy && is<BlockedType>(follow(classDeclRecord->primaryInitTy)))
             emplaceType<BoundType>(asMutable(follow(classDeclRecord->primaryInitTy)), newInitTy);
