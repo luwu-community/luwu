@@ -30,6 +30,7 @@
 #include "Luau/Type.h"
 #include "Luau/TypeFunction.h"
 #include "Luau/TypeFunctionError.h"
+#include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeStateMap.h"
 #include "Luau/TypeUtils.h"
@@ -289,23 +290,6 @@ static bool isValidClassMetamethod(const Name& name)
     return special && special->kind == ClassMemberNameKind::Metamethod;
 }
 
-static std::optional<AstExpr*> matchRequire(const AstExprCall& call)
-{
-    const char* require = "require";
-
-    if (call.args.size != 1)
-        return std::nullopt;
-
-    const AstExprGlobal* funcAsGlobal = call.func->as<AstExprGlobal>();
-    if (!funcAsGlobal || funcAsGlobal->name != require)
-        return std::nullopt;
-
-    if (call.args.size != 1)
-        return std::nullopt;
-
-    return call.args.data[0];
-}
-
 // Whether `local` is assigned anywhere in the tree a visit starts from, by `=`, a compound assignment or a function
 // statement
 struct LocalAssignmentFinder : AstVisitor
@@ -365,7 +349,7 @@ static const AstExprCall* requireInitializer(AstStatBlock* block, const AstLocal
                 continue;
 
             const AstExprCall* call = declaration->values.data[i]->as<AstExprCall>();
-            if (call && matchRequire(*call))
+            if (call && TypeChecker::matchRequire(*call))
                 return call;
             return nullptr;
         }
@@ -389,7 +373,7 @@ static std::optional<AstExpr*> forwardedRequirePath(AstStatBlock* block)
         value = group->expr;
 
     if (const AstExprCall* call = value->as<AstExprCall>())
-        return matchRequire(*call);
+        return TypeChecker::matchRequire(*call);
 
     const AstExprLocal* returned = value->as<AstExprLocal>();
     if (!returned)
@@ -403,7 +387,7 @@ static std::optional<AstExpr*> forwardedRequirePath(AstStatBlock* block)
     block->visit(&finder);
     if (finder.assigned)
         return std::nullopt;
-    return matchRequire(*initializer);
+    return TypeChecker::matchRequire(*initializer);
 }
 
 
@@ -2905,7 +2889,7 @@ void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLoca
         if (!call)
             continue;
 
-        auto maybeRequire = matchRequire(*call);
+        auto maybeRequire = TypeChecker::matchRequire(*call);
         if (!maybeRequire)
             continue;
 
