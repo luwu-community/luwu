@@ -3380,6 +3380,43 @@ static std::optional<TypeId> tryResolveGenericFromArrayArg(TypeId genericTy, Typ
     return std::nullopt;
 }
 
+namespace
+{
+
+// A generic overload of the called function, with its parameters flattened
+struct GenericOverload
+{
+    const FunctionType* type;
+    std::vector<TypeId> params;
+};
+
+// The called function's overloads that have generics. Computed once per call, for the first argument that needs them.
+std::vector<GenericOverload> collectGenericOverloads(TypeId fnType)
+{
+    std::vector<TypeId> candidateOverloads;
+    TypeId followedFn = follow(fnType);
+    if (auto itv = get<IntersectionType>(followedFn))
+    {
+        for (TypeId part : itv)
+            candidateOverloads.push_back(part);
+    }
+    else
+        candidateOverloads.push_back(followedFn);
+
+    std::vector<GenericOverload> overloads;
+    for (TypeId overload : candidateOverloads)
+    {
+        const FunctionType* ov = get<FunctionType>(follow(overload));
+        if (!ov || ov->generics.empty())
+            continue;
+
+        overloads.push_back({ov, flatten(ov->argTypes).first});
+    }
+    return overloads;
+}
+
+} // namespace
+
 // True if `ty` is itself a bare generic, or a union containing one. Used to detect when the
 // coarse, syntax-directed expected type for a call argument (computed without knowledge of
 // sibling arguments) is uninformative because it still mentions an unresolved generic.
@@ -3467,6 +3504,7 @@ InferencePack ConstraintGenerator::checkExprCall(
     std::vector<TypeId> args;
     std::optional<TypePackId> argTail;
     std::vector<RefinementId> argumentRefinements;
+    std::optional<std::vector<GenericOverload>> genericOverloads;
 
     for (size_t i = 0; i < exprArgs.size(); ++i)
     {
@@ -3498,33 +3536,22 @@ InferencePack ConstraintGenerator::checkExprCall(
             // we can plug `Foo` in for `V` and get a real expected type for `value`.
             if (i > 0 && expectedType && isOrContainsBareGeneric(*expectedType))
             {
-                std::vector<TypeId> candidateOverloads;
-                TypeId followedFn = follow(fnType);
-                if (auto itv = get<IntersectionType>(followedFn))
-                {
-                    for (TypeId part : itv)
-                        candidateOverloads.push_back(part);
-                }
-                else
-                    candidateOverloads.push_back(followedFn);
+                if (!genericOverloads)
+                    genericOverloads = collectGenericOverloads(fnType);
 
                 std::vector<TypeId> resolvedOptions;
-                for (TypeId overload : candidateOverloads)
+                for (const GenericOverload& overload : *genericOverloads)
                 {
-                    const FunctionType* ov = get<FunctionType>(follow(overload));
-                    if (!ov || ov->generics.empty())
-                        continue;
-
                     // `exprArgs` (and `args`) already start with the `self` argument of a `:` call,
-                    // so argument `i` lines up with parameter `i` whether or not `ov` has `self`.
-                    auto [ovArgsHead, ovArgsTail] = flatten(ov->argTypes);
+                    // so argument `i` lines up with parameter `i` whether or not the overload has `self`.
+                    const std::vector<TypeId>& ovArgsHead = overload.params;
                     if (i >= ovArgsHead.size())
                         continue;
 
                     TypeId declaredParamTy = follow(ovArgsHead[i]);
 
                     bool isBareGenericParam = false;
-                    for (TypeId g : ov->generics)
+                    for (TypeId g : overload.type->generics)
                     {
                         if (follow(g) == declaredParamTy)
                         {
