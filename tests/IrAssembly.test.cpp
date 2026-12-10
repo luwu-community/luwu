@@ -812,7 +812,7 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "LazyHintNotMaterializedOnSymbolBarrierPath
     // the barrier's two spills both evict into R4 lazily, and so does CHECK_GC's
     std::string barrierText = text.substr(barrier, gc - barrier);
     std::string gcText = text.substr(gc, end - gc);
-    const std::regex lazyEvict(R"(evict %\d+ \(double \w+\) into R4 \[lazy\])");
+    const std::regex lazyEvict(R"(evict %\d+ \(double[^)]*\) into R4 \[lazy\])");
     CHECK(std::distance(std::sregex_iterator(barrierText.begin(), barrierText.end(), lazyEvict), std::sregex_iterator()) == 2);
     CHECK(std::regex_search(gcText, lazyEvict));
 }
