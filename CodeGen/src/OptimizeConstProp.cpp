@@ -2213,6 +2213,10 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (tag == LUA_TINTEGER || tag == LUA_THEAPINTEGER)
                 canSplitTvalueStore = false;
 
+            // Luwu Symbols (rfcs/symbols.md): a symbol's declaration id is in `extra` too
+            if (tag == LUA_TGCSYMBOL)
+                canSplitTvalueStore = false;
+
             // Luwu Integers (rfcs/integers.md): copying a register holding a known value and mode (a MOVE of a STORE_INTEGER's
             // result) stores them again. Loading the whole TValue would wait for the separate stores that wrote it.
             IrInst* source = function.asInstOp(OP_B(inst));
@@ -2707,7 +2711,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (uint8_t tag = state.tryGetTag(OP_B(inst)); tag != 0xff)
             {
                 // If the written object is not collectable, barrier is not required
-                if (!isGCO(tag))
+                if (!needsBarrier(tag))
                     kill(function, inst);
                 else
                     replace(function, OP_C(inst), build.constTag(tag));
@@ -3459,6 +3463,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         break;
 
     case IrCmd::CHECK_OBJECT_CLASS:
+    case IrCmd::CHECK_SYMBOL_CLASS:
         // TODO(rfcs/classes): no redundant-check elimination yet, unlike CHECK_SLOT_MATCH above
         break;
     case IrCmd::CHECK_STORAGE:
