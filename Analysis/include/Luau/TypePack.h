@@ -92,7 +92,7 @@ struct BlockedTypePack
 
     struct Constraint* owner = nullptr;
 
-    static size_t nextIndex;
+    static std::atomic<size_t> nextIndex;
 };
 
 /**
