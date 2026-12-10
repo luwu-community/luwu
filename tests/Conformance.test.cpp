@@ -10275,6 +10275,7 @@ TEST_CASE("CollectionsHostCApi")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
