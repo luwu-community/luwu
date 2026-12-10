@@ -6561,7 +6561,7 @@ struct Compiler
             // A name holding a constant (`const LIMIT = 10`) compares like the literal
             if (const Constant* cv = constants.find(alternative.operand); cv && cv->type != Constant::Type_Unknown)
             {
-                compileConstantEqualityJump(value, alternative.operand, *cv, notFlag, jumps);
+                compileEqualityJump(value, alternative.operand, whenMatched, rs, jumps);
                 return;
             }
 
@@ -6616,12 +6616,6 @@ struct Compiler
 
         case AstPatternAlternative::Value:
         {
-            if (const Constant* cv = constants.find(alternative.operand); cv && cv->type != Constant::Type_Unknown)
-            {
-                compileConstantEqualityJump(value, alternative.operand, *cv, notFlag, jumps);
-                return;
-            }
-
             // `none` is a primitive value, so its pattern checks the type and never reads the global
             AstExprGlobal* global = alternative.operand->as<AstExprGlobal>();
             if (global && global->name == "none")
@@ -6632,11 +6626,8 @@ struct Compiler
                 return;
             }
 
-            // `None`, which is a global
-            uint8_t operand = compileExprAuto(alternative.operand, rs);
-            jumps.push_back(bytecode.emitLabel());
-            bytecode.emitAD(whenMatched ? LOP_JUMPIFEQ : LOP_JUMPIFNOTEQ, value, 0);
-            bytecode.emitAux(operand);
+            // A literal, a name holding a constant, or `None`, which is a global
+            compileEqualityJump(value, alternative.operand, whenMatched, rs, jumps);
             return;
         }
         }
@@ -6674,14 +6665,46 @@ struct Compiler
         return {opc, cid};
     }
 
-    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a JUMPXEQK* that compares `value` with the constant
-    // `operand` folds to. `notFlag` jumps when they differ.
-    void compileConstantEqualityJump(uint8_t value, AstExpr* operand, const Constant& cv, uint32_t notFlag, std::vector<size_t>& jumps)
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): whether a JUMPXEQK* can compare a register with
+    // `cv`. Any other constant, such as a vector, is compared in a register.
+    static bool hasConstantEqualityJump(const Constant& cv)
     {
-        auto [opc, cid] = getConstantEqualityJump(operand, cv);
+        switch (cv.type)
+        {
+        case Constant::Type_Nil:
+        case Constant::Type_Boolean:
+        case Constant::Type_Number:
+        case Constant::Type_String:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a jump added to `jumps` that's taken when `value`
+    // equals `operand` (or with `whenMatched` false, when it doesn't). A constant `operand` is compared by JUMPXEQK*
+    // when one fits.
+    void compileEqualityJump(
+        uint8_t value,
+        AstExpr* operand,
+        bool whenMatched,
+        RegScope& rs,
+        std::vector<size_t>& jumps
+    )
+    {
+        if (const Constant* cv = constants.find(operand); cv && hasConstantEqualityJump(*cv))
+        {
+            auto [opc, cid] = getConstantEqualityJump(operand, *cv);
+            jumps.push_back(bytecode.emitLabel());
+            bytecode.emitAD(opc, value, 0);
+            bytecode.emitAux(uint32_t(cid) | (whenMatched ? 0 : 0x80000000));
+            return;
+        }
+
+        uint8_t reg = compileExprAuto(operand, rs);
         jumps.push_back(bytecode.emitLabel());
-        bytecode.emitAD(opc, value, 0);
-        bytecode.emitAux(uint32_t(cid) | notFlag);
+        bytecode.emitAD(whenMatched ? LOP_JUMPIFEQ : LOP_JUMPIFNOTEQ, value, 0);
+        bytecode.emitAux(reg);
     }
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `library.function(value, argument)`, or
