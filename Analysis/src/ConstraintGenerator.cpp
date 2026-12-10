@@ -1968,22 +1968,11 @@ std::optional<TraitInstantiation> ConstraintGenerator::instantiateTraitRef(const
     if (!traitFun || traitFun->typeParams.empty())
         return std::nullopt;
 
-    // the type reference `ref` spells, as `resolveType` would read it
-    std::optional<AstName> prefix;
-    AstName name;
-    if (AstExprGlobal* global = ref.trait->as<AstExprGlobal>())
-        name = global->name;
-    else if (AstExprIndexName* index = ref.trait->as<AstExprIndexName>())
-    {
-        name = index->index;
-        if (AstExprLocal* moduleLocal = index->expr->as<AstExprLocal>())
-            prefix = moduleLocal->local->name;
-        else if (AstExprGlobal* moduleGlobal = index->expr->as<AstExprGlobal>())
-            prefix = moduleGlobal->name;
-        else
-            return std::nullopt;
-    }
-    else
+    // the type reference `ref` spells, as `resolveType` would read it: `Trait` or `mod.Trait`
+    std::optional<AstName> name = traitRefName(ref);
+    std::optional<AstName> prefix = traitRefPrefix(ref);
+    bool spellsType = name && (prefix || ref.trait->is<AstExprGlobal>());
+    if (!spellsType)
         return std::nullopt;
 
     TraitInstantiation result;
@@ -2006,7 +1995,7 @@ std::optional<TraitInstantiation> ConstraintGenerator::instantiateTraitRef(const
 
     result.args.resize(result.params.size());
 
-    result.instantiated = arena->addType(PendingExpansionType{prefix, name, result.args, {}});
+    result.instantiated = arena->addType(PendingExpansionType{prefix, *name, result.args, {}});
     addConstraint(scope, ref.location, TypeAliasExpansionConstraint{/* target */ result.instantiated});
     return result;
 }
@@ -2070,13 +2059,7 @@ std::optional<TypeFun> ConstraintGenerator::lookupTraitRef(const ScopePtr& scope
 
 TypeId ConstraintGenerator::resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref)
 {
-    std::optional<TypeFun> traitFun = lookupTraitRef(scope, ref);
-    if (!traitFun)
-        return nullptr;
-
-    TypeId traitTy = follow(traitFun->type);
-    const ExternType* traitType = get<ExternType>(traitTy);
-    return traitType && traitType->traitInfo ? traitTy : nullptr;
+    return traitObjectType(lookupTraitRef(scope, ref));
 }
 
 void ConstraintGenerator::recordNeededTypeArguments(
@@ -2244,7 +2227,8 @@ void ConstraintGenerator::checkTraitArguments(const ScopePtr& initializerScope, 
 {
     for (const AstClassTraitRef& ref : cls->implements)
     {
-        TypeId trait = resolveTraitRef(initializerScope, ref);
+        std::optional<TypeFun> traitFun = lookupTraitRef(initializerScope, ref);
+        TypeId trait = traitObjectType(traitFun);
         const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
         const ExternType::TraitInfo* info = traitType ? &*traitType->traitInfo : nullptr;
 
@@ -2287,16 +2271,12 @@ void ConstraintGenerator::checkTraitArguments(const ScopePtr& initializerScope, 
             );
         }
 
-        // Each argument is the value of the parameter's field, and is checked against its type. A generic trait's field
-        // types mention its own generic parameters, which the arguments aren't checked against.
-        std::optional<TypeFun> traitFun = lookupTraitRef(initializerScope, ref);
-        bool isGeneric = traitFun && (!traitFun->typeParams.empty() || !traitFun->typePackParams.empty());
-
+        // Each argument is the value of the parameter's field, and is checked against its type
+        std::vector<std::optional<TypeId>> expectedTypes = traitArgumentTypes(*traitFun, ref);
         for (size_t i = 0; i < ref.args.size; ++i)
         {
             AstExpr* arg = ref.args.data[i];
-            auto field = i < params.size() && !isGeneric ? traitType->props().find(params[i].name) : traitType->props().end();
-            std::optional<TypeId> expectedType = field != traitType->props().end() ? field->second.readTy : std::nullopt;
+            const std::optional<TypeId>& expectedType = expectedTypes[i];
 
             Inference found = check(initializerScope, arg, expectedType);
             if (expectedType)

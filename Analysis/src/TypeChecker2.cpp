@@ -1759,21 +1759,15 @@ static const AstClassTraitRef& traitRefFor(NotNull<Scope> scope, AstStatClass* s
 
     for (const AstClassTraitRef& ref : stat->implements)
     {
-        AstName name;
-        if (AstExprGlobal* global = ref.trait->as<AstExprGlobal>())
-            name = global->name;
-        else if (AstExprIndexName* index = ref.trait->as<AstExprIndexName>())
-            name = index->index;
-
-        if (name.value && trait->name == name.value)
+        std::optional<AstName> name = traitRefName(ref);
+        if (name && trait->name == name->value)
             return ref;
     }
 
     for (const AstClassTraitRef& ref : stat->implements)
     {
-        std::optional<TypeFun> listed = scope->lookupTraitRef(ref);
-        const ExternType* listedType = listed ? get<ExternType>(follow(listed->type)) : nullptr;
-        if (listedType && isSubclass(listedType, trait))
+        TypeId listed = scope->lookupTrait(ref);
+        if (listed && isSubclass(get<ExternType>(listed), trait))
             return ref;
     }
 
@@ -2149,10 +2143,8 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
 
     for (const AstClassTraitRef& ref : stat->implements)
     {
-        std::optional<TypeFun> listed = scope->lookupTraitRef(ref);
-        const ExternType* listedType = listed ? get<ExternType>(follow(listed->type)) : nullptr;
-        if (listedType && listedType->traitInfo)
-            checkForwardedExpectations(stat, listedType, ref.location);
+        if (TypeId listed = scope->lookupTrait(ref))
+            checkForwardedExpectations(stat, get<ExternType>(listed), ref.location);
     }
 
     for (const auto& [name, versions] : overridden)
@@ -2405,20 +2397,14 @@ void TypeChecker2::checkTraitArguments(AstStatClass* stat)
             visit(arg, ValueContext::RValue);
 
         std::optional<TypeFun> traitFun = scope->lookupTraitRef(ref);
-        const ExternType* traitType = traitFun ? get<ExternType>(follow(traitFun->type)) : nullptr;
-
-        // a generic trait's parameter types mention its own generics (see ConstraintGenerator::checkTraitArguments)
-        bool isGeneric = traitFun && (!traitFun->typeParams.empty() || !traitFun->typePackParams.empty());
-        if (!traitType || !traitType->traitInfo || isGeneric)
+        if (!traitFun)
             continue;
 
-        const std::vector<ExternType::TraitInfo::Parameter>& params = traitType->traitInfo->parameters;
-
-        for (size_t i = 0; i < ref.args.size && i < params.size(); ++i)
+        std::vector<std::optional<TypeId>> expectedTypes = traitArgumentTypes(*traitFun, ref);
+        for (size_t i = 0; i < ref.args.size; ++i)
         {
-            auto field = traitType->props().find(params[i].name);
-            if (field != traitType->props().end() && field->second.readTy)
-                testIsSubtype(lookupType(ref.args.data[i]), *field->second.readTy, ref.args.data[i]->location);
+            if (const std::optional<TypeId>& expected = expectedTypes[i])
+                testIsSubtype(lookupType(ref.args.data[i]), *expected, ref.args.data[i]->location);
         }
     }
 }
