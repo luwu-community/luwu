@@ -1,0 +1,323 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Symbols (rfcs/symbols.md)
+print("testing symbols")
+
+symbol Wins(count: number) end
+symbol Losses(count: number) end
+symbol Continue
+symbol Cats, Dogs
+
+-- Equality: the same declaration and raw-equal payloads
+const w = Wins(40)
+assert(w == Wins(40))
+assert(w ~= Losses(40))
+assert(w ~= 40)
+assert(Wins(nil) == Wins(nil))
+assert(Continue == Continue)
+assert(Cats ~= Dogs)
+assert(Wins(0) == Wins(-0))
+
+-- The field reads the payload
+assert(w.count == 40)
+
+-- Symbols are truthy, and type and typeof say "symbol"
+assert(Continue)
+assert(type(w) == "symbol")
+assert(typeof(w) == "symbol")
+assert(type(Wins) == "class")
+assert(type(Continue) == "symbol")
+
+-- tostring shows the constructor call
+assert(tostring(w) == "Wins(40)")
+assert(tostring(Wins("x")) == 'Wins("x")')
+assert(tostring(Continue) == "Continue")
+assert(tostring(Losses(Wins(1))) == "Losses(Wins(1))")
+
+-- Table keys hash by the same rule as equality
+const t = {}
+t[Wins(1)] = "one"
+t[Continue] = "continue"
+assert(t[Wins(1)] == "one")
+assert(t[Losses(1)] == nil)
+assert(t[Continue] == "continue")
+
+-- A symbol whose payload is NaN never equals itself, so it can't be a key, nested or in an OrderedMap
+const nan_keyed = {}
+assert(not pcall(function()
+    nan_keyed[Wins(0 / 0)] = 1
+    return true
+end))
+assert(not pcall(function()
+    nan_keyed[Wins(Losses(vector.create(0 / 0, 0, 0)))] = 1
+    return true
+end))
+assert(next(nan_keyed) == nil)
+const nan_map = collections.OrderedMap()
+assert(not pcall(function()
+    nan_map:set(Wins(0 / 0), 1)
+    return true
+end))
+assert(#nan_map == 0)
+const nan_entries = collections.Vec()
+nan_entries:push(Wins(0 / 0))
+nan_entries:push(Wins(0 / 0))
+nan_entries:push(Wins(1))
+nan_entries:push(Wins(1))
+nan_entries:dedupe()
+assert(#nan_entries == 3)
+
+-- A Vec or VecDeque takes the symbols of one declaration, whether or not their payloads are GC objects
+symbol Tick(n: unknown) end
+const ticks = collections.Vec()
+ticks:push(Tick(1))
+ticks:push(Tick({}))
+ticks:push(Tick(nil))
+assert(#ticks == 3)
+assert(ticks.type == Tick)
+const _, mixed = pcall(function()
+    ticks:push(Wins(1))
+    return true
+end)
+assert(string.find(tostring(mixed), "expected 'value' to be a 'Tick' symbol, but got a 'Wins' symbol", 1, true))
+
+const queued = collections.VecDeque()
+queued:pushback(Continue)
+queued:pushback(Continue)
+assert(queued.type == Continue)
+assert(not pcall(function()
+    queued:pushback(Cats)
+    return true
+end))
+
+const of_ticks = collections.Vec.of(Tick)
+of_ticks:push(Tick("x"))
+of_ticks:push(Tick(2))
+assert(#of_ticks == 2)
+assert(not pcall(function()
+    of_ticks:push(Wins(1))
+    return true
+end))
+
+-- Sorting with a comparator checks the container kept its entries, and a symbol with a NaN payload is still the same
+-- entry
+const nan_ticks = collections.Vec()
+nan_ticks:push(Tick(0 / 0))
+nan_ticks:push(Tick(1))
+nan_ticks:push(Tick(Wins(0 / 0)))
+nan_ticks:sort(function(a, b)
+    return false
+end)
+assert(#nan_ticks == 3)
+assert(nan_ticks:get(2) == Tick(1))
+
+-- A symbol keeps a GC payload alive, and payloads that need boxing compare by value
+const held = Wins({ value = "kept" })
+collectgarbage()
+assert(held.count.value == "kept")
+assert(Wins(vector.create(1, 2, 3)) == Wins(vector.create(1, 2, 3)))
+assert(Wins(Continue) == Wins(Continue))
+
+-- Errors
+assert(not pcall(function()
+    return Continue()
+end))
+assert(not pcall(function()
+    return w.wins
+end))
+
+-- Hoisted like classes: a function declared first can use them
+local function make(n: number)
+    return Later(n)
+end
+symbol Later(n: number) end
+assert(make(2) == Later(2))
+
+-- Symbol classes: methods and metamethods with the payload as the field
+symbol Meters(value: number)
+    function add(self, other: Meters): Meters
+        return Meters(self.value + other.value)
+    end
+
+    function __add(a: Meters, b: Meters): Meters
+        return Meters(a.value + b.value)
+    end
+
+    function __lt(a: Meters, b: Meters): boolean
+        return a.value < b.value
+    end
+
+    function __tostring(self): string
+        return `{self.value}m`
+    end
+end
+
+const m = Meters(3)
+assert(m == Meters(3))
+assert(m.value == 3)
+assert(type(m) == "symbol")
+assert(type(Meters) == "class")
+assert(m:add(Meters(4)) == Meters(7))
+assert(m + Meters(10) == Meters(13))
+assert(m < Meters(4))
+assert(tostring(m) == "3m")
+const lengths = { [Meters(1)] = "one" }
+assert(lengths[Meters(1)] == "one")
+assert(not pcall(function()
+    return m.nope
+end))
+
+-- A private primary constructor with static functions as the public constructors
+symbol Color private (
+    public bits: number
+)
+    public static function grey(v: number): Color
+        return Color(v)
+    end
+
+    public function double(self): Color
+        return Color(self.bits * 2)
+    end
+end
+
+assert(Color.grey(4):double().bits == 8)
+assert(not pcall(function()
+    return Color(5)
+end))
+
+-- `tostring` shows a private field only to its class's code
+symbol PinCode(
+    private digits: number
+)
+    public static function make(digits: number): PinCode
+        return PinCode(digits)
+    end
+
+    public function show(self): string
+        return tostring(self)
+    end
+end
+
+const pin = PinCode.make(1234)
+assert(tostring(pin) == "PinCode(<private>)")
+assert(`{pin}` == "PinCode(<private>)")
+assert(tostring(Losses(pin)) == "Losses(PinCode(<private>))")
+assert(pin:show() == "PinCode(1234)")
+
+-- A symbol class without a field has one value
+symbol Pending()
+    function describe(self): string
+        return "pending"
+    end
+end
+
+assert(Pending() == Pending())
+assert(Pending():describe() == "pending")
+
+-- The class library: a symbol's type is its symbol class, and a bodyless symbol is its own type
+assert(class.isinstance(m, Meters))
+assert(not class.isinstance(m, Color))
+assert(class.isinstance(Wins(1), Wins))
+assert(not class.isinstance(Losses(1), Wins))
+assert(class.isinstance(Continue, Continue))
+assert(class.of(m) == Meters)
+assert(class.of(Wins(1)) == Wins)
+assert(class.of(Continue) == Continue)
+
+local function isMeters(value: unknown): boolean
+    return class.isinstance(value, Meters)
+end
+
+local function isWins(value: unknown): boolean
+    return class.isinstance(value, Wins)
+end
+
+for _ = 1, 3 do
+    assert(isMeters(Meters(1)) and not isMeters(Wins(1)) and not isMeters({}))
+    assert(isWins(Wins(1)) and not isWins(Continue) and not isWins(Meters(1)))
+end
+
+-- `__init` fills in the field, and the value is the symbol holding it
+symbol Celsius()
+    value: number
+
+    function __init(self, degrees: number)
+        self.value = math.floor(degrees * 10) / 10
+    end
+end
+
+assert(Celsius(21.47) == Celsius(21.4))
+assert(Celsius(21.47).value == 21.4)
+assert(type(Celsius(1)) == "symbol")
+local ok, built = pcall(Celsius, 5)
+assert(ok and built == Celsius(5))
+
+-- Traits that add nothing to each value: functions, statics and what's expected
+trait Describe
+    expect function name(self): string
+
+    function describe(self): string
+        return `this is {self:name()}`
+    end
+
+    static kind = "describable"
+end
+
+symbol Feet(value: number) implements Describe
+    function name(self): string
+        return `{self.value} feet`
+    end
+end
+
+assert(Feet(3):describe() == "this is 3 feet")
+assert(Feet.kind == "describable")
+assert(class.implements(Feet(3), Describe))
+assert(Feet(3) == Feet(3))
+assert(Describe.describe(Feet(3)) == "this is 3 feet")
+assert(not pcall(Describe.describe, Celsius(1)))
+
+-- A trait that adds a field to each value can't be implemented: the class statement raises
+const tagged = loadstring([[
+trait Tagged
+    tag: string = "x"
+end
+
+symbol Bad(v: number) implements Tagged
+end
+]])
+const implemented, message = pcall(tagged)
+assert(not implemented and string.find(message, "can't implement 'Tagged': its field 'tag'", 1, true))
+
+-- Symbols declared in a class body are members of the class value
+class Status
+    symbol Start(date: number) end
+    symbol InProgress
+    symbol Finish(date: number)
+        function took(self, start: number): number
+            return self.date - start
+        end
+    end
+    symbol Paused, Cancelled
+end
+
+assert(Status.InProgress == Status.InProgress)
+assert(Status.Start(1) == Status.Start(1) and Status.Start(1) ~= Status.Finish(1))
+assert(Status.Start(1).date == 1)
+assert(Status.Finish(10):took(4) == 6)
+assert(Status.Paused ~= Status.Cancelled)
+assert(tostring(Status.InProgress) == "InProgress")
+assert(class.parent(Status.Start) == Status)
+
+-- A chain of symbols as deep as a list compares, hashes and prints without overflowing the C stack
+symbol Nest(inner: unknown) end
+local deep_a: unknown, deep_b: unknown = 1, 1
+for _ = 1, 300000 do
+    deep_a = Nest(deep_a)
+    deep_b = Nest(deep_b)
+end
+assert(deep_a == deep_b)
+assert(deep_a ~= Nest(deep_b))
+const deep_keys = { [deep_a] = true }
+assert(deep_keys[deep_b])
+assert(not pcall(tostring, deep_a))
+
+return "OK"
