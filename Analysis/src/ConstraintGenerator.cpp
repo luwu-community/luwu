@@ -4334,6 +4334,25 @@ std::optional<size_t> pushedValueIndex(const AstExprCall* call, const AstLocal* 
     return index;
 }
 
+// The locals with a constructor in `pending` that a statement reads or writes, listed once per read or write
+struct PendingLocalFinder : AstVisitor
+{
+    const DenseHashMap<const AstLocal*, AstExprCall*>& pending;
+    std::vector<const AstLocal*> found;
+
+    explicit PendingLocalFinder(const DenseHashMap<const AstLocal*, AstExprCall*>& pending)
+        : pending(pending)
+    {
+    }
+
+    bool visit(AstExprLocal* expr) override
+    {
+        if (AstExprCall* const* constructor = pending.find(expr->local); constructor && *constructor)
+            found.push_back(expr->local);
+        return false;
+    }
+};
+
 } // namespace
 
 // Luwu collections: finds each `local x = C()` in `block`, without arguments or an annotation, whose next use is a push.
@@ -4341,9 +4360,40 @@ std::optional<size_t> pushedValueIndex(const AstExprCall* call, const AstLocal* 
 // when `C` turns out to be Vec or VecDeque.
 void ConstraintGenerator::findFirstPushes(AstStatBlock* block)
 {
-    for (size_t i = 0; i < block->body.size; i++)
+    // Each candidate with its constructor call, until a statement uses the candidate and sets its constructor to null.
+    // One walk over each statement finds every candidate it uses.
+    DenseHashMap<const AstLocal*, AstExprCall*> pending{nullptr};
+    size_t open = 0;
+
+    for (AstStat* stat : block->body)
     {
-        const AstStatLocal* declaration = block->body.data[i]->as<AstStatLocal>();
+        if (open > 0)
+        {
+            PendingLocalFinder finder{pending};
+            stat->visit(&finder);
+
+            const AstStatExpr* statement = stat->as<AstStatExpr>();
+            AstExprCall* push = statement ? statement->expr->as<AstExprCall>() : nullptr;
+
+            for (const AstLocal* container : finder.found)
+            {
+                // A candidate used twice in the statement is listed twice
+                AstExprCall*& constructor = pending[container];
+                if (!constructor)
+                    continue;
+
+                if (std::optional<size_t> valueIndex = push ? pushedValueIndex(push, container) : std::nullopt)
+                {
+                    TypeId elementType = arena->addType(BlockedType{});
+                    firstPushElementTypes[constructor] = elementType;
+                    firstPushes[push] = FirstPush{elementType, *valueIndex};
+                }
+                constructor = nullptr;
+                open--;
+            }
+        }
+
+        const AstStatLocal* declaration = stat->as<AstStatLocal>();
         bool oneValue = declaration && declaration->vars.size == 1 && declaration->values.size == 1;
         if (!oneValue || declaration->vars.data[0]->annotation)
             continue;
@@ -4353,23 +4403,8 @@ void ConstraintGenerator::findFirstPushes(AstStatBlock* block)
         if (!empty || constructor->func->is<AstExprInstantiate>())
             continue;
 
-        AstLocal* container = declaration->vars.data[0];
-        for (size_t j = i + 1; j < block->body.size; j++)
-        {
-            AstStat* stat = block->body.data[j];
-            if (!mentionsLocal(stat, container))
-                continue;
-
-            const AstStatExpr* statement = stat->as<AstStatExpr>();
-            AstExprCall* push = statement ? statement->expr->as<AstExprCall>() : nullptr;
-            if (std::optional<size_t> valueIndex = push ? pushedValueIndex(push, container) : std::nullopt)
-            {
-                TypeId elementType = arena->addType(BlockedType{});
-                firstPushElementTypes[constructor] = elementType;
-                firstPushes[push] = FirstPush{elementType, *valueIndex};
-            }
-            break;
-        }
+        pending[declaration->vars.data[0]] = constructor;
+        open++;
     }
 }
 

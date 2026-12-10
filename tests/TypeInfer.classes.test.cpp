@@ -8399,6 +8399,45 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_empty_constructors_take_their_el
     );
 }
 
+// Luwu collections: several empty constructors declared before any of them is used. Each one's first use decides,
+// whichever order the uses come in.
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_first_pushes_of_interleaved_empty_constructors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local names = collections.Vec()
+        local flags = collections.Vec()
+        local inner = collections.Vec()
+        local captured = collections.Vec()
+        local function show()
+            print(captured)
+        end
+        local nested = collections.Vec()
+        flags:push(true)
+        nested:push(inner)
+        names:push("Ada")
+        captured:push(1)
+        inner:push(2)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("names")), "Vec<string>");
+    CHECK_EQ(toString(requireType("flags")), "Vec<boolean>");
+    CHECK_EQ(toString(requireType("captured")), "Vec<unknown>");
+    CHECK_EQ(toString(requireType("inner")), "Vec<unknown>");
+    CHECK_EQ(toString(requireType("nested")), "Vec<Vec<unknown>>");
+}
+
 // Luwu collections: Vec and VecDeque fix their element type to their first value's at runtime, so constructor arguments
 // of another runtime type are reported where they're passed. Bundles of different sizes have different classes.
 TEST_CASE_FIXTURE(BuiltinsFixture, "collections_constructors_report_values_of_another_type")
