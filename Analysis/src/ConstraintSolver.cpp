@@ -310,8 +310,25 @@ struct InstantiationQueuer : IterativeTypeVisitor
     {
     }
 
+    // Luwu: skip types that another module's solver made. That module finished solving, and this solver can't expand
+    // or reduce its types. Upstream walks them on every call. On large imported types that walk dominated solving.
+    // Persistent types are still walked: global definitions (the type function `types` library among them) hold
+    // aliases that are expanded where they're used.
+    bool isLocal(TypeId ty) const
+    {
+        return ty->owningArena == solver->arena || ty->persistent;
+    }
+
+    bool visit(TypeId ty) override
+    {
+        return isLocal(ty);
+    }
+
     bool visit(TypeId ty, const PendingExpansionType& petv) override
     {
+        if (!isLocal(ty))
+            return false;
+
         if (FFlag::LuwuGenericNominals)
             solver->queueExpansion(ty, scope, location);
         else
@@ -321,6 +338,9 @@ struct InstantiationQueuer : IterativeTypeVisitor
 
     bool visit(TypeId ty, const TypeFunctionInstanceType&) override
     {
+        if (!isLocal(ty))
+            return false;
+
         if (!solver->typeFunctionsToFinalize.contains(ty))
             solver->typeFunctionsToFinalize[ty] = solver->pushConstraint(scope, location, ReduceConstraint{ty});
         return true;
@@ -331,7 +351,7 @@ struct InstantiationQueuer : IterativeTypeVisitor
         // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): an instantiation is walked through its type arguments, where a pending alias
         // reference can be. A class's template is not: its own references were queued when it was declared.
         if (FFlag::LuwuGenericNominals && etv.genericTemplate && etv.hasUnresolvedGenerics)
-            return true;
+            return isLocal(ty);
 
         return false;
     }
@@ -857,7 +877,7 @@ void ConstraintSolver::initFreeTypeTracking()
         unsolvedConstraints.emplace_back(c);
         NotNull<const Constraint> borrow{c.get()};
 
-        auto [types, typePacks] = c->getMaybeMutatedTypes();
+        auto [types, typePacks] = c->getMaybeMutatedTypes(arena);
 
         for (auto ty : types)
         {
@@ -4829,6 +4849,10 @@ bool ConstraintSolver::isBlocked(TypeId ty) const
 
     if (auto tfit = get<TypeFunctionInstanceType>(ty))
     {
+        // Luwu: an instance another module's solver made never blocks anything. Nothing in this module can reduce it or
+        // change its state.
+        if (ty->owningArena != arena && !ty->persistent)
+            return false;
         if (tfit->state != TypeFunctionInstanceState::Unsolved)
             return false;
         return uninhabitedTypeFunctions.contains(ty) == false;
@@ -4842,7 +4866,7 @@ bool ConstraintSolver::isBlocked(TypePackId tp) const
     tp = follow(tp);
 
     if (get<TypeFunctionInstanceTypePack>(tp))
-        return uninhabitedTypeFunctions.contains(tp) == false;
+        return (tp->owningArena == arena || tp->persistent) && uninhabitedTypeFunctions.contains(tp) == false;
 
     return nullptr != get<BlockedTypePack>(tp);
 }

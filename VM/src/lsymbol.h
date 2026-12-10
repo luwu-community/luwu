@@ -64,8 +64,10 @@ LUAI_FUNC void luaY_index(lua_State* L, const TValue* sym, const TValue* key, St
 LUAI_FUNC bool luaY_istype(global_State* g, const TValue* type);
 // `class.isinstance(value, type)` for a symbol `type` (luaY_istype). A bodyless symbol matches itself.
 LUAI_FUNC bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type);
-// `class.of(sym)`: pushes the symbol class, the bodyless symbol itself, or nil for a symbol an embedder declared with a
-// field and no class (lua_newsymboltype)
+// Writes the value naming declaration `id` to `out`: its symbol class, the bodyless symbol itself, or nil for a symbol an
+// embedder declared with a field and no class (lua_newsymboltype)
+LUAI_FUNC void luaY_declaration(lua_State* L, int id, TValue* out);
+// `class.of(sym)`: pushes the declaration of `sym` (luaY_declaration)
 LUAI_FUNC void luaY_pushdeclaration(lua_State* L, const TValue* sym);
 
 // `sym[key] = value`, which always raises: the field is const, and a symbol class's other members are read-only

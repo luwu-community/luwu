@@ -262,21 +262,26 @@ bool luaY_isinstance(global_State* g, const TValue* value, const TValue* type)
     return symbolid(type) == symbolid(value);
 }
 
-void luaY_pushdeclaration(lua_State* L, const TValue* sym)
+void luaY_declaration(lua_State* L, int id, TValue* out)
 {
-    const LuwuSymbolInfo* info = luaY_info(L->global, symbolid(sym));
+    const LuwuSymbolInfo* info = luaY_info(L->global, id);
     if (info->lclass)
     {
-        setclassvalue(L, L->top, info->lclass);
+        setclassvalue(L, out, info->lclass);
     }
     else if (!info->field)
     {
-        luaY_setsymbol(L, L->top, symbolid(sym), NULL);
+        luaY_setsymbol(L, out, id, NULL);
     }
     else
     {
-        setnilvalue(L->top);
+        setnilvalue(out);
     }
+}
+
+void luaY_pushdeclaration(lua_State* L, const TValue* sym)
+{
+    luaY_declaration(L, symbolid(sym), L->top);
     L->top++;
 }
 

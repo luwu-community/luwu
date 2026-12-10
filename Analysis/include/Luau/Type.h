@@ -1109,7 +1109,7 @@ struct PendingExpansionType
     // in `type Nums = Vec<number>`. An instantiation of a generic class it expands to prints as the alias's name.
     std::optional<std::string> aliasName;
 
-    static size_t nextIndex;
+    static std::atomic<size_t> nextIndex;
 };
 
 // Anything!  All static checking is off.

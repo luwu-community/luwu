@@ -428,8 +428,12 @@ struct Constraint
     /**
      * Return the types and type packs that may be mutated by this constraint.
      * Currently we do not do anything with type packs.
+     *
+     * Only types in [currentArena] are walked. Builtins and other modules'
+     * types are in other arenas, and this module's constraints never mutate
+     * them. Upstream 0.740 does the same in getMaybeMutatedTypesIn.
      */
-    std::pair<TypeIds, TypePackIds> getMaybeMutatedTypes() const;
+    std::pair<TypeIds, TypePackIds> getMaybeMutatedTypes(const TypeArena* currentArena) const;
 };
 
 using ConstraintPtr = std::unique_ptr<Constraint>;
@@ -456,11 +460,15 @@ const T* get(const Constraint& c)
 
 struct ReferenceCountInitializer : TypeOnceVisitor
 {
+    // Types owned by another arena are skipped. Every type is walked when this is null.
+    const TypeArena* currentArena;
     NotNull<TypeIds> mutatedTypes;
     TypePackIds* mutatedTypePacks;
     bool traverseIntoTypeFunctions = true;
 
-    explicit ReferenceCountInitializer(NotNull<TypeIds> mutatedTypes, NotNull<TypePackIds> mutatedTypePacks);
+    ReferenceCountInitializer(const TypeArena* currentArena, NotNull<TypeIds> mutatedTypes, NotNull<TypePackIds> mutatedTypePacks);
+
+    bool visit(TypeId ty) override;
 
     bool visit(TypeId ty, const FreeType&) override;
 

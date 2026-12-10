@@ -579,6 +579,9 @@ static void traverseobject(global_State* g, LuauObject* object)
 
     if (storage->elementclass)
         markobject(g, storage->elementclass);
+    // Luwu Symbols (rfcs/symbols.md): an empty container still needs its element type's declaration
+    if (storage->elementtag == LUAR_STORAGE_SYMBOL)
+        marksymbolid(g, storage->elementsymbol);
 
     uint32_t first = storage->count < storage->capacity - storage->head ? storage->count : storage->capacity - storage->head;
     if (storage->slotshift == LUAR_SLOT_TVALUE)

@@ -96,4 +96,25 @@ for n, tick in sink do
 end
 assert(sunk == 400)
 
+-- An empty Vec still holds its element type's declaration, so the id isn't reused for another
+const function empty_vec_of_done()
+    const _, Done = declare()
+    const v = collections.Vec()
+    v:push(Done)
+    v:pop()
+    return v
+end
+const empty_dones = empty_vec_of_done()
+for i = 1, 500 do
+    const _, Done = declare()
+    assert(not pcall(function()
+        empty_dones:push(Done)
+        return true
+    end))
+    if i % 100 == 0 then
+        collectgarbage()
+    end
+end
+assert(tostring(empty_dones.type) == "Done")
+
 return "OK"
