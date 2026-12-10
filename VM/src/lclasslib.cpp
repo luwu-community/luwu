@@ -563,6 +563,10 @@ static void pushfieldlist(lua_State* L, LuauClass* cls, const LuauObject* object
 
     auto add = [&](uint32_t offset)
     {
+        // Luwu Traits (rfcs/classes/traits.md): a trait's per-object scoped field has no name, and is no field of the class
+        if (!cls->offsettomember[offset])
+            return;
+
         if ((cls->memberflags[offset] & LBC_CLASSMEMBER_PRIVATE) && !withprivate)
             return;
 

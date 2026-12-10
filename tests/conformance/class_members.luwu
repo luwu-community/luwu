@@ -148,4 +148,17 @@ expectfail("member of an opaque object", "can't read the members of class 'Seale
 expectfail("fields of an opaque class", "can't list the fields of class 'Sealed': it's opaque", class.fields, Sealed)
 expectfail("fields of an opaque object", "can't list the fields of class 'Sealed': it's opaque", class.fields, Sealed())
 
+-- Luwu Traits (rfcs/classes/traits.md): a trait's scoped field takes an unnamed object slot, which isn't a field
+trait Counted
+    scoped count = 0
+end
+
+class Tally implements Counted
+    public label = "tally"
+end
+
+assert(#class.fields(Tally) == 1 and class.fields(Tally)[1].name == "label")
+assert(#class.fields(Tally()) == 1 and tostring(class.fields(Tally())[1]) == 'public label = "tally"')
+collectgarbage()
+
 return "OK"
