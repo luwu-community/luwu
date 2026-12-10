@@ -7187,6 +7187,37 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_scoped_functions_and_qualified_implemen
     CHECK_EQ(result.errors[2].location.begin.line, 29);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait's error about a class's member goes on the member, not on a qualified
+// implementation of another trait's scoped function with the same name
+TEST_CASE_FIXTURE(ClassesFixture, "trait_errors_skip_qualified_functions_of_the_same_name")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+trait Json
+    scoped function label(self): string
+        return "json"
+    end
+end
+
+trait Labeled
+    const label = "x"
+end
+
+class Box implements Labeled, Json
+    function Json.label(self): string
+        return "box"
+    end
+    label = "y"
+end
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    // on the `implements` entry and on the field
+    CHECK_EQ(Location{{11, 21}, {11, 28}}, result.errors[0].location);
+    CHECK_EQ(Location{{15, 4}, {15, 9}}, result.errors[1].location);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a scoped member that shares its name with an unscoped one is only read qualified
 TEST_CASE_FIXTURE(ClassesFixture, "scoped_members_share_names_with_unscoped_ones")
 {

@@ -808,7 +808,7 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
         {
             if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && name == prop->name.value && !prop->qualifiedTrait)
                 return prop->nameLocation;
-            if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && name == method->functionName.value)
+            if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && name == method->functionName.value && !method->qualifiedTrait)
                 return method->nameLocation;
         }
 
