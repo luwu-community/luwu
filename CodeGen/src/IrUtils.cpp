@@ -363,6 +363,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::CHECK_NODE_NO_NEXT:
     case IrCmd::CHECK_NODE_VALUE:
     case IrCmd::CHECK_OBJECT_CLASS:
+    case IrCmd::CHECK_SYMBOL_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::STORE_STORAGE_INT:
@@ -534,6 +535,16 @@ bool isGCO(uint8_t tag)
 
     // mirrors iscollectable(o) from VM/lobject.h
     return tag >= LUA_TSTRING;
+}
+
+bool needsBarrier(uint8_t tag)
+{
+    return isGCO(tag) || tag == LUA_TSYMBOL;
+}
+
+bool maybeSymbol(int tag)
+{
+    return tag == -1 || tag == LUA_TSYMBOL || tag == LUA_TGCSYMBOL;
 }
 
 bool isUserdataBytecodeType(uint8_t ty)

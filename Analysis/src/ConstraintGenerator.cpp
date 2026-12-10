@@ -2722,7 +2722,9 @@ void ConstraintGenerator::prototypeClass(
         LUAU_ASSERT(bt);
         LUAU_ASSERT(bt->getOwner() == nullptr);
 
-        emplaceType<BoundType>(asMutable(theTy), externTy);
+        // Luwu Symbols (rfcs/symbols.md): `symbol Continue` names its one value, not a class
+        bool namesValue = classDecl->symbolKind == AstSymbolKind::Bodyless;
+        emplaceType<BoundType>(asMutable(theTy), namesValue ? classInstanceTy : externTy);
     }
 
     // A class in a definition file is a global type, like everything else declared there.
