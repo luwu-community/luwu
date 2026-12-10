@@ -278,9 +278,7 @@ void TraitResolver::linkTraitNeeds(
             const ExternType::TraitInfo& neededInfo = *neededType->traitInfo;
             for (const auto& [name, optional] : neededInfo.expectations)
             {
-                auto target = neededInfo.expectTargets.find(name);
-                bool ownExpectation = neededInfo.traitOnly.count(name) && !neededInfo.forTraitsExpectations.count(name) &&
-                                      target != neededInfo.expectTargets.end() && target->second == ExternType::TraitInfo::Provider::Trait;
+                bool ownExpectation = neededInfo.expectedOf(name) == ExternType::TraitInfo::ExpectedOf::OwnOfTrait;
                 if (!ownExpectation || definesOwnMember(trait, name))
                     continue;
 
@@ -1093,15 +1091,16 @@ std::map<Name, TypeId> TraitResolver::implementTraits(const ScopePtr& scope, Ast
 
         for (const auto& [name, optional] : traitType->traitInfo->expectations)
         {
-            // `expect trait to implement own`: the traits needing it define the member, not the class
-            if (traitType->traitInfo->traitOnly.count(name))
+            using ExpectedOf = ExternType::TraitInfo::ExpectedOf;
+            ExpectedOf expectedOf = traitType->traitInfo->expectedOf(name);
+
+            // TypeChecker2 checks an `own` expectation, a member of the class's or a trait's value (checkTraitFieldExpectations)
+            bool onObjects = expectedOf == ExpectedOf::ClassOrTrait || expectedOf == ExpectedOf::Class || expectedOf == ExpectedOf::Trait;
+            if (!onObjects)
                 continue;
 
             // `expect trait to implement`: only a trait that needs this one may provide the member
-            auto target = traitType->traitInfo->expectTargets.find(name);
-            bool onlyTraitsProvide = target != traitType->traitInfo->expectTargets.end() &&
-                                     target->second == ExternType::TraitInfo::Provider::Trait;
-            if (onlyTraitsProvide && (own.count(name) || ownStatics.count(name)))
+            if (expectedOf == ExpectedOf::Trait && (own.count(name) || ownStatics.count(name)))
             {
                 reportOnMember(
                     name,

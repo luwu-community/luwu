@@ -2110,17 +2110,13 @@ void TypeChecker2::checkTraitFieldExpectations(AstStatClass* stat, const AstClas
         for (const auto& [name, optional] : traitType->traitInfo->expectations)
         {
             // Luwu Traits (rfcs/classes/traits.md): `expect own`, a member whoever implements the trait defines as its own. A
-            // trait needing this one may define it instead of the class, unless the expectation is the class's alone.
-            bool ownExpectation = traitType->traitInfo->traitOnly.count(name) > 0;
-            // one only needing traits get is for the traits the class implements to have (checkForwardedExpectations)
-            if (ownExpectation && traitType->traitInfo->forTraitsExpectations.count(name))
+            // trait needing this one may define it instead of the class, unless the expectation is the class's alone. One
+            // only needing traits get is for the traits the class implements to have (checkForwardedExpectations).
+            using ExpectedOf = ExternType::TraitInfo::ExpectedOf;
+            ExpectedOf expectedOf = traitType->traitInfo->expectedOf(name);
+            if (expectedOf == ExpectedOf::ForTraits || expectedOf == ExpectedOf::OwnOfTrait)
                 continue;
-            auto target = traitType->traitInfo->expectTargets.find(name);
-            bool hasTarget = target != traitType->traitInfo->expectTargets.end();
-            if (ownExpectation && hasTarget && target->second == ExternType::TraitInfo::Provider::Trait)
-                continue;
-            bool classMustDefine = hasTarget && target->second == ExternType::TraitInfo::Provider::Class;
-            if (ownExpectation && !classMustDefine && traitDefinesOwnMember(classType, traitType, name))
+            if (expectedOf == ExpectedOf::OwnOfClassOrTrait && traitDefinesOwnMember(classType, traitType, name))
                 continue;
 
             // A static member is on the class value only: objects don't read it

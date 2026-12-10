@@ -804,6 +804,25 @@ struct ExternType
             Trait,
         };
         std::map<Name, Provider> expectTargets;
+        // Who has to define an expected member, from its placement and `expectTargets`
+        enum class ExpectedOf
+        {
+            // an implementing class, or a trait between it and this one: `expect`
+            ClassOrTrait,
+            // an implementing class: `expect class to implement`
+            Class,
+            // a trait needing this one: `expect trait to implement`
+            Trait,
+            // an implementing class, or a trait it implements, as its value's member: `expect own`
+            OwnOfClassOrTrait,
+            // an implementing class, as its value's member: `expect class to implement own`
+            OwnOfClass,
+            // each trait needing this one, as its value's member: `expect trait to implement own`
+            OwnOfTrait,
+            // each trait needing this one, from a trait between them: `expect inherit(traits)`
+            ForTraits,
+        };
+        ExpectedOf expectedOf(const Name& name) const;
         // The members `props` has from the traits this one needs (directly or not): every implementing class implements
         // those too, so a trait-typed value has their members. They stay those traits' members everywhere else.
         std::set<Name> fromNeeds;
