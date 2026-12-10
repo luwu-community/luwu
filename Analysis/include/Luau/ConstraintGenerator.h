@@ -554,6 +554,26 @@ private:
         std::optional<Location> originalName = {}
     );
 
+    // Luwu Traits (rfcs/classes/traits.md): a class's or trait's function signature. When `overrides` is set, the function
+    // takes what it leaves unannotated from `expectedType`, the function it overrides.
+    FunctionSignature checkMemberSignature(
+        const ScopePtr& scope,
+        ClassDeclRecord* record,
+        AstExprFunction* fn,
+        std::optional<TypeId> expectedType,
+        bool overrides
+    );
+    // Luwu Classes (rfcs/classes): adds `generalization` of the function `fn`, after the constraints its body added between
+    // `bodyStart` and `bodyEnd`, and makes it the owner of the blocked type it generalizes into
+    NotNull<Constraint> addGeneralization(
+        const ScopePtr& scope,
+        AstExprFunction* fn,
+        const FunctionSignature& sig,
+        GeneralizationConstraint generalization,
+        Checkpoint bodyStart,
+        Checkpoint bodyEnd
+    );
+
     /**
      * Checks the body of a function expression.
      * @param scope the interior scope of the body of the function.

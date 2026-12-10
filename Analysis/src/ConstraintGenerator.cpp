@@ -2201,11 +2201,7 @@ void ConstraintGenerator::checkQualifiedImplementation(
 
     // an unannotated implementation takes its types from the trait's function, like an override
     bool overrides = expected && hasUnannotatedSignature(method.function);
-    FunctionSignature sig;
-    {
-        ScopedMemberValue<bool> override{checkingOverride, overrides};
-        sig = checkFunctionSignature(scope, record, method.function, overrides ? expected : std::nullopt, method.function->location);
-    }
+    FunctionSignature sig = checkMemberSignature(scope, record, method.function, overrides ? expected : std::nullopt, overrides);
 
     Checkpoint start = checkpoint(this);
     if (!declared)
@@ -2213,14 +2209,39 @@ void ConstraintGenerator::checkQualifiedImplementation(
     Checkpoint end = checkpoint(this);
 
     TypeId functionType = arena->addType(BlockedType{});
-    NotNull<Scope> constraintScope{sig.signatureScope ? sig.signatureScope.get() : sig.bodyScope.get()};
-    std::unique_ptr<Constraint> c =
-        std::make_unique<Constraint>(constraintScope, method.function->location, GeneralizationConstraint{functionType, sig.signature});
-    addAllAsDependenciesAndChainReturns(start, end, this, NotNull{c.get()});
-
-    NotNull<Constraint> generalization = addConstraint(scope, std::move(c));
-    getMutable<BlockedType>(functionType)->setOwner(generalization);
+    addGeneralization(scope, method.function, sig, GeneralizationConstraint{functionType, sig.signature}, start, end);
     module->astTypes[method.function] = functionType;
+}
+
+ConstraintGenerator::FunctionSignature ConstraintGenerator::checkMemberSignature(
+    const ScopePtr& scope,
+    ClassDeclRecord* record,
+    AstExprFunction* fn,
+    std::optional<TypeId> expectedType,
+    bool overrides
+)
+{
+    ScopedMemberValue<bool> override{checkingOverride, overrides};
+    return checkFunctionSignature(scope, record, fn, expectedType, fn->location);
+}
+
+NotNull<Constraint> ConstraintGenerator::addGeneralization(
+    const ScopePtr& scope,
+    AstExprFunction* fn,
+    const FunctionSignature& sig,
+    GeneralizationConstraint generalization,
+    Checkpoint bodyStart,
+    Checkpoint bodyEnd
+)
+{
+    TypeId generalizedType = generalization.generalizedType;
+    NotNull<Scope> constraintScope{sig.signatureScope ? sig.signatureScope.get() : sig.bodyScope.get()};
+    std::unique_ptr<Constraint> c = std::make_unique<Constraint>(constraintScope, fn->location, std::move(generalization));
+    addAllAsDependenciesAndChainReturns(bodyStart, bodyEnd, this, NotNull{c.get()});
+
+    NotNull<Constraint> added = addConstraint(scope, std::move(c));
+    getMutable<BlockedType>(generalizedType)->setOwner(added);
+    return added;
 }
 
 void ConstraintGenerator::checkTraitArguments(const ScopePtr& initializerScope, AstStatClass* cls)
@@ -4173,11 +4194,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         overrides = expectedType.has_value();
                     }
 
-                    FunctionSignature sig;
-                    {
-                        ScopedMemberValue<bool> override{checkingOverride, overrides};
-                        sig = checkFunctionSignature(bodyScope, classDeclRecord, method.function, expectedType, method.function->location);
-                    }
+                    FunctionSignature sig = checkMemberSignature(bodyScope, classDeclRecord, method.function, expectedType, overrides);
 
                     if (statClass->isTrait)
                         traitFunctionSignatures[follow(classDeclRecord->ty)][method.functionName.value] = sig.signature;
@@ -4239,27 +4256,19 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         }
                     }
 
-                    NotNull<Scope> constraintScope{sig.signatureScope ? sig.signatureScope.get() : sig.bodyScope.get()};
-                    std::unique_ptr<Constraint> c = std::make_unique<Constraint>(
-                        constraintScope, method.function->location, GeneralizationConstraint{functionType, sig.signature}
-                    );
-
-                    propagateDeprecatedAttributeToConstraint(c->c, method.function);
+                    ConstraintV generalizationV{GeneralizationConstraint{functionType, sig.signature}};
+                    propagateDeprecatedAttributeToConstraint(generalizationV, method.function);
+                    GeneralizationConstraint gc = *get_if<GeneralizationConstraint>(&generalizationV);
 
                     TypeId* classValueMethodTy = classDeclRecord->classValueMethodTypes.find(method.functionName);
                     if (classValueMethodTy)
                     {
-                        GeneralizationConstraint* gc = get_if<GeneralizationConstraint>(&c->c);
-                        LUAU_ASSERT(gc);
-                        gc->classValueMethodType = *classValueMethodTy;
-                        gc->classGenerics = genericTypesOf(classDeclRecord->typeParams);
-                        gc->classGenericPacks = genericPacksOf(classDeclRecord->typePackParams);
+                        gc.classValueMethodType = *classValueMethodTy;
+                        gc.classGenerics = genericTypesOf(classDeclRecord->typeParams);
+                        gc.classGenericPacks = genericPacksOf(classDeclRecord->typePackParams);
                     }
 
-                    addAllAsDependenciesAndChainReturns(start, end, this, NotNull{c.get()});
-
-                    NotNull<Constraint> generalization = addConstraint(scope, std::move(c));
-                    getMutable<BlockedType>(functionType)->setOwner(generalization);
+                    NotNull<Constraint> generalization = addGeneralization(scope, method.function, sig, std::move(gc), start, end);
                     if (classValueMethodTy)
                         getMutable<BlockedType>(*classValueMethodTy)->setOwner(generalization);
                 }
