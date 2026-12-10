@@ -1739,6 +1739,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         Label saveOne, saveZero, exit;
 
+        // Luwu: the value is loaded before the first branch. Restored after the tag tests, it would be restored on the
+        // boolean path alone, while the allocator counts it as restored on both.
+        RegisterX64 value = OP_B(inst).kind == IrOpKind::Constant ? noreg : regOp(OP_B(inst));
+
         if (OP_A(inst).kind == IrOpKind::Constant)
         {
             // Other cases should've been constant folded
@@ -1764,7 +1768,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         }
         else
         {
-            build.cmp(regOp(OP_B(inst)), 0);
+            build.cmp(value, 0);
             build.jcc(ConditionX64::Equal, saveOne);
         }
 
@@ -2639,6 +2643,10 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         Label skip;
 
+        // Luwu: the value is read before the first branch. Restored after the tag tests, it would be restored on the
+        // boolean path alone, while the allocator counts it as restored on both.
+        OperandX64 value = OP_B(inst).kind == IrOpKind::Constant ? OperandX64(0) : memRegUintOp(OP_B(inst));
+
         if (OP_A(inst).kind != IrOpKind::Constant)
         {
             // Fail to fallback on 'nil' (falsy)
@@ -2657,7 +2665,7 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         // fail to fallback on 'false' boolean value (falsy)
         if (OP_B(inst).kind != IrOpKind::Constant)
         {
-            build.cmp(memRegUintOp(OP_B(inst)), 0);
+            build.cmp(value, 0);
             jumpOrAbortOnUndef(ConditionX64::Equal, OP_C(inst), index, next);
         }
         else
@@ -4177,6 +4185,9 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     {
         ScopedRegX64 tmpA{regs, SizeX64::qword};
         ScopedRegX64 tmpB{regs, SizeX64::qword};
+        // Luwu: every register is allocated before the first branch. An eviction after it would happen on one path
+        // alone, while the allocator counts it on both.
+        ScopedRegX64 tmpMin{regs, SizeX64::qword};
         build.mov(tmpA.reg, memRegInt64Op(OP_A(inst)));
         build.mov(tmpB.reg, memRegInt64Op(OP_B(inst)));
 
@@ -4187,7 +4198,6 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         // guard against dividend == INT64_MIN && divisor == -1 (signed overflow)
         {
             Label skip;
-            ScopedRegX64 tmpMin{regs, SizeX64::qword};
 
             build.cmp(tmpB.reg, -1);
             build.jcc(ConditionX64::NotEqual, skip);
