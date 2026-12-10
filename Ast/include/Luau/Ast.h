@@ -1557,6 +1557,10 @@ uint8_t classPlacementBits(const AstClassMethod& method);
 // and it isn't scoped to a trait or a class's value of a trait's scoped field
 bool isObjectField(const AstClassProperty& prop);
 
+// Luwu Traits (rfcs/classes/traits.md): whether only the class or trait value reads a member, by the placement written on
+// it: `static`, `own`, or a pattern with `own` or `classes` and no `objects`. Such a member may share an object field's name.
+bool isClassOnlyPlacement(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern);
+
 // Luwu Traits (rfcs/classes/traits.md): whether a metamethod is the class or trait value's own rather than its objects':
 // `function __tostring(Self)` (or `static function __tostring(Self)`) in a class, `own function __tostring(trait)`
 // in a trait. ClassMemberName::onValues says which names can be.

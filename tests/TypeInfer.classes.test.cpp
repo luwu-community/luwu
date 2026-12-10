@@ -6435,6 +6435,36 @@ TEST_CASE_FIXTURE(ClassesFixture, "static_members_and_object_fields_share_names"
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `own` in a class is `static`, so an `own` member shares an object field's name
+// like `inherit(own)` does
+TEST_CASE_FIXTURE(ClassesFixture, "own_members_and_object_fields_share_names")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        class Counter
+            own count = 0
+            count: string
+        end
+
+        class Patterned
+            inherit(own) count = 0
+            count: string
+        end
+
+        local a = Counter.count
+        local b = Counter { count = "a" }.count
+        local c = Patterned.count
+        local d = Patterned { count = "a" }.count
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("number", toString(requireType("a")));
+    CHECK_EQ("string", toString(requireType("b")));
+    CHECK_EQ("number", toString(requireType("c")));
+    CHECK_EQ("string", toString(requireType("d")));
+}
+
 // Luwu Classes (rfcs/classes): a private `__tostring` can't be read by name outside its class, like any private member
 TEST_CASE_FIXTURE(ClassesFixture, "private_metamethods_are_private_members")
 {

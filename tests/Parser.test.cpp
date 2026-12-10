@@ -6448,6 +6448,10 @@ TEST_CASE_FIXTURE(Fixture, "static_members_may_share_an_object_fields_name")
     REQUIRE(counter);
     CHECK_EQ(counter->members.size, 4);
 
+    // `own` is a class-only placement, like `static` and `inherit(own)`
+    CHECK_EQ(parse("class C own count = 0 count = 5 end")->body.size, 1);
+    CHECK_EQ(parse("class C count = 5 inherit(own) count = 0 end")->body.size, 1);
+
     // objects would read both of these
     const std::string sharesWithField = "Duplicate class member 'count': only a 'static' member can share a name with an object field";
     matchParseError("class C count = 5 shared count = 0 end", sharesWithField);

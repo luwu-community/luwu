@@ -3810,16 +3810,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             return inheritPattern ? classInheritPatternText(*inheritPattern) : toString(placement);
         };
 
-        // whether only the class value reads the member, which may then share an object field's name
-        auto classOnlyPlacement = [&]()
-        {
-            if (!inheritPattern)
-                return placement == AstClassMemberPlacement::Static;
-
-            uint8_t bits = inheritPattern->bits;
-            return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
-        };
-
         // An access specifier, like any modifier, only counts as one when a member follows it. `public: number` is a
         // member *named* `public`. The RFC disallows that name, and reporting it is clearer than reporting a missing
         // field name (rfcs/classes). An attribute can only introduce a method, so it counts as a member following the
@@ -4382,7 +4372,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (scopedLocation)
                 claimed = claimScopedName(*propName);
             else
-                claimed = claimMemberName(*propName, isObjectField, classOnlyPlacement());
+                claimed = claimMemberName(*propName, isObjectField, isClassOnlyPlacement(placement, inheritPattern));
 
             if (claimed)
             {
@@ -4691,7 +4681,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (scopedLocation)
                 claimed = claimScopedName(name);
             else
-                claimed = claimMemberName(name, /* isObjectField= */ false, classOnlyPlacement());
+                claimed = claimMemberName(name, /* isObjectField= */ false, isClassOnlyPlacement(placement, inheritPattern));
 
             if (claimed)
             {

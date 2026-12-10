@@ -1368,6 +1368,13 @@ bool isObjectField(const AstClassProperty& prop)
     return perObject && !prop.scopedLocation && !prop.qualifiedTrait;
 }
 
+bool isClassOnlyPlacement(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern)
+{
+    // a written `Default` reads through objects whether the member is a field or a function
+    uint8_t bits = classPlacementBits(placement, pattern, /* isField */ false);
+    return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
+}
+
 bool isValueMetamethod(const AstClassMethod& method)
 {
     const ClassMemberName* special = findClassMemberName(method.functionName.value);
