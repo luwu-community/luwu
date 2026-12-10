@@ -49,6 +49,7 @@ if (LUAU_BUILD_SHARED)
     add_library(Luwu.VM SHARED)
     add_library(Luwu.Require SHARED)
     add_library(Luwu.AnalysisApi SHARED)
+    add_library(Luwu.Serialization SHARED)
     add_library(isocline SHARED)
 else()
     add_library(Luwu.Common STATIC)
@@ -63,6 +64,7 @@ else()
     add_library(Luwu.VM STATIC)
     add_library(Luwu.Require STATIC)
     add_library(Luwu.AnalysisApi STATIC)
+    add_library(Luwu.Serialization STATIC)
     add_library(isocline STATIC)
 endif()
 
@@ -103,7 +105,7 @@ target_include_directories(Luwu.Common PUBLIC Common/include)
 
 target_compile_features(Luwu.CLI.lib PUBLIC cxx_std_17)
 target_include_directories(Luwu.CLI.lib PUBLIC CLI/include)
-target_link_libraries(Luwu.CLI.lib PRIVATE Luwu.Common Luwu.Config)
+target_link_libraries(Luwu.CLI.lib PRIVATE Luwu.Common Luwu.Config Luwu.Serialization)
 
 target_compile_features(Luwu.Ast PUBLIC cxx_std_17)
 target_include_directories(Luwu.Ast PUBLIC Ast/include)
@@ -125,6 +127,8 @@ target_link_libraries(Luwu.Compiler PUBLIC Luwu.Ast Luwu.Bytecode)
 
 target_compile_features(Luwu.Config PUBLIC cxx_std_17)
 target_include_directories(Luwu.Config PUBLIC Config/include)
+# Luwu Serialization (rfcs/serialization.md): `.luaurc` files are read with the header-only JSONC reader
+target_include_directories(Luwu.Config PRIVATE Serialization/include)
 target_link_libraries(Luwu.Config PUBLIC Luwu.Ast)
 target_link_libraries(Luwu.Config PRIVATE Luwu.Compiler Luwu.VM)
 
@@ -144,7 +148,13 @@ target_link_libraries(Luwu.VM PUBLIC Luwu.Common)
 
 target_compile_features(Luwu.Require PUBLIC cxx_std_17)
 target_include_directories(Luwu.Require PUBLIC Require/include)
-target_link_libraries(Luwu.Require PUBLIC Luwu.Config Luwu.VM)
+target_link_libraries(Luwu.Require PUBLIC Luwu.Config Luwu.VM Luwu.Serialization)
+
+# Luwu Serialization (rfcs/serialization.md): the `serialization` library, which needs the VM's public API and the lexer
+# its Luwon reader reads with
+target_compile_features(Luwu.Serialization PUBLIC cxx_std_17)
+target_include_directories(Luwu.Serialization PUBLIC Serialization/include)
+target_link_libraries(Luwu.Serialization PUBLIC Luwu.VM Luwu.Common Luwu.Ast)
 
 # Luwu Analysis C API: luaanalysis.h, built on luwu-analyze's resolvers
 target_compile_features(Luwu.AnalysisApi PUBLIC cxx_std_17)
@@ -205,6 +215,7 @@ target_compile_options(Luwu.Analysis PRIVATE ${LUAU_OPTIONS})
 target_compile_options(Luwu.CLI.lib PRIVATE ${LUAU_OPTIONS})
 target_compile_options(Luwu.CodeGen PRIVATE ${LUAU_OPTIONS})
 target_compile_options(Luwu.VM PRIVATE ${LUAU_OPTIONS})
+target_compile_options(Luwu.Serialization PRIVATE ${LUAU_OPTIONS})
 target_compile_options(isocline PRIVATE ${LUAU_OPTIONS} ${ISOCLINE_OPTIONS})
 
 if(LUAU_EXTERN_C)
@@ -318,7 +329,7 @@ if(LUAU_BUILD_TESTS)
     target_compile_options(Luwu.Conformance PRIVATE ${LUAU_OPTIONS})
     target_compile_definitions(Luwu.Conformance PRIVATE DOCTEST_CONFIG_DOUBLE_STRINGIFY DOCTEST_CONFIG_USE_STD_HEADERS)
     target_include_directories(Luwu.Conformance PRIVATE extern VM/src)
-    target_link_libraries(Luwu.Conformance PRIVATE Luwu.Analysis Luwu.Bytecode Luwu.Inliner Luwu.Compiler Luwu.CodeGen Luwu.VM)
+    target_link_libraries(Luwu.Conformance PRIVATE Luwu.Analysis Luwu.Bytecode Luwu.Inliner Luwu.Compiler Luwu.CodeGen Luwu.VM Luwu.Serialization)
     if(CMAKE_SYSTEM_NAME MATCHES "Android|iOS")
         set(LUAU_CONFORMANCE_SOURCE_DIR "Client/Luau/tests/conformance")
     else ()
