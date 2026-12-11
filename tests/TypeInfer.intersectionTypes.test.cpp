@@ -1516,4 +1516,23 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "bounds_propagate_into_free_intersection_boun
     CHECK("string" == toString(requireType("c")));
 }
 
+// Luwu: every argument whose overloaded parameter is a bare generic takes its expected type from an earlier argument
+// that resolves the generic, so each table literal after `points` is checked against `Point`
+TEST_CASE_FIXTURE(BuiltinsFixture, "overloaded_generic_arguments_take_their_expected_type_from_an_earlier_argument")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    CheckResult result = check(R"(
+        type Point = { x: number }
+        local function g(f: (<V>({V}, V, V, V) -> ()) & ((string) -> ()))
+            local points: {Point} = {}
+            f(points, { x = 1 }, { x = "two" }, { x = "three" })
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.column, 39);
+    CHECK_EQ(result.errors[1].location.begin.column, 54);
+}
+
 TEST_SUITE_END();
