@@ -6,6 +6,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/BytecodeWire.h
     Common/include/Luau/DenseHash.h
     Common/include/Luau/ExperimentalFlags.h
+    Common/include/Luau/FlagPresets.h
     Common/include/Luau/HashUtil.h
     Common/include/Luau/InsertionOrderedMap.h
     Common/include/Luau/SmallVector.h
@@ -15,6 +16,7 @@ target_sources(Luwu.Common PRIVATE
     Common/include/Luau/VecDeque.h
 
     Common/src/BytecodeWire.cpp
+    Common/src/FlagPresets.cpp
     Common/src/LuwuFlags.cpp
     Common/src/StringUtils.cpp
     Common/src/TimeTrace.cpp
@@ -228,6 +230,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/DumpCFG.h
     Analysis/include/Luau/TypeStateMap.h
     Analysis/include/Luau/DataFlowGraph.h
+    Analysis/include/Luau/DocRefs.h
     Analysis/include/Luau/DcrLogger.h
     Analysis/include/Luau/Def.h
     Analysis/include/Luau/Documentation.h
@@ -326,6 +329,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/DumpCFG.cpp
     Analysis/src/TypeStateMap.cpp
     Analysis/src/DataFlowGraph.cpp
+    Analysis/src/DocRefs.cpp
     Analysis/src/DcrLogger.cpp
     Analysis/src/Def.cpp
     Analysis/src/EmbeddedBuiltinDefinitions.cpp
@@ -543,6 +547,7 @@ if(TARGET Luwu.UnitTest)
         tests/Fixture.cpp
         tests/Fixture.h
         tests/FragmentAutocomplete.test.cpp
+        tests/FlagPresets.test.cpp
         tests/Frontend.test.cpp
         tests/Generalization.test.cpp
         tests/InsertionOrderedMap.test.cpp
@@ -598,6 +603,7 @@ if(TARGET Luwu.UnitTest)
         tests/TypeInfer.functions.test.cpp
         tests/TypeInfer.generics.test.cpp
         tests/TypeInfer.intersectionTypes.test.cpp
+        tests/TypeInfer.docRefs.test.cpp
         tests/TypeInfer.loops.test.cpp
         tests/TypeInfer.modules.test.cpp
         tests/TypeInfer.negations.test.cpp
