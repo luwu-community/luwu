@@ -4054,13 +4054,18 @@ return two(), t, u, v, a, b, c
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedValuesSkipsAssertWithMessage")
 {
-    // `assert(string.find(...), message)` checks that the call found something
+    // `assert(two(), message)` checks the call's first value. A message may be a string, an optional one or untyped.
     LintResult result = lint(R"(
-local function check(s: string, message: string, code: number)
-    assert(string.find(s, ","), "no comma")
-    assert(string.find(s, ","), `no comma in {s}`)
-    assert(string.find(s, ","), message)
-    assert(string.find(s, ","), code)
+local function two(): (number?, string)
+    return 1, "a"
+end
+local function check(s: string, message: string, maybe: string?, anything: unknown, code: number)
+    assert(two(), "no value")
+    assert(two(), `no value in {s}`)
+    assert(two(), message)
+    assert(two(), maybe)
+    assert(two(), anything)
+    assert(two(), code)
 end
 return check
 )");
@@ -4070,9 +4075,27 @@ return check
         if (warning.code == LintWarning::Code_DiscardedValues)
             found.push_back(warning);
 
-    // only the assert whose second argument isn't a message
+    // only the assert whose second argument is known not to be a message
     REQUIRE_EQ(found.size(), 1);
-    CHECK_EQ(found[0].location.begin.line, 5);
+    CHECK_EQ(found[0].location.begin.line, 10);
+}
+
+// `string.find` is called for where a match starts, or whether there is one, so dropping its other values isn't reported
+TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedValuesSkipsStringFind")
+{
+    LintResult result = lint(R"(
+local function check(s: string, code: number)
+    assert(string.find(s, ","), code)
+    assert(s:find(","), "no comma")
+    local start = if #s > 0 then string.find(s, ",") else nil
+    local t = { s:find(","), 1 }
+    return start, t
+end
+return check
+)");
+
+    for (const LintWarning& warning : result.warnings)
+        CHECK_NE(warning.code, LintWarning::Code_DiscardedValues);
 }
 
 // Luwu: `and` and `or` give one value, so a call on the right of one keeps only its first where the last value of a list would
