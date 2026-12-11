@@ -8,6 +8,7 @@
 #include "lgc.h"
 #include "linteger.h"
 #include "lstate.h"
+#include "lsymbol.h"
 #include "lstring.h"
 
 #include "Luau/IntegerParsing.h"
@@ -412,7 +413,7 @@ static int integer_tonumber(lua_State* L)
 
     TValue number;
     setnvalue(&number, n);
-    setobjectvalue(L, L->top, luaR_newpayload(L, exact ? LUWU_BUILTIN_OK : LUWU_BUILTIN_ERR, &number));
+    luaR_setpayload(L, L->top, exact ? LUWU_BUILTIN_OK : LUWU_BUILTIN_ERR, &number);
     incr_top(L);
     return 1;
 }
