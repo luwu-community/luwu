@@ -1330,6 +1330,9 @@ size_t luaC_step(lua_State* L, bool assist)
 {
     global_State* g = L->global;
 
+    if (g->gcdisabled != 0)
+        return 0;
+
     size_t lim = g->gcstepsize * g->gcstepmul / 100; // how much to work
     LUAU_ASSERT(g->totalbytes >= g->GCthreshold);
     size_t debt = g->totalbytes - g->GCthreshold;
