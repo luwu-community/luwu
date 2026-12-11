@@ -1433,6 +1433,58 @@ static void* blockableRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
     }
 }
 
+// luau_load resolves imports by reading the globals, which can run an __index that collects garbage. The protos and
+// strings it has built so far are reachable only from the C++ stack, so the collection has to wait until the load ends.
+TEST_CASE("GCDuringLoad")
+{
+    std::string source;
+    for (int i = 0; i < 200; i++)
+        source += "local function f" + std::to_string(i) + "() return missing" + std::to_string(i) + ", 'constant " +
+                  std::to_string(i) + "' end\n";
+    source += "return {";
+    for (int i = 0; i < 200; i++)
+        source += "f" + std::to_string(i) + ",";
+    source += "}\n";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_newtable(L);
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            lua_gc(L, LUA_GCCOLLECT, 0);
+            lua_gc(L, LUA_GCSTEP, 1000);
+            return 0;
+        },
+        "collectingIndex"
+    );
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, LUA_GLOBALSINDEX);
+    lua_setsafeenv(L, LUA_GLOBALSINDEX, true);
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=GCDuringLoad", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == 0);
+
+    lua_call(L, 0, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+
+    for (int i = 0; i < 200; i++)
+    {
+        lua_rawgeti(L, -1, i + 1);
+        lua_call(L, 0, 2);
+        std::string expected = "constant " + std::to_string(i);
+        REQUIRE(lua_isstring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), expected);
+        lua_pop(L, 2);
+    }
+}
+
 TEST_CASE("GC")
 {
     ScopedFastFlag luauGcTableStepFix{DFFlag::LuauGcTableStepFix, true};

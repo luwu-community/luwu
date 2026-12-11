@@ -1039,6 +1039,9 @@ int luau_load(lua_State* L, const char* chunkname, const char* data, size_t size
 
     // pause GC for the duration of deserialization - some objects we're creating aren't rooted
     const ScopedSetGCThreshold pauseGC{L->global, SIZE_MAX};
+    // Upstream 0.746 (LuauLoadExplicitGcDisable): import resolution can run an __index that calls lua_gc, which ignores
+    // the threshold
+    const ScopedDisableGC disableGC{L->global};
 
     struct LoadContext
     {

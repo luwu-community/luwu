@@ -195,6 +195,7 @@ typedef struct global_State
 
     uint8_t currentwhite;
     uint8_t gcstate; // state of garbage collector
+    uint8_t gcdisabled; // nonzero while nothing may collect, even lua_gc: objects under construction are rooted only from C
 
     GCObject* gray;      // list of gray objects
     GCObject* grayagain; // list of objects to be traversed atomically
