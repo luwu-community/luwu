@@ -97,6 +97,18 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuUnicodeIdentifiers)
 // brings back upstream's hash, and with it upstream's `pairs` order for long string keys.
 LUAU_FASTFLAGVARIABLE(LuwuFastStringHash)
 
+// Disables getfenv/setfenv completely
+//
+// Required for multiple optimizations/features including:
+// - proper tail calls.
+// - SROA on classes (future opt.)
+LUAU_FASTFLAGVARIABLE(LuwuNoFenv)
+
+// proper tail calls: enables proper tail calls/tail call optimization
+//
+// Requires LuwuNoFenv.
+LUAU_FASTFLAGVARIABLE(DebugLuwuProperTailCalls)
+
 // Luwu: the `@[inline(reason)]` attribute. The compiler weighs a marked function by a third of its size at its call sites,
 // and a call it still can't inline is a compile error at the call. In progress, so a Debug flag.
 LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
