@@ -504,6 +504,8 @@ static StateRef runConformance(
     return globalState;
 }
 
+static unsigned reallocSizeLimit = 0;
+
 static void* limitedRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
 {
     if (nsize == 0)
@@ -511,9 +513,9 @@ static void* limitedRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
         free(ptr);
         return nullptr;
     }
-    else if (nsize > 8 * 1024 * 1024)
+    else if (nsize > (reallocSizeLimit == 0 ? 8 * 1024 * 1024 : reallocSizeLimit))
     {
-        // For testing purposes return null for large allocations so we can generate errors related to memory allocation failures
+        // For testing purposes return null for large (or custom) allocations so we can generate errors related to memory allocation failures
         return nullptr;
     }
     else
@@ -1288,6 +1290,7 @@ TEST_CASE("Math")
 TEST_CASE("Tables")
 {
     ScopedFastFlag tableDiscardFlag{FFlag::LuwuTableDiscard, true};
+    reallocSizeLimit = 0;
 
     runConformance(
         "tables.luau",
@@ -1313,7 +1316,22 @@ TEST_CASE("Tables")
                 "makelud"
             );
             lua_setglobal(L, "makelud");
-        }
+
+            lua_pushcclosurek(
+                L,
+                [](lua_State* L)
+                {
+                    reallocSizeLimit = luaL_checkunsigned(L, 1);
+                    return 0;
+                },
+                "setallocationlimit",
+                0,
+                nullptr
+            );
+            lua_setglobal(L, "setallocationlimit");
+        },
+        nullptr,
+        lua_newstate(limitedRealloc, nullptr)
     );
 }
 
@@ -1344,6 +1362,26 @@ TEST_CASE("Sort")
 TEST_CASE("Move")
 {
     runConformance("move.luau");
+}
+
+// table.move over a huge range of a sparse table walks the keys it has. Looping over the range runs 2^31 steps in one C
+// call, which interrupts can't stop.
+TEST_CASE("MoveSparseRange" * doctest::timeout(4.0))
+{
+    const char* source = "local a = table.move({[1] = 'first', [2^31 - 2] = 'last'}, 1, 2^31 - 2, 2, {})\n"
+                         "assert(a[2] == 'first' and a[2^31 - 1] == 'last')\n";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=MoveSparseRange", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == 0);
+
+    CHECK(lua_pcall(L, 0, 0, 0) == LUA_OK);
 }
 
 TEST_CASE("Clear")
@@ -1433,6 +1471,90 @@ static void* blockableRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
             return nullptr;
 
         return realloc(ptr, nsize);
+    }
+}
+
+// luau_load resolves imports by reading the globals, which can run an __index that collects garbage. The protos and
+// strings it has built so far are reachable only from the C++ stack, so the collection has to wait until the load ends.
+TEST_CASE("GCDuringLoad")
+{
+    std::string source;
+    for (int i = 0; i < 200; i++)
+        source += "local function f" + std::to_string(i) + "() return missing" + std::to_string(i) + ", 'constant " +
+                  std::to_string(i) + "' end\n";
+    source += "return {";
+    for (int i = 0; i < 200; i++)
+        source += "f" + std::to_string(i) + ",";
+    source += "}\n";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_newtable(L);
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            lua_gc(L, LUA_GCCOLLECT, 0);
+            lua_gc(L, LUA_GCSTEP, 1000);
+            return 0;
+        },
+        "collectingIndex"
+    );
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, LUA_GLOBALSINDEX);
+    lua_setsafeenv(L, LUA_GLOBALSINDEX, true);
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=GCDuringLoad", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == 0);
+
+    lua_call(L, 0, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+
+    for (int i = 0; i < 200; i++)
+    {
+        lua_rawgeti(L, -1, i + 1);
+        lua_call(L, 0, 2);
+        std::string expected = "constant " + std::to_string(i);
+        REQUIRE(lua_isstring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), expected);
+        lua_pop(L, 2);
+    }
+}
+
+// At O2 a loop unrolls and folds its body once per iteration. A local that held a constant and then gets a table has to
+// lose the constant, or later code reads the first iteration's value.
+TEST_CASE("UnrolledLoopReplacesConstantWithTable")
+{
+    const char* sources[] = {
+        "local r\nfor i = 1, 2 do\n    r = if i == 1 then 123 else {}\nend\nreturn type(r)\n",
+        "local r\nfor i = 1, 2 do\n    r = if i == 2 then {} else nil\nend\nreturn type(r)\n",
+        "local function f(o) return o end\nlocal r\nfor i = 1, 2 do\n    r = f(if i == 2 then {} else 5)\nend\nreturn type(r)\n",
+    };
+
+    for (const char* source : sources)
+    {
+        INFO(source);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        lua_CompileOptions options = {};
+        options.optimizationLevel = 2;
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(source, strlen(source), &options, &bytecodeSize);
+        int result = luau_load(L, "=UnrolledLoopReplacesConstantWithTable", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(result == 0);
+
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "table");
     }
 }
 
@@ -5084,6 +5206,32 @@ return Component, Card, Ace(), Plain(), Ace, Factory, Deck
     CHECK(lua_gettop(L) == 7);
 }
 
+TEST_CASE("ClassesFieldDefaultsGiveTheMainFunctionNoUpvalues")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    // with full debug info, a field default reading a constant local made the compiler give main an upvalue
+    const char* source = "local k = 5\nclass O\n    z = k\nend\nreturn O().z\n";
+
+    Luau::BytecodeBuilder bcb;
+    Luau::CompileOptions options;
+    options.optimizationLevel = 1;
+    options.debugLevel = 2;
+    compileOrThrow(bcb, source, options);
+
+    const std::string& bytecode = bcb.getBytecode();
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    REQUIRE(luau_load(L, "=ClassesFieldDefaults", bytecode.data(), bytecode.size(), 0) == 0);
+
+    // lua_getupvalue checks the index against the function's prototype, and the main closure has no upvalues
+    CHECK(lua_getupvalue(L, -1, 1) == nullptr);
+
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+    CHECK(lua_tonumber(L, -1) == 5);
+}
+
 // Luwu: luau_compile takes upstream 0.730's options and compiles Luau, so Luwu syntax is an error there. luwu_compile
 // compiles Luwu by default.
 TEST_CASE("LuauCompileCompilesLuauAndLuwuCompileCompilesLuwu")
@@ -5569,6 +5717,45 @@ Yielder_ = Yielder
         CHECK(lua_classof(L, 3) == 0);
         CHECK(lua_classof(L, 10) == 0); // an unused stack slot
         CHECK(lua_gettop(L) == 5);
+    }
+
+    SUBCASE("lua_classof grows the stack")
+    {
+        // Where upstream's LuauAutoStack flag still exists, the C API grows the stack only with it on
+        struct AutoStack
+        {
+            Luau::FValue<bool>* flag = nullptr;
+            bool old = false;
+
+            AutoStack()
+            {
+                for (Luau::FValue<bool>* f = Luau::FValue<bool>::list; f; f = f->next)
+                {
+                    if (strcmp(f->name, "LuauAutoStack") == 0)
+                        flag = f;
+                }
+                if (flag)
+                {
+                    old = flag->value;
+                    flag->value = true;
+                }
+            }
+
+            ~AutoStack()
+            {
+                if (flag)
+                    flag->value = old;
+            }
+        } autoStack;
+
+        lua_getglobal(L, "Hidden_");
+        lua_pushnumber(L, 1);
+        lua_pushliteral(L, "a");
+        lua_newobject(L, 1);
+        REQUIRE(lua_gettop(L) == 1);
+        for (int i = 0; i < 400; i++)
+            CHECK(lua_classof(L, 1) == 1);
+        CHECK(lua_gettop(L) == 401);
     }
 
     SUBCASE("lua_classis")
@@ -7194,6 +7381,71 @@ TEST_CASE("FlagPresetsByName")
 
     for (const auto& [flag, value] : saved)
         flag->value = value;
+}
+
+static void pushZeroVector(lua_State* L)
+{
+#if LUA_VECTOR_SIZE == 4
+    lua_pushvector(L, 0.0f, 0.0f, 0.0f, 0.0f);
+#else
+    lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+#endif
+}
+
+TEST_CASE("SandboxFreezesVectorMetatable")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    pushZeroVector(L);
+
+    luaL_newmetatable(L, "Vector7");
+    lua_pushboolean(L, true);
+    lua_setfield(L, -2, "Supported");
+
+    lua_setmetatable(L, -2);
+
+    luaL_sandbox(L);
+
+    pushZeroVector(L);
+
+    CHECK(lua_getmetatable(L, -1));
+    CHECK(lua_getreadonly(L, -1));
+}
+
+// A weak ref whose value was collected still owns its slot until lua_weakunref, so a new weak ref must not take it
+TEST_CASE("WeakRefSlotsOutliveCollectedValues")
+{
+    ScopedFastFlag gcTraceUdata{FFlag::LuauGcTraceUdata, true};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_newtable(L);
+    int first = lua_weakref(L, -1);
+    lua_newtable(L);
+    int second = lua_weakref(L, -1);
+
+    // the third table is only weakly referenced, so a full collection clears its slot
+    lua_newtable(L);
+    int third = lua_weakref(L, -1);
+    lua_pop(L, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    CHECK_EQ(lua_getweakref(L, third), LUA_TNIL);
+    lua_pop(L, 1);
+
+    lua_newtable(L);
+    int fourth = lua_weakref(L, -1);
+    CHECK_NE(fourth, third);
+
+    lua_weakunref(L, third);
+
+    CHECK_EQ(lua_getweakref(L, fourth), LUA_TTABLE);
+    CHECK(lua_rawequal(L, -1, -2));
+    lua_pop(L, 1);
+
+    CHECK_EQ(lua_getweakref(L, first), LUA_TTABLE);
+    CHECK_EQ(lua_getweakref(L, second), LUA_TTABLE);
 }
 
 TEST_SUITE_END();
