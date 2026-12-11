@@ -170,7 +170,12 @@ private:
     AstExpr* parseFunctionName(bool& hasself, AstName& debugname);
 
     // function funcname funcbody
-    LUAU_FORCEINLINE AstStatFunction* parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists = nullptr);
+    LUAU_FORCEINLINE AstStat* parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists = nullptr);
+
+    // Luwu: whether the token after a function statement's `function` starts the next statement instead of naming the
+    // function, as when `const function` is typed above `export class Cat`
+    bool functionNameIsMissing(const Location& statementStart, const Location& functionKeyword);
+    AstStatError* reportMissingFunctionName(const Location& statementStart, const Location& functionKeyword);
 
     std::optional<AstAttr::Type> validateAttribute(
         Location loc,
