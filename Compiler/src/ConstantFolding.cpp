@@ -735,6 +735,18 @@ struct TableMutationTracker : AstVisitor
         return true;
     }
 
+    // Luwu default arguments: a parameter's default is assigned to the parameter, which aliases a table local it names
+    bool visit(AstExprFunction* node) override
+    {
+        for (AstExpr* argDefault : node->argsDefaults)
+        {
+            if (argDefault)
+                markEscaped(argDefault);
+        }
+
+        return true;
+    }
+
     bool visit(AstStatForIn* node) override
     {
         // Iterator state values escape
