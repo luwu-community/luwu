@@ -498,6 +498,8 @@ static void traverseclass(global_State* g, LuauClass* classdef)
         markobject(g, classdef->fromtraitsby);
     if (classdef->needed)
         markobject(g, classdef->needed);
+    if (classdef->outerclass)
+        markobject(g, classdef->outerclass);
 }
 
 static void traverseobject(global_State* g, LuauObject* object)
