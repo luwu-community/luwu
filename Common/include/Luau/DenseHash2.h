@@ -686,6 +686,8 @@ private:
             {
                 usedTable.set(i, true);
                 usedTable.set(j, false);
+                // Slot i holds a live element: the erased one on the first shift, a moved-from one after that
+                data[i].~Item();
                 new (&data[i]) Item(std::move(data[j]));
                 i = j;
             }
