@@ -75,6 +75,11 @@ assert(string.trim("\xA0hi") == "\xA0hi")
 
 assert(string.trimstart("  hi  ") == "hi  ")
 assert(string.trimend("  hi  ") == "  hi")
+-- a trailing nil is an absent string, so whitespace is trimmed
+assert(string.trim("  hi  ", nil) == "hi")
+assert(string.trimstart("  hi  ", nil, nil) == "hi  ")
+assert(string.trim("--hi--", "-", nil) == "hi")
+assert(raises(string.trim, "  hi  ", nil, "-"))
 assert(("  hi  "):trim() == "hi")
 
 -- with strings, trim removes only those, repeatedly, and each string is a whole token
@@ -112,6 +117,9 @@ assert(raises(string.replace, "hello", "l", "x", -1))
 assert(string.replace("aaaa", "a", "b", math.huge) == "bbbb")
 assert(string.replace("aaaa", "a", "b", 2^40) == "bbbb")
 assert(select(2, pcall(string.replace, "aaaa", "a", "b", 0/0)):find("can't be NaN"))
+assert(select(2, pcall(string.replace, "aaa", "a", "b", 0.5)):find("must be a whole number"))
+assert(select(2, pcall(string.replace, "aaa", "a", "b", 1.5)):find("must be a whole number"))
+assert(select(2, pcall(string.replace, "aaa", "a", "b", -0.5)):find("must be a whole number"))
 
 -- split's maxpieces argument: at most that many pieces, the last holding the rest
 assert(eq(string.split("a,b,c", ",", 2), { "a", "b,c" }))
@@ -126,6 +134,8 @@ assert(raises(string.split, "a,b", ",", 0))
 assert(eq(string.split("a,b,c", ",", math.huge), { "a", "b", "c" }))
 assert(eq(string.split("a,b,c", ",", 2^40), { "a", "b", "c" }))
 assert(select(2, pcall(string.split, "a,b", ",", 0/0)):find("can't be NaN"))
+assert(select(2, pcall(string.split, "a,b,c", ",", 1.5)):find("must be a whole number"))
+assert(eq(string.split("a,b,c", ",", 2.0), { "a", "b,c" }))
 
 -- method calls on proven strings compile as function calls and behave the same
 local literal = "Hello"

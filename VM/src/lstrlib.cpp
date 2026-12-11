@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -1081,7 +1082,7 @@ static int str_format(lua_State* L)
 }
 
 // Luwu String Extensions (rfcs/string-extensions.md): reads the optional count `split` and `replace` take. Returns
-// false for no limit: nil, or a count no string can reach, like `math.huge`.
+// false for no limit: nil, or a count no string can reach, like `math.huge`. A fractional count is an error.
 static bool optlimit(lua_State* L, int arg, double minimum, const char* belowMinimum, int* limit)
 {
     if (lua_isnoneornil(L, arg))
@@ -1089,6 +1090,7 @@ static bool optlimit(lua_State* L, int arg, double minimum, const char* belowMin
 
     double count = luaL_checknumber(L, arg);
     luaL_argcheck(L, count == count, arg, "can't be NaN");
+    luaL_argcheck(L, count == floor(count), arg, "must be a whole number");
     luaL_argcheck(L, count >= minimum, arg, belowMinimum);
 
     if (count >= double(INT_MAX))
@@ -1261,6 +1263,12 @@ static int trimEdges(lua_State* L, bool fromStart, bool fromEnd)
     const char* s = luaL_checklstring(L, 1, &length);
     const char* begin = s;
     const char* end = s + length;
+
+    // trailing nils are absent strings, so `s:trim(nil)` trims whitespace like `s:trim()`
+    int top = lua_gettop(L);
+    while (top > 1 && lua_isnil(L, top))
+        top--;
+    lua_settop(L, top);
 
     if (fromStart)
     {
