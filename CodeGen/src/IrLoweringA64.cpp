@@ -2137,6 +2137,18 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         inst.regA64 = regs.allocReg(KindA64::w, index);
         RegisterA64 temp = tempDouble(OP_A(inst));
         build.fcvtzs(inst.regA64, temp);
+
+        // Luwu: NaN and values from 2^31 up convert to INT_MIN, as x64's cvttsd2si and the VM's luai_num2int give them.
+        // fcvtzs gives 0 for NaN and INT_MAX above the range, so a NaN buffer offset read offset 0 instead of failing its
+        // bounds check. Values below the range already saturate to INT_MIN.
+        RegisterA64 limitBits = regs.allocTemp(KindA64::x);
+        RegisterA64 limit = regs.allocTemp(KindA64::d);
+        RegisterA64 outOfRange = regs.allocTemp(KindA64::w);
+        build.movz(limitBits, 0x41e0, 48); // 2^31
+        build.fmov(limit, limitBits);
+        build.movz(outOfRange, 0x8000, 16); // INT_MIN
+        build.fcmp(temp, limit);
+        build.csel(inst.regA64, inst.regA64, outOfRange, ConditionA64::Minus); // ordered and below 2^31
         break;
     }
     case IrCmd::NUM_TO_INT64:
