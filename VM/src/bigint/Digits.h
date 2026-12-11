@@ -48,6 +48,34 @@ inline void normalize(RWDigits& digits) {
     }
 }
 
+// Calls the interrupt callback every LUAI_BIGINTINTERRUPT limb operations so an embedder's timeout can stop long
+// arithmetic. The callback can collect garbage and grow the stack, so every heap integer the operation allocated must
+// be on the stack. Without a lua_State it never calls back.
+struct Interrupter {
+    lua_State* L;
+    uint64_t work;
+
+    explicit Interrupter(lua_State* L) : L(L), work(0) {}
+
+    void spend(uint64_t limbs) {
+        work += limbs;
+        if (LUAU_UNLIKELY(work >= LUAI_BIGINTINTERRUPT))
+            interrupt();
+    }
+
+private:
+    void interrupt() {
+        work = 0;
+        void (*callback)(lua_State*, int) = L ? L->global->cb.interrupt : nullptr;
+        if (!callback)
+            return;
+
+        // this interrupt is not yieldable
+        L->nCcalls++;
+        callback(L, -1);
+        L->nCcalls--;
+    }
+};
 
 struct SignedDigits {
     Digits digits;

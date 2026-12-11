@@ -4975,6 +4975,84 @@ TEST_CASE("Integers")
     runConformance("integer_library.luwu");
 }
 
+TEST_CASE("IntegersInterrupt")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    // for easy access in no-capture lambdas
+    static int calls = 0;
+    static int limit = 0;
+
+    auto run = [](const char* source, void (*interrupt)(lua_State*, int)) -> std::string
+    {
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "=IntegersInterrupt", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == LUA_OK);
+
+        calls = 0;
+        lua_callbacks(L)->interrupt = interrupt;
+        int status = lua_pcall(L, 0, 1, 0);
+        lua_callbacks(L)->interrupt = nullptr;
+
+        const char* text = lua_tostring(L, -1);
+        std::string result = text ? text : "";
+        return status == LUA_OK ? result : "error: " + result;
+    };
+
+    // a callback that collects garbage and grows the stack can't break the operation it interrupts
+    auto disruptive = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        calls++;
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        lua_checkstack(L, 2000);
+        for (int i = 0; i < 2000; i++)
+            lua_pushnil(L);
+        lua_pop(L, 2000);
+    };
+
+    // each script is a few VM instructions, so most of the calls come from inside bigint arithmetic
+    CHECK(run("return tostring(7int ^ 30000int % 1000000007int)", disruptive) == "420924731");
+    CHECK(calls > 10);
+    CHECK(run("return tostring((7int ^ 30000int) // -(3int ^ 1000int) % 1000000007int)", disruptive) == "37043417");
+    CHECK(calls > 10);
+    CHECK(run("return #tostring(7int ^ 3000int)", disruptive) == "2536");
+    CHECK(calls > 10);
+    CHECK(run("return tostring(integer.sqrt(7int ^ 3000int) % 1000000007int)", disruptive) == "293483845");
+    CHECK(calls > 10);
+    CHECK(run("return tostring(integer.lrotate(1u32, 7int ^ 3000int + 5int))", disruptive) == "64");
+    CHECK(calls > 10);
+
+    // a timeout stops an operation that would otherwise run for minutes
+    auto timeout = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        if (++calls == limit)
+            luaL_error(L, "timeout");
+    };
+
+    limit = 20;
+    CHECK(run("return 9223372036854775807int ^ 1000000int", timeout).find("timeout") != std::string::npos);
+    CHECK(run("return tostring(7int ^ 100000int)", timeout).find("timeout") != std::string::npos);
+    CHECK(run("local x = 7int ^ 200000int return x * x", timeout).find("timeout") != std::string::npos);
+}
+
 TEST_CASE("OptionAndResult")
 {
     ScopedFastFlag sffs[] = {

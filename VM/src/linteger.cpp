@@ -280,6 +280,10 @@ static bool inlinearith(lua_State* L, StkId ra, int64_t a, int64_t b, TMS op)
 // An operator on two dynamically-sized integers through the bigint functions
 static void bigarith(lua_State* L, StkId ra, const Integer& a, const Integer& b, TMS op)
 {
+    // the interrupt callback can grow the stack, which moves `ra` when it's a stack slot
+    bool raOnStack = ra >= L->stack && ra < L->stack + L->stacksize;
+    ptrdiff_t raOffset = raOnStack ? savestack(L, ra) : 0;
+
     IntegerView x(a);
     IntegerView y(b);
     HeapInteger* result = NULL;
@@ -302,8 +306,13 @@ static void bigarith(lua_State* L, StkId ra, const Integer& a, const Integer& b,
         result = luaZB_heapinteger_div(L, x.heap, y.heap);
         if (op == TM_IDIV && x.heap->isNegative != y.heap->isNegative)
         {
-            // the quotient rounded toward zero is one too large when there's a remainder
+            // the quotient rounded toward zero is one too large when there's a remainder. It stays on the stack while
+            // the remainder is computed, since the interrupt callback can collect garbage.
+            luaD_checkstack(L, 1);
+            setintegerheap(L->top, result, IntegerMode_Dynamic);
+            L->top++;
             HeapInteger* remainder = luaZB_heapinteger_rem(L, x.heap, y.heap);
+            L->top--;
             if (remainder->size != 0)
             {
                 Integer one = {1, NULL, IntegerMode_Dynamic};
@@ -324,7 +333,7 @@ static void bigarith(lua_State* L, StkId ra, const Integer& a, const Integer& b,
         LUAU_ASSERT(!"not an integer operator");
     }
 
-    setbigint(ra, result);
+    setbigint(raOnStack ? restorestack(L, raOffset) : ra, result);
 }
 
 // `base ^ exponent` wrapped to 64 bits, which wraps to any sized mode
@@ -371,21 +380,18 @@ void luaZ_pow(lua_State* L, StkId ra, const TValue* base, uint64_t exponent)
     ptrdiff_t result = savestack(L, ra);
     TValue squared = *base;
     luaD_checkstack(L, 2);
-    StkId accumulated = L->top;
-    luaZ_setint(accumulated, 1, IntegerMode_Dynamic);
-    setobj2s(L, accumulated + 1, &squared);
+    luaZ_setint(L->top, 1, IntegerMode_Dynamic);
+    setobj2s(L, L->top + 1, &squared);
     L->top += 2;
 
     while (exponent != 0)
     {
-        // the collector can reallocate the stack, so the slots are found again each step
-        accumulated = L->top - 2;
-        StkId square = L->top - 1;
+        // every multiplication can reallocate the stack, so the slots are found again for each one
         if (exponent & 1)
-            luaZ_arith(L, accumulated, accumulated, square, TM_MUL);
+            luaZ_arith(L, L->top - 2, L->top - 2, L->top - 1, TM_MUL);
         exponent >>= 1;
         if (exponent != 0)
-            luaZ_arith(L, square, square, square, TM_MUL);
+            luaZ_arith(L, L->top - 1, L->top - 1, L->top - 1, TM_MUL);
         luaC_checkGC(L);
     }
 
