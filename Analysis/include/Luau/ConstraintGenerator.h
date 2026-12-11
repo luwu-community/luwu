@@ -111,6 +111,10 @@ struct ClassDeclRecord
     // Luwu Traits (rfcs/classes/traits.md): the members the class or trait declares, by name
     AstClassMemberIndex members;
 
+    // Luwu Declare Statements (rfcs/declare-statements.md): a declaration (`class type`, `declare class`), whose methods
+    // may annotate `self`
+    bool declared = false;
+
     size_t outerTypeParamCount = 0;
     size_t outerTypePackParamCount = 0;
 
@@ -269,6 +273,18 @@ struct ConstraintGenerator final : TraitConstraints
     // Needed to register all available type functions for execution at later stages.
     NotNull<TypeFunctionRuntime> typeFunctionRuntime;
     DenseHashMap<const AstStatTypeFunction*, ScopePtr> astTypeFunctionEnvironmentScopes{nullptr};
+
+    // Luwu collections: an empty `Vec()` or `VecDeque()` whose local's next use is a push takes its element type from
+    // that push (findFirstPushes), the way the runtime fixes it from the first value. The constructor call's element
+    // type, bound by the push.
+    DenseHashMap<const AstExprCall*, TypeId> firstPushElementTypes{nullptr};
+    struct FirstPush
+    {
+        TypeId elementType;
+        // Which argument of the push holds the value
+        size_t valueIndex;
+    };
+    DenseHashMap<const AstExprCall*, FirstPush> firstPushes{nullptr};
 
     // Needed to resolve modules to make 'require' import types properly.
     NotNull<ModuleResolver> moduleResolver;
@@ -563,6 +579,7 @@ private:
     );
 
     ControlFlow visitBlockWithoutChildScope(const ScopePtr& scope, AstStatBlock* block);
+    void findFirstPushes(AstStatBlock* block);
 
     ControlFlow visit(const ScopePtr& scope, AstStat* stat);
     ControlFlow visit(const ScopePtr& scope, AstStatBlock* block);
@@ -706,6 +723,7 @@ private:
     );
 
     void visitLValue(const ScopePtr& scope, AstExpr* expr, TypeId rhsType);
+    std::optional<TypeId> expectedTypeOfAssignedBundle(const ScopePtr& scope, AstExpr* target, AstExpr* value);
     void visitLValue(const ScopePtr& scope, AstExprLocal* local, TypeId rhsType);
     void visitLValue(const ScopePtr& scope, AstExprGlobal* global, TypeId rhsType);
     void visitLValue(const ScopePtr& scope, AstExprIndexName* expr, TypeId rhsType);
