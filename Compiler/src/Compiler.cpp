@@ -10202,6 +10202,14 @@ struct Compiler
         return builtinResultVariant(alternative.operand);
     }
 
+    // Luwu proper tail calls: `require` resolves a path from the frame that called it, so a call to it never replaces
+    // that frame. A `require` written in Luau, like mluau's, would otherwise see the wrong caller.
+    bool isRequireCall(AstExprCall* call)
+    {
+        AstExprGlobal* global = call->self ? nullptr : call->func->as<AstExprGlobal>();
+        return global && global->name == "require";
+    }
+
     // Luwu try expressions: a method call or a variant test that a result kept in registers answers itself
     bool isTryResultCall(AstExprCall* call)
     {
@@ -12255,7 +12263,7 @@ struct Compiler
 
         AstExprCall* tailCallExpr = stat->list.size == 1 ? stat->list.data[0]->as<AstExprCall>() : nullptr;
         if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && tailCallExpr && !isConstant(tailCallExpr) && !isTryResultCall(tailCallExpr) &&
-            inlineFrames.empty())
+            !isRequireCall(tailCallExpr) && inlineFrames.empty())
         {
             hasMultiRet = true;
             RegScope rs(this);

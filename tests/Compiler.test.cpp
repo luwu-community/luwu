@@ -16939,6 +16939,29 @@ TAILCALL R0 -1
 RETURN R0 -1
 )"
         );
+
+        // Disqualifications: `require` finds the requiring module from its caller's frame
+        CHECK_EQ(
+            "\n" + compileFunction0("return require(\"./module\")"),
+            R"(
+GETIMPORT R0 1 [require]
+LOADK R1 K2 ['./module']
+CALL R0 1 -1
+RETURN R0 -1
+)"
+        );
+
+        // A local named `require` is an ordinary function
+        CHECK_EQ(
+            "\n" + compileFunction0("local require = ... return require(\"./module\")"),
+            R"(
+GETVARARGS R0 1
+MOVE R1 R0
+LOADK R2 K0 ['./module']
+TAILCALL R1 1
+RETURN R1 -1
+)"
+        );
     }
 }
 
