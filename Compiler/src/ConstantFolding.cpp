@@ -1094,11 +1094,9 @@ struct ConstantVisitor : AstVisitor
     template<typename T>
     void recordConstant(DenseHashMap<T, Constant>& map, T key, const Constant& value)
     {
-        if (value.type == Constant::Type_Table)
-        {
-            // Table constants are recorded in a separate map
-        }
-        else if (value.type != Constant::Type_Unknown)
+        // Upstream 0.749 (LuauCompileConstantRecordFix): table constants are recorded in a separate map, but this map can
+        // still hold an older constant for the key, which the table value replaces
+        if (value.type != Constant::Type_Unknown && value.type != Constant::Type_Table)
         {
             logChange(map, key);
             map[key] = value;
@@ -1231,9 +1229,11 @@ void buildTableConstantMap(DenseHashMap<AstLocal*, TableConstantKind>& result, c
     }
 }
 
-void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, const ExprConstantChangeLog& changes)
+void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, ExprConstantChangeLog& changes, size_t offset)
 {
-    for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+    LUAU_ASSERT(offset <= changes.size());
+
+    for (auto it = changes.rbegin(); it != changes.rend() - offset; ++it)
     {
         if (it->wasAbsent)
         {
@@ -1245,11 +1245,15 @@ void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, const ExprConstant
             constants[it->key] = it->oldValue;
         }
     }
+
+    changes.resize(offset);
 }
 
-void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, const LocalConstantChangeLog& changes)
+void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeLog& changes, size_t offset)
 {
-    for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+    LUAU_ASSERT(offset <= changes.size());
+
+    for (auto it = changes.rbegin(); it != changes.rend() - offset; ++it)
     {
         if (it->wasAbsent)
         {
@@ -1261,6 +1265,8 @@ void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, const LocalConstantC
             locals[it->key] = it->oldValue;
         }
     }
+
+    changes.resize(offset);
 }
 
 void foldConstants(

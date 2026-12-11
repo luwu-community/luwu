@@ -1523,6 +1523,38 @@ TEST_CASE("GCDuringLoad")
     }
 }
 
+// At O2 a loop unrolls and folds its body once per iteration. A local that held a constant and then gets a table has to
+// lose the constant, or later code reads the first iteration's value.
+TEST_CASE("UnrolledLoopReplacesConstantWithTable")
+{
+    const char* sources[] = {
+        "local r\nfor i = 1, 2 do\n    r = if i == 1 then 123 else {}\nend\nreturn type(r)\n",
+        "local r\nfor i = 1, 2 do\n    r = if i == 2 then {} else nil\nend\nreturn type(r)\n",
+        "local function f(o) return o end\nlocal r\nfor i = 1, 2 do\n    r = f(if i == 2 then {} else 5)\nend\nreturn type(r)\n",
+    };
+
+    for (const char* source : sources)
+    {
+        INFO(source);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        lua_CompileOptions options = {};
+        options.optimizationLevel = 2;
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(source, strlen(source), &options, &bytecodeSize);
+        int result = luau_load(L, "=UnrolledLoopReplacesConstantWithTable", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(result == 0);
+
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "table");
+    }
+}
+
 TEST_CASE("GC")
 {
     ScopedFastFlag luauGcTableStepFix{DFFlag::LuauGcTableStepFix, true};

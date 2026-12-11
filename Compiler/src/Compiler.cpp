@@ -1577,9 +1577,10 @@ struct Compiler
                 locstants[var] = *cv;
         }
 
-        // fold constant values updated above into expressions in the function body, recording changes for undo
-        exprChanges.clear();
-        localChanges.clear();
+        // fold constant values updated above into expressions in the function body, recording changes for undo; an enclosing
+        // inlined call or unrolled loop may still be logging into the same logs
+        size_t exprChangeSize = exprChanges.size();
+        size_t localChangeSize = localChanges.size();
 
         foldConstants(
             constants,
@@ -1606,8 +1607,8 @@ struct Compiler
                 var->type = Constant::Type_Unknown;
         }
 
-        Compile::undoChanges(constants, exprChanges);
-        Compile::undoChanges(locstants, localChanges);
+        Compile::undoChanges(constants, exprChanges, exprChangeSize);
+        Compile::undoChanges(locstants, localChanges, localChangeSize);
 
         return cost;
     }
@@ -2594,8 +2595,8 @@ struct Compiler
             inlineFrames.back().caller = currentFunction;
         }
 
-        exprChanges.clear();
-        localChanges.clear();
+        size_t exprChangeSize = exprChanges.size();
+        size_t localChangeSize = localChanges.size();
 
         if (FFlag::LuwuDefaultArguments)
         {
@@ -2722,8 +2723,8 @@ struct Compiler
             inlineBuiltinsBackup.clear();
         }
 
-        Compile::undoChanges(constants, exprChanges);
-        Compile::undoChanges(locstants, localChanges);
+        Compile::undoChanges(constants, exprChanges, exprChangeSize);
+        Compile::undoChanges(locstants, localChanges, localChangeSize);
     }
 
     // Resolve a type annotation naming a declared class to its declaration. Only unprefixed names resolve:
@@ -7025,9 +7026,9 @@ struct Compiler
 
         loops.push_back({oldLocals, oldLocals, nullptr});
 
-        // record changes on the first iteration to capture the pre-loop state
-        exprChanges.clear();
-        localChanges.clear();
+        // record every iteration's changes after the enclosing fold's, so undoing restores the pre-loop state
+        size_t exprChangeSize = exprChanges.size();
+        size_t localChangeSize = localChanges.size();
 
         // Luwu: the body is compiled once per iteration
         RepeatedCompile repeated(this);
@@ -7038,35 +7039,20 @@ struct Compiler
             locstants[var].type = Constant::Type_Number;
             locstants[var].valueNumber = from + iv * step;
 
-            if (iv == 0)
-                foldConstants(
-                    constants,
-                    variables,
-                    locstants,
-                    builtinsFold,
-                    builtinsFoldLibraryK,
-                    options.vectorPrecision == 1,
-                    options.libraryMemberConstantCb,
-                    stat,
-                    names,
-                    tableConstants,
-                    &exprChanges,
-                    &localChanges
-                );
-            else
-                foldConstants(
-                    constants,
-                    variables,
-                    locstants,
-                    builtinsFold,
-                    builtinsFoldLibraryK,
-                    options.vectorPrecision == 1,
-                    options.libraryMemberConstantCb,
-                    stat,
-                    names,
-                    tableConstants
-                );
-
+            foldConstants(
+                constants,
+                variables,
+                locstants,
+                builtinsFold,
+                builtinsFoldLibraryK,
+                options.vectorPrecision == 1,
+                options.libraryMemberConstantCb,
+                stat,
+                names,
+                tableConstants,
+                &exprChanges,
+                &localChanges
+            );
 
             size_t iterJumps = loopJumps.size();
 
@@ -7094,8 +7080,8 @@ struct Compiler
         // clean up fold state in case we need to recompile - normally we compile the loop body once, but due to inlining we may need to do it again
         locstants[var].type = Constant::Type_Unknown;
 
-        Compile::undoChanges(constants, exprChanges);
-        Compile::undoChanges(locstants, localChanges);
+        Compile::undoChanges(constants, exprChanges, exprChangeSize);
+        Compile::undoChanges(locstants, localChanges, localChangeSize);
     }
 
     void compileStatFor(AstStatFor* stat)
