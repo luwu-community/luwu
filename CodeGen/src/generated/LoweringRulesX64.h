@@ -1735,12 +1735,12 @@ inline void lowerInstGenerated(IrLoweringX64& lowering, IrInst& inst, uint32_t i
     {
         auto tmp_a = ScopedRegX64(regs, SizeX64::qword);
         auto tmp_b = ScopedRegX64(regs, SizeX64::qword);
+        auto tmp_min = ScopedRegX64(regs, SizeX64::qword);
         build.mov(tmp_a.reg, lowering.memRegInt64Op(OP_A(inst)));
         build.mov(tmp_b.reg, lowering.memRegInt64Op(OP_B(inst)));
         build.test(tmp_b.reg, tmp_b.reg);
         lowering.jumpOrAbortOnUndef(ConditionX64::Equal, OP_C(inst), index, next);
         Label skip;
-        auto tmp_min = ScopedRegX64(regs, SizeX64::qword);
         build.cmp(tmp_b.reg, -1);
         build.jcc(ConditionX64::NotEqual, skip);
         build.mov64(tmp_min.reg, INT64_MIN);
@@ -2334,6 +2334,7 @@ inline void lowerInstGenerated(IrLoweringX64& lowering, IrInst& inst, uint32_t i
         Label save_one;
         Label save_zero;
         Label exit;
+        auto value = OP_B(inst).kind == IrOpKind::Constant ? noreg : lowering.regOp(OP_B(inst));
         if (OP_A(inst).kind == IrOpKind::Constant)
         {
             CODEGEN_ASSERT(lowering.tagOp(OP_A(inst)) == LUA_TBOOLEAN);
@@ -2356,7 +2357,7 @@ inline void lowerInstGenerated(IrLoweringX64& lowering, IrInst& inst, uint32_t i
         }
         else
         {
-            build.cmp(lowering.regOp(OP_B(inst)), 0);
+            build.cmp(value, 0);
             build.jcc(ConditionX64::Equal, save_one);
         }
         build.setLabel(save_zero);
@@ -2642,16 +2643,19 @@ inline void lowerInstGenerated(IrLoweringX64& lowering, IrInst& inst, uint32_t i
     {
         CODEGEN_ASSERT(!(OP_A(inst).kind == IrOpKind::Constant) || lowering.tagOp(OP_A(inst)) == LUA_TBOOLEAN);
         Label skip;
+        auto value = OP_B(inst).kind == IrOpKind::Constant ? OperandX64(0) : lowering.memRegUintOp(OP_B(inst));
         if (!(OP_A(inst).kind == IrOpKind::Constant))
         {
             build.cmp(lowering.memRegTagOp(OP_A(inst)), LUA_TNIL);
+            lowering.jumpOrAbortOnUndef(ConditionX64::Equal, OP_C(inst), index, next);
+            build.cmp(lowering.memRegTagOp(OP_A(inst)), LUA_TSYMNONE);
             lowering.jumpOrAbortOnUndef(ConditionX64::Equal, OP_C(inst), index, next);
             build.cmp(lowering.memRegTagOp(OP_A(inst)), LUA_TBOOLEAN);
             build.jcc(ConditionX64::NotEqual, skip);
         }
         if (!(OP_B(inst).kind == IrOpKind::Constant))
         {
-            build.cmp(lowering.memRegUintOp(OP_B(inst)), 0);
+            build.cmp(value, 0);
             lowering.jumpOrAbortOnUndef(ConditionX64::Equal, OP_C(inst), index, next);
         }
         else
@@ -3418,13 +3422,15 @@ inline void lowerInstGenerated(IrLoweringX64& lowering, IrInst& inst, uint32_t i
         build.xor_(inst.regX64, inst.regX64);
         if (!(OP_A(inst).kind == IrOpKind::Constant && lowering.tagOp(OP_A(inst)) != LUA_TOBJECT))
         {
+            auto value = lowering.regOp(OP_B(inst));
+            auto classdef = lowering.regOp(OP_C(inst));
             Label done;
             if (!(OP_A(inst).kind == IrOpKind::Constant))
             {
                 build.cmp(lowering.regOp(OP_A(inst)), LUA_TOBJECT);
                 build.jcc(ConditionX64::NotEqual, done);
             }
-            build.cmp(lowering.regOp(OP_C(inst)), qword[lowering.regOp(OP_B(inst)) + offsetof(LuauObject, lclass)]);
+            build.cmp(classdef, qword[value + offsetof(LuauObject, lclass)]);
             build.setcc(ConditionX64::Equal, byteReg(inst.regX64));
             build.setLabel(done);
         }

@@ -980,7 +980,8 @@ void foldConstants(IrBuilder& build, IrFunction& function, IrBlock& block, uint3
     case IrCmd::CHECK_TRUTHY:
         if (OP_A(inst).kind == IrOpKind::Constant)
         {
-            if (function.tagOp(OP_A(inst)) == LUA_TNIL)
+            // Luwu: `none` is falsy (l_isfalse)
+            if (function.tagOp(OP_A(inst)) == LUA_TNIL || function.tagOp(OP_A(inst)) == LUA_TSYMNONE)
             {
                 replace(function, block, index, {IrCmd::JUMP, {OP_C(inst)}}); // Shows a conflict in assumptions on this path
             }

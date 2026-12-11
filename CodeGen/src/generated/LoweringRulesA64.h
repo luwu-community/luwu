@@ -358,6 +358,14 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         inst.regA64 = regs.allocReg(KindA64::w, index);
         auto tmp = lowering.tempDouble(OP_A(inst));
         build.fcvtzs(inst.regA64, tmp);
+        auto limit_bits = regs.allocTemp(KindA64::x);
+        auto limit = regs.allocTemp(KindA64::d);
+        auto out_of_range = regs.allocTemp(KindA64::w);
+        build.movz(limit_bits, 16864, 48);
+        build.fmov(limit, limit_bits);
+        build.movz(out_of_range, 32768, 16);
+        build.fcmp(tmp, limit);
+        build.csel(inst.regA64, inst.regA64, out_of_range, ConditionA64::Minus);
         break;
     }
     case IrCmd::NUM_TO_INT64:
@@ -372,6 +380,12 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         inst.regA64 = regs.allocReg(KindA64::w, index);
         auto tmp = lowering.tempDouble(OP_A(inst));
         build.fcvtzs(castReg(KindA64::x, inst.regA64), tmp);
+        auto limit_bits = regs.allocTemp(KindA64::x);
+        auto limit = regs.allocTemp(KindA64::d);
+        build.movz(limit_bits, 17376, 48);
+        build.fmov(limit, limit_bits);
+        build.fcmp(tmp, limit);
+        build.csel(inst.regA64, inst.regA64, wzr, ConditionA64::Minus);
         break;
     }
     case IrCmd::FLOAT_TO_NUM:
@@ -1359,9 +1373,9 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         Label fresh_label;
         auto& fail_label = lowering.getTargetLabel(OP_C(inst), index, fresh_label);
         auto reg_b = lowering.tempInt64(OP_B(inst));
-        build.cbz(reg_b, fail_label);
         auto reg_a = lowering.tempInt64(OP_A(inst));
         auto temp_rotate = regs.allocTemp(KindA64::x);
+        build.cbz(reg_b, fail_label);
         build.ror(temp_rotate, reg_a, uint8_t(63));
         build.cmp(temp_rotate, uint16_t(1));
         build.ccmn(reg_b, 1, getConditionInt64(IrCondition::Equal), 1);
@@ -1778,7 +1792,10 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         {
             Label not_bool;
             Label exit;
-            build.cmp(lowering.regOp(OP_A(inst)), uint16_t(LUA_TBOOLEAN));
+            auto tag_reg = lowering.regOp(OP_A(inst));
+            auto value = OP_B(inst).kind == IrOpKind::Constant ? noreg : lowering.regOp(OP_B(inst));
+            auto temp = regs.allocTemp(KindA64::w);
+            build.cmp(tag_reg, uint16_t(LUA_TBOOLEAN));
             build.b(ConditionA64::NotEqual, not_bool);
             if (OP_B(inst).kind == IrOpKind::Constant)
             {
@@ -1793,14 +1810,13 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
             }
             else
             {
-                build.eor(inst.regA64, lowering.regOp(OP_B(inst)), 1);
+                build.eor(inst.regA64, value, 1);
             }
             build.b(exit);
             build.setLabel(not_bool);
-            auto temp = regs.allocTemp(KindA64::w);
-            build.cmp(lowering.regOp(OP_A(inst)), uint16_t(LUA_TNIL));
+            build.cmp(tag_reg, uint16_t(LUA_TNIL));
             build.cset(temp, ConditionA64::Equal);
-            build.cmp(lowering.regOp(OP_A(inst)), uint16_t(LUA_TSYMNONE));
+            build.cmp(tag_reg, uint16_t(LUA_TSYMNONE));
             build.cset(inst.regA64, ConditionA64::Equal);
             build.orr(inst.regA64, inst.regA64, temp);
             build.setLabel(exit);
@@ -2157,16 +2173,19 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         Label fresh_label;
         auto& target = lowering.getTargetLabel(OP_C(inst), index, fresh_label);
         Label skip;
+        auto value = OP_B(inst).kind == IrOpKind::Constant ? noreg : lowering.regOp(OP_B(inst));
         if (!(OP_A(inst).kind == IrOpKind::Constant))
         {
             CODEGEN_ASSERT(LUA_TNIL == 0);
             build.cbz(lowering.regOp(OP_A(inst)), target);
+            build.cmp(lowering.regOp(OP_A(inst)), uint16_t(LUA_TSYMNONE));
+            build.b(ConditionA64::Equal, target);
             build.cmp(lowering.regOp(OP_A(inst)), uint16_t(LUA_TBOOLEAN));
             build.b(ConditionA64::NotEqual, skip);
         }
         if (!(OP_B(inst).kind == IrOpKind::Constant))
         {
-            build.cbz(lowering.regOp(OP_B(inst)), target);
+            build.cbz(value, target);
         }
         else
         {
@@ -3347,14 +3366,16 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         if (!(OP_A(inst).kind == IrOpKind::Constant && lowering.tagOp(OP_A(inst)) != LUA_TOBJECT))
         {
             auto temp = regs.allocTemp(KindA64::x);
+            auto value = lowering.regOp(OP_B(inst));
+            auto classdef = lowering.regOp(OP_C(inst));
             Label done;
             if (!(OP_A(inst).kind == IrOpKind::Constant))
             {
                 build.cmp(lowering.regOp(OP_A(inst)), uint16_t(LUA_TOBJECT));
                 build.b(ConditionA64::NotEqual, done);
             }
-            build.ldr(temp, mem(lowering.regOp(OP_B(inst)), offsetof(LuauObject, lclass)));
-            build.cmp(temp, lowering.regOp(OP_C(inst)));
+            build.ldr(temp, mem(value, offsetof(LuauObject, lclass)));
+            build.cmp(temp, classdef);
             build.cset(inst.regA64, ConditionA64::Equal);
             build.setLabel(done);
         }

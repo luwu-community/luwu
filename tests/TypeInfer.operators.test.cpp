@@ -430,20 +430,35 @@ TEST_CASE_FIXTURE(Fixture, "compound_assign_mismatch_op")
         s += true
     )");
     LUAU_REQUIRE_ERROR_COUNT(1, result);
-    CHECK_EQ(result.errors[0], (TypeError{Location{{2, 13}, {2, 17}}, TypeMismatch{getBuiltins()->numberType, getBuiltins()->booleanType}}));
+
+    // Luwu: a compound assignment reports what `s + true` reports, an operator with no overload for its operands. Upstream
+    // reports the operand's TypeMismatch here instead.
+    if (!FFlag::DebugLuauForceOldSolver)
+    {
+        CHECK(get<UninhabitedTypeFunction>(result.errors[0]));
+        CHECK_EQ(result.errors[0].location, Location{{2, 8}, {2, 17}});
+    }
+    else
+    {
+        CHECK_EQ(result.errors[0], (TypeError{Location{{2, 13}, {2, 17}}, TypeMismatch{getBuiltins()->numberType, getBuiltins()->booleanType}}));
+    }
 }
 
 TEST_CASE_FIXTURE(Fixture, "compound_assign_mismatch_result")
 {
+    CHECKS_WORDING_WITHOUT_HELPFUL_SUBTYPING_ERRORS();
     CheckResult result = check(R"(
         local s = 'hello'
         s += 10
     )");
 
+    // Luwu: a compound assignment reports what `s + 10` reports, an operator with no overload for its operands. Upstream
+    // reports that the result doesn't fit `s` here instead.
     if (!FFlag::DebugLuauForceOldSolver)
     {
         LUAU_REQUIRE_ERROR_COUNT(1, result);
-        CHECK_EQ(result.errors[0], (TypeError{Location{{2, 8}, {2, 9}}, TypeMismatch{getBuiltins()->numberType, getBuiltins()->stringType}}));
+        CHECK(get<UninhabitedTypeFunction>(result.errors[0]));
+        CHECK_EQ(result.errors[0].location, Location{{2, 8}, {2, 15}});
     }
     else
     {
@@ -473,6 +488,27 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "compound_assign_metatable")
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu: a compound assignment reports an operator with no overload for its operands, like the operator itself does
+TEST_CASE_FIXTURE(BuiltinsFixture, "compound_assign_reports_an_operator_with_no_overload")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        type Size = typeof(setmetatable({} :: { bytes: number }, {} :: { __sub: (Size, Size) -> Size }))
+        local function shrink(a: Size, b: Size)
+            local c = a
+            c -= b
+            c -= 10
+            return c
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 6);
+    CHECK(toString(result.errors[0]).find("__sub") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "compound_assign_metatable_with_changing_return_type")
@@ -532,6 +568,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "compound_assign_result_must_be_compatible_wi
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "compound_assign_mismatch_metatable")
 {
+    CHECKS_WORDING_WITHOUT_HELPFUL_SUBTYPING_ERRORS()
     CheckResult result = check(R"(
         --!strict
         type V2B = { x: number, y: number }
@@ -954,7 +991,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "UnknownGlobalCompoundAssign")
             )");
 
             LUAU_REQUIRE_ERROR_COUNT(1, result);
-            CHECK_EQ(toString(result.errors[0]), "Unknown global 'a'; consider assigning to it first");
+            CHECK_EQ(toString(result.errors[0]), "Unknown variable 'a', define it with 'local a = value'");
         }
     }
 
@@ -967,7 +1004,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "UnknownGlobalCompoundAssign")
         )");
 
         LUAU_REQUIRE_ERRORS(result);
-        CHECK_EQ(toString(result.errors[0]), "Unknown global 'a'; consider assigning to it first");
+        CHECK_EQ(toString(result.errors[0]), "Unknown variable 'a', define it with 'local a = value'");
     }
 
     // In non-strict mode, compound assignment is not a definition, it's a modification
@@ -981,7 +1018,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "UnknownGlobalCompoundAssign")
             )");
 
             LUAU_REQUIRE_ERROR_COUNT(2, result);
-            CHECK_EQ(toString(result.errors[0]), "Unknown global 'a'; consider assigning to it first");
+            CHECK_EQ(toString(result.errors[0]), "Unknown variable 'a', define it with 'local a = value'");
         }
     }
 }
@@ -1406,6 +1443,26 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "calling_a_method_on_an_optional_none_value_r
     CHECK_EQ("this 'string' value is optional and may be 'none', use an if condition to check", toString(result.errors[0]));
 }
 
+// Luwu: an optional argument that's wrong in a member other than its `none` is a mismatch of the whole argument, not the
+// "may be 'none'" message, which would hide that 'string' isn't a 'number'
+TEST_CASE_FIXTURE(BuiltinsFixture, "an_optional_argument_wrong_beyond_its_none_is_a_mismatch")
+{
+    CheckResult result = check(R"(
+        local function take(n: number) end
+        local s: string | none = "a"
+        take(s)
+        local n: number | none = 1
+        take(n)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    const TypeMismatch* mismatch = get<TypeMismatch>(result.errors[0]);
+    REQUIRE(mismatch);
+    CHECK_EQ("number", toString(mismatch->wantedType));
+    CHECK_EQ("none | string", toString(mismatch->givenType));
+    CHECK_EQ("this 'number' value is optional and may be 'none', use an if condition to check", toString(result.errors[1]));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "mm_comparisons_must_return_a_boolean")
 {
 #if 0 // CLI-115687
@@ -1779,6 +1836,24 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "overload_concat")
     )");
 
     LUAU_CHECK_NO_ERRORS(result);
+}
+
+// Luwu: what a `~=` refinement leaves of a string (`string & ~"p"`) is still a string, with string's metatable, so
+// comparing it with a string isn't a metatable mismatch
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_refined_string_compares_with_strings")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    CheckResult result = check(R"(
+        local function f(x: string): boolean
+            if x ~= "p" and x ~= "q" then
+                return x == "p" or x == "r"
+            end
+            return false
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
 }
 
 TEST_SUITE_END();

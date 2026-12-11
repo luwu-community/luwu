@@ -10,9 +10,14 @@
             (gen:assert (gen:== (tag-val tag) (gen:name :LUA_TBOOLEAN)))
             (gen:build :eor (result-reg) (reg-op val) 1))
           (gen:block
+            ;; Luwu: the temp and both operands are loaded before the first branch. An eviction or a restore after it
+            ;; would happen on one path alone, while the allocator counts it on both.
             (gen:let ([not-bool (:type "Label")]
-                      [exit (:type "Label")])
-              (gen:build :cmp (reg-op tag) (gen:cast "uint16_t" (gen:name :LUA_TBOOLEAN)))
+                      [exit (:type "Label")]
+                      [tag-reg (reg-op tag)]
+                      [value (gen:? (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Constant)) (a64:reg :noreg) (reg-op val))]
+                      [temp (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :w))])
+              (gen:build :cmp tag-reg (gen:cast "uint16_t" (gen:name :LUA_TBOOLEAN)))
               (gen:build :b (gen:enum :ConditionA64 :NotEqual) not-bool)
               (gen:if (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Constant))
                 (gen:block
@@ -22,22 +27,24 @@
                     (gen:block
                       (gen:build :mov (result-reg) 0))))
                 (gen:block
-                  (gen:build :eor (result-reg) (reg-op val) 1)))
+                  (gen:build :eor (result-reg) value 1)))
               (gen:build :b exit)
               (gen:build :setLabel not-bool)
-              (gen:let ([temp (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :w))])
-                (gen:build :cmp (reg-op tag) (gen:cast "uint16_t" (gen:name :LUA_TNIL)))
-                (gen:build :cset temp (gen:enum :ConditionA64 :Equal))
-                (gen:build :cmp (reg-op tag) (gen:cast "uint16_t" (gen:name :LUA_TSYMNONE)))
-                (gen:build :cset (result-reg) (gen:enum :ConditionA64 :Equal))
-                (gen:build :orr (result-reg) (result-reg) temp)
-                (gen:build :setLabel exit))))))]
+              (gen:build :cmp tag-reg (gen:cast "uint16_t" (gen:name :LUA_TNIL)))
+              (gen:build :cset temp (gen:enum :ConditionA64 :Equal))
+              (gen:build :cmp tag-reg (gen:cast "uint16_t" (gen:name :LUA_TSYMNONE)))
+              (gen:build :cset (result-reg) (gen:enum :ConditionA64 :Equal))
+              (gen:build :orr (result-reg) (result-reg) temp)
+              (gen:build :setLabel exit)))))]
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocRegOrReuse (gen:enum :SizeX64 :dword) cpp:index (gen:init-list tag val)))
+        ;; Luwu: the value is loaded before the first branch. Restored after the tag tests, it would be restored on the
+        ;; boolean path alone, while the allocator counts it as restored on both.
         (gen:let ([save-one (:type "Label")]
                   [save-zero (:type "Label")]
-                  [exit (:type "Label")])
+                  [exit (:type "Label")]
+                  [value (gen:? (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Constant)) (x64:reg :noreg) (reg-op val))])
           (gen:if (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Constant))
             (gen:block
               (gen:assert (gen:== (tag-val tag) (gen:name :LUA_TBOOLEAN))))
@@ -54,7 +61,7 @@
                 (gen:block
                   (gen:build :jmp save-one))))
             (gen:block
-              (gen:build :cmp (reg-op val) 0)
+              (gen:build :cmp value 0)
               (gen:build :jcc (gen:enum :ConditionX64 :Equal) save-one)))
           (gen:build :setLabel save-zero)
           (gen:build :mov (result-reg) 0)

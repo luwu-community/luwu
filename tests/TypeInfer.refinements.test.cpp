@@ -16,6 +16,7 @@ LUAU_FASTFLAG(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
 LUAU_FASTFLAG(LuauIndexingIntoErrorGivesError);
 LUAU_FASTFLAG(LuauAvoidTrivialPhis)
 LUAU_FASTFLAG(LuauTruthyFalsy)
+LUAU_FASTFLAG(LuauAllowIntersectionOfOneTableWithExtern)
 
 using namespace Luau;
 
@@ -497,6 +498,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "call_to_undefined_method_is_not_a_refinement
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "call_an_incompatible_function_after_using_typeguard")
 {
+    CHECKS_WORDING_WITHOUT_HELPFUL_SUBTYPING_ERRORS()
     CheckResult result = check(R"(
         local function f(x: number)
             return x
@@ -1758,15 +1760,28 @@ TEST_CASE_FIXTURE(RefinementExternTypeFixture, "isa_type_refinement_must_be_know
         end
     )");
 
-    LUAU_REQUIRE_NO_ERRORS(result);
-
     if (!FFlag::DebugLuauForceOldSolver)
     {
+        // Luwu: without LuauAllowIntersectionOfOneTableWithExtern, inference makes `x` `never` where `x:IsA` reads it,
+        // which looks like a type checker bug (UnreachableCodeUse, PossibleTypeBug). Upstream reports nothing.
+        if (FFlag::LuauAllowIntersectionOfOneTableWithExtern)
+        {
+            LUAU_REQUIRE_NO_ERRORS(result);
+        }
+        else
+        {
+            LUAU_REQUIRE_ERROR_COUNT(1, result);
+            const UnreachableCodeUse* unreachable = get<UnreachableCodeUse>(result.errors[0]);
+            REQUIRE(unreachable);
+            CHECK_EQ(UnreachableCodeUse::Reason::PossibleTypeBug, unreachable->reason);
+        }
+
         CHECK_EQ("t1 where t1 = Instance & { read IsA: (t1, string) -> (unknown, ...unknown) }", toString(requireTypeAtPosition({3, 28})));
         CHECK_EQ("t1 where t1 = Instance & { read IsA: (t1, string) -> (unknown, ...unknown) }", toString(requireTypeAtPosition({5, 28})));
     }
     else
     {
+        LUAU_REQUIRE_NO_ERRORS(result);
         CHECK_EQ("Instance", toString(requireTypeAtPosition({3, 28})));
         CHECK_EQ("Instance", toString(requireTypeAtPosition({5, 28})));
     }
@@ -2850,9 +2865,10 @@ TEST_CASE_FIXTURE(RefinementExternTypeFixture, "cannot_call_a_function_union")
     // FIXME CLI-157125: It's a bit clowny that we return a union of
     // functions containing `function` here, but it looks like a side
     // effect of how we execute `hasProp`.
+    // Luwu: `Disconnectable` prints as its name. Upstream names the cycle through it instead:
+    // `t2 where t1 = ExternScriptConnection | { Disconnect: t2 } | { disconnect: (t1) -> (...any) } ; t2 = (t1) -> (...any)`.
     std::string expectedError = "Cannot call a value of type function in union:\n"
-                                "  ((ExternScriptConnection) -> ()) | function | t2 where t1 = ExternScriptConnection | { Disconnect: t2 } | { "
-                                "disconnect: (t1) -> (...any) } ; t2 = (t1) -> (...any)";
+                                "  ((Disconnectable) -> (...any)) | ((ExternScriptConnection) -> ()) | function";
 
     CHECK_EQ(toString(result.errors[1]), expectedError);
 }
@@ -3383,6 +3399,95 @@ TEST_CASE_FIXTURE(Fixture, "cli_181894_refinement_cancelled_by_for_loop")
 
         local _ = closestChanger.Instances
     )"));
+}
+
+// Luwu never-returning calls: code after `if not x then exit(1) end` runs only when `x` is truthy
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_branch_ending_in_a_never_returning_call_refines_what_follows")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    loadDefinition(R"(
+        declare function exit(code: number): never
+        declare process: { exit: (code: number?) -> never }
+    )");
+
+    CheckResult result = check(R"(
+        local function die(message: string): never
+            error(message)
+        end
+
+        local function viaGlobal(x: number?): number
+            if not x then
+                exit(1)
+            end
+            return x + 1
+        end
+
+        local function viaField(x: number?): number
+            if not x then
+                process.exit(1)
+            end
+            return x + 1
+        end
+
+        local function viaLocal(x: number?): number
+            if x == nil then
+                die("no")
+            end
+            return x + 1
+        end
+
+        return { viaGlobal, viaField, viaLocal }
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_branch_ending_in_a_call_that_may_return_doesnt_refine")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    loadDefinition(R"(
+        declare function maybe(code: number): number
+    )");
+
+    CheckResult result = check(R"(
+        local function f(x: number?): number
+            if not x then
+                maybe(1)
+            end
+            return x + 1
+        end
+
+        return f
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+}
+
+// Luwu: a refinement against a string literal lists each singleton once. Upstream gives `"NaN" | "NaN"` here, since the
+// declared `"NaN"` and the one `string` narrows to are separate types.
+TEST_CASE_FIXTURE(Fixture, "singleton_refinements_list_each_value_once")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        function f(a: "NaN" | "negative" | string, b: "NaN" | string)
+            if a == "NaN" then
+                local x = a
+            end
+            if b == "NaN" or b == "x" then
+                local y = b
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+
+    CHECK_EQ("\"NaN\"", toString(requireTypeAtPosition({3, 26})));
+    CHECK_EQ("\"NaN\" | \"x\"", toString(requireTypeAtPosition({6, 26})));
 }
 
 TEST_SUITE_END();

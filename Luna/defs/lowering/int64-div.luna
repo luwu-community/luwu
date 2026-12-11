@@ -192,25 +192,29 @@
       (gen:seq
         (gen:let ([fresh-label (:type "Label")]
                   [fail-label (:ref) (gen:method cpp:lowering :getTargetLabel fail cpp:index fresh-label)]
-                  [reg-b (gen:method cpp:lowering :tempInt64 b)])
+                  ;; Luwu: every register is allocated before the first branch. An eviction after it would happen on the
+                  ;; nonzero-divisor path alone, while the allocator counts it on both.
+                  [reg-b (gen:method cpp:lowering :tempInt64 b)]
+                  [reg-a (gen:method cpp:lowering :tempInt64 a)]
+                  [temp-rotate (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :x))])
           (gen:build :cbz reg-b fail-label)
-          (gen:let ([reg-a (gen:method cpp:lowering :tempInt64 a)])
-            (gen:let ([temp-rotate (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :x))])
-              (gen:build :ror temp-rotate reg-a (gen:cast "uint8_t" 63))
-              (gen:build :cmp temp-rotate (gen:cast "uint16_t" 1))
-              (gen:build :ccmn reg-b 1 (gen:call :getConditionInt64 (gen:enum :IrCondition :Equal)) 1)
-              (gen:build :b (gen:call :getConditionInt64 (gen:enum :IrCondition :Equal)) fail-label)
-              (gen:method cpp:lowering :finalizeTargetLabel fail cpp:index fresh-label)))))]
+          (gen:build :ror temp-rotate reg-a (gen:cast "uint8_t" 63))
+          (gen:build :cmp temp-rotate (gen:cast "uint16_t" 1))
+          (gen:build :ccmn reg-b 1 (gen:call :getConditionInt64 (gen:enum :IrCondition :Equal)) 1)
+          (gen:build :b (gen:call :getConditionInt64 (gen:enum :IrCondition :Equal)) fail-label)
+          (gen:method cpp:lowering :finalizeTargetLabel fail cpp:index fresh-label)))]
     [:x64
       (gen:seq
+        ;; Luwu: every register is allocated before the first branch. An eviction after it would happen on one path
+        ;; alone, while the allocator counts it on both.
         (gen:let ([tmp-a (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :qword))]
-                  [tmp-b (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :qword))])
+                  [tmp-b (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :qword))]
+                  [tmp-min (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :qword))])
           (gen:build :mov (x64:scoped-reg tmp-a) (gen:method cpp:lowering :memRegInt64Op a))
           (gen:build :mov (x64:scoped-reg tmp-b) (gen:method cpp:lowering :memRegInt64Op b))
           (gen:build :test (x64:scoped-reg tmp-b) (x64:scoped-reg tmp-b))
           (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :Equal) fail cpp:index cpp:next)
-          (gen:let ([skip (:type "Label")]
-                    [tmp-min (gen:call "ScopedRegX64" cpp:regs (gen:enum :SizeX64 :qword))])
+          (gen:let ([skip (:type "Label")])
             (gen:build :cmp (x64:scoped-reg tmp-b) (gen:- 1))
             (gen:build :jcc (gen:enum :ConditionX64 :NotEqual) skip)
             (gen:build :mov64 (x64:scoped-reg tmp-min) (gen:name :INT64_MIN))

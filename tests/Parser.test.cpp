@@ -2,6 +2,7 @@
 #include "Luau/Parser.h"
 
 #include "AstQueryDsl.h"
+#include "Typewriter.h"
 #include "Fixture.h"
 #include "Luau/Ast.h"
 #include "Luau/Common.h"
@@ -19,6 +20,7 @@ LUAU_FASTINT(LuauParseErrorLimit)
 LUAU_DYNAMIC_FASTFLAG(DebugLuauReportReturnTypeVariadicWithTypeSuffix)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -875,6 +877,19 @@ TEST_CASE_FIXTURE(Fixture, "parse_numbers_decimal")
         CHECK(str->list.data[1]->is<AstExprConstantInteger>());
         CHECK_EQ(str->list.data[1]->as<AstExprConstantInteger>()->value, 1000000);
     }
+}
+
+TEST_CASE_FIXTURE(Fixture, "parse_numbers_rounding_up_to_two_to_the_64_are_imprecise")
+{
+    AstStat* stat = parse("return 0xfffffffffffff800, 0xfffffffffffffc00, 0xffffffffffffffff, 0b1111111111111111111111111111111111111111111111111111111111111111");
+    REQUIRE(stat != nullptr);
+
+    AstStatReturn* str = stat->as<AstStatBlock>()->body.data[0]->as<AstStatReturn>();
+    REQUIRE(str->list.size == 4);
+    CHECK(str->list.data[0]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Ok);
+    CHECK(str->list.data[1]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+    CHECK(str->list.data[2]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+    CHECK(str->list.data[3]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
 }
 
 TEST_CASE_FIXTURE(Fixture, "parse_numbers_hexadecimal")
@@ -2207,12 +2222,74 @@ TEST_CASE_FIXTURE(Fixture, "default_arguments_are_gated")
 {
     {
         ScopedFastFlag sff{FFlag::LuwuDefaultArguments, false};
-        matchParseError("local function foo(x = 1) end", "Expected ')' (to close '(' at column 19), got '='");
+        // Luwu: upstream reports "Expected ')' (to close '(' at column 19), got '='"
+        matchParseError(
+            "local function foo(x = 1) end",
+            "attempt to use disabled Luwu feature default arguments; enable via FFlag 'LuwuDefaultArguments'",
+            Location{{0, 21}, {0, 22}}
+        );
     }
 
     ScopedFastFlag sff{FFlag::LuwuDefaultArguments, true};
 
     parse("local function foo(x = 1) end");
+}
+
+TEST_CASE_FIXTURE(Fixture, "luwu_features_are_errors_in_a_luau_module")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    ParseOptions runtime;
+    runtime.language = Language::Luau;
+
+    // A runtime gets one line, even with the feature's FFlag on
+    ParseResult result = tryParse("local function f(x = 1) end", runtime);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: default arguments");
+
+    result = tryParse("class Point end", runtime);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getMessage(), "attempt to use a Luwu-only feature in a Luau module: classes");
+
+    // Static analysis also gets the ways out
+    ParseOptions analysis = runtime;
+    analysis.analysisErrors = true;
+    result = tryParse("local function f(x = 1) end", analysis);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(
+        result.errors[0].getMessage(),
+        "Default arguments are a Luwu-only feature.\n"
+        "\n"
+        "Help (Luwu-only feature):\n"
+        "  • Consider migrating to a .luwu module if this environment supports Luwu\n"
+        "  • Alternatively, you may transpile Luwu code to Luau code via the 'ast' library; see Luwu documentation on existing "
+        "transpilers and usage"
+    );
+}
+
+TEST_CASE_FIXTURE(Fixture, "disabled_luwu_features_say_which_fflag_enables_them")
+{
+    ScopedFastFlag sff{FFlag::LuwuClasses, false};
+
+    ParseOptions analysis;
+    analysis.analysisErrors = true;
+
+    ParseResult result = tryParse("class Point end", analysis);
+    REQUIRE(!result.errors.empty());
+    CHECK_EQ(
+        result.errors[0].getMessage(),
+        "Classes are currently disabled.\n"
+        "\n"
+        "Help (Disabled Luwu feature):\n"
+        "  • If this environment supports classes at runtime, enable the 'LuwuClasses' FFlag in your editor's configuration options"
+    );
+
+    result = tryParse("class Point end");
+    REQUIRE(!result.errors.empty());
+    CHECK_EQ(result.errors[0].getMessage(), "attempt to use disabled Luwu feature classes; enable via FFlag 'LuwuClasses'");
 }
 
 TEST_CASE_FIXTURE(Fixture, "default_arguments_are_luwu_only")
@@ -5485,6 +5562,31 @@ return a +
     }
 }
 
+// Luwu: a `type Name` with nothing after it doesn't take the next line's statement as its type
+TEST_CASE_FIXTURE(Fixture, "unfinished_type_alias_leaves_the_next_statement_alone")
+{
+    try
+    {
+        parse(R"(
+type Validator
+local function f(x: number): number
+    return x
+end
+type Same number
+return f
+)");
+        FAIL("Expected ParseErrors to be thrown");
+    }
+    catch (const Luau::ParseErrors& e)
+    {
+        // the unfinished alias, and `number` on the same line as `type Same`, which stays its type
+        REQUIRE_EQ(2, e.getErrors().size());
+        CHECK_EQ("Expected '=' when parsing type alias, got 'local'", e.getErrors()[0].getMessage());
+        CHECK_EQ(Location{{2, 0}, {2, 5}}, e.getErrors()[0].getLocation());
+        CHECK_EQ("Expected '=' when parsing type alias, got 'number'", e.getErrors()[1].getMessage());
+    }
+}
+
 // check that we are not skipping tokens that weren't processed at all
 TEST_CASE_FIXTURE(Fixture, "statement_error_recovery_expected")
 {
@@ -5569,6 +5671,88 @@ end
     }
 }
 
+// Luwu: an extra `end` is reported on its own instead of closing the block around it early and failing the rest of the
+// file
+TEST_CASE_FIXTURE(Fixture, "an_extra_end_is_one_error")
+{
+    ParseResult result = tryParse(R"(
+local function a()
+    if x then
+        f()
+    end
+    end
+    g()
+end
+local function b()
+    h()
+end
+)");
+    REQUIRE(result.root);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation(), Location(Position(5, 4), Position(5, 7)));
+    CHECK(result.errors[0].getMessage().find("This extra 'end' doesn't close a function or statement") != std::string::npos);
+    CHECK_EQ(result.root->body.size, 2);
+}
+
+// Luwu: an extra `end` in a class body, which the class would otherwise end at
+TEST_CASE_FIXTURE(Fixture, "an_extra_end_in_a_class_is_one_error")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    ParseResult result = tryParse(R"(
+class Size
+    public function bytes(n: number)
+        return n
+    end
+    end
+    public function kilobytes(n: number)
+        return n * 1024
+    end
+end
+)");
+    REQUIRE(result.root);
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(5, 4));
+    REQUIRE_EQ(result.root->body.size, 1);
+    AstStatClass* cls = result.root->body.data[0]->as<AstStatClass>();
+    REQUIRE(cls);
+}
+
+// Luwu: code without errors keeps its parse however it's indented, so an `end` indented like the code after it still
+// closes the function
+TEST_CASE_FIXTURE(Fixture, "a_misindented_end_in_valid_code_keeps_its_parse")
+{
+    ParseResult result = tryParse(R"(
+local function a()
+    f()
+    end
+    g()
+)");
+    REQUIRE(result.root);
+    CHECK(result.errors.empty());
+    CHECK_EQ(result.root->body.size, 2);
+}
+
+// Luwu: typing an extra `end` reports that one error while it's typed
+TEST_CASE_FIXTURE(Fixture, "typing_an_extra_end")
+{
+    for (bool autocompleteEnd : {true, false})
+    {
+        INFO("autocompleteEnd " << autocompleteEnd);
+        CHECK_EQ(
+            "",
+            typewrite(
+                *this,
+                "local function a(): number\n    local x = 1\n",
+                "    end",
+                "\n    return x\nend\nlocal unrelated = a()\nreturn unrelated + 1\n",
+                autocompleteEnd,
+                {"This extra 'end'"}
+            )
+        );
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "extra_table_indexer_recovery")
 {
     try
@@ -5606,7 +5790,8 @@ TEST_CASE_FIXTURE(Fixture, "recovery_error_limit_2")
 
     try
     {
-        parse("escape escape escape");
+        // Luwu: one line reports one incomplete statement, so each is on its own line. Upstream has all three on one.
+        parse("escape\nescape\nescape");
         FAIL("Expected ParseErrors to be thrown");
     }
     catch (const Luau::ParseErrors& e)
@@ -5615,6 +5800,143 @@ TEST_CASE_FIXTURE(Fixture, "recovery_error_limit_2")
         CHECK_EQ("3 parse errors", std::string(e.what()));
         CHECK_EQ("Reached error limit (2)", e.getErrors().back().getMessage());
     }
+}
+
+// Luwu: a word still being typed (`n o` on the way to `n or`) is several statements, and one error
+TEST_CASE_FIXTURE(Fixture, "one_incomplete_statement_error_per_line")
+{
+    ParseResult result = tryParse("local n = 1\nn o\nn\n");
+    REQUIRE_EQ(2, result.errors.size());
+    CHECK_EQ(Location({1, 0}, {1, 1}), result.errors[0].getLocation());
+    CHECK_EQ(Location({2, 0}, {2, 1}), result.errors[1].getLocation());
+}
+
+// Luwu: `t.` with no name yet reports only the missing name, not an incomplete statement too
+TEST_CASE_FIXTURE(Fixture, "an_index_with_no_name_is_one_error")
+{
+    ParseResult result = tryParse("local t = {}\nt.\n");
+    REQUIRE_EQ(1, result.errors.size());
+    CHECK_EQ("Expected identifier, got <eof>", result.errors[0].getMessage());
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_missing_value_above_a_const_declaration_is_one_error")
+{
+    ParseResult result = tryParse("local x =\nconst y = 1\n");
+    REQUIRE_EQ(1, result.errors.size());
+    CHECK_EQ("Expected identifier when parsing expression, got 'const'", result.errors[0].getMessage());
+    REQUIRE_EQ(2, result.root->body.size);
+    AstStatLocal* declaration = result.root->body.data[1]->as<AstStatLocal>();
+    REQUIRE(declaration);
+    CHECK(declaration->isConst);
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_missing_name_above_a_const_declaration_is_one_error")
+{
+    ParseResult index = tryParse("local t = {}\nlocal n = t.\nconst y = 1\n");
+    REQUIRE_EQ(1, index.errors.size());
+    CHECK_EQ("Expected identifier, got 'const'", index.errors[0].getMessage());
+    CHECK_EQ(3, index.root->body.size);
+
+    ParseResult binding = tryParse("local\nconst y = 1\n");
+    REQUIRE_EQ(1, binding.errors.size());
+    CHECK_EQ("Expected identifier when parsing variable name, got 'const'", binding.errors[0].getMessage());
+    CHECK_EQ(2, binding.root->body.size);
+}
+
+// An unfinished `local`, `const` or `x =` above a line that can't continue it is one error on the unfinished line, and
+// the next line parses on its own
+TEST_CASE_FIXTURE(Fixture, "an_unfinished_statement_stops_before_a_next_line_that_cannot_continue_it")
+{
+    const std::string missingName = "Expected a variable name; the next line starts a new statement";
+    const std::string missingValue = "Expected a value; the next line starts a new statement";
+
+    for (const auto& testCase : std::vector<std::pair<const char*, std::string>>{
+             {"local total = 0\nlocal\ntotal += 1\n", missingName},
+             {"local total = 0\nconst\nprint(total)\n", missingName},
+             {"local total = 0\nlocal\ntotal.x = 1\n", missingName},
+             {"local total = 0\nlocal a =\ntotal += 1\n", missingValue},
+             {"local total = 0\ntotal =\ntotal = 2\n", missingValue},
+         })
+    {
+        const char* source = testCase.first;
+        const std::string& message = testCase.second;
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), message);
+        CHECK_EQ(result.errors[0].getLocation().begin.line, 1);
+        CHECK_EQ(result.root->body.size, 3);
+    }
+}
+
+// Valid code parses the same however it's indented
+TEST_CASE_FIXTURE(Fixture, "an_unindented_continuation_that_parses_is_left_alone")
+{
+    for (const char* source : {
+             "local a =\nprint(1)\n",
+             "local\nx = 1\n",
+             "local\nx: number = 1\n",
+             "local a =\nfoo.bar\n",
+             "if true then\n    local\n        total += 1\nend\n",
+         })
+    {
+        INFO(source);
+        ParseResult result = tryParse(source);
+        // the last one stays an error (an indented `total` still reads as the name), just not this rule's
+        if (std::string(source).find("total") == std::string::npos)
+            CHECK_EQ(result.errors.size(), 0);
+        for (const ParseError& error : result.errors)
+            CHECK_NE(error.getMessage().find("the next line starts a new statement"), 0);
+    }
+}
+
+// The next line's type alias is a declaration of its own, not a global `type` then a statement. The one error is the
+// missing value or name, reported at the declaration as for `const`.
+TEST_CASE_FIXTURE(Fixture, "a_missing_value_above_a_type_alias_is_one_error")
+{
+    for (const char* source : {
+             "local x =\ntype Line = {\n    ln: number,\n}\nlocal l: Line = { ln = 1 }\n",
+             "local x =\n-- a comment\nexport type Line<T> = { ln: T }\nlocal l: Line<number> = { ln = 1 }\n",
+             "local t = {}\nlocal n = t.\ntype function f()\n    return types.number\nend\nlocal l = 1\n",
+         })
+    {
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(1, result.errors.size());
+        AstStat* declaration = result.root->body.data[result.root->body.size - 2];
+        bool declaresType = declaration->is<AstStatTypeAlias>() || declaration->is<AstStatTypeFunction>();
+        CHECK(declaresType);
+    }
+}
+
+// A declaration on the line after an unclosed table's last element ends the table, and the one error is the missing `}`.
+// Read as the table's next element, it would be an error that consumes nothing, repeated until the parser runs out of
+// memory.
+TEST_CASE_FIXTURE(Fixture, "a_declaration_below_an_unclosed_table_ends_it")
+{
+    for (const char* source : {
+             "local t = {\n    1\nconst x = 1\n",
+             "local t = {\n    a = 1\nconst x = 1\n",
+             "local t = {\n    [1] = 1\ntype X = number\n",
+             "local t = f({\n    g(1)\nexport type X = number\n",
+         })
+    {
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(1, result.errors.size());
+        CHECK(result.errors[0].getMessage().find("Expected '}'") == 0);
+        REQUIRE_EQ(2, result.root->body.size);
+        AstStat* declaration = result.root->body.data[1];
+        bool declares = declaration->is<AstStatLocal>() || declaration->is<AstStatTypeAlias>();
+        CHECK(declares);
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture, "a_global_named_const_is_still_a_value")
+{
+    // Valid Luau <= 0.730: `const` read as a global wherever a name doesn't follow it on its own line
+    ParseResult result = tryParse("local x = const y = 1\nlocal z =\nconst\ny = 2\n");
+    CHECK_EQ(0, result.errors.size());
 }
 
 class CountAstNodes : public AstVisitor
@@ -6600,6 +6922,35 @@ local function hello(x, y)
 end)");
 
     checkFirstErrorForAttributes(result.errors, 1, Location(Position(1, 0), Position(1, 14)), "Invalid attribute '@debugnoinline'");
+}
+
+// Luwu: `@[inline(reason)]` takes one string constant, and needs DebugLuwuEncourageInline
+TEST_CASE_FIXTURE(Fixture, "inline_attribute_takes_a_reason")
+{
+    {
+        ScopedFastFlag encourageInline{FFlag::DebugLuwuEncourageInline, true};
+
+        ParseResult result = tryParse(R"(
+@[inline("a hot helper")]
+local function a() end
+@[inline]
+local function b() end
+@[inline(1)]
+local function c() end
+)");
+        REQUIRE_EQ(result.errors.size(), 2);
+        CHECK_EQ(result.errors[0].getLocation().begin, Position(3, 2));
+        CHECK(result.errors[0].getMessage().find("@inline needs one reason") != std::string::npos);
+        CHECK_EQ(result.errors[1].getLocation().begin, Position(5, 9));
+        CHECK(result.errors[1].getMessage().find("must be a string constant") != std::string::npos);
+    }
+
+    ParseResult withoutFlag = tryParse(R"(
+@[inline("a hot helper")]
+local function a() end
+)");
+    REQUIRE(!withoutFlag.errors.empty());
+    CHECK(withoutFlag.errors[0].getMessage().find("inline") != std::string::npos);
 }
 
 TEST_CASE_FIXTURE(Fixture, "empty_attribute_name_is_not_allowed")

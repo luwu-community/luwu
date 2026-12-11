@@ -710,7 +710,18 @@
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :KindA64 :w) cpp:index))
         (gen:let ([tmp (gen:method cpp:lowering :tempDouble a)])
-          (gen:build :fcvtzs (result-reg) tmp)))]
+          (gen:build :fcvtzs (result-reg) tmp)
+          ;; Luwu: NaN and values from 2^31 up convert to INT_MIN, as x64's cvttsd2si and the VM's luai_num2int give them.
+          ;; fcvtzs gives 0 for NaN and INT_MAX above the range, so a NaN buffer offset read offset 0 instead of failing its
+          ;; bounds check. Values below the range already saturate to INT_MIN.
+          (gen:let ([limit-bits (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :x))]
+                    [limit (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :d))]
+                    [out-of-range (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :w))])
+            (gen:build :movz limit-bits 0x41e0 48)
+            (gen:build :fmov limit limit-bits)
+            (gen:build :movz out-of-range 0x8000 16)
+            (gen:build :fcmp tmp limit)
+            (gen:build :csel (result-reg) (result-reg) out-of-range (gen:enum :ConditionA64 :Minus)))))]
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :dword) cpp:index))
@@ -734,7 +745,16 @@
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :KindA64 :w) cpp:index))
         (gen:let ([tmp (gen:method cpp:lowering :tempDouble a)])
-          (gen:build :fcvtzs (gen:call :castReg (gen:enum :KindA64 :x) (result-reg)) tmp)))]
+          (gen:build :fcvtzs (gen:call :castReg (gen:enum :KindA64 :x) (result-reg)) tmp)
+          ;; Luwu: values from 2^63 up convert to 0, as x64's cvttsd2si and the VM's luai_num2unsigned give them. fcvtzs
+          ;; saturates them to INT64_MAX, so buffer.writeu32 wrote 0xffffffff for 2^70. NaN already gives 0, and values
+          ;; below -2^63 saturate to INT64_MIN, whose low 32 bits are 0.
+          (gen:let ([limit-bits (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :x))]
+                    [limit (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :d))])
+            (gen:build :movz limit-bits 0x43e0 48)
+            (gen:build :fmov limit limit-bits)
+            (gen:build :fcmp tmp limit)
+            (gen:build :csel (result-reg) (result-reg) (a64:reg :wzr) (gen:enum :ConditionA64 :Minus)))))]
     [:x64
       (gen:seq
         (gen:set! (result-reg) (gen:method cpp:regs :allocReg (gen:enum :SizeX64 :dword) cpp:index))

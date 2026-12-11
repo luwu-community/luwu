@@ -408,16 +408,22 @@
         (gen:assert (gen:|| (gen:! (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Constant))) (gen:== (tag-val tag) (gen:name :LUA_TBOOLEAN))))
         (gen:let ([fresh-label (:type "Label")]
                   [target (:ref) (gen:method cpp:lowering :getTargetLabel fail cpp:index fresh-label)]
-                  [skip (:type "Label")])
+                  [skip (:type "Label")]
+                  ;; Luwu: the value is loaded before the first branch. Restored after the tag test, it would be
+                  ;; restored on the boolean path alone, while the allocator counts it as restored on both.
+                  [value (gen:? (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Constant)) (a64:reg :noreg) (reg-op val))])
           (gen:if (gen:! (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Constant)))
             (gen:block
               (gen:assert (gen:== (gen:name :LUA_TNIL) 0))
               (gen:build :cbz (reg-op tag) target)
+              ;; Luwu: `none` is falsy (l_isfalse)
+              (gen:build :cmp (reg-op tag) (gen:cast "uint16_t" (gen:name :LUA_TSYMNONE)))
+              (gen:build :b (gen:enum :ConditionA64 :Equal) target)
               (gen:build :cmp (reg-op tag) (gen:cast "uint16_t" (gen:name :LUA_TBOOLEAN)))
               (gen:build :b (gen:enum :ConditionA64 :NotEqual) skip)))
           (gen:if (gen:! (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Constant)))
             (gen:block
-              (gen:build :cbz (reg-op val) target))
+              (gen:build :cbz value target))
             (gen:block
               (gen:if (gen:== (int-val val) 0)
                 (gen:block
@@ -429,16 +435,22 @@
     [:x64
       (gen:seq
         (gen:assert (gen:|| (gen:! (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Constant))) (gen:== (tag-val tag) (gen:name :LUA_TBOOLEAN))))
-        (gen:let ([skip (:type "Label")])
+        ;; Luwu: the value is read before the first branch. Restored after the tag tests, it would be restored on the
+        ;; boolean path alone, while the allocator counts it as restored on both.
+        (gen:let ([skip (:type "Label")]
+                  [value (gen:? (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Constant)) (gen:call "OperandX64" 0) (gen:method cpp:lowering :memRegUintOp val))])
           (gen:if (gen:! (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Constant)))
             (gen:block
               (gen:build :cmp (gen:method cpp:lowering :memRegTagOp tag) (gen:name :LUA_TNIL))
+              (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :Equal) fail cpp:index cpp:next)
+              ;; Luwu: `none` is falsy (l_isfalse)
+              (gen:build :cmp (gen:method cpp:lowering :memRegTagOp tag) (gen:name :LUA_TSYMNONE))
               (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :Equal) fail cpp:index cpp:next)
               (gen:build :cmp (gen:method cpp:lowering :memRegTagOp tag) (gen:name :LUA_TBOOLEAN))
               (gen:build :jcc (gen:enum :ConditionX64 :NotEqual) skip)))
           (gen:if (gen:! (gen:== (gen:field val :kind) (gen:enum :IrOpKind :Constant)))
             (gen:block
-              (gen:build :cmp (gen:method cpp:lowering :memRegUintOp val) 0)
+              (gen:build :cmp value 0)
               (gen:method cpp:lowering :jumpOrAbortOnUndef (gen:enum :ConditionX64 :Equal) fail cpp:index cpp:next))
             (gen:block
               (gen:if (gen:== (int-val val) 0)

@@ -3,18 +3,21 @@
 
 #include "Luau/Ast.h"
 #include "Luau/Common.h"
+#include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
 
 #include <algorithm>
+#include <unordered_set>
 
 #include <errno.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
-#include <unordered_set>
 
 LUAU_FASTINTVARIABLE(LuauRecursionLimit, 1000)
 LUAU_FASTINTVARIABLE(LuauTypeLengthLimit, 1000)
 LUAU_FASTINTVARIABLE(LuauParseErrorLimit, 100)
+LUAU_FASTFLAG(DebugLuwuEncourageInline)
 
 // Warning: If you are introducing new syntax, ensure that it is behind a separate
 // flag so that we don't break production games by reverting syntax changes.
@@ -43,6 +46,47 @@ bool luau_telemetry_parsed_return_type_variadic_with_type_suffix = false;
 namespace Luau
 {
 
+static bool isCompoundAssignment(const Lexeme& l)
+{
+    switch (l.type)
+    {
+    case Lexeme::AddAssign:
+    case Lexeme::SubAssign:
+    case Lexeme::MulAssign:
+    case Lexeme::DivAssign:
+    case Lexeme::FloorDivAssign:
+    case Lexeme::ModAssign:
+    case Lexeme::PowAssign:
+    case Lexeme::ConcatAssign:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Luwu: after a name that would be a value (`x =` above `total += 1`), only a new statement goes on with these
+static bool cantFollowValueName(const Lexeme& l)
+{
+    return l.type == '=' || isCompoundAssignment(l);
+}
+
+// Luwu: after a name that would be a variable being declared (`local` above `print(x)`), only a new statement goes on
+// with these: a call, an index or an update
+static bool cantFollowBindingName(const Lexeme& l)
+{
+    bool callOrIndex = l.type == '(' || l.type == '.' || l.type == '[' || l.type == '{';
+    bool stringCall = l.type == Lexeme::QuotedString || l.type == Lexeme::RawString || l.type == Lexeme::InterpStringBegin ||
+                      l.type == Lexeme::InterpStringSimple;
+    return callOrIndex || stringCall || isCompoundAssignment(l);
+}
+
+// Luwu: after a name that would be a type annotation (`local a:` above `print(a)`), only a new statement goes on with
+// these. A type goes on with `.`, `<`, `|`, `?` and the like, and the declaration with `=`.
+static bool cantFollowTypeName(const Lexeme& l)
+{
+    return l.type != '.' && cantFollowBindingName(l);
+}
+
 namespace
 {
 
@@ -50,7 +94,8 @@ namespace
 // class declaration parses as a nonsense expression statement and reports something about assignments
 // (upstream: "Incomplete statement: expected assignment or a function call").
 // Users have read that as "my Luwu build is broken", so say what is actually wrong.
-const char* const kClassesDisabledError = "Classes are currently disabled; enable the 'LuwuClasses' fast flag to use 'class'";
+const LuwuFeature kClassesFeature{"classes", /* plural= */ true, "LuwuClasses"};
+const LuwuFeature kDefaultArgumentsFeature{"default arguments", /* plural= */ true, "LuwuDefaultArguments"};
 
 // Luwu Classes (rfcs/classes): class members may not be named after the keywords that appear in the
 // class header or in front of a member. This keeps those positions unambiguous, and leaves room to give
@@ -120,6 +165,18 @@ std::vector<std::pair<Location, std::string>> deprecatedArgsValidator(Location a
     return errors;
 }
 
+// Luwu: `@[inline(reason)]` takes one string constant, why the function should be inlined
+std::vector<std::pair<Location, std::string>> inlineArgsValidator(Location attrLoc, const AstArray<AstExpr*>& args)
+{
+    if (args.size != 1)
+        return {{attrLoc, "@inline needs one reason: write @[inline(\"why this function should be inlined\")]"}};
+
+    if (!args.data[0]->is<AstExprConstantString>())
+        return {{args.data[0]->location, "@inline's reason must be a string constant"}};
+
+    return {};
+}
+
 AttributeEntry kAttributeEntries_DEPRECATED[] = {
     {"@checked", AstAttr::Type::Checked, {}},
     {"@native", AstAttr::Type::Native, {}},
@@ -134,8 +191,19 @@ AttributeEntry kAttributeEntries[] = {
     {nullptr, AstAttr::Type::Checked, {}}
 };
 
-std::pair<AttributeEntry, Luau::FValue<bool>&> kDebugAttributeEntries[] = {
-    {{"debugnoinline", AstAttr::Type::DebugNoinline, {}}, FFlag::DebugLuauNoInline},
+// Luwu: an attribute that only parses while its Debug flag is on
+struct DebugAttributeEntry
+{
+    AttributeEntry entry;
+    Luau::FValue<bool>* flag;
+};
+
+// Luwu: upstream holds the flag in a `std::pair<AttributeEntry, Luau::FValue<bool>&>`. Built as C++20 (GCC 16's default,
+// which `cxx_std_17` doesn't override), GCC 16 never initializes the first entry of that array, so the parser read a null
+// name and crashed on any attribute. A plain struct with a pointer is initialized either way.
+DebugAttributeEntry kDebugAttributeEntries[] = {
+    {{"debugnoinline", AstAttr::Type::DebugNoinline, {}}, &FFlag::DebugLuauNoInline},
+    {{"inline", AstAttr::Type::Inline, inlineArgsValidator}, &FFlag::DebugLuwuEncourageInline},
 };
 
 ParseError::ParseError(const Location& location, std::string message)
@@ -257,17 +325,31 @@ static bool shouldParseTypePack(Lexer& lexer)
     return false;
 }
 
-ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& names, Allocator& allocator, ParseOptions options)
-{
-    LUAU_TIMETRACE_SCOPE("Parser::parse", "Parser");
+// Luwu: the most `end`s a file with errors is parsed again without (see Parser::parse)
+constexpr size_t kMaxExtraEndRetries = 3;
 
+// Luwu: one parse of `buffer`, with `extraEnd` skipped as an extra `end` when set. The `end`s that may be extra are
+// written to `extraEndSuspects`.
+ParseResult Parser::parseOnce(
+    const char* buffer,
+    size_t bufferSize,
+    AstNameTable& names,
+    Allocator& allocator,
+    const ParseOptions& options,
+    std::optional<Location> extraEnd,
+    std::vector<Location>* extraEndSuspects
+)
+{
     Parser p(buffer, bufferSize, names, allocator, options);
+    p.extraEnd = extraEnd;
 
     try
     {
         AstStatBlock* root = p.parseChunk();
         size_t lines = p.lexer.current().location.end.line + (bufferSize > 0 && buffer[bufferSize - 1] != '\n');
 
+        if (extraEndSuspects)
+            *extraEndSuspects = std::move(p.extraEndSuspects);
         return ParseResult{root, lines, std::move(p.hotcomments), std::move(p.parseErrors), std::move(p.commentLocations), std::move(p.cstNodeMap)};
     }
     catch (ParseError& err)
@@ -277,6 +359,28 @@ ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& n
 
         return ParseResult{nullptr, 0, {}, p.parseErrors, {}, std::move(p.cstNodeMap)};
     }
+}
+
+// Luwu: an extra `end` closes the block around it early, and everything after it fails to parse up to the end of the
+// file. Upstream reports those errors. When a file has errors and an `end` looked extra while parsing (noteEndClosing),
+// Luwu parses it again without that `end` and keeps that parse unless it has more errors. Skipping an `end` that was
+// needed leaves its block unclosed, which adds an error, so code without errors keeps its parse however it's indented.
+ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& names, Allocator& allocator, ParseOptions options)
+{
+    LUAU_TIMETRACE_SCOPE("Parser::parse", "Parser");
+
+    std::vector<Location> suspects;
+    ParseResult result = parseOnce(buffer, bufferSize, names, allocator, options, std::nullopt, &suspects);
+
+    for (size_t i = 0; i < suspects.size() && i < kMaxExtraEndRetries && !result.errors.empty(); i++)
+    {
+        ParseResult recovered = parseOnce(buffer, bufferSize, names, allocator, options, suspects[i], nullptr);
+        bool noMoreErrors = recovered.root && recovered.errors.size() <= result.errors.size();
+        if (noMoreErrors)
+            result = std::move(recovered);
+    }
+
+    return result;
 }
 
 template<typename Node, typename F>
@@ -423,20 +527,65 @@ static bool isStatLast(AstStat* stat)
     return stat->is<AstStatBreak>() || stat->is<AstStatContinue>() || stat->is<AstStatReturn>();
 }
 
+// Luwu: the `end` about to close the block that `openerBegin` opens looks extra when it's indented past the opener and
+// the next line continues at the block's indent: it most likely closes the block early. Parser::parse tries the file
+// again without it if the file has errors.
+void Parser::noteEndClosing(const Position& openerBegin)
+{
+    const Location& end = lexer.current().location;
+    bool indentedPastOpener = end.begin.line > openerBegin.line && end.begin.column > openerBegin.column;
+    if (!indentedPastOpener || extraEnd || extraEndSuspects.size() >= kMaxExtraEndRetries)
+        return;
+
+    Lexeme next = lexer.lookahead();
+    bool blockContinues = next.location.begin.line > end.end.line && next.location.begin.column > openerBegin.column && !blockFollow(next);
+    if (blockContinues)
+        extraEndSuspects.push_back(end);
+}
+
+// Luwu: in a recovery parse (Parser::parse), reports and skips the `end` marked as extra
+void Parser::skipExtraEnd()
+{
+    bool atExtraEnd = extraEnd && lexer.current().type == Lexeme::ReservedEnd && lexer.current().location == *extraEnd;
+    if (!atExtraEnd)
+        return;
+
+    report(lexer.current().location, "This extra 'end' doesn't close a function or statement; remove it and see if syntax errors persist");
+    nextLexeme();
+}
+
+// Luwu: whether the block being parsed ends at the current token, past an `end` skipped as extra
+bool Parser::blockEnds()
+{
+    skipExtraEnd();
+    return blockFollow(lexer.current());
+}
+
+// Luwu: whether the class body being parsed ends at the current token, past an `end` skipped as extra
+bool Parser::classBodyEnds()
+{
+    skipExtraEnd();
+    return lexer.current().type == Lexeme::ReservedEnd || lexer.current().type == Lexeme::Eof;
+}
+
 AstStatBlock* Parser::parseBlockNoScope()
 {
     TempVector<AstStat*> body(scratchStat);
 
     const Position prevPosition = lexer.previousLocation().end;
 
-    while (!blockFollow(lexer.current()))
+    while (!blockEnds())
     {
         unsigned int oldRecursionCount = recursionCounter;
 
         incrementRecursionCounter("block");
 
+        Position outerStatementStart = statementStart;
+        statementStart = lexer.current().location.begin;
+
         AstStat* stat = parseStat();
 
+        statementStart = outerStatementStart;
         recursionCounter = oldRecursionCount;
 
         if (lexer.current().type == ';')
@@ -509,6 +658,7 @@ AstStat* Parser::parseStat()
     Location start = lexer.current().location;
 
     // we need to disambiguate a few cases, primarily assignment (lvalue = ...) vs statements-that-are calls
+    size_t errorsBeforeExpr = parseErrors.size();
     AstExpr* expr = parsePrimaryExpr(/* asStatement= */ true);
 
     if (expr->is<AstExprCall>())
@@ -536,7 +686,7 @@ AstStat* Parser::parseStat()
         // Without the feature, `class` is an ordinary identifier, so only diagnose the shape a class
         // declaration actually has (`class Name`); anything else is someone's variable named `class`.
         if (lexer.current().type == Lexeme::Name)
-            return reportStatError(expr->location, copy({expr}), {}, "%s", kClassesDisabledError);
+            return reportLuwuFeatureStat(expr->location, copy({expr}), kClassesFeature);
     }
 
     if (ident == "export")
@@ -565,7 +715,7 @@ AstStat* Parser::parseStat()
         else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class")
         {
             if (!FFlag::LuwuClasses)
-                return reportStatError(expr->location, copy({expr}), {}, "%s", kClassesDisabledError);
+                return reportLuwuFeatureStat(expr->location, copy({expr}), kClassesFeature);
 
             Location classKeywordLocation = lexer.current().location;
             nextLexeme();
@@ -600,6 +750,14 @@ AstStat* Parser::parseStat()
     if (start == lexer.current().location)
         nextLexeme();
 
+    // Luwu: an expression that already reported an error (`obj.` with no name yet) is incomplete for that reason, so
+    // the statement doesn't report it again, and neither does a second incomplete statement on the same line (`n o`).
+    // Upstream reports "Incomplete statement" for each.
+    bool alreadyReported = parseErrors.size() > errorsBeforeExpr || incompleteStatementLine == expr->location.begin.line;
+    if (alreadyReported)
+        return allocator.alloc<AstStatError>(expr->location, copy({expr}), AstArray<AstStat*>{}, unsigned(parseErrors.size() - 1));
+
+    incompleteStatementLine = expr->location.begin.line;
     return reportStatError(expr->location, copy({expr}), {}, "Incomplete statement: expected assignment or a function call");
 }
 
@@ -792,6 +950,30 @@ AstStat* Parser::parseFor()
     Lexeme matchFor = lexer.current();
     nextLexeme(); // for
 
+    // Luwu: once the header has reported an error and the code goes on to the next line, the header is still being
+    // typed (`for` above `total += 1`). Its remaining parts are left missing instead of reported against that line.
+    size_t errorsBefore = parseErrors.size();
+    auto headerStopped = [&]()
+    {
+        return parseErrors.size() > errorsBefore && !continuesOnSameLine();
+    };
+    // At the next token, not the end of the header: the cursor is there, and autocomplete wants the node before it
+    auto missingValue = [&]()
+    {
+        Position at = lexer.current().location.begin;
+        return allocator.alloc<AstExprError>(Location(at, at), copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
+    };
+    // The next part of the header: a missing one is reported at the end of its own line, once
+    auto expectHeaderPart = [&](Lexeme::Type type, const char* context)
+    {
+        if (lexer.current().type == type || continuesOnSameLine())
+            return expectAndConsume(type, context);
+
+        if (!headerStopped())
+            report(lexer.previousLocation(), "Expected %s when parsing %s", Lexeme(Location(), type).toString().c_str(), context);
+        return false;
+    };
+
     Binding varname = parseBinding();
 
     if (lexer.current().type == '=')
@@ -801,10 +983,11 @@ AstStat* Parser::parseFor()
 
         AstExpr* from = parseExpr();
 
-        bool hasEndComma = expectAndConsume(',', "index range");
+        bool hasEndComma = expectHeaderPart(Lexeme::Type(','), "index range");
+        bool stopped = headerStopped();
         Position endCommaPosition = hasEndComma ? lexer.previousLocation().begin : Position::missing();
 
-        AstExpr* to = parseExpr();
+        AstExpr* to = stopped ? missingValue() : parseExpr();
 
         Position stepCommaPosition = Position::missing();
         AstExpr* step = nullptr;
@@ -818,7 +1001,7 @@ AstStat* Parser::parseFor()
         }
 
         Lexeme matchDo = lexer.current();
-        bool hasDo = expectAndConsume(Lexeme::ReservedDo, "for loop");
+        bool hasDo = expectHeaderPart(Lexeme::ReservedDo, "for loop");
         const Lexeme& matchEnd = blockOpener(matchFor, matchDo, hasDo);
 
         unsigned int localsBegin = saveLocals();
@@ -867,14 +1050,18 @@ AstStat* Parser::parseFor()
         }
 
         Location inLocation = lexer.current().location;
-        bool hasIn = expectAndConsume(Lexeme::ReservedIn, "for loop");
+        bool hasIn = expectHeaderPart(Lexeme::ReservedIn, "for loop");
+        bool stopped = headerStopped();
 
         TempVector<AstExpr*> values(scratchExpr);
         TempVector<Position> valuesCommaPositions(scratchPosition);
-        parseExprList(values, options.storeCstData ? &valuesCommaPositions : nullptr);
+        if (stopped)
+            values.push_back(missingValue());
+        else
+            parseExprList(values, options.storeCstData ? &valuesCommaPositions : nullptr);
 
         Lexeme matchDo = lexer.current();
-        bool hasDo = expectAndConsume(Lexeme::ReservedDo, "for loop");
+        bool hasDo = expectHeaderPart(Lexeme::ReservedDo, "for loop");
         const Lexeme& matchEnd = blockOpener(matchFor, matchDo, hasDo);
 
         unsigned int localsBegin = saveLocals();
@@ -1033,9 +1220,9 @@ std::optional<AstAttr::Type> Parser::validateAttribute(
         }
     }
 
-    for (const auto& [attributeEntry, fflagBool] : kDebugAttributeEntries)
+    for (const auto& [attributeEntry, flag] : kDebugAttributeEntries)
     {
-        if (fflagBool && strcmp(attributeName, attributeEntry.name) == 0)
+        if (*flag && strcmp(attributeName, attributeEntry.name) == 0)
         {
             type = attributeEntry.type;
             argsValidator = attributeEntry.argsValidator;
@@ -1509,10 +1696,12 @@ AstStat* Parser::parseLocal(
 
         TempVector<Binding> names(scratchBinding);
         AstArray<Position> varsCommaPositions;
+        size_t errorsBeforeNames = parseErrors.size();
         if (options.storeCstData)
             parseBindingList(names, false, false, &varsCommaPositions, nullptr, nullptr, isConst);
         else
             parseBindingList(names, false, false, nullptr, nullptr, nullptr, isConst);
+        bool namesReportedError = parseErrors.size() > errorsBeforeNames;
 
         matchRecoveryStopOnToken['=']--;
 
@@ -1553,7 +1742,9 @@ AstStat* Parser::parseLocal(
         // Both error as there's probably user error (`foo` and `baz` can
         // only ever be `nil`). We report an error but return the
         // declaration as-is, as it's still reasonable syntactically.
-        if (isConst && !isEnoughValues(values, vars.size()))
+        // Luwu: a name that's still being typed (`const` alone) already reported that, so the missing value isn't
+        // reported too. Upstream reports both.
+        if (isConst && !isEnoughValues(values, vars.size()) && !namesReportedError)
             report(node->location, "Missing initializer in const declaration");
 
         return node;
@@ -1602,6 +1793,7 @@ AstStat* Parser::parseTypeAlias(const Location& start, bool exported, Position t
     // note: `type` token is already parsed for us, so we just need to parse the rest
 
     std::optional<Name> name = parseNameOpt("type name");
+    bool hasName = name.has_value();
 
     // Use error name if the name is missing
     if (!name)
@@ -1616,10 +1808,17 @@ AstStat* Parser::parseTypeAlias(const Location& start, bool exported, Position t
                                           )
                                         : parseGenericTypeList(/* withDefaultValues= */ true);
 
-    bool equalsFound = expectAndConsume('=', "type alias");
+    // Luwu: `type` with no name yet reports only the name, and `type T` with no `=` yet only the `=`. Unless the line goes
+    // on (`type T number`), the missing type isn't reported too, and it sits where the alias stops, not on the next line's
+    // code. Upstream parses the next line's code as the type, reporting a second error and spanning the alias into the
+    // next statement.
+    bool equalsFound = false;
+    if (hasName || lexer.current().type == '=')
+        equalsFound = consumeExpected(Lexeme::Type('='), "type alias");
     Position equalsPosition = equalsFound ? lexer.previousLocation().begin : Position::missing();
 
-    AstType* type = parseType();
+    bool typeFollows = equalsFound || continuesOnSameLine();
+    AstType* type = typeFollows ? parseType() : missingTypeHere();
 
     AstStatTypeAlias* node = allocator.alloc<AstStatTypeAlias>(
         Location(start, type->location), name->name, name->location, generics, genericPacks, type, exported, typeKeywordLocation
@@ -1736,7 +1935,7 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
 
             // a primary constructor's parameters are function parameters that happen to belong to a
             // class, so their defaults ride on the same flag function parameter defaults do
-            Binding binding = parseBinding(/* isConst= */ false, /* allowDefault= */ FFlag::LuwuDefaultArguments);
+            Binding binding = parseBinding(/* isConst= */ false, /* allowDefault= */ true);
 
             // Every parameter declares a field, so the keywords banned from field names are banned here
             // too (rfcs/classes).
@@ -1840,6 +2039,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(const Location& start, bool export
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
     size_t errorsBeforeClass = parseErrors.size();
+    checkLuwuFeature(classKeywordLocation, kClassesFeature, /* enabled= */ true);
     std::optional<Name> name = parseNameOpt("type name");
 
     // Use error name if the name is missing
@@ -2008,7 +2208,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(const Location& start, bool export
     // second time.
     bool unterminated = false;
 
-    while (lexer.current().type != Lexeme::ReservedEnd && lexer.current().type != Lexeme::Eof)
+    while (!classBodyEnds())
     {
         // A class body and a statement list overlap: `const x = f()` is valid as either. So a class
         // missing its `end` swallows the statements after it, and the error shows up at whichever token
@@ -2460,6 +2660,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(const Location& start, bool export
     // plan to add a `class` library.
     // An unterminated class ends at its last member, not at the statement that follows it.
     Location end = unterminated ? lexer.previousLocation() : lexer.current().location;
+    if (!unterminated && lexer.current().type == Lexeme::ReservedEnd)
+        noteEndClosing(start.begin);
     bool hasEnd = unterminated ? false : expectAndConsume(Lexeme::ReservedEnd, "class");
     Location location{start, end};
 
@@ -3038,7 +3240,7 @@ AstStat* Parser::parseExportValue(
     else if (lexer.current().type == Lexeme::Name && AstName(lexer.current().name) == "class")
     {
         if (!FFlag::LuwuClasses)
-            return reportStatError(start, {}, {}, "%s", kClassesDisabledError);
+            return reportLuwuFeatureStat(start, {}, kClassesFeature);
 
         Location classKeywordLocation = lexer.current().location;
         nextLexeme();
@@ -3128,7 +3330,14 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
             : parseGenericTypeList(/* withDefaultValues= */ false);
 
     MatchLexeme matchParen = lexer.current();
-    expectAndConsume('(', "function");
+
+    // Luwu: `function` ending its line above code that isn't its parameter list (`local f = function` above
+    // `total += 1`): one error, on its own line, and no parameters, instead of reading the next line as them
+    bool paramsMissing = lexer.current().type != '(' && !continuesOnSameLine();
+    if (paramsMissing && !statementReportedError())
+        report(lexer.previousLocation(), "Expected '(' when parsing function");
+    else
+        expectAndConsume('(', "function");
 
     // NOTE: This was added in conjunction with passing `searchForMissing` to
     // `expectMatchAndConsume` inside `parseTableType` so that the behavior of
@@ -3148,20 +3357,20 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
     Location varargLocation;
     AstTypePack* varargAnnotation = nullptr;
 
-    if (lexer.current().type != ')')
+    if (!paramsMissing && lexer.current().type != ')')
     {
         if (cstNode)
             std::tie(vararg, varargLocation, varargAnnotation) = parseBindingList(
                 args,
                 /* allowDot3= */ true,
-                /* allowDefault= */ FFlag::LuwuDefaultArguments,
+                /* allowDefault= */ true,
                 &cstNode->argsCommaPositions,
                 nullptr,
                 &cstNode->varargAnnotationColonPosition
             );
         else
             std::tie(vararg, varargLocation, varargAnnotation) =
-                parseBindingList(args, /* allowDot3= */ true, /* allowDefault= */ FFlag::LuwuDefaultArguments);
+                parseBindingList(args, /* allowDot3= */ true, /* allowDefault= */ true);
     }
 
     std::optional<Location> argLocation;
@@ -3169,7 +3378,8 @@ std::pair<AstExprFunction*, AstLocal*> Parser::parseFunctionBody(
     if (matchParen.type == Lexeme::Type('(') && lexer.current().type == Lexeme::Type(')'))
         argLocation = Location(matchParen.position, lexer.current().location.end);
 
-    expectMatchAndConsume(')', matchParen, true);
+    if (!paramsMissing)
+        expectMatchAndConsume(')', matchParen, true);
 
     matchRecoveryStopOnToken[')']--;
 
@@ -3258,7 +3468,13 @@ void Parser::parseExprList(TempVector<AstExpr*>& result, TempVector<Position>* c
 
 Parser::Binding Parser::parseBinding(bool isConst, bool allowDefault)
 {
-    std::optional<Name> name = parseNameOpt("variable name");
+    std::optional<Name> name;
+
+    // Luwu: `local` above `total += 1`, read by upstream as `local total` and a stray `+= 1`
+    if (nextLineStartsStatement(cantFollowBindingName))
+        report(lexer.previousLocation(), "Expected a variable name; the next line starts a new statement");
+    else
+        name = parseNameBeforeDeclaration("variable name");
 
     // Use placeholder if the name is missing
     if (!name)
@@ -3270,6 +3486,7 @@ Parser::Binding Parser::parseBinding(bool isConst, bool allowDefault)
     AstExpr* defaultValue = nullptr;
     if (allowDefault && lexer.current().type == '=')
     {
+        checkLuwuFeature(lexer.current().location, kDefaultArgumentsFeature, FFlag::LuwuDefaultArguments);
         nextLexeme();
         // The depth of functionStack is used to determine the scoping for a local
         // The expressions for default arguments need scoped to the function body, not the parent
@@ -3358,6 +3575,14 @@ AstType* Parser::parseOptionalType()
     if (lexer.current().type == ':')
     {
         nextLexeme();
+
+        // Luwu: `local a:` above `total += 1`, read by upstream as the type `total` and a stray `+= 1`
+        if (nextLineStartsStatement(cantFollowTypeName))
+        {
+            report(lexer.previousLocation(), "Expected a type; the next line starts a new statement");
+            return missingTypeHere();
+        }
+
         return parseType();
     }
     else
@@ -3568,7 +3793,7 @@ AstTypePack* Parser::parseReturnType()
 
 std::pair<CstExprConstantString::QuoteStyle, unsigned int> Parser::extractStringDetails()
 {
-    CstExprConstantString::QuoteStyle style;
+    CstExprConstantString::QuoteStyle style = CstExprConstantString::QuoteStyle::QuotedDouble;
     unsigned int blockDepth = 0;
 
     switch (lexer.current().type)
@@ -3661,7 +3886,7 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
 
             if ((lexer.current().type == Lexeme::RawString || lexer.current().type == Lexeme::QuotedString) && lexer.lookahead().type == ']')
             {
-                CstExprConstantString::QuoteStyle style;
+                CstExprConstantString::QuoteStyle style = CstExprConstantString::QuoteStyle::QuotedDouble;
                 unsigned int blockDepth = 0;
                 if (options.storeCstData)
                     std::tie(style, blockDepth) = extractStringDetails();
@@ -3917,10 +4142,19 @@ AstType* Parser::parseFunctionTypeTail(
 {
     incrementRecursionCounter("type annotation");
 
+    bool returnTypeFollows = true;
     if (lexer.current().type == ':')
     {
         report(lexer.current().location, "Return types in function type annotations are written after '->' instead of ':'");
         lexer.next();
+    }
+    else if (lexer.current().type == '-')
+    {
+        // Luwu: `(number) -` is an arrow half typed: report the arrow, and take the `-` so it doesn't start a statement.
+        // Upstream also reports the missing return type and the stray `-`.
+        expectAndConsumeFail(Lexeme::SkinnyArrow, "function type");
+        nextLexeme();
+        returnTypeFollows = false;
     }
     // Users occasionally write '()' as the 'unit' type when they actually want to use 'nil', here we'll try to give a more specific error
     else if (lexer.current().type != Lexeme::SkinnyArrow && generics.size == 0 && genericPacks.size == 0 && params.size == 0)
@@ -3931,10 +4165,24 @@ AstType* Parser::parseFunctionTypeTail(
     }
     else
     {
-        expectAndConsume(Lexeme::SkinnyArrow, "function type");
+        // Luwu: `(number, string` with no `->` yet reports only the arrow; unless the line goes on, the return type
+        // isn't parsed from the next line's code. Upstream reports a second error there and spans the type into the
+        // next statement.
+        returnTypeFollows = consumeExpected(Lexeme::SkinnyArrow, "function type") || continuesOnSameLine();
     }
 
-    auto returnType = parseReturnType();
+    AstTypePack* returnType = nullptr;
+    if (returnTypeFollows)
+    {
+        returnType = parseReturnType();
+    }
+    else
+    {
+        AstType* missing = missingTypeHere();
+        returnType = allocator.alloc<AstTypePackExplicit>(missing->location, AstTypeList{copy(&missing, 1), nullptr});
+        if (options.storeCstData)
+            cstNodeMap[returnType] = allocator.alloc<CstTypePackExplicit>();
+    }
     LUAU_ASSERT(returnType);
 
     AstTypeList paramTypes = AstTypeList{params, varargAnnotation};
@@ -4149,7 +4397,7 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
     }
     else if (lexer.current().type == Lexeme::RawString || lexer.current().type == Lexeme::QuotedString)
     {
-        CstExprConstantString::QuoteStyle style;
+        CstExprConstantString::QuoteStyle style = CstExprConstantString::QuoteStyle::QuotedDouble;
         unsigned int blockDepth = 0;
         if (options.storeCstData)
             std::tie(style, blockDepth) = extractStringDetails();
@@ -4797,7 +5045,8 @@ static ConstantNumberParseResult parseInteger(double& result, const char* data, 
             return base == 2 ? ConstantNumberParseResult::BinOverflow : ConstantNumberParseResult::HexOverflow;
     }
 
-    if (value >= (1ull << 53) && static_cast<unsigned long long>(result) != value)
+    // Converting double(value) back is undefined when it rounds up to 2^64 (from 2^64 - 2^10 up)
+    if (value >= (1ull << 53) && (result >= 18446744073709551616.0 || static_cast<unsigned long long>(result) != value))
         return ConstantNumberParseResult::Imprecise;
 
     return ConstantNumberParseResult::Ok;
@@ -4990,6 +5239,22 @@ AstExpr* Parser::parseSimpleExpr()
     else if (lexer.current().type == Lexeme::ReservedIf)
     {
         return parseIfElseExpr();
+    }
+    else if (startsConstDeclaration() || startsTypeAliasDeclaration())
+    {
+        // Luwu: the value is missing, and the next line declares a constant or a type (`local x =` above `const y = 1`
+        // or `type Line = {`). Upstream reads `const` or `type` as a global and the rest of the line as a second
+        // statement, which cascades into type errors and lints on code the user hasn't touched. The statement loop
+        // parses the declaration.
+        reportNameError("expression");
+        return allocator.alloc<AstExprError>(start, copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
+    }
+    else if (nextLineStartsStatement(cantFollowValueName))
+    {
+        // Luwu: `total =` above `total += 1`, read by upstream as `total = total` and a stray `+= 1`
+        Location before = lexer.previousLocation();
+        report(before, "Expected a value; the next line starts a new statement");
+        return allocator.alloc<AstExprError>(Location(before.end, before.end), copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
     }
     else
     {
@@ -5238,12 +5503,18 @@ AstExpr* Parser::parseTableConstructor()
             }
         }
 
+        // Luwu: a new line declaring a constant or a type ends an unclosed table, so the statement loop parses the
+        // declaration. Read as the next element, it would loop forever: parseExpr reports it without consuming it.
+        // Upstream has no such recovery and reads `const` as a global.
+        bool declarationFollows = startsConstDeclaration() || startsTypeAliasDeclaration();
+        bool elementFollows = (lexer.current().type == '[' || lexer.current().type == Lexeme::Name) &&
+                              (FFlag::LuauTableEntriesDontNeedToMatchIndent ? true : lexer.current().location.begin.column == lastElementIndent_DEPRECATED);
+
         if (lexer.current().type == ',' || lexer.current().type == ';')
         {
             nextLexeme();
         }
-        else if ((lexer.current().type == '[' || lexer.current().type == Lexeme::Name) &&
-                 (FFlag::LuauTableEntriesDontNeedToMatchIndent ? true : lexer.current().location.begin.column == lastElementIndent_DEPRECATED))
+        else if (elementFollows && !declarationFollows)
         {
             report(lexer.current().location, "Expected ',' after table constructor element");
         }
@@ -5271,7 +5542,11 @@ AstExpr* Parser::parseIfElseExpr()
 
     nextLexeme(); // skip if / elseif
 
+    size_t errorsBefore = parseErrors.size();
     AstExpr* condition = parseExpr();
+
+    if (lexer.current().type != Lexeme::ReservedThen && !continuesOnSameLine())
+        return unfinishedIfElseExpr(start, condition, errorsBefore, "then", /* hasThen= */ false);
 
     bool hasThen = expectAndConsume(Lexeme::ReservedThen, "if then else expression");
     std::optional<Location> thenLocation = hasThen ? std::optional<Location>(lexer.previousLocation()) : std::nullopt;
@@ -5279,6 +5554,10 @@ AstExpr* Parser::parseIfElseExpr()
 
     AstExpr* trueExpr = parseExpr();
     AstExpr* falseExpr = nullptr;
+
+    bool elseFollows = lexer.current().type == Lexeme::ReservedElse || lexer.current().type == Lexeme::ReservedElseif;
+    if (!elseFollows && !continuesOnSameLine())
+        return unfinishedIfElseExpr(start, condition, errorsBefore, "else", hasThen, trueExpr, thenLocation);
 
     Position elsePosition = lexer.current().location.begin;
     // An `elseif` clause parses into a nested AstExprIfElse whose own ifLocation is the `elseif`
@@ -5311,6 +5590,33 @@ AstExpr* Parser::parseIfElseExpr()
     return node;
 }
 
+// Luwu: an if-else expression still being typed above the next statement (`local a = if c` above `total += 1`). It gets
+// one error, on its own line, and stops there; upstream reports each missing part on the next line's code. `keyword`
+// is the first part missing; nothing is reported when its parts already did.
+AstExpr* Parser::unfinishedIfElseExpr(
+    const Location& start,
+    AstExpr* condition,
+    size_t errorsBefore,
+    const char* keyword,
+    bool hasThen,
+    AstExpr* trueExpr,
+    std::optional<Location> thenLocation
+)
+{
+    if (parseErrors.size() == errorsBefore)
+        report(lexer.previousLocation(), "Expected '%s' when parsing if then else expression", keyword);
+
+    Position stop = lexer.previousLocation().end;
+    AstExpr* missing = allocator.alloc<AstExprError>(Location(stop, stop), copy<AstExpr*>({}), unsigned(parseErrors.size() - 1));
+
+    AstExprIfElse* node = allocator.alloc<AstExprIfElse>(
+        Location(start.begin, stop), condition, hasThen, trueExpr ? trueExpr : missing, false, missing, start, thenLocation, std::nullopt
+    );
+    if (options.storeCstData)
+        cstNodeMap[node] = allocator.alloc<CstExprIfElse>(thenLocation ? thenLocation->begin : Position::missing(), Position::missing(), false);
+    return node;
+}
+
 // Name
 std::optional<Parser::Name> Parser::parseNameOpt(const char* context)
 {
@@ -5339,9 +5645,23 @@ Parser::Name Parser::parseName(const char* context)
     return Name(nameError, location);
 }
 
+// Luwu: parseNameOpt for a name that may not be typed yet. A new line starting with `const name` or a type alias is the
+// next declaration, so the name is reported missing instead of read as `const` or `type` (`t.` or `local` above
+// `const y = 1`).
+std::optional<Parser::Name> Parser::parseNameBeforeDeclaration(const char* context)
+{
+    if (startsConstDeclaration() || startsTypeAliasDeclaration())
+    {
+        reportNameError(context);
+        return {};
+    }
+
+    return parseNameOpt(context);
+}
+
 Parser::Name Parser::parseIndexName(const char* context, const Position& previous)
 {
-    if (std::optional<Name> name = parseNameOpt(context))
+    if (std::optional<Name> name = parseNameBeforeDeclaration(context))
         return *name;
 
     // If we have a reserved keyword next at the same line, assume it's an incomplete name
@@ -5647,7 +5967,7 @@ AstExpr* Parser::parseString()
 {
     Location location = lexer.current().location;
 
-    AstExprConstantString::QuoteStyle style;
+    AstExprConstantString::QuoteStyle style = AstExprConstantString::QuoteStyle::QuotedSimple;
     switch (lexer.current().type)
     {
     case Lexeme::QuotedString:
@@ -5661,8 +5981,8 @@ AstExpr* Parser::parseString()
         LUAU_ASSERT(false && "Invalid string type");
     }
 
-    CstExprConstantString::QuoteStyle fullStyle;
-    unsigned int blockDepth;
+    CstExprConstantString::QuoteStyle fullStyle = CstExprConstantString::QuoteStyle::QuotedDouble;
+    unsigned int blockDepth = 0;
     if (options.storeCstData)
         std::tie(fullStyle, blockDepth) = extractStringDetails();
 
@@ -5973,6 +6293,116 @@ bool Parser::expectAndConsume(Lexeme::Type type, const char* context)
     return true;
 }
 
+// Luwu: a type the user hasn't written yet, for an error already reported. It sits where the code so far stops, so the
+// node doesn't reach into the next line's code.
+AstTypeError* Parser::missingTypeHere()
+{
+    Position stop = lexer.previousLocation().end;
+    return allocator.alloc<AstTypeError>(Location(stop, stop), AstArray<AstType*>{}, /* isMissing= */ true, unsigned(parseErrors.size() - 1));
+}
+
+// Luwu: whether the next token is on the line where the code so far stops
+bool Parser::continuesOnSameLine()
+{
+    return lexer.current().location.begin.line == lexer.previousLocation().end.line;
+}
+
+// Luwu: whether a new line starts with `const name` where a value or name was expected. Valid Luau <= 0.730 could read
+// that as a global named `const` followed by a statement on its line; Luwu reads it as a declaration, as KeywordShadow
+// already warns it will.
+bool Parser::startsConstDeclaration()
+{
+    // called for every name the parser meets, so it only looks ahead past a `const`
+    Lexeme current = lexer.current();
+    bool isConst = current.type == Lexeme::Name && AstName(current.name) == "const";
+    if (!isConst)
+        return false;
+
+    Lexeme next = lexer.lookahead();
+    bool nameFollows = next.type == Lexeme::Name && next.location.begin.line == current.location.end.line;
+
+    return nameFollows && !continuesOnSameLine();
+}
+
+// Luwu: whether a new line starts a type alias (`type Name =`, `type Name<`, `type function`, `export type`) where a
+// value or name was expected. Valid Luau <= 0.730 could read `type` there as the global function followed by a
+// statement on its line (`Name = {}`); Luwu reads it as the declaration it looks like, as for `const`.
+bool Parser::startsTypeAliasDeclaration()
+{
+    // called for every name the parser meets, so it only looks ahead past a `type` or `export`
+    const Lexeme& current = lexer.current();
+    if (current.type != Lexeme::Name)
+        return false;
+
+    AstName word(current.name);
+    if ((word != "type" && word != "export") || continuesOnSameLine())
+        return false;
+
+    Lexer probe = lexer;
+    auto advance = [&probe]() -> const Lexeme&
+    {
+        const Lexeme* next = &probe.next();
+        while (next->type == Lexeme::Comment || next->type == Lexeme::BlockComment)
+            next = &probe.next();
+        return *next;
+    };
+
+    unsigned int line = current.location.begin.line;
+    const Lexeme* next = &advance();
+    if (word == "export")
+    {
+        if (next->type != Lexeme::Name || AstName(next->name) != "type" || next->location.begin.line != line)
+            return false;
+        next = &advance();
+    }
+
+    if (next->location.begin.line != line)
+        return false;
+    if (next->type == Lexeme::ReservedFunction)
+        return true;
+    if (next->type != Lexeme::Name)
+        return false;
+
+    Lexeme::Type after = advance().type;
+    return after == '=' || after == '<';
+}
+
+// Luwu: the statement being parsed already reported an error (`local function` with no name yet), so what follows
+// from it isn't reported again
+bool Parser::statementReportedError()
+{
+    return !parseErrors.empty() && statementStart <= parseErrors.back().getLocation().begin;
+}
+
+// Luwu: the next line is a statement of its own, though the one being parsed still needs a value or name. It starts
+// with a name, isn't indented past the statement being parsed, and the token after the name can't continue this
+// statement. Code like that fails to parse either way: this only decides where the error goes, so the next line parses
+// on its own instead of being read into the unfinished one. Valid code parses the same however it's indented.
+bool Parser::nextLineStartsStatement(bool (*cantContinue)(const Lexeme& afterName))
+{
+    const Lexeme& current = lexer.current();
+    if (current.type != Lexeme::Name || continuesOnSameLine())
+        return false;
+
+    bool indentedPastStatement = current.location.begin.column > statementStart.column;
+    if (indentedPastStatement)
+        return false;
+
+    Lexeme afterName = lexer.lookahead();
+    bool sameLine = afterName.location.begin.line == current.location.end.line;
+    return sameLine && cantContinue(afterName);
+}
+
+// Luwu: expectAndConsume, returning whether the token was consumed: true also when it came after one stray token, which
+// expectAndConsume skips but reports as false. A caller that stops parsing at a missing token uses this to tell whether
+// what follows the token is there to parse.
+bool Parser::consumeExpected(Lexeme::Type type, const char* context)
+{
+    bool present = lexer.current().type == type || lexer.lookahead().type == type;
+    expectAndConsume(type, context);
+    return present;
+}
+
 // LUAU_NOINLINE is used to limit the stack cost due to std::string objects, and to increase caller performance since this code is cold
 LUAU_NOINLINE bool Parser::expectAndConsumeFailWithLookahead(Lexeme::Type type, const char* context)
 {
@@ -6095,6 +6525,9 @@ LUAU_NOINLINE bool Parser::expectMatchEndAndConsume(Lexeme::Type type, const Mat
 {
     if (lexer.current().type != type)
         return expectMatchEndAndConsumeFailWithLookahead(type, begin);
+
+    if (type == Lexeme::ReservedEnd)
+        noteEndClosing(begin.position);
 
     // If the token matches on a different line and a different column, it suggests misleading indentation
     // This can be used to pinpoint the problem location for a possible future *actual* mismatch
@@ -6233,6 +6666,76 @@ AstStatError* Parser::reportStatError(
     va_end(args);
 
     return allocator.alloc<AstStatError>(location, expressions, statements, unsigned(parseErrors.size() - 1));
+}
+
+// Luwu: "Classes", from a feature name that starts a sentence.
+static std::string capitalized(const char* name)
+{
+    std::string result = name;
+    if (!result.empty() && result[0] >= 'a' && result[0] <= 'z')
+        result[0] = char(result[0] - 'a' + 'A');
+    return result;
+}
+
+// Luwu: what to say about a Luwu-only feature in a Luau module. A runtime gets one line; static analysis gets the
+// ways out as a Help section.
+static std::string luwuOnlyFeatureMessage(const LuwuFeature& feature, bool analysis)
+{
+    if (!analysis)
+        return format("attempt to use a Luwu-only feature in a Luau module: %s", feature.name);
+
+    return format(
+        "%s %s a Luwu-only feature.\n"
+        "\n"
+        "Help (Luwu-only feature):\n"
+        "  • Consider migrating to a .luwu module if this environment supports Luwu\n"
+        "  • Alternatively, you may transpile Luwu code to Luau code via the 'ast' library; see Luwu documentation on "
+        "existing transpilers and usage",
+        capitalized(feature.name).c_str(),
+        feature.plural ? "are" : "is"
+    );
+}
+
+// Luwu: what to say about a Luwu feature whose FFlag is off.
+static std::string disabledFeatureMessage(const LuwuFeature& feature, bool analysis)
+{
+    if (!analysis)
+        return format("attempt to use disabled Luwu feature %s; enable via FFlag '%s'", feature.name, feature.flag);
+
+    return format(
+        "%s %s currently disabled.\n"
+        "\n"
+        "Help (Disabled Luwu feature):\n"
+        "  • If this environment supports %s at runtime, enable the '%s' FFlag in your editor's configuration options",
+        capitalized(feature.name).c_str(),
+        feature.plural ? "are" : "is",
+        feature.name,
+        feature.flag
+    );
+}
+
+bool Parser::checkLuwuFeature(const Location& location, const LuwuFeature& feature, bool enabled)
+{
+    // A Luau module can't use the feature at all, so turning the flag on wouldn't help
+    if (options.language != Language::Luwu)
+    {
+        report(location, "%s", luwuOnlyFeatureMessage(feature, options.analysisErrors).c_str());
+        return false;
+    }
+
+    if (!enabled)
+    {
+        report(location, "%s", disabledFeatureMessage(feature, options.analysisErrors).c_str());
+        return false;
+    }
+
+    return true;
+}
+
+AstStatError* Parser::reportLuwuFeatureStat(const Location& location, const AstArray<AstExpr*>& expressions, const LuwuFeature& feature)
+{
+    checkLuwuFeature(location, feature, /* enabled= */ false);
+    return allocator.alloc<AstStatError>(location, expressions, AstArray<AstStat*>{}, unsigned(parseErrors.size() - 1));
 }
 
 AstExprError* Parser::reportExprError(const Location& location, const AstArray<AstExpr*>& expressions, const char* format, ...)

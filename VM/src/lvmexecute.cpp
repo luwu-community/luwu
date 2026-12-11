@@ -863,13 +863,19 @@ reentry:
                     LuaTable* h = hvalue(rb);
 
                     double indexd = nvalue(rc);
-                    int index = int(indexd);
 
-                    // index has to be an exact integer and in-bounds for the array portion
-                    if (LUAU_LIKELY(unsigned(index) - 1 < unsigned(h->sizearray) && !h->metatable && double(index) == indexd))
+                    // NaN and anything outside int's range makes int(indexd) undefined behavior; such an index is never
+                    // in-bounds anyway, so the slow path below handles it
+                    if (indexd >= -2147483648.0 && indexd < 2147483648.0)
                     {
-                        setobj2s(L, ra, &h->array[unsigned(index - 1)]);
-                        VM_NEXT();
+                        int index = int(indexd);
+
+                        // index has to be an exact integer and in-bounds for the array portion
+                        if (LUAU_LIKELY(unsigned(index) - 1 < unsigned(h->sizearray) && !h->metatable && double(index) == indexd))
+                        {
+                            setobj2s(L, ra, &h->array[unsigned(index - 1)]);
+                            VM_NEXT();
+                        }
                     }
 
                     // fall through to slow path
@@ -893,14 +899,20 @@ reentry:
                     LuaTable* h = hvalue(rb);
 
                     double indexd = nvalue(rc);
-                    int index = int(indexd);
 
-                    // index has to be an exact integer and in-bounds for the array portion
-                    if (LUAU_LIKELY(unsigned(index) - 1 < unsigned(h->sizearray) && !h->metatable && !h->readonly && double(index) == indexd))
+                    // NaN and anything outside int's range makes int(indexd) undefined behavior; such an index is never
+                    // in-bounds anyway, so the slow path below handles it
+                    if (indexd >= -2147483648.0 && indexd < 2147483648.0)
                     {
-                        setobj2t(L, &h->array[unsigned(index - 1)], ra);
-                        luaC_barriert(L, h, ra);
-                        VM_NEXT();
+                        int index = int(indexd);
+
+                        // index has to be an exact integer and in-bounds for the array portion
+                        if (LUAU_LIKELY(unsigned(index) - 1 < unsigned(h->sizearray) && !h->metatable && !h->readonly && double(index) == indexd))
+                        {
+                            setobj2t(L, &h->array[unsigned(index - 1)], ra);
+                            luaC_barriert(L, h, ra);
+                            VM_NEXT();
+                        }
                     }
 
                     // fall through to slow path
@@ -1220,8 +1232,7 @@ reentry:
                 }
                 else
                 {
-                    lua_CFunction func = ccl->c.f;
-                    int n = func(L);
+                    int n = luaD_callcfunction(L, ccl);
 
                     // yield
                     if (n < 0)
@@ -1352,8 +1363,7 @@ reentry:
                     if (feedback_slot != LUAU_INSN_FBSLOT_SEALED)
                         VM_PATCH_AUX(pc - 1, LUAU_INSN_FBSLOT_SEALED);
 
-                    lua_CFunction func = ccl->c.f;
-                    int n = func(L);
+                    int n = luaD_callcfunction(L, ccl);
 
                     // yield
                     if (n < 0)
@@ -4170,8 +4180,7 @@ int luau_precall(lua_State* L, StkId func, int nresults)
     }
     else
     {
-        lua_CFunction func = ccl->c.f;
-        int n = func(L);
+        int n = luaD_callcfunction(L, ccl);
 
         // yield
         if (n < 0)

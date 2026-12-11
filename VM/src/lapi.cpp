@@ -449,7 +449,15 @@ int lua_tointegerx(lua_State* L, int idx, int* isnum)
     {
         int res;
         double num = nvalue(o);
-        luai_num2int(res, num);
+
+        // NaN and anything outside int's range has no defined integer value, and converting it with luai_num2int is
+        // undefined behavior. INT_MIN is what the UB conversion actually produced on every platform this ran on
+        // before, so callers that compare the result against a buffer or string length keep rejecting it.
+        if (num >= -2147483648.0 && num < 2147483648.0)
+            luai_num2int(res, num);
+        else
+            res = INT_MIN;
+
         if (isnum)
             *isnum = 1;
         return res;
@@ -836,6 +844,21 @@ void* lua_pushcclosurewithdatak(lua_State* L, lua_CFunction fn, const char* debu
     LUAU_ASSERT(iswhite(obj2gco(cl)));
     api_incr_top(L);
     return (void*)cl->fatc.data;
+}
+
+void* lua_pushdatacfunctionk(
+    lua_State* L,
+    lua_DataCFunction fn,
+    const char* debugname,
+    lua_Continuation cont,
+    size_t size,
+    lua_ClosureWithDataFree dtor
+)
+{
+    api_check(L, fn != nullptr);
+    void* data = lua_pushcclosurewithdatak(L, luaF_calldatacfunction, debugname, cont, size, dtor);
+    clvalue(L->top - 1)->fatc.df = fn;
+    return data;
 }
 
 void* lua_getcclosuredata(lua_State* L)
@@ -1311,6 +1334,13 @@ int lua_cpcall(lua_State* L, lua_CFunction func, void* ud)
     return luaD_pcall(L, f_Ccall, &c, savestack(L, L->top), 0);
 }
 
+int lua_rawpcall(lua_State* L, int nargs, void (*func)(lua_State* L, void* ud), void* ud)
+{
+    api_check(L, func != nullptr);
+    api_checknelems(L, nargs);
+    return luaD_pcall(L, func, ud, savestack(L, L->top - nargs), 0);
+}
+
 int lua_status(lua_State* L)
 {
     return L->status;
@@ -1379,6 +1409,9 @@ int lua_gc(lua_State* L, int what, int data)
     }
     case LUA_GCCOLLECT:
     {
+        if (g->gcdisabled != 0)
+            break;
+
         luaC_fullgc(L);
         break;
     }
@@ -1400,6 +1433,9 @@ int lua_gc(lua_State* L, int what, int data)
     }
     case LUA_GCSTEP:
     {
+        if (g->gcdisabled != 0)
+            break;
+
         size_t amount = (cast_to(size_t, data) << 10);
         ptrdiff_t oldcredit = g->gcstate == GCSpause ? 0 : g->GCthreshold - g->totalbytes;
 
@@ -1735,15 +1771,16 @@ static const TValue* findclassmember(lua_State* L, int idx, const char* memberna
 
 void lua_newobject(lua_State* L, int idx)
 {
+    // a GC step can shrink the stack, so it runs before `cls` points into it
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+
     StkId cls = index2addr(L, idx);
     if (!ttisclass(cls))
         luaG_runerror(L, "attempt to construct a %s value", luaT_objtypename(L, cls));
 
     int nargs = cast_int(L->top - (cls + 1));
     api_check(L, nargs >= 0);
-
-    luaC_checkGC(L);
-    luaC_threadbarrier(L);
 
     LuauClass* classdef = classvalue(cls);
 
@@ -1806,6 +1843,30 @@ const char* lua_getclassname(lua_State* L, int idx)
 {
     LuauClass* classdef = classofvalue(index2addr(L, idx));
     return classdef ? getstr(classdef->name) : NULL;
+}
+
+int lua_classof(lua_State* L, int idx)
+{
+    // growing the stack moves it, so this goes before `o` points into it
+    ensure_stack(L, 1);
+    const TValue* o = index2addr(L, idx);
+    if (!ttisobject(o))
+        return 0;
+
+    luaC_threadbarrier(L);
+    setclassvalue(L, L->top, objectvalue(o)->lclass);
+    api_incr_top(L);
+    return 1;
+}
+
+int lua_classis(lua_State* L, int idx, int classidx)
+{
+    const TValue* cls = index2addr(L, classidx);
+    if (!ttisclass(cls))
+        luaG_runerror(L, "expected a class, got %s", luaT_objtypename(L, cls));
+
+    const TValue* o = index2addr(L, idx);
+    return ttisobject(o) && objectvalue(o)->lclass == classvalue(cls);
 }
 
 static const char* aux_upvalue(StkId fi, int n, TValue** val)
@@ -2117,15 +2178,52 @@ void lua_setembeddergc(lua_State* L, lua_EmbedderGc fn)
 int lua_weakref(lua_State* L, int idx)
 {
     LUAU_ASSERT(FFlag::LuauGcTraceUdata);
+    api_check(L, idx != LUA_REGISTRYINDEX); // idx is a stack index for value
+    int ref = LUA_REFNIL;
     global_State* g = L->global;
-    return registryref(L, idx, &g->weakregistry, g->weakregistryfree);
+    StkId p = index2addr(L, idx);
+    if (!ttisnil(p))
+    {
+        LuaTable* weakregistry = hvalue(&g->weakregistry);
+        TValue* slot = nullptr;
+
+        if (g->weakregistryfree != 0)
+        { // reuse existing slot
+            ref = g->weakregistryfree;
+            slot = luaH_setnum(L, weakregistry, ref);
+            g->weakregistryfree = int(nvalue(slot));
+        }
+        else
+        { // no free elements
+            // must use weakregistrytop here: garbage collection may have made
+            // "holes" that are unsafe to reuse until lua_weakunref is called
+            ref = ++g->weakregistrytop;
+            slot = luaH_setnum(L, weakregistry, ref);
+        }
+
+        setobj2t(L, slot, p);
+        luaC_barriert(L, weakregistry, p);
+    }
+    return ref;
 }
 
 int lua_weakunref(lua_State* L, int ref)
 {
     LUAU_ASSERT(FFlag::LuauGcTraceUdata);
+    if (ref <= LUA_REFNIL)
+        return LUA_NOREF;
+
     global_State* g = L->global;
-    registryunref(L, ref, &g->weakregistry, g->weakregistryfree);
+    api_check(L, ref <= g->weakregistrytop);
+    LuaTable* weakregistry = hvalue(&g->weakregistry);
+
+    // the collector may have cleared the slot, so it has to be created again
+    TValue* slot = luaH_setnum(L, weakregistry, ref);
+
+    // NB: no barrier needed because value isn't collectable
+    setnvalue(slot, g->weakregistryfree);
+
+    g->weakregistryfree = ref;
     return LUA_NOREF;
 }
 
