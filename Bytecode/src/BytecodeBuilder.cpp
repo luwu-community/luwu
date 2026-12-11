@@ -1109,6 +1109,14 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
     writeVarInt(ss, cs.className);
     writeVarInt(ss, cs.propertyNames.size());
     writeVarInt(ss, cs.methodNames.size());
+    uint32_t shapeFlags = 0;
+    if (cs.isTrait)
+        shapeFlags |= LBC_CLASSSHAPE_TRAIT;
+    if (cs.implementsTraits)
+        shapeFlags |= LBC_CLASSSHAPE_IMPLEMENTS;
+    if (!cs.expectTargets.empty())
+        shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
+    writeVarInt(ss, shapeFlags);
     // Each member's name and flags byte are written together (properties first, then methods,
     // matching offset order) so the reader can fill in offsetToMember/memberFlags in one pass.
     for (size_t i = 0; i < cs.propertyNames.size(); i++)
@@ -1125,6 +1133,16 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
     {
         writeVarInt(ss, cs.methodNames[i]);
         writeVarInt(ss, cs.methodFlags[i]);
+    }
+
+    if (!cs.expectTargets.empty())
+    {
+        writeVarInt(ss, uint32_t(cs.expectTargets.size()));
+        for (const auto& [member, target] : cs.expectTargets)
+        {
+            writeVarInt(ss, member);
+            writeByte(ss, target);
+        }
     }
 }
 
@@ -2018,9 +2036,32 @@ void BytecodeBuilder::validateInstructions() const
 
         case LOP_NEWCLASSMEMBER:
             VREG(LUAU_INSN_A(insn));
-            LUAU_ASSERT(LUAU_INSN_B(insn) == 0);
-            VREG(LUAU_INSN_C(insn));
-            VCONST(insns[i + 1], String);
+
+            if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
+            {
+                VREGRANGE(LUAU_INSN_C(insn), int(insns[i + 1]) * 2);
+            }
+            else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
+            {
+                VREGRANGE(LUAU_INSN_C(insn), 2);
+                VCONST(insns[i + 1], String);
+            }
+            else if (
+                LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_CONSTRUCTOR || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES ||
+                LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED
+            )
+            {
+                VREG(LUAU_INSN_C(insn));
+            }
+            else
+            {
+                LUAU_ASSERT(
+                    LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED ||
+                    LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(LUAU_INSN_B(insn))
+                );
+                VREG(LUAU_INSN_C(insn));
+                VCONST(insns[i + 1], String);
+            }
             break;
 
         case LOP_GETUDATAKS:
@@ -2064,11 +2105,25 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_NEWOBJECT:
-            LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_FIELDS);
+            LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_APPLY);
             // with a user __init the instruction lays out `__init`, `self` and the arguments above A;
             // the other forms use one register per argument or per field
             VREG(LUAU_INSN_A(insn) + (LUAU_INSN_C(insn) == LBC_NEWOBJECT_INIT ? 2 : 0) + insns[i + 1]);
             VREG(LUAU_INSN_B(insn));
+            break;
+
+        case LOP_INITTRAITS:
+            // the count is in A and the object in A + 1; the CALL that follows names the arguments and the frame
+            VREG(LUAU_INSN_A(insn) + 1);
+            VJUMP(LUAU_INSN_D(insn));
+            break;
+
+        case LOP_GETQUALIFIED:
+        case LOP_SETQUALIFIED:
+            VREG(LUAU_INSN_A(insn));
+            VREG(LUAU_INSN_B(insn));
+            VREG(LUAU_INSN_C(insn));
+            VCONST(insns[i + 1], String);
             break;
 
         default:
@@ -2400,7 +2455,15 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
         // This should always be printable, in fact this should always be a
         // valid Luau identifier!
         LUAU_ASSERT(printableStringConstant(str.data, str.length));
-        formatAppend(result, "class %.*s (props: %zu, methods: %zu)", int(str.length), str.data, cs.propertyNames.size(), cs.methodNames.size());
+        formatAppend(
+            result,
+            "%s %.*s (props: %zu, methods: %zu)",
+            cs.isTrait ? "trait" : "class",
+            int(str.length),
+            str.data,
+            cs.propertyNames.size(),
+            cs.methodNames.size()
+        );
     }
     }
 }
@@ -2831,9 +2894,62 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         break;
 
     case LOP_NEWCLASSMEMBER:
-        formatAppend(result, "NEWCLASSMEMBER R%d R%d [", LUAU_INSN_A(insn), LUAU_INSN_C(insn));
-        dumpConstant(result, *code, false);
-        result.append("]\n");
+        if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTS)
+        {
+            formatAppend(result, "NEWCLASSMEMBER R%d IMPLEMENTS R%d %d\n", LUAU_INSN_A(insn), LUAU_INSN_C(insn), int(*code));
+        }
+        else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
+        {
+            const char* form = "QUALIFIED";
+            if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_TRAITCOPY)
+                form = "TRAITCOPY";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
+                form = "SCOPEDTRAITCOPY";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_QUALIFIEDFIELD)
+                form = "QUALIFIEDFIELD";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_QUALIFIEDSHARED)
+                form = "QUALIFIEDSHARED";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_QUALIFIEDSTATIC)
+                form = "QUALIFIEDSTATIC";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_QUALIFIEDVALUE)
+                form = "QUALIFIEDVALUE";
+            formatAppend(result, "NEWCLASSMEMBER R%d %s R%d R%d [", LUAU_INSN_A(insn), form, LUAU_INSN_C(insn), LUAU_INSN_C(insn) + 1);
+            dumpConstant(result, *code, false);
+            result.append("]\n");
+        }
+        else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_CONSTRUCTOR)
+        {
+            formatAppend(result, "NEWCLASSMEMBER R%d CONSTRUCTOR R%d\n", LUAU_INSN_A(insn), LUAU_INSN_C(insn));
+        }
+        else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_RESOLVETRAITCOPIES)
+        {
+            formatAppend(result, "NEWCLASSMEMBER R%d RESOLVETRAITCOPIES\n", LUAU_INSN_A(insn));
+        }
+        else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_IMPLEMENTED)
+        {
+            formatAppend(result, "NEWCLASSMEMBER R%d IMPLEMENTED\n", LUAU_INSN_A(insn));
+        }
+        else if (LUAU_INSN_B(insn) != 0)
+        {
+            const char* form = "FIELD";
+            if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED)
+                form = "SCOPED";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD)
+                form = "SCOPEDFIELD";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD)
+                form = "VALUEMETAMETHOD";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
+                form = "PRIVATEVALUEMETAMETHOD";
+            formatAppend(result, "NEWCLASSMEMBER R%d %s R%d [", LUAU_INSN_A(insn), form, LUAU_INSN_C(insn));
+            dumpConstant(result, *code, false);
+            result.append("]\n");
+        }
+        else
+        {
+            formatAppend(result, "NEWCLASSMEMBER R%d R%d [", LUAU_INSN_A(insn), LUAU_INSN_C(insn));
+            dumpConstant(result, *code, false);
+            result.append("]\n");
+        }
         code++;
         break;
 
@@ -2842,13 +2958,23 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         break;
 
     case LOP_CHECKSELFCLASS:
+    {
         if (LUAU_INSN_B(insn) == LBC_SELFCLASS_OWNER)
             formatAppend(result, "CHECKSELFCLASS R%d OWNER K%d [", LUAU_INSN_A(insn), *code);
         else
             formatAppend(result, "CHECKSELFCLASS R%d R%d K%d [", LUAU_INSN_A(insn), LUAU_INSN_B(insn), *code);
         dumpConstant(result, int(*code++), false);
-        formatAppend(result, "]%s\n", LUAU_INSN_C(insn) ? " SELF" : "");
+
+        // Luwu Traits (rfcs/classes/traits.md): a class method's check is marked CLASS
+        const char* form = "";
+        if (LUAU_INSN_C(insn) == LBC_SELFCLASS_CLASSMETHOD)
+            form = " CLASS";
+        else if (LUAU_INSN_C(insn) != 0)
+            form = " SELF";
+
+        formatAppend(result, "]%s\n", form);
         break;
+    }
 
     case LOP_JUMPXISA:
         formatAppend(
@@ -2872,10 +2998,29 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_NEWOBJECT:
     {
-        const char* form = LUAU_INSN_C(insn) == LBC_NEWOBJECT_INIT ? " INIT" : (LUAU_INSN_C(insn) == LBC_NEWOBJECT_FIELDS ? " FIELDS" : "");
-        formatAppend(result, "NEWOBJECT R%d R%d %d%s\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), *code++, form);
+        static const char* const kForms[] = {"", " INIT", " FIELDS", " ALLOC", " APPLY"};
+        LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_APPLY);
+        formatAppend(result, "NEWOBJECT R%d R%d %d%s\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), *code++, kForms[LUAU_INSN_C(insn)]);
         break;
     }
+
+    case LOP_INITTRAITS:
+        formatAppend(result, "INITTRAITS R%d L%d\n", LUAU_INSN_A(insn), targetLabel);
+        break;
+
+    case LOP_GETQUALIFIED:
+        formatAppend(result, "GETQUALIFIED R%d R%d R%d K%d [", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn), *code);
+        dumpConstant(result, *code, false);
+        result.append("]\n");
+        code++;
+        break;
+
+    case LOP_SETQUALIFIED:
+        formatAppend(result, "SETQUALIFIED R%d R%d R%d K%d [", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn), *code);
+        dumpConstant(result, *code, false);
+        result.append("]\n");
+        code++;
+        break;
 
     default:
         LUAU_ASSERT(!"Unsupported opcode");
