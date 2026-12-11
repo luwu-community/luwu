@@ -108,6 +108,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
@@ -5392,6 +5393,20 @@ TEST_CASE("IntegersInterrupt")
     CHECK(run("return 9223372036854775807int ^ 1000000int", timeout).find("timeout") != std::string::npos);
     CHECK(run("return tostring(7int ^ 100000int)", timeout).find("timeout") != std::string::npos);
     CHECK(run("local x = 7int ^ 200000int return x * x", timeout).find("timeout") != std::string::npos);
+}
+
+TEST_CASE("OkOperators")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+    };
+
+    runConformance("ok_operators.luwu");
 }
 
 TEST_CASE("OptionAndResult")
