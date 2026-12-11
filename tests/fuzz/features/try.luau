@@ -1,0 +1,109 @@
+--[=[
+    `try` expressions (rfcs/error-handling): `try e` gives an `Ok` holding `e`'s value or an `Err` holding the error it
+    raised, from `error`, from the VM (indexing `nil`), from deep in a call chain or after a yield.
+
+    `fztry_or(try e, fallback)` reads the `Ok`'s value or gives `fallback`, which is an argument and so always runs. The
+    model evaluates `e` up to where it raises, keeping the ticks before the error, then the fallback. Nothing inside a
+    `try` leaves it with `break`, `continue`, `give` or `return`: what those mean across a `try` isn't generated.
+]=]
+
+const core = require("../core")
+
+type Gen = core.Gen
+type Expr = core.Expr
+type Env = core.Env
+
+const PRELUDE = [====[
+local function fztry_or(result, fallback)
+    if class.isinstance(result, Ok) then
+        return result.value
+    end
+    return fallback
+end
+
+local function fztry_fail_if(v, m)
+    if v % m == 0 then
+        error("fuzz failure")
+    end
+    return v
+end
+
+local fztry_missing = nil
+
+-- `try (e)` would call a global named `try`, so tried code goes in a call
+local function fztry_id(v)
+    return v
+end
+]====]
+
+--- What a tried expression does in the model: its value, or nil when it raised.
+type Attempt = (env: Env) -> number?
+
+--- An operand that raises sometimes, built where nothing can leave it.
+local function tried(gen: Gen, depth: number): (string, Attempt)
+    const saved = gen:scope()
+    gen.breakable = false
+    gen.giveable = false
+    gen.returnable = false
+    const value = gen:expr(depth + 1)
+    gen:restore(saved)
+
+    const kind = gen.rng:int(1, 4)
+    if kind == 1 then
+        return value.code, function(env)
+            return value.eval(env)
+        end
+    elseif kind == 2 then
+        const modulus = gen.rng:int(2, 3)
+        return `fztry_fail_if({value.code}, {modulus})`, function(env)
+            const v = value.eval(env)
+            return if v % modulus == 0 then nil else v
+        end
+    elseif kind == 3 then
+        -- the VM raises: `nil` is indexed after the key is evaluated
+        return `fztry_missing[{value.code}]`, function(env)
+            value.eval(env)
+            return nil
+        end
+    end
+
+    -- raised from deep in a call chain, so the stack has grown when the error unwinds it
+    const modulus = gen.rng:int(2, 3)
+    return `D(200, fztry_fail_if({value.code}, {modulus}))`, function(env)
+        const v = value.eval(env)
+        return if v % modulus == 0 then nil else v
+    end
+end
+
+local function try_or(gen: Gen, depth: number): Expr
+    const code, attempt = tried(gen, depth)
+    const fallback = gen:expr(depth + 1)
+    return core.expr_of(`fztry_or(try fztry_id({code}), {fallback.code})`, function(env)
+        const value = attempt(env)
+        const other = fallback.eval(env)
+        return value or other
+    end)
+end
+
+--- Two `try`s in one expression: an error inside the first must not disturb the second's registers.
+local function try_pair(gen: Gen, depth: number): Expr
+    const first_code, first = tried(gen, depth)
+    const second_code, second = tried(gen, depth)
+    const code = `((fztry_or(try fztry_id({first_code}), 1)) + (fztry_or(try fztry_id({second_code}), 2))) % 9973`
+    return core.expr_of(code, function(env)
+        const a = first(env) or 1
+        const b = second(env) or 2
+        return core.wrap(a + b)
+    end)
+end
+
+return {
+    name = "try",
+    luwu = true,
+    fflags = { "DebugLuwuTryExpressions" },
+    prelude = PRELUDE,
+    expressions = {
+        try_or,
+        try_pair,
+    },
+}

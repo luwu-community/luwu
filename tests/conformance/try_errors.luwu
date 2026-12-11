@@ -436,4 +436,39 @@ do
     assert(string.find(tostring(Error.InvalidArgument(Error.Context { argument = 0 / 0 }, "string")), "argument #"))
     assert(string.find(tostring(Error.Negative(Error.Context { argument = 1e300 })), "argument #1e+300", 1, true))
 end
+
+-- a key whose __tostring fails leaves the frames where the error was raised, for a handler and for a dead coroutine
+do
+    local failing = setmetatable({}, { __tostring = function() error("fail in tostring") end })
+    local function walk(n)
+        local a, b, c, d, e, f, g, h = n, n, n, n, n, n, n, n
+        for level = 2, 12 do
+            local fn = debug.info(level, "f")
+            assert(fn == nil or type(fn) == "function")
+        end
+        return a + b + c + d + e + f + g + h
+    end
+    local ok = xpcall(function()
+        unreachable("broken", { [failing] = 1 })
+    end, function(message)
+        walk(1.5)
+        return message
+    end)
+    assert(not ok)
+
+    local co = coroutine.create(function()
+        local yielding = setmetatable({}, {
+            __tostring = function()
+                coroutine.yield(1)
+                return "s"
+            end,
+        })
+        unreachable("broken", { [yielding] = 1 })
+    end)
+    assert(not coroutine.resume(co))
+    assert(coroutine.status(co) == "dead")
+    collectgarbage("collect")
+    local fn = debug.info(co, 1, "f")
+    assert(fn == nil or type(fn) == "function")
+end
 return "OK"
