@@ -3810,16 +3810,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             return inheritPattern ? classInheritPatternText(*inheritPattern) : toString(placement);
         };
 
-        // whether only the class value reads the member, which may then share an object field's name
-        auto classOnlyPlacement = [&]()
-        {
-            if (!inheritPattern)
-                return placement == AstClassMemberPlacement::Static;
-
-            uint8_t bits = inheritPattern->bits;
-            return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
-        };
-
         // An access specifier, like any modifier, only counts as one when a member follows it. `public: number` is a
         // member *named* `public`. The RFC disallows that name, and reporting it is clearer than reporting a missing
         // field name (rfcs/classes). An attribute can only introduce a method, so it counts as a member following the
@@ -4382,7 +4372,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (scopedLocation)
                 claimed = claimScopedName(*propName);
             else
-                claimed = claimMemberName(*propName, isObjectField, classOnlyPlacement());
+                claimed = claimMemberName(*propName, isObjectField, isClassOnlyPlacement(placement, inheritPattern));
 
             if (claimed)
             {
@@ -4619,7 +4609,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         report(name.location, "'__create' can't be expected");
                     else if (primaryConstructor)
                         report(name.location, "Traits with parameters can't define '__create'");
-                    else if (body->args.size > 0 && body->args.data[0]->name == "self")
+                    else if (hasSelfParameter(*body))
                         report(name.location, "'__create' can't take 'self'");
                 }
                 else if (name.name == "__implemented")
@@ -4630,7 +4620,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         report(name.location, "'__implemented' can't be expected");
                     else if (!finalLocation)
                         report(name.location, "'__implemented' must be final: write 'final function __implemented'");
-                    else if (body->args.size > 0 && body->args.data[0]->name == "self")
+                    else if (hasSelfParameter(*body))
                         report(name.location, "'__implemented' can't take 'self'; it's given the implementing class");
                 }
                 else if (name.name == "__init" && isTrait && !expectLocation)
@@ -4656,8 +4646,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     // `__init` is not a metamethod (it applies to the class itself, not its
                     // instances), but it's a valid special method to define: it overrides the
                     // class's constructor. Once its parameter list is closed, it must take `self` as its first parameter.
-                    bool takesSelf = body->args.size > 0 && body->args.data[0]->name == "self";
-                    if (!takesSelf && body->argLocation)
+                    if (!hasSelfParameter(*body) && body->argLocation)
                         report(name.location, "'__init' must take 'self' as its first parameter");
                 }
                 else if (special && special->kind == ClassMemberNameKind::ForbiddenMetamethod)
@@ -4691,7 +4680,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (scopedLocation)
                 claimed = claimScopedName(name);
             else
-                claimed = claimMemberName(name, /* isObjectField= */ false, classOnlyPlacement());
+                claimed = claimMemberName(name, /* isObjectField= */ false, isClassOnlyPlacement(placement, inheritPattern));
 
             if (claimed)
             {
@@ -6737,7 +6726,7 @@ AstTypePack* Parser::parseReturnType()
 
 std::pair<CstExprConstantString::QuoteStyle, unsigned int> Parser::extractStringDetails()
 {
-    CstExprConstantString::QuoteStyle style;
+    CstExprConstantString::QuoteStyle style = CstExprConstantString::QuoteStyle::QuotedDouble;
     unsigned int blockDepth = 0;
 
     switch (lexer.current().type)
@@ -6837,7 +6826,7 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
 
             if ((lexer.current().type == Lexeme::RawString || lexer.current().type == Lexeme::QuotedString) && lexer.lookahead().type == ']')
             {
-                CstExprConstantString::QuoteStyle style;
+                CstExprConstantString::QuoteStyle style = CstExprConstantString::QuoteStyle::QuotedDouble;
                 unsigned int blockDepth = 0;
                 if (options.storeCstData)
                     std::tie(style, blockDepth) = extractStringDetails();
@@ -7353,7 +7342,7 @@ AstTypeOrPack Parser::parseSimpleType(bool allowPack, bool inDeclarationContext)
     }
     else if (lexer.current().type == Lexeme::RawString || lexer.current().type == Lexeme::QuotedString)
     {
-        CstExprConstantString::QuoteStyle style;
+        CstExprConstantString::QuoteStyle style = CstExprConstantString::QuoteStyle::QuotedDouble;
         unsigned int blockDepth = 0;
         if (options.storeCstData)
             std::tie(style, blockDepth) = extractStringDetails();
@@ -8188,7 +8177,8 @@ static ConstantNumberParseResult parseInteger(double& result, const char* data, 
             return base == 2 ? ConstantNumberParseResult::BinOverflow : ConstantNumberParseResult::HexOverflow;
     }
 
-    if (value >= (1ull << 53) && static_cast<unsigned long long>(result) != value)
+    // Converting double(value) back is undefined when it rounds up to 2^64 (from 2^64 - 2^10 up)
+    if (value >= (1ull << 53) && (result >= 18446744073709551616.0 || static_cast<unsigned long long>(result) != value))
         return ConstantNumberParseResult::Imprecise;
 
     return ConstantNumberParseResult::Ok;
@@ -9139,7 +9129,7 @@ AstExpr* Parser::parseString()
 {
     Location location = lexer.current().location;
 
-    AstExprConstantString::QuoteStyle style;
+    AstExprConstantString::QuoteStyle style = AstExprConstantString::QuoteStyle::QuotedSimple;
     switch (lexer.current().type)
     {
     case Lexeme::QuotedString:
@@ -9153,8 +9143,8 @@ AstExpr* Parser::parseString()
         LUAU_ASSERT(false && "Invalid string type");
     }
 
-    CstExprConstantString::QuoteStyle fullStyle;
-    unsigned int blockDepth;
+    CstExprConstantString::QuoteStyle fullStyle = CstExprConstantString::QuoteStyle::QuotedDouble;
+    unsigned int blockDepth = 0;
     if (options.storeCstData)
         std::tie(fullStyle, blockDepth) = extractStringDetails();
 

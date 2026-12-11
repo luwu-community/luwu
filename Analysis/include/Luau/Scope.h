@@ -77,6 +77,8 @@ struct Scope
     // holding a trait value, or a path through tables like `entities.Trait`), which need not be a trait. A path's first name
     // is read from the scope's bindings, whose types are solved only after the module is.
     std::optional<TypeFun> lookupTraitRef(const AstClassTraitRef& ref) const;
+    // Luwu Traits (rfcs/classes/traits.md): the trait an `implements` or `needs` entry names, as its object type, or nullptr
+    TypeId lookupTrait(const AstClassTraitRef& ref) const;
 
     std::unordered_map<Name, TypePackId> privateTypePackBindings;
     std::optional<TypePackId> lookupPack(const Name& name) const;
@@ -149,6 +151,17 @@ AstExpr* pathRoot(AstExpr* path);
 // Luwu Traits (rfcs/classes/traits.md): the objects of the class or trait value that `path` reads through table fields, given
 // `root`, the type of the path's first name
 std::optional<TypeFun> objectsThroughTables(TypeId root, AstExprIndexName* path);
+// Luwu Traits (rfcs/classes/traits.md): the object type `found` names when it is a trait's, or nullptr
+TypeId traitObjectType(const std::optional<TypeFun>& found);
+// Luwu Traits (rfcs/classes/traits.md): the name an `implements` or `needs` entry ends with, `Trait` in `Trait`, `mod.Trait`
+// and `a.b.Trait`; nullopt for any other expression
+std::optional<AstName> traitRefName(const AstClassTraitRef& ref);
+// Luwu Traits (rfcs/classes/traits.md): the module an entry `mod.Trait` reads, when `mod` is a name
+std::optional<AstName> traitRefPrefix(const AstClassTraitRef& ref);
+// Luwu Traits (rfcs/classes/traits.md): the types the trait arguments of `ref` (an entry naming `traitFun`) are checked
+// against: the type of each parameter's field. An argument past the trait's parameters has none. Neither has any argument
+// of a generic trait, whose field types mention its generics.
+std::vector<std::optional<TypeId>> traitArgumentTypes(const TypeFun& traitFun, const AstClassTraitRef& ref);
 
 inline Scope* max(Scope* left, Scope* right)
 {

@@ -1376,8 +1376,8 @@ std::string describeLuwuNominalValue(TypeId ty)
         return std::string(kind) + " '" + etv->name + "'";
 
     // An object's type points at its declaration (a class or a trait) through a `Klass` relation.
-    const Klass* klass = etv->relation ? etv->relation->get_if<Klass>() : nullptr;
-    const char* declarationKind = klass ? luwuNominalKind(klass->ty) : nullptr;
+    std::optional<TypeId> declaration = declaringValueOf(ty);
+    const char* declarationKind = declaration ? luwuNominalKind(*declaration) : nullptr;
     if (declarationKind && std::string_view(declarationKind) == "trait")
         return "an object implementing '" + etv->name + "'";
 
@@ -1419,20 +1419,62 @@ std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* a
     if (!alias || (alias->typeParams.empty() && alias->typePackParams.empty()))
         return std::nullopt;
 
-    const ExternType* object = get<ExternType>(follow(alias->type));
-    if (!object || !object->relation)
-        return std::nullopt;
+    return declaringValueOf(alias->type);
+}
 
-    const Klass* klass = object->relation->get_if<Klass>();
-    if (!klass)
-        return std::nullopt;
+static const Klass* klassOf(const ExternType* objectType)
+{
+    return objectType && objectType->relation ? objectType->relation->get_if<Klass>() : nullptr;
+}
 
-    return klass->ty;
+std::optional<TypeId> declaringValueOf(TypeId objectType)
+{
+    const Klass* klass = klassOf(get<ExternType>(follow(objectType)));
+    return klass ? std::optional<TypeId>{follow(klass->ty)} : std::nullopt;
+}
+
+const ExternType* declaringValueOf(const ExternType* objectType)
+{
+    const Klass* klass = klassOf(objectType);
+    return klass ? get<ExternType>(follow(klass->ty)) : nullptr;
+}
+
+ExternType* declaringValueOf(ExternType* objectType)
+{
+    const Klass* klass = klassOf(objectType);
+    return klass ? getMutable<ExternType>(follow(klass->ty)) : nullptr;
+}
+
+std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId objectType)
+{
+    objectType = follow(objectType);
+
+    // An uninhabited object type was produced by no class, so `class<never>` is vacuously never.
+    if (is<NeverType>(objectType))
+        return builtinTypes->neverType;
+
+    // `object` is the top of the object lattice, so the class that produced such a value could be
+    // any class at all -- which is exactly `class`, the top of the class lattice.
+    if (objectType == builtinTypes->objectType)
+        return builtinTypes->classType;
+
+    const ExternType* obj = get<ExternType>(objectType);
+
+    // Luwu Traits (rfcs/classes/traits.md): an object known only by a trait was made by some class implementing it
+    if (obj && obj->traitInfo && obj->traitInfo->implementorClass)
+        return *obj->traitInfo->implementorClass;
+
+    const Klass* klass = obj && obj->root == builtinTypes->objectType ? klassOf(obj) : nullptr;
+    return klass ? std::optional<TypeId>{klass->ty} : std::nullopt;
 }
 
 std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, TypeId ty)
 {
-    const ExternType* etv = get<ExternType>(follow(ty));
+    return classValueCallType(builtinTypes, get<ExternType>(follow(ty)));
+}
+
+std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, const ExternType* etv)
+{
     bool isClassOrTraitValue = etv && (etv->root == builtinTypes->classType || etv->root == builtinTypes->traitType);
     if (!isClassOrTraitValue || !etv->metatable)
         return std::nullopt;
@@ -1443,6 +1485,36 @@ std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, Typ
         return std::nullopt;
 
     return *call->second.readTy;
+}
+
+TypeId constructorFromSignature(
+    TypeArena& arena,
+    NotNull<BuiltinTypes> builtinTypes,
+    const FunctionType& signature,
+    bool replacesObject,
+    TypePackId returns,
+    std::vector<TypeId> generics,
+    std::vector<TypePackId> genericPacks
+)
+{
+    auto [params, tail] = flatten(signature.argTypes);
+    size_t skipped = replacesObject ? std::min<size_t>(1, params.size()) : 0;
+
+    std::vector<TypeId> ctorParams{builtinTypes->unknownType};
+    ctorParams.insert(ctorParams.end(), params.begin() + skipped, params.end());
+    TypePackId ctorParamPack = tail ? arena.addTypePack(std::move(ctorParams), *tail) : arena.addTypePack(std::move(ctorParams));
+
+    TypeId ctor = arena.addType(
+        FunctionType{std::move(generics), std::move(genericPacks), ctorParamPack, returns, /* defn */ std::nullopt, /* hasSelf */ true}
+    );
+
+    // the class value is where the object was, or comes first
+    FunctionType* ctorFtv = getMutable<FunctionType>(ctor);
+    if (!replacesObject)
+        ctorFtv->argNames.push_back(std::nullopt);
+    ctorFtv->argNames.insert(ctorFtv->argNames.end(), signature.argNames.begin(), signature.argNames.end());
+
+    return ctor;
 }
 
 TypeId withoutFirstParameter(TypeArena& arena, TypeId fnTy)
