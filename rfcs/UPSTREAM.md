@@ -143,7 +143,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (20)
+## Backported from upstream (19)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -190,3 +190,4 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 
 | A separate internal error reporter for each module check | 0.742 | `LuauSplitIceHandler` | none | Modules checked on several threads all wrote the module name into the Frontend's one reporter. The race corrupted the heap: luwu-analyze crashed in about 1 of 60 runs on a 37-module project. |
 | Linear blocks never clone a call | 0.732 | `LuauCodegenLinearNoCall` | none | A call returns to the code after it in the block that holds it, never to a linear clone of that block. Values the clone kept as constants were never stored, so `local v = 71 return a + f(t.x, g(), v)` passed `nil` for `v` at `-O0` under native code. The do expression fuzzer found it. |
+| Register versions stop at their limit | 0.741, 0.742 | `LuauCodegenLimitVersions`, `LuauCodegenLimitVersionsExtra` | none | Constant propagation packs a register's version into 20 bits of an IR operand. Past 2^20 versions it wrapped, and a load could be forwarded from an older value of the same register. It now stops learning about values once a register reaches the limit, and still applies substitutions and folds. |
