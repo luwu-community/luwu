@@ -1851,6 +1851,23 @@ return t
     CHECK(code.find("JUMPXEQKN") != std::string::npos);
 }
 
+TEST_CASE("TableComprehensionCapturedLocalAfterFailedFold")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    // the failed fold marks `m` constant too; the closure captures it from a register, not an upvalue the chunk lacks
+    std::string code = compileFunction(R"(
+local t = { for r = 1, 2 give { x = (do local m = r; local function h() return m end give h()) } }
+return t
+)", 1, 2);
+
+    CHECK(code.find("CAPTURE UPVAL") == std::string::npos);
+    CHECK(code.find("GETUPVAL") == std::string::npos);
+}
+
 TEST_CASE("MatchCatchAllArmHasNoTest")
 {
     ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
