@@ -4925,6 +4925,59 @@ TEST_CASE("CollectionsFastPaths")
     runConformance("collections_fastpaths.luwu");
 }
 
+// Growing allocations left before one fails, or -1 when none fail
+static long collectionsAllocationsLeft = -1;
+
+static void* countdownRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    if (nsize == 0)
+    {
+        free(ptr);
+        return nullptr;
+    }
+
+    if (nsize > osize && collectionsAllocationsLeft >= 0)
+    {
+        if (collectionsAllocationsLeft == 0)
+            return nullptr;
+
+        collectionsAllocationsLeft--;
+    }
+
+    return realloc(ptr, nsize);
+}
+
+TEST_CASE("CollectionsOutOfMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    runConformance(
+        "collections_oom.luwu",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(
+                L,
+                [](lua_State* L)
+                {
+                    collectionsAllocationsLeft = long(luaL_checkinteger(L, 1));
+                    return 0;
+                },
+                "failallocationsafter"
+            );
+            lua_setglobal(L, "failallocationsafter");
+        },
+        nullptr,
+        lua_newstate(countdownRealloc, nullptr)
+    );
+
+    collectionsAllocationsLeft = -1;
+}
+
 TEST_CASE("ClassesExportHoistingRepro")
 {
     ScopedFastFlag sffs[] = {
