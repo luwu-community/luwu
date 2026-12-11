@@ -563,4 +563,29 @@ do
     assert(same(doubled, { 1, 2, 4, 8 }))
 end
 
+-- a table stored as an item, given from a `do` item or used as a key is aliased by the built table
+do
+    local t = { a = 1 }
+    const items = { for _ = 1, 1 give t }
+    items[1].a = 2
+    assert(t.a == 2)
+
+    local u = { a = 1 }
+    const given = { for _ = 1, 1 do give u }
+    given[1].a = 3
+    assert(u.a == 3)
+
+    local w = { a = 1 }
+    const keyed = { for i = 1, 1 do give [i] = w }
+    keyed[1].a = 4
+    assert(w.a == 4)
+
+    local k = { a = 1 }
+    const byKey = { for _ = 1, 1 give [k] = true }
+    for key in byKey do
+        key.a = 5
+    end
+    assert(k.a == 5)
+end
+
 return "OK"

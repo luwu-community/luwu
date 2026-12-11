@@ -700,6 +700,23 @@ struct TableMutationTracker : AstVisitor
         return true;
     }
 
+    // Luwu Do Expressions (rfcs/control-flow/do-expressions.md): a given table local is aliased by whatever takes the value
+    bool visit(AstStatGive* node) override
+    {
+        markEscaped(node->value);
+        return true;
+    }
+
+    // Luwu Table Comprehensions (rfcs/control-flow/table-comprehensions.md): an item's key and value are stored in the
+    // built table, which aliases them
+    bool visit(AstStatComprehensionItem* node) override
+    {
+        if (node->key)
+            markEscaped(node->key);
+        markEscaped(node->value);
+        return true;
+    }
+
     bool visit(AstStatAssign* node) override
     {
         // RHS values that are table locals are being aliased
