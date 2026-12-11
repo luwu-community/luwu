@@ -43,10 +43,10 @@ static Proto* getluaproto(CallInfo* ci)
 
 int lua_getargument(lua_State* L, int level, int n)
 {
-    if (unsigned(level) >= unsigned(L->ci - L->base_ci))
+    CallInfo* ci = luaG_levelci(L, level);
+    if (!ci)
         return 0;
 
-    CallInfo* ci = L->ci - level;
     // changing tables in native functions externally may invalidate safety contracts wrt table state (metatable/size/readonly)
     if (ci->flags & LUA_CALLINFO_NATIVE)
         return 0;
@@ -75,10 +75,10 @@ int lua_getargument(lua_State* L, int level, int n)
 
 const char* lua_getlocal(lua_State* L, int level, int n)
 {
-    if (unsigned(level) >= unsigned(L->ci - L->base_ci))
+    CallInfo* ci = luaG_levelci(L, level);
+    if (!ci)
         return NULL;
 
-    CallInfo* ci = L->ci - level;
     // changing tables in native functions externally may invalidate safety contracts wrt table state (metatable/size/readonly)
     if (ci->flags & LUA_CALLINFO_NATIVE)
         return NULL;
@@ -98,10 +98,10 @@ const char* lua_setlocal(lua_State* L, int level, int n)
 {
     api_check(L, L->top - L->base >= 1);
 
-    if (unsigned(level) >= unsigned(L->ci - L->base_ci))
+    CallInfo* ci = luaG_levelci(L, level);
+    if (!ci)
         return NULL;
 
-    CallInfo* ci = L->ci - level;
     // changing registers in native functions externally may invalidate safety contracts wrt register type tags
     if (ci->flags & LUA_CALLINFO_NATIVE)
         return NULL;
@@ -199,7 +199,7 @@ void lua_callhook(lua_State* L, lua_Hook hook, void* userdata)
 
 int lua_stackdepth(lua_State* L)
 {
-    return int(L->ci - L->base_ci);
+    return luaG_visiblelevels(L);
 }
 
 int lua_getinfo(lua_State* L, int level, const char* what, lua_Debug* ar)
@@ -220,9 +220,8 @@ int lua_getinfo(lua_State* L, int level, const char* what, lua_Debug* ar)
 
         f = clvalue(func);
     }
-    else if (unsigned(level) < unsigned(L->ci - L->base_ci))
+    else if ((ci = luaG_levelci(L, level)))
     {
-        ci = L->ci - level;
         LUAU_ASSERT(ttisfunction(ci->func));
         f = clvalue(ci->func);
     }
@@ -405,12 +404,14 @@ l_noret luaG_privateconstructorerror(lua_State* L, const TString* className)
     char result[LUA_BUFFERSIZE];
     snprintf(result, sizeof(result), "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
 
-    CallInfo* ci = L->ci;
-    while (ci > L->base_ci && !isLua(ci))
-        ci--;
+    // the position is the nearest Lua frame above the call boundary; C frames have none
+    int level = 0;
+    CallInfo* ci = luaG_levelci(L, level);
+    while (ci && !isLua(ci))
+        ci = luaG_levelci(L, ++level);
 
     lua_rawcheckstack(L, 1);
-    pusherrorat(L, ci, result);
+    pusherrorat(L, ci ? ci : L->ci, result);
     luaD_throw(L, LUA_ERRRUN);
 }
 
@@ -566,19 +567,18 @@ int luaG_getline(Proto* p, int pc)
 
 int luaG_isnative(lua_State* L, int level)
 {
-    if (unsigned(level) >= unsigned(L->ci - L->base_ci))
+    CallInfo* ci = luaG_levelci(L, level);
+    if (!ci)
         return 0;
 
-    CallInfo* ci = L->ci - level;
     return (ci->flags & LUA_CALLINFO_NATIVE) != 0 ? 1 : 0;
 }
 
 int luaG_hasnative(lua_State* L, int level)
 {
-    if (unsigned(level) >= unsigned(L->ci - L->base_ci))
+    CallInfo* ci = luaG_levelci(L, level);
+    if (!ci)
         return 0;
-
-    CallInfo* ci = L->ci - level;
 
     Proto* proto = getluaproto(ci);
     if (proto == nullptr)
@@ -780,7 +780,7 @@ const char* lua_debugtrace(lua_State* L)
     const int limit1 = 10;
     const int limit2 = 10;
 
-    int depth = int(L->ci - L->base_ci);
+    int depth = luaG_visiblelevels(L);
     size_t offset = 0;
 
     lua_Debug ar;
