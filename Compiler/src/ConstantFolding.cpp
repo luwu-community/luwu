@@ -655,6 +655,12 @@ struct TableMutationTracker : AstVisitor
                     markEscaped(arm.value);
                 return;
             }
+            // Luwu ok operators: `a ? b` gives either side
+            else if (AstExprOkCoalesce* coalesce = expr->as<AstExprOkCoalesce>())
+            {
+                markEscaped(coalesce->left);
+                expr = coalesce->right;
+            }
             // Luwu Try Expressions: `try t` stores t in the Ok it gives, which aliases it
             else if (AstExprTry* tryExpr = expr->as<AstExprTry>())
             {
@@ -805,6 +811,13 @@ struct TableMutationTracker : AstVisitor
         // LHS index expressions mutate the table
         markEscapedTableIndex(node->var);
         markEscapedBinaryOp(node->var, node->value, node->op);
+        return true;
+    }
+
+    bool visit(AstStatOkAssign* node) override
+    {
+        markEscaped(node->value);
+        markEscapedTableIndex(node->var, true);
         return true;
     }
 
@@ -1284,6 +1297,27 @@ struct ConstantVisitor : AstVisitor
         {
             // Luwu try expressions: a new result object every time, never a constant
             analyze(expr->expr);
+        }
+        else if (AstExprOkStep* expr = node->as<AstExprOkStep>())
+        {
+            analyze(expr->expr);
+        }
+        else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
+        {
+            analyze(expr->expr);
+        }
+        else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
+        {
+            analyze(expr->expr);
+        }
+        else if (AstExprOkCoalesce* expr = node->as<AstExprOkCoalesce>())
+        {
+            // Luwu ok operators: only nil isn't ok. No constant has an `__ok`.
+            Constant left = analyze(expr->left);
+            Constant right = analyze(expr->right);
+
+            if (left.type != Constant::Type_Unknown)
+                result = left.type == Constant::Type_Nil ? right : left;
         }
         else
         {
