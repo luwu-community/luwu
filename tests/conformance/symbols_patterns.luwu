@@ -1,0 +1,48 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Symbols (rfcs/symbols.md): `is` patterns on symbols
+print("testing symbol patterns")
+
+symbol Wins(count: number) end
+symbol Losses(count: number) end
+symbol Continue
+
+symbol Meters(value: number)
+    function double(self): Meters
+        return Meters(self.value * 2)
+    end
+end
+
+const w = Wins(40)
+
+-- `is` with a symbol class and with a bodyless symbol, whether the compiler knows the name or not
+const values: { unknown } = { w, Losses(1), Continue, Meters(2), 40 }
+local function classify(value: unknown): string
+    return match value
+        case is Wins(count) then `wins {count}`
+        case is Losses then "losses"
+        case is Continue then "continue"
+        case is Meters(m) then `meters {m}`
+        else "other"
+end
+
+assert(classify(values[1]) == "wins 40")
+assert(classify(values[2]) == "losses")
+assert(classify(values[3]) == "continue")
+assert(classify(values[4]) == "meters 2")
+assert(classify(values[5]) == "other")
+
+local kinds = { Wins, Continue }
+for _, kind in kinds do
+    assert((w is kind) == (kind == Wins))
+end
+
+if w is Wins(n) then
+    assert(n == 40)
+else
+    error("Wins(40) should match Wins(n)")
+end
+
+assert(not (Wins(1) is Losses))
+assert(not (Continue is Wins))
+
+return "OK"

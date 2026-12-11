@@ -2134,7 +2134,7 @@ static uint32_t namedobjectfields(const LuauClass* classdef)
 int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 {
     const TValue* o = index2addr(L, idx);
-    const LuauClass* classdef = classofvalue(o);
+    const LuauClass* classdef = classofvalue(L, o);
     if (!classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
@@ -2822,7 +2822,7 @@ static TValue* objectfieldslot(lua_State* L, int idx, int slot)
 
     LuauObject* object = objectvalue(o);
     // a builtin container's first member points at its storage, which no field reaches
-    bool storage = (object->storagekind & LUAR_STORAGE_CONTAINER) && slot - 1 == LUAR_STORAGE_MEMBER;
+    bool storage = (object->storagekind & LUAR_STORAGE_BLOCK) && slot - 1 == LUAR_STORAGE_MEMBER;
     if (slot < 1 || uint32_t(slot) > object->lclass->numberofinstancemembers || storage)
         luaG_runerror(L, "class '%s' has no field slot %d", getstr(object->lclass->name), slot);
 
