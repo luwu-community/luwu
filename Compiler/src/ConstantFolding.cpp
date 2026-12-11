@@ -1202,6 +1202,15 @@ struct ConstantVisitor : AstVisitor
 
         if (!v->written)
         {
+            if (localChangeLog)
+            {
+                LocalConstantChange change;
+                change.key = local;
+                change.variables = &variables;
+                change.wasConstant = v->constant;
+                localChangeLog->push_back(change);
+            }
+
             if (value.type == Constant::Type_Table)
             {
                 v->constant = false;
@@ -1326,7 +1335,12 @@ void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, const LocalConstantC
 {
     for (auto it = changes.rbegin(); it != changes.rend(); ++it)
     {
-        if (it->wasAbsent)
+        if (it->variables)
+        {
+            if (Variable* v = it->variables->find(it->key))
+                v->constant = it->wasConstant;
+        }
+        else if (it->wasAbsent)
         {
             if (Constant* old = locals.find(it->key))
                 old->type = Constant::Type_Unknown;

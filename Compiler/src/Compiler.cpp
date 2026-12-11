@@ -7167,8 +7167,19 @@ struct Compiler
     // if target is omitted, then the jump behavior is the same - skipJump or fallthrough depending on the truthiness of the expression
     void compileConditionValue(AstExpr* node, const uint8_t* target, std::vector<size_t>& skipJump, bool onlyTruth)
     {
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the test of a `case name` arm is a literal `true`
+        // that constant folding doesn't visit. Testing it would leave a path past the last arm where the result is never set.
+        Constant literal;
+        const Constant* cv = constants.find(node);
+        if (AstExprConstantBool* expr = node->as<AstExprConstantBool>(); expr && !cv)
+        {
+            literal.type = Constant::Type_Boolean;
+            literal.valueBoolean = expr->value;
+            cv = &literal;
+        }
+
         // Optimization: we don't need to compute constant values
-        if (const Constant* cv = constants.find(node); cv && cv->type != Constant::Type_Unknown)
+        if (cv && cv->type != Constant::Type_Unknown)
         {
             // note that we only need to compute the value if it's truthy; otherwise we cal fall through
             if (cv->isTruthful() == onlyTruth)

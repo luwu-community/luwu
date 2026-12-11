@@ -1833,6 +1833,46 @@ RETURN R0 0
 )");
 }
 
+TEST_CASE("TableComprehensionBindingAfterFailedFold")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    // at O2 the comprehension first tries to fold with `r` constant, which makes `m` constant; the table item can't fold,
+    // so the loop compiles with `m` in a register like any other local
+    std::string code = compileFunction(R"(
+local t = { for r = 1, 2 give { x = (match const m = r case is 1 then r else 1) } }
+return t
+)", 0, 2);
+
+    CHECK(code.find("GETUPVAL") == std::string::npos);
+    CHECK(code.find("JUMPXEQKN") != std::string::npos);
+}
+
+TEST_CASE("MatchCatchAllArmHasNoTest")
+{
+    ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+
+    // `case n` matches every value: it binds and gives without a test, so no path leaves the match with its result unset
+    CHECK_EQ("\n" + compileFunction(R"(
+local function f(i)
+    return (match i case is 99 then 0 case n then n + 1)
+end
+)", 0, 0), R"(
+LOADK R2 K0 [99]
+JUMPIFNOTEQ R0 R2 L0
+LOADK R1 K1 [0]
+JUMP L1
+L0: MOVE R2 R0
+LOADK R3 K2 [1]
+ADD R1 R2 R3
+JUMP L1
+L1: RETURN R1 1
+)");
+}
+
 TEST_CASE("DoExpression")
 {
     ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};
