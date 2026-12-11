@@ -2218,7 +2218,8 @@ void ConstraintGenerator::prototypeClass(
     auto classFieldUserData = std::make_shared<ClassFieldUserData>();
     classFieldUserData->fieldNames = std::move(instanceFieldNames);
 
-    if (classDecl->primaryConstructor)
+    // Luwu Traits (rfcs/classes/traits.md): only a class is destructured by position (see compileClassDeclaration)
+    if (classDecl->primaryConstructor && !classDecl->isTrait)
     {
         std::vector<Name> positionalFields;
         for (AstLocal* param : classDecl->primaryConstructor->args)
@@ -3842,7 +3843,7 @@ void ConstraintGenerator::bindModuleAliases(const ScopePtr& scope, AstStatLocal*
 
         // A require was imported just before this, under the local's name
         const AstExprCall* call = value->as<AstExprCall>();
-        bool isRequire = call && matchRequire(*call);
+        bool isRequire = call && TypeChecker::matchRequire(*call);
 
         std::optional<Name> path = isRequire ? std::optional<Name>{name} : importedModulePath(scope, value);
         std::optional<ModuleName> moduleName = path ? findImportedModule(scope, *path) : std::nullopt;
@@ -4013,7 +4014,7 @@ std::optional<TypeFun> ConstraintGenerator::importedFieldType(const ScopePtr& sc
         imported = scope->lookupImportedType(*modulePath, field);
     else if (const AstExprCall* call = index->expr->as<AstExprCall>())
     {
-        std::optional<AstExpr*> require = matchRequire(*call);
+        std::optional<AstExpr*> require = TypeChecker::matchRequire(*call);
         std::optional<ModuleInfo> moduleInfo = require ? moduleResolver->resolveModuleInfo(module->name, **require) : std::nullopt;
         ModulePtr required = moduleInfo ? moduleResolver->getModule(moduleInfo->name) : nullptr;
         if (!required)
@@ -9289,6 +9290,31 @@ TypeId ConstraintGenerator::resolveTableType(const ScopePtr& outerScope, AstType
     TableType::Props props;
     std::optional<TableIndexer> indexer;
     std::vector<std::pair<Name, LiteralCheck>> literalFields;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a type alias's entries are its member types, prototyped with
+    // it. Anywhere else, only the table's braces name its entries.
+    ScopePtr scope = outerScope;
+    bool hasLocalEntries = false;
+    for (AstStatTypeAlias* entry : tab->declarations)
+        hasLocalEntries |= !memberTypeDeclarations.contains(entry);
+
+    if (ScopePtr* entryScope = tableEntryScopes.find(tab))
+    {
+        scope = *entryScope;
+    }
+    else if (hasLocalEntries)
+    {
+        scope = childScope(tab, outerScope);
+        tableEntryScopes[tab] = scope;
+        MemberTypeParent parent{scope, {}, {}, /* exported */ false};
+        MemberTypeParents parents;
+
+        for (AstStatTypeAlias* entry : tab->declarations)
+            prototypeMemberType(scope, scope, "", parent, entry, /* exported */ false, scope, parents);
+    }
+
+    for (AstStatTypeAlias* entry : tab->declarations)
+        resolveMemberType(entry);
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): a type alias's entries are its member types, prototyped with
     // it. Anywhere else, only the table's braces name its entries.
