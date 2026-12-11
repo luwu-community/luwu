@@ -3777,6 +3777,20 @@ static void constPropInBlockChain(IrBuilder& build, std::vector<uint8_t>& visite
     }
 }
 
+static bool includeBlockInLinearPath(IrFunction& function, const IrBlock& block)
+{
+    for (uint32_t index = block.start; index <= block.finish; index++)
+    {
+        const IrInst& inst = function.instructions[index];
+
+        // Call cannot return to the linear block upon completion, so it cannot be included in a linear path clone
+        if (inst.cmd == IrCmd::CALL)
+            return false;
+    }
+
+    return true;
+}
+
 // Note that blocks in the collected path are marked as visited
 static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, std::vector<uint8_t>& visited, IrBlock* block)
 {
@@ -3811,9 +3825,11 @@ static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, st
 
                 if (liveIns == 0 && liveOuts == 0)
                 {
-                    visited[targetIdx] = true;
-                    path.push_back(targetIdx);
+                    std::vector<uint32_t> chain;
 
+                    visited[targetIdx] = true;
+
+                    chain.push_back(targetIdx);
                     nextBlock = &target;
 
                     for (;;)
@@ -3823,8 +3839,8 @@ static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, st
                             uint32_t nextInChainIdx = function.getBlockIndex(*nextInChain);
 
                             visited[nextInChainIdx] = true;
-                            path.push_back(nextInChainIdx);
 
+                            chain.push_back(nextInChainIdx);
                             nextBlock = nextInChain;
                         }
                         else
@@ -3832,6 +3848,21 @@ static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, st
                             break;
                         }
                     }
+
+                    // Check that the block chain is valid to include in the linear path
+                    bool allValidForInclusion = std::all_of(
+                        chain.begin(),
+                        chain.end(),
+                        [&](uint32_t blockIdx)
+                        {
+                            return includeBlockInLinearPath(function, function.blocks[blockIdx]);
+                        }
+                    );
+
+                    if (!allValidForInclusion)
+                        break;
+
+                    path.insert(path.end(), chain.begin(), chain.end());
                 }
             }
         }
