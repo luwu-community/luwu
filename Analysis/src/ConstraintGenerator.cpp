@@ -3554,7 +3554,7 @@ void ConstraintGenerator::bindModuleAliases(const ScopePtr& scope, AstStatLocal*
 
         // A require was imported just before this, under the local's name
         const AstExprCall* call = value->as<AstExprCall>();
-        bool isRequire = call && matchRequire(*call);
+        bool isRequire = call && TypeChecker::matchRequire(*call);
 
         std::optional<Name> path = isRequire ? std::optional<Name>{name} : importedModulePath(scope, value);
         std::optional<ModuleName> moduleName = path ? findImportedModule(scope, *path) : std::nullopt;
@@ -3725,7 +3725,7 @@ std::optional<TypeFun> ConstraintGenerator::importedFieldType(const ScopePtr& sc
         imported = scope->lookupImportedType(*modulePath, field);
     else if (const AstExprCall* call = index->expr->as<AstExprCall>())
     {
-        std::optional<AstExpr*> require = matchRequire(*call);
+        std::optional<AstExpr*> require = TypeChecker::matchRequire(*call);
         std::optional<ModuleInfo> moduleInfo = require ? moduleResolver->resolveModuleInfo(module->name, **require) : std::nullopt;
         ModulePtr required = moduleInfo ? moduleResolver->getModule(moduleInfo->name) : nullptr;
         if (!required)
