@@ -465,6 +465,7 @@ target_sources(Luwu.VM PRIVATE
     VM/src/lperf.cpp
     VM/src/lstate.cpp
     VM/src/lstring.cpp
+    VM/src/lsymbol.cpp
     VM/src/lstrlib.cpp
     VM/src/ltable.cpp
     VM/src/ltablib.cpp
@@ -510,6 +511,7 @@ target_sources(Luwu.VM PRIVATE
     VM/src/lobject.h
     VM/src/lstate.h
     VM/src/lstring.h
+    VM/src/lsymbol.h
     VM/src/ltable.h
     VM/src/ltm.h
     VM/src/ludata.h

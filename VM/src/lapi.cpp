@@ -17,6 +17,7 @@
 #include "lbuffer.h"
 #include "lvector.h"
 #include "lclass.h"
+#include "lsymbol.h"
 
 #include "Luau/ClassMemberNames.h"
 #include "Luau/NativeNames.h"
@@ -1885,19 +1886,18 @@ void* lua_getstringexternaluserdata(lua_State* L, int idx)
 
 // Luwu Classes (rfcs/classes): the class a class-or-object value belongs to, or NULL for any other
 // value.
-static LuauClass* classofvalue(const TValue* o)
+// Luwu Symbols (rfcs/symbols.md): a symbol class's value has its class too
+static LuauClass* classofvalue(lua_State* L, const TValue* o)
 {
     if (ttisclass(o))
         return classvalue(o);
-    if (ttisobject(o))
-        return objectvalue(o)->lclass;
-    return NULL;
+    return luaY_instanceclass(L->global, o);
 }
 
 static const TValue* findclassmember(lua_State* L, int idx, const char* membername, LuauClass** classdef)
 {
     const TValue* o = index2addr(L, idx);
-    *classdef = classofvalue(o);
+    *classdef = classofvalue(L, o);
     if (!*classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
@@ -1911,7 +1911,7 @@ static const TValue* findclassmember(lua_State* L, int idx, const char* memberna
 void lua_setclassopaque(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
-    LuauClass* classdef = classofvalue(o);
+    LuauClass* classdef = classofvalue(L, o);
     if (!classdef)
         luaG_runerror(L, "expected a class or object, got %s", luaT_objtypename(L, o));
 
@@ -2086,12 +2086,14 @@ int lua_classimplements(lua_State* L, int idx, int traitidx)
     const TValue* o = index2addr(L, idx);
     if (ttisclass(o))
         return luaR_valueimplements(L, classvalue(o), classvalue(trait));
-    return ttisobject(o) && luaR_implements(objectvalue(o)->lclass, classvalue(trait));
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values implement its traits
+    LuauClass* lclass = luaY_instanceclass(L->global, o);
+    return lclass && luaR_implements(lclass, classvalue(trait));
 }
 
 const char* lua_getclassname(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    LuauClass* classdef = classofvalue(L, index2addr(L, idx));
     return classdef ? getstr(classdef->name) : NULL;
 }
 
@@ -2167,7 +2169,7 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 
 const char* lua_getclasstypeof(lua_State* L, int idx)
 {
-    LuauClass* classdef = classofvalue(index2addr(L, idx));
+    LuauClass* classdef = classofvalue(L, index2addr(L, idx));
     return classdef && classdef->typeofname ? getstr(classdef->typeofname) : NULL;
 }
 
@@ -2222,8 +2224,7 @@ static void pushpayload(lua_State* L, LuwuBuiltinClass kind, int idx)
     luaC_checkGC(L);
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
-    LuauObject* object = luaR_newpayload(L, kind, index2addr(L, idx));
-    setobjectvalue(L, L->top, object);
+    luaR_setpayload(L, L->top, kind, index2addr(L, idx));
     api_incr_top(L);
 }
 
@@ -2242,10 +2243,11 @@ void lua_pushresulterr(lua_State* L, int idx)
     pushpayload(L, LUWU_BUILTIN_ERR, idx);
 }
 
+// Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` may be a symbol
 static bool isbuiltinobject(lua_State* L, int idx, LuwuBuiltinClass kind)
 {
-    const TValue* o = index2addr(L, idx);
-    return ttisobject(o) && objectvalue(o)->lclass == L->global->builtinclasses[kind];
+    LuauClass* lclass = luaY_instanceclass(L->global, index2addr(L, idx));
+    return lclass && lclass == L->global->builtinclasses[kind];
 }
 
 int lua_issome(lua_State* L, int idx)
@@ -2265,17 +2267,87 @@ int lua_isresulterr(lua_State* L, int idx)
 
 int lua_getpayload(lua_State* L, int idx)
 {
-    const TValue* payload = luaR_payload(L, index2addr(L, idx));
-    if (!payload)
+    TValue payload;
+    if (!luaR_getpayload(L, index2addr(L, idx), &payload))
         return LUA_TNONE;
 
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
-    setobj2s(L, L->top, payload);
+    setobj2s(L, L->top, &payload);
     api_incr_top(L);
-    return ttype(payload);
+    return ttype(&payload);
 
 }
+
+int lua_newsymbol(lua_State* L, const char* name)
+{
+    ensure_stack(L, 1);
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    TString* tname = luaS_new(L, name);
+    int id = luaY_register(L, tname, NULL, NULL, /* pinned= */ true);
+    luaY_setsymbol(L, L->top, id, NULL);
+    api_incr_top(L);
+    return id;
+}
+
+int lua_newsymboltype(lua_State* L, const char* name, const char* field)
+{
+    luaC_checkGC(L);
+    TString* tname = luaS_new(L, name);
+    TString* tfield = luaS_new(L, field);
+    return luaY_register(L, tname, tfield, NULL, /* pinned= */ true);
+}
+
+void lua_pushsymbol(lua_State* L, int id, int idx)
+{
+    api_check(L, unsigned(id) < unsigned(L->global->symbolcount) && L->global->symbols[id].name);
+    const TValue* payload = index2addr(L, idx);
+    api_check(L, payload != luaO_nilobject);
+
+    const LuwuSymbolInfo* info = luaY_info(L->global, id);
+    if (!info->field)
+        luaG_runerror(L, "Symbol '%s' has no field to hold a value", getstr(info->name));
+
+    ensure_stack(L, 1);
+    luaC_checkGC(L);
+    luaC_threadbarrier(L);
+    TValue sym;
+    luaY_setsymbol(L, &sym, id, payload);
+    setobj2s(L, L->top, &sym);
+    api_incr_top(L);
+}
+
+int lua_issymbol(lua_State* L, int idx)
+{
+    return ttissymbol(index2addr(L, idx));
+}
+
+int lua_symbolid(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    return ttissymbol(o) ? symbolid(o) : -1;
+}
+
+int lua_getsymbolpayload(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    TValue payload;
+    if (!ttissymbol(o) || !luaY_getpayload(o, &payload))
+        return LUA_TNONE;
+
+    ensure_stack(L, 1);
+    setobj2s(L, L->top, &payload);
+    api_incr_top(L);
+    return ttype(&payload);
+}
+
+const char* lua_getsymbolname(lua_State* L, int idx)
+{
+    const TValue* o = index2addr(L, idx);
+    return ttissymbol(o) ? getstr(luaY_info(L->global, symbolid(o))->name) : NULL;
+}
+
 
 // Luwu Native Classes (rfcs/native-classes.md): whether `name` is an identifier that isn't a reserved word
 static bool isvalidclassname(const char* name)
