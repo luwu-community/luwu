@@ -7653,7 +7653,8 @@ private:
     static constexpr size_t kMaxQuotedString = 20;
 
     // A builtin whose values past the first are seldom used, so keeping only the first is how it's called:
-    // `string.gsub(string.gsub(s, " ", ""), "-", "")` drops the counts on purpose
+    // `string.gsub(string.gsub(s, " ", ""), "-", "")` drops the counts on purpose, and `string.find` is mostly asked where
+    // a match starts, or whether there is one
     static bool keepsOnlyFirstUsually(AstExprCall* call)
     {
         AstExprIndexName* index = call->func->as<AstExprIndexName>();
@@ -7661,12 +7662,12 @@ private:
             return false;
 
         if (call->self)
-            return index->index == "gsub";
+            return index->index == "gsub" || index->index == "find";
 
         AstExprGlobal* library = index->expr->as<AstExprGlobal>();
-        bool isGsub = library && library->name == "string" && index->index == "gsub";
+        bool isStringFunction = library && library->name == "string" && (index->index == "gsub" || index->index == "find");
         bool isUtf8Len = library && library->name == "utf8" && index->index == "len";
-        return isGsub || isUtf8Len;
+        return isStringFunction || isUtf8Len;
     }
 
     // How many values past the first a call gives, as the warning says it, or "" when it may give only one
@@ -7829,8 +7830,27 @@ private:
         if (message->is<AstExprConstantString>() || message->is<AstExprInterpString>())
             return true;
 
+        // A message may be optional, or not typed at all. Only a known non-string (`assert(f(), code)`) isn't one.
         std::optional<TypeId> messageType = context->getType(message);
-        return messageType && isString(*messageType);
+        if (!messageType)
+            return true;
+
+        TypeId ty = follow(*messageType);
+        if (is<AnyType, UnknownType, ErrorType>(ty))
+            return true;
+
+        if (const UnionType* options = get<UnionType>(ty))
+        {
+            for (TypeId option : options)
+            {
+                TypeId followed = follow(option);
+                if (!isString(followed) && !isNil(followed))
+                    return false;
+            }
+            return true;
+        }
+
+        return isString(ty);
     }
 
     bool visit(AstExprCall* node) override
