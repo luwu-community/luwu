@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 201 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 193 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -36,7 +36,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (68)
+## Luwu's flags (66)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -223,7 +223,7 @@ upstream hasn't taken.
 | `LuauUnifierRecursionLimit` | FInt = 100 | Analysis | Limit | 0.710 |  | master | Recursion limit for the new solver's `Unifier2` (default 100). |
 | `LuauVisitRecursionLimit` | FInt = 500 | Analysis | Limit | 0.535 |  | master | Recursion limit for the generic type visitor (default 500). |
 
-## Upstream flags upstream has removed (27)
+## Upstream flags upstream has removed (25)
 
 Upstream removed each of these flags in a later release. Luwu can remove them too:
 
@@ -239,7 +239,6 @@ Upstream removed each of these flags in a later release. Luwu can remove them to
 | `LuauAutocompleteExport` | FFlag | Analysis | Feature | 0.723 | 0.734 | Permanent | Recommended | master | Offers the `export` keyword in statement-start autocomplete when export value syntax is on. |
 | `LuauBidirectionalInferenceVariadics` | FFlag | Analysis | Fix | 0.727 | 0.735 | Permanent | Fixes | master | Extends a variadic expected function type to the lambda's parameter count, so lambdas passed to variadic functions get the expected parameter types. |
 | `LuauCIProto` | FFlag | VM | Other | 0.727 | 0.740 | Permanent | Recommended | master | Stores the running `Proto` in each `CallInfo`, so the VM, debugger and native code read it there instead of through the closure (likely groundwork for JIT-swapped protos). |
-| `LuauCallFeedback` | FFlag | VM | Perf | 0.721 | 0.742 | Permanent | Recommended | master | Makes the VM and native code record call-target feedback on `CALLFB` instructions, so the JIT inliner can inline hot call targets. |
 | `LuauCodegenBufferInteger` | FFlag | CodeGen | Other | 0.719 | 0.747 | Reverted |  | master | No effect in Luwu: nothing reads it (upstream used it to lower the `buffer.readinteger` and `buffer.writeinteger` fastcalls to native loads and stores). |
 | `LuauCodegenDseRestoreHints` | FFlag | CodeGen | Perf | 0.723 | 0.738 | Permanent | Recommended | master | Lets dead store elimination leave lazy restore hints, so a removed store can be written back on spill. |
 | `LuauCompileStringInterpTargetTop` | FFlag | Compiler | Perf | 0.719 | 0.737 | Permanent | Recommended | master | Has an interpolated string's format call write its result straight into the target register when it is the top register, avoiding a `MOVE`. |
@@ -247,7 +246,6 @@ Upstream removed each of these flags in a later release. Luwu can remove them to
 | `LuauDirectFieldGet` | FFlag | VM | Feature | 0.719 | 0.738 | Permanent | Recommended | master | Enables `lua_registeruserdatadirectfieldget`, so a userdata tag can register per-field C getters that `GETTABLEKS` calls directly without a Lua call frame. |
 | `LuauDoNotExportBrokenTypeFunction` | FFlag | Analysis | Fix | 0.726 | 0.735 | Reverted |  | master | Replaces unsolved type function instances in a module's exported types with the error type, so requirers don't see broken types. |
 | `LuauDropUnionSubtypeReasoning` | FFlag | Analysis | Perf | 0.726 | 0.737 | Permanent | Recommended | master | Clears the failure reasons from checking a type against each member of a union, since nothing reads them. |
-| `LuauEmitCallFeedback` | FFlag | Compiler | Perf | 0.721 | 0.748 | Permanent | Recommended | master | Emits `CALLFB` instructions with call-target feedback slots and marks inlinable functions with a cost model, for the JIT inliner. |
 | `LuauGenericCounterMaxSteps` | FInt = 1500 | Analysis | Limit | 0.710 | 0.748 | Reverted |  | master | Maximum steps the generalizer's generic-counting traversal takes before it stops as having hit its limits (default 1500). |
 | `LuauHigherOrderGenericInference` | FFlag | Analysis | Analysis | 0.729 | 0.739 | Permanent | Recommended | master | Resolves generic substitutions before replacing them and unifies type packs element by element, for better inference of higher-order generic calls. |
 | `LuauIndexingIntoErrorGivesError` | FFlag | Analysis | Fix | 0.729 | 0.737 | Permanent | Fixes | master | Makes indexing a property on an error type produce the error type silently instead of reporting more errors. |

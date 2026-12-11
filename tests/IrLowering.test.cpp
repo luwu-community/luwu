@@ -22,8 +22,6 @@
 
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
-LUAU_FASTFLAG(LuauEmitCallFeedback)
-LUAU_FASTFLAG(LuauCallFeedback)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
@@ -678,6 +676,41 @@ bb_bytecode_1:
     );
 }
 
+TEST_CASE_FIXTURE(LoweringFixture, "MathClampConstantArgumentFallback")
+{
+    // Constant 'max' argument is not read by the fast path, but the fallback call reads it from the stack
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(R"(
+local function foo(x: number, lo: number)
+    return math.clamp(x, lo, 2)
+end
+)"),
+        R"(
+; function foo($arg0, $arg1) line 2
+bb_0:
+  CHECK_TAG R0, tnumber, exit(entry)
+  CHECK_TAG R1, tnumber, exit(entry)
+  JUMP bb_2
+bb_2:
+  JUMP bb_bytecode_1
+bb_bytecode_1:
+  implicit CHECK_SAFE_ENV exit(0)
+  STORE_DOUBLE R5, 2
+  STORE_TAG R5, tnumber
+  %15 = LOAD_DOUBLE R1
+  CHECK_CMP_NUM %15, 2, le, bb_fallback_3
+  %19 = MAX_NUM %15, R0
+  %20 = MIN_NUM 2, %19
+  STORE_DOUBLE R2, %20
+  STORE_TAG R2, tnumber
+  JUMP bb_4
+bb_4:
+  INTERRUPT 8u
+  RETURN R2, 1i
+)"
+    );
+}
+
 TEST_CASE_FIXTURE(LoweringFixture, "DseInitialStackState")
 {
     CHECK_EQ(
@@ -1223,8 +1256,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "VectorNamecall")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1332,8 +1363,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecall")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1375,8 +1404,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecall2")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1466,8 +1493,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecallChain")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1529,8 +1554,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecallChain2")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1920,8 +1943,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "UserDataNamecall")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -3902,8 +3923,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "ForInManualAnnotation")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(
@@ -4000,8 +4019,6 @@ bb_9:
 
 TEST_CASE_FIXTURE(LoweringFixture, "ForInAutoAnnotationIpairs")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenHeader(R"(
@@ -4030,8 +4047,6 @@ end
 
 TEST_CASE_FIXTURE(LoweringFixture, "ForInAutoAnnotationPairs")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenHeader(R"(
@@ -4455,8 +4470,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "CustomUserdataMapping")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // This test requires runtime component to be present
     if (!Luau::CodeGen::isSupported())
@@ -5380,8 +5393,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "BufferRelatedIndicesPositiveLoopRangeBase")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // TODO: opportunity 1 - buffer.len is not a fastcall, but under safe env we can treat it like one and read buffer len field
     // TODO: opportunity 2 - range of 'i' is known, we can check it in loop header
@@ -8021,8 +8032,6 @@ bb_linear_9:
 TEST_CASE_FIXTURE(LoweringFixture, "TableOperationTagSuggestion2")
 {
     numberBlocksWithoutClasses();
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(
@@ -8089,6 +8098,64 @@ bb_linear_19:
   CHECK_SLOT_MATCH %149, K1 ('id'), bb_fallback_17
   %151 = LOAD_TVALUE %149, 0i
   STORE_TVALUE R6, %151
+  JUMP bb_18
+bb_4:
+  %18 = LOAD_POINTER R1
+  %19 = GET_SLOT_NODE_ADDR %18, 2u, K1 ('id')
+  CHECK_SLOT_MATCH %19, K1 ('id'), bb_fallback_5
+  %21 = LOAD_TVALUE %19, 0i
+  STORE_TVALUE R4, %21
+  JUMP bb_6
+bb_6:
+  CHECK_TAG R0, ttable, bb_fallback_7
+  %28 = LOAD_POINTER R0
+  %29 = GET_SLOT_NODE_ADDR %28, 4u, K0 ('map')
+  CHECK_SLOT_MATCH %29, K0 ('map'), bb_fallback_7
+  %31 = LOAD_TVALUE %29, 0i
+  STORE_TVALUE R7, %31
+  JUMP bb_8
+bb_8:
+  %38 = LOAD_POINTER R1
+  %39 = GET_SLOT_NODE_ADDR %38, 6u, K1 ('id')
+  CHECK_SLOT_MATCH %39, K1 ('id'), bb_fallback_9
+  %41 = LOAD_TVALUE %39, 0i
+  STORE_TVALUE R8, %41
+  JUMP bb_10
+bb_10:
+  SET_SAVEDPC 9u
+  GET_TABLE R6, R7, R8
+  CHECK_TAG R6, tnumber, bb_fallback_11
+  %52 = LOAD_DOUBLE R6
+  %54 = ADD_NUM %52, R2
+  STORE_DOUBLE R5, %54
+  STORE_TAG R5, tnumber
+  JUMP bb_12
+bb_12:
+  SET_SAVEDPC 11u
+  SET_TABLE R5, R3, R4
+  CHECK_TAG R0, ttable, bb_fallback_13
+  %65 = LOAD_POINTER R0
+  %66 = GET_SLOT_NODE_ADDR %65, 11u, K2 ('foo')
+  CHECK_SLOT_MATCH %66, K2 ('foo'), bb_fallback_13
+  %68 = LOAD_TVALUE %66, 0i
+  STORE_TVALUE R3, %68
+  JUMP bb_14
+bb_14:
+  CHECK_TAG R0, ttable, bb_fallback_15
+  %75 = LOAD_POINTER R0
+  %76 = GET_SLOT_NODE_ADDR %75, 13u, K0 ('map')
+  CHECK_SLOT_MATCH %76, K0 ('map'), bb_fallback_15
+  %78 = LOAD_TVALUE %76, 0i
+  STORE_TVALUE R5, %78
+  JUMP bb_16
+bb_16:
+  %85 = LOAD_POINTER R1
+  %86 = GET_SLOT_NODE_ADDR %85, 15u, K1 ('id')
+  CHECK_SLOT_MATCH %86, K1 ('id'), bb_fallback_17
+  %88 = LOAD_TVALUE %86, 0i
+  STORE_TVALUE R6, %88
+  JUMP bb_18
+bb_18:
   SET_SAVEDPC 18u
   GET_TABLE R4, R5, R6
   INTERRUPT 18u
@@ -9810,6 +9877,87 @@ bb_6:
   STORE_TAG R4, tnumber
   INTERRUPT 10u
   RETURN R3, 2i
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "OptionalUserdataTypeRemapping")
+{
+    // This test requires runtime component to be present
+    if (!Luau::CodeGen::isSupported())
+        return;
+
+
+    // Argument types
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function foo(b: vec2?)
+    return b
+end
+)",
+                   /* includeIrTypes */ true
+               ),
+        R"(
+; function foo($arg0) line 2
+; R0: vec2? [argument]
+bb_0:
+  %0 = LOAD_TAG R0
+  JUMP_EQ_TAG %0, tnil, bb_2, bb_3
+bb_3:
+  CHECK_TAG %0, tuserdata, exit(entry)
+  JUMP bb_2
+bb_2:
+  JUMP bb_bytecode_1
+bb_bytecode_1:
+  INTERRUPT 0u
+  RETURN R0, 1i
+)"
+    );
+
+    // Upvalue types
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local up: vec2? = nil
+local function foo()
+    return up
+end
+return foo
+)",
+                   /* includeIrTypes */ true,
+                   /* debugLevel */ 2
+               ),
+        R"(
+; function foo() line 3
+; U0: vec2? ['up']
+bb_bytecode_0:
+  STORE_TAG R0, tnil
+  INTERRUPT 1u
+  RETURN R0, 1i
+)"
+    );
+
+    // Local types
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function foo()
+    local v: vec2? = nil
+    return v
+end
+return foo
+)",
+                   /* includeIrTypes */ true,
+                   /* debugLevel */ 2
+               ),
+        R"(
+; function foo() line 2
+; R0: vec2? from 0 to 2 [local 'v']
+bb_bytecode_0:
+  STORE_TAG R0, tnil
+  INTERRUPT 1u
+  RETURN R0, 1i
 )"
     );
 }

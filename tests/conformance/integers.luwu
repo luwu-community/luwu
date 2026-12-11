@@ -308,6 +308,10 @@ do
     assert(string.format("%x", 18446744073709551615u64) == "ffffffffffffffff" and string.format("%x", -255int) == "-ff")
     assert(string.format("%x", 340282366920938463463374607431768211456int) == "100000000000000000000000000000000")
     assert(string.format("%o %#x %#o", 8u8, 255u8, 8u8) == "10 0xff 010")
+    -- a zero gets no prefix, and a precision of zero writes no digits for it, as with numbers
+    assert(string.format("%#x|%#X|%#o|%#5x|%#05o", 0int, 0u8, 0i64, 0int, 0int) == "0|0|0|    0|00000")
+    assert(string.format("%.0x|%.0d|%#.0o|%#.0x|%.0d", 0int, 0u32, 0int, 0int, 5int) == "||0||5")
+    assert(string.format("%#.3o|%#o", 8int, 1int) == "010|01")
     assert(string.format("%5d|%-5d|%+d|% d|%.3d", 42int, 42int, 42int, 42int, 7int) == "   42|42   |+42| 42|007")
     assert(string.format("%05d", -42i32) == "-0042")
     assert(string.format("%s", 5u8) == "5" and `{5u8}` == "5")
@@ -315,6 +319,19 @@ do
     const big_u64 = 18446744073709551615u64
     assert(string.format("%*", big_u64) == "18446744073709551615" and `{big_u64}` == "18446744073709551615")
     assert(select(2, pcall(string.format, "%*", big_u64)) == "18446744073709551615")
+end
+
+-- functions with mode-typed parameters get an entry guard for integers in native code: bigints and other values fail it
+-- and run in the interpreter
+do
+    local function add_u8(a: u8, b: u8) return a + b end
+    local function add_int(a: int, b: integer.dynamic) return a + b end
+    local function describe(a: integer.i16) return typeof(a) end
+    assert(add_u8(id(200u8), id(100u8)) == 44u8)
+    assert(add_int(id(9223372036854775807int), id(1int)) == 9223372036854775808int)
+    assert(add_int(id(340282366920938463463374607431768211456int), id(1int)) == 340282366920938463463374607431768211457int)
+    assert(add_int(id(1.5), id(2)) == 3.5)
+    assert(describe(id(-5i16)) == "i16" and describe(id("text")) == "string" and describe(id(nil)) == "nil")
 end
 
 return "OK"

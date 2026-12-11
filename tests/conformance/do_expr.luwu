@@ -834,4 +834,12 @@ do
     assert(f(1) == "x" and f(nil) == "none" and f(false) == "none")
 end
 
+-- a table given from a `do` expression is an alias: writes through it reach the original table
+do
+    local t = { a = 1 }
+    local u = do give t
+    u.a = 2
+    assert(t.a == 2)
+end
+
 return "OK"

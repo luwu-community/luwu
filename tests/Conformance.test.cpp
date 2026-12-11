@@ -7,6 +7,8 @@
 #include "lstate.h"
 #include "lclass.h"
 #include "lgc.h"
+#include "ldo.h"
+#include "ldebug.h"
 #include "lualib.h"
 #include "luacode.h"
 #include "luacodegen.h"
@@ -84,7 +86,6 @@ LUAU_FASTFLAG(DebugLuwuLuauClassCompat)
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuwuFastStringHash)
 LUAU_FASTFLAG(LuauBytecodeFold)
-LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSymbols)
@@ -127,6 +128,8 @@ LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
+LUAU_FASTFLAG(LuwuNoFenv)
+LUAU_FASTFLAG(DebugLuwuProperTailCalls)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -347,6 +350,8 @@ static StateRef runConformance(
 
     stream.close();
 
+    ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
+
     if (!initialLuaState)
         initialLuaState = luaL_newstate();
     StateRef globalState(initialLuaState, lua_close);
@@ -537,6 +542,8 @@ static StateRef runConformance(
     return globalState;
 }
 
+static unsigned reallocSizeLimit = 0;
+
 static void* limitedRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
 {
     if (nsize == 0)
@@ -544,9 +551,9 @@ static void* limitedRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
         free(ptr);
         return nullptr;
     }
-    else if (nsize > 8 * 1024 * 1024)
+    else if (nsize > (reallocSizeLimit == 0 ? 8 * 1024 * 1024 : reallocSizeLimit))
     {
-        // For testing purposes return null for large allocations so we can generate errors related to memory allocation failures
+        // For testing purposes return null for large (or custom) allocations so we can generate errors related to memory allocation failures
         return nullptr;
     }
     else
@@ -1372,6 +1379,7 @@ TEST_CASE("Math")
 TEST_CASE("Tables")
 {
     ScopedFastFlag tableDiscardFlag{FFlag::LuwuTableDiscard, true};
+    reallocSizeLimit = 0;
 
     runConformance(
         "tables.luau",
@@ -1397,7 +1405,22 @@ TEST_CASE("Tables")
                 "makelud"
             );
             lua_setglobal(L, "makelud");
-        }
+
+            lua_pushcclosurek(
+                L,
+                [](lua_State* L)
+                {
+                    reallocSizeLimit = luaL_checkunsigned(L, 1);
+                    return 0;
+                },
+                "setallocationlimit",
+                0,
+                nullptr
+            );
+            lua_setglobal(L, "setallocationlimit");
+        },
+        nullptr,
+        lua_newstate(limitedRealloc, nullptr)
     );
 }
 
@@ -1446,6 +1469,26 @@ TEST_CASE("Sort")
 TEST_CASE("Move")
 {
     runConformance("move.luau");
+}
+
+// table.move over a huge range of a sparse table walks the keys it has. Looping over the range runs 2^31 steps in one C
+// call, which interrupts can't stop.
+TEST_CASE("MoveSparseRange" * doctest::timeout(4.0))
+{
+    const char* source = "local a = table.move({[1] = 'first', [2^31 - 2] = 'last'}, 1, 2^31 - 2, 2, {})\n"
+                         "assert(a[2] == 'first' and a[2^31 - 1] == 'last')\n";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=MoveSparseRange", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == 0);
+
+    CHECK(lua_pcall(L, 0, 0, 0) == LUA_OK);
 }
 
 TEST_CASE("Clear")
@@ -1816,7 +1859,6 @@ TEST_CASE("Attrib")
 // Initially designed to catch pointer ASAN issues with TempTValueBacking
 TEST_CASE("JitInliner")
 {
-    ScopedFastFlag luauEmitCallFeedback{FFlag::LuauEmitCallFeedback, true};
     ScopedFastFlag luauBytecodeFold{FFlag::LuauBytecodeFold, true};
     runConformance("jit_inliner.luau", nullptr, nullptr, nullptr, nullptr, /*skipCodegen=*/true);
 }
@@ -1836,6 +1878,90 @@ static void* blockableRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
             return nullptr;
 
         return realloc(ptr, nsize);
+    }
+}
+
+// luau_load resolves imports by reading the globals, which can run an __index that collects garbage. The protos and
+// strings it has built so far are reachable only from the C++ stack, so the collection has to wait until the load ends.
+TEST_CASE("GCDuringLoad")
+{
+    std::string source;
+    for (int i = 0; i < 200; i++)
+        source += "local function f" + std::to_string(i) + "() return missing" + std::to_string(i) + ", 'constant " +
+                  std::to_string(i) + "' end\n";
+    source += "return {";
+    for (int i = 0; i < 200; i++)
+        source += "f" + std::to_string(i) + ",";
+    source += "}\n";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    lua_newtable(L);
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            lua_gc(L, LUA_GCCOLLECT, 0);
+            lua_gc(L, LUA_GCSTEP, 1000);
+            return 0;
+        },
+        "collectingIndex"
+    );
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, LUA_GLOBALSINDEX);
+    lua_setsafeenv(L, LUA_GLOBALSINDEX, true);
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=GCDuringLoad", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == 0);
+
+    lua_call(L, 0, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+
+    for (int i = 0; i < 200; i++)
+    {
+        lua_rawgeti(L, -1, i + 1);
+        lua_call(L, 0, 2);
+        std::string expected = "constant " + std::to_string(i);
+        REQUIRE(lua_isstring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), expected);
+        lua_pop(L, 2);
+    }
+}
+
+// At O2 a loop unrolls and folds its body once per iteration. A local that held a constant and then gets a table has to
+// lose the constant, or later code reads the first iteration's value.
+TEST_CASE("UnrolledLoopReplacesConstantWithTable")
+{
+    const char* sources[] = {
+        "local r\nfor i = 1, 2 do\n    r = if i == 1 then 123 else {}\nend\nreturn type(r)\n",
+        "local r\nfor i = 1, 2 do\n    r = if i == 2 then {} else nil\nend\nreturn type(r)\n",
+        "local function f(o) return o end\nlocal r\nfor i = 1, 2 do\n    r = f(if i == 2 then {} else 5)\nend\nreturn type(r)\n",
+    };
+
+    for (const char* source : sources)
+    {
+        INFO(source);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        lua_CompileOptions options = {};
+        options.optimizationLevel = 2;
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(source, strlen(source), &options, &bytecodeSize);
+        int result = luau_load(L, "=UnrolledLoopReplacesConstantWithTable", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(result == 0);
+
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "table");
     }
 }
 
@@ -3276,6 +3402,7 @@ static int cpcallTest(lua_State* L)
 
 TEST_CASE("ApiCalls")
 {
+    ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
     StateRef globalState = runConformance("apicalls.luau", nullptr, nullptr, lua_newstate(limitedRealloc, nullptr));
     lua_State* L = globalState.get();
 
@@ -4041,6 +4168,46 @@ TEST_CASE("ApiStack")
 
         REQUIRE(lua_checkstack(L, LUAI_MAXCSTACK * 2) == 0);
     }
+}
+
+// Luwu structured runtime errors: a protected call that discards its error, like the GC's resizes and lua_checkstack,
+// leaves an error that coroutine.wrap or `try` still has to catch recorded
+TEST_CASE("ErrorRecordSurvivesDiscardedOutOfMemory")
+{
+    StateRef globalState(lua_newstate(blockableRealloc, nullptr), lua_close);
+    lua_State* L = globalState.get();
+
+    // caught the way coroutine.wrap catches it, so the record stays and its sentinel is on top
+    auto raiseRecorded = [](lua_State* L)
+    {
+        Pfunc raise = [](lua_State* L, void*)
+        {
+            luaG_runerror(L, "recorded");
+        };
+        REQUIRE(luaD_rawrunprotectedrecorded(L, raise, nullptr) == LUA_ERRRUN);
+        REQUIRE(luaG_iserrorrecord(L, L->top - 1));
+    };
+
+    raiseRecorded(L);
+    blockableReallocAllowed = false;
+    CHECK(lua_checkstack(L, 5000) == 0);
+    blockableReallocAllowed = true;
+    CHECK(luaG_iserrorrecord(L, L->top - 1));
+
+    // a call that grew the stack and returned leaves a stack the GC shrinks, which fails
+    lua_settop(L, 0);
+    lua_CFunction grow = [](lua_State* L)
+    {
+        REQUIRE(lua_checkstack(L, 1000) == 1);
+        return 0;
+    };
+    lua_pushcfunction(L, grow, "grow");
+    lua_call(L, 0, 0);
+    raiseRecorded(L);
+    blockableReallocAllowed = false;
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    blockableReallocAllowed = true;
+    CHECK(luaG_iserrorrecord(L, L->top - 1));
 }
 
 // Luwu Classes (rfcs/classes): an index past the top has no value for luaL_tolstring's private `__tostring` check
@@ -5954,6 +6121,84 @@ TEST_CASE("IntegerPatterns")
     runConformance("integer_patterns.luwu");
 }
 
+TEST_CASE("IntegersInterrupt")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    // for easy access in no-capture lambdas
+    static int calls = 0;
+    static int limit = 0;
+
+    auto run = [](const char* source, void (*interrupt)(lua_State*, int)) -> std::string
+    {
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "=IntegersInterrupt", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == LUA_OK);
+
+        calls = 0;
+        lua_callbacks(L)->interrupt = interrupt;
+        int status = lua_pcall(L, 0, 1, 0);
+        lua_callbacks(L)->interrupt = nullptr;
+
+        const char* text = lua_tostring(L, -1);
+        std::string result = text ? text : "";
+        return status == LUA_OK ? result : "error: " + result;
+    };
+
+    // a callback that collects garbage and grows the stack can't break the operation it interrupts
+    auto disruptive = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        calls++;
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        lua_checkstack(L, 2000);
+        for (int i = 0; i < 2000; i++)
+            lua_pushnil(L);
+        lua_pop(L, 2000);
+    };
+
+    // each script is a few VM instructions, so most of the calls come from inside bigint arithmetic
+    CHECK(run("return tostring(7int ^ 30000int % 1000000007int)", disruptive) == "420924731");
+    CHECK(calls > 10);
+    CHECK(run("return tostring((7int ^ 30000int) // -(3int ^ 1000int) % 1000000007int)", disruptive) == "37043417");
+    CHECK(calls > 10);
+    CHECK(run("return #tostring(7int ^ 3000int)", disruptive) == "2536");
+    CHECK(calls > 10);
+    CHECK(run("return tostring(integer.sqrt(7int ^ 3000int) % 1000000007int)", disruptive) == "293483845");
+    CHECK(calls > 10);
+    CHECK(run("return tostring(integer.lrotate(1u32, 7int ^ 3000int + 5int))", disruptive) == "64");
+    CHECK(calls > 10);
+
+    // a timeout stops an operation that would otherwise run for minutes
+    auto timeout = [](lua_State* L, int gc)
+    {
+        if (gc >= 0)
+            return;
+
+        if (++calls == limit)
+            luaL_error(L, "timeout");
+    };
+
+    limit = 20;
+    CHECK(run("return 9223372036854775807int ^ 1000000int", timeout).find("timeout") != std::string::npos);
+    CHECK(run("return tostring(7int ^ 100000int)", timeout).find("timeout") != std::string::npos);
+    CHECK(run("local x = 7int ^ 200000int return x * x", timeout).find("timeout") != std::string::npos);
+}
+
 TEST_CASE("OkOperators")
 {
     ScopedFastFlag sffs[] = {
@@ -6071,6 +6316,59 @@ TEST_CASE("CollectionsFastPaths")
     };
 
     runConformance("collections_fastpaths.luwu");
+}
+
+// Growing allocations left before one fails, or -1 when none fail
+static long collectionsAllocationsLeft = -1;
+
+static void* countdownRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    if (nsize == 0)
+    {
+        free(ptr);
+        return nullptr;
+    }
+
+    if (nsize > osize && collectionsAllocationsLeft >= 0)
+    {
+        if (collectionsAllocationsLeft == 0)
+            return nullptr;
+
+        collectionsAllocationsLeft--;
+    }
+
+    return realloc(ptr, nsize);
+}
+
+TEST_CASE("CollectionsOutOfMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    runConformance(
+        "collections_oom.luwu",
+        [](lua_State* L)
+        {
+            lua_pushcfunction(
+                L,
+                [](lua_State* L)
+                {
+                    collectionsAllocationsLeft = long(luaL_checkinteger(L, 1));
+                    return 0;
+                },
+                "failallocationsafter"
+            );
+            lua_setglobal(L, "failallocationsafter");
+        },
+        nullptr,
+        lua_newstate(countdownRealloc, nullptr)
+    );
+
+    collectionsAllocationsLeft = -1;
 }
 
 TEST_CASE("ClassesExportHoistingRepro")
@@ -6593,6 +6891,32 @@ end
     }
 }
 
+TEST_CASE("ClassesFieldDefaultsGiveTheMainFunctionNoUpvalues")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    // with full debug info, a field default reading a constant local made the compiler give main an upvalue
+    const char* source = "local k = 5\nclass O\n    z = k\nend\nreturn O().z\n";
+
+    Luau::BytecodeBuilder bcb;
+    Luau::CompileOptions options;
+    options.optimizationLevel = 1;
+    options.debugLevel = 2;
+    compileOrThrow(bcb, source, options);
+
+    const std::string& bytecode = bcb.getBytecode();
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    REQUIRE(luau_load(L, "=ClassesFieldDefaults", bytecode.data(), bytecode.size(), 0) == 0);
+
+    // lua_getupvalue checks the index against the function's prototype, and the main closure has no upvalues
+    CHECK(lua_getupvalue(L, -1, 1) == nullptr);
+
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+    CHECK(lua_tonumber(L, -1) == 5);
+}
+
 // Luwu: luau_compile takes upstream 0.730's options and compiles Luau, so Luwu syntax is an error there. luwu_compile
 // compiles Luwu by default.
 TEST_CASE("LuauCompileCompilesLuauAndLuwuCompileCompilesLuwu")
@@ -6638,32 +6962,6 @@ struct UpstreamCompileOptions
     const char* const* disabledBuiltins;
 };
 static_assert(sizeof(lua_CompileOptions) == sizeof(UpstreamCompileOptions), "lua_CompileOptions must keep upstream 0.730's layout");
-
-TEST_CASE("ClassesFieldDefaultsGiveTheMainFunctionNoUpvalues")
-{
-    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
-
-    // with full debug info, a field default reading a constant local made the compiler give main an upvalue
-    const char* source = "local k = 5\nclass O\n    z = k\nend\nreturn O().z\n";
-
-    Luau::BytecodeBuilder bcb;
-    Luau::CompileOptions options;
-    options.optimizationLevel = 1;
-    options.debugLevel = 2;
-    compileOrThrow(bcb, source, options);
-
-    const std::string& bytecode = bcb.getBytecode();
-    StateRef globalState(luaL_newstate(), lua_close);
-    lua_State* L = globalState.get();
-    luaL_openlibs(L);
-    REQUIRE(luau_load(L, "=ClassesFieldDefaults", bytecode.data(), bytecode.size(), 0) == 0);
-
-    // lua_getupvalue checks the index against the function's prototype, and the main closure has no upvalues
-    CHECK(lua_getupvalue(L, -1, 1) == nullptr);
-
-    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
-    CHECK(lua_tonumber(L, -1) == 5);
-}
 
 TEST_CASE("ClassesCApi")
 {
@@ -10203,6 +10501,389 @@ TEST_CASE("ClassDataShape")
         lua_rawgeti(L, -1, 1);
         CHECK(strcmp(lua_tostring(L, -1), "x") == 0);
     }
+}
+
+TEST_CASE("LuwuNoFenv")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    {
+        ScopedFastFlag sff{FFlag::LuwuNoFenv, true};
+
+        std::string sourceGet = "getfenv()";
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(sourceGet.data(), sourceGet.size(), nullptr, &bytecodeSize);
+        REQUIRE(bytecode);
+        REQUIRE(luau_load(L, "=getfenv_test", bytecode, bytecodeSize, 0) == 0);
+        free(bytecode);
+        CHECK(lua_pcall(L, 0, 0, 0) == LUA_ERRRUN);
+        CHECK(strstr(lua_tostring(L, -1), "'getfenv' is disabled"));
+        lua_pop(L, 1);
+
+        std::string sourceSet = "setfenv(1, {})";
+        bytecode = luau_compile(sourceSet.data(), sourceSet.size(), nullptr, &bytecodeSize);
+        REQUIRE(bytecode);
+        REQUIRE(luau_load(L, "=setfenv_test", bytecode, bytecodeSize, 0) == 0);
+        free(bytecode);
+        CHECK(lua_pcall(L, 0, 0, 0) == LUA_ERRRUN);
+        CHECK(strstr(lua_tostring(L, -1), "'setfenv' is disabled"));
+        lua_pop(L, 1);
+
+        // Direct C API calls also raise a Lua error when FFlag::LuwuNoFenv is enabled
+        lua_pushcfunction(L, [](lua_State* L) -> int {
+            lua_pushthread(L);
+            lua_getfenv(L, -1);
+            return 1;
+        }, nullptr);
+        CHECK(lua_pcall(L, 0, 1, 0) == LUA_ERRRUN);
+        CHECK(strstr(lua_tostring(L, -1), "'getfenv' is disabled"));
+        lua_pop(L, 1);
+
+        lua_pushcfunction(L, [](lua_State* L) -> int {
+            lua_pushthread(L);
+            lua_newtable(L);
+            lua_setfenv(L, -2);
+            return 0;
+        }, nullptr);
+        CHECK(lua_pcall(L, 0, 0, 0) == LUA_ERRRUN);
+        CHECK(strstr(lua_tostring(L, -1), "'setfenv' is disabled"));
+        lua_pop(L, 1);
+    }
+
+    {
+        ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
+
+        std::string sourceGet = "return type(getfenv()) == 'table'";
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(sourceGet.data(), sourceGet.size(), nullptr, &bytecodeSize);
+        REQUIRE(bytecode);
+        REQUIRE(luau_load(L, "=getfenv_test_enabled", bytecode, bytecodeSize, 0) == 0);
+        free(bytecode);
+        CHECK(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK(lua_toboolean(L, -1) == 1);
+        lua_pop(L, 1);
+
+        lua_pushcfunction(L, [](lua_State* L) -> int {
+            lua_pushthread(L);
+            lua_getfenv(L, -1);
+            return 1;
+        }, nullptr);
+        CHECK(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK(lua_istable(L, -1));
+        lua_pop(L, 1);
+    }
+}
+
+TEST_CASE("ProperTailCallsRuntime")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    auto runSource = [&](const std::string& source, int expectedResults = 0) -> int {
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+        REQUIRE(bytecode);
+        int loadRes = luau_load(L, "=tco_test", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loadRes == 0);
+        return lua_pcall(L, 0, expectedResults, 0);
+    };
+
+    // 1. Gating verification: without flags, 100,000 recursive calls overflow stack
+    {
+        ScopedFastFlag sff1{FFlag::LuwuNoFenv, true};
+        ScopedFastFlag sff2{FFlag::DebugLuwuProperTailCalls, false};
+
+        std::string source = R"(
+local function loop(n)
+    if n <= 0 then return "done" end
+    return loop(n - 1)
+end
+return loop(100000)
+)";
+        CHECK(runSource(source, 1) == LUA_ERRRUN);
+        CHECK(strstr(lua_tostring(L, -1), "stack overflow"));
+        lua_pop(L, 1);
+    }
+
+    // 2. With both flags enabled, 1,000,000 recursive calls execute in O(1) stack space
+    {
+        ScopedFastFlag sff1{FFlag::LuwuNoFenv, true};
+        ScopedFastFlag sff2{FFlag::DebugLuwuProperTailCalls, true};
+
+        std::string source = R"(
+local function loop(n)
+    if n <= 0 then return "done", 42 end
+    return loop(n - 1)
+end
+return loop(1000000)
+)";
+        CHECK(runSource(source, 2) == LUA_OK);
+        CHECK_EQ(std::string(lua_tostring(L, -2)), "done");
+        CHECK_EQ(lua_tonumber(L, -1), 42);
+        lua_pop(L, 2);
+
+        // Mutual recursion
+        std::string mutual = R"(
+local is_even, is_odd
+function is_even(n)
+    if n == 0 then return true end
+    return is_odd(n - 1)
+end
+function is_odd(n)
+    if n == 0 then return false end
+    return is_even(n - 1)
+end
+return is_even(1000000), is_odd(1000001)
+)";
+        CHECK(runSource(mutual, 2) == LUA_OK);
+        CHECK(lua_toboolean(L, -2) == 1);
+        CHECK(lua_toboolean(L, -1) == 1);
+        lua_pop(L, 2);
+
+        // Upvalues closed properly before frame reuse
+        std::string upvalues = R"(
+local function make(val)
+    local a = val
+    local b = val * 2
+    local function get() return a + b end
+    local function recurse(n, fn)
+        if n <= 0 then return fn() end
+        return recurse(n - 1, fn)
+    end
+    return recurse(100, get)
+end
+return make(5)
+)";
+        CHECK(runSource(upvalues, 1) == LUA_OK);
+        CHECK_EQ(lua_tonumber(L, -1), 15);
+        lua_pop(L, 1);
+
+        // Variadic forwarding & multret
+        std::string variadic = R"(
+local function sum_four(a, b, c, d)
+    return a + b + c + d
+end
+local function forward(...)
+    return sum_four(...)
+end
+local function multret()
+    return 3, 4
+end
+local function with_multret(a, b)
+    return sum_four(a, b, multret())
+end
+return forward(1, 2, 3, 4), with_multret(1, 2)
+)";
+        CHECK(runSource(variadic, 2) == LUA_OK);
+        CHECK_EQ(lua_tonumber(L, -2), 10);
+        CHECK_EQ(lua_tonumber(L, -1), 10);
+        lua_pop(L, 2);
+
+        // Method call
+        std::string method = R"(
+local obj = { base = 100 }
+function obj:add(x, y)
+    return self.base + x + y
+end
+local function caller(o, x, y)
+    return o:add(x, y)
+end
+return caller(obj, 10, 20)
+)";
+        CHECK(runSource(method, 1) == LUA_OK);
+        CHECK_EQ(lua_tonumber(L, -1), 130);
+        lua_pop(L, 1);
+
+        // C function tail call & metamethod __call
+        std::string cfunc = R"(
+local function tail_pcall(fn, arg)
+    return pcall(fn, arg)
+end
+local ok, res = tail_pcall(function(x) return x * 2 end, 21)
+
+local callable = setmetatable({}, {
+    __call = function(self, x, y)
+        return x * y
+    end
+})
+local function call_obj(o, x, y)
+    return o(x, y)
+end
+
+return ok, res, call_obj(callable, 6, 7)
+)";
+        CHECK(runSource(cfunc, 3) == LUA_OK);
+        CHECK(lua_toboolean(L, -3) == 1);
+        CHECK_EQ(lua_tonumber(L, -2), 42);
+        CHECK_EQ(lua_tonumber(L, -1), 42);
+        lua_pop(L, 3);
+
+        // Disqualification: parenthesized return truncates to single value
+        std::string disqual = R"(
+local function pair() return 10, 20 end
+local function paren() return (pair()) end
+local r1, r2 = paren()
+return r1, r2
+)";
+        CHECK(runSource(disqual, 2) == LUA_OK);
+        CHECK_EQ(lua_tonumber(L, -2), 10);
+        CHECK(lua_isnil(L, -1));
+        lua_pop(L, 2);
+
+        // C callee with > 20 arguments
+        std::string c_many_args = R"(
+local function call_c_many()
+    return math.max(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25)
+end
+return call_c_many()
+)";
+        CHECK(runSource(c_many_args, 1) == LUA_OK);
+        CHECK_EQ(lua_tonumber(L, -1), 25);
+        lua_pop(L, 1);
+
+        // Coroutine yield across C tail call
+        std::string coyield = R"(
+local function worker()
+    return coroutine.yield("from_yield", 99)
+end
+local co = coroutine.create(worker)
+local ok1, r1, r2 = coroutine.resume(co)
+local ok2, r3 = coroutine.resume(co, "resumed_val")
+return ok1, r1, r2, ok2, r3
+)";
+        CHECK(runSource(coyield, 5) == LUA_OK);
+        CHECK(lua_toboolean(L, -5) == 1);
+        CHECK_EQ(std::string(lua_tostring(L, -4)), "from_yield");
+        CHECK_EQ(lua_tonumber(L, -3), 99);
+        CHECK(lua_toboolean(L, -2) == 1);
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "resumed_val");
+        lua_pop(L, 5);
+
+        // Error position preservation for C tail call
+        std::string err_pos = R"(
+local function fails()
+    return error("err_msg", 1)
+end
+local ok, err = pcall(fails)
+return ok, err
+)";
+        CHECK(runSource(err_pos, 2) == LUA_OK);
+        CHECK(lua_toboolean(L, -2) == 0);
+        CHECK(strstr(lua_tostring(L, -1), ":3: err_msg"));
+        lua_pop(L, 2);
+
+        // Frame isTail / istailcall marking via debug.info
+        std::string tail_mark = R"(
+local function target()
+    return debug.info(1, "t")
+end
+local function normal_call()
+    local res = target()
+    return res
+end
+local function tail_call()
+    return target()
+end
+return normal_call(), tail_call()
+)";
+        CHECK(runSource(tail_mark, 2) == LUA_OK);
+        CHECK(lua_toboolean(L, -2) == 0);
+        CHECK(lua_toboolean(L, -1) == 1);
+        lua_pop(L, 2);
+
+        // Traceback includes (...tail calls...) for tail call frames
+        std::string tb_test = R"(
+local function err_leaf()
+    error("tail_err")
+end
+local function intermediate()
+    return err_leaf()
+end
+local function top_caller()
+    return intermediate()
+end
+local ok, trace = xpcall(top_caller, function(e)
+    return debug.traceback(e, 1)
+end)
+return ok, trace
+)";
+        CHECK(runSource(tb_test, 2) == LUA_OK);
+        CHECK(lua_toboolean(L, -2) == 0);
+        const char* trace_str = lua_tostring(L, -1);
+        CHECK(strstr(trace_str, "function err_leaf"));
+        CHECK(strstr(trace_str, "(...tail calls...)"));
+        CHECK(!strstr(trace_str, "function intermediate"));
+        lua_pop(L, 2);
+    }
+}
+
+static void pushZeroVector(lua_State* L)
+{
+#if LUA_VECTOR_SIZE == 4
+    lua_pushvector(L, 0.0f, 0.0f, 0.0f, 0.0f);
+#else
+    lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+#endif
+}
+
+TEST_CASE("SandboxFreezesVectorMetatable")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    pushZeroVector(L);
+
+    luaL_newmetatable(L, "Vector7");
+    lua_pushboolean(L, true);
+    lua_setfield(L, -2, "Supported");
+
+    lua_setmetatable(L, -2);
+
+    luaL_sandbox(L);
+
+    pushZeroVector(L);
+
+    CHECK(lua_getmetatable(L, -1));
+    CHECK(lua_getreadonly(L, -1));
+}
+
+// A weak ref whose value was collected still owns its slot until lua_weakunref, so a new weak ref must not take it
+TEST_CASE("WeakRefSlotsOutliveCollectedValues")
+{
+    ScopedFastFlag gcTraceUdata{FFlag::LuauGcTraceUdata, true};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_newtable(L);
+    int first = lua_weakref(L, -1);
+    lua_newtable(L);
+    int second = lua_weakref(L, -1);
+
+    // the third table is only weakly referenced, so a full collection clears its slot
+    lua_newtable(L);
+    int third = lua_weakref(L, -1);
+    lua_pop(L, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    CHECK_EQ(lua_getweakref(L, third), LUA_TNIL);
+    lua_pop(L, 1);
+
+    lua_newtable(L);
+    int fourth = lua_weakref(L, -1);
+    CHECK_NE(fourth, third);
+
+    lua_weakunref(L, third);
+
+    CHECK_EQ(lua_getweakref(L, fourth), LUA_TTABLE);
+    CHECK(lua_rawequal(L, -1, -2));
+    lua_pop(L, 1);
+
+    CHECK_EQ(lua_getweakref(L, first), LUA_TTABLE);
+    CHECK_EQ(lua_getweakref(L, second), LUA_TTABLE);
 }
 
 TEST_SUITE_END();

@@ -18,7 +18,7 @@ struct ToStringContext {
     void (*appendString)(void* userContext, const char* str, size_t len);
 };
 
-void ToString(SignedDigits d, ToStringContext ctx);
+void ToString(SignedDigits d, ToStringContext ctx, Interrupter& interrupter);
 void ToString16(SignedDigits d, ToStringContext ctx);
 
 } // namespace BigInt

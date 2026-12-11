@@ -199,6 +199,23 @@ TEST_CASE_FIXTURE(Fixture, "a_chain_can_not_be_assigned_to")
     CHECK_EQ(result.errors.size(), 2);
 }
 
+// Luwu ok operators: a statement that starts with a call takes the `?` after it like one that starts with a name, so the
+// `?` doesn't start a statement of its own
+TEST_CASE_FIXTURE(Fixture, "a_call_statement_takes_the_question_mark_after_it")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    for (const char* source : {"x ? 1\nprint(2)", "f() ? 1\nprint(2)", "t:m() ? 1\nprint(2)"})
+    {
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), "Incomplete statement: expected assignment or a function call");
+        CHECK_EQ(result.errors[0].getLocation().begin, Position(0, 0));
+        REQUIRE_EQ(result.root->body.size, 2);
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "ok_operators_are_gated_and_luwu_only")
 {
     {
@@ -265,6 +282,44 @@ TEST_CASE_FIXTURE(Fixture, "ok_guards_and_arms_parse")
         CHECK(match->okPosition);
         CHECK(match->subject.declaration);
     }
+}
+
+// Luwu ok operators: a `?` inside brackets in a `match` subject takes the `case` arms before the bracket closes, and a
+// statement that starts with a call takes a leave form like one that starts with a name
+TEST_CASE_FIXTURE(Fixture, "ok_arms_in_brackets_and_leave_forms_after_calls_parse")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    ParseResult result = tryParse(R"(
+        local function f(t)
+            local r = match ((nil) ? case e then 1) case is number then 2 else 3
+            local s = match g(t ? case e then 1) case is number then 2 else 3
+            for _ = 1, 2 do
+                f() ? break
+                t:m() ? continue
+            end
+            f() ? return 1
+        end
+    )");
+    REQUIRE(result.errors.empty());
+
+    AstStatLocalFunction* local = result.root->body.data[0]->as<AstStatLocalFunction>();
+    REQUIRE(local);
+    AstStatBlock* body = local->func->body;
+    REQUIRE_EQ(body->body.size, 4);
+
+    AstExprMatch* outer = localValue(body, 0) ? localValue(body, 0)->as<AstExprMatch>() : nullptr;
+    REQUIRE(outer);
+    CHECK(!outer->okPosition);
+
+    AstStatExpr* leave = body->body.data[3]->as<AstStatExpr>();
+    REQUIRE(leave);
+    CHECK(asOkLeave(leave->expr));
 }
 
 TEST_CASE_FIXTURE(Fixture, "ok_coalescing_takes_no_else")

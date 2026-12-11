@@ -3,6 +3,7 @@
 #include "lmem.h"
 #include "lgc.h"
 #include "ldebug.h"
+#include "ldo.h"
 #include "lnumutils.h"
 #include "bigint/Add.h"
 #include "bigint/Sub.h"
@@ -65,13 +66,24 @@ static void fixSignIfZero(HeapInteger* h) {
         h->isNegative = false;
     }
 }
+
+// Allocates a heap integer and pushes it, so an interrupt callback's collection doesn't free it. An operation that
+// calls this saves the top with savestack first and restores it before returning.
+static HeapInteger* newrooted(lua_State* L, uint32_t capacity) {
+    HeapInteger* h = luaZB_newheapinteger(L, capacity);
+    luaD_checkstack(L, 1);
+    setintegerheap(L->top, h, IntegerMode_Dynamic);
+    L->top++;
+    return h;
+}
+
 #define BIGINT_TMP_MAX_STACK_LIMBS 64
 
 // temp_heapint allocates a temporary BigInt struct.
 // For small numbers (<= 64 limbs, which is 4096 bits), we can just use the C-stack.
 // completely avoiding GC overhead
 //
-// For extremely large numbers, we fall back to allocating a full GC object.
+// For extremely large numbers, we fall back to allocating a full GC object on the stack (see newrooted).
 #define temp_heapint(name, L, req_cap) \
     uint64_t name##_buf[BIGINT_TMP_MAX_STACK_LIMBS]; \
     HeapInteger name##_stack; \
@@ -83,7 +95,7 @@ static void fixSignIfZero(HeapInteger* h) {
         name##_stack.digits = name##_buf; \
         name = &name##_stack; \
     } else { \
-        name = luaZB_newheapinteger((L), (req_cap)); \
+        name = newrooted((L), (req_cap)); \
     }
 
 #define copy_heapint(dst, src) do { \
@@ -129,14 +141,17 @@ HeapInteger* luaZB_heapinteger_sub(lua_State* L, const HeapInteger* a, const Hea
 }
 
 HeapInteger* luaZB_heapinteger_mul(lua_State* L, const HeapInteger* a, const HeapInteger* b) {
-    HeapInteger* res = luaZB_newheapinteger(L, a->size + b->size);
+    ptrdiff_t top = savestack(L, L->top);
+    HeapInteger* res = newrooted(L, a->size + b->size);
     if (res->capacity > 0) {
         memset(res->digits, 0, res->capacity * sizeof(uint64_t));
     }
     RWDigits res_d = toRWDigits(res);
     
-    MulAbs(res_d, toDigits(a), toDigits(b));
+    Interrupter interrupter(L);
+    MulAbs(res_d, toDigits(a), toDigits(b), interrupter);
     res->size = res_d.len;
+    L->top = restorestack(L, top);
     
     res->isNegative = a->isNegative != b->isNegative;
     if (res->size == 0) res->isNegative = false;
@@ -147,7 +162,8 @@ HeapInteger* luaZB_heapinteger_div(lua_State* L, const HeapInteger* a, const Hea
     if (b->size == 0) {
         luaG_runerror(L, "attempt to divide by zero");
     }
-    HeapInteger* q = luaZB_newheapinteger(L, a->size);
+    ptrdiff_t top = savestack(L, L->top);
+    HeapInteger* q = newrooted(L, a->size);
     RWDigits q_d = toRWDigits(q);
     
     temp_heapint(rem, L, a->size);
@@ -156,8 +172,10 @@ HeapInteger* luaZB_heapinteger_div(lua_State* L, const HeapInteger* a, const Hea
     
     temp_heapint(shift_d, L, a->size + b->size + 1);
     
-    DivModAbs(&q_d, &rem_d, toDigits(a), toDigits(b), toRWDigits(shift_d));
+    Interrupter interrupter(L);
+    DivModAbs(&q_d, &rem_d, toDigits(a), toDigits(b), toRWDigits(shift_d), interrupter);
     q->size = q_d.len;
+    L->top = restorestack(L, top);
     
     q->isNegative = a->isNegative != b->isNegative;
     fixSignIfZero(q);
@@ -169,14 +187,17 @@ HeapInteger* luaZB_heapinteger_mod(lua_State* L, const HeapInteger* a, const Hea
         luaG_runerror(L, "attempt to divide by zero");
     }
     uint32_t req_cap = (a->size > b->size ? a->size : b->size) + 1;
-    HeapInteger* r = luaZB_newheapinteger(L, req_cap);
+    ptrdiff_t top = savestack(L, L->top);
+    HeapInteger* r = newrooted(L, req_cap);
     copy_heapint(r, a);
     RWDigits r_d = toRWDigits(r);
     
     temp_heapint(shift_d, L, a->size + b->size + 1);
     
-    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(shift_d));
+    Interrupter interrupter(L);
+    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(shift_d), interrupter);
     r->size = r_d.len;
+    L->top = restorestack(L, top);
     
     r->isNegative = a->isNegative;
     fixSignIfZero(r);
@@ -195,14 +216,17 @@ HeapInteger* luaZB_heapinteger_rem(lua_State* L, const HeapInteger* a, const Hea
     if (b->size == 0) {
         luaG_runerror(L, "attempt to divide by zero");
     }
-    HeapInteger* r = luaZB_newheapinteger(L, a->size);
+    ptrdiff_t top = savestack(L, L->top);
+    HeapInteger* r = newrooted(L, a->size);
     copy_heapint(r, a);
     RWDigits r_d = toRWDigits(r);
     
     temp_heapint(shift_d, L, a->size + b->size + 1);
     
-    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(shift_d));
+    Interrupter interrupter(L);
+    DivModAbs(nullptr, &r_d, toDigits(a), toDigits(b), toRWDigits(shift_d), interrupter);
     r->size = r_d.len;
+    L->top = restorestack(L, top);
     
     r->isNegative = a->isNegative;
     fixSignIfZero(r);
@@ -228,7 +252,7 @@ struct StringContext {
 static uint64_t* string_scratch_cb(void* userContext, size_t limbs) {
     StringContext* ctx = (StringContext*)userContext;
     if (limbs > 0) {
-        ctx->scratchpad = luaZB_newheapinteger(ctx->L, limbs);
+        ctx->scratchpad = newrooted(ctx->L, limbs);
         return ctx->scratchpad->digits;
     }
     return nullptr;
@@ -240,10 +264,17 @@ static void string_append_cb(void* userContext, const char* str, size_t len) {
 }
 
 void luaZB_heapinteger_pushstring(lua_State* L, const HeapInteger* h) {
+    ptrdiff_t top = savestack(L, L->top);
     StringContext ctx = { L, nullptr };
     ToStringContext tctx = { &ctx, string_scratch_cb, string_append_cb };
-    ToString(toSignedDigits(h), tctx);
-    }
+    Interrupter interrupter(L);
+    ToString(toSignedDigits(h), tctx, interrupter);
+
+    // the string replaces the scratch digits on the stack
+    StkId result = restorestack(L, top);
+    setobj2s(L, result, L->top - 1);
+    L->top = result + 1;
+}
 
 struct ParseContext {
     lua_State* L;

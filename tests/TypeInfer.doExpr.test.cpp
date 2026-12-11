@@ -118,6 +118,42 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "assignments_on_the_way_to_a_give_are_seen_af
     CHECK_EQ(result.errors[0].location.begin.line, 10);
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "assignments_in_scopes_a_later_give_leaves_through_are_seen_after_the_expression")
+{
+    ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        local function f(a: boolean, b: boolean)
+            local v: string | number = 1
+            local w: string | number = 1
+            local u: string | number = 1
+            local _ = do
+                if a then
+                    give 0
+                end
+                if b then
+                    v = "s"
+                    if a then
+                        w = "t"
+                        give 1
+                    end
+                end
+                u = "r"
+                give 2
+            local x: number = v
+            local y: number = w
+            local z: number = u
+        end
+    )");
+
+    // The second `give` leaves through two scopes the first one didn't
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 19);
+    CHECK_EQ(result.errors[1].location.begin.line, 20);
+    CHECK_EQ(result.errors[2].location.begin.line, 21);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "or_give_gives_from_the_enclosing_do_expression")
 {
     ScopedFastFlag doExpr{FFlag::LuwuDoExpr, true};

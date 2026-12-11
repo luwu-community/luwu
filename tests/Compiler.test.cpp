@@ -40,7 +40,6 @@ LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
-LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDefaultArguments)
@@ -52,6 +51,8 @@ LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(LuwuNoFenv)
+LUAU_FASTFLAG(DebugLuwuProperTailCalls)
 
 using namespace Luau;
 
@@ -325,7 +326,6 @@ RETURN R1 1
 
 TEST_CASE("BasicFunctionCall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     Luau::BytecodeBuilder bcb;
     bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
@@ -453,7 +453,6 @@ L1: RETURN R1 -1
 
 TEST_CASE("FakeImportCall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     const char* source = "math = {} function math.max() return 0 end function test() return math.max(1, 2) end";
 
@@ -633,7 +632,6 @@ RETURN R0 0
 
 TEST_CASE("ForBytecodeBuiltin")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // we generally recognize builtins like pairs/ipairs and emit special opcodes
     CHECK_EQ("\n" + compileFunction0("for k,v in ipairs({}) do end"), R"(
@@ -1164,7 +1162,6 @@ RETURN R0 1
 
 TEST_CASE("CaptureSelf")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     Luau::BytecodeBuilder bcb;
     bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
@@ -1883,6 +1880,63 @@ MOVE R3 R0
 MOVE R4 R1
 CALL R2 2 0
 RETURN R0 0
+)");
+}
+
+TEST_CASE("TableComprehensionBindingAfterFailedFold")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    // at O2 the comprehension first tries to fold with `r` constant, which makes `m` constant; the table item can't fold,
+    // so the loop compiles with `m` in a register like any other local
+    std::string code = compileFunction(R"(
+local t = { for r = 1, 2 give { x = (match const m = r case is 1 then r else 1) } }
+return t
+)", 0, 2);
+
+    CHECK(code.find("GETUPVAL") == std::string::npos);
+    CHECK(code.find("JUMPXEQKN") != std::string::npos);
+}
+
+TEST_CASE("TableComprehensionCapturedLocalAfterFailedFold")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    // the failed fold marks `m` constant too; the closure captures it from a register, not an upvalue the chunk lacks
+    std::string code = compileFunction(R"(
+local t = { for r = 1, 2 give { x = (do local m = r; local function h() return m end give h()) } }
+return t
+)", 1, 2);
+
+    CHECK(code.find("CAPTURE UPVAL") == std::string::npos);
+    CHECK(code.find("GETUPVAL") == std::string::npos);
+}
+
+TEST_CASE("MatchCatchAllArmHasNoTest")
+{
+    ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+
+    // `case n` matches every value: it binds and gives without a test, so no path leaves the match with its result unset
+    CHECK_EQ("\n" + compileFunction(R"(
+local function f(i)
+    return (match i case is 99 then 0 case n then n + 1)
+end
+)", 0, 0), R"(
+LOADK R2 K0 [99]
+JUMPIFNOTEQ R0 R2 L0
+LOADK R1 K1 [0]
+JUMP L1
+L0: MOVE R2 R0
+LOADK R3 K2 [1]
+ADD R1 R2 R3
+JUMP L1
+L1: RETURN R1 1
 )");
 }
 
@@ -2937,7 +2991,6 @@ RETURN R0 0
 
 TEST_CASE("LoopContinueUntil")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // it's valid to use locals defined inside the loop in until expression if they're defined before continue
     CHECK_EQ("\n" + compileFunction0("repeat local r = math.random() if r > 0.5 then continue end r = r + 0.3 until r < 0.5"), R"(
@@ -3498,7 +3551,6 @@ RETURN R1 1
 
 TEST_CASE("JumpFold")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // jump-to-return folding to return
     CHECK_EQ("\n" + compileFunction0("return a and 1 or 0"), R"(
@@ -3764,7 +3816,6 @@ L1: RETURN R3 -1
 
 TEST_CASE("UpvaluesLoopsBytecode")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction(
@@ -4322,7 +4373,6 @@ RETURN R1 1
 
 TEST_CASE("DebugLocals")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     const char* source = R"(
 function foo(e, f)
@@ -4547,7 +4597,6 @@ end
 
 TEST_CASE("DebugTypes")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     const char* source = R"(
 local up: number = 2
@@ -5695,7 +5744,6 @@ TEST_CASE("CompileBytecode")
 
 TEST_CASE("NestedNamecall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction0(R"(
@@ -6031,6 +6079,7 @@ local t = {
 
 TEST_CASE("ConstantClosure")
 {
+    ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
     // closures without upvalues are created when bytecode is loaded
     CHECK_EQ(
         "\n" + compileFunction(
@@ -7228,7 +7277,6 @@ TEST_CASE("LoopUnrollCostBuiltins")
         {FInt::LuauCompileLoopUnrollThreshold, 25},
         {FInt::LuauCompileLoopUnrollThresholdMaxBoost, 300},
     };
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // this loop uses builtins and is close to the cost budget so it's important that we model builtins as cheaper than regular calls
     CHECK_EQ(
@@ -7464,6 +7512,7 @@ RETURN R1 1
 
 TEST_CASE("InlineProhibited")
 {
+    ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
     // we can't inline variadic functions
     CHECK_EQ(
         "\n" + compileFunction(
@@ -7514,7 +7563,6 @@ RETURN R1 1
 
 TEST_CASE("InlineProhibitedRecursion")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
     // we can't inline recursive invocations of functions in the functions
     // this is actually profitable in certain cases, but it complicates the compiler as it means a local has multiple registers/values
 
@@ -8834,7 +8882,6 @@ RETURN R1 1
 
 TEST_CASE("InlineNonConstInitializers")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction(
@@ -9370,7 +9417,6 @@ RETURN R1 2
 
 TEST_CASE("InlineOnlyRemoveTerminatingJump")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction(
@@ -11322,6 +11368,7 @@ TEST_CASE("BuiltinFoldMathK")
 
 TEST_CASE("NoBuiltinFoldFenv")
 {
+    ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
     // builtin folding is disabled when getfenv/setfenv is used in the module
     CHECK_EQ(
         "\n" + compileFunction(
@@ -11344,6 +11391,57 @@ CALL R1 1 1
 L0: RETURN R0 2
 )"
     );
+}
+
+TEST_CASE("LuwuNoFenvBuiltinFold")
+{
+    {
+        ScopedFastFlag sff{FFlag::LuwuNoFenv, true};
+
+        // builtin folding works even if getfenv is mentioned when LuwuNoFenv is enabled
+        CHECK_EQ(
+            "\n" + compileFunction(
+                       R"(
+getfenv()
+
+function test()
+    return math.pi, math.sin(0)
+end
+)",
+                       0,
+                       2
+                   ),
+            R"(
+LOADK R0 K0 [3.1415926535897931]
+LOADN R1 0
+RETURN R0 2
+)"
+        );
+    }
+
+    {
+        ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
+
+        // builtin folding is disabled when getfenv is mentioned and LuwuNoFenv is false
+        CHECK_NE(
+            "\n" + compileFunction(
+                       R"(
+getfenv()
+
+function test()
+    return math.pi, math.sin(0)
+end
+)",
+                       0,
+                       2
+                   ),
+            R"(
+LOADK R0 K0 [3.1415926535897931]
+LOADN R1 0
+RETURN R0 2
+)"
+        );
+    }
 }
 
 TEST_CASE("IfThenElseAndOr")
@@ -11755,7 +11853,6 @@ TEST_CASE("ConstStringFolding")
 {
     // the call-based shape; InterpStringFormatFastcall has the fastcall's
     ScopedFastFlag noFormatFastcall{FFlag::LuwuStringFormatFastcall, false};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
     ScopedFastFlag luauCompileStringInterpTempReg{FFlag::LuauCompileStringInterpTargetTop, true};
 
     CHECK_EQ(
@@ -11999,7 +12096,6 @@ TEST_CASE("ClassTypedLocalRangeStartsAfterInitializer")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
     ScopedFastFlag genericNominals{FFlag::LuwuGenericNominals, true};
-    ScopedFastFlag noCallFb{FFlag::LuauEmitCallFeedback, false};
 
     // `local box: Box<number> = Box.make()` evaluates `Box.make` in the local's own register. That register
     // holds the class, then the function, and only then the object. Codegen trusts a declared register type
@@ -12031,10 +12127,10 @@ end
 
     CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
 U0: class
-R0: object from 4 to 5
+R0: object from 5 to 6
 GETUPVAL R0 0
 GETTABLEKS R0 R0 K0 ['make']
-CALL R0 0 1
+CALLFB R0 0 1 [0]
 RETURN R0 1
 )");
 }
@@ -13611,7 +13707,7 @@ end
     std::string init = compileFunction(source, 2, 2);
 
     // one call remains, to writeConst; writeOther's `obj.d = 1` was inlined next to the prologue's defaults.
-    // With LuauEmitCallFeedback, a call to a function that could have been inlined is a CALLFB.
+    // A call to a function that could have been inlined is a CALLFB.
     size_t calls = 0;
     for (const char* op : {"\nCALL ", "\nCALLFB "})
     {
@@ -13646,11 +13742,6 @@ return r
 TEST_CASE("ClassDeclWithMethod")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
-    // This dump expects a plain CALL for the in-method `error(...)`; pin the
-    // feedback-vector opcode off so it stays deterministic under --fflags=true
-    // (where LuauEmitCallFeedback would otherwise emit CALLFB for this nested,
-    // non-builtin call). Tests that want CALLFB opt in explicitly.
-    ScopedFastFlag noCallFb{FFlag::LuauEmitCallFeedback, false};
 
     std::string source = R"(
         class Point
@@ -14024,7 +14115,6 @@ TEST_CASE("ClassMethodInlineSelfCheck")
     ScopedFastFlag _{FFlag::LuwuClasses, true};
     // see ClassDeclWithMethod: pin the feedback-vector opcode off so the in-method `error(...)`
     // stays a plain CALL in this dump
-    ScopedFastFlag noCallFb{FFlag::LuauEmitCallFeedback, false};
     // this test is about receivers the compiler knows only from an annotation
     ScopedFastFlag trustAnnotations{FFlag::DebugLuwuCompilerTrustsTypeAnnotations, true};
 
@@ -14076,7 +14166,6 @@ TEST_CASE("ClassMethodInlineNoRecursion")
     ScopedFastFlag _{FFlag::LuwuClasses, true};
     // see ClassDeclWithMethod: pin the feedback-vector opcode off so the non-inlined recursive
     // `self:pong(...)` stays a plain CALL in this dump
-    ScopedFastFlag noCallFb{FFlag::LuauEmitCallFeedback, false};
 
     // A method that calls itself, directly or through a sibling method, must never be inlined into
     // its own body.
@@ -14196,7 +14285,7 @@ LOADN R2 0
 RETURN R2 1
 L1: SUBK R6 R3 K1 [1]
 NAMECALL R4 R0 K0 ['pong']
-CALL R4 2 1
+CALLFB R4 2 1 [0]
 MOVE R2 R4
 RETURN R2 1
 )"
@@ -14211,7 +14300,6 @@ TEST_CASE("ClassDeclWithAmbiguousGlobal")
     ScopedFastFlag sffs[] = {
         {FFlag::LuauCompileStringInterpTargetTop, true},
         {FFlag::LuwuClasses, true},
-        {FFlag::LuauEmitCallFeedback, true},
     };
 
     std::string source = R"(
@@ -14422,6 +14510,50 @@ R0: integer from 0 to 2
 LOADK R0 K0 [123]
 RETURN R0 1
 )");
+}
+
+// A mode's type is an integer in the type info, so native code's entry guard checks for an integer
+TEST_CASE("IntegerModeTypesAreIntegers")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, true};
+
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+function bytes(a: u8, b: i32, c: u64)
+end
+
+function dynamic(a: int, b: integer.i16, c: integer.dynamic)
+end
+
+do
+    type u8 = number
+
+    function aliased(a: u8)
+    end
+end
+)"),
+        R"(
+0: function(integer, integer, integer)
+1: function(integer, integer, integer)
+2: function(number)
+)"
+    );
+}
+
+// Without integers, `u8` is an ordinary type name
+TEST_CASE("IntegerModeTypesNeedIntegers")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, false};
+
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+function bytes(a: u8, b: integer.i32)
+end
+)"),
+        R"(
+0: function(userdata, any)
+)"
+    );
 }
 
 // A bit method on a proven integer returns one value, so the call around it is a fastcall too. `y` isn't proven.
@@ -15128,7 +15260,6 @@ RETURN R1 1
 // We do not optimize these as tracking escapes through returns is challenging
 TEST_CASE("FoldConstTablePropsReturnLocal")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction0(R"(
@@ -16113,6 +16244,36 @@ RETURN R7 1
     CHECK(asserted.find("JUMPXISA") == std::string::npos);
 }
 
+TEST_CASE("ConstantFoldVectorCompare")
+{
+    CHECK_EQ("\n" + compileFunction("local a, b = vector.create(1, 2, 3), vector.create(1, 2, 4); return a == a, a ~= b", 0, 2), R"(
+LOADB R0 1
+LOADB R1 1
+RETURN R0 2
+)");
+
+    CHECK_EQ("\n" + compileFunction("local a, b = vector.create(1, 2, 3, 4), vector.create(1, 2, 4, 8); return a == a, a ~= b", 0, 2), R"(
+LOADB R0 1
+LOADB R1 1
+RETURN R0 2
+)");
+
+    // vectors that only differ in W can't be compared at compile time as W is not visible with LUA_VECTOR_SIZE == 3
+    CHECK_EQ("\n" + compileFunction("local a, b = vector.create(1, 2, 3), vector.create(1, 2, 3, 9); return a == b, a ~= b", 0, 2), R"(
+LOADK R1 K0 [1, 2, 3]
+LOADK R2 K1 [1, 2, 3, 9]
+JUMPIFEQ R1 R2 L0
+LOADB R0 0 +1
+L0: LOADB R0 1
+L1: LOADK R2 K0 [1, 2, 3]
+LOADK R3 K1 [1, 2, 3, 9]
+JUMPIFNOTEQ R2 R3 L2
+LOADB R1 0 +1
+L2: LOADB R1 1
+L3: RETURN R0 2
+)");
+}
+
 // A result bound by `if const` is kept in registers like `local r = try e`: the binding always passes, and the test in
 // the chain reads the flag the range writes.
 TEST_CASE("TryResultBoundInAWhenChainStaysInRegisters")
@@ -16638,6 +16799,150 @@ TEST_CASE("LoopOverBundlePackUnfoldsUpToFourElements")
     std::string spread = compileFunction("local function f(t, ...) for _, v in bundle.pack(...) do t[v] = true end end", 0, 1);
     CHECK(spread.find("FORGLOOP") != std::string::npos);
 }
+
+TEST_CASE("ProperTailCallsBytecode")
+{
+    // Both flags must be true to emit LOP_TAILCALL
+    {
+        ScopedFastFlag sff1{FFlag::LuwuNoFenv, false};
+        ScopedFastFlag sff2{FFlag::DebugLuwuProperTailCalls, true};
+
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(x)"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [x]
+CALL R0 1 -1
+RETURN R0 -1
+)"
+        );
+    }
+
+    {
+        ScopedFastFlag sff1{FFlag::LuwuNoFenv, true};
+        ScopedFastFlag sff2{FFlag::DebugLuwuProperTailCalls, false};
+
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(x)"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [x]
+CALL R0 1 -1
+RETURN R0 -1
+)"
+        );
+    }
+
+    {
+        ScopedFastFlag sff1{FFlag::LuwuNoFenv, true};
+        ScopedFastFlag sff2{FFlag::DebugLuwuProperTailCalls, true};
+
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(x)"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [x]
+TAILCALL R0 1
+RETURN R0 -1
+)"
+        );
+
+        // Method call
+        CHECK_EQ(
+            "\n" + compileFunction0("return obj:method(x, y)"),
+            R"(
+GETIMPORT R0 1 [obj]
+GETIMPORT R2 3 [x]
+GETIMPORT R3 5 [y]
+NAMECALL R0 R0 K6 ['method']
+TAILCALL R0 3
+RETURN R0 -1
+)"
+        );
+
+        // Fastcall
+        CHECK_EQ(
+            "\n" + compileFunction0("return math.abs(x)"),
+            R"(
+GETIMPORT R1 1 [x]
+FASTCALL1 2 R1 L0
+GETIMPORT R0 4 [math.abs]
+TAILCALL R0 1
+L0: RETURN R0 -1
+)"
+        );
+
+        // Upvalues must be closed before TAILCALL
+        const char* upvalueSource = R"(
+local x = 1
+local function f()
+    x = x + 1
+end
+return g(f)
+)";
+        CHECK_EQ(
+            "\n" + compileFunction(upvalueSource, 1),
+            R"(
+LOADN R0 1
+NEWCLOSURE R1 P0
+CAPTURE REF R0
+GETIMPORT R2 1 [g]
+MOVE R3 R1
+CLOSEUPVALS R0
+TAILCALL R2 1
+RETURN R2 -1
+)"
+        );
+
+        // Disqualifications: parenthesized call
+        CHECK_EQ(
+            "\n" + compileFunction0("return (f(x))"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [x]
+CALL R0 1 1
+RETURN R0 1
+)"
+        );
+
+        // Disqualifications: binary expression
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(x) + 1"),
+            R"(
+GETIMPORT R1 2 [f]
+GETIMPORT R2 4 [x]
+CALL R1 1 1
+ADDK R0 R1 K0 [1]
+RETURN R0 1
+)"
+        );
+
+        // Disqualifications: multiple expressions in return list
+        CHECK_EQ(
+            "\n" + compileFunction0("return 1, f(x)"),
+            R"(
+LOADN R0 1
+GETIMPORT R1 1 [f]
+GETIMPORT R2 3 [x]
+CALL R1 1 -1
+RETURN R0 -1
+)"
+        );
+
+        // Multret argument inside tail call
+        CHECK_EQ(
+            "\n" + compileFunction0("return f(g())"),
+            R"(
+GETIMPORT R0 1 [f]
+GETIMPORT R1 3 [g]
+CALL R1 0 -1
+TAILCALL R0 -1
+RETURN R0 -1
+)"
+        );
+    }
+}
+
 
 // Luwu: how many CALL instructions (CALL or CALLFB) a function's dump has
 static int countCalls(const std::string& dump)

@@ -17,7 +17,6 @@
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuIntegers)
-LUAU_FASTFLAG(LuauCallFeedback)
 
 namespace Luau
 {
@@ -1331,11 +1330,11 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
     int skip = LUAU_INSN_C(*pc);
 
     Instruction call = pc[skip + 1];
-    CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALL);
+    CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_TAILCALL);
     int ra = LUAU_INSN_A(call);
 
     int nparams = customParams ? customParamCount : LUAU_INSN_B(call) - 1;
-    int nresults = LUAU_INSN_C(call) - 1;
+    int nresults = (LUAU_INSN_OP(call) == LOP_TAILCALL) ? LUA_MULTRET : (LUAU_INSN_C(call) - 1);
     int arg = customParams ? LUAU_INSN_B(*pc) : ra + 1;
     IrOp args = customParams ? customArgs : build.vmReg(ra + 2);
 
@@ -2583,7 +2582,9 @@ void translateInstConcat(IrBuilder& build, const Instruction* pc, int pcpos)
 
     // Luwu Text: `text .. a .. b` appends inline when the first operand is a Text and the rest are strings that fit
     // (TEXT_PUSH). It gives back the Text and allocates nothing. Anything else concatenates as usual.
-    IrOp generic = build.block(IrBlockKind::Internal);
+    // Guards jump to the generic path. As a fallback block it starts with the tags known where the guard failed, while
+    // an internal block would start with the tags known after the inline append.
+    IrOp generic = build.fallbackBlock(pcpos);
     IrOp done = build.block(IrBlockKind::Internal);
     build.loadAndCheckTag(build.vmReg(rb), LUA_TOBJECT, generic);
     IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
@@ -3069,7 +3070,7 @@ BuiltinImplResult translateCollectionBuiltin(
     // Luwu Text: `text:push(s)` compiles to this builtin too. An object that isn't a Vec runs the C builtin, which pushes
     // to a Text without a call, before the fallback makes the call. The fallback's NAMECALL never tries a fast method.
     bool tryBuiltin = bfid == LBF_VEC_PUSH && nresults != LUA_MULTRET;
-    IrOp notStorage = tryBuiltin ? build.block(IrBlockKind::Internal) : fallback;
+    IrOp notStorage = tryBuiltin ? build.fallbackBlock(pcpos) : fallback;
 
     build.loadAndCheckTag(build.vmReg(arg), LUA_TOBJECT, fallback);
     IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
@@ -3086,7 +3087,7 @@ BuiltinImplResult translateCollectionBuiltin(
 
     // A Text appends the string inline (TEXT_PUSH) when it fits, and anything else runs the C builtin
     build.beginBlock(notStorage);
-    IrOp viaBuiltin = build.block(IrBlockKind::Internal);
+    IrOp viaBuiltin = build.fallbackBlock(pcpos);
     IrOp other = build.inst(IrCmd::LOAD_POINTER, build.vmReg(arg));
     build.inst(IrCmd::CHECK_STORAGE, other, build.constInt(LUAR_STORAGE_TEXT), viaBuiltin);
     build.inst(IrCmd::TEXT_PUSH, other, args, build.constInt(1), viaBuiltin);
@@ -3129,11 +3130,11 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
         if (build.hostHooks.vectorNamecall)
         {
             Instruction call = pc[2];
-            CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
+            CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_TAILCALL);
 
             int callra = LUAU_INSN_A(call);
             int nparams = LUAU_INSN_B(call) - 1;
-            int nresults = LUAU_INSN_C(call) - 1;
+            int nresults = (LUAU_INSN_OP(call) == LOP_TAILCALL) ? LUA_MULTRET : (LUAU_INSN_C(call) - 1);
 
             TString* str = gco2ts(build.function.proto->k[aux].value.gc);
             const char* field = getstr(str);
@@ -3153,11 +3154,11 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
         if (build.hostHooks.userdataNamecall)
         {
             Instruction call = pc[2];
-            CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
+            CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_TAILCALL);
 
             int callra = LUAU_INSN_A(call);
             int nparams = LUAU_INSN_B(call) - 1;
-            int nresults = LUAU_INSN_C(call) - 1;
+            int nresults = (LUAU_INSN_OP(call) == LOP_TAILCALL) ? LUA_MULTRET : (LUAU_INSN_C(call) - 1);
 
             TString* str = gco2ts(build.function.proto->k[aux].value.gc);
             const char* field = getstr(str);
@@ -3213,12 +3214,10 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     int callpc = pcpos + getOpLength(LuauOpcode(LOP_NAMECALL));
     Instruction call = pc[getOpLength(LuauOpcode(LOP_NAMECALL))];
     StorageMethodInfo storageMethod;
-    // The builder skips a CALLFB's second word only with call feedback on, and a FASTCALL's fallback needs the CALL it
-    // translates
-    bool callIsSkippable = LUAU_INSN_OP(call) == LOP_CALL || FFlag::LuauCallFeedback;
     bool invokesFastMethod = false;
     bool appendsText = false;
-    if (objectSpeculation && callIsSkippable && !build.activeFastcallFallback)
+    // A FASTCALL's fallback needs the CALL it translates
+    if (objectSpeculation && !build.activeFastcallFallback)
     {
         CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
         const TString* name = tsvalue(&build.function.proto->k[aux]);
@@ -3363,7 +3362,7 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     // The CALL as the builder translates it, which every path but the inline method reaches
     build.function.blockOp(next).startpc = uint32_t(callpc);
     build.inst(IrCmd::INTERRUPT, build.constUint(callpc));
-    build.inst(IrCmd::SET_SAVEDPC, build.constUint(callpc + (FFlag::LuauCallFeedback ? getOpLength(LuauOpcode(LUAU_INSN_OP(call))) : 1)));
+    build.inst(IrCmd::SET_SAVEDPC, build.constUint(callpc + getOpLength(LuauOpcode(LUAU_INSN_OP(call)))));
     build.inst(IrCmd::CALL, build.vmReg(LUAU_INSN_A(call)), build.constInt(LUAU_INSN_B(call) - 1), build.constInt(LUAU_INSN_C(call) - 1));
     build.inst(IrCmd::JUMP, afterCall);
 

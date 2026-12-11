@@ -328,4 +328,17 @@ do
     end))
 end
 
+-- a pushed table is aliased by the list, and a push changes the list
+do
+    local t = { a = 1 }
+    local list = {}
+    list <+ t
+    list[1].a = 2
+    assert(t.a == 2)
+
+    local nums = { 1 }
+    nums <+ 2
+    assert(nums[2] == 2)
+end
+
 return "OK"

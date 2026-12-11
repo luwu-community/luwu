@@ -209,12 +209,7 @@ private:
     AstExpr* parseFunctionName(bool& hasself, AstName& debugname);
 
     // function funcname funcbody
-    LUAU_FORCEINLINE AstStat* parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists = nullptr);
-
-    // Luwu: whether the token after a function statement's `function` starts the next statement instead of naming the
-    // function, as when `const function` is typed above `export class Cat`
-    bool functionNameIsMissing(const Location& statementStart, const Location& functionKeyword);
-    AstStatError* reportMissingFunctionName(const Location& statementStart, const Location& functionKeyword);
+    LUAU_FORCEINLINE AstStatFunction* parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists = nullptr);
 
     std::optional<AstAttr::Type> validateAttribute(
         Location loc,
@@ -789,8 +784,10 @@ private:
     );
     bool matchExpressionFollows();
     AstExpr* parseMatchExpr(AstExprTry* tried = nullptr, AstExpr* okSubject = nullptr, std::optional<Position> okPosition = std::nullopt);
-    // Luwu try expressions: set while a `match` subject is parsed, so a `try` there leaves the `case` arms to the `match`
-    bool inMatchSubject = false;
+    // Luwu try expressions: the openBracketDepth a `match` subject is parsed at, so a `try` there leaves the `case` arms
+    // to the `match`. A `try` inside brackets in the subject takes its own arms.
+    std::optional<unsigned int> matchSubjectBracketDepth;
+    bool inMatchSubject() const;
     AstStat* parseMatchStat(AstExprTry* tried = nullptr);
     bool matchStatementFollows();
     bool matchArmFollows();

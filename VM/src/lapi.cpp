@@ -33,6 +33,7 @@ LUAU_FASTFLAGVARIABLE(LuwuFatCClosure)
 LUAU_FASTFLAGVARIABLE(LuwuManagedReferences2)
 LUAU_FASTFLAGVARIABLE(LuwuPcallMulti)
 LUAU_FASTFLAG(LuauGcTraceUdata)
+LUAU_FASTFLAG(LuwuNoFenv)
 
 /*
  * This file contains most implementations of core Lua APIs from lua.h.
@@ -192,7 +193,8 @@ int lua_checkstack(lua_State* L, int size)
             } ctx = {size};
 
             // there could be no memory to extend the stack
-            if (luaD_rawrunprotected(L, &CallContext::run, &ctx) != LUA_OK)
+            // Luwu structured runtime errors: a discarded error mustn't end an error that's still recorded
+            if (luaD_rawrunprotectedrecorded(L, &CallContext::run, &ctx) != LUA_OK)
                 return 0;
         }
         else
@@ -1066,6 +1068,9 @@ int lua_getmetatable(lua_State* L, int objindex)
 
 void lua_getfenv(lua_State* L, int idx)
 {
+    if (FFlag::LuwuNoFenv)
+        luaG_runerror(L, "'getfenv' is disabled");
+
     luaC_threadbarrier(L);
     ensure_stack(L, 1);
     StkId o = index2addr(L, idx);
@@ -1206,6 +1211,9 @@ int lua_setmetatable(lua_State* L, int objindex)
 
 int lua_setfenv(lua_State* L, int idx)
 {
+    if (FFlag::LuwuNoFenv)
+        luaG_runerror(L, "'setfenv' is disabled");
+
     int res = 1;
     api_checknelems(L, 1);
     StkId o = index2addr(L, idx);
@@ -1438,6 +1446,9 @@ int lua_gc(lua_State* L, int what, int data)
     }
     case LUA_GCCOLLECT:
     {
+        if (g->gcdisabled != 0)
+            break;
+
         luaC_fullgc(L);
         break;
     }
@@ -1459,6 +1470,9 @@ int lua_gc(lua_State* L, int what, int data)
     }
     case LUA_GCSTEP:
     {
+        if (g->gcdisabled != 0)
+            break;
+
         size_t amount = (cast_to(size_t, data) << 10);
         ptrdiff_t oldcredit = g->gcstate == GCSpause ? 0 : g->GCthreshold - g->totalbytes;
 
@@ -3240,15 +3254,52 @@ void lua_setembeddergc(lua_State* L, lua_EmbedderGc fn)
 int lua_weakref(lua_State* L, int idx)
 {
     LUAU_ASSERT(FFlag::LuauGcTraceUdata);
+    api_check(L, idx != LUA_REGISTRYINDEX); // idx is a stack index for value
+    int ref = LUA_REFNIL;
     global_State* g = L->global;
-    return registryref(L, idx, &g->weakregistry, g->weakregistryfree);
+    StkId p = index2addr(L, idx);
+    if (!ttisnil(p))
+    {
+        LuaTable* weakregistry = hvalue(&g->weakregistry);
+        TValue* slot = nullptr;
+
+        if (g->weakregistryfree != 0)
+        { // reuse existing slot
+            ref = g->weakregistryfree;
+            slot = luaH_setnum(L, weakregistry, ref);
+            g->weakregistryfree = int(nvalue(slot));
+        }
+        else
+        { // no free elements
+            // must use weakregistrytop here: garbage collection may have made
+            // "holes" that are unsafe to reuse until lua_weakunref is called
+            ref = ++g->weakregistrytop;
+            slot = luaH_setnum(L, weakregistry, ref);
+        }
+
+        setobj2t(L, slot, p);
+        luaC_barriert(L, weakregistry, p);
+    }
+    return ref;
 }
 
 int lua_weakunref(lua_State* L, int ref)
 {
     LUAU_ASSERT(FFlag::LuauGcTraceUdata);
+    if (ref <= LUA_REFNIL)
+        return LUA_NOREF;
+
     global_State* g = L->global;
-    registryunref(L, ref, &g->weakregistry, g->weakregistryfree);
+    api_check(L, ref <= g->weakregistrytop);
+    LuaTable* weakregistry = hvalue(&g->weakregistry);
+
+    // the collector may have cleared the slot, so it has to be created again
+    TValue* slot = luaH_setnum(L, weakregistry, ref);
+
+    // NB: no barrier needed because value isn't collectable
+    setnvalue(slot, g->weakregistryfree);
+
+    g->weakregistryfree = ref;
     return LUA_NOREF;
 }
 

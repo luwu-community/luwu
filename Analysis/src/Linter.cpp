@@ -1309,7 +1309,9 @@ private:
 
             bool shadowsClass = l.second.defined && reportClassShadow(l.first);
 
-            if (l.second.used)
+            // Luwu: a parameter's name is checked even when the body never reads it
+            bool checksShadow = l.second.used || l.second.arg;
+            if (checksShadow)
             {
                 if (!shadowsClass)
                     reportUsedLocal(l.first, l.second);
@@ -1501,12 +1503,18 @@ private:
                 return;
 
             // don't warn on inter-function shadowing since it is much more fragile wrt refactoring
-            if (shadow->functionDepth == local->functionDepth)
+            bool sameFunction = shadow->functionDepth == local->functionDepth;
+            // Luwu: a parameter is reported across functions too, unlike upstream. Inside the function the outer name
+            // can't be reached, and a constructor parameter named after the root of its class's `implements a.T` entry
+            // means two things in one header. `self` and names starting with `_` aren't reported.
+            bool parameterHides = info.arg && local->name != "self" && local->name.value[0] != '_';
+            if (sameFunction || parameterHides)
                 emitWarning(
                     *context,
                     LintWarning::Code_LocalShadow,
                     local->location,
-                    "Variable '%s' shadows previous declaration at line %d",
+                    "%s '%s' shadows previous declaration at line %d",
+                    info.arg ? "Parameter" : "Variable",
                     local->name.value,
                     shadow->location.begin.line + 1
                 );
@@ -1796,6 +1804,14 @@ private:
     bool visit(AstStatClass* node) override
     {
         classes[node->name->name] = node;
+
+        // Luwu Classes (rfcs/classes): a primary constructor's parameters are parameters of every function it builds
+        if (node->primaryConstructor)
+        {
+            for (AstLocal* param : node->primaryConstructor->args)
+                locals[param].arg = true;
+        }
+
         return true;
     }
 
@@ -8521,11 +8537,8 @@ private:
         if (externType->metatable)
             result += "; metatable " + toString(*externType->metatable, exact);
 
-        if (describeClassValue && externType->relation)
-        {
-            if (const Klass* klass = externType->relation->get_if<Klass>())
-                result += "; class " + describeType(klass->ty, /* describeClassValue= */ false);
-        }
+        if (std::optional<TypeId> declaration = describeClassValue ? declaringValueOf(ty) : std::nullopt)
+            result += "; class " + describeType(*declaration, /* describeClassValue= */ false);
 
         return result;
     }
@@ -11001,7 +11014,8 @@ private:
     static constexpr size_t kMaxQuotedString = 20;
 
     // A builtin whose values past the first are seldom used, so keeping only the first is how it's called:
-    // `string.gsub(string.gsub(s, " ", ""), "-", "")` drops the counts on purpose
+    // `string.gsub(string.gsub(s, " ", ""), "-", "")` drops the counts on purpose, and `string.find` is mostly asked where
+    // a match starts, or whether there is one
     static bool keepsOnlyFirstUsually(AstExprCall* call)
     {
         AstExprIndexName* index = call->func->as<AstExprIndexName>();
@@ -11009,12 +11023,12 @@ private:
             return false;
 
         if (call->self)
-            return index->index == "gsub";
+            return index->index == "gsub" || index->index == "find";
 
         AstExprGlobal* library = index->expr->as<AstExprGlobal>();
-        bool isGsub = library && library->name == "string" && index->index == "gsub";
+        bool isStringFunction = library && library->name == "string" && (index->index == "gsub" || index->index == "find");
         bool isUtf8Len = library && library->name == "utf8" && index->index == "len";
-        return isGsub || isUtf8Len;
+        return isStringFunction || isUtf8Len;
     }
 
     // How many values past the first a call gives, as the warning says it, or "" when it may give only one
@@ -11188,8 +11202,27 @@ private:
         if (message->is<AstExprConstantString>() || message->is<AstExprInterpString>())
             return true;
 
+        // A message may be optional, or not typed at all. Only a known non-string (`assert(f(), code)`) isn't one.
         std::optional<TypeId> messageType = context->getType(message);
-        return messageType && isString(*messageType);
+        if (!messageType)
+            return true;
+
+        TypeId ty = follow(*messageType);
+        if (is<AnyType, UnknownType, ErrorType>(ty))
+            return true;
+
+        if (const UnionType* options = get<UnionType>(ty))
+        {
+            for (TypeId option : options)
+            {
+                TypeId followed = follow(option);
+                if (!isString(followed) && !isNil(followed))
+                    return false;
+            }
+            return true;
+        }
+
+        return isString(ty);
     }
 
     bool visit(AstExprCall* node) override

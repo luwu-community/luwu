@@ -642,4 +642,18 @@ do
     assert(not isok(StaticNotOk) and isok(StaticNotOk()))
 end
 
+-- `a ? b` gives one of its sides, so a table local on either side is aliased by the result and table constant folding
+-- must not fold reads of it
+do
+    local left = { x = 1 }
+    local fromLeft = left ? nil
+    fromLeft.x = 2
+    assert(left.x == 2)
+
+    local right = { x = 1 }
+    local fromRight = nil ? right
+    fromRight.x = 2
+    assert(right.x == 2)
+end
+
 return "OK"

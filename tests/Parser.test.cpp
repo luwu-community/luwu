@@ -2848,6 +2848,33 @@ case = 2
     CHECK(result.root->body.data[3]->is<AstStatAssign>());
 }
 
+// Luwu try expressions: a `try` inside brackets in a `match` subject takes the `case` arms before the bracket closes
+TEST_CASE_FIXTURE(Fixture, "try_in_brackets_in_a_match_subject_takes_its_own_arms")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    ParseResult result = tryParse(R"(
+local r = match (try f() case is 1 then 1 else 2) case is 1 then "one" else "other"
+local s = match g(try f() case is 1 then 1 else 2) case is 1 then "one" else "other"
+local t = match { try f() case is 1 then 1 else 2 } case is 1 then "one" else "other"
+)");
+    CHECK(result.errors.empty());
+    REQUIRE(result.root);
+    REQUIRE_EQ(result.root->body.size, 3);
+
+    AstStatLocal* local = result.root->body.data[0]->as<AstStatLocal>();
+    REQUIRE(local);
+    AstExprMatch* outer = local->values.data[0]->as<AstExprMatch>();
+    REQUIRE(outer);
+    AstExprGroup* group = outer->subject.value->as<AstExprGroup>();
+    REQUIRE(group);
+    CHECK(group->expr->is<AstExprMatch>());
+}
+
 // Luwu try expressions: `try match e case ...` asks for `try e case ...` and is parsed as that, so the arms match on the
 // result and nothing cascades. A named subject can't be tried that way, so the whole match stays protected.
 TEST_CASE_FIXTURE(Fixture, "try_before_match_asks_for_try_alone")
@@ -7285,6 +7312,10 @@ TEST_CASE_FIXTURE(Fixture, "static_members_may_share_an_object_fields_name")
     REQUIRE(counter);
     CHECK_EQ(counter->members.size, 4);
 
+    // `own` is a class-only placement, like `static` and `inherit(own)`
+    CHECK_EQ(parse("class C own count = 0 count = 5 end")->body.size, 1);
+    CHECK_EQ(parse("class C count = 5 inherit(own) count = 0 end")->body.size, 1);
+
     // objects would read both of these
     const std::string sharesWithField = "Duplicate class member 'count': only a 'static' member can share a name with an object field";
     matchParseError("class C count = 5 shared count = 0 end", sharesWithField);
@@ -8148,74 +8179,6 @@ TEST_CASE_FIXTURE(Fixture, "typing_an_extra_end")
             )
         );
     }
-}
-
-// Luwu: a function statement whose name isn't typed yet is one error, and the next line parses as its own statement
-TEST_CASE_FIXTURE(Fixture, "a_function_statement_without_a_name_is_one_error")
-{
-    ParseResult result = tryParse(R"(
-local function a()
-    local function
-    local x = 1
-    function
-    return x
-end
-)");
-    REQUIRE(result.root);
-    REQUIRE_EQ(result.errors.size(), 2);
-    CHECK_EQ(result.errors[0].getLocation(), Location(Position(2, 4), Position(2, 18)));
-    CHECK_EQ(result.errors[1].getLocation(), Location(Position(4, 4), Position(4, 12)));
-    CHECK(result.errors[0].getMessage().find("Expected a name after 'function'") != std::string::npos);
-
-    REQUIRE_EQ(result.root->body.size, 1);
-    AstStatLocalFunction* a = result.root->body.data[0]->as<AstStatLocalFunction>();
-    REQUIRE(a);
-    REQUIRE_EQ(a->func->body->body.size, 4);
-    CHECK(a->func->body->body.data[0]->is<AstStatError>());
-    CHECK(a->func->body->body.data[1]->is<AstStatLocal>());
-    CHECK(a->func->body->body.data[2]->is<AstStatError>());
-    CHECK(a->func->body->body.data[3]->is<AstStatReturn>());
-}
-
-// Luwu: `const function` typed above a class leaves the class to parse on its own
-TEST_CASE_FIXTURE(Fixture, "a_const_function_without_a_name_above_a_class")
-{
-    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
-
-    ParseResult result = tryParse(R"(
-const function
-
-class Size
-    public function bytes(n: number)
-        return n
-    end
-end
-)");
-    REQUIRE(result.root);
-    REQUIRE_EQ(result.errors.size(), 1);
-    CHECK_EQ(result.errors[0].getLocation().begin, Position(1, 0));
-    REQUIRE_EQ(result.root->body.size, 2);
-    CHECK(result.root->body.data[0]->is<AstStatError>());
-    CHECK(result.root->body.data[1]->is<AstStatClass>());
-}
-
-// Luwu: a name on the next line that goes on like a function's name still names the function, so valid code keeps its
-// parse however it's indented
-TEST_CASE_FIXTURE(Fixture, "a_function_name_on_the_next_line_in_valid_code_keeps_its_parse")
-{
-    ParseResult result = tryParse(R"(
-local function
-helper()
-end
-function
-t.method()
-end
-)");
-    REQUIRE(result.root);
-    CHECK(result.errors.empty());
-    REQUIRE_EQ(result.root->body.size, 2);
-    CHECK(result.root->body.data[0]->is<AstStatLocalFunction>());
-    CHECK(result.root->body.data[1]->is<AstStatFunction>());
 }
 
 TEST_CASE_FIXTURE(Fixture, "extra_table_indexer_recovery")
@@ -11693,6 +11656,26 @@ TEST_CASE_FIXTURE(Fixture, "an_end_after_an_expression_that_takes_none_gets_one_
     f = result.root->body.data[0]->as<AstStatLocalFunction>();
     REQUIRE(f);
     CHECK_EQ(f->func->body->body.size, 2);
+
+    // an `end` on its own line, dedented past the statement holding a complete expression, closes the block around it:
+    // the `end` left over is the one reported
+    result = tryParse("local function f(b)\n    if b then\n    else\n        local d = do give 42\n    end\nend\nend");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_NE(result.errors[0].getMessage(), doEnd);
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(6, 0));
+
+    // an error further down that leaves an `end` over isn't blamed on a `do` expression above it
+    result = tryParse(
+        "local function h()\n    for i = 1, 3 do\n        local d = do\n            print(i)\n            continue\n    end\nend\n"
+        "local function g()\n    local r = (1 + )\n    end\n    return r\nend"
+    );
+    REQUIRE(!result.errors.empty());
+    for (const ParseError& error : result.errors)
+    {
+        INFO(error.getMessage());
+        CHECK_NE(error.getMessage(), doEnd);
+        CHECK_GE(error.getLocation().begin.line, 8);
+    }
 
     matchOnlyDoExprError(
         *this, "local x = do foo() end", "A 'do' expression doesn't end with 'end'; end it with 'give <value>', 'return', 'break' or 'continue'"

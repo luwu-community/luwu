@@ -9,6 +9,30 @@ local function raises(f: () -> (), message: string)
     assert(string.find(tostring(err), message, 1, true), `expected '{message}' in '{err}'`)
 end
 
+-- A concatenation that isn't an inline append knows only the tags known where its Text check failed. The second
+-- concatenation's `i` is a number, even though the first concatenation checked `i` for an object.
+local function concatenationLength(s)
+    return #s
+end
+
+local function sumOf(a, b)
+    return a + b
+end
+
+local function one()
+    return 1
+end
+
+local function concatenateNumbers()
+    local total = 0
+    for i = 1, 4 do
+        total += sumOf(concatenationLength(i .. ":"), concatenationLength(i .. ":" .. one()))
+    end
+    return total
+end
+
+assert(concatenateNumbers() == 20)
+
 -- the constructor joins strings, Texts and codepoints, and the length counts characters
 do
     const greeting = Text("naïve ", Text("café"), 0x1F431)

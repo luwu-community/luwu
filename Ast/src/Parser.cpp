@@ -1457,7 +1457,8 @@ AstStat* Parser::parseStat()
     if (FFlag::LuwuDoExpr && !expr->is<AstExprError>() && lexer.current().type == '~')
         return parseOrLeaveStatement(expr, errorsBeforeExpr);
 
-    if (expr->is<AstExprCall>())
+    // Luwu ok operators: `f() ? v` is one statement, handled with `x ? v` below
+    if (expr->is<AstExprCall>() && !okCoalesceFollows())
     {
         reportStatementAttributes(commentAttributes);
         return allocator.alloc<AstStatExpr>(expr->location, expr);
@@ -2662,7 +2663,7 @@ bool Parser::isExprLValue(AstExpr* expr)
 }
 
 // function funcname funcbody
-AstStat* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists)
+AstStatFunction* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVector<CstAttrList*>* cstAttrLists)
 {
     if (cstAttrLists != nullptr)
         LUAU_ASSERT(FFlag::LuauCstAttr);
@@ -2675,9 +2676,6 @@ AstStat* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVec
 
     Lexeme matchFunction = lexer.current();
     nextLexeme();
-
-    if (functionNameIsMissing(start, matchFunction.location))
-        return reportMissingFunctionName(start, matchFunction.location);
 
     bool hasself = false;
     AstName debugname;
@@ -2700,35 +2698,6 @@ AstStat* Parser::parseFunctionStat(const AstArray<AstAttr*>& attributes, TempVec
                                                               : allocator.alloc<CstStatFunction>(matchFunction.location.begin);
 
     return node;
-}
-
-// Luwu: a name on a later line, no further in than the statement, starts the next statement when it can't begin a
-// function's name. Typing `const function` above `export class Cat(...)` would otherwise name the function `export`
-// and fail on every line of the class. A name that goes on with `(`, `<`, `.` or `:` still names the function, so valid
-// code keeps its parse however it's indented.
-bool Parser::functionNameIsMissing(const Location& statementStart, const Location& functionKeyword)
-{
-    const Lexeme& next = lexer.current();
-    const bool onLaterLine = next.location.begin.line > functionKeyword.end.line;
-    const bool indentedPastStatement = next.location.begin.column > statementStart.begin.column;
-    if (!onLaterLine || indentedPastStatement)
-        return false;
-
-    // the end of the file has no statement to keep, and autocomplete reads a name typed there from the function node
-    if (next.type == Lexeme::Eof)
-        return false;
-
-    if (next.type != Lexeme::Name)
-        return true;
-
-    const Lexeme::Type after = lexer.lookahead().type;
-    const bool nameContinues = after == '(' || after == '<' || after == '.' || after == ':';
-    return !nameContinues;
-}
-
-AstStatError* Parser::reportMissingFunctionName(const Location& statementStart, const Location& functionKeyword)
-{
-    return reportStatError(Location(statementStart, functionKeyword), {}, {}, "Expected a name after 'function'");
 }
 
 std::optional<AstAttr::Type> Parser::validateAttribute(
@@ -3476,9 +3445,6 @@ AstStat* Parser::parseLocal(
         Lexeme endMatchLexeme = matchFunction;
         if (endMatchLexeme.location.begin.line == start.begin.line)
             endMatchLexeme.location.begin.column = start.begin.column;
-
-        if (functionNameIsMissing(start, functionKeywordLocation))
-            return reportMissingFunctionName(start, functionKeywordLocation);
 
         Name name = parseName("variable name");
 
@@ -5963,16 +5929,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             return inheritPattern ? classInheritPatternText(*inheritPattern) : toString(placement);
         };
 
-        // whether only the class value reads the member, which may then share an object field's name
-        auto classOnlyPlacement = [&]()
-        {
-            if (!inheritPattern)
-                return placement == AstClassMemberPlacement::Static;
-
-            uint8_t bits = inheritPattern->bits;
-            return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
-        };
-
         // An access specifier, like any modifier, only counts as one when a member follows it. `public: number` is a
         // member *named* `public`. The RFC disallows that name, and reporting it is clearer than reporting a missing
         // field name (rfcs/classes). An attribute can only introduce a method, so it counts as a member following the
@@ -6693,7 +6649,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (scopedLocation)
                 claimed = claimScopedName(*propName);
             else
-                claimed = claimMemberName(*propName, isObjectField, classOnlyPlacement());
+                claimed = claimMemberName(*propName, isObjectField, isClassOnlyPlacement(placement, inheritPattern));
 
             if (claimed)
             {
@@ -6947,7 +6903,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         report(name.location, "'__create' can't be expected");
                     else if (primaryConstructor)
                         report(name.location, "Traits with parameters can't define '__create'");
-                    else if (body->args.size > 0 && body->args.data[0]->name == "self")
+                    else if (hasSelfParameter(*body))
                         report(name.location, "'__create' can't take 'self'");
                 }
                 else if (name.name == "__implemented")
@@ -6958,7 +6914,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         report(name.location, "'__implemented' can't be expected");
                     else if (!finalLocation)
                         report(name.location, "'__implemented' must be final: write 'final function __implemented'");
-                    else if (body->args.size > 0 && body->args.data[0]->name == "self")
+                    else if (hasSelfParameter(*body))
                         report(name.location, "'__implemented' can't take 'self'; it's given the implementing class");
                 }
                 else if (name.name == "__init" && isTrait && !expectLocation)
@@ -6989,8 +6945,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                     // `__init` is not a metamethod (it applies to the class itself, not its
                     // instances), but it's a valid special method to define: it overrides the
                     // class's constructor. Once its parameter list is closed, it must take `self` as its first parameter.
-                    bool takesSelf = body->args.size > 0 && body->args.data[0]->name == "self";
-                    if (!takesSelf && body->argLocation)
+                    if (!hasSelfParameter(*body) && body->argLocation)
                         report(name.location, "'__init' must take 'self' as its first parameter");
                 }
                 else if (special && special->kind == ClassMemberNameKind::ForbiddenMetamethod)
@@ -7025,7 +6980,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (scopedLocation)
                 claimed = claimScopedName(name);
             else
-                claimed = claimMemberName(name, /* isObjectField= */ false, classOnlyPlacement());
+                claimed = claimMemberName(name, /* isObjectField= */ false, isClassOnlyPlacement(placement, inheritPattern));
 
             if (claimed)
             {
@@ -11036,7 +10991,7 @@ bool Parser::okLeaveFollows()
 // matches on a result
 bool Parser::okArmFollows()
 {
-    return matchExpressionsAvailable() && !inMatchSubject && matchArmFollows();
+    return matchExpressionsAvailable() && !inMatchSubject() && matchArmFollows();
 }
 
 // Luwu ok operators: everything after the `?` at `opPosition`
@@ -11636,11 +11591,18 @@ AstExpr* Parser::parseTryExpr(bool startsStatement)
 
     // Luwu try expressions: `try e case ...` matches on the result, as `match try e case ...` does
     const Lexeme& next = lexer.current();
-    bool armFollows = matchExpressionsAvailable() && !inMatchSubject && next.type == Lexeme::Name && AstName(next.name) == "case" &&
+    bool armFollows = matchExpressionsAvailable() && !inMatchSubject() && next.type == Lexeme::Name && AstName(next.name) == "case" &&
                       caseStartsArm(lexer.lookahead(), lexer.lookaheadSecond());
     if (armFollows)
         return parseMatchExpr(node);
     return node;
+}
+
+// Luwu try expressions: a `case` here belongs to the `match` whose subject is being parsed, outside any bracket the
+// subject opened
+bool Parser::inMatchSubject() const
+{
+    return matchSubjectBracketDepth == openBracketDepth;
 }
 
 // Luwu try expressions: the start of `case` or `when` (`c`, `whe`) on a line after the code before it
@@ -11662,10 +11624,10 @@ AstStat* Parser::parseTryStat()
     size_t errorsBefore = parseErrors.size();
 
     // the arms are left for the statement, as they are for a `match` subject
-    bool outerSubject = inMatchSubject;
-    inMatchSubject = true;
+    std::optional<unsigned int> outerSubject = matchSubjectBracketDepth;
+    matchSubjectBracketDepth = openBracketDepth;
     AstExpr* expr = parseTryExpr(/* startsStatement= */ true);
-    inMatchSubject = outerSubject;
+    matchSubjectBracketDepth = outerSubject;
 
     AstExprTry* tried = expr->as<AstExprTry>();
     if (tried && matchArmFollows())
@@ -14298,10 +14260,10 @@ AstMatchSubject Parser::parseMatchSubject(const Location& start, AstExprTry* tri
         subject.value = okSubject;
     if (!subject.value)
     {
-        bool outerSubject = inMatchSubject;
-        inMatchSubject = true;
+        std::optional<unsigned int> outerSubject = matchSubjectBracketDepth;
+        matchSubjectBracketDepth = openBracketDepth;
         subject.value = parseExpr();
-        inMatchSubject = outerSubject;
+        matchSubjectBracketDepth = outerSubject;
     }
 
     // Luwu ok operators: the arms of `x ? case ...` test a value that isn't ok, so they get a local of their own that only
@@ -14890,14 +14852,22 @@ void Parser::noteStrayEnd(const char* message, bool reported)
     if (lexer.current().type != Lexeme::ReservedEnd)
         return;
 
-    if (skippedStrayEnd && lexer.current().location == *skippedStrayEnd)
+    const Location& end = lexer.current().location;
+
+    if (skippedStrayEnd && end == *skippedStrayEnd)
     {
-        report(lexer.current().location, "%s", message);
+        report(end, "%s", message);
         nextLexeme();
         return;
     }
 
-    strayEnds.push_back({lexer.current().location, message, reported});
+    // An `end` on a later line that is dedented past the statement holding the expression closes a block around that
+    // statement. An `end` left over further down the file isn't its fault.
+    bool closesEnclosingBlock = end.begin.line > lexer.previousLocation().end.line && end.begin.column < statementStart.column;
+    if (closesEnclosingBlock)
+        return;
+
+    strayEnds.push_back({end, message, reported});
 }
 
 // Luwu: the arm of an if-else expression whose `then` or `else` is missing: empty, at the current token

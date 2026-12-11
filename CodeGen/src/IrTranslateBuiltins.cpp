@@ -281,8 +281,6 @@ static BuiltinImplResult translateBuiltinMathClamp(
     if (nparams < 3 || nresults > 1)
         return {BuiltinImplType::None, -1};
 
-    IrOp block = build.block(IrBlockKind::Internal);
-
     CODEGEN_ASSERT(args.kind == IrOpKind::VmReg);
 
     builtinCheckDouble(build, build.vmReg(arg), pcpos);
@@ -292,8 +290,10 @@ static BuiltinImplResult translateBuiltinMathClamp(
     IrOp min = builtinLoadDouble(build, args);
     IrOp max = builtinLoadDouble(build, arg3);
 
-    build.inst(IrCmd::JUMP_CMP_NUM, min, max, build.cond(IrCondition::NotLessEqual), fallback, block);
-    build.beginBlock(block);
+    // Luwu: from luau-lang/luau#3187, which upstream hasn't taken yet. The fallback call reads its arguments from the stack, so a
+    // guard keeps their stores alive: a block terminator's jump to a fallback block isn't part of the block's live-outs, so
+    // dead store elimination removed a constant argument the fast path never reads.
+    build.inst(IrCmd::CHECK_CMP_NUM, min, max, build.cond(IrCondition::LessEqual), fallback);
 
     IrOp v = builtinLoadDouble(build, build.vmReg(arg));
     IrOp r = build.inst(IrCmd::MAX_NUM, min, v);

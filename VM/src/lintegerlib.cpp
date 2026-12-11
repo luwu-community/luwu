@@ -659,13 +659,13 @@ static int integer_sqrt(lua_State* L)
 
     for (;;)
     {
+        // each step can move the stack, so the top is read again
         lua_pushvalue(L, 1);
-        StkId next = L->top - 1;
-        luaZ_arith(L, next, next, luaA_toobject(L, x), TM_IDIV);
-        luaZ_arith(L, next, next, luaA_toobject(L, x), TM_ADD);
-        luaZ_arith(L, next, next, luaA_toobject(L, two), TM_IDIV);
+        luaZ_arith(L, L->top - 1, L->top - 1, luaA_toobject(L, x), TM_IDIV);
+        luaZ_arith(L, L->top - 1, L->top - 1, luaA_toobject(L, x), TM_ADD);
+        luaZ_arith(L, L->top - 1, L->top - 1, luaA_toobject(L, two), TM_IDIV);
 
-        bool decreased = luaZ_compare(next, luaA_toobject(L, x)) < 0;
+        bool decreased = luaZ_compare(L->top - 1, luaA_toobject(L, x)) < 0;
         if (!decreased)
         {
             lua_pop(L, 2);
@@ -818,6 +818,9 @@ static int rotate(lua_State* L)
     int width = luaZ_modewidth(mode);
     checkcount(L, 2, "a rotation");
 
+    // the arithmetic below can move the stack `i` is on
+    uint64_t bits = widthbits(i);
+
     // the rotation modulo the width, read as a dynamically-sized integer so a count of any mode or size works
     TValue count;
     TValue modulus;
@@ -826,7 +829,6 @@ static int rotate(lua_State* L)
     luaZ_setint(&modulus, width, IntegerMode_Dynamic);
     luaZ_arith(L, &by, &count, &modulus, TM_MOD);
 
-    uint64_t bits = widthbits(i);
     uint64_t left = Left ? luaZ_bits(&by) : (width - luaZ_bits(&by)) % width;
     uint64_t rotated = left == 0 ? bits : (bits << left) | (bits >> (width - left));
     pushint(L, int64_t(rotated), mode);

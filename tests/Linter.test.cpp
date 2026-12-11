@@ -18,6 +18,8 @@ LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSerialization)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+#include <algorithm>
+
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
@@ -519,6 +521,86 @@ return bar()
 
     REQUIRE(1 == result.warnings.size());
     CHECK_EQ(result.warnings[0].text, "Variable 'a' shadows previous declaration at line 2");
+}
+
+// Luwu: the LocalShadow warnings `result` holds, ordered by line
+static std::vector<LintWarning> localShadows(const LintResult& result)
+{
+    std::vector<LintWarning> shadows;
+    for (const LintWarning& w : result.warnings)
+    {
+        if (w.code == LintWarning::Code_LocalShadow)
+            shadows.push_back(w);
+    }
+
+    std::sort(
+        shadows.begin(),
+        shadows.end(),
+        [](const LintWarning& a, const LintWarning& b)
+        {
+            return a.location.begin < b.location.begin;
+        }
+    );
+    return shadows;
+}
+
+// Luwu: a parameter is reported when it shadows a local of an enclosing function, whether the body reads it or not.
+// Upstream doesn't report shadowing across functions.
+TEST_CASE_FIXTURE(Fixture, "LocalShadowParameterAcrossFunctions")
+{
+    LintResult result = lint(R"(
+local shapes = 1
+local function make(shapes)
+    return shapes
+end
+local function ignore(shapes) end
+return make(shapes), ignore
+)");
+
+    std::vector<LintWarning> shadows = localShadows(result);
+    REQUIRE_EQ(shadows.size(), 2);
+    CHECK_EQ(shadows[0].location.begin.line, 2);
+    CHECK_EQ(shadows[0].text, "Parameter 'shapes' shadows previous declaration at line 2");
+    CHECK_EQ(shadows[1].location.begin.line, 5);
+}
+
+// Luwu: `self`, explicit or implicit, and parameters starting with `_` aren't reported
+TEST_CASE_FIXTURE(Fixture, "LocalShadowParameterSelfAndUnderscore")
+{
+    LintResult result = lint(R"(
+local self = {}
+local _unused = 1
+local obj = {}
+function obj:method(_unused)
+    local function inner(self)
+        return self
+    end
+    return inner(self)
+end
+return obj, self, _unused
+)");
+
+    CHECK(localShadows(result).empty());
+}
+
+// Luwu Classes (rfcs/classes): a primary constructor parameter named after a local is reported, read or not
+TEST_CASE_FIXTURE(Fixture, "LocalShadowPrimaryConstructorParameter")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    LintResult result = lint(R"(
+local count = 1
+local label = "a"
+class Counter(count: number, label: string)
+    text: string = label
+end
+return Counter, count, label
+)");
+
+    std::vector<LintWarning> shadows = localShadows(result);
+    REQUIRE_EQ(shadows.size(), 2);
+    CHECK_EQ(shadows[0].location.begin.line, 3);
+    CHECK_EQ(shadows[1].location.begin.line, 3);
 }
 
 TEST_CASE_FIXTURE(Fixture, "LocalShadowClass")
@@ -6185,13 +6267,18 @@ return two(), t, u, v, a, b, c
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedValuesSkipsAssertWithMessage")
 {
-    // `assert(string.find(...), message)` checks that the call found something
+    // `assert(two(), message)` checks the call's first value. A message may be a string, an optional one or untyped.
     LintResult result = lint(R"(
-local function check(s: string, message: string, code: number)
-    assert(string.find(s, ","), "no comma")
-    assert(string.find(s, ","), `no comma in {s}`)
-    assert(string.find(s, ","), message)
-    assert(string.find(s, ","), code)
+local function two(): (number?, string)
+    return 1, "a"
+end
+local function check(s: string, message: string, maybe: string?, anything: unknown, code: number)
+    assert(two(), "no value")
+    assert(two(), `no value in {s}`)
+    assert(two(), message)
+    assert(two(), maybe)
+    assert(two(), anything)
+    assert(two(), code)
 end
 return check
 )");
@@ -6201,9 +6288,27 @@ return check
         if (warning.code == LintWarning::Code_DiscardedValues)
             found.push_back(warning);
 
-    // only the assert whose second argument isn't a message
+    // only the assert whose second argument is known not to be a message
     REQUIRE_EQ(found.size(), 1);
-    CHECK_EQ(found[0].location.begin.line, 5);
+    CHECK_EQ(found[0].location.begin.line, 10);
+}
+
+// `string.find` is called for where a match starts, or whether there is one, so dropping its other values isn't reported
+TEST_CASE_FIXTURE(BuiltinsFixture, "DiscardedValuesSkipsStringFind")
+{
+    LintResult result = lint(R"(
+local function check(s: string, code: number)
+    assert(string.find(s, ","), code)
+    assert(s:find(","), "no comma")
+    local start = if #s > 0 then string.find(s, ",") else nil
+    local t = { s:find(","), 1 }
+    return start, t
+end
+return check
+)");
+
+    for (const LintWarning& warning : result.warnings)
+        CHECK_NE(warning.code, LintWarning::Code_DiscardedValues);
 }
 
 // Luwu: `and` and `or` give one value, so a call on the right of one keeps only its first where the last value of a list would

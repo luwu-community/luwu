@@ -2375,6 +2375,18 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         inst.regA64 = regs.allocReg(KindA64::w, index);
         RegisterA64 temp = tempDouble(OP_A(inst));
         build.fcvtzs(inst.regA64, temp);
+
+        // Luwu: NaN and values from 2^31 up convert to INT_MIN, as x64's cvttsd2si and the VM's luai_num2int give them.
+        // fcvtzs gives 0 for NaN and INT_MAX above the range, so a NaN buffer offset read offset 0 instead of failing its
+        // bounds check. Values below the range already saturate to INT_MIN.
+        RegisterA64 limitBits = regs.allocTemp(KindA64::x);
+        RegisterA64 limit = regs.allocTemp(KindA64::d);
+        RegisterA64 outOfRange = regs.allocTemp(KindA64::w);
+        build.movz(limitBits, 0x41e0, 48); // 2^31
+        build.fmov(limit, limitBits);
+        build.movz(outOfRange, 0x8000, 16); // INT_MIN
+        build.fcmp(temp, limit);
+        build.csel(inst.regA64, inst.regA64, outOfRange, ConditionA64::Minus); // ordered and below 2^31
         break;
     }
     case IrCmd::NUM_TO_INT64:
@@ -2390,6 +2402,16 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 temp = tempDouble(OP_A(inst));
         // note: we don't use fcvtzu for consistency with C++ code
         build.fcvtzs(castReg(KindA64::x, inst.regA64), temp);
+
+        // Luwu: values from 2^63 up convert to 0, as x64's cvttsd2si and the VM's luai_num2unsigned give them. fcvtzs
+        // saturates them to INT64_MAX, so buffer.writeu32 wrote 0xffffffff for 2^70. NaN already gives 0, and values
+        // below -2^63 saturate to INT64_MIN, whose low 32 bits are 0.
+        RegisterA64 limitBits = regs.allocTemp(KindA64::x);
+        RegisterA64 limit = regs.allocTemp(KindA64::d);
+        build.movz(limitBits, 0x43e0, 48); // 2^63
+        build.fmov(limit, limitBits);
+        build.fcmp(temp, limit);
+        build.csel(inst.regA64, inst.regA64, wzr, ConditionA64::Minus); // ordered and below 2^63
         break;
     }
     case IrCmd::FLOAT_TO_NUM:
@@ -3952,6 +3974,25 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         build.add(x1, rBase, uint16_t(vmRegOp(OP_A(inst)) * sizeof(TValue)));
         build.mov(w3, intOp(OP_C(inst)));
         build.ldr(x4, mem(rNativeContext, offsetof(NativeContext, callFallback)));
+        build.blr(x4);
+
+        emitUpdateBase(build);
+
+        // reentry with x0=closure (NULL implies C function; CALL_FALLBACK_YIELD will trigger exit)
+        build.cbnz(x0, helpers.continueCall);
+        break;
+    case IrCmd::TAILCALL:
+        regs.spill(index);
+        // argtop = (nparams == LUA_MULTRET) ? L->top : ra + 1 + nparams;
+        if (intOp(OP_B(inst)) == LUA_MULTRET)
+            build.ldr(x2, mem(rState, offsetof(lua_State, top)));
+        else
+            build.add(x2, rBase, uint16_t((vmRegOp(OP_A(inst)) + 1 + intOp(OP_B(inst))) * sizeof(TValue)));
+
+        // tailcallFallback(L, ra, argtop)
+        build.mov(x0, rState);
+        build.add(x1, rBase, uint16_t(vmRegOp(OP_A(inst)) * sizeof(TValue)));
+        build.ldr(x4, mem(rNativeContext, offsetof(NativeContext, tailcallFallback)));
         build.blr(x4);
 
         emitUpdateBase(build);

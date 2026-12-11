@@ -75,13 +75,19 @@ struct LocalConstantChange
     AstLocal* key = nullptr;
     Constant oldValue;
     bool wasAbsent = false;
+
+    // Luwu: set when the change is to Variable::constant instead of the local's value. Undoing a fold has to restore
+    // the flag too, or a local the fold marked constant gets no register when the same code compiles again.
+    DenseHashMap<AstLocal*, Variable>* variables = nullptr;
+    bool wasConstant = false;
 };
 
 using ExprConstantChangeLog = std::vector<ExprConstantChange>;
 using LocalConstantChangeLog = std::vector<LocalConstantChange>;
 
-void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, const ExprConstantChangeLog& changes);
-void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, const LocalConstantChangeLog& changes);
+// Undoes the changes logged after `offset` and drops them from the log, keeping an enclosing fold's changes
+void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, ExprConstantChangeLog& changes, size_t offset = 0);
+void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeLog& changes, size_t offset = 0);
 
 void foldConstants(
     DenseHashMap<AstExpr*, Constant>& constants,

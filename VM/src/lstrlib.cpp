@@ -1028,12 +1028,18 @@ static void addformattedinteger(lua_State* L, luaL_Strbuf* b, int arg, const cha
 
     // a precision is the smallest number of digits, and zero padding doesn't apply with one
     size_t precision = 0;
-    if (*p == '.')
+    bool hasPrecision = *p == '.';
+    if (hasPrecision)
     {
         zeroPad = false;
         for (p++; isdigit(uchar(*p)); p++)
             precision = precision * 10 + size_t(*p - '0');
     }
+
+    // like C, a zero gets no "0x" prefix, and a precision of zero writes no digits for it
+    bool isZero = length == 1 && digits[0] == '0';
+    if (isZero && hasPrecision && precision == 0)
+        length = 0;
 
     char sign[2] = {0, 0};
     if (negative)
@@ -1041,12 +1047,14 @@ static void addformattedinteger(lua_State* L, luaL_Strbuf* b, int arg, const cha
     else if (conversion == 'd' || conversion == 'i')
         sign[0] = positive;
 
+    // the octal prefix makes the first digit a zero, so a zero written as "0" doesn't need it
+    bool startsWithZero = precision > length || (length > 0 && digits[0] == '0');
     const char* prefix = "";
-    if (alternate && conversion == 'x')
+    if (alternate && conversion == 'x' && !isZero)
         prefix = "0x";
-    else if (alternate && conversion == 'X')
+    else if (alternate && conversion == 'X' && !isZero)
         prefix = "0X";
-    else if (alternate && conversion == 'o' && precision <= length)
+    else if (alternate && conversion == 'o' && !startsWithZero)
         prefix = "0";
 
     size_t zeros = precision > length ? precision - length : 0;
@@ -1242,7 +1250,7 @@ static int str_format(lua_State* L)
 }
 
 // Luwu String Extensions (rfcs/string-extensions.md): reads the optional count `split` and `replace` take. Returns
-// false for no limit: nil, or a count no string can reach, like `math.huge`.
+// false for no limit: nil, or a count no string can reach, like `math.huge`. A fractional count is an error.
 static bool optlimit(lua_State* L, int arg, double minimum, const char* belowMinimum, int* limit)
 {
     if (lua_isnoneornil(L, arg))
@@ -1250,6 +1258,7 @@ static bool optlimit(lua_State* L, int arg, double minimum, const char* belowMin
 
     double count = luaL_checknumber(L, arg);
     luaL_argcheck(L, count == count, arg, "can't be NaN");
+    luaL_argcheck(L, count == floor(count), arg, "must be a whole number");
     luaL_argcheck(L, count >= minimum, arg, belowMinimum);
 
     if (count >= double(INT_MAX))
@@ -1336,12 +1345,15 @@ static int str_split(lua_State* L)
         // exception.
         if (memcmp(iter, needle, needleLen) == 0)
         {
-            if (limited && spans.count + 1 == maxPieces)
+            if (limited && numMatches + 1 == maxPieces)
             {
                 stoppedEarly = true;
                 break;
             }
 
+            lua_pushinteger(L, ++numMatches);
+            lua_pushlstring(L, spanStart, iter - spanStart);
+            lua_settable(L, -3);
             addsplitspan(L, spans, spanStart, iter - spanStart);
 
             spanStart = iter + needleLen;
@@ -1351,6 +1363,12 @@ static int str_split(lua_State* L)
     }
 
     if (needleLen > 0 || stoppedEarly)
+    {
+        lua_pushinteger(L, ++numMatches);
+        lua_pushlstring(L, spanStart, end - spanStart);
+        lua_settable(L, -3);
+    }
+    if (needleLen > 0)
         addsplitspan(L, spans, spanStart, end - spanStart);
 
     lua_createstringarray(L, spans.starts, spans.lens, spans.count);
@@ -1460,6 +1478,12 @@ static int trimEdges(lua_State* L, bool fromStart, bool fromEnd)
     const char* s = luaL_checklstring(L, 1, &length);
     const char* begin = s;
     const char* end = s + length;
+
+    // trailing nils are absent strings, so `s:trim(nil)` trims whitespace like `s:trim()`
+    int top = lua_gettop(L);
+    while (top > 1 && lua_isnil(L, top))
+        top--;
+    lua_settop(L, top);
 
     if (fromStart)
     {

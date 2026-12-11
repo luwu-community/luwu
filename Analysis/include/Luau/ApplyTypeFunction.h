@@ -6,6 +6,7 @@
 #include "Luau/TxnLog.h"
 #include "Luau/TypeFwd.h"
 
+#include <functional>
 #include <mutex>
 
 namespace Luau
@@ -62,6 +63,23 @@ TypeId instantiateGenericNominal(
 // instantiation of it (`needs Base<T>`)
 TypeId traitTemplateOf(TypeId trait);
 
+// Luwu Traits (rfcs/classes/traits.md): the order forEachNeededTrait visits traits in
+enum class NeededTraitOrder
+{
+    BreadthFirst,
+    DepthFirst,
+};
+
+// Luwu Traits (rfcs/classes/traits.md): visits the traits `roots` need, directly or through other traits. Each trait is
+// visited once, by its template (`needs Base<T>` and `needs Base` are one trait), however the `needs` graph branches or
+// loops. `visit(listed, needing)` gets a trait as the trait `needing` lists it. It returns the trait whose `needs` to visit
+// next (the template or the instantiation `listed`), or nullptr to stop there.
+void forEachNeededTrait(
+    const std::vector<const ExternType*>& roots,
+    NeededTraitOrder order,
+    const std::function<const ExternType*(TypeId listed, const ExternType* needing)>& visit
+);
+
 // Luwu Traits (rfcs/classes/traits.md): the type arguments trait `needingTemplate`'s `needs` entry gives `needed`
 // (`needs Base<T>`), with `needingArguments` substituted for `needingTemplate`'s own generics. Empty `needingArguments`
 // leave them as written. nullopt when the entry gives no type arguments. The alias references that copied without
@@ -91,6 +109,21 @@ void resetNominalMembers(TypeId instantiation, TypeArena* arena, std::shared_ptr
 // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): what a read of member `name` of an instantiation has to wait for, while the template's
 // member is still being solved
 std::optional<TypeId> pendingNominalMember(const ExternType& instantiation, const Name& name);
+
+// Luwu Traits (rfcs/classes/traits.md): the substitution that gives an implementing class's copy of a trait member the
+// class `classTy` for `Self`: each generic it replaces (`params`) and the type in its place (`args`). For a field,
+// `fieldTemplate` is the type to substitute into. Empty when the member doesn't name `Self`.
+struct SelfSubstitution
+{
+    std::vector<TypeId> params;
+    std::vector<TypeId> args;
+    std::optional<TypeId> fieldTemplate;
+};
+// A function generic over `Self` has the class for that generic and for its `self`'s `Self & Trait`. `scoped` reads the
+// trait's scoped functions.
+SelfSubstitution selfFunctionSubstitution(const ExternType::TraitInfo& info, const Name& name, bool scoped, TypeId classTy);
+// A field naming `Self` has the class for the marker in its template
+SelfSubstitution selfFieldSubstitution(const ExternType::TraitInfo& info, const Name& name, TypeId classTy);
 
 // Luwu Traits (rfcs/classes/traits.md): removes from a freshly substituted function's generics the ones a substitution
 // replaced (a trait function generic over `Self`, given a class for it). `fn` must be the substitution's own copy.

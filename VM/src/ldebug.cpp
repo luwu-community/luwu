@@ -183,6 +183,11 @@ static Closure* auxgetinfo(lua_State* L, const char* what, lua_Debug* ar, Closur
             ar->name = ci ? getfuncname(ci_func(ci)) : getfuncname(f);
             break;
         }
+        case 't':
+        {
+            ar->istailcall = (ci && (ci->flags & LUA_CALLINFO_TAIL)) ? 1 : 0;
+            break;
+        }
         case 'f':
         {
             cl = f;
@@ -764,12 +769,22 @@ int luaG_replaceerrorrecord(lua_State* L, StkId slot)
 {
     LUAU_ASSERT(luaG_iserrorrecord(L, slot));
     ptrdiff_t saved = savestack(L, slot);
+    ptrdiff_t oldci = saveci(L, L->ci);
+    unsigned short oldnCcalls = L->nCcalls;
+    unsigned short oldbaseCcalls = L->baseCcalls;
     int status = luaD_rawrunprotectedrecorded(L, pusherrorrecord, NULL);
     luaG_clearerrorrecord(L->global);
 
     slot = restorestack(L, saved);
     if (status != LUA_OK)
     {
+        // A failed format leaves the thread in its frames above the slot, which the next push overwrites
+        luaF_close(L, slot + 1);
+        L->ci = restoreci(L, oldci);
+        L->base = L->ci->base;
+        L->nCcalls = oldnCcalls;
+        L->baseCcalls = oldbaseCcalls;
+
         // an error raised while formatting is an error in error handling, as in an `xpcall` handler
         status = status == LUA_ERRMEM ? LUA_ERRMEM : LUA_ERRERR;
         luaD_seterrorobj(L, status, slot);
@@ -1461,7 +1476,7 @@ static size_t appendtrace(lua_State* L, char* buf, size_t bufsize, int levels)
     size_t offset = 0;
 
     lua_Debug ar;
-    for (int level = 0; level < levels && lua_getinfo(L, level, "sln", &ar); ++level)
+    for (int level = 0; level < levels && lua_getinfo(L, level, "slnt", &ar); ++level)
     {
         if (ar.source)
             offset = append(buf, bufsize, offset, ar.short_src);
@@ -1481,6 +1496,9 @@ static size_t appendtrace(lua_State* L, char* buf, size_t bufsize, int levels)
         }
 
         offset = append(buf, bufsize, offset, "\n");
+
+        if (ar.istailcall)
+            offset = append(buf, sizeof(buf), offset, "(...tail calls...)\n");
 
         if (depth > limit1 + limit2 && level == limit1 - 1)
         {
