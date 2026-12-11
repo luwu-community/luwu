@@ -13,7 +13,7 @@ LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
-LUAU_FASTFLAG(LuwuBufferBatched)
+LUAU_FASTFLAG(DebugLuwuBufferBatched)
 LUAU_FASTFLAG(LuwuTableDiscard)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuBundles)
@@ -678,25 +678,6 @@ declare collections: {
     Vec: class<Vec>,
     VecDeque: class<VecDeque>,
 }
-
-declare extern type PrimitiveType with
-end
-
-declare types: {
-    read boolean: PrimitiveType,
-    read lightuserdata: PrimitiveType,
-    read number: PrimitiveType,
-    read vector: PrimitiveType,
-    read string: PrimitiveType,
-    read table: PrimitiveType,
-    read ["function"]: PrimitiveType,
-    read userdata: PrimitiveType,
-    read thread: PrimitiveType,
-    read buffer: PrimitiveType,
-    read ["class"]: PrimitiveType,
-    read option: PrimitiveType,
-    read result: PrimitiveType,
-}
 )BUILTIN_SRC";
 
 // Luwu try expressions: options and results, global classes the VM builds in C++ (lresultlib.cpp). These are their
@@ -1111,7 +1092,7 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     result += kBuiltinDefinitionBufferSrcCore;
     if (FFlag::LuwuBufferIsFrozen)
         result += kBuiltinDefinitionBufferSrcIsFrozen;
-    if (FFlag::LuwuBufferBatched)
+    if (FFlag::DebugLuwuBufferBatched)
         result += kBuiltinDefinitionBufferSrcBatched;
     if (FFlag::DebugLuwuBufferComparison)
         result += kBuiltinDefinitionBufferSrcComparison;
@@ -1140,9 +1121,31 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
 
     // Luwu class reflection (rfcs/classes): `Member` holds an `Option`, so it and the class library come after it
     if (classes && classReflectionEnabled() && !classLibraryModule)
-        result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + kBuiltinDefinitionClassTraitsEnd;
+    {
+        result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc;
+        if (luauClassCompat())
+            result += kBuiltinDefinitionClassSrcClassof;
+        result += kBuiltinDefinitionClassTraitsEnd;
+    }
 
     return result;
+}
+
+std::string getTypesLibraryDefinitionSource()
+{
+    std::string result;
+    std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
+    if (FFlag::DebugLuwuRuntimeAnalysis)
+    {
+        result += kBuiltinDefinitionRuntimeAnalysisSrc;
+        addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
+    }
+
+    // Luwu try expressions: the collections library adds the types of containers of options and of results
+    if (FFlag::LuwuClasses && FFlag::DebugLuwuBuiltinClasses && FFlag::DebugLuwuTryExpressions)
+        addDeclaredFields(runtimeTypes, "    read option: PrimitiveType,\n    read result: PrimitiveType,\n");
+
+    return result + runtimeTypes;
 }
 
 // Luwu Serialization (rfcs/serialization.md): the `serialization` library (Serialization/src/Serialization.cpp). Its traits
@@ -1337,69 +1340,6 @@ bool serializationLibraryEnabled(SolverMode solver)
 bool classReflectionEnabled()
 {
     return FFlag::LuwuTraits && FFlag::DebugLuwuBundles && resultLibraryEnabled();
-std::string getTypesLibraryDefinitionSource()
-{
-    std::string result;
-    std::string runtimeTypes = kBuiltinDefinitionRuntimeTypesSrc;
-    if (FFlag::DebugLuwuRuntimeAnalysis)
-    {
-        result += kBuiltinDefinitionRuntimeAnalysisSrc;
-        addDeclaredFields(runtimeTypes, kBuiltinDefinitionRuntimeAnalysisFields);
-    }
-    return result + runtimeTypes;
-}
-
-// TODO: split into separate tagged unions when the new solver can appropriately handle that.
-static constexpr const char* kBuiltinDefinitionTypeMethodSrc = R"BUILTIN_SRC(
-
-export type type = {
-    tag: "nil" | "unknown" | "never" | "any" | "boolean" | "number" | "integer" | "string" | "buffer" | "thread" |
-         "singleton" | "negation" | "union" | "intersection" | "table" | "function" | "extern" | "generic",
-
-    is: (self: type, arg: string) -> boolean,
-    issubtypeof: (self: type, arg: type) -> boolean,
-
-    -- for singleton type
-    value: (self: type) -> (string | boolean | nil),
-
-    -- for negation type
-    inner: (self: type) -> type,
-
-    -- for union and intersection types
-    components: (self: type) -> {type},
-
-    -- for table type
-    setproperty: (self: type, key: type, value: type?) -> (),
-    setreadproperty: (self: type, key: type, value: type?) -> (),
-    setwriteproperty: (self: type, key: type, value: type?) -> (),
-    readproperty: (self: type, key: type) -> type?,
-    writeproperty: (self: type, key: type) -> type?,
-    properties: (self: type) -> { [type]: { read: type?, write: type? } },
-    setindexer: (self: type, index: type, result: type) -> (),
-    setreadindexer: (self: type, index: type, result: type) -> (),
-    setwriteindexer: (self: type, index: type, result: type) -> (),
-    indexer: (self: type) -> { index: type, readresult: type, writeresult: type }?,
-    readindexer: (self: type) -> { index: type, result: type }?,
-    writeindexer: (self: type) -> { index: type, result: type }?,
-    setmetatable: (self: type, arg: type) -> (),
-    metatable: (self: type) -> type?,
-
-    -- for function type
-    setparameters: (self: type, head: {type}?, tail: type?) -> (),
-    parameters: (self: type) -> { head: {type}?, tail: type? },
-    setreturns: (self: type, head: {type}?, tail: type? ) -> (),
-    returns: (self: type) -> { head: {type}?, tail: type? },
-    setgenerics: (self: type, {type}?) -> (),
-    generics: (self: type) -> {type},
-
-    -- for class type
-    -- 'properties', 'metatable', 'indexer', 'readindexer' and 'writeindexer' are shared with table type
-    readparent: (self: type) -> type?,
-    writeparent: (self: type) -> type?,
-
-    -- for generic type
-    name: (self: type) -> string?,
-    ispack: (self: type) -> boolean,
 }
 
 bool resultLibraryEnabled()
@@ -1587,6 +1527,13 @@ std::vector<const char*> disabledBuiltinFlags(std::string_view name)
         appendOff(off, kBundleGate);
     else if (name == "integer")
         appendOff(off, kIntegerGate);
+    else if (name == "collections.Text")
+    {
+        // Luwu Text: `Text` is built on the `u8` integers and Unicode text
+        appendOff(off, kCollectionsGate);
+        appendOff(off, kIntegerGate);
+        appendOff(off, {&FFlag::DebugLuwuUnicodeText});
+    }
     return off;
 }
 
@@ -1619,8 +1566,62 @@ std::string getClassDefinitionSource()
     else
         source += classTraitsEntries();
 
+    if (luauClassCompat())
+        source += kBuiltinDefinitionClassSrcClassof;
     return source + "    Opaque: trait<Opaque>,\n" + kBuiltinDefinitionClassTraitsEnd;
 }
+
+// Luwu Text: `collections.Text`, mutable UTF-8 text whose positions count grapheme clusters
+static const char* const kBuiltinDefinitionTextSrc = R"BUILTIN_SRC(
+class type Text
+    public function __init(self, ...: string | Text | number)
+    public function push(self, ...: string | Text | number): Text
+    public function insert(self, position: number, ...: string | Text | number): Text
+    public function remove(self, first: number, last: number?): string
+    public function replace(self, old: string | Text, new: string | Text, max: number?): number
+    public function clear(self): Text
+    public function shrink(self): Text
+    public function len(self): number
+    public function sub(self, first: number?, last: number?): Text
+    public function at(self, position: number): string
+    public function codepoint(self, first: number?, last: number?): ...number
+    public function find(self, needle: string | Text, init: number?): (number?, number?)
+    public function contains(self, needle: string | Text): boolean
+    public function startswith(self, prefix: string | Text): boolean
+    public function endswith(self, suffix: string | Text): boolean
+    public function equals(self, other: string | Text): boolean
+    public function split(self, separator: (string | Text)?): {Text}
+    public function uppercase(self, locale: string?): Text
+    public function lowercase(self, locale: string?): Text
+    public function casefold(self, locale: string?): string
+    public function normalize(self, form: ("nfc" | "nfd" | "nfkc" | "nfkd")?): Text
+    public function reverse(self): Text
+    public function graphemes(self): () -> (number?, string)
+    public function words(self, first: number?, last: number?, mode: ("uax29" | "name" | "ascii")?): () -> (number?, Text)
+    public function bytes(self): Vec<integer<"u8">>
+    public function clone(self): Text
+    public function pop(self): string?
+    public function front(self): string?
+    public function back(self): string?
+    public function get(self, position: number): string?
+    public function set(self, position: number, value: string | Text | number): Text
+    public function splice(self, value: string | Text | number, first: number, last: number?): Text
+    public function drain(self, first: number?, last: number?): Text
+    public function count(self, needle: string | Text, first: number?, last: number?): number
+    public function extend(self, ...: string | Text | number): Text
+    public function buffer(self, first: number?, last: number?): buffer
+    public function unpack(self, first: number?, last: number?): ...string
+    public function tostring(self): string
+    public function __len(self): number
+    public function __iter(self): ((Text, number?) -> (number?, string), Text, nil)
+    public function __tostring(self): string
+    public function __concat(self, other: string | Text | number): Text
+    public function __rconcat(self, other: string | Text | number): Text
+    public static function from(bytes: string | buffer | Vec<integer<"u8">>): Text
+    public static function presized(bytes: number): Text
+end
+
+)BUILTIN_SRC";
 
 std::string getCollectionsDefinitionSource()
 {
@@ -1677,6 +1678,16 @@ std::string getCollectionsDefinitionSource()
             }
         }
     }
+
+    // Luwu Text needs `u8` integers for its bytes and the Unicode text functions for its case and grapheme methods
+    if (integerLibraryEnabled() && FFlag::DebugLuwuUnicodeText)
+    {
+        const std::string library = "declare collections: {\n";
+        size_t at = source.find(library);
+        LUAU_ASSERT(at != std::string::npos);
+        source.insert(at + library.size(), "    Text: class<Text>,\n");
+        source.insert(at, kBuiltinDefinitionTextSrc);
+    }
     return source;
 }
 
@@ -1689,10 +1700,7 @@ std::string getTypeFunctionDefinitionSource()
 {
     std::string common = R"(
     is: (self: type, tag: Tag) -> boolean,
-)";
-    if (FFlag::LuauUdtfTypeIsSubtypeOf)
-        common += "    issubtypeof: (self: type, arg: type) -> boolean,\n";
-    common += R"(
+    issubtypeof: (self: type, arg: type) -> boolean,
     metadata: (self: type) -> Metadata,
     setmetadata: (self: type, metadata: Metadata?) -> (),
 )";
@@ -1855,6 +1863,7 @@ declare types: {
     negationof: @checked (arg: type) -> Negation,
     unionof: @checked (...type) -> type,
     intersectionof: @checked (...type) -> type,
+    raises: @checked (fn: type) -> type,
     newtable: @checked (
         props: { read [any]: type } | { read [any]: { read read: type?, read write: type? } }?,
         indexer: { read index: type, read readresult: type, read writeresult: type }?,

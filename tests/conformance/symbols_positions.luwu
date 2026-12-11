@@ -1,0 +1,54 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+-- Luwu Symbols (rfcs/symbols.md): `.0` and positions on symbols
+print("testing symbol positions")
+
+symbol Wins(count: number) end
+symbol Losses(count: number) end
+symbol Continue
+
+symbol Meters(value: number)
+    function double(self): Meters
+        return Meters(self.value * 2)
+    end
+end
+
+symbol Secret private (
+    private code: number
+)
+    public static function make(code: number): Secret
+        return Secret(code)
+    end
+
+    public function peek(self): number
+        return self.0
+    end
+end
+
+-- `.0` reads the field, as does the first position
+const w = Wins(40)
+assert(w.0 == 40)
+assert(w.1 == 40)
+assert(Meters(3):double().0 == 6)
+
+-- a private field's `.0` is only readable inside its class
+const secret = Secret.make(7)
+assert(secret:peek() == 7)
+assert(not pcall(function()
+    return secret.0
+end))
+
+-- a bodyless symbol has no positions, and a symbol class's value has one
+assert(not pcall(function()
+    return Continue.0
+end))
+assert(not pcall(function()
+    return w.2
+end))
+
+-- `.0` on anything else raises
+assert(not pcall(function()
+    local t: any = { 1 }
+    return t.0
+end))
+
+return "OK"
