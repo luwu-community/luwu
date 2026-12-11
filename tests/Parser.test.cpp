@@ -887,6 +887,19 @@ TEST_CASE_FIXTURE(Fixture, "parse_numbers_decimal")
     }
 }
 
+TEST_CASE_FIXTURE(Fixture, "parse_numbers_rounding_up_to_two_to_the_64_are_imprecise")
+{
+    AstStat* stat = parse("return 0xfffffffffffff800, 0xfffffffffffffc00, 0xffffffffffffffff, 0b1111111111111111111111111111111111111111111111111111111111111111");
+    REQUIRE(stat != nullptr);
+
+    AstStatReturn* str = stat->as<AstStatBlock>()->body.data[0]->as<AstStatReturn>();
+    REQUIRE(str->list.size == 4);
+    CHECK(str->list.data[0]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Ok);
+    CHECK(str->list.data[1]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+    CHECK(str->list.data[2]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+    CHECK(str->list.data[3]->as<AstExprConstantNumber>()->parseResult == ConstantNumberParseResult::Imprecise);
+}
+
 TEST_CASE_FIXTURE(Fixture, "parse_numbers_hexadecimal")
 {
     AstStat* stat = parse("return 0xab, 0xAB05, 0xff_ff, 0xffffffffffffffff");
@@ -6821,6 +6834,10 @@ TEST_CASE_FIXTURE(Fixture, "static_members_may_share_an_object_fields_name")
     AstStatClass* counter = block->body.data[0]->as<AstStatClass>();
     REQUIRE(counter);
     CHECK_EQ(counter->members.size, 4);
+
+    // `own` is a class-only placement, like `static` and `inherit(own)`
+    CHECK_EQ(parse("class C own count = 0 count = 5 end")->body.size, 1);
+    CHECK_EQ(parse("class C count = 5 inherit(own) count = 0 end")->body.size, 1);
 
     // objects would read both of these
     const std::string sharesWithField = "Duplicate class member 'count': only a 'static' member can share a name with an object field";

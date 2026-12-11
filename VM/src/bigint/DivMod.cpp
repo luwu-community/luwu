@@ -14,7 +14,7 @@ namespace BigInt {
 //
 // NOTE: `q` will be automatically cleared to zero and normalized internally, so callers
 // do not need to pre-clear the quotient buffer before calling this function.
-void DivModAbs(RWDigits* q, RWDigits* rem, Digits n, Digits d, RWDigits shift_d) {
+void DivModAbs(RWDigits* q, RWDigits* rem, Digits n, Digits d, RWDigits shift_d, Interrupter& interrupter) {
     if (d.len == 0) {
         // Handled by caller (luaG_runerror)
         return;
@@ -73,6 +73,7 @@ void DivModAbs(RWDigits* q, RWDigits* rem, Digits n, Digits d, RWDigits shift_d)
             }
         }
         normalize(shift_d);
+        interrupter.spend(word_shift + d.len + rem->len);
         if (shift_d.len == 0) continue;
         
         // If our shifted denominator is less than or equal to the current remainder,

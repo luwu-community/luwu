@@ -5,6 +5,7 @@
 #include "lapi.h"
 #include "linteger.h"
 #include "lstring.h"
+#include "lnumutils.h"
 
 #include <ctype.h>
 #include <string.h>
@@ -1011,12 +1012,18 @@ static void addformattedinteger(lua_State* L, luaL_Strbuf* b, int arg, const cha
 
     // a precision is the smallest number of digits, and zero padding doesn't apply with one
     size_t precision = 0;
-    if (*p == '.')
+    bool hasPrecision = *p == '.';
+    if (hasPrecision)
     {
         zeroPad = false;
         for (p++; isdigit(uchar(*p)); p++)
             precision = precision * 10 + size_t(*p - '0');
     }
+
+    // like C, a zero gets no "0x" prefix, and a precision of zero writes no digits for it
+    bool isZero = length == 1 && digits[0] == '0';
+    if (isZero && hasPrecision && precision == 0)
+        length = 0;
 
     char sign[2] = {0, 0};
     if (negative)
@@ -1024,12 +1031,14 @@ static void addformattedinteger(lua_State* L, luaL_Strbuf* b, int arg, const cha
     else if (conversion == 'd' || conversion == 'i')
         sign[0] = positive;
 
+    // the octal prefix makes the first digit a zero, so a zero written as "0" doesn't need it
+    bool startsWithZero = precision > length || (length > 0 && digits[0] == '0');
     const char* prefix = "";
-    if (alternate && conversion == 'x')
+    if (alternate && conversion == 'x' && !isZero)
         prefix = "0x";
-    else if (alternate && conversion == 'X')
+    else if (alternate && conversion == 'X' && !isZero)
         prefix = "0X";
-    else if (alternate && conversion == 'o' && precision <= length)
+    else if (alternate && conversion == 'o' && !startsWithZero)
         prefix = "0";
 
     size_t zeros = precision > length ? precision - length : 0;
@@ -1127,14 +1136,14 @@ static int str_format(lua_State* L)
             {
             case 'c':
             {
-                int count = snprintf(buff, sizeof(buff), form, (int)luaL_checknumber(L, arg));
+                int count = snprintf(buff, sizeof(buff), form, luaL_checkinteger(L, arg));
                 luaL_addlstring(&b, buff, count);
                 continue; // skip the 'luaL_addlstring' at the end
             }
             case 'd':
             case 'i':
             {
-                long long value = lua_isinteger64(L, arg) ? luaL_checkinteger64(L, arg) : (int64_t)luaL_checknumber(L, arg);
+                long long value = lua_isinteger64(L, arg) ? luaL_checkinteger64(L, arg) : luai_num2int64(luaL_checknumber(L, arg));
                 addInt64Format(form, formatIndicator, formatItemSize);
                 snprintf(buff, sizeof(buff), form, value);
                 break;
@@ -1151,8 +1160,7 @@ static int str_format(lua_State* L)
                 }
                 else
                 {
-                    double argValue = luaL_checknumber(L, arg);
-                    v = (argValue < 0) ? (unsigned long long)(long long)argValue : (unsigned long long)argValue;
+                    v = luai_num2uint64(luaL_checknumber(L, arg));
                 }
                 addInt64Format(form, formatIndicator, formatItemSize);
                 snprintf(buff, sizeof(buff), form, v);
@@ -1554,7 +1562,7 @@ static int str_pack(lua_State* L)
         {
         case Kint:
         { // signed integers
-            long long n = (long long)luaL_checknumber(L, arg);
+            long long n = luai_num2int64(luaL_checknumber(L, arg));
             if (size < SZINT)
             { // need overflow check?
                 long long lim = (long long)1 << ((size * NB) - 1);
@@ -1565,10 +1573,10 @@ static int str_pack(lua_State* L)
         }
         case Kuint:
         { // unsigned integers
-            long long n = (long long)luaL_checknumber(L, arg);
+            unsigned long long n = luai_num2uint64(luaL_checknumber(L, arg));
             if (size < SZINT) // need overflow check?
-                luaL_argcheck(L, (unsigned long long)n < ((unsigned long long)1 << (size * NB)), arg, "unsigned overflow");
-            packint(&b, (unsigned long long)n, h.islittle, size, 0);
+                luaL_argcheck(L, n < ((unsigned long long)1 << (size * NB)), arg, "unsigned overflow");
+            packint(&b, n, h.islittle, size, 0);
             break;
         }
         case Kfloat:

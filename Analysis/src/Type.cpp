@@ -1043,6 +1043,26 @@ const ExternType::Props& ExternType::props() const
     return memberStorage;
 }
 
+ExternType::TraitInfo::ExpectedOf ExternType::TraitInfo::expectedOf(const Name& name) const
+{
+    auto target = expectTargets.find(name);
+    bool byClass = target != expectTargets.end() && target->second == Provider::Class;
+    bool byTrait = target != expectTargets.end() && target->second == Provider::Trait;
+
+    if (!traitOnly.count(name))
+    {
+        if (byClass)
+            return ExpectedOf::Class;
+        return byTrait ? ExpectedOf::Trait : ExpectedOf::ClassOrTrait;
+    }
+
+    if (forTraitsExpectations.count(name))
+        return ExpectedOf::ForTraits;
+    if (byClass)
+        return ExpectedOf::OwnOfClass;
+    return byTrait ? ExpectedOf::OwnOfTrait : ExpectedOf::OwnOfClassOrTrait;
+}
+
 const char* nominalValueKind(const ExternType& etv)
 {
     // A class or trait value links to its object type with `Obj`; an object links back to its class with `Klass`

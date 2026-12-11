@@ -199,6 +199,11 @@ static LuaNode* mainposition(const LuaTable* t, const TValue* key)
 */
 static int arrayindex(double key)
 {
+    // NaN and anything outside int's range can't be an array index, and converting it with luai_num2int is
+    // undefined behavior
+    if (!(key >= -2147483648.0 && key < 2147483648.0))
+        return -1;
+
     int i;
     luai_num2int(i, key);
 
@@ -411,11 +416,17 @@ static TValue* arrayornewkey(lua_State* L, LuaTable* t, const TValue* key)
 {
     if (ttisnumber(key))
     {
-        int k;
         double n = nvalue(key);
-        luai_num2int(k, n);
-        if (luai_numeq(cast_num(k), n) && unsigned(k) - 1 < unsigned(t->sizearray))
-            return &t->array[k - 1];
+
+        // NaN and anything outside int's range can't be an array index, and converting it with luai_num2int is
+        // undefined behavior
+        if (n >= -2147483648.0 && n < 2147483648.0)
+        {
+            int k;
+            luai_num2int(k, n);
+            if (luai_numeq(cast_num(k), n) && unsigned(k) - 1 < unsigned(t->sizearray))
+                return &t->array[k - 1];
+        }
     }
 
     return newkey(L, t, key);
@@ -425,37 +436,105 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
 {
     if (nasize > MAXSIZE || nhsize > MAXSIZE)
         luaG_runerror(L, "table overflow");
-    int oldasize = t->sizearray;
-    int oldhsize = t->lsizenode;
-    LuaNode* nold = t->node; // save old hash ...
-    if (nasize > oldasize)   // array part must grow?
-        setarrayvector(L, t, nasize);
-    // create new hash part with appropriate size
-    setnodevector(L, t, nhsize);
-    // used for the migration check at the end
-    LuaNode* nnew = t->node;
-    if (nasize < oldasize)
-    { // array part must shrink?
-        t->sizearray = nasize;
-        // re-insert elements from vanishing slice
-        for (int i = nasize; i < oldasize; i++)
+
+    // check for node size bit mask overflow and round up requested hash size
+    int lsizenode = 0;
+
+    LUAU_ASSERT(nhsize >= 0);
+    if (nhsize != 0)
+    {
+        lsizenode = ceillog2(nhsize);
+        if (lsizenode > MAXBITS)
+            luaG_runerror(L, "table overflow");
+
+        nhsize = twoto(lsizenode);
+    }
+
+    // Upstream 0.740 (LuauTableRobustOom): both parts are allocated before the table changes, so running out of memory
+    // leaves the table as it was
+    int oldsizearray = t->sizearray;
+    int oldsizenode = twoto(t->lsizenode);
+    TValue* oldarray = t->array;
+    LuaNode* oldnode = t->node;
+
+    TValue* newarray = t->array;
+
+    if (nasize != oldsizearray)
+    {
+        newarray = luaM_newarray(L, nasize, TValue, t->memcat);
+
+        if (nasize < oldsizearray)
         {
-            if (!ttisnil(&t->array[i]))
+            // copy elements from remaining slice
+            if (nasize != 0)
+                memcpy(newarray, oldarray, nasize * sizeof(TValue));
+        }
+        else
+        {
+            // copy old elements
+            if (oldsizearray != 0)
+                memcpy(newarray, oldarray, oldsizearray * sizeof(TValue));
+
+            // clear new elements
+            for (int i = oldsizearray; i < nasize; i++)
+                setnilvalue(&newarray[i]);
+        }
+    }
+
+    LuaNode* newnode = cast_to(LuaNode*, dummynode);
+
+    if (nhsize != 0)
+    {
+        // if we allocated a new array part, we have to be careful to with hash part allocation failure
+        if (oldarray != newarray)
+        {
+            newnode = luaM_trynewarray(L, nhsize, LuaNode, t->memcat);
+
+            if (newnode == nullptr)
             {
-                TValue ok;
-                setnvalue(&ok, cast_num(i + 1));
-                setobjt2t(L, newkey(L, t, &ok), &t->array[i]);
+                luaM_freearray(L, newarray, nasize, TValue, t->memcat);
+                luaD_throw(L, LUA_ERRMEM);
             }
         }
-        // shrink array
-        luaM_reallocarray(L, t->array, oldasize, nasize, TValue, t->memcat);
+        else
+        {
+            newnode = luaM_newarray(L, nhsize, LuaNode, t->memcat);
+        }
+
+        for (int i = 0; i < nhsize; i++)
+        {
+            LuaNode* n = &newnode[i];
+            gnext(n) = 0;
+            setnilvalue(gkey(n));
+            setnilvalue(gval(n));
+        }
     }
-    // used for the migration check at the end
-    TValue* anew = t->array;
-    // re-insert elements from hash part
-    for (int i = twoto(oldhsize) - 1; i >= 0; i--)
+
+    // update table structure now that both allocations succeeded
+    t->array = newarray;
+    t->sizearray = nasize;
+
+    t->node = newnode;
+    t->lsizenode = cast_byte(lsizenode);
+    t->nodemask8 = cast_byte((1 << lsizenode) - 1);
+    t->lastfree = nhsize; // all positions are free
+
+    // re-insert elements from vanishing array slice
+    for (int i = nasize; i < oldsizearray; i++)
     {
-        LuaNode* old = nold + i;
+        if (!ttisnil(&oldarray[i]))
+        {
+            TValue ok;
+            setnvalue(&ok, cast_num(i + 1));
+            // integer number keys from a shrinking slice cannot get into the new array part
+            setobjt2t(L, newkey(L, t, &ok), &oldarray[i]);
+        }
+    }
+
+    // re-insert elements from hash part
+    for (int i = oldsizenode - 1; i >= 0; i--)
+    {
+        LuaNode* old = oldnode + i;
         if (!ttisnil(gval(old)))
         {
             TValue ok;
@@ -465,11 +544,16 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
     }
 
     // make sure we haven't recursively rehashed during element migration
-    LUAU_ASSERT(nnew == t->node);
-    LUAU_ASSERT(anew == t->array);
+    LUAU_ASSERT(newnode == t->node);
+    LUAU_ASSERT(newarray == t->array);
 
-    if (nold != dummynode)
-        luaM_freearray(L, nold, twoto(oldhsize), LuaNode, t->memcat); // free old array
+    // free old array
+    if (nasize != oldsizearray)
+        luaM_freearray(L, oldarray, oldsizearray, TValue, t->memcat);
+
+    // free old node
+    if (oldnode != dummynode)
+        luaM_freearray(L, oldnode, oldsizenode, LuaNode, t->memcat);
 }
 
 static int adjustasize(LuaTable* t, int size, const TValue* ek)
@@ -484,6 +568,11 @@ static int adjustasize(LuaTable* t, int size, const TValue* ek)
 
 void luaH_resizearray(lua_State* L, LuaTable* t, int nasize)
 {
+    // Luwu: from upstream's LuauTableArrayAdjustCheck (0.739). An array past MAXSIZE overflows the size computations below, as
+    // `table.move({}, 1, maxinteger, 1)` asked for.
+    if (nasize > MAXSIZE)
+        luaG_runerror(L, "table overflow");
+
     int nsize = (t->node == dummynode) ? 0 : sizenode(t);
     int asize = adjustasize(t, nasize, NULL);
     resize(L, t, asize, nsize);
@@ -720,12 +809,17 @@ const TValue* luaH_get(LuaTable* t, const TValue* key)
         return luaH_getstr(t, tsvalue(key));
     case LUA_TNUMBER:
     {
-        int k;
         double n = nvalue(key);
-        luai_num2int(k, n);
-        if (luai_numeq(cast_num(k), nvalue(key))) // index is int?
-            return luaH_getnum(t, k);             // use specialized version
-        LUAU_FALLTHROUGH;                         // else go through
+        // NaN and anything outside int's range can't be an array index, and converting it with luai_num2int is
+        // undefined behavior
+        if (n >= -2147483648.0 && n < 2147483648.0)
+        {
+            int k;
+            luai_num2int(k, n);
+            if (luai_numeq(cast_num(k), nvalue(key))) // index is int?
+                return luaH_getnum(t, k);             // use specialized version
+        }
+        LUAU_FALLTHROUGH; // else go through
     }
     default:
     {

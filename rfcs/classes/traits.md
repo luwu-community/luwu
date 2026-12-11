@@ -326,6 +326,29 @@ class Karmelita implements Boss("Karmelita", Hp(12_000))
 end
 ```
 
+A trait listed in an `implements` list is resolved once, during the implementing class's initialization. Primary constructor parameters are
+evaluated on every object construction and can be forwarded to trait constructor parameters. This means a class implementing
+`shapes.Rectangle` can pass a parameter named `shapes` to `Rectangle`'s trait parameters:
+
+```luwu
+-- shapes.luwu
+export trait Rectangle(width: number, height: number)
+    function area(self): number
+        return self.width * self.height
+    end
+end
+```
+
+```luwu
+-- main.luwu
+local shapes = require("./shapes")
+
+class Row(shapes: number) implements shapes.Rectangle(shapes, 1)
+end
+
+print(Row(4):area()) --> 4
+```
+
 A trait that `needs` another trait is allowed to override any non-`final` fields and functions of the trait it `needs`.
 This allows for specialization.
 

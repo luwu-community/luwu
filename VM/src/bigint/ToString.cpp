@@ -10,7 +10,7 @@ constexpr uint64_t kMaxPowerOf10 = 10000000000000000000ULL;
 // Computes ToString on a set of SignedDigits d
 //
 // See README.md for an explanation of this algorithm
-void ToString(SignedDigits d, ToStringContext ctx) {
+void ToString(SignedDigits d, ToStringContext ctx, Interrupter& interrupter) {
     if (d.digits.len == 0) {
         ctx.appendString(ctx.userContext, "0", 1);
         return;
@@ -66,7 +66,7 @@ void ToString(SignedDigits d, ToStringContext ctx) {
         remainder.len = current.len;
         for (uint32_t i = 0; i < current.len; i++) remainder.ptr[i] = current.ptr[i];
         
-        DivModAbs(&quotient, &remainder, current, chunk, shift_d);
+        DivModAbs(&quotient, &remainder, current, chunk, shift_d, interrupter);
         uint64_t rem_val = remainder.len > 0 ? remainder[0] : 0;
         
         current.len = quotient.len;

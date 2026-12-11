@@ -13456,6 +13456,50 @@ RETURN R0 1
 )");
 }
 
+// A mode's type is an integer in the type info, so native code's entry guard checks for an integer
+TEST_CASE("IntegerModeTypesAreIntegers")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, true};
+
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+function bytes(a: u8, b: i32, c: u64)
+end
+
+function dynamic(a: int, b: integer.i16, c: integer.dynamic)
+end
+
+do
+    type u8 = number
+
+    function aliased(a: u8)
+    end
+end
+)"),
+        R"(
+0: function(integer, integer, integer)
+1: function(integer, integer, integer)
+2: function(number)
+)"
+    );
+}
+
+// Without integers, `u8` is an ordinary type name
+TEST_CASE("IntegerModeTypesNeedIntegers")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, false};
+
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+function bytes(a: u8, b: integer.i32)
+end
+)"),
+        R"(
+0: function(userdata, any)
+)"
+    );
+}
+
 // A bit method on a proven integer returns one value, so the call around it is a fastcall too. `y` isn't proven.
 TEST_CASE("IntegerProofNestsBitMethods")
 {
@@ -14668,6 +14712,36 @@ RETURN R7 1
     std::string asserted = compileFunction("local r = try f() assert(class.isinstance(r, Ok)) return r.value", 0, 2);
     CHECK(asserted.find("WRAPRESULT R0 OK") == std::string::npos);
     CHECK(asserted.find("JUMPXISA") == std::string::npos);
+}
+
+TEST_CASE("ConstantFoldVectorCompare")
+{
+    CHECK_EQ("\n" + compileFunction("local a, b = vector.create(1, 2, 3), vector.create(1, 2, 4); return a == a, a ~= b", 0, 2), R"(
+LOADB R0 1
+LOADB R1 1
+RETURN R0 2
+)");
+
+    CHECK_EQ("\n" + compileFunction("local a, b = vector.create(1, 2, 3, 4), vector.create(1, 2, 4, 8); return a == a, a ~= b", 0, 2), R"(
+LOADB R0 1
+LOADB R1 1
+RETURN R0 2
+)");
+
+    // vectors that only differ in W can't be compared at compile time as W is not visible with LUA_VECTOR_SIZE == 3
+    CHECK_EQ("\n" + compileFunction("local a, b = vector.create(1, 2, 3), vector.create(1, 2, 3, 9); return a == b, a ~= b", 0, 2), R"(
+LOADK R1 K0 [1, 2, 3]
+LOADK R2 K1 [1, 2, 3, 9]
+JUMPIFEQ R1 R2 L0
+LOADB R0 0 +1
+L0: LOADB R0 1
+L1: LOADK R2 K0 [1, 2, 3]
+LOADK R3 K1 [1, 2, 3, 9]
+JUMPIFNOTEQ R2 R3 L2
+LOADB R1 0 +1
+L2: LOADB R1 1
+L3: RETURN R0 2
+)");
 }
 
 TEST_SUITE_END();

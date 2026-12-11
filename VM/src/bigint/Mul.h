@@ -5,7 +5,7 @@
 namespace Luau {
 namespace BigInt {
 
-void MulAbs(RWDigits& res, Digits a, Digits b);
+void MulAbs(RWDigits& res, Digits a, Digits b, Interrupter& interrupter);
 
 } // namespace BigInt
 } // namespace Luau

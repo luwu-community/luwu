@@ -43,6 +43,8 @@ ParseResult FromString(const char* str, FromStringContext ctx) {
     RWDigits temp_res(scratch + 2, 0, max_limbs);
     
     RWDigits accum = ctx.allocResult(ctx.userContext, max_limbs);
+    // only the bytecode loader parses bigints, and it doesn't call the interrupt callback
+    Interrupter never(nullptr);
     accum.len = 0;
     
     size_t pos = 0;
@@ -65,7 +67,7 @@ ParseResult FromString(const char* str, FromStringContext ctx) {
                 temp_res.ptr[i] = 0;
             }
             
-            MulAbs(temp_res, accum, multiplier);
+            MulAbs(temp_res, accum, multiplier, never);
             
             chunk[0] = chunk_val;
             chunk.len = (chunk_val > 0) ? 1 : 0;

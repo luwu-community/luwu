@@ -10,7 +10,7 @@ namespace BigInt {
 // For every limb in `a`, we multiply it against every limb in `b`, keeping track of a 64-bit carry.
 //
 // Assumes `res` has been zero-initialized to a capacity of at least (a.len + b.len).
-void MulAbs(RWDigits& res, Digits a, Digits b) {
+void MulAbs(RWDigits& res, Digits a, Digits b, Interrupter& interrupter) {
     if (a.len == 0 || b.len == 0) {
         res.len = 0;
         return;
@@ -47,6 +47,7 @@ void MulAbs(RWDigits& res, Digits a, Digits b) {
         // has reached `i + b.len` yet, it is guaranteed to be 0. Thus, adding the carry
         // cannot overflow, and we avoid needing a ripple loop entirely.
         res[i + b.len] = carry;
+        interrupter.spend(b.len);
     }
     res.len = a.len + b.len;
     normalize(res);
