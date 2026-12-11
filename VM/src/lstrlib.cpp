@@ -1011,12 +1011,18 @@ static void addformattedinteger(lua_State* L, luaL_Strbuf* b, int arg, const cha
 
     // a precision is the smallest number of digits, and zero padding doesn't apply with one
     size_t precision = 0;
-    if (*p == '.')
+    bool hasPrecision = *p == '.';
+    if (hasPrecision)
     {
         zeroPad = false;
         for (p++; isdigit(uchar(*p)); p++)
             precision = precision * 10 + size_t(*p - '0');
     }
+
+    // like C, a zero gets no "0x" prefix, and a precision of zero writes no digits for it
+    bool isZero = length == 1 && digits[0] == '0';
+    if (isZero && hasPrecision && precision == 0)
+        length = 0;
 
     char sign[2] = {0, 0};
     if (negative)
@@ -1024,12 +1030,14 @@ static void addformattedinteger(lua_State* L, luaL_Strbuf* b, int arg, const cha
     else if (conversion == 'd' || conversion == 'i')
         sign[0] = positive;
 
+    // the octal prefix makes the first digit a zero, so a zero written as "0" doesn't need it
+    bool startsWithZero = precision > length || (length > 0 && digits[0] == '0');
     const char* prefix = "";
-    if (alternate && conversion == 'x')
+    if (alternate && conversion == 'x' && !isZero)
         prefix = "0x";
-    else if (alternate && conversion == 'X')
+    else if (alternate && conversion == 'X' && !isZero)
         prefix = "0X";
-    else if (alternate && conversion == 'o' && precision <= length)
+    else if (alternate && conversion == 'o' && !startsWithZero)
         prefix = "0";
 
     size_t zeros = precision > length ? precision - length : 0;
