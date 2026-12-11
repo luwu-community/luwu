@@ -34,6 +34,7 @@ LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuDoExpr)
+LUAU_FASTFLAG(DebugLuwuLiteralTypes)
 LUAU_FASTFLAGVARIABLE(DebugLuauMagicVariableNames)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteConst)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteExport)
@@ -1417,6 +1418,11 @@ AutocompleteEntryMap autocompleteTypeNames(
             }
         }
     }
+
+    // Luwu literal types: `literal<T>` isn't bound in any scope (ConstraintGenerator resolves it by name), so it's offered
+    // here, unless the code has its own type named `literal`
+    if (FFlag::DebugLuwuLiteralTypes && !result.count("literal"))
+        result["literal"] = AutocompleteEntry{AutocompleteEntryKind::Keyword};
 
     AstNode* parent = nullptr;
     AstType* topType = nullptr; // TODO: rename?
