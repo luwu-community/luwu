@@ -84,7 +84,9 @@ LUAI_FUNC void luaD_seterrorobj_multi(lua_State* L, int errcode, StkId oldtop, i
 LUAI_FUNC l_noret luaD_throw(lua_State* L, int errcode);
 LUAI_FUNC int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud);
 // Luwu structured runtime errors: luaD_rawrunprotected, except that a recorded error stays recorded, its sentinel on top
-// of the stack, for a catch that decides what it becomes (`try`, coroutine.wrap)
+// of the stack, for a catch that decides what it becomes (`try`, coroutine.wrap). Callers that discard the error, like
+// the GC's resizes and lua_checkstack, use it too. They can run while coroutine.wrap holds a record, and their error
+// mustn't end it.
 LUAI_FUNC int luaD_rawrunprotectedrecorded(lua_State* L, Pfunc f, void* ud);
 // Luwu structured runtime errors: what a catch that gives errors to Luwu code as values does with the error on top of
 // the stack after a protected call failed with `status`: a recorded error becomes its message. Returns the status to

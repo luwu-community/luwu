@@ -58,6 +58,21 @@ static bool constantsEqual(const Constant& la, const Constant& ra)
     }
 }
 
+// A VM built with LUA_VECTOR_SIZE == 3 doesn't see the 'w' component, so vectors that only differ in 'w' can't be compared
+// at compile time
+static bool vectorsDifferOnlyInW(const Constant& la, const Constant& ra)
+{
+    if (la.type == Constant::Type_Vectorf && ra.type == Constant::Type_Vectorf)
+        return la.valueVectorf[0] == ra.valueVectorf[0] && la.valueVectorf[1] == ra.valueVectorf[1] && la.valueVectorf[2] == ra.valueVectorf[2] &&
+               la.valueVectorf[3] != ra.valueVectorf[3];
+
+    if (la.type == Constant::Type_Vectord && ra.type == Constant::Type_Vectord)
+        return la.valueVectord[0] == ra.valueVectord[0] && la.valueVectord[1] == ra.valueVectord[1] && la.valueVectord[2] == ra.valueVectord[2] &&
+               la.valueVectord[3] != ra.valueVectord[3];
+
+    return false;
+}
+
 static void foldUnary(Constant& result, AstExprUnary::Op op, const Constant& arg)
 {
     switch (op)
@@ -473,7 +488,7 @@ static void foldBinary(Constant& result, AstExprBinary::Op op, const Constant& l
         break;
 
     case AstExprBinary::CompareNe:
-        if (la.type != Constant::Type_Unknown && ra.type != Constant::Type_Unknown)
+        if (la.type != Constant::Type_Unknown && ra.type != Constant::Type_Unknown && !vectorsDifferOnlyInW(la, ra))
         {
             result.type = Constant::Type_Boolean;
             result.valueBoolean = !constantsEqual(la, ra);
@@ -481,7 +496,7 @@ static void foldBinary(Constant& result, AstExprBinary::Op op, const Constant& l
         break;
 
     case AstExprBinary::CompareEq:
-        if (la.type != Constant::Type_Unknown && ra.type != Constant::Type_Unknown)
+        if (la.type != Constant::Type_Unknown && ra.type != Constant::Type_Unknown && !vectorsDifferOnlyInW(la, ra))
         {
             result.type = Constant::Type_Boolean;
             result.valueBoolean = constantsEqual(la, ra);
@@ -629,6 +644,11 @@ struct TableMutationTracker : AstVisitor
                 markEscaped(coalesce->left);
                 expr = coalesce->right;
             }
+            // Luwu Try Expressions: `try t` stores t in the Ok it gives, which aliases it
+            else if (AstExprTry* tryExpr = expr->as<AstExprTry>())
+            {
+                expr = tryExpr->expr;
+            }
             else if (AstExprBinary* bin = expr->as<AstExprBinary>())
             {
                 if (bin->op == AstExprBinary::And || bin->op == AstExprBinary::Or)
@@ -726,10 +746,51 @@ struct TableMutationTracker : AstVisitor
         return true;
     }
 
+    // Luwu Classes (rfcs/classes/classes.md): objects store their field defaults, and constructor defaults and trait
+    // arguments go to code that can store them, so each one aliases a table local it names
+    bool visit(AstStatClass* node) override
+    {
+        if (node->primaryConstructor)
+        {
+            for (AstExpr* argDefault : node->primaryConstructor->argsDefaults)
+            {
+                if (argDefault)
+                    markEscaped(argDefault);
+            }
+        }
+
+        for (const AstClassTraitRef& ref : node->implements)
+        {
+            for (AstExpr* arg : ref.args)
+                markEscaped(arg);
+        }
+
+        for (const AstClassMember& member : node->members)
+        {
+            const AstClassProperty* prop = Luau::get_if<AstClassProperty>(&member);
+            if (prop && prop->defaultValue)
+                markEscaped(prop->defaultValue);
+        }
+
+        return true;
+    }
+
     bool visit(AstStatFunction* node) override
     {
         // Adding a method on a table mutates it
         markEscapedTableIndex(node->name, true);
+        return true;
+    }
+
+    // Luwu default arguments: a parameter's default is assigned to the parameter, which aliases a table local it names
+    bool visit(AstExprFunction* node) override
+    {
+        for (AstExpr* argDefault : node->argsDefaults)
+        {
+            if (argDefault)
+                markEscaped(argDefault);
+        }
+
         return true;
     }
 
@@ -1128,11 +1189,9 @@ struct ConstantVisitor : AstVisitor
     template<typename T>
     void recordConstant(DenseHashMap<T, Constant>& map, T key, const Constant& value)
     {
-        if (value.type == Constant::Type_Table)
-        {
-            // Table constants are recorded in a separate map
-        }
-        else if (value.type != Constant::Type_Unknown)
+        // Upstream 0.749 (LuauCompileConstantRecordFix): table constants are recorded in a separate map, but this map can
+        // still hold an older constant for the key, which the table value replaces
+        if (value.type != Constant::Type_Unknown && value.type != Constant::Type_Table)
         {
             logChange(map, key);
             map[key] = value;
@@ -1265,9 +1324,11 @@ void buildTableConstantMap(DenseHashMap<AstLocal*, TableConstantKind>& result, c
     }
 }
 
-void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, const ExprConstantChangeLog& changes)
+void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, ExprConstantChangeLog& changes, size_t offset)
 {
-    for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+    LUAU_ASSERT(offset <= changes.size());
+
+    for (auto it = changes.rbegin(); it != changes.rend() - offset; ++it)
     {
         if (it->wasAbsent)
         {
@@ -1279,11 +1340,15 @@ void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, const ExprConstant
             constants[it->key] = it->oldValue;
         }
     }
+
+    changes.resize(offset);
 }
 
-void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, const LocalConstantChangeLog& changes)
+void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeLog& changes, size_t offset)
 {
-    for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+    LUAU_ASSERT(offset <= changes.size());
+
+    for (auto it = changes.rbegin(); it != changes.rend() - offset; ++it)
     {
         if (it->wasAbsent)
         {
@@ -1295,6 +1360,8 @@ void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, const LocalConstantC
             locals[it->key] = it->oldValue;
         }
     }
+
+    changes.resize(offset);
 }
 
 void foldConstants(

@@ -293,16 +293,21 @@ private:
     void checkQualifiedFunction(AstStatClass* stat, const AstClassMethod& method);
     std::optional<TypeId> selfFieldFor(const ExternType* traitType, TypeId classTy, const Name& name);
     // Luwu Traits (rfcs/classes/traits.md): the class's fields against the types of the fields its traits expect
-    void checkTraitFieldExpectations(AstStatClass* stat);
+    void checkTraitFieldExpectations(AstStatClass* stat, const AstClassMemberIndex& members);
     void checkForwardedExpectations(AstStatClass* stat, const ExternType* listed, const Location& location);
     // Luwu Traits (rfcs/classes/traits.md): the class's constructor against the trait's expected `__init`
-    void checkTraitConstructorExpectation(AstStatClass* stat, const ExternType* classType, const ExternType* traitType);
+    void checkTraitConstructorExpectation(
+        AstStatClass* stat,
+        const AstClassMemberIndex& members,
+        const ExternType* classType,
+        const ExternType* traitType
+    );
     void checkTraitArguments(AstStatClass* stat);
     // Luwu Traits (rfcs/classes/traits.md): the class implements the instantiation of each trait its traits need with
     // the type arguments their `needs` entries give it
     void checkNeededTraitArguments(AstStatClass* stat);
     void checkTraitRefs(AstStatClass* stat, const AstArray<AstClassTraitRef>& refs);
-    void checkTraitOverrides(AstStatClass* stat);
+    void checkTraitOverrides(AstStatClass* stat, const AstClassMemberIndex& members);
     // Luwu Traits (rfcs/classes/traits.md): the members a class is missing, reported on one `implements` entry
     struct MissingTraitMembers
     {
