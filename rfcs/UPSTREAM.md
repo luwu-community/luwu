@@ -143,7 +143,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (19)
+## Backported from upstream (20)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -189,3 +189,4 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Unrolled loops keep `-0` | 0.747 | `LuauCompileLoopUnrollNegativeZero` | none | An unrolled `for i = -0, ...` loop's first iteration got `+0`, so `1 / i` gave `inf` instead of `-inf`. |
 
 | A separate internal error reporter for each module check | 0.742 | `LuauSplitIceHandler` | none | Modules checked on several threads all wrote the module name into the Frontend's one reporter. The race corrupted the heap: luwu-analyze crashed in about 1 of 60 runs on a 37-module project. |
+| Linear blocks never clone a call | 0.732 | `LuauCodegenLinearNoCall` | none | A call returns to the code after it in the block that holds it, never to a linear clone of that block. Values the clone kept as constants were never stored, so `local v = 71 return a + f(t.x, g(), v)` passed `nil` for `v` at `-O0` under native code. The do expression fuzzer found it. |
