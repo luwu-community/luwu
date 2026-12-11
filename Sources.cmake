@@ -546,6 +546,7 @@ if(TARGET Luwu.UnitTest)
         tests/CostModel.test.cpp
         tests/DataFlowGraph.test.cpp
         tests/DenseHash.test.cpp
+        tests/DenseHash2.test.cpp
         tests/Error.test.cpp
         tests/Fixture.cpp
         tests/Fixture.h

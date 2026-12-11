@@ -102,7 +102,8 @@ print(("line\n"):trimend("\r\n"))       --> "line\n"
 print(("line\r\n\n"):trimend("\r", "\n")) --> "line"
 ```
 
-Giving strings replaces the default: `s:trim("-")` doesn't remove whitespace. Empty strings are ignored.
+Giving strings replaces the default: `s:trim("-")` doesn't remove whitespace. Empty strings are ignored. Trailing `nil`
+arguments count as absent: `s:trim(nil)` removes whitespace like `s:trim()`.
 
 Each string is a whole token, not a set of characters. To remove any of several characters, pass each one:
 `trimend(s, "\r", "\n")`.
@@ -124,8 +125,8 @@ print(("aaa"):replace("aa", "b"))           --> "ba"
 ```
 
 Because it returns only the new string, unlike `gsub`, `table.insert(t, s:replace(a, b))` works. An empty `old` is an
-error: inserting `new` between every byte would split UTF-8 characters and is never what's meant. A negative or NaN
-`max` is an error. A `max` of `0` returns `s` unchanged, and a `max` no string can reach, like `math.huge`, replaces
+error: inserting `new` between every byte would split UTF-8 characters and is never what's meant. A negative, fractional or
+NaN `max` is an error. A `max` of `0` returns `s` unchanged, and a `max` no string can reach, like `math.huge`, replaces
 every occurrence.
 
 ### `string.split`'s `maxpieces` argument
@@ -141,8 +142,8 @@ the common case:
 const left, right = table.unpack(vals:split(" = ", 2))
 ```
 
-Counting pieces matches the number of names the result is unpacked into. `maxpieces` must be at least `1` and can't be
-NaN. A count no string can reach, like `math.huge`, is the same as no limit. Without `maxpieces`, `split` behaves as it
+Counting pieces matches the number of names the result is unpacked into. `maxpieces` must be a whole number of at least
+`1`. A count no string can reach, like `math.huge`, is the same as no limit. Without `maxpieces`, `split` behaves as it
 does today.
 
 ### Type system

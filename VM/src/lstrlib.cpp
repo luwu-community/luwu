@@ -3,10 +3,12 @@
 #include "lualib.h"
 
 #include "lstring.h"
+#include "lnumutils.h"
 #include "lunicode.h"
 
 #include <ctype.h>
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -1004,14 +1006,14 @@ static int str_format(lua_State* L)
             {
             case 'c':
             {
-                int count = snprintf(buff, sizeof(buff), form, (int)luaL_checknumber(L, arg));
+                int count = snprintf(buff, sizeof(buff), form, luaL_checkinteger(L, arg));
                 luaL_addlstring(&b, buff, count);
                 continue; // skip the 'luaL_addlstring' at the end
             }
             case 'd':
             case 'i':
             {
-                long long value = lua_isinteger64(L, arg) ? luaL_checkinteger64(L, arg) : (int64_t)luaL_checknumber(L, arg);
+                long long value = lua_isinteger64(L, arg) ? luaL_checkinteger64(L, arg) : luai_num2int64(luaL_checknumber(L, arg));
                 addInt64Format(form, formatIndicator, formatItemSize);
                 snprintf(buff, sizeof(buff), form, value);
                 break;
@@ -1028,8 +1030,7 @@ static int str_format(lua_State* L)
                 }
                 else
                 {
-                    double argValue = luaL_checknumber(L, arg);
-                    v = (argValue < 0) ? (unsigned long long)(long long)argValue : (unsigned long long)argValue;
+                    v = luai_num2uint64(luaL_checknumber(L, arg));
                 }
                 addInt64Format(form, formatIndicator, formatItemSize);
                 snprintf(buff, sizeof(buff), form, v);
@@ -1083,7 +1084,7 @@ static int str_format(lua_State* L)
 }
 
 // Luwu String Extensions (rfcs/string-extensions.md): reads the optional count `split` and `replace` take. Returns
-// false for no limit: nil, or a count no string can reach, like `math.huge`.
+// false for no limit: nil, or a count no string can reach, like `math.huge`. A fractional count is an error.
 static bool optlimit(lua_State* L, int arg, double minimum, const char* belowMinimum, int* limit)
 {
     if (lua_isnoneornil(L, arg))
@@ -1091,6 +1092,7 @@ static bool optlimit(lua_State* L, int arg, double minimum, const char* belowMin
 
     double count = luaL_checknumber(L, arg);
     luaL_argcheck(L, count == count, arg, "can't be NaN");
+    luaL_argcheck(L, count == floor(count), arg, "must be a whole number");
     luaL_argcheck(L, count >= minimum, arg, belowMinimum);
 
     if (count >= double(INT_MAX))
@@ -1263,6 +1265,12 @@ static int trimEdges(lua_State* L, bool fromStart, bool fromEnd)
     const char* s = luaL_checklstring(L, 1, &length);
     const char* begin = s;
     const char* end = s + length;
+
+    // trailing nils are absent strings, so `s:trim(nil)` trims whitespace like `s:trim()`
+    int top = lua_gettop(L);
+    while (top > 1 && lua_isnil(L, top))
+        top--;
+    lua_settop(L, top);
 
     if (fromStart)
     {
@@ -1901,7 +1909,7 @@ static int str_pack(lua_State* L)
         {
         case Kint:
         { // signed integers
-            long long n = (long long)luaL_checknumber(L, arg);
+            long long n = luai_num2int64(luaL_checknumber(L, arg));
             if (size < SZINT)
             { // need overflow check?
                 long long lim = (long long)1 << ((size * NB) - 1);
@@ -1912,10 +1920,10 @@ static int str_pack(lua_State* L)
         }
         case Kuint:
         { // unsigned integers
-            long long n = (long long)luaL_checknumber(L, arg);
+            unsigned long long n = luai_num2uint64(luaL_checknumber(L, arg));
             if (size < SZINT) // need overflow check?
-                luaL_argcheck(L, (unsigned long long)n < ((unsigned long long)1 << (size * NB)), arg, "unsigned overflow");
-            packint(&b, (unsigned long long)n, h.islittle, size, 0);
+                luaL_argcheck(L, n < ((unsigned long long)1 << (size * NB)), arg, "unsigned overflow");
+            packint(&b, n, h.islittle, size, 0);
             break;
         }
         case Kfloat:
