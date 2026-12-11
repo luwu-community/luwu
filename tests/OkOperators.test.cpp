@@ -197,6 +197,23 @@ TEST_CASE_FIXTURE(Fixture, "a_chain_can_not_be_assigned_to")
     CHECK_EQ(result.errors.size(), 2);
 }
 
+// Luwu ok operators: a statement that starts with a call takes the `?` after it like one that starts with a name, so the
+// `?` doesn't start a statement of its own
+TEST_CASE_FIXTURE(Fixture, "a_call_statement_takes_the_question_mark_after_it")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuOkOperators, true};
+
+    for (const char* source : {"x ? 1\nprint(2)", "f() ? 1\nprint(2)", "t:m() ? 1\nprint(2)"})
+    {
+        INFO(source);
+        ParseResult result = tryParse(source);
+        REQUIRE_EQ(result.errors.size(), 1);
+        CHECK_EQ(result.errors[0].getMessage(), "Incomplete statement: expected assignment or a function call");
+        CHECK_EQ(result.errors[0].getLocation().begin, Position(0, 0));
+        REQUIRE_EQ(result.root->body.size, 2);
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "ok_operators_are_gated_and_luwu_only")
 {
     {

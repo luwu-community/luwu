@@ -1166,7 +1166,8 @@ AstStat* Parser::parseStat()
     size_t errorsBeforeExpr = parseErrors.size();
     AstExpr* expr = parsePrimaryExpr(/* asStatement= */ true);
 
-    if (expr->is<AstExprCall>())
+    // Luwu ok operators: `f() ? v` is one statement, handled with `x ? v` below
+    if (expr->is<AstExprCall>() && !okCoalesceFollows())
     {
         reportStatementAttributes(commentAttributes);
         return allocator.alloc<AstStatExpr>(expr->location, expr);
