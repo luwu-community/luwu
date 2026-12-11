@@ -270,10 +270,12 @@ static void remapUserdataTypes(char* data, size_t size, uint8_t* userdataRemappi
         size,
         [&](uint8_t& tag)
         {
-            uint32_t index = uint32_t(tag - LBC_TYPE_TAGGED_USERDATA_BASE);
+            // an optional userdata type (T?) is remapped too, keeping its optional bit (upstream 0.740, LuauLoadRemapOptionalUserdata)
+            uint8_t optional = tag & LBC_TYPE_OPTIONAL_BIT;
+            uint32_t index = uint32_t((tag & ~LBC_TYPE_OPTIONAL_BIT) - LBC_TYPE_TAGGED_USERDATA_BASE);
 
             if (index < count)
-                tag = userdataRemapping[index];
+                tag = userdataRemapping[index] | optional;
         }
     );
 }
@@ -1062,6 +1064,9 @@ int luau_load(lua_State* L, const char* chunkname, const char* data, size_t size
 
     // pause GC for the duration of deserialization - some objects we're creating aren't rooted
     const ScopedSetGCThreshold pauseGC{L->global, SIZE_MAX};
+    // Upstream 0.746 (LuauLoadExplicitGcDisable): import resolution can run an __index that calls lua_gc, which ignores
+    // the threshold
+    const ScopedDisableGC disableGC{L->global};
 
     struct LoadContext
     {
