@@ -680,6 +680,41 @@ bb_bytecode_1:
     );
 }
 
+TEST_CASE_FIXTURE(LoweringFixture, "MathClampConstantArgumentFallback")
+{
+    // Constant 'max' argument is not read by the fast path, but the fallback call reads it from the stack
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(R"(
+local function foo(x: number, lo: number)
+    return math.clamp(x, lo, 2)
+end
+)"),
+        R"(
+; function foo($arg0, $arg1) line 2
+bb_0:
+  CHECK_TAG R0, tnumber, exit(entry)
+  CHECK_TAG R1, tnumber, exit(entry)
+  JUMP bb_2
+bb_2:
+  JUMP bb_bytecode_1
+bb_bytecode_1:
+  implicit CHECK_SAFE_ENV exit(0)
+  STORE_DOUBLE R5, 2
+  STORE_TAG R5, tnumber
+  %15 = LOAD_DOUBLE R1
+  CHECK_CMP_NUM %15, 2, le, bb_fallback_3
+  %19 = MAX_NUM %15, R0
+  %20 = MIN_NUM 2, %19
+  STORE_DOUBLE R2, %20
+  STORE_TAG R2, tnumber
+  JUMP bb_4
+bb_4:
+  INTERRUPT 8u
+  RETURN R2, 1i
+)"
+    );
+}
+
 TEST_CASE_FIXTURE(LoweringFixture, "DseInitialStackState")
 {
     CHECK_EQ(
@@ -9158,6 +9193,239 @@ TEST_CASE("ClassLoweringsReserveScratchRegistersBeforeRejoiningBranches")
     }
 }
 
+// Luwu: a lowering that branches makes every register move before its first branch: an eviction to a spill slot and a
+// restore of a spilled operand. A move after the branch happens on one path alone, while the allocator counts it on
+// both, so later code reads a register or a spill slot that path never wrote.
+static Luau::CodeGen::AssemblyOptions branchScanOptions(Luau::CodeGen::AssemblyOptions::Target target)
+{
+    using namespace Luau::CodeGen;
+
+    AssemblyOptions options;
+    options.target = target;
+    options.outputBinary = false;
+    options.includeAssembly = true;
+    options.includeIr = true;
+    options.includeRegSpills = true;
+    options.includeIrPrefix = IncludeIrPrefix::No;
+    options.includeUseInfo = IncludeUseInfo::No;
+    options.includeCfgInfo = IncludeCfgInfo::No;
+    options.includeRegFlowInfo = IncludeRegFlowInfo::No;
+    return options;
+}
+
+/// How the lines lowered for one instruction move registers around its first branch.
+struct FirstBranchScan
+{
+    bool branched = false;
+    int movesBefore = 0;
+};
+
+// Scans the lines lowered for the first `cmd` in `text`, up to the next `endMarker`, and fails on any register move
+// after its first branch.
+static FirstBranchScan scanMovesAroundFirstBranch(const std::string& text, Luau::CodeGen::IrCmd cmd, const char* endMarker)
+{
+    const std::regex branch(R"(^\s+(b|b\.\w+|cbz|cbnz|tbz|tbnz|j\w+)\s.*(\.L\d+)\s*$)");
+    // a64 `str w4,[sp,#144]`, x64 `mov dword ptr [rsp+048h],r11d`
+    const std::regex spill(R"(^\s+(str\s+[wxdq]\d+,\[sp,|\w+\s+\w+ ptr \[rsp\+\w+\],))");
+    // a reload from the VM registers or a spill slot: a64 `ldr x15,[x25]` or `ldr w13,[sp,#80]`, x64
+    // `mov rcx,qword ptr [r14+010h]` or `mov eax,dword ptr [rsp+050h]`
+    const std::regex restore(R"(^\s+(ldr\s+[wx]\d+,\[(x25|sp)\b|mov\s+\w+,\w+ ptr \[(r14|rsp)\b))");
+
+    FirstBranchScan scan;
+
+    size_t start = text.find(Luau::CodeGen::getCmdName(cmd));
+    REQUIRE(start != std::string::npos);
+    size_t end = text.find(endMarker, start);
+    REQUIRE(end != std::string::npos);
+
+    std::istringstream segment(text.substr(start, end - start));
+    for (std::string line; std::getline(segment, line);)
+    {
+        bool moves = std::regex_search(line, spill) || std::regex_search(line, restore);
+
+        if (std::regex_match(line, branch))
+            scan.branched = true;
+        else if (moves && !scan.branched)
+            scan.movesBefore++;
+        else if (moves)
+            FAIL_CHECK("register move after the first branch: " << line);
+    }
+
+    return scan;
+}
+
+// Luwu Classes (rfcs/classes): CLASS_ISINSTANCE branches past its class comparison when the value isn't an object, so
+// an operand evicted by an earlier call has to be restored before that branch. Here the class pointer is used again
+// after the check.
+TEST_CASE("ClassIsinstanceRestoresOperandsBeforeItsTagBranch")
+{
+    using namespace Luau::CodeGen;
+
+    if (!Luau::CodeGen::isSupported())
+        return;
+
+    for (AssemblyOptions::Target target : {AssemblyOptions::A64, AssemblyOptions::X64_SystemV})
+    {
+        CAPTURE(int(target));
+
+        HostIrHooks hooks;
+        IrBuilder build(hooks);
+
+        IrOp entry = build.block(IrBlockKind::Internal);
+        build.beginBlock(entry);
+
+        IrOp tag = build.inst(IrCmd::LOAD_TAG, build.vmReg(0));
+        IrOp ptr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(0));
+        IrOp cls = build.inst(IrCmd::LOAD_POINTER, build.vmReg(1));
+        // the call evicts every live register, the operands of CLASS_ISINSTANCE included
+        IrOp table = build.inst(IrCmd::NEW_TABLE, build.constUint(0), build.constUint(0));
+        build.inst(IrCmd::STORE_POINTER, build.vmReg(2), table);
+        build.inst(IrCmd::STORE_TAG, build.vmReg(2), build.constTag(LUA_TTABLE));
+        build.inst(IrCmd::STORE_INT, build.vmReg(3), build.inst(IrCmd::CLASS_ISINSTANCE, tag, ptr, cls));
+        build.inst(IrCmd::STORE_POINTER, build.vmReg(4), cls);
+        build.inst(IrCmd::RETURN, build.vmReg(2), build.constInt(3));
+
+        updateUseCounts(build.function);
+
+        std::string text = getAssemblyFromIr(build, branchScanOptions(target));
+        INFO(text);
+
+        FirstBranchScan scan = scanMovesAroundFirstBranch(text, IrCmd::CLASS_ISINSTANCE, "STORE_POINTER");
+        CHECK(scan.branched);
+        // the value and the class pointer
+        CHECK(scan.movesBefore >= 2);
+    }
+}
+
+// Luwu: NOT_ANY and CHECK_TRUTHY test the tag before they read the boolean value. A call before them evicts the value,
+// and it has to be restored before the first tag branch.
+TEST_CASE("TruthinessChecksRestoreTheValueBeforeTheirTagBranch")
+{
+    using namespace Luau::CodeGen;
+
+    if (!Luau::CodeGen::isSupported())
+        return;
+
+    for (AssemblyOptions::Target target : {AssemblyOptions::A64, AssemblyOptions::X64_SystemV})
+    {
+        for (IrCmd cmd : {IrCmd::NOT_ANY, IrCmd::CHECK_TRUTHY})
+        {
+            CAPTURE(int(target));
+            CAPTURE(int(cmd));
+
+            HostIrHooks hooks;
+            IrBuilder build(hooks);
+
+            IrOp entry = build.block(IrBlockKind::Internal);
+            IrOp fallback = build.fallbackBlock(0);
+            IrOp done = build.block(IrBlockKind::Internal);
+            build.beginBlock(entry);
+
+            IrOp tag = build.inst(IrCmd::LOAD_TAG, build.vmReg(0));
+            IrOp value = build.inst(IrCmd::LOAD_INT, build.vmReg(0));
+            // the call evicts every live register, the value included
+            IrOp table = build.inst(IrCmd::NEW_TABLE, build.constUint(0), build.constUint(0));
+            build.inst(IrCmd::STORE_POINTER, build.vmReg(2), table);
+            build.inst(IrCmd::STORE_TAG, build.vmReg(2), build.constTag(LUA_TTABLE));
+
+            if (cmd == IrCmd::NOT_ANY)
+                build.inst(IrCmd::STORE_INT, build.vmReg(3), build.inst(IrCmd::NOT_ANY, tag, value));
+            else
+                build.inst(IrCmd::CHECK_TRUTHY, tag, value, fallback);
+
+            build.inst(IrCmd::STORE_INT, build.vmReg(4), value);
+            build.inst(IrCmd::JUMP, done);
+
+            build.beginBlock(fallback);
+            build.inst(IrCmd::JUMP, done);
+
+            build.beginBlock(done);
+            build.inst(IrCmd::RETURN, build.vmReg(2), build.constInt(3));
+
+            updateUseCounts(build.function);
+
+            std::string text = getAssemblyFromIr(build, branchScanOptions(target));
+            INFO(text);
+
+            FirstBranchScan scan = scanMovesAroundFirstBranch(text, cmd, "STORE_INT");
+            CHECK(scan.branched);
+            CHECK(scan.movesBefore >= 1);
+        }
+    }
+}
+
+// Luwu: NOT_ANY and CHECK_DIV_INT64 take a scratch register. With every register holding a live value, taking it
+// evicts one, and that eviction has to happen before the first branch.
+TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
+{
+    using namespace Luau::CodeGen;
+
+    if (!Luau::CodeGen::isSupported())
+        return;
+
+    constexpr int kLiveValues = 20;
+
+    for (AssemblyOptions::Target target : {AssemblyOptions::A64, AssemblyOptions::X64_SystemV})
+    {
+        for (IrCmd cmd : {IrCmd::NOT_ANY, IrCmd::CHECK_DIV_INT64})
+        {
+            CAPTURE(int(target));
+            CAPTURE(int(cmd));
+
+            HostIrHooks hooks;
+            IrBuilder build(hooks);
+
+            IrOp entry = build.block(IrBlockKind::Internal);
+            IrOp fallback = build.fallbackBlock(0);
+            IrOp done = build.block(IrBlockKind::Internal);
+            build.beginBlock(entry);
+
+            IrOp base = build.inst(IrCmd::LOAD_INT, build.vmReg(1));
+
+            std::vector<IrOp> live;
+            for (int i = 0; i < kLiveValues; i++)
+                live.push_back(build.inst(IrCmd::ADD_INT, base, build.constInt(i + 1)));
+
+            if (cmd == IrCmd::NOT_ANY)
+            {
+                IrOp tag = build.inst(IrCmd::LOAD_TAG, build.vmReg(0));
+                IrOp value = build.inst(IrCmd::LOAD_INT, build.vmReg(0));
+                build.inst(IrCmd::STORE_INT, build.vmReg(3), build.inst(IrCmd::NOT_ANY, tag, value));
+            }
+            else
+            {
+                IrOp dividend = build.inst(IrCmd::LOAD_INT64, build.vmReg(0));
+                IrOp divisor = build.inst(IrCmd::LOAD_INT64, build.vmReg(2));
+                build.inst(IrCmd::CHECK_DIV_INT64, dividend, divisor, fallback);
+            }
+
+            for (int i = 0; i < kLiveValues; i++)
+                build.inst(IrCmd::STORE_INT, build.vmReg(uint8_t(10 + i)), live[i]);
+
+            build.inst(IrCmd::JUMP, done);
+
+            build.beginBlock(fallback);
+            build.inst(IrCmd::JUMP, done);
+
+            build.beginBlock(done);
+            build.inst(IrCmd::RETURN, build.vmReg(0), build.constInt(0));
+
+            updateUseCounts(build.function);
+
+            std::string text = getAssemblyFromIr(build, branchScanOptions(target));
+            INFO(text);
+
+            FirstBranchScan scan = scanMovesAroundFirstBranch(text, cmd, "STORE_INT");
+            CHECK(scan.branched);
+
+            // x64's NOT_ANY takes no scratch register, so nothing is evicted
+            bool takesScratch = target == AssemblyOptions::A64 || cmd != IrCmd::NOT_ANY;
+            if (takesScratch)
+                CHECK(scan.movesBefore >= 1);
+        }
+    }
+}
+
 TEST_CASE_FIXTURE(LoweringFixture, "ReassignedLocalOfOtherTypeIsNotRefined")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -9329,6 +9597,87 @@ bb_6:
   STORE_TAG R4, tnumber
   INTERRUPT 10u
   RETURN R3, 2i
+)"
+    );
+}
+
+TEST_CASE_FIXTURE(LoweringFixture, "OptionalUserdataTypeRemapping")
+{
+    // This test requires runtime component to be present
+    if (!Luau::CodeGen::isSupported())
+        return;
+
+
+    // Argument types
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function foo(b: vec2?)
+    return b
+end
+)",
+                   /* includeIrTypes */ true
+               ),
+        R"(
+; function foo($arg0) line 2
+; R0: vec2? [argument]
+bb_0:
+  %0 = LOAD_TAG R0
+  JUMP_EQ_TAG %0, tnil, bb_2, bb_3
+bb_3:
+  CHECK_TAG %0, tuserdata, exit(entry)
+  JUMP bb_2
+bb_2:
+  JUMP bb_bytecode_1
+bb_bytecode_1:
+  INTERRUPT 0u
+  RETURN R0, 1i
+)"
+    );
+
+    // Upvalue types
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local up: vec2? = nil
+local function foo()
+    return up
+end
+return foo
+)",
+                   /* includeIrTypes */ true,
+                   /* debugLevel */ 2
+               ),
+        R"(
+; function foo() line 3
+; U0: vec2? ['up']
+bb_bytecode_0:
+  STORE_TAG R0, tnil
+  INTERRUPT 1u
+  RETURN R0, 1i
+)"
+    );
+
+    // Local types
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(
+                   R"(
+local function foo()
+    local v: vec2? = nil
+    return v
+end
+return foo
+)",
+                   /* includeIrTypes */ true,
+                   /* debugLevel */ 2
+               ),
+        R"(
+; function foo() line 2
+; R0: vec2? from 0 to 2 [local 'v']
+bb_bytecode_0:
+  STORE_TAG R0, tnil
+  INTERRUPT 1u
+  RETURN R0, 1i
 )"
     );
 }
