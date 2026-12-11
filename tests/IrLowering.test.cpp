@@ -692,7 +692,7 @@ local function foo(x: number, lo: number)
 end
 )"),
         R"(
-; function foo($arg0, $arg1) line 2
+; function foo(x, lo) line 2
 bb_0:
   CHECK_TAG R0, tnumber, exit(entry)
   CHECK_TAG R1, tnumber, exit(entry)
@@ -9936,8 +9936,8 @@ end
                    /* includeIrTypes */ true
                ),
         R"(
-; function foo($arg0) line 2
-; R0: vec2? [argument]
+; function foo(b) line 2
+; R0: vec2? [argument 'b']
 bb_0:
   %0 = LOAD_TAG R0
   JUMP_EQ_TAG %0, tnil, bb_2, bb_3
