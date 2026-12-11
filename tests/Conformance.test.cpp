@@ -83,6 +83,7 @@ LUAU_FASTFLAG(LuauCodegenFixBufferLenCheck)
 LUAU_FASTFLAG(LuauYieldIter2)
 LUAU_FASTFLAG(LuauCustomYieldablePcalls)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
@@ -4788,6 +4789,8 @@ TEST_CASE("Classes")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        // class fields and primary constructor parameters carry attributes
+        {FFlag::LuwuAttributesEverywhere, true},
         // a primary constructor's parameter defaults are function parameter defaults
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -6910,6 +6913,20 @@ TEST_CASE("ClassesInterpreterMemberSlotCacheSkipsWideOffsets")
 
     run("farcall", 301);
     CHECK(LUAU_INSN_C(*farCallInsn) == farCallHint);
+}
+
+// Luwu: luau_setfflagpreset names presets by string; FlagPresets.test.cpp tests what each one turns on
+TEST_CASE("FlagPresetsByName")
+{
+    std::vector<std::pair<Luau::FValue<bool>*, bool>> saved;
+    for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
+        saved.push_back({flag, flag->value});
+
+    CHECK(luau_setfflagpreset("fixes") > 0);
+    CHECK_EQ(luau_setfflagpreset("everything"), -1);
+
+    for (const auto& [flag, value] : saved)
+        flag->value = value;
 }
 
 static void pushZeroVector(lua_State* L)
