@@ -280,6 +280,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/include/Luau/ToDot.h
     Analysis/include/Luau/TopoSortStatements.h
     Analysis/include/Luau/ToString.h
+    Analysis/include/Luau/TraitResolver.h
     Analysis/include/Luau/TxnLog.h
     Analysis/include/Luau/Type.h
     Analysis/include/Luau/TypeArena.h
@@ -374,6 +375,7 @@ target_sources(Luwu.Analysis PRIVATE
     Analysis/src/ToDot.cpp
     Analysis/src/TopoSortStatements.cpp
     Analysis/src/ToString.cpp
+    Analysis/src/TraitResolver.cpp
     Analysis/src/TxnLog.cpp
     Analysis/src/Type.cpp
     Analysis/src/TypeArena.cpp
@@ -544,6 +546,7 @@ if(TARGET Luwu.UnitTest)
         tests/CostModel.test.cpp
         tests/DataFlowGraph.test.cpp
         tests/DenseHash.test.cpp
+        tests/DenseHash2.test.cpp
         tests/Error.test.cpp
         tests/Fixture.cpp
         tests/Fixture.h

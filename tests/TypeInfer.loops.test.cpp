@@ -1702,4 +1702,15 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_a_union_of_indexed_tables")
     CHECK_EQ("R | S", toString(mismatch->givenType));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_over_a_self_referential_metatable")
+{
+    // the metatable's table is the iterated type itself; checking it must not recurse forever
+    LUAU_REQUIRE_ERRORS(check(R"(
+        x = setmetatable(x, {})
+        for _ in x do
+            local y = _
+        end
+    )"));
+}
+
 TEST_SUITE_END();
