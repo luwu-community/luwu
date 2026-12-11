@@ -1096,11 +1096,16 @@ void TypeChecker2::visit(AstStatReturn* ret)
         actualHead.push_back(lastType);
     }
 
+    // Luwu: `return error("x")` in a function that returns several values. The call never returns, so it fits any list
+    // of return values. Upstream compares its one `never` against the whole list and reports the count.
+    std::optional<TypeId> firstTailValue = actualTail ? first(*actualTail) : std::nullopt;
+    bool tailNeverReturns = firstTailValue && get<NeverType>(follow(*firstTailValue));
+
     // After all that, we still fire a pack subtype test to determine
     // whether we have a well-formed return statement. We only fire
     // this if all the previous subtype tests have succeeded, lest
     // we double error.
-    if (isSubtype)
+    if (isSubtype && !tailNeverReturns)
     {
         auto reconstructedRetType = module->internalTypes->addTypePack(TypePack{std::move(actualHead), std::move(actualTail)});
         testReturnPack(reconstructedRetType, expectedRetType, ret->location);
