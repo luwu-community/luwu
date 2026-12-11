@@ -454,7 +454,7 @@ Closure* tailcallFallback(lua_State* L, StkId ra, StkId argtop)
     if (LUAU_UNLIKELY(!ttisfunction(ra)))
     {
         ptrdiff_t raOffset = savestack(L, ra);
-        luaV_tryfuncTM(L, ra);
+        luaV_tryfuncTM(L, ra, argtop);
         ra = restorestack(L, raOffset);
         argtop = L->top;
     }
