@@ -6203,6 +6203,25 @@ bb_0:
 )");
 }
 
+TEST_CASE_FIXTURE(IrBuilderFixture, "VersionLimitCheck")
+{
+    IrOp entry = build.block(IrBlockKind::Internal);
+
+    build.beginBlock(entry);
+
+    for (int i = 0; i < 150000; i++)
+    {
+        build.inst(IrCmd::STORE_TAG, build.vmReg(0), build.constTag(tnil));
+        build.inst(IrCmd::STORE_TAG, build.vmReg(0), build.constTag(tnumber));
+        build.inst(IrCmd::STORE_DOUBLE, build.vmReg(0), build.constDouble(1.0));
+    }
+
+    build.inst(IrCmd::RETURN, build.constUint(0));
+
+    updateUseCounts(build.function);
+    constPropInBlockChains(build); // Checking for no assertions
+}
+
 TEST_SUITE_END();
 
 TEST_SUITE_BEGIN("DeadStoreRemoval");
