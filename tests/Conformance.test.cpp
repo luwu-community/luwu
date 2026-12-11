@@ -6826,4 +6826,39 @@ TEST_CASE("SandboxFreezesVectorMetatable")
     CHECK(lua_getreadonly(L, -1));
 }
 
+// A weak ref whose value was collected still owns its slot until lua_weakunref, so a new weak ref must not take it
+TEST_CASE("WeakRefSlotsOutliveCollectedValues")
+{
+    ScopedFastFlag gcTraceUdata{FFlag::LuauGcTraceUdata, true};
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_newtable(L);
+    int first = lua_weakref(L, -1);
+    lua_newtable(L);
+    int second = lua_weakref(L, -1);
+
+    // the third table is only weakly referenced, so a full collection clears its slot
+    lua_newtable(L);
+    int third = lua_weakref(L, -1);
+    lua_pop(L, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    CHECK_EQ(lua_getweakref(L, third), LUA_TNIL);
+    lua_pop(L, 1);
+
+    lua_newtable(L);
+    int fourth = lua_weakref(L, -1);
+    CHECK_NE(fourth, third);
+
+    lua_weakunref(L, third);
+
+    CHECK_EQ(lua_getweakref(L, fourth), LUA_TTABLE);
+    CHECK(lua_rawequal(L, -1, -2));
+    lua_pop(L, 1);
+
+    CHECK_EQ(lua_getweakref(L, first), LUA_TTABLE);
+    CHECK_EQ(lua_getweakref(L, second), LUA_TTABLE);
+}
+
 TEST_SUITE_END();
