@@ -1,0 +1,154 @@
+--[=[
+    Reads the C++ syntax tree's classes from clang's JSON dump of `Ast.h` and `Cst.h`. The schema is checked against
+    what this finds: every field of every node class has to be mapped or hidden.
+]=]
+
+const host = require("./host")
+const json = require("@std/json")
+
+--- A data member of a C++ class, with its type as written (`AstArray<AstExpr *>`)
+export class CppField(
+    public const name: string,
+    public const type: string
+)
+end
+
+--- A class or struct of the C++ syntax tree. `name` is qualified inside `Luau` (`AstExprTable::Item`).
+export class CppRecord(
+    public const name: string,
+    public const bases: { string },
+    public const fields: { CppField }
+)
+end
+
+--- An enum of the C++ syntax tree (`AstExprBinary::Op`) and its values in order
+export class CppEnum(
+    public const name: string,
+    public const values: { string }
+)
+end
+
+export class CppTree(
+    public const records: { [string]: CppRecord? },
+    public const enums: { [string]: CppEnum? }
+)
+    --- The record named `name`, its bases' fields first
+    public function fields_of(self, name: string): { CppField }
+        const record = self.records[name] or return {}
+        const fields = {}
+        for _, base in record.bases do
+            for _, field in self:fields_of(base) do
+                table.insert(fields, field)
+            end
+        end
+        for _, field in record.fields do
+            table.insert(fields, field)
+        end
+        return fields
+    end
+
+    --- Whether the record named `name` derives from `base`, directly or not
+    public function derives(self, name: string, base: string): boolean
+        return true if name == base
+
+        const record = self.records[name] or return false
+        for _, parent in record.bases when self:derives(parent, base) do
+            return true
+        end
+        return false
+    end
+end
+
+--- A node of clang's JSON dump. Only the parts the reader uses are typed.
+type ClangNode = {
+    kind: string?,
+    name: string?,
+    completeDefinition: boolean?,
+    bases: { ClangBase }?,
+    type: { qualType: string }?,
+    inner: { ClangNode }?,
+}
+
+type ClangBase = { type: { qualType: string } }
+
+--- Collects what it finds while walking the dump
+class Walk(
+    public records: { [string]: CppRecord? } = {},
+    public enums: { [string]: CppEnum? } = {}
+)
+    --- Visits `node` and everything under it. `scope` is the qualified name of the class `node` is declared in, with a
+    --- trailing `::`, or "" at namespace level.
+    public function visit(self, node: ClangNode, scope: string)
+        const kind = node.kind or return;
+        const name = node.name
+
+        if kind == "CXXRecordDecl" and name and node.completeDefinition then
+            self:record(node, scope .. name)
+        elseif kind == "EnumDecl" and name then
+            self:enum(node, scope .. name)
+        else
+            for _, child in node.inner or {} do
+                self:visit(child, scope)
+            end
+        end
+    end
+
+    private function record(self, node: ClangNode, name: string)
+        const bases = {
+            for _, base in node.bases or {}
+            give base.type.qualType
+        }
+        const fields = {}
+        for _, child in node.inner or {} do
+            if child.kind == "FieldDecl" and child.name and child.type then
+                table.insert(fields, CppField(child.name, child.type.qualType))
+            else
+                self:visit(child, name .. "::")
+            end
+        end
+        self.records[name] = CppRecord(name, bases, fields)
+    end
+
+    private function enum(self, node: ClangNode, name: string)
+        const values = {
+            for _, child in node.inner or {}
+            when child.kind == "EnumConstantDecl" and child.name
+            give child.name
+        }
+        self.enums[name] = CppEnum(name, values)
+    end
+end
+
+--- The include flags clang needs for the headers, relative to the repository root
+const INCLUDES = { "-ICommon/include", "-IAst/include" }
+
+--[=[
+    Dumps `Cst.h` (which includes `Ast.h`) with clang and reads the syntax tree's classes out of it. `root` is the
+    repository root.
+]=]
+export function read(root: string): CppTree
+    const args = {
+        "-x",
+        "c++",
+        "-std=c++17",
+        "-fsyntax-only",
+        "-Xclang",
+        "-ast-dump=json",
+        "-Xclang",
+        "-ast-dump-filter=Luau",
+    }
+    for _, include in INCLUDES do
+        table.insert(args, include)
+    end
+    table.insert(args, "Ast/include/Luau/Cst.h")
+    const dump = host.run("clang++", args, root)
+
+    -- With a filter, clang prints one JSON document per matching declaration, each starting at the start of a line
+    const walk = Walk()
+    for _, document in dump:split("\n{") do
+        const text = if document:startswith("{") then document else "{" .. document
+        const node = json.decode(text) :: ClangNode
+        walk:visit(node, "")
+    end
+    return CppTree(walk.records, walk.enums)
+end

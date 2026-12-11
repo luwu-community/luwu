@@ -14,6 +14,7 @@
 #include "luacodegen.h"
 #include "luajitinliner.h"
 #include "luwuserialization.h"
+#include "luaast.h"
 
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/DenseHash.h"
@@ -116,6 +117,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuSerialization)
+LUAU_FASTFLAG(DebugLuwuAstLibrary)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
@@ -5927,6 +5929,73 @@ TEST_CASE("SerializationJson")
     );
 }
 
+// Luwu ast library: parsing source into node objects, queried and matched with `is` patterns
+TEST_CASE("AstLibrary")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    runConformance(
+        "ast.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
+        }
+    );
+}
+
+// Luwu ast library: every kind of node, the syntax of feature flags included
+TEST_CASE("AstLibrarySyntax")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuTableComprehensions, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuPoperators, true},
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuAttributesEverywhere, true},
+        {FFlag::LuwuTableFunctionFields, true},
+        {FFlag::DebugLuwuAstLibrary, true},
+    };
+
+    runConformance(
+        "ast_syntax.luwu",
+        [](lua_State* L)
+        {
+            lua_pop(L, luaopen_ast(L));
+        }
+    );
+}
+
 // Luwu Serialization (rfcs/serialization.md): `collections`' data structures, lossy and lossless, in every format
 TEST_CASE("SerializationCollections")
 {
@@ -9961,6 +10030,12 @@ TEST_CASE("lua_findunuseduserdatatag")
 
     int available = lua_findunuseduserdatatag(L);
     CHECK_EQ(available, 3);
+
+    // Consume all remaining public tags up to LUA_UTAG_RESERVED_START
+    for (int tag = 3; tag < LUA_UTAG_RESERVED_START; tag++)
+        lua_setuserdatadtor(L, tag, [](lua_State*, void*){});
+
+    CHECK_EQ(lua_findunuseduserdatatag(L), -1);
 }
 
 TEST_CASE("lua_findlightuserdatatag")
@@ -9972,6 +10047,12 @@ TEST_CASE("lua_findlightuserdatatag")
 
     int available = lua_findunusedlightuserdatatag(L);
     CHECK_EQ(available, 1);
+
+    // Consume all remaining public lightuserdata tags up to LUA_LUTAG_RESERVED_START
+    for (int tag = 1; tag < LUA_LUTAG_RESERVED_START; tag++)
+        lua_setlightuserdataname(L, tag, "reserved");
+
+    CHECK_EQ(lua_findunusedlightuserdatatag(L), -1);
 }
 
 struct StateChangeTestState

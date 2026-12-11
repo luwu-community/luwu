@@ -44,6 +44,7 @@ upstream hasn't taken.
 | Flag | Type | Area | Kind | Added by | Added | Preset | Branch | What turning it on does |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `DebugLuwuAllowNonNullTerminatedStrings` | FFlag | VM | Debug | Dev Chrysalis Dalal | 2026-09-13 |  | master | Skips the API check that external string data is null-terminated (used only by the test suite). |
+| `DebugLuwuAstLibrary` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-03 |  | `ast` | Opens the `ast` library, which parses Luwu source into syntax tree nodes Luwu code can read and query (a prototype). |
 | `DebugLuwuBufferBatched` | FFlag | VM | Feature | Crazyblox | 2026-10-06 |  | `batched-buffer` | Adds the batched `buffer.pack*` and `buffer.unpack*` functions, which read or write many values in one call, plus their type definitions. |
 | `DebugLuwuBufferComparison` | FFlag | VM | Feature | Lolekic | 2026-11-17 |  | `buffer-memcmp` | Adds `buffer.order` and `buffer.equals` for comparing buffer contents, plus their type definitions (in progress, so a Debug flag). |
 | `DebugLuwuBuiltinClasses` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-11-16 |  | `native-and-builtin-classes` | Opens the `collections` library (`OrderedMap`, `Vec`, `VecDeque`), written as builtin C++ classes, and declares its types (a prototype). |
@@ -110,7 +111,6 @@ upstream hasn't taken.
 | `LuwuTraits` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-09-29 | New | `traits` | Enables `trait` declarations with `implements` and `needs`, `expect` and `final` members, and member placement modifiers (needs `LuwuClasses`). |
 | `LuwuTypeFunctionMemoryLimitMb` | FInt = 256 | Analysis | Limit | Dev Chrysalis Dalal | 2026-10-19 |  | `helpful-type-functions` | Most memory, in MiB, that the user type function Lua state may allocate, with 0 meaning no limit (default 256). |
 | `LuwuTypeFunctionTimeLimitMs` | FInt = 2000 | Analysis | Limit | Dev Chrysalis Dalal | 2026-10-19 |  | `helpful-type-functions` | Longest time, in milliseconds, one user type function evaluation may run before it errors, with 0 meaning no limit (default 2000). |
-| `OptLuwuReflectUseAtoms` | FFlag | VM | Perf | cheesycod | 2026-08-27 |  | `ast` | Makes the `reflect` library install a `useratom` callback, so AST node field names resolve as atoms instead of by string comparison. |
 
 ## Upstream flags upstream still has (106)
 

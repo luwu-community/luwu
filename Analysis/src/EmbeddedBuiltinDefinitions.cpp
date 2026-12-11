@@ -16,6 +16,7 @@ LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferBatched)
 LUAU_FASTFLAG(LuwuTableDiscard)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(DebugLuwuAstLibrary)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuNonePrimitive)
@@ -1540,6 +1541,19 @@ std::vector<const char*> disabledBuiltinFlags(std::string_view name)
 bool collectionsLibraryEnabled()
 {
     return allOn(kCollectionsGate);
+}
+
+// Generated from Ast/schema (AstDefinitions.gen.cpp)
+extern const char* const kBuiltinDefinitionAstSrc;
+
+bool astLibraryEnabled()
+{
+    return collectionsLibraryEnabled() && resultLibraryEnabled() && FFlag::DebugLuwuAstLibrary;
+}
+
+std::string getAstDefinitionSource()
+{
+    return kBuiltinDefinitionAstSrc;
 }
 
 bool bundleLibraryEnabled()

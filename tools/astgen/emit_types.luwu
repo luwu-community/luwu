@@ -1,0 +1,232 @@
+--[=[
+    Writes `Analysis/src/AstDefinitions.gen.cpp`: the type definitions of the `ast` library, which Analysis loads as a
+    builtin module. They're the hand-written declarations in `Ast/schema/library.d.luwu`, `NodeList<T>` copied from
+    `VecDeque<T>`'s declaration, and a declaration for each trait and class in the schema.
+]=]
+
+const host = require("./host")
+const schema = require("./schema")
+
+--- Where the generated file goes, relative to the repository root
+export OUTPUT = "Analysis/src/AstDefinitions.gen.cpp"
+
+const LIBRARY = "Ast/schema/library.d.luwu"
+const COLLECTIONS = "Analysis/src/EmbeddedBuiltinDefinitions.cpp"
+
+--- The statics of VecDeque's declaration that build VecDeques, which NodeList doesn't have
+const DEQUE_STATICS: { [string]: true? } = {
+    of = true,
+    presized = true,
+    from = true,
+}
+
+--- VecDeque methods whose declaration names a type `collections` doesn't export, so the `ast` module can't name it
+--- either: `groups` gives the internal `Groups` class. NodeLists still have them at runtime.
+const UNNAMEABLE_RESULTS: { [string]: true? } = {
+    groups = true,
+}
+
+--- `NodeList<T>`'s declaration: `VecDeque<T>`'s methods with the class renamed
+const function nodelist(): string
+    const source = host.read(COLLECTIONS)
+    const first, last = source:find("class type VecDeque<T>\n.-\nend\n")
+    if not first or not last then
+        error(`can't find VecDeque's declaration in {COLLECTIONS}`, 0)
+    end
+
+    const lines = {
+        for _, line in source:sub(first, last):split("\n")
+        when not DEQUE_STATICS[line:match("^%s*public static function ([%w_]+)") or ""]
+        when not UNNAMEABLE_RESULTS[line:match("^%s*public function ([%w_]+)") or ""]
+        give line:replace("VecDeque", "NodeList")
+    }
+    -- NodeList's own methods go before VecDeque's closing `end`
+    -- `{ object<K> }` like Node:query once the checker handles it: in a generic class, a type function over a method's
+    -- own generic leaves every NodeList read from a field blocked
+    table.insert(lines, #lines - 1, "    --- every node in the list or under its nodes that one of the rules finds, in tree order")
+    table.insert(lines, #lines - 1, "    public function query<R>(self, rule: Rule<R>, ...: Rule<R>): Query<R>")
+    const text = table.concat(lines, "\n")
+    return `--- A list of nodes: a VecDeque whose entries are built the first time the list is read\n{text}`
+end
+
+--- A doc comment's lines for `doc`, indented by `indent`
+const function doc_lines(doc: string?, indent: string): { string }
+    return {} if not doc or doc == ""
+
+    return {
+        for _, line in doc:split("\n")
+        give `{indent}--- {line}`
+    }
+end
+
+--- A field's declaration lines inside a class or trait
+const function field_lines(field: schema.Field): { string }
+    const lines = doc_lines(field.doc, "    ")
+    const const_word = if field.isconst then "const " else ""
+    table.insert(lines, `    public {const_word}{field.name}: {field.type}`)
+    return lines
+end
+
+--- Method declaration lines for signatures and their `---` doc comments
+const function method_lines(signatures: { string }): { string }
+    return {
+        for _, signature in signatures
+        give if signature:startswith("---") then `    {signature}` else `    public function {signature}`
+    }
+end
+
+--- The names of the fields the traits `names` declare, and the traits they need, so classes don't declare them again
+const function trait_fields(model: schema.Schema, names: { string }): { [string]: true? }
+    const found: { [string]: true? } = {}
+    for _, name in names do
+        const trait = model:trait(name) or continue
+
+        for _, field in trait.fields do
+            found[field.name] = true
+        end
+        for field in trait_fields(model, trait.needs) do
+            found[field] = true
+        end
+    end
+    return found
+end
+
+--[=[
+    The traits a node trait or class lists in the type definitions. `Rule` is generic there: each node trait and class is
+    a `Rule` of itself, listed first so a query infers the most specific one (`query(ast.Call)` gives `Query<Call>`).
+    At runtime `Node` needs the plain `Rule`.
+]=]
+const function with_rule(name: string, listed: { string }): { string }
+    const traits = { `Rule<{name}>` }
+    for _, trait in listed when trait ~= "Rule" do
+        table.insert(traits, trait)
+    end
+    return traits
+end
+
+const function trait_declaration(trait: schema.NodeTrait): string
+    const lines = doc_lines(trait.doc, "")
+    if trait.name == "Rule" then
+        table.insert(lines, "trait type Rule<T>")
+    else
+        table.insert(lines, `trait type {trait.name} needs {table.concat(with_rule(trait.name, trait.needs), ", ")}`)
+    end
+    -- every node class has `comments` first (AstLibrary.h, NodeSlot), so `Node` declares it
+    if trait.name == "Node" then
+        table.insert(lines, "    --- nil when nothing is written above the node or after it on its last line")
+        table.insert(lines, "    public comments: Comments?")
+    end
+    for _, field in trait.fields do
+        for _, line in field_lines(field) do
+            table.insert(lines, line)
+        end
+    end
+    const methods = method_lines(trait.signatures)
+    -- appends the method lines after the fields
+    table.move(methods, 1, #methods, #lines + 1, lines)
+    table.insert(lines, "end")
+    return table.concat(lines, "\n")
+end
+
+const function class_declaration(model: schema.Schema, node_class: schema.NodeClass): string
+    const implemented = table.concat(with_rule(node_class.name, node_class.implemented), ", ")
+    const lines = doc_lines(node_class.doc, "")
+    table.insert(lines, `class type {node_class.name} implements {implemented}`)
+
+    -- a field a trait declares is the trait's in the declarations; the class only gives it a slot at runtime
+    const inherited = trait_fields(model, node_class.implemented)
+    const declared = {
+        for _, field in node_class.fields when not inherited[field.name]
+        for _, line in field_lines(field)
+        give line
+    }
+    const methods = method_lines(node_class.signatures)
+    const classmethods = method_lines(node_class.classsignatures)
+    table.move(classmethods, 1, #classmethods, #methods + 1, methods)
+    if model:openum(node_class) then
+        table.insert(methods, "    --- whether `name` is one of the operators `op` can be: `isop(\"add\")`")
+        table.insert(methods, "    public static function isop(name: string): boolean")
+    end
+    -- appends the field and method lines after the header
+    table.move(declared, 1, #declared, #lines + 1, lines)
+    table.move(methods, 1, #methods, #lines + 1, lines)
+    table.insert(lines, "end")
+    return table.concat(lines, "\n")
+end
+
+const function enum_declaration(enum: schema.Enum): string
+    const values = {
+        for _, value in enum.values
+        give `"{value.luwu}"`
+    }
+    return `export type {enum.luwu} = {table.concat(values, " | ")}`
+end
+
+--- The `ast` global's type: the parse functions and every class and trait
+const function library_value(model: schema.Schema): string
+    const lines = {
+        "declare ast: {",
+        "    --- Parses a chunk of Luwu: `Ok(doc)` when it parses cleanly, `Err(doc)` with the partial tree and its errors",
+        "    --- otherwise.",
+        "    ---",
+        "    --- ```luwu",
+        "    --- const doc = ast.parse(source):expect(\"the source parses\")",
+        "    --- ```",
+        "    parse: (source: string) -> Result<Document, Document>,",
+        "    --- Parses one expression. `Err` holds what could be read and the errors.",
+        "    ---",
+        "    --- ```luwu",
+        "    --- const call = ast.expr(\"print(1)\"):expect(\"parses\")",
+        "    --- ```",
+        "    expr: (source: string) -> Result<Expr, Fragment<Expr>>,",
+        "    NodeList: class<NodeList>,",
+        "    Document: class<Document>,",
+        "    Comment: class<Comment>,",
+        "    Query: class<Query>,",
+        "    Path: class<Path>,",
+    }
+    for _, trait in model.traits do
+        table.insert(lines, `    {trait.name}: trait<{trait.name}>,`)
+    end
+    for _, node_class in model.classes do
+        table.insert(lines, `    {node_class.name}: class<{node_class.name}>,`)
+    end
+    table.insert(lines, "}")
+    return table.concat(lines, "\n")
+end
+
+--- The generated file's text
+export function generate(model: schema.Schema): string
+    const parts = {
+        host.read(LIBRARY),
+        nodelist(),
+    }
+    for _, enum in model.enums do
+        table.insert(parts, enum_declaration(enum))
+    end
+    for _, trait in model.traits do
+        table.insert(parts, trait_declaration(trait))
+    end
+    for _, node_class in model.classes do
+        table.insert(parts, class_declaration(model, node_class))
+    end
+    table.insert(parts, library_value(model))
+    const definitions = table.concat(parts, "\n\n")
+
+    return table.concat({
+        "// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details",
+        "// Generated by tools/astgen from Ast/schema. Don't edit it: change the schema and run `seal tools/astgen/main.luwu`.",
+        "",
+        "namespace Luau",
+        "{",
+        "",
+        "// Luwu ast library: the `ast` builtin module's type definitions (BuiltinDefinitions.cpp, getAstDefinitionSource)",
+        "extern const char* const kBuiltinDefinitionAstSrc;",
+        `const char* const kBuiltinDefinitionAstSrc = R"BUILTIN_SRC(`,
+        definitions,
+        `)BUILTIN_SRC";`,
+        "",
+        "} // namespace Luau",
+        "",
+    }, "\n")
+end

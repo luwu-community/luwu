@@ -1,0 +1,35 @@
+--[=[
+    The `ast` library's nodes for the push and pop operators (branch `push-pop-operators`). See core.luwon for the
+    format.
+]=]
+return {
+    classes = {
+        {
+            name = "Push",
+            implements = { "Stat" },
+            doc = "`target <+ a, b`",
+            fields = {
+                { name = "target", type = "Expr" },
+                { name = "values", type = "NodeList<Expr>" },
+            },
+            sources = {
+                { cpp = "AstStatPush", set = { target = "node->target", values = "node->values" } },
+            },
+        },
+        {
+            name = "Pop",
+            implements = { "Expr" },
+            doc = "`<-container`",
+            fields = {
+                { name = "container", type = "Expr" },
+            },
+            sources = {
+                { cpp = "AstExprPop", set = { container = "node->expr" } },
+            },
+        },
+    },
+
+    hidden = {
+        AstStatPush = { "opLocation" },
+    },
+}

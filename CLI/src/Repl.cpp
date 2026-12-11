@@ -5,6 +5,7 @@
 #include "Luau/Common.h"
 #include "lua.h"
 #include "lualib.h"
+#include "luaast.h"
 
 #include "Luau/CodeGen.h"
 #include "Luau/Compiler.h"
@@ -213,6 +214,8 @@ void setupState(lua_State* L)
         Luau::JitInliner::setup(L);
 
     luaL_openlibs(L);
+    // Luwu ast library: parsing source into syntax tree nodes
+    lua_pop(L, luaopen_ast(L));
 
     static const luaL_Reg funcs[] = {
         {"loadstring", lua_loadstring},

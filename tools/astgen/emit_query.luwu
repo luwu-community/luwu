@@ -1,0 +1,115 @@
+--[=[
+    The tables `query` and `parent()` read, as C++ inside `AstNodes.gen.cpp`'s namespace:
+
+    - `kReferenceSlots`: the fields that point to a node declared elsewhere (`reference = true`), which aren't children.
+    - `kQueryableClasses`: whether every object of a class is built from a C++ node (all of its sources are syntax
+      tree nodes). `query` can then skip the C++ subtrees that can't hold one.
+    - `listProducers`: for each C++ node class, the Luwu classes its objects and the objects its helpers build under it
+      can be, so `query` knows which C++ subtrees may hold a match.
+]=]
+
+const clang = require("./clang")
+const schema = require("./schema")
+
+--- The concrete classes a field's type names: `Identifier` in `Identifier?`, `Pattern` in `NodeList<Pattern>?`, both
+--- in `Block | ForExpr`. Traits are left out: their classes come from C++ nodes of their own.
+const function classes_named(model: schema.Schema, field: schema.Field): { schema.NodeClass }
+    const base = field:element() or field:basetype()
+    return {
+        for _, part in base:split("|")
+        when const kind = model:kind(part:trim())
+        when kind is schema.NodeClass
+        give kind
+    }
+end
+
+--[=[
+    Adds `node_class` to `found`, and when helpers alone build it (it has no sources), the classes its fields hold,
+    which those helpers build under the same C++ node
+]=]
+const function add_built(model: schema.Schema, node_class: schema.NodeClass, found: { [string]: true? })
+    return if found[node_class.name]
+
+    found[node_class.name] = true
+    return if #node_class.sources > 0
+
+    for _, field in node_class.fields do
+        for _, held in classes_named(model, field) do
+            add_built(model, held, found)
+        end
+    end
+end
+
+--- The classes a source's object and its helpers can build under its C++ node
+const function built_under(model: schema.Schema, node_class: schema.NodeClass, source: schema.Source): { [string]: true? }
+    const found: { [string]: true? } = {}
+    add_built(model, node_class, found)
+    for _, field in node_class.fields when (source.set[field.name] or ""):startswith("@") do
+        for _, held in classes_named(model, field) do
+            add_built(model, held, found)
+        end
+    end
+    return found
+end
+
+--- Whether every source of `node_class` is a syntax tree node, so each of its objects comes from one
+const function isqueryable(tree: clang.CppTree, node_class: schema.NodeClass): boolean
+    return false if #node_class.sources == 0
+
+    for _, source in node_class.sources when not tree:derives(source.cpp, "AstNode") do
+        return false
+    end
+    return true
+end
+
+--- The pairs `listProducers` adds, `{ cpp, class }`, sorted so the output doesn't change between runs
+const function producer_pairs(model: schema.Schema, tree: clang.CppTree): { { string } }
+    const candidates = {
+        for _, node_class in model.classes
+        for _, source in node_class.sources when tree:derives(source.cpp, "AstNode")
+        for name in built_under(model, node_class, source)
+        give { source.cpp, name }
+    }
+
+    const seen: { [string]: true? } = {}
+    const unique = {}
+    for _, pair in candidates when not seen[`{pair[1]} {pair[2]}`] do
+        seen[`{pair[1]} {pair[2]}`] = true
+        table.insert(unique, pair)
+    end
+    table.sort(unique, function(a: { string }, b: { string })
+        return if a[1] == b[1] then a[2] < b[2] else a[1] < b[1]
+    end)
+    return unique
+end
+
+--- The generated C++
+export function generate(model: schema.Schema, tree: clang.CppTree): string
+    const references = {
+        for _, node_class in model.classes
+        for _, field in node_class.fields when field.isreference
+        give `    \{kClass_{node_class.name}, kSlot_{node_class.name}_{field.name}},`
+    }
+    const lines = { "const ReferenceSlot kReferenceSlots[] = {" }
+    for _, reference in references do
+        table.insert(lines, reference)
+    end
+    table.insert(lines, "};")
+    table.insert(lines, "const int kReferenceSlotCount = int(sizeof(kReferenceSlots) / sizeof(kReferenceSlots[0]));")
+    table.insert(lines, "")
+
+    table.insert(lines, "const bool kQueryableClasses[] = {")
+    for _, node_class in model.classes do
+        table.insert(lines, `    {if isqueryable(tree, node_class) then "true" else "false"}, // {node_class.name}`)
+    end
+    table.insert(lines, "};")
+    table.insert(lines, "")
+
+    table.insert(lines, "void listProducers(std::vector<Producer>& out)")
+    table.insert(lines, "{")
+    for _, pair in producer_pairs(model, tree) do
+        table.insert(lines, `    out.push_back(\{{pair[1]}::ClassIndex(), kClass_{pair[2]}});`)
+    end
+    table.insert(lines, "}")
+    return table.concat(lines, "\n")
+end

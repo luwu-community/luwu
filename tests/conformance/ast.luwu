@@ -1,0 +1,767 @@
+-- Luwu ast library: parsing source into node objects that `is`, `match` and `query` work on
+
+const source = [==[
+-- the cat's name
+local name = "Nyla" -- trailing
+print(name, string.upper(name))
+const t = { 1, x = 2 }
+if name == "Nyla" then
+    print("meow")
+end
+]==]
+
+-- Ok and Err
+const parsed = ast.parse(source)
+assert(parsed is Ok)
+const doc = parsed:expect("the source parses")
+assert(doc is ast.Document)
+assert(#doc.errors == 0)
+
+const broken = ast.parse("local = 1")
+assert(broken is Err)
+if broken is Err(partial) then
+    assert(#partial.errors > 0)
+    assert(type(partial.errors[1].message) == "string")
+    const begin, finish = partial.errors[1]:location()
+    assert(begin.line == 1)
+    assert(finish.line >= 1)
+end
+
+-- the root and its statements, built when the list is first read
+const root = doc.root
+assert(root is ast.Block)
+const body = root.body
+assert(body is ast.NodeList)
+assert(#body == 4)
+
+local count = 0
+for _, stat in body do
+    assert(stat implements ast.Stat)
+    count += 1
+end
+assert(count == 4)
+
+-- one object per node
+assert(body:at(1) == root.body:at(1))
+
+-- a list whose entries aren't built yet loops through `__iter` the first time
+local inner = 0
+for _, stat in body:at(4).body.body do
+    assert(stat is ast.Call)
+    inner += 1
+end
+assert(inner == 1)
+
+-- the classes and the document's nodes survive collections
+collectgarbage()
+collectgarbage()
+assert(body:at(1) is ast.Local)
+
+const declaration = body:at(1)
+assert(declaration is ast.Local)
+assert(declaration implements ast.Declaration)
+assert(not declaration.isconst)
+const binding = declaration.bindings:at(1)
+assert(binding is ast.Binding)
+assert(binding.name == "name")
+assert(declaration.values:at(1) is ast.String)
+assert(declaration.values:at(1).value == "Nyla")
+
+-- a statement that's only a call is the call
+const call = body:at(2)
+assert(call is ast.Call)
+assert(call implements ast.Invocation and call implements ast.Expr and call implements ast.Stat)
+assert(call.callee is ast.Identifier)
+assert(call.callee.name == "print")
+assert(call.callee.builtin)
+assert(call.callee.binding == nil)
+
+-- a declaration and every use share one Binding
+const use = call.args:at(1)
+assert(use is ast.Identifier)
+assert(use.binding == binding)
+assert(not use.builtin)
+
+const upper = call.args:at(2)
+assert(upper is ast.Call)
+assert(upper.callee is ast.Property)
+assert(upper.callee.builtin)
+assert(tostring(upper.callee:path()) == "string.upper")
+assert(tostring(use:path()) == "name")
+assert(upper:path() == nil)
+
+-- patterns reach into nodes
+const kind = match call
+    case is ast.Call { callee is ast.Identifier { name is "print" } } then "print"
+    case is ast.Call then "call"
+    else "other"
+assert(kind == "print")
+
+const ifstat = body:at(4)
+assert(ifstat is ast.IfStat)
+const shape = match ifstat.conditions:at(1)
+    case is ast.Condition { test is ast.Binary { op is "eq" }, iswhen is false } then "if over =="
+    else "other"
+assert(shape == "if over ==")
+
+-- tables
+const tabledecl = body:at(3)
+assert(tabledecl is ast.Local and tabledecl.isconst)
+const tbl = tabledecl.values:at(1)
+assert(tbl is ast.Table)
+assert(#tbl.items == 2)
+assert(tbl.items:at(1) is ast.TableItem and tbl.items:at(1) implements ast.TableEntry)
+const x = tbl.items:at(2)
+assert(x is ast.TableProperty and x.syntax == "name" and x.key is ast.String)
+assert(x.value is ast.Number and x.value.value == 2)
+assert(tbl:property("x") == x)
+
+-- query
+const calls = doc:query(ast.Call)
+assert(calls:next() == call)
+assert(#calls:all() == 2)
+assert(#doc:query(ast.Literal):all() == 6)
+assert(#body:at(4):query(ast.Call):all() == 1)
+
+-- a query with several kinds gives each node that matches any of them once, in tree order
+const callsandliterals = doc:query(ast.Call, ast.Literal)
+assert(callsandliterals:next() is ast.String)
+assert(callsandliterals:next() == call)
+assert(#callsandliterals:all() == 7)
+assert(#doc:query(ast.Call, ast.Call, ast.Expr):all() == #doc:query(ast.Expr):all())
+assert(#body:query(ast.Call, ast.Literal):all() == 9)
+assert(#body:at(4):query(ast.Call, ast.String):all() == 3)
+assert(not pcall(doc.query, doc, ast.Call, ast.Comment))
+assert(not pcall(doc.query, doc))
+
+-- every node class's value is an ast.Rule, and a class that isn't one is refused
+assert(class.implements(ast.Call, ast.Rule))
+assert(class.implements(call, ast.Rule))
+class NotARule
+end
+assert(not class.implements(NotARule, ast.Rule))
+assert(not pcall(doc.query, doc, NotARule))
+
+-- a node trait's value is a rule too: it needs Rule, which gives it nothing it lacks
+assert(class.implements(ast.Expr, ast.Rule) and class.implements(ast.Node, ast.Rule))
+trait NotARuleTrait
+end
+assert(not class.implements(NotARuleTrait, ast.Rule))
+assert(not pcall(doc.query, doc, NotARuleTrait))
+
+-- a Query is a builtin class: `next`, `all`, loops and table comprehensions produce the nodes it hasn't produced yet
+do
+    const query = doc:query(ast.Call)
+    assert(query is ast.Query)
+    assert(query:next() == call)
+    assert(not pcall(function() return #query end))
+    const rest = query:all()
+    const others = doc:query(ast.Call)
+    others:next()
+    assert(#rest == 2 and rest[1] == others:next() and rest[2] == others:next())
+    assert(query:next() == nil and #query:all() == 0)
+
+    local looped = 0
+    for node in doc:query(ast.Call) do
+        assert(node is ast.Call)
+        looped += 1
+    end
+    assert(looped == 3)
+
+    const callees = {
+        for node in doc:query(ast.Call)
+            give node.callee
+    }
+    assert(#callees == 3 and callees[1] is ast.Identifier)
+
+    const partial = doc:query(ast.Literal)
+    partial:next()
+    assert(#{ for node in partial give node } == 5)
+    assert(not pcall(function() return query.matches end))
+    assert(not pcall(function() return query[1] end))
+end
+
+-- comments
+const comments = declaration.comments
+assert(comments is ast.Comments)
+assert(#comments.above == 1)
+assert(comments.above[1].text == " the cat's name")
+assert(comments.above[1].prefix == "--")
+assert(not comments.above[1].isdoc)
+assert(comments.above[1].owner == declaration)
+assert(comments.after.text == " trailing")
+const allcomments = doc:query(ast.Comment)
+assert(allcomments:next() == comments.above[1])
+assert(#allcomments:all() == 1)
+const commentbegin = comments.above[1]:location()
+assert(commentbegin.line == 1 and commentbegin.column == 1)
+
+-- source and locations
+assert(doc:source() == source)
+assert(declaration:source() == `local name = "Nyla"`)
+const begin, finish = declaration:location()
+assert(begin.line == 2 and begin.column == 1)
+assert(finish.line == 2)
+assert(tostring(declaration):startswith("Local at 2:1: local name"))
+
+-- parents and neighbours
+assert(declaration:parent() == root)
+assert(use:parent() == call)
+const above = use:ancestors():all()
+assert(#above == 2 and above[1] == call and above[2] == root)
+assert(root:ancestors():next() == nil)
+assert(#use:ancestors(1):all() == 1 and use:ancestors(1):next() == call)
+assert(not pcall(function() return use:ancestors(0) end))
+const nested = ast.parse("fs.path.join(a)"):expect("parses")
+const inner = nested:query(ast.Property):all()[2]
+const holders = { for holder in inner:ancestors() give class.name(holder) }
+assert(table.concat(holders, " ") == "Property Call Block")
+assert(declaration:next() == call)
+assert(call:previous() == declaration)
+assert(body:at(4):next() == nil)
+const list, position = call:siblings()
+assert(list == body and position == 2)
+
+-- inspect
+const inspected = call:inspect()
+assert(inspected:contains("Call {"))
+assert(inspected:contains(`name = "print"`))
+
+-- one expression
+const expr = ast.expr("1 + 2"):expect("parses")
+assert(expr is ast.Binary)
+assert(expr.op == "add")
+assert(expr.left is ast.Number and expr.left.value == 1)
+assert(ast.expr("1 +") is Err)
+
+-- a list Luwu code makes takes any node
+const made = ast.NodeList(call, declaration)
+assert(#made == 2)
+assert(made:at(2) == declaration)
+
+-- a list whose entries aren't built yet, passed to another list's methods, builds them first
+const deep = ast.parse(`f({string.rep("(", 200)}1{string.rep(")", 200)}, 2, 3)`):expect("parses")
+const deepcall = deep.root.body:at(1)
+assert(deepcall is ast.Call)
+const copy = ast.NodeList()
+copy:extend(deepcall.args)
+assert(#copy == 3)
+assert(copy:at(3) is ast.Number)
+
+-- a node method reads the C++ node of its own class only
+const shapes = ast.parse("local d = do give 1\nlocal s = 'text'"):expect("parses")
+const doexpr = shapes.root:query(ast.DoExpr):next()
+const text = shapes.root:query(ast.String):next()
+assert(not pcall(doexpr.exits, text))
+assert(not pcall(text.constant, doexpr.exits))
+
+-- a Luwu class can implement Node, but the node methods refuse its objects
+class FakeNode implements ast.Node
+end
+assert(not pcall(function()
+    return FakeNode():source()
+end))
+
+-- inspect and query refuse a cycle or a chain too deep to walk
+const looped = ast.parse("local x = f(1)"):expect("parses")
+const looping = looped.root.body:at(1)
+looping.values = ast.NodeList(looping)
+assert(not pcall(looping.inspect, looping))
+
+local chain = ast.Local()
+for _ = 1, 5000 do
+    const next = ast.Local()
+    next.values = ast.NodeList(chain)
+    chain = next
+end
+assert(not pcall(chain.query, chain, ast.Node))
+
+-- parent() and inspect refuse a node or a table that holds itself
+do
+    const cyclic = ast.parse("local x = 1 + 2"):expect("parses")
+    const sum = cyclic.root.body:at(1).values:at(1)
+    const right = sum.right
+    sum.right = sum
+    assert(not pcall(right.parent, right))
+
+    const looped_table = {}
+    looped_table[1] = looped_table
+    sum.op = looped_table
+    assert(not pcall(sum.inspect, sum))
+end
+
+-- printing refuses a node that holds itself and a chain of nodes nested past the depth limit
+do
+    const doc = ast.parse("local x = (1)\n"):expect("parses")
+    const group = doc:query(ast.Group):next()
+    group.expr = group
+    const ok, message = pcall(doc.source, doc)
+    assert(not ok and string.find(tostring(message), "nested too deeply or holds itself", 1, true))
+    assert(not pcall(doc.update, doc))
+
+    const long = ast.parse(string.rep("local x = (1)\n", 5000)):expect("parses")
+    const groups = long:query(ast.Group):all()
+    for i = 1, #groups - 1 do
+        groups[i].expr = groups[i + 1]
+    end
+    assert(not pcall(long.source, long))
+end
+
+-- a query reads comments only from the object the parser attached
+class NotComments
+end
+do
+    const commented = ast.parse("local x = 1\nprint(x)"):expect("parses")
+    commented.root.body:at(1).comments = NotComments()
+    assert(#commented.root:query(ast.Comment):all() == 0)
+end
+
+-- filling a list runs no Lua code, so a global `__index` can't change the tree a walk is reading
+do
+    const filled = ast.parse("print(string.upper('a'))\nprint(1)"):expect("parses")
+    const globals = getfenv(0)
+    local fired = false
+    setfenv(0, setmetatable({}, {
+        __index = function(_, key)
+            if key == "string" then
+                fired = true
+                filled.root.body = ast.NodeList()
+                collectgarbage("collect")
+            end
+            return globals[key]
+        end,
+    }))
+    const calls = #filled:query(ast.Call):all()
+    setfenv(0, globals)
+    assert(calls == 3 and not fired)
+end
+
+-- a node constructed with its private fields written never reads them as C++ pointers: methods trust an origin only
+-- when the node's Document built the node from it
+do
+    const target = ast.parse("local x = do give 1\nlocal t = { a = 1 }"):expect("parses")
+    const fake = types.string
+    const forgedexits = ast.DoExpr { origin = fake, document = target } :: any
+    assert(#forgedexits:exits() == 0)
+    assert(#(ast.DoExpr { origin = fake, document = ast.NodeList() } :: any):exits() == 0)
+    assert((ast.Table { origin = fake, document = target } :: any):property("a") == nil)
+
+    const forgedbinding = ast.Binding { origin = fake, document = target } :: any
+    assert(#forgedbinding:uses():all() == 0 and forgedbinding:declaration() == nil)
+    const forgedidentifier = ast.Identifier { name = "x", binding = forgedbinding, origin = fake, document = target } :: any
+    assert(forgedidentifier:constant() == nil and forgedidentifier:module() == nil)
+    assert((ast.Number { value = 1, origin = fake, document = target } :: any):constant() == nil)
+
+    assert(not pcall(function()
+        return (ast.Number { value = 1, origin = fake, document = target } :: any):location()
+    end))
+    assert(not pcall(function()
+        return (ast.Document {} :: any):source()
+    end))
+
+    -- parent() reads the Document's root only when the field holds a Document
+    const smallobject = target.root.body:at(1):location()
+    assert((ast.Number { value = 1, document = smallobject } :: any):parent() == nil)
+end
+
+-- printing: untouched code prints exactly as written; changes are spliced into the original text
+do
+    const text = [[
+-- greet the user
+local name = "Nyla" -- the cat
+print(name, string.upper(name))
+if name == "Nyla" then
+    print("meow", 1)
+end
+]]
+    const doc = ast.parse(text):expect("parses")
+    assert(doc:source() == text)
+
+    -- a renamed identifier and changed literals
+    const greeting = doc.root.body:at(2)
+    greeting.args:at(1).name = "pet"
+    const meow = doc.root.body:at(3).body.body:at(1)
+    meow.args:at(1).value = "purr"
+    meow.args:at(2).value = 2
+    assert(doc:source() == [[
+-- greet the user
+local name = "Nyla" -- the cat
+print(pet, string.upper(name))
+if name == "Nyla" then
+    print("purr", 2)
+end
+]])
+
+    -- a replaced callee, and statements inserted around the ones kept
+    greeting.args:at(2).callee = ast.expr("string.lower"):expect("parses")
+    const body = doc.root.body
+    body:insert(2, ast.parse("warn(\"hi\")"):expect("parses").root.body:at(1))
+    body:at(4).body.body:pushback(ast.parse("print(\"done\")"):expect("parses").root.body:at(1))
+    assert(doc:source() == [[
+-- greet the user
+local name = "Nyla" -- the cat
+warn("hi")
+print(pet, string.lower(name))
+if name == "Nyla" then
+    print("purr", 2)
+    print("done")
+end
+]])
+
+    -- a removed statement takes its line with it
+    body:remove(3)
+    assert(doc:source() == [[
+-- greet the user
+local name = "Nyla" -- the cat
+warn("hi")
+if name == "Nyla" then
+    print("purr", 2)
+    print("done")
+end
+]])
+
+    -- a list entry removed from the middle and one added at the end
+    const callargs = ast.parse("f(a, b, c)"):expect("parses")
+    const args = callargs.root.body:at(1).args
+    args:remove(2)
+    args:pushback(ast.expr("d"):expect("parses"))
+    assert(callargs:source() == "f(a, c, d)")
+
+    -- a node made with a constructor can't be printed yet
+    meow.args:pushback(ast.Identifier { name = "x" })
+    const printed, message = pcall(doc.source, doc)
+    assert(not printed and string.find(tostring(message), "create new nodes with ast.expr(source) instead", 1, true))
+
+    assert(ast.expr("a  +  b"):expect("parses"):source() == "a  +  b")
+end
+-- printing keywords and renamed bindings: `local` and `const` on declarations and local functions
+do
+    const doc = ast.parse([[
+local count = 1
+const limit = 2
+local function step() end
+export shared = 3
+print(count)
+]]):expect("parses")
+    const body = doc.root.body
+    body:at(1).isconst = true
+    body:at(2).isconst = false
+    body:at(3).isconst = true
+    const renamed = body:at(1).bindings:at(1)
+    renamed.name = "total"
+    for use in renamed:uses() do
+        use.name = "total"
+    end
+    assert(doc:source() == [[
+const total = 1
+local limit = 2
+const function step() end
+export shared = 3
+print(total)
+]])
+
+    body:at(4).isconst = false
+    const printed, message = pcall(doc.source, doc)
+    assert(not printed and string.find(tostring(message), "always const", 1, true))
+end
+-- printing changed fields: each is written where the schema says its token is
+do
+    -- prints `source` after `change` edits its document
+    local function printed(source, change)
+        const doc = ast.parse(source):expect("parses")
+        change(doc)
+        return doc:source()
+    end
+
+    -- the message printing raises after `change`
+    local function refused(source, change)
+        const doc = ast.parse(source):expect("parses")
+        change(doc)
+        const ok, message = pcall(doc.source, doc)
+        assert(not ok)
+        return tostring(message)
+    end
+
+    local function first(doc, kind)
+        return doc:query(kind):next()
+    end
+
+    -- names, renamed in place
+    assert(printed("print(t.name, t:fetch())\nlocal x: mod.Point = p", function(doc)
+        first(doc, ast.Property).name = "label"
+        first(doc, ast.MethodCall).method = "load"
+        const reference = first(doc, ast.TypeReference)
+        reference.name = "Vec"
+        reference.module.name = "geometry"
+    end) == "print(t.label, t:load())\nlocal x: geometry.Vec = p")
+    assert(printed("@native\nlocal function f<T, U...>(a: T) end", function(doc)
+        first(doc, ast.Attribute).name = "checked"
+        const generics = doc:query(ast.Generic):all()
+        generics[1].name = "V"
+        generics[1].ispack = true
+        generics[2].ispack = false
+    end) == "@checked\nlocal function f<V..., U>(a: T) end")
+    assert(string.find(refused("print(t.name)", function(doc)
+        first(doc, ast.Property).name = "end"
+    end), "is a keyword", 1, true))
+    assert(string.find(refused("print(t.name)", function(doc)
+        first(doc, ast.Property).name = "two words"
+    end), "isn't a name", 1, true))
+
+    -- a destructured key and its binding share `x` in `.{ x }`, so renaming either one writes `key as binding`
+    assert(printed("const .{ x, y } = t\nprint(x)", function(doc)
+        const binding = first(doc, ast.Binding)
+        binding.name = "z"
+        for use in binding:uses() do
+            use.name = "z"
+        end
+        doc:query(ast.DestructureEntry):all()[2].name = "w"
+    end) == "const .{ x as z, w as y } = t\nprint(z)")
+
+    -- literals: strings keep their quotes unless `quotestyle` changes, numbers get a canonical spelling
+    assert(printed("local a, b, c = 'hi', \"x\", 0x10", function(doc)
+        const strings = doc:query(ast.String):all()
+        strings[1].value = "it's"
+        strings[2].value = "]]"
+        strings[2].quotestyle = "long"
+        first(doc, ast.Number).value = 2.5
+    end) == "local a, b, c = 'it\\'s', [=[]]]=], 2.5")
+    assert(printed("local n = x-1\nlocal b = true", function(doc)
+        first(doc, ast.Number).value = -1
+        first(doc, ast.Boolean).value = false
+    end) == "local n = x- -1\nlocal b = false")
+    assert(printed("local a, b, c = 7int, 7int, 7int", function(doc)
+        const integers = doc:query(ast.Integer):all()
+        integers[1].value = 9
+        integers[2].mode = "u8"
+        integers[3].text = "0x10i64"
+    end) == "local a, b, c = 9int, 7u8, 0x10i64")
+
+    -- operators
+    assert(printed("local a = x + y\nlocal b = not x\nx += 1", function(doc)
+        first(doc, ast.Binary).op = "and"
+        first(doc, ast.Unary).op = "unm"
+        first(doc, ast.CompoundAssignment).op = "concat"
+    end) == "local a = x and y\nlocal b = -x\nx ..= 1")
+    assert(string.find(refused("x += 1", function(doc)
+        first(doc, ast.CompoundAssignment).op = "eq"
+    end), "can't write 'eq' here", 1, true))
+    assert(printed("local t = { for k, v in pairs(x) give [k] = v }\nlocal u = { for k, v in x do give [k] += v }", function(doc)
+        first(doc, ast.ComprehensionItem).op = "add"
+        first(doc, ast.Give).op = nil
+    end) == "local t = { for k, v in pairs(x) give [k] += v }\nlocal u = { for k, v in x do give [k] = v }")
+    assert(printed("local a = x is not 1\nlocal b = x is string", function(doc)
+        const tests = doc:query(ast.Is):all()
+        tests[1].negated = false
+        tests[2].negated = true
+        doc:query(ast.Pattern):all()[2].tag = "number"
+    end) == "local a = x is 1\nlocal b = x is not number")
+
+    -- keywords: `export`, `local` and `const`, added and removed, sharing one token where they're spelled together
+    assert(printed("local a = 1\nconst b = 2\nexport c = 3\ntype T = number\nexport type U = T", function(doc)
+        const body = doc.root.body
+        body:at(1).isexported = true
+        body:at(1).isconst = true
+        body:at(2).isexported = true
+        body:at(3).isexported = false
+        body:at(4).isexported = true
+        body:at(5).isexported = false
+    end) == "export a = 1\nexport b = 2\nconst c = 3\nexport type T = number\ntype U = T")
+    assert(string.find(refused("local a = 1", function(doc)
+        doc.root.body:at(1).isexported = true
+    end), "always const", 1, true))
+
+    -- access specifiers and member modifiers, which go in the order the parser asks for
+    assert(printed([[
+class Point(public x: number, private const y: number)
+    public name: string
+    private const id = 1
+    public function get(self) return self.x end
+end]], function(doc)
+        const point = first(doc, ast.Class)
+        point.isexported = true
+        point.constructoraccess = "private"
+        point.params:at(1).isconst = true
+        point.params:at(2).access = "default"
+        point.params:at(2).isconst = false
+        const members = point.members
+        members:at(1).access = "private"
+        members:at(1).isconst = true
+        members:at(1).name = "label"
+        members:at(2).access = "default"
+        members:at(2).isconst = false
+        members:at(3).name = "fetch"
+    end) == [[
+export class Point private (public const x: number, y: number)
+    private const label: string
+    id = 1
+    public function fetch(self) return self.x end
+end]])
+    assert(printed([[
+trait Shape
+    expect function area?(self): number
+    function name(self) end
+    scoped sides = 1
+end]], function(doc)
+        const members = first(doc, ast.Trait).members
+        members:at(1).isoptional = false
+        members:at(2).isfinal = true
+        members:at(2).isscoped = true
+        members:at(3).isscoped = false
+        members:at(3).isfinal = true
+    end) == [[
+trait Shape
+    expect function area(self): number
+    scoped final function name(self) end
+    final sides = 1
+end]])
+    assert(string.find(refused("class A\nend", function(doc)
+        first(doc, ast.Class).constructoraccess = "private"
+    end), "parameter list", 1, true))
+
+    -- table property syntax
+    assert(printed("local t = { a = 1, [\"b\"] = 2 }\nlocal u = .{ a, b = b }", function(doc)
+        const properties = doc:query(ast.TableProperty):all()
+        properties[1].syntax = "brackets"
+        properties[2].syntax = "name"
+        properties[3].syntax = "name"
+        properties[4].syntax = "restructured"
+    end) == "local t = { [\"a\"] = 1, b = 2 }\nlocal u = .{ a = a, b }")
+    assert(printed("local t = .{ a }", function(doc)
+        first(doc, ast.Identifier).name = "z"
+    end) == "local t = .{ a = z }")
+    assert(string.find(refused("local t = { a = a }", function(doc)
+        first(doc, ast.TableProperty).syntax = "restructured"
+    end), "only a `.{ }` table", 1, true))
+
+    -- type-level fields
+    assert(printed("type T = { a: number, read b: string, [\"c\"]: boolean }", function(doc)
+        const properties = doc:query(ast.TypeProperty):all()
+        properties[1].access = "read"
+        properties[2].access = "readwrite"
+        properties[3].name = "c2"
+    end) == "type T = { read a: number, b: string, c2: boolean }")
+    assert(printed("declare extern type E with\n    read x: number\n    y: string\nend\ntype S = 'a' | true", function(doc)
+        const properties = doc:query(ast.TypeProperty):all()
+        properties[1].access = "readwrite"
+        properties[2].access = "write"
+        const singletons = doc:query(ast.SingletonType):all()
+        singletons[1].value = "b"
+        singletons[2].value = "c"
+    end) == "declare extern type E with\n    x: number\n    write y: string\nend\ntype S = 'b' | \"c\"")
+    assert(printed("type A = { number }\ntype B = { [number]: string }\ntype C = X | Y\ntype D = X | Y?", function(doc)
+        const tables = doc:query(ast.TableType):all()
+        tables[1].isarray = false
+        tables[2].isarray = true
+        const unions = doc:query(ast.UnionType):all()
+        unions[1].isoptional = true
+        unions[2].isoptional = false
+    end) == "type A = { [number]: number }\ntype B = { string }\ntype C = X | Y?\ntype D = X | Y")
+    assert(printed("type F = (a: number) -> ()\ntype function g(t) return t end", function(doc)
+        first(doc, ast.TypeParam).name = "count"
+        const typefunction = first(doc, ast.TypeFunction)
+        typefunction.name = "h"
+        typefunction.isexported = true
+    end) == "type F = (count: number) -> ()\nexport type function h(t) return t end")
+
+    -- read-only fields describe how the source is written
+    assert(string.find(refused("const .{ x } = t", function(doc)
+        first(doc, ast.Destructure).kind = "positions"
+    end), "Destructure.kind is read-only", 1, true))
+
+    -- a Binding's `isconst` is its declaration's, which writes the keyword
+    assert(printed("local x = y", function(doc)
+        first(doc, ast.Binding).isconst = true
+    end) == "local x = y")
+end
+-- source() is the code as it is now and original() what was parsed; update() reparses so locations, uses and paths
+-- describe the current code, keeping the same objects
+do
+    const text = "local x = 1\nprint(x)\n"
+    const doc = ast.parse(text):expect("parses")
+    const call = doc.root.body:at(2)
+    const binding = doc.root.body:at(1).bindings:at(1)
+    doc.root.body:insert(1, ast.parse("-- first\nwarn(\"hi\")"):expect("parses").root.body:at(1))
+    binding.name = "y"
+    for use in binding:uses() do
+        use.name = "y"
+    end
+
+    assert(doc.original == text and doc:source() == "warn(\"hi\")\nlocal y = 1\nprint(y)\n")
+    assert(call:original() == "print(x)" and call:source() == "print(y)")
+    assert(call:location().line == 2)
+
+    doc:update()
+    assert(doc.original == doc:source() and doc.original == "warn(\"hi\")\nlocal y = 1\nprint(y)\n")
+    assert(call:location().line == 3 and call:original() == "print(y)")
+    assert(doc.root.body:at(3) == call and doc.root.body:at(2).bindings:at(1) == binding)
+    assert(#binding:uses():all() == 1 and binding:uses():next() == call.args:at(1))
+    assert(binding:path() and tostring(binding:path()) == "y")
+
+    -- edits after an update print against the updated text
+    call.args:at(1).name = "z"
+    assert(doc:source() == "warn(\"hi\")\nlocal y = 1\nprint(z)\n")
+    doc:update()
+    assert(doc.original == "warn(\"hi\")\nlocal y = 1\nprint(z)\n")
+end
+-- a statement removed before an update has no location afterwards, whether its lists were read before or after it
+do
+    const doc = ast.parse("local a = 1\nif a then\n    print(a, 2)\nend\nlocal b = 2\nlocal c = 3\n"):expect("parses")
+    const removed = doc.root.body:at(2)
+    const condition = removed.conditions:at(1)
+    doc.root.body:remove(2)
+    doc:update()
+    const call = removed.body.body:at(1)
+    assert(not pcall(condition.location, condition))
+    assert(not pcall(call.location, call))
+    assert(doc:source() == "local a = 1\nlocal b = 2\nlocal c = 3\n")
+end
+-- an update that fails leaves the tree as it was, so the document still prints
+do
+    const doc = ast.parse("local y = x * 1\n"):expect("parses")
+    const product = doc.root.body:at(1).values:at(1)
+    const one = product.right
+    product.right = ast.expr("a + b"):expect("parses")
+    const printed = doc:source()
+    assert(not pcall(doc.update, doc))
+    assert(doc:source() == printed)
+
+    product.right = one
+    doc:update()
+    assert(doc.original == "local y = x * 1\n" and product:location().line == 1)
+end
+-- a long list diffs in linear memory: moving one of 20000 statements to the end keeps the others' text
+do
+    const doc = ast.parse(string.rep("local x = 1\n", 19999) .. "local last = 2\n"):expect("parses")
+    const body = doc.root.body
+    const first = body:at(1)
+    body:remove(1)
+    body:pushback(first)
+    assert(doc:source() == string.rep("local x = 1\n", 19998) .. "local last = 2\nlocal x = 1\n")
+end
+-- a node with no fields (`nil`, `...`) prints after a change around it, inside an `is` pattern too
+do
+    const doc = ast.parse("local z = nil\nif x is nil then\n    print(1)\nend\n"):expect("parses")
+    doc.root.body:at(2).body.body:at(1).args:at(1).value = 2
+    assert(doc:source() == "local z = nil\nif x is nil then\n    print(2)\nend\n")
+end
+-- every value the library gives prints something that says what it is
+do
+    const doc = ast.parse("-- hi\nlocal x = 1\nprint(x)"):expect("parses")
+    const thread = doc:requires("@std/thread")
+    const declaration = doc.root.body:at(1)
+    assert(tostring(doc) == "Document (3 lines)")
+    assert(tostring(doc:query(ast.Call)) == "Query (1 node left)")
+    assert(tostring(ast.Call:to(thread:join("spawn"))) == `ast.Call:to(require("@std/thread").spawn)`)
+    assert(tostring(ast.Table:with("path")) == `ast.Table:with("path")`)
+    assert(tostring(declaration.comments) == "Comments (1 above)")
+    assert(tostring(declaration.comments.above[1]) == "Comment at 1:1: -- hi")
+    assert(tostring(declaration:location()) == "2:1")
+
+    const broken = ast.parse("print(x, )")
+    if broken is Err(partial) then
+        assert(tostring(partial) == "Document (1 line, 1 syntax error)")
+        assert(string.find(tostring(partial.errors[1]), "SyntaxError at 1:10: ", 1, true) == 1)
+    end
+end
+return "OK"

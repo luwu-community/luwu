@@ -1,0 +1,762 @@
+-- Luwu ast library: every kind of node, one feature at a time: what it parses to, `is` and `match` on it, and its fields
+print("testing the ast library's node classes")
+
+const function parse(source: string): ast.Block
+    return ast.parse(source):expect(`parses: {source}`).root
+end
+
+const function first(source: string): ast.Stat
+    return parse(source).body:at(1)
+end
+
+-- functions: params, the receiver, varargs, returns and generics
+do
+    const declaration = first("local function f<T, U...>(a: number, b: string?, ...: T): (number, ...U) return a end")
+    assert(declaration is ast.LocalFunction)
+    const func = declaration.func
+    assert(#func.params == 2)
+    assert(func.params:at(1).binding.name == "a")
+    assert(func.params:at(2).binding.annotation is ast.OptionalType)
+    assert(func.vararg and func.vararg.annotation is ast.VariadicType)
+    assert(func.returns and #func.returns.types == 1 and func.returns.tail is ast.VariadicType)
+    assert(func.generics and #func.generics == 2 and func.generics:at(2).ispack)
+
+    const method = first("function t:m(x) end")
+    assert(method is ast.FunctionAssignment)
+    assert(method.func.self and method.func.self.name == "self")
+    assert(#method.func.params == 1)
+end
+
+-- conditions, elseifs and guards
+do
+    const ifstat = first("if const x = f() when x > 1 then a() elseif b then c() else d() end")
+    assert(ifstat is ast.IfStat)
+    assert(#ifstat.conditions == 2)
+    assert(ifstat.conditions:at(1).test is ast.Local and not ifstat.conditions:at(1).iswhen)
+    assert(ifstat.conditions:at(2).iswhen)
+    assert(ifstat.elseifs and #ifstat.elseifs == 1)
+    assert(ifstat.elsebody is ast.Block)
+
+    const nested = first("if a then elseif b then elseif c then else end")
+    assert(nested is ast.IfStat and nested.elseifs and #nested.elseifs == 2)
+
+    const body = parse("for i = 1, 3 do continue if i == 2 end").body
+    const loop = body:at(1)
+    assert(loop is ast.ForStat and loop.header is ast.ForRange)
+    const guard = loop.body.body:at(1)
+    assert(guard is ast.Guard and guard.stat is ast.Continue)
+
+    const value = first("local v = if a then 1 elseif b then 2 else 3")
+    assert(value is ast.Local)
+    const ifexpr = value.values:at(1)
+    assert(ifexpr is ast.IfExpr and ifexpr.elseifs and #ifexpr.elseifs == 1 and ifexpr.elsevalue is ast.Number)
+end
+
+-- loops
+do
+    const loop = first("for _, .{ x, y } in points when x > 0 do print(x) end")
+    assert(loop is ast.ForStat)
+    const header = loop.header
+    assert(header is ast.ForIn)
+    assert(#header.bindings == 3 and header.bindings:at(2).name == "x")
+    assert(header.patterns and #header.patterns == 1 and header.patterns:at(1).kind == "keys")
+    assert(loop.conditions and #loop.conditions == 1)
+    assert(#loop.body.body == 1)
+
+    const whileloop = first("while const item = next() do end")
+    assert(whileloop is ast.WhileStat and whileloop.conditions:at(1).test is ast.Local)
+
+    const repeatloop = first("repeat x += 1 until x > 3")
+    assert(repeatloop is ast.RepeatStat and repeatloop.body.body:at(1) is ast.CompoundAssignment)
+end
+
+-- destructuring declarations leave out what they desugar to
+do
+    const block = parse("const .{ x, y as z } = point print(x)")
+    assert(#block.body == 2)
+    const declaration = block.body:at(1)
+    assert(declaration is ast.Local)
+    assert(#declaration.bindings == 2 and declaration.bindings:at(2).name == "z")
+    const pattern = declaration.pattern
+    assert(pattern and pattern.kind == "keys" and #pattern.entries == 2)
+    assert(pattern.entries:at(2).name == "y" and pattern.entries:at(2).target is ast.Binding)
+end
+
+-- `do` expressions and their exits
+do
+    const declaration = first("const v = do if a then return 1 end for _ = 1, 2 do break end give 2")
+    assert(declaration is ast.Local)
+    const doexpr = declaration.values:at(1)
+    assert(doexpr is ast.DoExpr)
+    const exits = doexpr:exits()
+    assert(#exits == 2 and exits[1] is ast.Return and exits[2] is ast.Give)
+
+    const shorthand = first("const w = x or return nil")
+    assert(shorthand is ast.Local)
+    const orexpr = shorthand.values:at(1)
+    assert(orexpr is ast.Binary and orexpr.right is ast.Return)
+end
+
+-- match and patterns
+do
+    const declaration = first([[
+const label = match items[1]
+    case is nil then "empty"
+    case first is "a" when count > 2 then "many"
+    case is Cat(name, _) then name
+    case is Pod { x as px } then px
+    case is A | B then "either"
+    when count == 1 then "one"
+    else "some"
+]])
+    assert(declaration is ast.Local)
+    const m = declaration.values:at(1)
+    assert(m is ast.MatchExpr and m.subject is ast.Index and #m.arms == 7)
+
+    const arms = m.arms
+    assert(arms:at(1).kind == "case" and arms:at(1).pattern.equals is ast.Nil)
+
+    const second = arms:at(2)
+    assert(second.pattern.binding.name == "first" and second.pattern.equals is ast.String)
+    assert(second.conditions and #second.conditions == 1 and second.conditions:at(1).iswhen)
+
+    const cat = arms:at(3).pattern
+    assert(cat.of is ast.Identifier and cat.positions and #cat.positions == 2)
+    assert(cat.positions:at(1).binding.name == "name" and cat.positions:at(2).binding == nil)
+
+    const pod = arms:at(4).pattern
+    assert(pod.keyed and pod.keyed:at(1).name == "x" and pod.keyed:at(1).pattern.binding.name == "px")
+    assert(pod.keyed:at(1) is ast.DestructuringPattern)
+
+    assert(arms:at(5).pattern.either and #arms:at(5).pattern.either == 2)
+
+    const whenarm = arms:at(6)
+    assert(whenarm.kind == "when" and whenarm.pattern == nil and whenarm.conditions:at(1).iswhen)
+    assert(arms:at(7).kind == "else")
+
+    const istest = first("local ok = x is not nil").values:at(1)
+    assert(istest is ast.Is and istest.negated and istest.pattern.equals is ast.Nil)
+
+    const impl = first("local ok = x implements A | B").values:at(1)
+    assert(impl is ast.Implements and #impl.traits == 2)
+
+    const stat = first("match x case is 1 then a() else b() end")
+    assert(stat is ast.MatchStat and stat.arms:at(1).body is ast.Block)
+end
+
+-- comprehensions
+do
+    const declaration = first("const evens = { for _, row in grid for _, x in row when x % 2 == 0 give x }")
+    assert(declaration is ast.Local)
+    const comp = declaration.values:at(1)
+    assert(comp is ast.Comprehension)
+    assert(#comp.clauses == 2 and comp.clauses:at(2).conditions)
+    assert(comp.item.value is ast.Identifier and comp.item.key == nil)
+
+    const counts = first("const counts = { for _, w in words give [w] += 1 }").values:at(1)
+    assert(counts is ast.Comprehension and counts.item.op == "add" and counts.item.key is ast.Identifier)
+end
+
+-- classes, traits and members
+do
+    const block = parse([[
+trait Named
+    expect name: string
+    expect class to implement scoped function isok?(Self): boolean
+    function label(self): string
+        return self.name
+    end
+end
+
+class Cat(public const name: string, private lives = 9) implements Named
+    public static count = 0
+    public inherit(own & classes) kind = "cat"
+    public function meow(self) end
+    private function make(Self) end
+    public function helper() end
+end
+]])
+    const trait = block.body:at(1)
+    assert(trait is ast.Trait and trait implements ast.ClassLike)
+    const expectedfield = trait.members:at(1)
+    assert(expectedfield is ast.ExpectedField and expectedfield.name == "name")
+    const expected = trait.members:at(2)
+    assert(expected is ast.ExpectedSelfMethod)
+    assert(expected.implementer == "class" and expected.isscoped and expected.isoptional)
+    assert(expected.self.name == "Self")
+    assert(trait.members:at(3) is ast.Method)
+
+    const cat = block.body:at(2)
+    assert(cat is ast.Class and cat.binding.name == "Cat")
+    assert(cat.params and #cat.params == 2)
+    assert(cat.params:at(1).access == "public" and cat.params:at(1).isconst)
+    assert(cat.params:at(2).default is ast.Number)
+    assert(cat.implemented and cat.implemented:at(1).of is ast.Identifier)
+
+    const count = cat.members:at(1)
+    assert(count is ast.Field and count.placement.spelling == "static")
+    assert(count.placement:has("own") and count.placement:has("classes") and not count.placement:has("objects"))
+
+    const kind = cat.members:at(2)
+    assert(kind is ast.Field and kind.placement.spelling == "inherit" and #kind.placement.words == 2)
+
+    const meow = cat.members:at(3)
+    assert(meow is ast.Method and meow.access == "public")
+    assert(meow.placement.spelling == nil and meow.placement:has("objects"))
+    assert(meow.placement:source() == "")
+    assert(cat.members:at(4) is ast.SelfMethod and cat.members:at(4).access == "private")
+    assert(cat.members:at(5) is ast.ClassFunction)
+end
+
+-- types
+do
+    const block = parse([[
+type Point = { x: number, read y: number, [string]: boolean }
+type Fn = (a: number, string, ...boolean) -> (number, string)
+type Maybe = string?
+type Either = "a" | "b" | nil
+type Both = A & B
+type Ref = Map<string, number>
+type Of = typeof(x)
+type Arr = { number }
+]])
+    const point = block.body:at(1)
+    assert(point is ast.TypeAlias and point.value is ast.TableType)
+    assert(#point.value.props == 2 and point.value.props:at(2).access == "read" and point.value.indexer)
+
+    const fn = block.body:at(2)
+    assert(fn is ast.TypeAlias)
+    const fntype = fn.value
+    assert(fntype is ast.FunctionType and #fntype.params == 2 and fntype.params:at(1).name == "a")
+    assert(fntype.params:at(2).name == nil and fntype.vararg is ast.VariadicType)
+    assert(#fntype.returns.types == 2)
+
+    const maybe = block.body:at(3)
+    assert(maybe is ast.TypeAlias and maybe.value is ast.OptionalType)
+    const either = block.body:at(4)
+    assert(either is ast.TypeAlias and either.value is ast.UnionType and #either.value.types == 3)
+    const both = block.body:at(5)
+    assert(both is ast.TypeAlias and both.value is ast.IntersectionType)
+    const ref = block.body:at(6)
+    assert(ref is ast.TypeAlias and ref.value is ast.TypeReference and #ref.value.generics == 2)
+    const of = block.body:at(7)
+    assert(of is ast.TypeAlias and of.value is ast.TypeofType)
+    const arr = block.body:at(8)
+    assert(arr is ast.TypeAlias and arr.value is ast.TableType and arr.value.isarray)
+end
+
+-- literals and operators from other features
+do
+    const block = parse([[
+local s = 'single'
+local t = try f()
+local n = <-stack
+stack <+ 1, 2
+local o = a?.b
+local c = a ? b
+x ?= 1
+]])
+    const s = block.body:at(1)
+    assert(s is ast.Local)
+    const str = s.values:at(1)
+    assert(str is ast.String and str.quotestyle == "single")
+
+    const t = block.body:at(2)
+    assert(t is ast.Local and t.values:at(1) is ast.Try)
+    const n = block.body:at(3)
+    assert(n is ast.Local and n.values:at(1) is ast.Pop)
+    assert(block.body:at(4) is ast.Push)
+
+    const o = block.body:at(5)
+    assert(o is ast.Local)
+    const chain = o.values:at(1)
+    assert(chain is ast.Property and chain.object is ast.OkTest and chain.object.ischainstep)
+    const c = block.body:at(6)
+    assert(c is ast.Local and c.values:at(1) is ast.OkCoalesce)
+    assert(block.body:at(7) is ast.OkAssignment)
+end
+
+-- integers
+do
+    const declaration = first("local big = 255u8")
+    assert(declaration is ast.Local)
+    const integer = declaration.values:at(1)
+    assert(integer is ast.Integer and integer.mode == "u8" and integer.value == 255 and integer.text == "255u8")
+end
+
+-- declarations of what's defined elsewhere
+do
+    const block = parse([[
+declare function greet(name: string): string
+declare count: number
+type .{ A, B as C } = module
+]])
+    const greet = block.body:at(1)
+    assert(greet is ast.DeclareFunction and greet.signature.params:at(1).name == "name")
+    assert(block.body:at(2) is ast.DeclareGlobal)
+    const types = block.body:at(3)
+    assert(types is ast.TypeDestructure and #types.aliases == 2 and types.aliases:at(2).name == "C")
+end
+
+-- every static way to refer to the same function gives one Path, so `ast.Call:to` finds all of them
+do
+    const doc = ast.parse([[
+local thread = require("@std/thread")
+const t = require("@std/thread")
+const .{ spawn } = require("@std/thread")
+const .{ spawn as go } = require("@std/thread")
+const s = thread.spawn
+local changed = require("@std/thread")
+changed = nil
+thread.spawn(1)
+t.spawn(2)
+spawn(3)
+go(4)
+s(5)
+thread["spawn"](6)
+changed.spawn(7)
+thread.pool.spawn(8)
+print(9)
+]]):expect("parses")
+
+    const thread = doc:requires("@std/thread")
+    const found = {
+        for call in doc:query(ast.Call:to(thread:join("spawn")))
+            give call.args:at(1):constant()
+    }
+    assert(#found == 6 and found[1] == 1 and found[6] == 6)
+
+    const holders = {
+        for binding in doc:query(ast.Binding:to(thread))
+            give binding.name
+    }
+    assert(#holders == 2 and holders[1] == "thread" and holders[2] == "t")
+
+    const calls = doc:query(ast.Call):all()
+    const printed = calls[#calls].callee:path()
+    assert(tostring(printed) == "print" and #doc:query(ast.Call:to(printed)):all() == 1)
+    assert(not pcall(function() return ast.Call:to("thread.spawn") end))
+    assert(not pcall(function() return ast.Table:to(thread) end))
+end
+
+-- a path follows every way the language can hold the same value: nested destructuring, `if const`, a cast, a `do`
+-- expression, and a `match` arm's name. It stops where the value isn't known without running: a destructuring loop and
+-- a bundle read from a reassignable local.
+do
+    const doc = ast.parse([[
+const thread = require("@std/thread")
+const .{ pool.{ run } } = require("@std/thread")
+const casted = (thread :: any).spawn
+if const viaif = thread.spawn then
+    viaif(1)
+end
+const viado = do
+    give if viaif then thread.spawn else thread["spawn"]
+match thread.spawn
+case viamatch then
+    viamatch(2)
+end
+for _, .{ spawn } in { thread } do
+    spawn(3)
+end
+local positional = .(thread.spawn)
+const .(first) = positional
+first(4)
+run(5)
+casted(6)
+viado(7)
+thread.spawn(8)
+]]):expect("parses")
+
+    const thread = doc:requires("@std/thread")
+    const spawned = {
+        for call in doc:query(ast.Call:to(thread:join("spawn")))
+            give call.args:at(1):constant()
+    }
+    assert(#spawned == 5)
+    assert(spawned[1] == 1 and spawned[2] == 2 and spawned[3] == 6 and spawned[4] == 7 and spawned[5] == 8)
+    assert(#doc:query(ast.Call:to(thread:join("pool", "run"))):all() == 1)
+
+    -- a Path is a rule itself: it finds every expression and binding that refers to it
+    assert(class.implements(thread, ast.Rule))
+    const found = {
+        for node in doc:query(thread:join("spawn"))
+            give node:source()
+    }
+    const seen = { for _, text in found give [text] = true }
+    assert(seen["thread.spawn"] and seen["viaif"] and seen["viamatch"] and seen["casted"] and seen["viado"])
+    assert(seen["(thread :: any).spawn"] and seen['thread["spawn"]'])
+    assert(not seen["spawn"] and not seen["first"])
+    const bindings = {
+        for node in doc:query(thread:join("spawn"))
+        when node is ast.Binding
+            give node.name
+    }
+    assert(#bindings == 4)
+
+    -- the module itself: its `require` calls, the bindings holding it, and the reads of them
+    const holders = {
+        for node in doc:query(thread)
+        when node is ast.Call
+            give node:source()
+    }
+    assert(#holders == 2 and holders[1] == `require("@std/thread")`)
+
+    -- `children()` finds what reads one name from the module: `thread.spawn` but not `thread` or `pool.run`
+    const children = {
+        for node in doc:query(thread:children())
+            give node:source()
+    }
+    assert(table.find(children, "thread.spawn") and table.find(children, "(thread :: any).spawn"))
+    assert(table.find(children, "casted") and table.find(children, "pool"))
+    assert(not table.find(children, "thread") and not table.find(children, "run"))
+    assert(#doc:query(thread:join("pool"):children()):all() == 2)
+    assert(tostring(thread:children()) == `require("@std/thread"):children()`)
+
+    -- `descendants()` finds every read under the module as the whole read: `thread.spawn`, not the `thread` inside it
+    const descendants = {
+        for node in doc:query(thread:descendants())
+            give node:source()
+    }
+    assert(table.find(descendants, "thread.spawn") and table.find(descendants, "(thread :: any).spawn"))
+    assert(table.find(descendants, "run") and table.find(descendants, "pool") and table.find(descendants, 'thread["spawn"]'))
+    assert(not table.find(descendants, "thread") and not table.find(descendants, "(thread :: any)"))
+    assert(tostring(thread:descendants()) == `require("@std/thread"):descendants()`)
+    assert(class.implements(ast.Comment, ast.Rule))
+end
+
+-- a table property keeps how it was written, and `ast.Table:with` finds tables by a property's key however it's spelled
+do
+    const doc = ast.parse([[
+const KEY = "path"
+local path = "a"
+const shorthand = .{ path }
+const named = { path = path }
+const bracketed = { ["path"] = path }
+const constkey = { [KEY] = path }
+const repeated = { path = 1, path = 2 }
+const others = { 1, other = 2 }
+]]):expect("parses")
+
+    const syntaxes = {
+        for tbl in doc:query(ast.Table)
+        when const property = tbl:property("path")
+            give property.syntax
+    }
+    assert(#syntaxes == 5)
+    assert(syntaxes[1] == "restructured" and syntaxes[2] == "name" and syntaxes[3] == "brackets" and syntaxes[4] == "brackets")
+
+    const repeated = doc.root.body:at(7).values:at(1)
+    assert(repeated:property("path").value:constant() == 2)
+
+    assert(#doc:query(ast.Table:with("path")):all() == 5)
+    assert(#doc:query(ast.Table:with("other"), ast.Table:with("path")):all() == 6)
+    assert(not pcall(function() return ast.Call:with("path") end))
+end
+
+-- reading around a node: requires, initializers, uses, assignments, table properties and constants
+do
+    const doc = ast.parse([[
+const thread = require("@std/thread")
+local other = require("@std/thread")
+other = nil
+const name = "worker"
+const path = name
+thread.spawn { path = path, ["mode"] = "fast", 3 }
+local count = -1
+count += 1
+]]):expect("parses")
+
+    -- `requires` gives the module's Path
+    const thread = doc:requires("@std/thread")
+    assert(thread is ast.Path and tostring(thread) == `require("@std/thread")`)
+    const spawned = thread:join("spawn")
+    assert(spawned == thread:join("spawn") and spawned ~= thread)
+
+    const threadlib = doc.root.body:at(1).bindings:at(1)
+    assert(threadlib:path() == thread)
+    assert(threadlib:initializer() is ast.Call)
+    assert(#threadlib:uses():all() == 1)
+
+    -- `other` is reassigned, so its path starts at the binding
+    const other = doc.root.body:at(2).bindings:at(1)
+    assert(other:path() ~= thread and tostring(other:path()) == "other")
+
+    -- the lint from the user's thread.spawn example
+    const paths = {
+        for call in doc:query(ast.Call:to(spawned))
+        when const options = call.args:get(1)
+        when options is ast.Table
+        when const property = options:property("path")
+        when const text = property.value:constant()
+        give text
+    }
+    assert(#paths == 1 and paths[1] == "worker")
+
+    const spawn = doc.root.body:at(6)
+    assert(spawn is ast.Call)
+    const options = spawn.args:at(1)
+    assert(options is ast.Table)
+    const mode = options:property("mode")
+    assert(mode and mode.syntax == "brackets" and mode.value:constant() == "fast")
+    assert(options:property("missing") == nil)
+
+    const countdecl = doc.root.body:at(7)
+    assert(countdecl is ast.Local)
+    const countbinding = countdecl.bindings:at(1)
+    assert(#countbinding:assignments():all() == 1 and countbinding:initializer():constant() == -1)
+
+    const otherdecl = doc.root.body:at(2)
+    assert(otherdecl is ast.Local and #otherdecl.bindings:at(1):assignments():all() == 1)
+
+    const strings = doc.root.body:query(ast.String)
+    assert(#strings:all() == 6)
+    assert(ast.expr("nil"):expect("parses"):constant() == nil)
+    assert(ast.expr("true"):expect("parses"):constant() == true)
+end
+
+-- modules: `module()`, `module.Type` and what a destructuring declaration declares
+do
+    const doc = ast.parse([[
+const fs = require("@std/fs")
+const files = fs
+const .{ readfile, writefile } = require("@std/fs")
+local text: fs.Text = files.readfile("a")
+]]):expect("parses")
+    const body = doc.root.body
+
+    const fsdecl = body:at(1)
+    assert(fsdecl is ast.Local)
+    const fsbinding = fsdecl.bindings:at(1)
+    -- `files = fs`, and `fs` in `fs.Text`
+    assert(#fsbinding:uses():all() == 2)
+
+    const textdecl = body:at(4)
+    assert(textdecl is ast.Local)
+    const annotation = textdecl.bindings:at(1).annotation
+    assert(annotation is ast.TypeReference and annotation.name == "Text")
+    assert(annotation.module and annotation.module.binding == fsbinding)
+
+    const call = textdecl.values:at(1)
+    assert(call is ast.Call)
+    const callee = call.callee
+    assert(callee is ast.Property and callee.object:module() == "@std/fs")
+    assert(callee:module() == nil)
+
+    const destructured = body:at(3)
+    assert(destructured is ast.Local)
+    const destructuredbindings = destructured.bindings
+    assert(#destructuredbindings == 2)
+    assert(destructuredbindings:at(1).name == "readfile" and destructuredbindings:at(2).name == "writefile")
+    assert(destructuredbindings:at(2):declaration() == destructured)
+    assert(fsbinding:declaration() == fsdecl)
+end
+
+-- every kind of binding finds what declares it
+do
+    const doc = ast.parse([[
+local function outer(a, b)
+    for i = 1, 3 do end
+    for _, .{ x } in {} do end
+    if const found = a when found then end
+    return function(self) end
+end
+class Point(x: number) end
+]]):expect("parses")
+    const outer = doc.root.body:at(1)
+    assert(outer is ast.LocalFunction)
+    assert(outer.binding:declaration() == outer)
+
+    const params = outer.func.params
+    assert(params:at(2).binding:declaration() == outer.func)
+
+    const loops = outer.func.body.body
+    const numeric = loops:at(1)
+    const header = numeric.header
+    assert(header is ast.ForRange and header.binding:declaration() == numeric)
+
+    const generic = loops:at(2)
+    const destructuredx = generic.header.bindings:at(2)
+    assert(destructuredx.name == "x" and destructuredx:declaration() == generic)
+
+    const branch = loops:at(3)
+    const link = branch.conditions:at(1)
+    assert(link.test is ast.Local and link.test.bindings:at(1):declaration() == link.test)
+
+    const point = doc.root.body:at(2)
+    assert(point is ast.Class and point.binding:declaration() == point)
+end
+
+-- names `is` patterns and `case` arms bind lead back to the Pattern that binds them, and their uses find them
+do
+    const doc = ast.parse([[
+local v
+if v is Pod { a, b.{ c } } then print(a, c) end
+if v is Box(inner is string) then print(inner) end
+const m = match v
+    case n is number then n
+    case is .(first, .. as others) then first
+    else 0
+]]):expect("parses")
+
+    const found: { [string]: ast.Binding } = {}
+    for binding in doc:query(ast.Binding) do
+        found[binding.name] = binding
+    end
+
+    for _, name in { "a", "c", "inner", "n", "first", "others" } do
+        const binding = found[name]
+        assert(binding, name)
+        const declaration = binding:declaration()
+        assert(declaration is ast.Pattern, name)
+        assert(declaration.binding == binding or declaration.restbinding == binding, name)
+    end
+
+    assert(#found.a:uses():all() == 1 and #found.c:uses():all() == 1 and #found.inner:uses():all() == 1)
+    assert(#found.n:uses():all() == 1 and #found.first:uses():all() == 1)
+
+    -- the arm holding `case n` is the binding's pattern's parent
+    const arm = found.n:declaration():parent()
+    assert(arm is ast.MatchExprArm and arm.pattern == found.n:declaration())
+end
+
+-- comments on type properties and union members, where typedef files document fields and stringletons
+do
+    const doc = ast.parse([==[
+export type fs = {
+    -- fs.readfile(path: string) -> string
+    --[=[
+        Reads the file at `path`.
+
+        ## Errors
+        - when it doesn't exist
+    ]=]
+    readfile: (path: string) -> string,
+    --- Writes `content` to `path`.
+    --- Replaces what's there.
+    writefile: (path: string, content: string) -> (),
+    exists: (path: string) -> boolean, --- whether `path` exists
+    plain: number,
+}
+
+export type Mode =
+    --- read only
+    | "Read"
+    -- not a doc comment
+    | "Write"
+]==]):expect("parses")
+
+    const alias = doc.root.body:at(1)
+    assert(alias is ast.TypeAlias)
+    const fields = alias.value
+    assert(fields is ast.TableType)
+    const readfile = fields.props:at(1)
+    assert(readfile.annotation:source() == "(path: string) -> string")
+    const above = readfile.comments.above
+    assert(#above == 2)
+    assert(above[1].prefix == "--" and not above[1].isdoc)
+    assert(above[2].prefix == "--[=[" and above[2].isdoc and above[2].text:contains("## Errors"))
+    assert(above[2].owner == readfile)
+    assert(table.concat(above[2]:lines(), "|") == "Reads the file at `path`.||## Errors|- when it doesn't exist")
+
+    const writefile = fields.props:at(2).comments
+    assert(#writefile.above == 2 and writefile.above[2].text == " Replaces what's there.")
+    assert(fields.props:at(3).comments.after.text == " whether `path` exists")
+    assert(fields.props:at(4).comments == nil)
+
+    const mode = doc.root.body:at(2)
+    assert(mode is ast.TypeAlias)
+    const union = mode.value
+    assert(union is ast.UnionType)
+    const read = union.types:at(1).comments.above[1]
+    assert(read.prefix == "---" and read.text == " read only")
+    const readlines = read:lines()
+    assert(#readlines == 1 and readlines[1] == "read only")
+    const write = union.types:at(2).comments.above[1]
+    assert(write.prefix == "--" and not write.isdoc)
+end
+
+-- parent() works for nodes reached without walking down to them
+do
+    const doc = ast.parse([[
+local x = 1
+local function f()
+    if x then
+        return x + 1
+    end
+end
+]]):expect("parses")
+    const declaration = doc.root.body:at(1)
+    assert(declaration is ast.Local)
+    const x = declaration.bindings:at(1)
+    const uses = x:uses():all()
+    assert(#uses == 2)
+
+    -- the `if`'s condition, then the `+`
+    const condition = uses[1]:parent()
+    assert(condition is ast.Condition and condition.test == uses[1])
+    const sum = uses[2]:parent()
+    assert(sum is ast.Binary and sum.left == uses[2])
+    const exit = sum:parent()
+    assert(exit is ast.Return)
+    const list, position = exit:siblings()
+    assert(list and position == 1 and exit:next() == nil and exit:previous() == nil)
+
+    -- a binding's parent is its declaration, never an Identifier that reads it
+    assert(x:parent() == declaration)
+    assert(uses[1].binding == x and x:parent() == declaration)
+end
+
+-- a query finds nodes in parts the C++ visitor skips: destructuring keys and positions, and method call type arguments
+do
+    const source = [[
+local t = {}
+const .{ [1] as first, [two] as second } = t
+const .(a, b) = t
+local v = t:method<<string, number>>()
+]]
+    const full = {}
+    for node in ast.parse(source):expect("parses"):query(ast.Node) do
+        const name: string = class.name(class.of(node))
+        full[name] = (full[name] or 0) + 1
+    end
+    assert(#ast.parse(source):expect("parses"):query(ast.Number):all() == full.Number)
+    assert(#ast.parse(source):expect("parses"):query(ast.Identifier):all() == full.Identifier)
+    assert(#ast.parse(source):expect("parses"):query(ast.TypeReference):all() == full.TypeReference)
+    assert(full.TypeReference == 2)
+end
+
+-- operators with a metamethod are named after it, and `isop` tests a name against a class's operators
+do
+    const floored = ast.expr("7 // 2"):expect("parses")
+    assert(floored is ast.Binary and floored.op == "idiv")
+    const negated = ast.expr("-x"):expect("parses")
+    assert(negated is ast.Unary and negated.op == "unm")
+
+    assert(ast.Binary.isop("idiv") and ast.Binary.isop("concat") and ast.Binary.isop("and"))
+    assert(not ast.Binary.isop("floordiv") and not ast.Binary.isop("unm"))
+    assert(ast.Unary.isop("unm") and ast.Unary.isop("len") and not ast.Unary.isop("minus"))
+    assert(ast.CompoundAssignment.isop("add"))
+end
+
+-- an integer literal keeps the suffix it was written with
+do
+    const function suffixof(source: string): string
+        const parsed = ast.parse(`local n = {source}`)
+        const doc = if parsed is Ok(ok) then ok elseif parsed is Err(broken) then broken else error("unreachable")
+        const declaration = doc.root.body:at(1)
+        assert(declaration is ast.Local)
+        const literal = declaration.values:at(1)
+        assert(literal is ast.Integer)
+        return literal.suffix
+    end
+
+    assert(suffixof("7int") == "int")
+    assert(suffixof("255u8") == "u8")
+    assert(suffixof("0xFF_i64") == "i64")
+    assert(suffixof("1_000u32") == "u32")
+    -- upstream Luau's integers are an error in a Luwu module, recovered as `int`, and keep their `i`
+    assert(suffixof("7i") == "i")
+end
+
+return "OK"
