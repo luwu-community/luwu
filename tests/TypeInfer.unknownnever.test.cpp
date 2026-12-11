@@ -664,6 +664,56 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "exhausting_a_union_by_its_tags_is_still_neve
     LUAU_REQUIRE_NO_ERRORS(result);
 }
 
+// Luwu: a test is checked against every earlier test on the property, not just the last one. A union exhausted over
+// many arms is still `never`, an arm short of that leaves the last member, and a test that contradicts the first of
+// two earlier tests refines from the declared type.
+TEST_CASE_FIXTURE(BuiltinsFixture, "property_checks_are_compared_with_every_earlier_check")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    CheckResult result = check(R"(
+        type Message = { kind: "a", x: number } | { kind: "b" } | { kind: "c" } | { kind: "d", y: string }
+        local function init() end
+        local function handle(m: Message): number
+            if m.kind == "a" then
+                return 1
+            elseif m.kind == "b" then
+                return 2
+            elseif m.kind == "c" then
+                return 3
+            elseif m.kind == "d" then
+                return 4
+            end
+            local unhandled: never = m
+            return unhandled
+        end
+        local function retest(m: Message)
+            if m.kind ~= "a" then
+                if m.kind ~= "b" then
+                    init()
+                    if m.kind == "a" then
+                        local x = m.x
+                    end
+                end
+            end
+        end
+        local function partial(m: Message)
+            if m.kind == "a" then
+                return
+            elseif m.kind == "b" then
+                return
+            elseif m.kind == "c" then
+                return
+            end
+            local rest = m
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("number", toString(requireTypeAtPosition({21, 36})));
+    CHECK_EQ("{ kind: \"d\", y: string }", toString(requireTypeAtPosition({34, 25})));
+}
+
 // Luwu: an exhaustive check's last branch raising an error, or an `assert` checking a value against its declared type,
 // is written for a case the types say can't happen. Using a `never` value there isn't reported.
 TEST_CASE_FIXTURE(BuiltinsFixture, "never_in_a_defensive_check_is_not_reported")

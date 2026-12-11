@@ -43,11 +43,8 @@ LUAU_FASTINTVARIABLE(LuauPrimitiveInferenceInTableLimit, 500)
 LUAU_FASTFLAGVARIABLE(LuauDisallowRedefiningBuiltinTypes)
 LUAU_FASTFLAG(LuauTypeFunctionStructuredErrors)
 LUAU_FASTFLAG(LuwuClasses)
-LUAU_FASTFLAGVARIABLE(LuauTidyTypePrototyping)
-LUAU_FASTFLAGVARIABLE(LuauDoNotEmplaceAnnotatedType)
 LUAU_FASTFLAGVARIABLE(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
 LUAU_FLAGVERSION(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier, 2)
-LUAU_FASTFLAGVARIABLE(LuauDeprecatedAttributeOnAnonymousFunctions)
 LUAU_FASTFLAGVARIABLE(DebugLuauCFG)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAGVARIABLE(LuwuExternTypeUseDefinitionScope)
@@ -1000,7 +997,10 @@ void ConstraintGenerator::applyRefinements(const ScopePtr& scope, Location locat
         if (const Scope::PropertyTests* earlier = scope->lookupPropertyTests(def))
             tests = *earlier;
         for (const auto& [path, discriminant] : partition.propertyTests)
-            tests[path].push_back(discriminant);
+        {
+            std::shared_ptr<const Scope::PropertyTest>& last = tests[path];
+            last = std::make_shared<const Scope::PropertyTest>(Scope::PropertyTest{discriminant, last, std::nullopt});
+        }
         scope->propertyTests[def] = std::move(tests);
     }
 
@@ -1036,11 +1036,10 @@ TypeId ConstraintGenerator::refineUnlessContradicted(
     for (const auto& [path, discriminant] : partition.propertyTests)
     {
         auto it = earlier->find(path);
-        if (it == earlier->end())
+        if (it == earlier->end() || !it->second)
             continue;
-        std::vector<TypeId> tests = it->second;
-        tests.push_back(discriminant);
-        args.push_back(createTypeFunctionInstance(builtinTypes->typeFunctions->intersectFunc, std::move(tests), {}, scope, location));
+        TypeId before = intersectPropertyTests(scope, location, *it->second);
+        args.push_back(createTypeFunctionInstance(builtinTypes->typeFunctions->intersectFunc, {before, discriminant}, {}, scope, location));
     }
     if (args.size() == 2)
         return refined;
@@ -1049,6 +1048,32 @@ TypeId ConstraintGenerator::refineUnlessContradicted(
     fallbackArgs.insert(fallbackArgs.end(), partition.discriminantTypes.begin(), partition.discriminantTypes.end());
     args[1] = createTypeFunctionInstance(builtinTypes->typeFunctions->refineFunc, std::move(fallbackArgs), {}, scope, location);
     return createTypeFunctionInstance(builtinTypes->typeFunctions->unlessneverFunc, std::move(args), {}, scope, location);
+}
+
+// Luwu: the intersection of `last` and every property test before it. Each test's intersection is made once, from the
+// one before it, so the arms of an `elseif` chain on one property share their intersections instead of each arm
+// intersecting every earlier test again.
+TypeId ConstraintGenerator::intersectPropertyTests(const ScopePtr& scope, Location location, const Scope::PropertyTest& last)
+{
+    // The tests back to the nearest one whose intersection is made already, newest first
+    std::vector<const Scope::PropertyTest*> pending;
+    const Scope::PropertyTest* test = &last;
+    for (; test && !test->intersection; test = test->previous.get())
+        pending.push_back(test);
+
+    std::optional<TypeId> result = test ? test->intersection : std::nullopt;
+    for (auto it = pending.rbegin(); it != pending.rend(); ++it)
+    {
+        const Scope::PropertyTest* next = *it;
+        if (result)
+            result = createTypeFunctionInstance(builtinTypes->typeFunctions->intersectFunc, {*result, next->discriminant}, {}, scope, location);
+        else
+            result = next->discriminant;
+        next->intersection = result;
+    }
+
+    LUAU_ASSERT(result);
+    return *result;
 }
 
 /*
@@ -1860,15 +1885,8 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
             localDomain->insert(annotatedTypes[i]);
             if (i >= head.size() && tail)
             {
-                if (FFlag::LuauDoNotEmplaceAnnotatedType)
-                {
-                    deferredTypes.push_back(arena->addType(BlockedType{}));
-                    freshBlockedTypes.insert(getMutable<BlockedType>(deferredTypes.back()));
-                }
-                else
-                {
-                    deferredTypes.emplace_back(annotatedTypes[i]);
-                }
+                deferredTypes.push_back(arena->addType(BlockedType{}));
+                freshBlockedTypes.insert(getMutable<BlockedType>(deferredTypes.back()));
             }
         }
         else
@@ -3362,6 +3380,43 @@ static std::optional<TypeId> tryResolveGenericFromArrayArg(TypeId genericTy, Typ
     return std::nullopt;
 }
 
+namespace
+{
+
+// A generic overload of the called function, with its parameters flattened
+struct GenericOverload
+{
+    const FunctionType* type;
+    std::vector<TypeId> params;
+};
+
+// The called function's overloads that have generics. Computed once per call, for the first argument that needs them.
+std::vector<GenericOverload> collectGenericOverloads(TypeId fnType)
+{
+    std::vector<TypeId> candidateOverloads;
+    TypeId followedFn = follow(fnType);
+    if (auto itv = get<IntersectionType>(followedFn))
+    {
+        for (TypeId part : itv)
+            candidateOverloads.push_back(part);
+    }
+    else
+        candidateOverloads.push_back(followedFn);
+
+    std::vector<GenericOverload> overloads;
+    for (TypeId overload : candidateOverloads)
+    {
+        const FunctionType* ov = get<FunctionType>(follow(overload));
+        if (!ov || ov->generics.empty())
+            continue;
+
+        overloads.push_back({ov, flatten(ov->argTypes).first});
+    }
+    return overloads;
+}
+
+} // namespace
+
 // True if `ty` is itself a bare generic, or a union containing one. Used to detect when the
 // coarse, syntax-directed expected type for a call argument (computed without knowledge of
 // sibling arguments) is uninformative because it still mentions an unresolved generic.
@@ -3449,6 +3504,7 @@ InferencePack ConstraintGenerator::checkExprCall(
     std::vector<TypeId> args;
     std::optional<TypePackId> argTail;
     std::vector<RefinementId> argumentRefinements;
+    std::optional<std::vector<GenericOverload>> genericOverloads;
 
     for (size_t i = 0; i < exprArgs.size(); ++i)
     {
@@ -3480,33 +3536,22 @@ InferencePack ConstraintGenerator::checkExprCall(
             // we can plug `Foo` in for `V` and get a real expected type for `value`.
             if (i > 0 && expectedType && isOrContainsBareGeneric(*expectedType))
             {
-                std::vector<TypeId> candidateOverloads;
-                TypeId followedFn = follow(fnType);
-                if (auto itv = get<IntersectionType>(followedFn))
-                {
-                    for (TypeId part : itv)
-                        candidateOverloads.push_back(part);
-                }
-                else
-                    candidateOverloads.push_back(followedFn);
+                if (!genericOverloads)
+                    genericOverloads = collectGenericOverloads(fnType);
 
                 std::vector<TypeId> resolvedOptions;
-                for (TypeId overload : candidateOverloads)
+                for (const GenericOverload& overload : *genericOverloads)
                 {
-                    const FunctionType* ov = get<FunctionType>(follow(overload));
-                    if (!ov || ov->generics.empty())
-                        continue;
-
                     // `exprArgs` (and `args`) already start with the `self` argument of a `:` call,
-                    // so argument `i` lines up with parameter `i` whether or not `ov` has `self`.
-                    auto [ovArgsHead, ovArgsTail] = flatten(ov->argTypes);
+                    // so argument `i` lines up with parameter `i` whether or not the overload has `self`.
+                    const std::vector<TypeId>& ovArgsHead = overload.params;
                     if (i >= ovArgsHead.size())
                         continue;
 
                     TypeId declaredParamTy = follow(ovArgsHead[i]);
 
                     bool isBareGenericParam = false;
-                    for (TypeId g : ov->generics)
+                    for (TypeId g : overload.type->generics)
                     {
                         if (follow(g) == declaredParamTy)
                         {
@@ -4075,8 +4120,7 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprFunction* fun
         }
     );
 
-    if (FFlag::LuauDeprecatedAttributeOnAnonymousFunctions)
-        propagateDeprecatedAttributeToConstraint(gc->c, func);
+    propagateDeprecatedAttributeToConstraint(gc->c, func);
 
     sig.signatureScope->interiorFreeTypes = std::move(interiorFreeTypes.back().types);
     sig.signatureScope->interiorFreeTypePacks = std::move(interiorFreeTypes.back().typePacks);

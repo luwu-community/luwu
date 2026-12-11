@@ -64,8 +64,8 @@ struct ConstraintList
     Iterator end();
 
 private:
-    DenseHashMap<ConstraintVertex, bool, HashBlockedConstraintId> present{(TypeId) nullptr};
-    std::vector<ConstraintVertex> order;
+    DenseHashMap<ConstraintVertex, size_t, HashBlockedConstraintId> indices{(TypeId) nullptr};
+    std::vector<std::pair<ConstraintVertex, bool>> order;
     size_t entries = 0;
 };
 
@@ -252,11 +252,19 @@ private:
     NotNull<ConstraintList> findDependencyList(ConstraintVertex vertex);
 
     /**
+     * Luwu: the dependencies of [vertex], or nullptr when it has never had any.
+     * Upstream's queries use [findDependencyList] and add an empty list to
+     * both maps for every vertex they ask about.
+     */
+    ConstraintList* lookupDependencyList(ConstraintVertex vertex);
+
+    /**
      * Inverse of the above mapping. Yes, the proper name for this is
      * "dependents," but naming it such will result in hellish typos.
      */
     ConstraintMap reverseDependencies{(TypeId) nullptr};
     NotNull<ConstraintList> findReverseDependencyList(ConstraintVertex vertex);
+    ConstraintList* lookupReverseDependencyList(ConstraintVertex vertex);
 
     /**
      * We do the same pseudo-arena trick as constraints do right now.

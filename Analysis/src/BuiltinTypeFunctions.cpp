@@ -20,10 +20,8 @@
 LUAU_DYNAMIC_FASTINT(LuauTypeFamilyApplicationCartesianProductLimit)
 LUAU_DYNAMIC_FASTINTVARIABLE(LuauStepRefineRecursionLimit, 64)
 
-LUAU_FASTFLAGVARIABLE(LuauConcatDoesntAlwaysReturnString)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
-LUAU_FASTFLAG(LuauRemoveExtraSubtypingInstances)
 
 namespace Luau
 {
@@ -162,14 +160,13 @@ static std::optional<TypePackId> solveFunctionCall(NotNull<TypeFunctionContext> 
 
     if (!unifier.genericSubstitutions.empty() || !unifier.genericPackSubstitutions.empty())
     {
-        Subtyping subtyping_DEPRECATED{ctx->builtins, ctx->arena, ctx->normalizer, ctx->typeFunctionRuntime, ctx->ice};
         auto newRetTp = getApproximateReturnTypeForFunctionCall(*selected.overload).value_or(ctx->builtins->errorTypePack);
 
         std::optional<TypePackId> subst = instantiate2(
             ctx->arena,
             std::move(unifier.genericSubstitutions),
             std::move(unifier.genericPackSubstitutions),
-            FFlag::LuauRemoveExtraSubtypingInstances ? ctx->subtyping : NotNull{&subtyping_DEPRECATED},
+            ctx->subtyping,
             ctx->scope,
             newRetTp
         );
@@ -669,29 +666,17 @@ TypeFunctionReductionResult<TypeId> concatTypeFunction(
     else
         inferredArgs = {rhsTy, lhsTy};
 
-    if (FFlag::LuauConcatDoesntAlwaysReturnString)
-    {
-        std::optional<TypePackId> retPack = solveFunctionCall(
-            ctx, ctx->constraint ? ctx->constraint->location : Location{}, *mmType, ctx->arena->addTypePack(std::move(inferredArgs))
-        );
-        if (!retPack)
-            return {std::nullopt, Reduction::Erroneous, {}, {}};
+    std::optional<TypePackId> retPack = solveFunctionCall(
+        ctx, ctx->constraint ? ctx->constraint->location : Location{}, *mmType, ctx->arena->addTypePack(std::move(inferredArgs))
+    );
+    if (!retPack)
+        return {std::nullopt, Reduction::Erroneous, {}, {}};
 
-        TypePack extracted = extendTypePack(*ctx->arena, ctx->builtins, *retPack, 1);
-        if (extracted.head.empty())
-            return {std::nullopt, Reduction::Erroneous, {}, {}};
+    TypePack extracted = extendTypePack(*ctx->arena, ctx->builtins, *retPack, 1);
+    if (extracted.head.empty())
+        return {std::nullopt, Reduction::Erroneous, {}, {}};
 
-        return {extracted.head.front(), Reduction::MaybeOk, {}, {}};
-    }
-    else
-    {
-        if (!solveFunctionCall(
-                ctx, ctx->constraint ? ctx->constraint->location : Location{}, *mmType, ctx->arena->addTypePack(std::move(inferredArgs))
-            ))
-            return {std::nullopt, Reduction::Erroneous, {}, {}};
-
-        return {ctx->builtins->stringType, Reduction::MaybeOk, {}, {}};
-    }
+    return {extracted.head.front(), Reduction::MaybeOk, {}, {}};
 }
 
 namespace
@@ -1284,14 +1269,6 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
         }
     }
 
-    // If we have a blocked type in the target, we *could* potentially
-    // refine it, but more likely we end up with some type explosion in
-    // normalization.
-    FindRefinementBlockers frb;
-    frb.traverse(targetTy);
-    if (!frb.found.empty())
-        return {std::nullopt, Reduction::MaybeOk, {frb.found.begin(), frb.found.end()}, {}};
-
     int stepRefineCount = 0;
 
     // Refine a target type and a discriminant one at a time.
@@ -1318,6 +1295,26 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
                 primitive && (primitive->type == PrimitiveType::NilType || primitive->type == PrimitiveType::NoneType))
             {
                 SimplifyResult result = simplifyIntersection(ctx->builtins, ctx->arena, target, discriminant);
+
+                std::vector<TypeId> blocked;
+                for (TypeId ty : result.blockedTypes)
+                {
+                    if (is<BlockedType, PendingExpansionType>(follow(ty)))
+                        blocked.push_back(ty);
+                }
+
+                if (auto ut = get<UnionType>(follow(target)))
+                {
+                    for (TypeId option : ut)
+                    {
+                        if (isBlockedOrUnsolvedType(follow(option)))
+                            blocked.push_back(option);
+                    }
+                }
+
+                if (!blocked.empty())
+                    return {nullptr, std::move(blocked)};
+
                 return {result.result, {}};
             }
         }
@@ -1359,6 +1356,19 @@ TypeFunctionReductionResult<TypeId> refineTypeFunction(
         // if the intersection failed to normalize, we can't reduce, but know nothing about inhabitance.
         if (!normIntersection || !normType)
             return {nullptr, {}};
+
+        std::vector<TypeId> blockedTypes;
+
+        // Iteration through an unordered map. Not good!
+        for (const auto& [ty, _] : normIntersection->tyvars)
+        {
+            auto followed = follow(ty);
+            if (is<BlockedType>(followed))
+                blockedTypes.emplace_back(followed);
+        }
+
+        if (!blockedTypes.empty())
+            return {nullptr, std::move(blockedTypes)};
 
         TypeId resultTy = ctx->normalizer->typeFromNormal(*normIntersection);
         // include the error type if the target type is error-suppressing and the intersection we computed is not
