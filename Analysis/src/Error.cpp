@@ -442,14 +442,14 @@ static std::optional<ObjectAgainstDeclaration> classifyObjectAgainstDeclaration(
         ++objectCount;
 
         // the `object` root itself has no relation
-        const Klass* klass = etv->relation ? etv->relation->get_if<Klass>() : nullptr;
-        const char* declarationKind = klass ? luwuNominalKind(klass->ty) : nullptr;
+        std::optional<TypeId> declaration = declaringValueOf(option);
+        const char* declarationKind = declaration ? luwuNominalKind(*declaration) : nullptr;
         bool typedByTrait = declarationKind && std::string_view(declarationKind) == "trait";
 
         // isSubclass also answers whether the object's class implements a trait, through `needs` too
         if (declarationObject && isSubclass(etv, declarationObject))
             matches = true;
-        else if (!klass || typedByTrait)
+        else if (!declaration || typedByTrait)
             anyObject = true;
     }
 
@@ -503,10 +503,9 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
     case ObjectAgainstDeclaration::Unrelated:
     {
         const ExternType* objectEtv = get<ExternType>(follow(objectSide));
-        const Klass* klass = objectEtv && objectEtv->relation ? objectEtv->relation->get_if<Klass>() : nullptr;
-        if (klass)
+        if (std::optional<TypeId> declaration = declaringValueOf(objectSide))
         {
-            std::string objectClass = nominalDisplayName(klass->ty).value_or(objectEtv->name);
+            std::string objectClass = nominalDisplayName(*declaration).value_or(objectEtv->name);
             lines.push_back("the type annotation '" + toString(objectSide) + "' refers to an object of '" + objectClass + "'");
         }
         if (isTrait)
@@ -810,7 +809,7 @@ static std::optional<std::string> separatingTypeName(const std::vector<TypeId>& 
 static std::optional<std::string> classOfObject(TypeId member)
 {
     const ExternType* etv = get<ExternType>(follow(member));
-    if (!etv || !etv->relation || !etv->relation->get_if<Klass>())
+    if (!declaringValueOf(etv))
         return std::nullopt;
     return etv->name;
 }

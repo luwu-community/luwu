@@ -6364,6 +6364,36 @@ TEST_CASE_FIXTURE(ClassesFixture, "static_members_and_object_fields_share_names"
     checkTypewriting(*this, "local a = 1\n", typed, kTraitTypewriterAfter);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): `own` in a class is `static`, so an `own` member shares an object field's name
+// like `inherit(own)` does
+TEST_CASE_FIXTURE(ClassesFixture, "own_members_and_object_fields_share_names")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        class Counter
+            own count = 0
+            count: string
+        end
+
+        class Patterned
+            inherit(own) count = 0
+            count: string
+        end
+
+        local a = Counter.count
+        local b = Counter { count = "a" }.count
+        local c = Patterned.count
+        local d = Patterned { count = "a" }.count
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("number", toString(requireType("a")));
+    CHECK_EQ("string", toString(requireType("b")));
+    CHECK_EQ("number", toString(requireType("c")));
+    CHECK_EQ("string", toString(requireType("d")));
+}
+
 // Luwu Classes (rfcs/classes): a private `__tostring` can't be read by name outside its class, like any private member
 TEST_CASE_FIXTURE(ClassesFixture, "private_metamethods_are_private_members")
 {
@@ -7084,6 +7114,37 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_scoped_functions_and_qualified_implemen
     CHECK_EQ(result.errors[1].location.begin.line, 28);
     CHECK(get<UnknownProperty>(result.errors[1]));
     CHECK_EQ(result.errors[2].location.begin.line, 29);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait's error about a class's member goes on the member, not on a qualified
+// implementation of another trait's scoped function with the same name
+TEST_CASE_FIXTURE(ClassesFixture, "trait_errors_skip_qualified_functions_of_the_same_name")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+trait Json
+    scoped function label(self): string
+        return "json"
+    end
+end
+
+trait Labeled
+    const label = "x"
+end
+
+class Box implements Labeled, Json
+    function Json.label(self): string
+        return "box"
+    end
+    label = "y"
+end
+)");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    // on the `implements` entry and on the field
+    CHECK_EQ(Location{{11, 21}, {11, 28}}, result.errors[0].location);
+    CHECK_EQ(Location{{15, 4}, {15, 9}}, result.errors[1].location);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a scoped member that shares its name with an unscoped one is only read qualified

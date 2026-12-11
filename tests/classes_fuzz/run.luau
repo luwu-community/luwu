@@ -49,6 +49,9 @@ const FLAGS = "--fflags="
 -- variant of the O2 configs rather than a second copy of the whole matrix.
 const TRUST_ANNOTATIONS_FLAG = ",DebugLuwuCompilerTrustsTypeAnnotations=true"
 const RUN_TIMEOUT_SECONDS = 60
+-- how long to wait for the output of a program that already exited: reads return as soon as the reader threads reach the
+-- end of the pipes, so this only bounds a pipe something else still holds open
+const EXITED_DRAIN_SECONDS = 10
 const OUTPUT_TAIL_BYTES = 800
 
 type DateTime = typeof(time.datetime.now())
@@ -201,8 +204,8 @@ const function drain(job: Job, timeout: number)
 end
 
 const function classify(job: Job, status: process.ChildStatus?): Outcome
-    -- the reader threads may still hold the last of the output when the child exits
-    drain(job, 0.05)
+    -- the reader threads may still hold the last of the output when the child exits, for a while on a slow machine
+    drain(job, EXITED_DRAIN_SECONDS)
     const stdout = table.concat(job.stdout)
     const stderr = table.concat(job.stderr)
 
