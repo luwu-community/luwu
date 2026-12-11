@@ -86,4 +86,15 @@ local function test_index_default()
 end
 test_index_default()
 
+-- a default names a table local that the parameter then aliases, so table constant folding must not fold reads of it
+local function test_table_default_alias()
+    local t = { x = 1 }
+    local function set(a = t)
+        a.x = 2
+    end
+    set()
+    assert(t.x == 2)
+end
+test_table_default_alias()
+
 return "OK"
