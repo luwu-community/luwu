@@ -150,6 +150,9 @@ struct ConstraintGenerator final : TraitConstraints
 
     // Map a function's signature scope back to its signature type.
     DenseHashMap<Scope*, TypeId> scopeToFunction{nullptr};
+    // Luwu Destructuring (rfcs/destructuring.md): the type of each position read (`b.1`) the first time it's checked,
+    // by its definition (applyRefinements)
+    DenseHashMap<const Def*, TypeId> positionReadTypes{nullptr};
 
     // The private scope of type aliases for which the type parameters belong to.
     DenseHashMap<const AstStatTypeAlias*, ScopePtr> astTypeAliasDefiningScopes{nullptr};
@@ -214,6 +217,8 @@ struct ConstraintGenerator final : TraitConstraints
     // Luwu Traits (rfcs/classes/traits.md): a trait's class methods only the traits needing it get (`inherit(traits)` without
     // `classes`), whose `Self` is `trait<Trait>` (TraitInfo::implementorTrait)
     DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
+    // Luwu Destructuring (rfcs/destructuring.md): locals bindImportedTypes gave an imported type
+    DenseHashSet<const AstLocal*> importedTypeLocals{nullptr};
 
     DcrLogger* logger;
 
@@ -449,6 +454,15 @@ private:
     ControlFlow visit(const ScopePtr& scope, AstStatBlock* block);
     ControlFlow visit(const ScopePtr& scope, AstStatLocal* local);
     void importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal);
+    void bindImportedTypes(const ScopePtr& scope, AstStatLocal* statLocal);
+    std::optional<TypeFun> importedFieldType(const ScopePtr& scope, const AstExprIndexName* index);
+    void exportReturnedTypes(const ScopePtr& scope, AstStatReturn* ret);
+    void bindModuleAliases(const ScopePtr& scope, AstStatLocal* statLocal);
+    void importExportedModules(const ScopePtr& scope, const Name& alias, const ModulePtr& imported, const ModuleName& importedName);
+    std::optional<Name> importedModulePath(const ScopePtr& scope, const AstExpr* expr);
+    std::optional<ModuleName> findImportedModule(const ScopePtr& scope, const Name& path);
+    // the types imported under `path` by this scope or one around it
+    const std::unordered_map<Name, TypeFun>* findImportedTypes(const ScopePtr& scope, const Name& path);
     // Luwu Traits (rfcs/classes/traits.md): the `local`s whose required types are imported. A block's prologue imports them
     // before linking its traits: a trait can need a trait from a required module.
     DenseHashSet<AstStatLocal*> importedRequires{nullptr};
