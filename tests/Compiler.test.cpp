@@ -13456,6 +13456,50 @@ RETURN R0 1
 )");
 }
 
+// A mode's type is an integer in the type info, so native code's entry guard checks for an integer
+TEST_CASE("IntegerModeTypesAreIntegers")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, true};
+
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+function bytes(a: u8, b: i32, c: u64)
+end
+
+function dynamic(a: int, b: integer.i16, c: integer.dynamic)
+end
+
+do
+    type u8 = number
+
+    function aliased(a: u8)
+    end
+end
+)"),
+        R"(
+0: function(integer, integer, integer)
+1: function(integer, integer, integer)
+2: function(number)
+)"
+    );
+}
+
+// Without integers, `u8` is an ordinary type name
+TEST_CASE("IntegerModeTypesNeedIntegers")
+{
+    ScopedFastFlag integers{FFlag::DebugLuwuIntegers, false};
+
+    CHECK_EQ(
+        "\n" + compileTypeTable(R"(
+function bytes(a: u8, b: integer.i32)
+end
+)"),
+        R"(
+0: function(userdata, any)
+)"
+    );
+}
+
 // A bit method on a proven integer returns one value, so the call around it is a fastcall too. `y` isn't proven.
 TEST_CASE("IntegerProofNestsBitMethods")
 {

@@ -4,6 +4,7 @@
 #include "Luau/BytecodeBuilder.h"
 
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 
 namespace Luau
 {
@@ -17,6 +18,18 @@ static bool isGeneric(AstName name, const AstArray<AstGenericType*>& generics)
     return false;
 }
 
+// Luwu Integers (rfcs/integers.md): whether `name` is an integer mode's type, `int` or a sized one like `u8`
+static bool isIntegerModeName(AstName name)
+{
+    for (int mode = 0; mode < kIntegerModeCount; ++mode)
+    {
+        if (name == integerModeSuffix(IntegerMode(mode)))
+            return true;
+    }
+
+    return false;
+}
+
 static LuauBytecodeType getPrimitiveType(AstName name)
 {
     if (name == "nil")
@@ -26,6 +39,10 @@ static LuauBytecodeType getPrimitiveType(AstName name)
     else if (name == "number")
         return LBC_TYPE_NUMBER;
     else if (name == "integer")
+        return LBC_TYPE_INTEGER;
+    // Luwu Integers (rfcs/integers.md): a mode's type holds the same integers as `integer`. The userdata guess for an
+    // unknown name would make every call of `function(a: u8)` fail its entry guard and run in the interpreter.
+    else if (FFlag::DebugLuwuIntegers && isIntegerModeName(name))
         return LBC_TYPE_INTEGER;
     else if (name == "string")
         return LBC_TYPE_STRING;
@@ -63,6 +80,11 @@ static LuauBytecodeType getType(
 {
     if (const AstTypeReference* ref = ty->as<AstTypeReference>())
     {
+        // Luwu Integers (rfcs/integers.md): the integer library's mode types, `integer.u8` and `integer.dynamic`
+        const bool integerLibraryMode = ref->prefix == "integer" && (isIntegerModeName(ref->name) || ref->name == "dynamic");
+        if (FFlag::DebugLuwuIntegers && integerLibraryMode)
+            return LBC_TYPE_INTEGER;
+
         if (ref->prefix)
             return LBC_TYPE_ANY;
 

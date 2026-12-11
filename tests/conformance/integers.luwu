@@ -317,4 +317,17 @@ do
     assert(select(2, pcall(string.format, "%*", big_u64)) == "18446744073709551615")
 end
 
+-- functions with mode-typed parameters get an entry guard for integers in native code: bigints and other values fail it
+-- and run in the interpreter
+do
+    local function add_u8(a: u8, b: u8) return a + b end
+    local function add_int(a: int, b: integer.dynamic) return a + b end
+    local function describe(a: integer.i16) return typeof(a) end
+    assert(add_u8(id(200u8), id(100u8)) == 44u8)
+    assert(add_int(id(9223372036854775807int), id(1int)) == 9223372036854775808int)
+    assert(add_int(id(340282366920938463463374607431768211456int), id(1int)) == 340282366920938463463374607431768211457int)
+    assert(add_int(id(1.5), id(2)) == 3.5)
+    assert(describe(id(-5i16)) == "i16" and describe(id("text")) == "string" and describe(id(nil)) == "nil")
+end
+
 return "OK"
