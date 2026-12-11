@@ -6,6 +6,8 @@
 #include "Luau/Instantiation.h"
 #include "Luau/VisitType.h"
 
+#include <deque>
+
 LUAU_FASTFLAG(LuwuGenericNominals)
 
 namespace Luau
@@ -275,11 +277,86 @@ TypeId instantiateGenericNominal(
     return result;
 }
 
+SelfSubstitution selfFieldSubstitution(const ExternType::TraitInfo& info, const Name& name, TypeId classTy)
+{
+    SelfSubstitution result;
+
+    auto fieldTemplate = info.selfFieldTemplates.find(name);
+    if (fieldTemplate == info.selfFieldTemplates.end() || !info.selfMarker)
+        return result;
+
+    result.params.push_back(*info.selfMarker);
+    result.args.push_back(classTy);
+    result.fieldTemplate = fieldTemplate->second;
+    return result;
+}
+
+SelfSubstitution selfFunctionSubstitution(const ExternType::TraitInfo& info, const Name& name, bool scoped, TypeId classTy)
+{
+    SelfSubstitution result;
+
+    const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
+    auto function = functions.find(name);
+    if (function == functions.end())
+        return result;
+
+    result.params.push_back(function->second.generic);
+    result.args.push_back(classTy);
+    if (function->second.selfType)
+    {
+        result.params.push_back(function->second.selfType);
+        result.args.push_back(classTy);
+    }
+
+    return result;
+}
+
 TypeId traitTemplateOf(TypeId trait)
 {
     trait = follow(trait);
     const ExternType* traitType = get<ExternType>(trait);
     return traitType && traitType->genericTemplate ? follow(*traitType->genericTemplate) : trait;
+}
+
+void forEachNeededTrait(
+    const std::vector<const ExternType*>& roots,
+    NeededTraitOrder order,
+    const std::function<const ExternType*(TypeId listed, const ExternType* needing)>& visit
+)
+{
+    DenseHashSet<const ExternType*> visited{nullptr};
+    // each trait found, as the trait after it lists it
+    std::deque<std::pair<TypeId, const ExternType*>> pending;
+
+    auto addNeeds = [&](const ExternType* needing)
+    {
+        for (TypeId listed : needing->implementedTraits)
+        {
+            const ExternType* needed = get<ExternType>(traitTemplateOf(listed));
+            if (!needed || visited.contains(needed))
+                continue;
+
+            visited.insert(needed);
+            pending.emplace_back(listed, needing);
+        }
+    };
+
+    for (const ExternType* root : roots)
+        visited.insert(root);
+    for (const ExternType* root : roots)
+        addNeeds(root);
+
+    while (!pending.empty())
+    {
+        std::pair<TypeId, const ExternType*> next = order == NeededTraitOrder::BreadthFirst ? pending.front() : pending.back();
+        if (order == NeededTraitOrder::BreadthFirst)
+            pending.pop_front();
+        else
+            pending.pop_back();
+
+        if (const ExternType* walked = visit(next.first, next.second))
+            addNeeds(walked);
+    }
 }
 
 std::optional<std::vector<TypeId>> neededTraitTypeArguments(

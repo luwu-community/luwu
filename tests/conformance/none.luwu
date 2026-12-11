@@ -7,6 +7,14 @@ if none then
     error("none should be falsy")
 end
 
+-- assert raises on none, in native code too (CHECK_TRUTHY)
+local function assertpasses(value)
+    assert(value)
+    return true
+end
+assert(not pcall(assertpasses, none))
+assert(pcall(assertpasses, 0))
+
 -- equality
 assert(none == none)
 assert(nil ~= none)

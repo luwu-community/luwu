@@ -373,4 +373,14 @@ do
     assert(sum == 360 and errors == 165)
 end
 
+-- the Ok that `try t` gives holds t itself, so a write through it changes t and table constant folding must not fold
+-- reads of t
+do
+    local t = { x = 1 }
+    local result = try t
+    assert(class.isinstance(result, Ok))
+    result.value.x = 2
+    assert(t.x == 2)
+end
+
 return "OK"

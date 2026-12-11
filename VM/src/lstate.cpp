@@ -242,8 +242,10 @@ lua_State* lua_newstate(lua_Alloc f, void* ud)
     setnilvalue(registry(L));
     setnilvalue(&g->weakregistry);
     g->weakregistryfree = 0;
+    g->weakregistrytop = 0;
     g->embeddergc = NULL;
     g->gcstate = GCSpause;
+    g->gcdisabled = 0;
     g->gray = NULL;
     g->grayagain = NULL;
     g->weak = NULL;
