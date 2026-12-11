@@ -10621,6 +10621,26 @@ TEST_CASE_FIXTURE(Fixture, "an_end_after_an_expression_that_takes_none_gets_one_
     REQUIRE(f);
     CHECK_EQ(f->func->body->body.size, 2);
 
+    // an `end` on its own line, dedented past the statement holding a complete expression, closes the block around it:
+    // the `end` left over is the one reported
+    result = tryParse("local function f(b)\n    if b then\n    else\n        local d = do give 42\n    end\nend\nend");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_NE(result.errors[0].getMessage(), doEnd);
+    CHECK_EQ(result.errors[0].getLocation().begin, Position(6, 0));
+
+    // an error further down that leaves an `end` over isn't blamed on a `do` expression above it
+    result = tryParse(
+        "local function h()\n    for i = 1, 3 do\n        local d = do\n            print(i)\n            continue\n    end\nend\n"
+        "local function g()\n    local r = (1 + )\n    end\n    return r\nend"
+    );
+    REQUIRE(!result.errors.empty());
+    for (const ParseError& error : result.errors)
+    {
+        INFO(error.getMessage());
+        CHECK_NE(error.getMessage(), doEnd);
+        CHECK_GE(error.getLocation().begin.line, 8);
+    }
+
     matchOnlyDoExprError(
         *this, "local x = do foo() end", "A 'do' expression doesn't end with 'end'; end it with 'give <value>', 'return', 'break' or 'continue'"
     );

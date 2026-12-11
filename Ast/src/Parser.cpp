@@ -10890,14 +10890,22 @@ void Parser::noteStrayEnd(const char* message, bool reported)
     if (lexer.current().type != Lexeme::ReservedEnd)
         return;
 
-    if (skippedStrayEnd && lexer.current().location == *skippedStrayEnd)
+    const Location& end = lexer.current().location;
+
+    if (skippedStrayEnd && end == *skippedStrayEnd)
     {
-        report(lexer.current().location, "%s", message);
+        report(end, "%s", message);
         nextLexeme();
         return;
     }
 
-    strayEnds.push_back({lexer.current().location, message, reported});
+    // An `end` on a later line that is dedented past the statement holding the expression closes a block around that
+    // statement. An `end` left over further down the file isn't its fault.
+    bool closesEnclosingBlock = end.begin.line > lexer.previousLocation().end.line && end.begin.column < statementStart.column;
+    if (closesEnclosingBlock)
+        return;
+
+    strayEnds.push_back({end, message, reported});
 }
 
 // Luwu: the arm of an if-else expression whose `then` or `else` is missing: empty, at the current token
