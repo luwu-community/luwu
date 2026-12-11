@@ -941,19 +941,19 @@ static FallthroughSite classifyFallthrough(const AstStat* fallthrough)
 
 static std::string describeFallthrough(FallthroughKind kind, TypePackId expectedReturnType)
 {
-    const std::string returns = "return '" + toString(expectedReturnType) + "'.";
+    const std::string expected = "'" + toString(expectedReturnType) + "'";
 
     switch (kind)
     {
     case FallthroughKind::IfWithoutElse:
-        return "This 'if' has no 'else', so the code path that skips it doesn't " + returns;
+        return "'if' may be missing an 'else' that returns " + expected + ".";
     case FallthroughKind::Loop:
-        return "This loop may not run, so the code path that skips it doesn't " + returns;
+        return "Nothing returns " + expected + " if this loop doesn't run.";
     case FallthroughKind::CodePath:
         break;
     }
 
-    return "This code path doesn't " + returns;
+    return "This code path doesn't return " + expected + ".";
 }
 
 // Luwu (helpful subtyping errors): does this function body contain a `return` at all? "Not all codepaths" is
