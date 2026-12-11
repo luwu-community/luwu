@@ -9,6 +9,7 @@
 #include "Luau/LuwonSyntax.h"
 #include "Luau/StringUtils.h"
 #include "Luau/TimeTrace.h"
+#include "Luau/Unicode.h"
 
 #include <algorithm>
 #include <unordered_set>
@@ -23,6 +24,7 @@ LUAU_FASTINTVARIABLE(LuauTypeLengthLimit, 1000)
 LUAU_FASTINTVARIABLE(LuauParseErrorLimit, 100)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
+LUAU_FASTFLAG(DebugLuwuUnicodeIdentifiers)
 
 // Warning: If you are introducing new syntax, ensure that it is behind a separate
 // flag so that we don't break production games by reverting syntax changes.
@@ -198,6 +200,7 @@ const LuwuFeature kDotTableFeature{"'.{...}' table constructors", /* plural= */ 
 const char* const kDotTableMissingBraceError = "Expected '{' after '.': '.{x, y}' builds a table from the locals 'x' and 'y'";
 const char* const kDotTableFieldError = "Fields in '.{...}' are names or 'key = value'; use '{...}' for list items and '[key]' fields";
 const LuwuFeature kOctalLiteralsFeature{"octal number literals", /* plural= */ true, "LuwuOctalLiterals"};
+const LuwuFeature kUnicodeNamesFeature{"Unicode names", /* plural= */ true, "DebugLuwuUnicodeIdentifiers"};
 
 // Luwu Classes (rfcs/classes): class members may not be named after the keywords that appear in the
 // class header or in front of a member. This keeps those positions unambiguous, and leaves room to give
@@ -795,6 +798,28 @@ ParseResult Parser::finishParse(Parser& p, AstStatBlock* root, const char* buffe
 // file. Upstream reports those errors. When a file has errors and an `end` looked extra while parsing (noteEndClosing),
 // Luwu parses it again without that `end` and keeps that parse unless it has more errors. Skipping an `end` that was
 // needed leaves its block unclosed, which adds an error, so code without errors keeps its parse however it's indented.
+// Luwu Unicode (rfcs/utf8-source.md): a byte in a Luwu module that isn't part of a UTF-8 character
+static const char* const kInvalidUtf8SourceError =
+    "Byte 0x%02x isn't part of a UTF-8 character; Luwu code is UTF-8 text, so write a byte that isn't text as an escape like "
+    "'\\%u' in a string, or use a .luau file";
+
+// Luwu Unicode (rfcs/utf8-source.md): where the byte at `offset` of `buffer` is
+static Location locationOfOffset(const char* buffer, size_t offset)
+{
+    unsigned int line = 0;
+    size_t lineStart = 0;
+    for (size_t i = 0; i < offset; i++)
+    {
+        if (buffer[i] == '\n')
+        {
+            line++;
+            lineStart = i + 1;
+        }
+    }
+    Position position{line, unsigned(offset - lineStart)};
+    return Location(position, Position{line, position.column + 1});
+}
+
 ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& names, Allocator& allocator, ParseOptions options)
 {
     LUAU_TIMETRACE_SCOPE("Parser::parse", "Parser");
@@ -808,6 +833,18 @@ ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& n
         bool noMoreErrors = recovered.root && recovered.errors.size() <= result.errors.size();
         if (noMoreErrors)
             result = std::move(recovered);
+    }
+
+    // Luwu Unicode (rfcs/utf8-source.md): a Luwu module is UTF-8 text. A Luau or Lua module can hold any bytes, which
+    // Roblox code relies on.
+    if (FFlag::DebugLuwuUnicodeIdentifiers && options.language == Language::Luwu)
+    {
+        size_t invalid = Unicode::findInvalidUtf8(buffer, bufferSize);
+        if (invalid != bufferSize)
+        {
+            unsigned byte = (unsigned char)buffer[invalid];
+            result.errors.insert(result.errors.begin(), ParseError(locationOfOffset(buffer, invalid), format(kInvalidUtf8SourceError, byte, byte)));
+        }
     }
 
     return result;
@@ -917,6 +954,7 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
 
     // required for lookahead() to work across a comment boundary and for nextLexeme() to work when captureComments is false
     lexer.setSkipComments(true);
+    lexer.setUnicodeNames(FFlag::DebugLuwuUnicodeIdentifiers);
 
     // read first lexeme (any hot comments get .header = true)
     LUAU_ASSERT(hotcommentHeader);
@@ -15072,6 +15110,16 @@ void Parser::reportWithNote(const Location& location, const Location& noteLocati
 
 LUAU_NOINLINE void Parser::reportNameError(const char* context)
 {
+    // Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): a letter the lexer didn't read as a name needs the flag
+    // or a .luwu file
+    const Lexeme& current = lexer.current();
+    bool unicodeName = current.type == Lexeme::BrokenUnicode && Unicode::isIdentifierStart(int32_t(current.codepoint));
+    if (unicodeName)
+    {
+        checkLuwuFeature(current.location, kUnicodeNamesFeature, FFlag::DebugLuwuUnicodeIdentifiers);
+        return;
+    }
+
     if (context)
         report(lexer.current().location, "Expected identifier when parsing %s, got %s", context, lexer.current().toString().c_str());
     else
@@ -15212,6 +15260,16 @@ static bool isLintScopeComment(const Lexeme& comment)
     return false;
 }
 
+static bool hasNonAsciiByte(const char* text)
+{
+    for (; *text; text++)
+    {
+        if (static_cast<unsigned char>(*text) >= 0x80)
+            return true;
+    }
+    return false;
+}
+
 void Parser::nextLexeme()
 {
     pendingCommentAttributes.clear();
@@ -15256,6 +15314,12 @@ void Parser::nextLexeme()
 
         type = lexer.next(/* skipComments= */ false, /* updatePrevLocation= */ false).type;
     }
+
+    // Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): the lexer reads Unicode names in every module, so a Luau
+    // module gets the Luwu-only error instead of an unexpected character
+    bool unicodeNameInLuau = type == Lexeme::Name && options.language != Language::Luwu && FFlag::DebugLuwuUnicodeIdentifiers;
+    if (unicodeNameInLuau && hasNonAsciiByte(lexer.current().name))
+        checkLuwuFeature(lexer.current().location, kUnicodeNamesFeature, true);
 }
 
 } // namespace Luau
