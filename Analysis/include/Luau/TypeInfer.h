@@ -43,6 +43,8 @@ bool doesCallError(const AstExprCall* call);
 bool hasBreak(AstStat* node);
 // Luwu never-returning calls: a call in `neverReturningCalls` ends a code path like `error(...)` does.
 const AstStat* getFallthrough(const AstStat* node, const NeverReturningCalls* neverReturningCalls = nullptr);
+const AstExprDo* findDoEndingStatement(const AstStat* node);
+const AstExprDo* findDoBlockingThenBranch(const AstStatIf* stat);
 
 struct UnifierOptions;
 struct Unifier;
@@ -82,6 +84,8 @@ struct TypeChecker
     ControlFlow check(const ScopePtr& scope, const AstStatWhile& statement);
     ControlFlow check(const ScopePtr& scope, const AstStatRepeat& statement);
     ControlFlow check(const ScopePtr& scope, const AstStatReturn& return_);
+    ControlFlow check(const ScopePtr& scope, const AstStatGive& give);
+    ControlFlow check(const ScopePtr& scope, const AstStatComprehensionItem& item);
     ControlFlow check(const ScopePtr& scope, const AstStatAssign& assign);
     ControlFlow check(const ScopePtr& scope, const AstStatCompoundAssign& assign);
     ControlFlow check(const ScopePtr& scope, const AstStatLocal& local);
@@ -134,6 +138,9 @@ struct TypeChecker
     WithPredicate<TypeId> checkExpr(const ScopePtr& scope, const AstExprTypeAssertion& expr);
     WithPredicate<TypeId> checkExpr(const ScopePtr& scope, const AstExprError& expr);
     WithPredicate<TypeId> checkExpr(const ScopePtr& scope, const AstExprIfElse& expr, std::optional<TypeId> expectedType = std::nullopt);
+    WithPredicate<TypeId> checkExpr(const ScopePtr& scope, const AstExprDo& expr);
+    void checkMatch(const ScopePtr& scope, const Location& location, const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms);
+    WithPredicate<TypeId> checkExpr(const ScopePtr& scope, const AstExprTableComprehension& expr);
     WithPredicate<TypeId> checkExpr(const ScopePtr& scope, const AstExprInterpString& expr);
     WithPredicate<TypeId> checkExpr(const ScopePtr& scope, const AstExprInstantiate& explicitTypeInstantiation);
 
