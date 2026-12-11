@@ -623,6 +623,11 @@ struct TableMutationTracker : AstVisitor
                 markEscaped(ifElse->trueExpr); // recurse through true branch
                 expr = ifElse->falseExpr;      // continue loop with false branch
             }
+            // Luwu Try Expressions: `try t` stores t in the Ok it gives, which aliases it
+            else if (AstExprTry* tryExpr = expr->as<AstExprTry>())
+            {
+                expr = tryExpr->expr;
+            }
             else if (AstExprBinary* bin = expr->as<AstExprBinary>())
             {
                 if (bin->op == AstExprBinary::And || bin->op == AstExprBinary::Or)
