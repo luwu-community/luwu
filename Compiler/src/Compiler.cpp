@@ -72,6 +72,8 @@ LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuStringFormatFastcall)
 LUAU_FASTFLAGVARIABLE(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(LuwuNoFenv)
+LUAU_FASTFLAG(DebugLuwuProperTailCalls)
 
 // May a file use the `--!trust` directive, which lets the compiler act on type annotations it cannot
 // verify (Compiler::trustsTypeAnnotations)? The flag only permits the directive; it never enables trust
@@ -1214,7 +1216,8 @@ struct Compiler
         bool multRet,
         uint8_t regs,
         int bfid,
-        int bfK = -1
+        int bfK = -1,
+        bool tailCall = false
     )
     {
         LUAU_ASSERT(!expr->self);
@@ -1260,12 +1263,15 @@ struct Compiler
             }
         }
 
+        if (tailCall)
+            closeLocals(0);
+
         size_t fastcallLabel = bytecode.emitLabel();
 
         LUAU_ASSERT(opc != LOP_FASTCALL3 || bfK < 0);
         emitFastcallN(opc, bfid, args, bfK);
 
-        // Set up a traditional Lua stack for the subsequent LOP_CALL.
+        // Set up a traditional Lua stack for the subsequent LOP_CALL / LOP_TAILCALL.
         // Note, as with other instructions that immediately follow FASTCALL, these are normally not executed and are used as a fallback for
         // these FASTCALL variants.
         for (size_t i = 0; i < expr->args.size; ++i)
@@ -1287,10 +1293,19 @@ struct Compiler
         if (!bytecode.patchSkipC(fastcallLabel, callLabel))
             CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
 
-        bytecode.emitABC(LOP_CALL, regs, uint8_t(expr->args.size + 1), multRet ? 0 : uint8_t(targetCount + 1));
+        if (tailCall)
+        {
+            bytecode.emitABC(LOP_TAILCALL, regs, uint8_t(expr->args.size + 1), 0);
+            bytecode.emitABC(LOP_RETURN, regs, 0, 0);
+            tailCallEmitted = true;
+        }
+        else
+        {
+            bytecode.emitABC(LOP_CALL, regs, uint8_t(expr->args.size + 1), multRet ? 0 : uint8_t(targetCount + 1));
+        }
 
         // if we didn't output results directly to target, we need to move them
-        if (!targetTop)
+        if (!targetTop && !tailCall)
         {
             for (size_t i = 0; i < targetCount; ++i)
                 bytecode.emitABC(LOP_MOVE, uint8_t(target + i), uint8_t(regs + i), 0);
@@ -4882,7 +4897,7 @@ struct Compiler
         }
     }
 
-    void compileExprCall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop = false, bool multRet = false)
+    void compileExprCall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop = false, bool multRet = false, bool tailCall = false)
     {
         LUAU_ASSERT(targetCount < 255);
         LUAU_ASSERT(!targetTop || unsigned(target + targetCount) == regTop);
@@ -4931,7 +4946,7 @@ struct Compiler
         }
 
         // try inlining the function
-        if (options.optimizationLevel >= 2 && !expr->self)
+        if (options.optimizationLevel >= 2 && !expr->self && !tailCall)
         {
             AstExprFunction* func = getFunctionExpr(expr->func);
             Function* fi = func ? functions.find(func) : nullptr;
@@ -5003,7 +5018,7 @@ struct Compiler
 
         // Luwu Classes (rfcs/classes): inline `obj:method()` calls whose receiver class is
         // statically known and whose body can be inlined here (see tryResolveMethodCall).
-        if (options.optimizationLevel >= 2 && expr->self && FFlag::LuwuClasses)
+        if (options.optimizationLevel >= 2 && expr->self && FFlag::LuwuClasses && !tailCall)
         {
             bool trusted = false;
             if (AstExprFunction* mfunc = tryResolveMethodCall(expr, trusted))
@@ -5107,7 +5122,7 @@ struct Compiler
                 if (cid < 0)
                     CompileError::raise(expr->location, "Exceeded constant limit; simplify the code to compile");
 
-                return compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, LBF_BIT32_EXTRACTK, cid);
+                return compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, LBF_BIT32_EXTRACTK, cid, tailCall);
             }
         }
 
@@ -5131,7 +5146,7 @@ struct Compiler
         {
             if (!isExprMultRet(expr->args.data[expr->args.size - 1]))
             {
-                return compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, bfid);
+                return compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, bfid, -1, tailCall);
             }
             else if (options.optimizationLevel >= 2)
             {
@@ -5139,7 +5154,7 @@ struct Compiler
                 // we can rely on the behavior of the function being the same (none-safe means nil and none are interchangeable)
                 BuiltinInfo info = getBuiltinInfo(bfid);
                 if (int(expr->args.size) == info.params && (info.flags & BuiltinInfo::Flag_NoneSafe) != 0)
-                    return compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, bfid);
+                    return compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, bfid, -1, tailCall);
             }
         }
 
@@ -5191,6 +5206,9 @@ struct Compiler
 
         setDebugLineEnd(expr->func);
 
+        if (tailCall)
+            closeLocals(0);
+
         if (expr->self)
         {
             AstExprIndexName* fi = expr->func->as<AstExprIndexName>();
@@ -5235,22 +5253,31 @@ struct Compiler
                 CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
         }
 
-        // Without deoptimization we cannot break VARARG sequences.
-        // So VARARG producer or consumer cannot be inlined, because it creates a diamond(with slow path).
-        bool canInline = currentFunction->functionDepth != 0 && !multCall && !multRet;
-        if (bfid < 0 && canInline)
+        if (tailCall)
         {
-            uint32_t fbSlot = bytecode.addFbSlot(LuauFeedbackType::LFT_CALLTARGET);
-            bytecode.emitABC(LOP_CALLFB, regs, multCall ? 0 : uint8_t(expr->self + expr->args.size + 1), multRet ? 0 : uint8_t(targetCount + 1));
-            bytecode.emitAux(fbSlot);
+            bytecode.emitABC(LOP_TAILCALL, regs, multCall ? 0 : uint8_t(expr->self + expr->args.size + 1), 0);
+            bytecode.emitABC(LOP_RETURN, regs, 0, 0);
+            tailCallEmitted = true;
         }
         else
         {
-            bytecode.emitABC(LOP_CALL, regs, multCall ? 0 : uint8_t(expr->self + expr->args.size + 1), multRet ? 0 : uint8_t(targetCount + 1));
+            // Without deoptimization we cannot break VARARG sequences.
+            // So VARARG producer or consumer cannot be inlined, because it creates a diamond(with slow path).
+            bool canInline = currentFunction->functionDepth != 0 && !multCall && !multRet;
+            if (bfid < 0 && canInline)
+            {
+                uint32_t fbSlot = bytecode.addFbSlot(LuauFeedbackType::LFT_CALLTARGET);
+                bytecode.emitABC(LOP_CALLFB, regs, multCall ? 0 : uint8_t(expr->self + expr->args.size + 1), multRet ? 0 : uint8_t(targetCount + 1));
+                bytecode.emitAux(fbSlot);
+            }
+            else
+            {
+                bytecode.emitABC(LOP_CALL, regs, multCall ? 0 : uint8_t(expr->self + expr->args.size + 1), multRet ? 0 : uint8_t(targetCount + 1));
+            }
         }
 
         // if we didn't output results directly to target, we need to move them
-        if (!targetTop)
+        if (!targetTop && !tailCall)
         {
             for (size_t i = 0; i < targetCount; ++i)
                 bytecode.emitABC(LOP_MOVE, uint8_t(target + i), uint8_t(regs + i), 0);
@@ -11855,6 +11882,25 @@ struct Compiler
         if (stat->list.size >= 255)
             CompileError::raise(stat->location, "Exceeded return count limit; simplify the code to compile");
 
+        AstExprCall* tailCallExpr = stat->list.size == 1 ? stat->list.data[0]->as<AstExprCall>() : nullptr;
+        if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && tailCallExpr && !isConstant(tailCallExpr) && !isTryResultCall(tailCallExpr) &&
+            inlineFrames.empty())
+        {
+            hasMultiRet = true;
+            RegScope rs(this);
+            uint8_t target = regTop;
+            tailCallEmitted = false;
+            compileExprCall(tailCallExpr, target, /* targetCount= */ 0, /* targetTop= */ true, /* multRet= */ true, /* tailCall= */ true);
+
+            // Luwu: a call compiled without a CALL (a method fastcall, a string method's function form) leaves its results at `target`
+            if (!tailCallEmitted)
+            {
+                closeLocals(0);
+                bytecode.emitABC(LOP_RETURN, target, 0, 0);
+            }
+            return;
+        }
+
         RegScope rs(this);
 
         uint8_t temp = 0;
@@ -14824,6 +14870,8 @@ struct Compiler
     bool hasLoops = false;
     bool hasMultiRet = false;
     bool hasRequire = false;
+    // Luwu: whether compileStatReturn's call compiled to a TAILCALL (DebugLuwuProperTailCalls)
+    bool tailCallEmitted = false;
     AstExprFunction* currentFunction = nullptr;
 
     size_t blockDepth = 0;
@@ -15142,7 +15190,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     }
 
     // this visitor tracks calls to getfenv/setfenv and disables some optimizations when they are found
-    if (options.optimizationLevel >= 1 && (names.get("getfenv").value || names.get("setfenv").value))
+    if (!FFlag::LuwuNoFenv && options.optimizationLevel >= 1 && (names.get("getfenv").value || names.get("setfenv").value))
     {
         Compiler::FenvVisitor fenvVisitor(compiler.getfenvUsed, compiler.setfenvUsed);
         root->visit(&fenvVisitor);
