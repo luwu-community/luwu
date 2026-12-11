@@ -1343,6 +1343,26 @@ TEST_CASE("Move")
     runConformance("move.luau");
 }
 
+// table.move over a huge range of a sparse table walks the keys it has. Looping over the range runs 2^31 steps in one C
+// call, which interrupts can't stop.
+TEST_CASE("MoveSparseRange" * doctest::timeout(4.0))
+{
+    const char* source = "local a = table.move({[1] = 'first', [2^31 - 2] = 'last'}, 1, 2^31 - 2, 2, {})\n"
+                         "assert(a[2] == 'first' and a[2^31 - 1] == 'last')\n";
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luau_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int result = luau_load(L, "=MoveSparseRange", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(result == 0);
+
+    CHECK(lua_pcall(L, 0, 0, 0) == LUA_OK);
+}
+
 TEST_CASE("Clear")
 {
     runConformance("clear.luau");
