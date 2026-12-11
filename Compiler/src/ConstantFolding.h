@@ -80,8 +80,9 @@ struct LocalConstantChange
 using ExprConstantChangeLog = std::vector<ExprConstantChange>;
 using LocalConstantChangeLog = std::vector<LocalConstantChange>;
 
-void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, const ExprConstantChangeLog& changes);
-void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, const LocalConstantChangeLog& changes);
+// Undoes the changes logged after `offset` and drops them from the log, keeping an enclosing fold's changes
+void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, ExprConstantChangeLog& changes, size_t offset = 0);
+void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeLog& changes, size_t offset = 0);
 
 void foldConstants(
     DenseHashMap<AstExpr*, Constant>& constants,

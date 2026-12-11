@@ -1115,40 +1115,40 @@ static const char* omkeyproblem(const TValue* key)
     return NULL;
 }
 
-// Gives the key at stack `idx` an id, reusing a freed one when there is one. The caller places it in the order.
-static uint32_t omnewentry(lua_State* L, LuauObject* map, int idx)
+// Adds the key at stack `idx` with the value after it at `position`, moving the entries from there on back by one. The
+// key gets a freed id when there is one. Every allocation happens before the map changes: running out of memory
+// halfway would leave a key with an id but no position, which `remove` then reads.
+static void omaddentry(lua_State* L, LuauObject* map, int idx, uint32_t position)
 {
     const TValue* key = L->base + idx - 1;
+    const TValue* value = L->base + idx;
     if (const char* problem = omkeyproblem(key))
         luaL_argerror(L, idx, problem);
 
-    uint32_t id;
     uint32_t freecount = omnumber(map, OM_FREECOUNT);
-    if (freecount > 0)
-    {
-        id = omids(map, OM_FREE)[freecount - 1];
-        omsetnumber(map, OM_FREECOUNT, freecount - 1);
-    }
-    else
-    {
-        id = omnumber(map, OM_NEXTID);
-        omreserve(L, map, OM_POSITIONS, id);
-        omsetnumber(map, OM_NEXTID, id + 1);
-    }
+    uint32_t id = freecount > 0 ? omids(map, OM_FREE)[freecount - 1] : omnumber(map, OM_NEXTID);
+    uint32_t count = omnumber(map, OM_COUNT);
+    omreserve(L, map, OM_POSITIONS, id);
+    omreserve(L, map, OM_ORDER, count + 1);
 
     LuaTable* keys = omtable(map, OM_KEYS);
-    setobj2t(L, luaH_setnum(L, keys, int(id)), key);
+    LuaTable* values = omtable(map, OM_VALUES);
+    TValue* keyslot = luaH_setnum(L, keys, int(id));
+    TValue* valueslot = luaH_setnum(L, values, int(id));
+    TValue* idslot = luaH_set(L, omtable(map, OM_IDS), key);
+
+    if (freecount > 0)
+        omsetnumber(map, OM_FREECOUNT, freecount - 1);
+    else
+        omsetnumber(map, OM_NEXTID, id + 1);
+
+    setobj2t(L, keyslot, key);
     luaC_barriert(L, keys, key);
+    setobj2t(L, valueslot, value);
+    luaC_barriert(L, values, value);
+    setnvalue(idslot, double(id));
 
-    setnvalue(luaH_set(L, omtable(map, OM_IDS), key), double(id));
-    return id;
-}
-
-// Puts entry `id` at `position`, moving the entries from there on back by one
-static void omplace(lua_State* L, LuauObject* map, uint32_t id, uint32_t position)
-{
-    uint32_t count = omnumber(map, OM_COUNT);
-    uint32_t* order = omreserve(L, map, OM_ORDER, count + 1);
+    uint32_t* order = omids(map, OM_ORDER);
     memmove(order + position, order + position - 1, (count - position + 1) * sizeof(uint32_t));
     order[position - 1] = id;
     omsetnumber(map, OM_COUNT, count + 1);
@@ -1186,11 +1186,9 @@ static void omset(lua_State* L, LuauObject* map, int idx)
 {
     uint32_t id = omidof(map, L->base + idx - 1);
     if (id == 0)
-    {
-        id = omnewentry(L, map, idx);
-        omplace(L, map, id, omnumber(map, OM_COUNT) + 1);
-    }
-    omsetvalue(L, map, id, L->base + idx);
+        omaddentry(L, map, idx, omnumber(map, OM_COUNT) + 1);
+    else
+        omsetvalue(L, map, id, L->base + idx);
 }
 
 // Sets the entry the `.(key, value)` bundle `entry` holds, as `set` does. `describe` and `n` name where the bundle came
@@ -1276,6 +1274,10 @@ static int orderedmapremove(lua_State* L)
         return 1;
     }
 
+    // the free list grows before anything changes, so running out of memory leaves the entry in place
+    uint32_t freecount = omnumber(map, OM_FREECOUNT);
+    omreserve(L, map, OM_FREE, freecount + 1);
+
     LuaTable* values = omtable(map, OM_VALUES);
     luaA_pushvalue(L, luaH_getnum(values, int(id)));
 
@@ -1290,8 +1292,7 @@ static int orderedmapremove(lua_State* L)
     setnilvalue(luaH_setnum(L, values, int(id)));
     setnilvalue(luaH_set(L, omtable(map, OM_IDS), L->base + 1));
 
-    uint32_t freecount = omnumber(map, OM_FREECOUNT);
-    omreserve(L, map, OM_FREE, freecount + 1)[freecount] = id;
+    omids(map, OM_FREE)[freecount] = id;
     omsetnumber(map, OM_FREECOUNT, freecount + 1);
     return 1;
 }
@@ -1303,14 +1304,11 @@ static int orderedmapinsert(lua_State* L)
     uint32_t id = omidof(map, L->base + 2);
     if (id == 0)
     {
-        uint32_t position = checkposition(L, 2, omnumber(map, OM_COUNT) + 1);
-        id = omnewentry(L, map, 3);
-        omplace(L, map, id, position);
+        omaddentry(L, map, 3, checkposition(L, 2, omnumber(map, OM_COUNT) + 1));
+        return 0;
     }
-    else
-    {
-        ommove(map, id, checkposition(L, 2, omnumber(map, OM_COUNT)));
-    }
+
+    ommove(map, id, checkposition(L, 2, omnumber(map, OM_COUNT)));
     omsetvalue(L, map, id, L->base + 3);
     return 0;
 }

@@ -32,6 +32,7 @@
 #include "Luau/Type.h"
 #include "Luau/TypeFunction.h"
 #include "Luau/TypeFunctionError.h"
+#include "Luau/TypeInfer.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeStateMap.h"
 #include "Luau/TypeUtils.h"
@@ -160,24 +161,21 @@ static std::optional<TypePackId> variadicTailOf(const FunctionType* function)
     return std::nullopt;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait's members that implementing classes don't get by their name: its expected
-// constructor, its factory and its `__implemented` hook (ClassMemberName::traitAlone)
-static bool belongsToTraitAlone(const std::string& name)
+// Luwu Traits (rfcs/classes/traits.md): whether a trait member that `readers` read lacks the reader `required` or is a
+// method taking `self`
+static bool needsOtherThan(uint8_t bits, bool takesSelf, uint8_t readers, uint8_t required)
 {
-    const ClassMemberName* special = findClassMemberName(name.c_str());
-    return special && special->traitAlone;
+    return (bits & readers) != 0 && ((bits & required) == 0 || takesSelf);
 }
 
-// Luwu Traits (rfcs/classes/traits.md): a trait's members that implementing classes don't get, with its `own` ones
-static bool belongsToTraitAlone(const ExternType::TraitInfo& info, const std::string& name)
+// Luwu Traits (rfcs/classes/traits.md): TraitInfo::needsObject and TraitInfo::notOnTraitValues, in one pass over the
+// trait's members. A member implementing classes get needs an object when it is a field of each object, a member only
+// objects read or a method taking `self`. A member isn't copied onto the values of traits needing the trait when it's
+// placed other than `inherit(traits)` or `own`, or when it's a method taking `self`.
+static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::TraitInfo& info)
 {
-    return belongsToTraitAlone(name) || info.traitOnly.count(name) > 0;
-}
+    const uint8_t classesAndObjects = AstClassInherit_Classes | AstClassInherit_Objects;
 
-// Luwu Traits (rfcs/classes/traits.md): whether one of a trait's members that implementing classes get needs an object:
-// a field of each object, a member only objects read or a method taking `self`
-static bool traitMemberNeedsObject(const AstStatClass* trait)
-{
     for (const AstClassMember& member : trait->members)
     {
         const AstClassMethod* method = member.get_if<AstClassMethod>();
@@ -185,37 +183,11 @@ static bool traitMemberNeedsObject(const AstStatClass* trait)
         if (method && belongsToTraitAlone(method->functionName.value))
             continue;
 
-        uint8_t bits = method ? classPlacementBits(*method) : prop ? classPlacementBits(*prop) : 0;
-        if ((bits & (AstClassInherit_Classes | AstClassInherit_Objects)) == 0)
-            continue;
-
-        bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
-        if ((bits & AstClassInherit_Classes) == 0 || takesSelf)
-            return true;
+        uint8_t bits = method ? classPlacementBits(*method) : classPlacementBits(*prop);
+        bool takesSelf = method && hasSelfParameter(*method->function);
+        info.needsObject |= needsOtherThan(bits, takesSelf, classesAndObjects, AstClassInherit_Classes);
+        info.notOnTraitValues |= needsOtherThan(bits, takesSelf, classesAndObjects | AstClassInherit_Traits, AstClassInherit_Traits);
     }
-    return false;
-}
-
-// Luwu Traits (rfcs/classes/traits.md): whether one of a trait's members isn't copied onto the values of traits needing
-// it: anything placed other than `inherit(traits)` or `own`, or a method taking `self`
-static bool traitMemberNotOnTraits(const AstStatClass* trait)
-{
-    for (const AstClassMember& member : trait->members)
-    {
-        const AstClassMethod* method = member.get_if<AstClassMethod>();
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
-        if (method && belongsToTraitAlone(method->functionName.value))
-            continue;
-
-        uint8_t bits = method ? classPlacementBits(*method) : prop ? classPlacementBits(*prop) : 0;
-        if ((bits & (AstClassInherit_Classes | AstClassInherit_Objects | AstClassInherit_Traits)) == 0)
-            continue;
-
-        bool takesSelf = method && method->function->args.size > 0 && method->function->args.data[0]->name == "self";
-        if ((bits & AstClassInherit_Traits) == 0 || takesSelf)
-            return true;
-    }
-    return false;
 }
 
 // Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. A static
@@ -235,27 +207,6 @@ static DenseHashMap<AstName, TypeId>& memberTypesFor(
     return classOnly ? staticMemberTypes : memberTypes;
 }
 
-// The class or trait value of the object type `objectType`, or nullptr
-static ExternType* classValueTypeOf(const ExternType* objectType)
-{
-    if (!objectType->relation)
-        return nullptr;
-
-    const Klass* klass = get_if<Klass>(&*objectType->relation);
-    return klass ? getMutable<ExternType>(follow(klass->ty)) : nullptr;
-}
-
-// Luwu Traits (rfcs/classes/traits.md): whether only the class or trait value reads a member, as written: `static`, or a
-// pattern with `own` or `classes` and no `objects`. Such a member may share an object field's name.
-static bool writtenClassOnly(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern)
-{
-    if (!pattern)
-        return placement == AstClassMemberPlacement::Static;
-
-    bool onValue = (pattern->bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
-    return onValue && (pattern->bits & AstClassInherit_Objects) == 0;
-}
-
 // Luwu Traits (rfcs/classes/traits.md): whether the declaring value reads a member: a trait's when its placement has `own`,
 // a class's when it has `own` or `classes`
 static bool onDeclaringValue(const AstStatClass* decl, uint8_t bits)
@@ -265,46 +216,36 @@ static bool onDeclaringValue(const AstStatClass* decl, uint8_t bits)
 }
 
 
-// Luwu Traits (rfcs/classes/traits.md): whether a trait defines a member `name` that its own value reads (`own`)
-static bool definesOwnMember(const AstStatClass* trait, const std::string& name)
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): the types of a class's generics, for a function generic over them
+static std::vector<TypeId> genericTypesOf(const std::vector<GenericTypeDefinition>& params)
 {
-    for (const AstClassMember& member : trait->members)
-    {
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
-        const AstClassMethod* method = member.get_if<AstClassMethod>();
-        bool expected = prop ? prop->expectLocation.has_value() : method->expectLocation.has_value();
-        const char* memberName = prop ? prop->name.value : method->functionName.value;
-        uint8_t bits = prop ? classPlacementBits(*prop) : classPlacementBits(*method);
-
-        if (!expected && name == memberName && (bits & AstClassInherit_Own))
-            return true;
-    }
-
-    return false;
+    std::vector<TypeId> types;
+    for (const GenericTypeDefinition& param : params)
+        types.push_back(param.ty);
+    return types;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): where a class or trait declares a member `name` it provides, rather than expects
-static std::optional<Location> providedMemberLocation(const AstStatClass* decl, const std::string& name)
+static std::vector<TypePackId> genericPacksOf(const std::vector<GenericTypePackDefinition>& params)
 {
-    for (const AstClassMember& member : decl->members)
-    {
-        const AstClassProperty* prop = member.get_if<AstClassProperty>();
-        if (prop && !prop->expectLocation && !prop->qualifiedTrait && name == prop->name.value)
-            return prop->nameLocation;
-
-        const AstClassMethod* method = member.get_if<AstClassMethod>();
-        if (method && !method->expectLocation && !method->qualifiedTrait && name == method->functionName.value)
-            return method->nameLocation;
-    }
-
-    return std::nullopt;
+    std::vector<TypePackId> packs;
+    for (const GenericTypePackDefinition& param : params)
+        packs.push_back(param.tp);
+    return packs;
 }
 
-// Luwu Traits (rfcs/classes/traits.md): whether objects can read a class's or trait's function. A method is shared and a
-// function without `self` static, unless it says otherwise; a metamethod is found on its own.
-static bool isClassFunctionReadableThroughObjects(const AstClassMethod& method)
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): makes a generic class or extern type the instantiation in its
+// generics (`Box<T>`) that `self` is in its methods
+static void instantiateWithOwnGenerics(
+    ExternType& etv,
+    const std::vector<GenericTypeDefinition>& typeParams,
+    const std::vector<GenericTypePackDefinition>& typePackParams
+)
 {
-    return !method.scopedLocation && (classPlacementBits(method) & AstClassInherit_Objects) != 0;
+    std::vector<TypeId> types = genericTypesOf(typeParams);
+    std::vector<TypePackId> packs = genericPacksOf(typePackParams);
+    etv.instantiatedTypeParams.insert(etv.instantiatedTypeParams.end(), types.begin(), types.end());
+    etv.instantiatedTypePackParams.insert(etv.instantiatedTypePackParams.end(), packs.begin(), packs.end());
+    etv.hasUnresolvedGenerics = !etv.instantiatedTypeParams.empty() || !etv.instantiatedTypePackParams.empty();
 }
 
 // Luwu Traits (rfcs/classes/traits.md): whether a method leaves out a parameter or return annotation, which an overridden
@@ -352,23 +293,6 @@ static bool isValidClassMetamethod(const Name& name)
 {
     const ClassMemberName* special = findClassMemberName(name.c_str());
     return special && special->kind == ClassMemberNameKind::Metamethod;
-}
-
-static std::optional<AstExpr*> matchRequire(const AstExprCall& call)
-{
-    const char* require = "require";
-
-    if (call.args.size != 1)
-        return std::nullopt;
-
-    const AstExprGlobal* funcAsGlobal = call.func->as<AstExprGlobal>();
-    if (!funcAsGlobal || funcAsGlobal->name != require)
-        return std::nullopt;
-
-    if (call.args.size != 1)
-        return std::nullopt;
-
-    return call.args.data[0];
 }
 
 // Whether `local` is assigned anywhere in the tree a visit starts from, by `=`, a compound assignment or a function
@@ -430,7 +354,7 @@ static const AstExprCall* requireInitializer(AstStatBlock* block, const AstLocal
                 continue;
 
             const AstExprCall* call = declaration->values.data[i]->as<AstExprCall>();
-            if (call && matchRequire(*call))
+            if (call && TypeChecker::matchRequire(*call))
                 return call;
             return nullptr;
         }
@@ -454,7 +378,7 @@ static std::optional<AstExpr*> forwardedRequirePath(AstStatBlock* block)
         value = group->expr;
 
     if (const AstExprCall* call = value->as<AstExprCall>())
-        return matchRequire(*call);
+        return TypeChecker::matchRequire(*call);
 
     const AstExprLocal* returned = value->as<AstExprLocal>();
     if (!returned)
@@ -468,7 +392,7 @@ static std::optional<AstExpr*> forwardedRequirePath(AstStatBlock* block)
     block->visit(&finder);
     if (finder.assigned)
         return std::nullopt;
-    return matchRequire(*initializer);
+    return TypeChecker::matchRequire(*initializer);
 }
 
 
@@ -879,15 +803,22 @@ TypePackId ConstraintGenerator::addTypePack(std::vector<TypeId> head, std::optio
 
 ScopePtr ConstraintGenerator::childScope(AstNode* node, const ScopePtr& parent)
 {
+    ScopePtr scope = childScope(node->location, parent);
+    module->astScopes[node] = scope.get();
+
+    return scope;
+}
+
+ScopePtr ConstraintGenerator::childScope(Location location, const ScopePtr& parent)
+{
     auto scope = std::make_shared<Scope>(parent);
-    scopes.emplace_back(node->location, scope);
-    scope->location = node->location;
+    scopes.emplace_back(location, scope);
+    scope->location = location;
 
     scope->returnType = parent->returnType;
     scope->varargPack = parent->varargPack;
 
     parent->children.emplace_back(scope.get());
-    module->astScopes[node] = scope.get();
 
     return scope;
 }
@@ -1768,6 +1699,7 @@ void ConstraintGenerator::prototypeClass(
         return;
     }
     typeNameLocations[declName] = classDecl->location;
+    AstClassMemberIndex memberIndex{*classDecl};
 
     // Luwu Declare Statements (rfcs/declare-statements.md): a declared class is a type and nothing else; its class
     // value is reached through `class<T>` (a cast, or a module's type).
@@ -1838,12 +1770,8 @@ void ConstraintGenerator::prototypeClass(
     // resolved; see visit(AstStatClass*).
     auto restatedInBody = [&](const AstName& name)
     {
-        for (const AstClassMember& member : classDecl->members)
-            if (const AstClassProperty* prop = member.get_if<AstClassProperty>();
-                prop && prop->name == name && isObjectField(*prop))
-                return true;
-
-        return false;
+        const AstClassMemberIndex::Entry* entry = memberIndex.find(name.value);
+        return entry && entry->objectField;
     };
 
     for (const auto& member : classDecl->members)
@@ -1867,7 +1795,7 @@ void ConstraintGenerator::prototypeClass(
                         return;
 
                     bool scoped = classProp.scopedLocation.has_value();
-                    bool classOnly = writtenClassOnly(classProp.placement, classProp.inheritPattern);
+                    bool classOnly = isClassOnlyPlacement(classProp.placement, classProp.inheritPattern);
                     DenseHashMap<AstName, TypeId>& types = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
                     if (types.contains(classProp.name))
                         return;
@@ -1954,7 +1882,7 @@ void ConstraintGenerator::prototypeClass(
                     // Luwu Traits (rfcs/classes/traits.md): a qualified implementation isn't a member of the class
                     // (checkQualifiedImplementation)
                     bool scoped = method.scopedLocation.has_value();
-                    bool classOnly = writtenClassOnly(method.placement, method.inheritPattern);
+                    bool classOnly = isClassOnlyPlacement(method.placement, method.inheritPattern);
                     DenseHashMap<AstName, TypeId>& types = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
                     if (method.qualifiedTrait || types.contains(method.functionName))
                         return;
@@ -1981,7 +1909,7 @@ void ConstraintGenerator::prototypeClass(
                     // class value, with the same type (`self` is the object type): `Cls.method(obj)`
                     // and `Cls.method` as a value are how it is called without method-call syntax.
                     // A metamethod stays on the instance metatable only.
-                    const bool takesSelf = method.function->args.size >= 1 && method.function->args.data[0]->name == "self";
+                    const bool takesSelf = hasSelfParameter(*method.function);
                     const bool isMetamethod = isValidClassMetamethod(method.functionName.value);
                     // Luwu Traits (rfcs/classes/traits.md): a trait's expected function only exists in implementing classes
                     // A scoped one belongs to implementing classes and is only read qualified.
@@ -1994,7 +1922,7 @@ void ConstraintGenerator::prototypeClass(
                         classesOnlyProps[method.functionName.value] = prop;
                     // Luwu Traits (rfcs/classes/traits.md): a method is shared, and a function without `self` static, unless
                     // it says otherwise. Objects can't read a static, trait-only or scoped one.
-                    const bool readableThroughObjects = isClassFunctionReadableThroughObjects(method);
+                    const bool readableThroughObjects = !scoped && (placementBits & AstClassInherit_Objects) != 0;
                     // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): nothing instantiates a generic class's generics
                     // when a method is read through the class value, so it gets a type of its own that is generic over them
                     // (quantifyOverClassGenerics). A static (`function make(v: T): Box<T>`) needs it as much as a method does.
@@ -2155,8 +2083,7 @@ void ConstraintGenerator::prototypeClass(
 
         info.classesOnlyProps = std::move(classesOnlyProps);
         info.forTraitsProps = forTraitsProps;
-        info.needsObject = traitMemberNeedsObject(classDecl);
-        info.notOnTraitValues = traitMemberNotOnTraits(classDecl);
+        recordTraitMemberReaders(classDecl, info);
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
     }
 
@@ -2193,13 +2120,7 @@ void ConstraintGenerator::prototypeClass(
         // calling a method on `Box<number>` fails to match against `self`, since neither
         // side would look like the other nominally. See the equivalent handling for
         // `declare extern type` above.
-        ExternType* classInstanceEtv = getMutable<ExternType>(classInstanceTy);
-        for (const GenericTypeDefinition& param : classTypeParams)
-            classInstanceEtv->instantiatedTypeParams.push_back(param.ty);
-        for (const GenericTypePackDefinition& param : classTypePackParams)
-            classInstanceEtv->instantiatedTypePackParams.push_back(param.tp);
-        classInstanceEtv->hasUnresolvedGenerics =
-            !classInstanceEtv->instantiatedTypeParams.empty() || !classInstanceEtv->instantiatedTypePackParams.empty();
+        instantiateWithOwnGenerics(*getMutable<ExternType>(classInstanceTy), classTypeParams, classTypePackParams);
     }
 
     if (!declared)
@@ -2214,15 +2135,7 @@ void ConstraintGenerator::prototypeClass(
 
     // A primary constructor counts here too: its `__init` is synthesized from the parameter
     // list, so neither it nor the constructor is the POD table constructor below.
-    bool hasCustomInit = classDecl->primaryConstructor != nullptr;
-    for (const auto& member : classDecl->members)
-    {
-        if (const auto* method = member.get_if<AstClassMethod>(); method && method->functionName == "__init")
-        {
-            hasCustomInit = true;
-            break;
-        }
-    }
+    bool hasCustomInit = memberIndex.hasConstructor;
 
     // Blocked alongside ctorTy, and filled in with it once the parameters resolve.
     TypeId primaryInitTy = nullptr;
@@ -2247,20 +2160,10 @@ void ConstraintGenerator::prototypeClass(
     // visit(AstStatClass*)), so we leave this blocked for now.
     // Luwu Traits (rfcs/classes/traits.md): a trait is only callable when it defines `__create`, a factory whose type is known once its signature
     // is (visitClass)
-    bool traitHasCreate = false;
-    if (classDecl->isTrait)
-    {
-        for (const auto& member : classDecl->members)
-        {
-            if (const auto* method = member.get_if<AstClassMethod>(); method && method->functionName == "__create" && !method->expectLocation)
-                traitHasCreate = true;
-        }
-    }
-
     TypeId ctorTy = nullptr;
     if (classDecl->isTrait)
     {
-        if (traitHasCreate)
+        if (memberIndex.definesCreate)
             ctorTy = arena->addType(BlockedType{});
     }
     else if (hasCustomInit)
@@ -2269,39 +2172,17 @@ void ConstraintGenerator::prototypeClass(
     }
     else
     {
-        std::vector<TypeId> podCtorGenerics;
-        std::vector<TypePackId> podCtorGenericPacks;
-        for (const GenericTypeDefinition& param : classTypeParams)
-            podCtorGenerics.push_back(param.ty);
-        for (const GenericTypePackDefinition& param : classTypePackParams)
-            podCtorGenericPacks.push_back(param.tp);
-
         // Classes with no members, or where every property has a default value, can be
         // constructed either with no arguments (`Empty()`) or with an argument table
         // (`Empty {}`); make the argument optional so both call shapes typecheck.
         TypeId ctorArgTyForCall = !anyRequiredCtorArg ? makeOption(builtinTypes, *arena, ctorArgTy) : ctorArgTy;
-        TypePackId ctorArgsPack = arena->addTypePack({builtinTypes->unknownType, ctorArgTyForCall});
-
-        ctorTy = arena->addType(FunctionType{
-            podCtorGenerics,
-            podCtorGenericPacks,
-            ctorArgsPack,
-            arena->addTypePack({classInstanceTy}),
-            /* defn */ std::nullopt,
-            /* hasSelf */ true
-        });
 
         // The default POD constructor is a real function like any other, so it should be
         // directly callable as `object:__init(...)`/`Class.__init(...)`, just like a
         // user-defined `__init` is.
-        TypeId initTy = arena->addType(FunctionType{
-            std::move(podCtorGenerics),
-            std::move(podCtorGenericPacks),
-            arena->addTypePack({classInstanceTy, ctorArgTyForCall}),
-            arena->addTypePack({}),
-            /* defn */ std::nullopt,
-            /* hasSelf */ true
-        });
+        TypeId initTy = nullptr;
+        std::tie(ctorTy, initTy) =
+            constructorAndInit(classInstanceTy, {ctorArgTyForCall}, {}, genericTypesOf(classTypeParams), genericPacksOf(classTypePackParams));
         Property initProp = Property::readonly(initTy);
         initProp.location = classDecl->location;
         if (ExternType* classInstanceEtv = getMutable<ExternType>(classInstanceTy))
@@ -2353,21 +2234,14 @@ void ConstraintGenerator::prototypeClass(
         for (const auto& [name, prop] : traitInfo.classesOnlyProps)
             implementorProps[name] = prop;
 
-        bool expectsInit = false;
         for (const AstClassMember& member : classDecl->members)
         {
             const AstClassMethod* method = member.get_if<AstClassMethod>();
-            if (!method || !method->expectLocation)
+            if (!method || !method->expectLocation || method->functionName == "__init")
                 continue;
-
-            if (method->functionName == "__init")
-            {
-                expectsInit = true;
-                continue;
-            }
 
             bool scoped = method->scopedLocation.has_value();
-            bool classOnly = writtenClassOnly(method->placement, method->inheritPattern);
+            bool classOnly = isClassOnlyPlacement(method->placement, method->inheritPattern);
             if (TypeId* methodTy = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes).find(method->functionName))
             {
                 Property prop = Property::readonly(*methodTy);
@@ -2378,7 +2252,7 @@ void ConstraintGenerator::prototypeClass(
         }
 
         TableType::Props implementorMetatableProps;
-        if (expectsInit)
+        if (memberIndex.expectsInit)
             implementorMetatableProps["__call"] = Property::readonly(arena->addType(BlockedType{}));
 
         TypeId implementorMetatable =
@@ -2440,6 +2314,7 @@ void ConstraintGenerator::prototypeClass(
             std::move(staticMemberTypes),
             std::move(scopedMemberTypes),
             std::move(valueMetamethodTypes),
+            std::move(memberIndex),
             declared
         }
     );
@@ -2447,34 +2322,55 @@ void ConstraintGenerator::prototypeClass(
     classDeclRecords[classDecl->name]->outerTypePackParamCount = outerTypePackParams.size();
 }
 
+std::pair<TypeId, TypeId> ConstraintGenerator::constructorAndInit(
+    TypeId objectType,
+    std::vector<TypeId> params,
+    std::vector<std::optional<FunctionArgument>> argNames,
+    std::vector<TypeId> generics,
+    std::vector<TypePackId> genericPacks
+)
+{
+    std::vector<TypeId> ctorParams{builtinTypes->unknownType};
+    ctorParams.insert(ctorParams.end(), params.begin(), params.end());
+    TypeId ctor = arena->addType(FunctionType{
+        generics, genericPacks, arena->addTypePack(std::move(ctorParams)), arena->addTypePack({objectType}), /* defn */ std::nullopt, /* hasSelf */ true
+    });
+    getMutable<FunctionType>(ctor)->argNames = argNames;
+
+    params.insert(params.begin(), objectType);
+    TypeId init = arena->addType(FunctionType{
+        std::move(generics), std::move(genericPacks), arena->addTypePack(std::move(params)), arena->addTypePack({}), /* defn */ std::nullopt, /* hasSelf */ true
+    });
+    getMutable<FunctionType>(init)->argNames = std::move(argNames);
+
+    return {ctor, init};
+}
+
+TraitResolver ConstraintGenerator::traitResolver()
+{
+    return TraitResolver{arena, builtinTypes, classDeclRecords, NotNull<TraitConstraints>{this}};
+}
+
 // A trait named by an `implements` or `needs` entry, through the type it declares: `Trait` in this module, or
 // `mod.Trait` from a module this one requires. Returns the trait's object type, or nullptr when the entry names
 // nothing known to be a trait.
-std::optional<ConstraintGenerator::TraitInstantiation> ConstraintGenerator::instantiateTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref)
+std::optional<TraitInstantiation> ConstraintGenerator::instantiateTraitRef(
+    const ScopePtr& scope,
+    const AstClassTraitRef& ref,
+    const std::optional<TypeFun>& traitFun
+)
 {
     if (!FFlag::LuwuGenericNominals || ref.typeArguments.size == 0)
         return std::nullopt;
 
-    std::optional<TypeFun> traitFun = lookupTraitRef(scope, ref);
     if (!traitFun || traitFun->typeParams.empty())
         return std::nullopt;
 
-    // the type reference `ref` spells, as `resolveType` would read it
-    std::optional<AstName> prefix;
-    AstName name;
-    if (AstExprGlobal* global = ref.trait->as<AstExprGlobal>())
-        name = global->name;
-    else if (AstExprIndexName* index = ref.trait->as<AstExprIndexName>())
-    {
-        name = index->index;
-        if (AstExprLocal* moduleLocal = index->expr->as<AstExprLocal>())
-            prefix = moduleLocal->local->name;
-        else if (AstExprGlobal* moduleGlobal = index->expr->as<AstExprGlobal>())
-            prefix = moduleGlobal->name;
-        else
-            return std::nullopt;
-    }
-    else
+    // the type reference `ref` spells, as `resolveType` would read it: `Trait` or `mod.Trait`
+    std::optional<AstName> name = traitRefName(ref);
+    std::optional<AstName> prefix = traitRefPrefix(ref);
+    bool spellsType = name && (prefix || ref.trait->is<AstExprGlobal>());
+    if (!spellsType)
         return std::nullopt;
 
     TraitInstantiation result;
@@ -2497,12 +2393,12 @@ std::optional<ConstraintGenerator::TraitInstantiation> ConstraintGenerator::inst
 
     result.args.resize(result.params.size());
 
-    result.instantiated = arena->addType(PendingExpansionType{prefix, name, result.args, {}});
+    result.instantiated = arena->addType(PendingExpansionType{prefix, *name, result.args, {}});
     addConstraint(scope, ref.location, TypeAliasExpansionConstraint{/* target */ result.instantiated});
     return result;
 }
 
-ConstraintGenerator::TraitInstantiation ConstraintGenerator::instantiateImpliedTrait(
+TraitInstantiation ConstraintGenerator::instantiateImpliedTrait(
     const ScopePtr& scope,
     Location location,
     TypeId trait,
@@ -2542,29 +2438,6 @@ TypeId ConstraintGenerator::instantiateTraitMember(
     return placeholder;
 }
 
-Property ConstraintGenerator::instantiateTraitProperty(
-    const ScopePtr& scope,
-    Location location,
-    TypeId trait,
-    const TraitInstantiation& instantiation,
-    const Property& prop
-)
-{
-    Property result = prop;
-    if (prop.isShared())
-    {
-        result.readTy = instantiateTraitMember(scope, location, trait, instantiation, *prop.readTy);
-        result.writeTy = result.readTy;
-        return result;
-    }
-
-    if (prop.readTy)
-        result.readTy = instantiateTraitMember(scope, location, trait, instantiation, *prop.readTy);
-    if (prop.writeTy)
-        result.writeTy = instantiateTraitMember(scope, location, trait, instantiation, *prop.writeTy);
-    return result;
-}
-
 std::optional<TypeFun> ConstraintGenerator::lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref)
 {
     if (std::optional<TypeFun> found = scope->lookupTraitRef(ref))
@@ -2584,36 +2457,7 @@ std::optional<TypeFun> ConstraintGenerator::lookupTraitRef(const ScopePtr& scope
 
 TypeId ConstraintGenerator::resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref)
 {
-    std::optional<TypeFun> traitFun = lookupTraitRef(scope, ref);
-    if (!traitFun)
-        return nullptr;
-
-    TypeId traitTy = follow(traitFun->type);
-    const ExternType* traitType = get<ExternType>(traitTy);
-    return traitType && traitType->traitInfo ? traitTy : nullptr;
-}
-
-// Luwu Traits (rfcs/classes/traits.md): "Traits 'A', 'B' and 'C' are codependent. ..." for traits that need each
-// other, in the order the cycle goes. luaR_checkneedscycles words the runtime's error the same way.
-static std::string codependentTraitsMessage(const std::vector<TypeId>& cycle)
-{
-    std::string names;
-    for (size_t i = 0; i < cycle.size(); ++i)
-    {
-        if (i + 1 == cycle.size())
-            names += " and ";
-        else if (i > 0)
-            names += ", ";
-
-        // only traits are linked by `needs` (linkTraitNeeds)
-        const ExternType* traitType = get<ExternType>(follow(cycle[i]));
-        LUAU_ASSERT(traitType);
-        names += "'" + traitType->name + "'";
-    }
-
-    return "Traits " + names +
-           " are codependent. This is an unhealthy relationship; consider merging these traits or factoring out common members "
-           "into a new trait";
+    return traitObjectType(lookupTraitRef(scope, ref));
 }
 
 void ConstraintGenerator::recordNeededTypeArguments(
@@ -2631,10 +2475,7 @@ void ConstraintGenerator::recordNeededTypeArguments(
     // The type arguments are written in the trait's own generics. The trait's body binds those only after resolving their
     // defaults, so this scope binds them for the entry alone. It is registered under the entry's location, so it encloses
     // nothing else.
-    ScopePtr refScope = std::make_shared<Scope>(*defnScope);
-    refScope->location = ref.location;
-    scopes.emplace_back(ref.location, refScope);
-    (*defnScope)->children.emplace_back(refScope.get());
+    ScopePtr refScope = childScope(ref.location, *defnScope);
 
     std::vector<GenericTypeDefinition> typeParams = (*record)->ownTypeParams();
     for (size_t i = 0; i < trait->generics.size && i < typeParams.size(); ++i)
@@ -2644,448 +2485,8 @@ void ConstraintGenerator::recordNeededTypeArguments(
     for (size_t i = 0; i < trait->genericPacks.size && i < typePackParams.size(); ++i)
         refScope->privateTypePackBindings[trait->genericPacks.data[i]->name.value] = typePackParams[i].tp;
 
-    if (std::optional<TraitInstantiation> instantiation = instantiateTraitRef(refScope, ref))
+    if (std::optional<TraitInstantiation> instantiation = instantiateTraitRef(refScope, ref, lookupTraitRef(refScope, ref)))
         traitType->traitInfo->neededTypeArguments.emplace_back(needed, std::move(instantiation->args));
-}
-
-void ConstraintGenerator::linkTraitNeeds(const ScopePtr& scope, const AstArray<AstStat*>& statements)
-{
-    // A trait statement, or a `declare trait` or `trait type` (Luwu Declare Statements, rfcs/declare-statements.md),
-    // which the file's own block links, like it prototypes it.
-    auto traitOf = [&](AstStat* stat) -> AstStatClass*
-    {
-        AstStatClass* trait = stat->as<AstStatClass>();
-        if (AstStatDeclareClass* declared = stat->as<AstStatDeclareClass>())
-        {
-            bool linkedByFileBlock = declaresFileGlobals() && scope.get() != rootScope;
-            trait = linkedByFileBlock ? nullptr : declared->shape;
-        }
-
-        return trait && trait->isTrait ? trait : nullptr;
-    };
-
-    for (AstStat* stat : statements)
-    {
-        AstStatClass* trait = traitOf(stat);
-        if (!trait || trait->needs.size == 0)
-            continue;
-
-        std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(trait->name);
-        ExternType* traitType = record ? getMutable<ExternType>(follow((*record)->ty)) : nullptr;
-        if (!traitType)
-            continue;
-
-        for (const AstClassTraitRef& ref : trait->needs)
-        {
-            TypeId needed = resolveTraitRef(scope, ref);
-            if (!needed)
-                continue;
-
-            traitType->implementedTraits.push_back(needed);
-
-            if (traitType->traitInfo && ref.typeArguments.size > 0)
-                recordNeededTypeArguments(trait, ref, needed, traitType);
-        }
-    }
-
-    // A trait lists a trait it needs with type arguments as an instantiation in its own generics (`Base<T>` for
-    // `needs Base<T>`), so its own instantiations are subtypes of the needed trait's (`Mut<string>` of `Base<string>`). An
-    // instantiation copies its template's list when it is made, so a needed trait's list is instantiated before the list
-    // of a trait needing it. Traits from elsewhere were linked when their own block was.
-    DenseHashMap<const ExternType*, AstStatClass*> traitDecls{nullptr};
-    for (AstStat* stat : statements)
-    {
-        AstStatClass* trait = traitOf(stat);
-        std::unique_ptr<ClassDeclRecord>* record = trait ? classDeclRecords.find(trait->name) : nullptr;
-        if (const ExternType* traitType = record ? get<ExternType>(follow((*record)->ty)) : nullptr)
-            traitDecls[traitType] = trait;
-    }
-
-    DenseHashSet<const ExternType*> needsInstantiated{nullptr};
-    std::function<void(ExternType*)> instantiateNeeds = [&](ExternType* traitType)
-    {
-        AstStatClass** trait = traitType ? traitDecls.find(traitType) : nullptr;
-        if (!trait || needsInstantiated.contains(traitType))
-            return;
-
-        needsInstantiated.insert(traitType);
-
-        for (TypeId& needed : traitType->implementedTraits)
-        {
-            instantiateNeeds(getMutable<ExternType>(follow(needed)));
-
-            std::vector<TypeId> copiedReferences;
-            std::optional<std::vector<TypeId>> args = neededTraitTypeArguments(arena, *traitType, needed, {}, copiedReferences);
-            if (args)
-            {
-                Location location = (*trait)->name->location;
-                needed = instantiateImpliedTrait(scope, location, needed, std::move(*args), std::move(copiedReferences)).instantiated;
-            }
-        }
-    };
-
-    for (AstStat* stat : statements)
-    {
-        AstStatClass* trait = traitOf(stat);
-        std::unique_ptr<ClassDeclRecord>* record = trait ? classDeclRecords.find(trait->name) : nullptr;
-        if (record)
-            instantiateNeeds(getMutable<ExternType>(follow((*record)->ty)));
-    }
-
-    // A trait-typed value has the members of the traits it needs, metamethods included, which every implementing class
-    // implements too. Each needed trait is visited once, however the `needs` graph branches or loops.
-    for (AstStat* stat : statements)
-    {
-        AstStatClass* trait = traitOf(stat);
-        std::unique_ptr<ClassDeclRecord>* record = trait ? classDeclRecords.find(trait->name) : nullptr;
-        ExternType* traitType = record ? getMutable<ExternType>(follow((*record)->ty)) : nullptr;
-        if (!traitType || !traitType->traitInfo || traitType->implementedTraits.empty())
-            continue;
-
-        TableType* traitMetatable = traitType->metatable ? getMutable<TableType>(follow(*traitType->metatable)) : nullptr;
-        Location location = trait->name->location;
-
-        // A needed trait, with the type arguments its `needs` entry gives it, in this trait's generics (`needs Base<T>`)
-        struct Needed
-        {
-            TypeId ty;
-            std::optional<std::vector<TypeId>> args;
-            std::vector<TypeId> copiedReferences;
-        };
-
-        std::vector<Needed> pending;
-        DenseHashSet<const ExternType*> visited{nullptr};
-        visited.insert(traitType);
-        // the needed trait each `inherit(traits)` copy came from
-        std::map<Name, const ExternType*> copiedFrom;
-
-        // `from`'s needs. `fromArgs` are `from`'s own type arguments in this trait's generics, substituted into its entries.
-        auto pushNeeds = [&](const ExternType* from, const std::optional<std::vector<TypeId>>& fromArgs)
-        {
-            for (TypeId listed : from->implementedTraits)
-            {
-                TypeId neededTy = traitTemplateOf(listed);
-                const ExternType* neededType = get<ExternType>(neededTy);
-                if (!neededType || visited.contains(neededType))
-                    continue;
-
-                visited.insert(neededType);
-
-                Needed needed{neededTy, std::nullopt, {}};
-                needed.args = neededTraitTypeArguments(arena, *from, neededTy, fromArgs.value_or(std::vector<TypeId>{}), needed.copiedReferences);
-                pending.push_back(std::move(needed));
-            }
-        };
-
-        pushNeeds(traitType, std::nullopt);
-
-        // A trait's value implements each trait it needs that gives it everything (traitDescribesTraitValues)
-        if (ExternType* traitValueType = classValueTypeOf(traitType))
-        {
-            for (TypeId listed : traitType->implementedTraits)
-            {
-                const ExternType* neededType = get<ExternType>(follow(listed));
-                if (neededType && traitDescribesTraitValues(neededType))
-                    traitValueType->implementedTraits.push_back(listed);
-            }
-        }
-
-        // `expect trait to implement own`: each trait this one needs directly may ask it to define a member as its own
-        for (TypeId listed : traitType->implementedTraits)
-        {
-            const ExternType* neededType = get<ExternType>(traitTemplateOf(listed));
-            if (!neededType || !neededType->traitInfo)
-                continue;
-
-            const ExternType::TraitInfo& neededInfo = *neededType->traitInfo;
-            for (const auto& [name, optional] : neededInfo.expectations)
-            {
-                auto target = neededInfo.expectTargets.find(name);
-                bool ownExpectation = neededInfo.traitOnly.count(name) && !neededInfo.forTraitsExpectations.count(name) &&
-                                      target != neededInfo.expectTargets.end() && target->second == ExternType::TraitInfo::Provider::Trait;
-                if (!ownExpectation || definesOwnMember(trait, name))
-                    continue;
-
-                reportError(
-                    location,
-                    GenericError{format(
-                        "Define 'own %s' in trait '%s': every trait that needs '%s' has to",
-                        name.c_str(),
-                        trait->name->name.value,
-                        neededType->name.c_str()
-                    )}
-                );
-            }
-        }
-
-        while (!pending.empty())
-        {
-            Needed needed = std::move(pending.back());
-            pending.pop_back();
-
-            const ExternType* neededType = get<ExternType>(needed.ty);
-            LUAU_ASSERT(neededType);
-
-            // `trait Mut<T> needs Base<T>`: Mut's copy of Base's `first(self): T?` returns Mut's `T`
-            std::optional<TraitInstantiation> instantiation;
-            if (needed.args)
-                instantiation = instantiateImpliedTrait(scope, location, needed.ty, *needed.args, std::move(needed.copiedReferences));
-
-            auto asSeenHere = [&](const Property& prop)
-            {
-                return instantiation ? instantiateTraitProperty(scope, location, needed.ty, *instantiation, prop) : prop;
-            };
-
-            // `expect class to implement`: only an implementing class may provide the member, not this trait
-            if (neededType->traitInfo)
-            {
-                for (const auto& [name, provider] : neededType->traitInfo->expectTargets)
-                {
-                    std::optional<Location> declared = providedMemberLocation(trait, name);
-                    if (provider != ExternType::TraitInfo::Provider::Class || !declared)
-                        continue;
-
-                    reportError(
-                        *declared,
-                        GenericError{format(
-                            "Trait '%s' can't provide '%s': only classes implementing '%s' can",
-                            trait->name->name.value,
-                            name.c_str(),
-                            neededType->name.c_str()
-                        )}
-                    );
-                }
-            }
-
-            for (const auto& [name, prop] : neededType->props())
-            {
-                bool alone = neededType->traitInfo ? belongsToTraitAlone(*neededType->traitInfo, name) : belongsToTraitAlone(name);
-                bool copyable = !alone && !traitType->props().count(name);
-                if (copyable)
-                {
-                    traitType->props()[name] = asSeenHere(prop);
-                    traitType->traitInfo->fromNeeds.insert(name);
-                }
-            }
-
-            // `inherit(traits)`: this trait's value gets a copy of each member the needed trait gives the traits needing
-            // it, unless it has the name itself, and is a `trait<Needed>`
-            ExternType* traitValueType = classValueTypeOf(traitType);
-            const ExternType::TraitInfo* neededInfo = neededType->traitInfo ? &*neededType->traitInfo : nullptr;
-            if (traitValueType && neededInfo && neededInfo->implementorTrait)
-            {
-                for (const auto& [name, prop] : neededInfo->forTraitsProps)
-                {
-                    auto provider = copiedFrom.find(name);
-                    if (provider != copiedFrom.end() && provider->second != neededType)
-                        reportError(
-                            location,
-                            GenericError{format(
-                                "Trait '%s' gets '%s' from both '%s' and '%s'; define it in '%s' to choose",
-                                trait->name->name.value,
-                                name.c_str(),
-                                provider->second->name.c_str(),
-                                neededType->name.c_str(),
-                                trait->name->name.value
-                            )}
-                        );
-
-                    if (traitValueType->props().count(name))
-                        continue;
-
-                    // the copy is this trait's own: implementing classes don't get it
-                    traitValueType->props()[name] = asSeenHere(prop);
-                    traitType->traitInfo->traitOnly.insert(name);
-                    copiedFrom[name] = neededType;
-                }
-
-                traitValueType->implementedTraits.push_back(*neededInfo->implementorTrait);
-            }
-
-            const TableType* neededMetatable = neededType->metatable ? get<TableType>(follow(*neededType->metatable)) : nullptr;
-            if (traitMetatable && neededMetatable)
-            {
-                for (const auto& [name, prop] : neededMetatable->props)
-                {
-                    if (traitMetatable->props.count(name))
-                        continue;
-
-                    traitMetatable->props[name] = asSeenHere(prop);
-                    traitType->traitInfo->fromNeeds.insert(name);
-                }
-            }
-
-            pushNeeds(neededType, needed.args);
-        }
-    }
-
-    // Traits that need each other are always implemented together, so they should be one trait (the runtime raises too).
-    // The traits on the shortest path of `needs` from `from` to `target`, both included; empty when there is none. A
-    // breadth-first search with a visited set, so cycles elsewhere in the graph end it.
-    auto needsPath = [](TypeId from, TypeId target)
-    {
-        // each trait reached, with the index of the trait it was reached from
-        const size_t noParent = ~size_t(0);
-        std::vector<std::pair<TypeId, size_t>> reached{{follow(from), noParent}};
-        DenseHashSet<TypeId> visited{nullptr};
-        visited.insert(follow(from));
-
-        for (size_t i = 0; i < reached.size(); ++i)
-        {
-            TypeId current = reached[i].first;
-
-            if (current == target)
-            {
-                std::vector<TypeId> path;
-                for (size_t at = i; at != noParent; at = reached[at].second)
-                    path.push_back(reached[at].first);
-                std::reverse(path.begin(), path.end());
-                return path;
-            }
-
-            const ExternType* currentType = get<ExternType>(current);
-            if (!currentType)
-                continue;
-
-            for (TypeId listed : currentType->implementedTraits)
-            {
-                TypeId next = traitTemplateOf(listed);
-                if (visited.contains(next))
-                    continue;
-
-                visited.insert(next);
-                reached.emplace_back(next, i);
-            }
-        }
-
-        return std::vector<TypeId>{};
-    };
-
-    for (AstStat* stat : statements)
-    {
-        AstStatClass* trait = traitOf(stat);
-        if (!trait || trait->needs.size == 0)
-            continue;
-
-        std::unique_ptr<ClassDeclRecord>* record = classDeclRecords.find(trait->name);
-        if (!record)
-            continue;
-
-        TypeId traitTy = follow((*record)->ty);
-
-        for (const AstClassTraitRef& ref : trait->needs)
-        {
-            TypeId needed = resolveTraitRef(scope, ref);
-            if (!needed)
-                continue;
-
-            if (needed == traitTy)
-            {
-                reportError(ref.trait->location, GenericError{format("Trait '%s' needs itself", trait->name->name.value)});
-                continue;
-            }
-
-            // this trait, then the traits from `needed` back around to it
-            std::vector<TypeId> cycle = needsPath(needed, traitTy);
-            if (cycle.empty())
-                continue;
-
-            cycle.pop_back();
-            cycle.insert(cycle.begin(), traitTy);
-
-            reportError(ref.trait->location, GenericError{codependentTraitsMessage(cycle)});
-        }
-    }
-}
-
-void ConstraintGenerator::bindTraitImplementorConstructor(ClassDeclRecord* traitRecord, TypeId initSignature)
-{
-    const ExternType* traitType = get<ExternType>(follow(traitRecord->ty));
-    const FunctionType* init = get<FunctionType>(follow(initSignature));
-    if (!traitType || !traitType->traitInfo || !traitType->traitInfo->implementorClass || !init)
-        return;
-
-    const ExternType* implementor = get<ExternType>(follow(*traitType->traitInfo->implementorClass));
-    const TableType* metatable = implementor && implementor->metatable ? get<TableType>(follow(*implementor->metatable)) : nullptr;
-    auto call = metatable ? metatable->props.find("__call") : TableType::Props::const_iterator{};
-    bool callIsBlocked = metatable && call != metatable->props.end() && call->second.readTy && is<BlockedType>(follow(*call->second.readTy));
-    if (!callIsBlocked)
-        return;
-
-    // `__init(self, ...)` becomes `(class, ...) -> Trait`, like a class's own constructor
-    auto [argHead, argTail] = flatten(init->argTypes);
-    std::vector<TypeId> ctorArgs{builtinTypes->unknownType};
-    if (argHead.size() > 1)
-        ctorArgs.insert(ctorArgs.end(), argHead.begin() + 1, argHead.end());
-
-    TypePackId ctorArgsPack = argTail ? arena->addTypePack(std::move(ctorArgs), *argTail) : arena->addTypePack(std::move(ctorArgs));
-    TypeId ctor = arena->addType(FunctionType{ctorArgsPack, arena->addTypePack({traitRecord->ty}), /* defn */ std::nullopt, /* hasSelf */ true});
-
-    if (FunctionType* ctorFtv = getMutable<FunctionType>(ctor))
-        ctorFtv->argNames = init->argNames;
-
-    emplaceType<BoundType>(asMutable(follow(*call->second.readTy)), ctor);
-}
-
-// The checks mirror luaR_implementtraits's, which raise at runtime; each error underlines the `implements` entry of the
-// trait it is about (for a trait implied through `needs`, the entry that implied it).
-// Luwu Traits (rfcs/classes/traits.md): a qualifier (`Json` in `function Json.name`) as the entry `implements Json` would be
-static AstClassTraitRef qualifierTraitRef(AstExpr* qualifier)
-{
-    AstClassTraitRef ref;
-    ref.trait = qualifier;
-    ref.location = qualifier->location;
-    return ref;
-}
-
-// Luwu Traits (rfcs/classes/traits.md): the value type of a class or trait whose object type is `objectType`
-static const ExternType* classValueOf(const ExternType* objectType)
-{
-    if (!objectType->relation)
-        return nullptr;
-
-    const Klass* klass = get_if<Klass>(&*objectType->relation);
-    return klass ? get<ExternType>(follow(klass->ty)) : nullptr;
-}
-
-TypeId ConstraintGenerator::qualifiedMemberTrait(
-    const ScopePtr& scope,
-    AstStatClass* cls,
-    ClassDeclRecord* record,
-    AstExpr* qualifiedTrait,
-    const char* name,
-    const char* what
-)
-{
-    TypeId trait = resolveTraitRef(scope, qualifierTraitRef(qualifiedTrait));
-    const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
-    const ExternType* classType = get<ExternType>(follow(record->ty));
-
-    bool implemented = false;
-    if (classType && traitType)
-    {
-        for (TypeId implementedTrait : classType->implementedTraits)
-            implemented |= follow(implementedTrait) == trait;
-    }
-
-    if (!traitType)
-    {
-        const char* verb = cls->isTrait ? "needs" : "implements";
-        reportError(qualifiedTrait->location, GenericError{format("'%s' is qualified with something that isn't a trait; qualify it with a trait '%s' %s", name, cls->name->name.value, verb)});
-        return nullptr;
-    }
-
-    if (!implemented)
-    {
-        const char* traitName = traitType->name.c_str();
-        reportError(
-            qualifiedTrait->location,
-            GenericError{format("'%s' %s of '%s', so it has to %s '%s'", cls->name->name.value, what, traitName, cls->isTrait ? "need" : "implement", traitName)}
-        );
-        return nullptr;
-    }
-
-    return trait;
 }
 
 void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record, const AstClassProperty& prop)
@@ -3093,7 +2494,7 @@ void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClas
     const char* name = prop.name.value;
     // TypeChecker2 finds the scoped field's type through the trait's type
     check(scope, prop.qualifiedTrait);
-    TypeId trait = qualifiedMemberTrait(scope, cls, record, prop.qualifiedTrait, name, "sets a scoped field");
+    TypeId trait = traitResolver().qualifiedMemberTrait(scope, cls, record, prop.qualifiedTrait, name, "sets a scoped field");
     const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
     const ExternType::TraitInfo* info = traitType && traitType->traitInfo ? &*traitType->traitInfo : nullptr;
 
@@ -3166,7 +2567,7 @@ void ConstraintGenerator::checkQualifiedImplementation(
 )
 {
     const char* name = method.functionName.value;
-    TypeId trait = qualifiedMemberTrait(scope, cls, record, method.qualifiedTrait, name, "implements a function");
+    TypeId trait = traitResolver().qualifiedMemberTrait(scope, cls, record, method.qualifiedTrait, name, "implements a function");
     // TypeChecker2 checks the implementation against the trait's function through the qualifier's type
     check(scope, method.qualifiedTrait);
     const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
@@ -3183,7 +2584,7 @@ void ConstraintGenerator::checkQualifiedImplementation(
         else if (auto found = scoped ? scoped->find(name) : std::map<Name, TypeId>::const_iterator{};
                  scoped && found != scoped->end() && get<FunctionType>(follow(found->second)))
             expected = follow(found->second);
-        else if (const ExternType* traitValue = classValueOf(traitType))
+        else if (const ExternType* traitValue = declaringValueOf(traitType))
         {
             auto prop = traitValue->props().find(name);
             if (prop != traitValue->props().end() && prop->second.readTy && get<FunctionType>(follow(*prop->second.readTy)))
@@ -3198,11 +2599,7 @@ void ConstraintGenerator::checkQualifiedImplementation(
 
     // an unannotated implementation takes its types from the trait's function, like an override
     bool overrides = expected && hasUnannotatedSignature(method.function);
-    FunctionSignature sig;
-    {
-        ScopedMemberValue<bool> override{checkingOverride, overrides};
-        sig = checkFunctionSignature(scope, record, method.function, overrides ? expected : std::nullopt, method.function->location);
-    }
+    FunctionSignature sig = checkMemberSignature(scope, record, method.function, overrides ? expected : std::nullopt, overrides);
 
     Checkpoint start = checkpoint(this);
     if (!declared)
@@ -3210,80 +2607,52 @@ void ConstraintGenerator::checkQualifiedImplementation(
     Checkpoint end = checkpoint(this);
 
     TypeId functionType = arena->addType(BlockedType{});
-    NotNull<Scope> constraintScope{sig.signatureScope ? sig.signatureScope.get() : sig.bodyScope.get()};
-    std::unique_ptr<Constraint> c =
-        std::make_unique<Constraint>(constraintScope, method.function->location, GeneralizationConstraint{functionType, sig.signature});
-    addAllAsDependenciesAndChainReturns(start, end, this, NotNull{c.get()});
-
-    NotNull<Constraint> generalization = addConstraint(scope, std::move(c));
-    getMutable<BlockedType>(functionType)->setOwner(generalization);
+    addGeneralization(scope, method.function, sig, GeneralizationConstraint{functionType, sig.signature}, start, end);
     module->astTypes[method.function] = functionType;
 }
 
-void ConstraintGenerator::checkScopedExpectations(const ScopePtr& scope, AstStatClass* cls)
+ConstraintGenerator::FunctionSignature ConstraintGenerator::checkMemberSignature(
+    const ScopePtr& scope,
+    ClassDeclRecord* record,
+    AstExprFunction* fn,
+    std::optional<TypeId> expectedType,
+    bool overrides
+)
 {
-    // whether `cls` declares the scoped member `name` for `trait`: `scoped function name` or `scoped name` in a trait, or
-    // its version `function Trait.name` or `Trait.name = value` in a class or a trait that needs `trait`
-    auto declares = [&](TypeId trait, const Name& name)
-    {
-        for (const AstClassMember& member : cls->members)
-        {
-            const AstClassMethod* method = member.get_if<AstClassMethod>();
-            const AstClassProperty* prop = member.get_if<AstClassProperty>();
-            AstName memberName = method ? method->functionName : prop->name;
-            if (memberName != name.c_str())
-                continue;
-
-            bool scoped = method ? method->scopedLocation.has_value() : prop->scopedLocation.has_value();
-            AstExpr* qualifiedTrait = method ? method->qualifiedTrait : prop->qualifiedTrait;
-            if (cls->isTrait && scoped)
-                return true;
-            if (qualifiedTrait && resolveTraitRef(scope, qualifierTraitRef(qualifiedTrait)) == trait)
-                return true;
-        }
-
-        return false;
-    };
-
-    const AstArray<AstClassTraitRef>& refs = cls->isTrait ? cls->needs : cls->implements;
-    for (const AstClassTraitRef& ref : refs)
-    {
-        TypeId trait = resolveTraitRef(scope, ref);
-        const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
-        if (!traitType || !traitType->traitInfo)
-            continue;
-
-        for (const auto& [name, optional] : traitType->traitInfo->scopedExpectations)
-        {
-            if (optional || declares(trait, name))
-                continue;
-
-            const char* traitName = traitType->name.c_str();
-            const char* className = cls->name->name.value;
-            bool isField = traitType->traitInfo->scopedFields.count(name) > 0;
-            if (cls->isTrait)
-                reportError(
-                    ref.location,
-                    GenericError{format(
-                        "'%s' needs '%s', so it has to declare 'scoped %s%s'", className, traitName, isField ? "" : "function ", name.c_str()
-                    )}
-                );
-            else
-                reportError(
-                    ref.location,
-                    GenericError{format(
-                        "Missing %s '%s.%s' required for '%s' to implement '%s'", isField ? "field" : "function", traitName, name.c_str(), className, traitName
-                    )}
-                );
-        }
-    }
+    ScopedMemberValue<bool> override{checkingOverride, overrides};
+    return checkFunctionSignature(scope, record, fn, expectedType, fn->location);
 }
 
-void ConstraintGenerator::checkTraitArguments(const ScopePtr& initializerScope, AstStatClass* cls)
+NotNull<Constraint> ConstraintGenerator::addGeneralization(
+    const ScopePtr& scope,
+    AstExprFunction* fn,
+    const FunctionSignature& sig,
+    GeneralizationConstraint generalization,
+    Checkpoint bodyStart,
+    Checkpoint bodyEnd
+)
 {
-    for (const AstClassTraitRef& ref : cls->implements)
+    TypeId generalizedType = generalization.generalizedType;
+    NotNull<Scope> constraintScope{sig.signatureScope ? sig.signatureScope.get() : sig.bodyScope.get()};
+    std::unique_ptr<Constraint> c = std::make_unique<Constraint>(constraintScope, fn->location, std::move(generalization));
+    addAllAsDependenciesAndChainReturns(bodyStart, bodyEnd, this, NotNull{c.get()});
+
+    NotNull<Constraint> added = addConstraint(scope, std::move(c));
+    getMutable<BlockedType>(generalizedType)->setOwner(added);
+    return added;
+}
+
+void ConstraintGenerator::checkTraitArguments(
+    const ScopePtr& initializerScope,
+    AstStatClass* cls,
+    const std::vector<std::optional<TypeFun>>& implemented
+)
+{
+    for (size_t entry = 0; entry < cls->implements.size && entry < implemented.size(); ++entry)
     {
-        TypeId trait = resolveTraitRef(initializerScope, ref);
+        const AstClassTraitRef& ref = cls->implements.data[entry];
+        const std::optional<TypeFun>& traitFun = implemented[entry];
+        TypeId trait = traitObjectType(traitFun);
         const ExternType* traitType = trait ? get<ExternType>(trait) : nullptr;
         const ExternType::TraitInfo* info = traitType ? &*traitType->traitInfo : nullptr;
 
@@ -3326,16 +2695,12 @@ void ConstraintGenerator::checkTraitArguments(const ScopePtr& initializerScope, 
             );
         }
 
-        // Each argument is the value of the parameter's field, and is checked against its type. A generic trait's field
-        // types mention its own generic parameters, which the arguments aren't checked against.
-        std::optional<TypeFun> traitFun = lookupTraitRef(initializerScope, ref);
-        bool isGeneric = traitFun && (!traitFun->typeParams.empty() || !traitFun->typePackParams.empty());
-
+        // Each argument is the value of the parameter's field, and is checked against its type
+        std::vector<std::optional<TypeId>> expectedTypes = traitArgumentTypes(*traitFun, ref);
         for (size_t i = 0; i < ref.args.size; ++i)
         {
             AstExpr* arg = ref.args.data[i];
-            auto field = i < params.size() && !isGeneric ? traitType->props().find(params[i].name) : traitType->props().end();
-            std::optional<TypeId> expectedType = field != traitType->props().end() ? field->second.readTy : std::nullopt;
+            const std::optional<TypeId>& expectedType = expectedTypes[i];
 
             Inference found = check(initializerScope, arg, expectedType);
             if (expectedType)
@@ -3360,597 +2725,6 @@ void ConstraintGenerator::resolveSelfFieldTemplate(const ScopePtr& traitScope, C
     info.selfFieldTemplates[field.name.value] = resolveType(templateScope, field.ty, /* inTypeArguments */ false);
 }
 
-std::map<Name, TypeId> ConstraintGenerator::implementTraits(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record)
-{
-    std::map<Name, TypeId> expectedFieldTypes;
-
-    ExternType* classType = getMutable<ExternType>(follow(record->ty));
-    if (!classType)
-        return expectedFieldTypes;
-
-    const std::string className = cls->name->name.value;
-
-    // The listed traits, then the traits without parameters they need, each once (the runtime's rule)
-    std::vector<std::pair<TypeId, Location>> traits;
-    DenseHashSet<TypeId> seen{nullptr};
-
-    // A generic trait listed with type arguments (`implements Listable<string>`): the class implements that
-    // instantiation, and what it gets from the trait has the arguments substituted for the trait's generics
-    std::map<TypeId, TraitInstantiation> instantiations;
-
-    for (const AstClassTraitRef& ref : cls->implements)
-    {
-        TypeId trait = resolveTraitRef(scope, ref);
-        if (!trait || seen.contains(trait))
-            continue;
-
-        seen.insert(trait);
-        traits.emplace_back(trait, ref.trait->location);
-
-        if (std::optional<TraitInstantiation> instantiation = instantiateTraitRef(scope, ref))
-            instantiations.emplace(trait, std::move(*instantiation));
-    }
-
-    // `ty`, a type from `trait`'s declaration, as the class sees it
-    auto instantiateMember = [&](TypeId trait, TypeId ty, Location location) -> TypeId
-    {
-        auto it = instantiations.find(trait);
-        if (it == instantiations.end())
-            return ty;
-
-        return instantiateTraitMember(scope, location, trait, it->second, ty);
-    };
-
-    auto instantiateProperty = [&](TypeId trait, const Property& prop, Location location)
-    {
-        auto it = instantiations.find(trait);
-        if (it == instantiations.end())
-            return prop;
-
-        return instantiateTraitProperty(scope, location, trait, it->second, prop);
-    };
-
-    // A trait function generic over `Self`, as this class has it: the class for `Self` and for `self` (`Self & Trait`),
-    // so it isn't generic in the class
-    auto instantiateSelfFunction = [&](TypeId trait, const Property& prop, const ExternType::TraitInfo::SelfFunction& function, Location location)
-    {
-        TraitInstantiation instantiation;
-        if (auto it = instantiations.find(trait); it != instantiations.end())
-            instantiation = it->second;
-        else
-            instantiation.instantiated = trait;
-
-        instantiation.params.push_back(function.generic);
-        instantiation.args.push_back(record->ty);
-        if (function.selfType)
-        {
-            instantiation.params.push_back(function.selfType);
-            instantiation.args.push_back(record->ty);
-        }
-
-        return instantiateTraitProperty(scope, location, trait, instantiation, prop);
-    };
-
-    // A member of `trait` as this class has it
-    auto instantiateMemberOf = [&](TypeId trait, const ExternType* traitType, const Name& name, const Property& prop, Location location)
-    {
-        const ExternType::TraitInfo& info = *traitType->traitInfo;
-        if (auto function = info.selfFunctions.find(name); function != info.selfFunctions.end())
-            return instantiateSelfFunction(trait, prop, function->second, location);
-        return instantiateProperty(trait, prop, location);
-    };
-
-    // A trait field naming `Self`, as this class has it: the field's template with the class for `Self`, and the trait's
-    // arguments for its generics
-    auto instantiateSelfField = [&](TypeId trait, const Property& prop, TypeId fieldTemplate, TypeId selfMarker, Location location)
-    {
-        TraitInstantiation instantiation;
-        if (auto it = instantiations.find(trait); it != instantiations.end())
-            instantiation = it->second;
-        else
-            instantiation.instantiated = trait;
-
-        instantiation.params.push_back(selfMarker);
-        instantiation.args.push_back(record->ty);
-
-        Property templated = prop;
-        templated.readTy = fieldTemplate;
-        if (prop.writeTy)
-            templated.writeTy = fieldTemplate;
-
-        return instantiateTraitProperty(scope, location, trait, instantiation, templated);
-    };
-
-    for (size_t i = 0; i < traits.size(); ++i)
-    {
-        const ExternType* traitType = get<ExternType>(traits[i].first);
-        LUAU_ASSERT(traitType);
-
-        for (TypeId listed : traitType->implementedTraits)
-        {
-            TypeId needed = traitTemplateOf(listed);
-            const ExternType* neededType = get<ExternType>(needed);
-            bool implied = neededType && neededType->traitInfo && !neededType->traitInfo->hasParameters;
-
-            if (!implied || seen.contains(needed))
-                continue;
-
-            seen.insert(needed);
-            traits.emplace_back(needed, traits[i].second);
-
-            // `implements Mut<string>`, where `Mut<T>` needs `Base<T>`, implements `Base<string>`. A mismatch with a
-            // listed `Base<...>` is reported by TypeChecker2, once the arguments are solved.
-            auto needing = instantiations.find(traits[i].first);
-            std::vector<TypeId> needingArguments = needing != instantiations.end() ? needing->second.args : std::vector<TypeId>{};
-            std::vector<TypeId> copiedReferences;
-            std::optional<std::vector<TypeId>> arguments =
-                neededTraitTypeArguments(arena, *traitType, needed, needingArguments, copiedReferences);
-            if (!arguments)
-                continue;
-
-            Location location = traits[i].second;
-            instantiations.emplace(needed, instantiateImpliedTrait(scope, location, needed, std::move(*arguments), std::move(copiedReferences)));
-        }
-    }
-
-
-    auto fieldNamesOf = [](const ExternType* objectType) -> std::set<Name>*
-    {
-        ClassFieldUserData* data = dynamic_cast<ClassFieldUserData*>(objectType->userData.get());
-        return data ? &data->fieldNames : nullptr;
-    };
-
-    ExternType* classValueType = classValueTypeOf(classType);
-    TableType* classMetatable = classType->metatable ? getMutable<TableType>(follow(*classType->metatable)) : nullptr;
-    std::set<Name>* classFields = fieldNamesOf(classType);
-
-    // What the class declares itself, before any trait adds to it, and which trait added each name since
-    std::set<Name> own;
-    for (const auto& [name, _] : classType->props())
-        own.insert(name);
-    if (classMetatable)
-    {
-        for (const auto& [name, _] : classMetatable->props)
-            own.insert(name);
-    }
-
-    // The class's own member `name`, as it declares it
-    auto ownProperty = [&](const Name& name) -> const Property*
-    {
-        if (auto it = classType->props().find(name); it != classType->props().end())
-            return &it->second;
-        if (classMetatable)
-        {
-            if (auto it = classMetatable->props.find(name); it != classMetatable->props.end())
-                return &it->second;
-        }
-        return nullptr;
-    };
-
-    // the class's own statics, before any trait adds to its value
-    std::set<Name> ownStatics;
-    if (classValueType)
-    {
-        for (const auto& [name, _] : classValueType->props())
-            ownStatics.insert(name);
-    }
-
-    // A class may define a function a trait also defines, replacing the trait's, but not change whether it is public:
-    // that is part of what the trait promises about every class implementing it. A method is both on the class's value
-    // and in its metatable, so it is met twice.
-    std::set<Name> accessReported;
-
-    // Where the class declares its own member `name`: a field, a function, or a primary constructor parameter
-    auto ownMemberLocation = [&](const Name& name) -> std::optional<Location>
-    {
-        for (const AstClassMember& member : cls->members)
-        {
-            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && name == prop->name.value && !prop->qualifiedTrait)
-                return prop->nameLocation;
-            if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && name == method->functionName.value)
-                return method->nameLocation;
-        }
-
-        if (cls->primaryConstructor)
-        {
-            for (AstLocal* param : cls->primaryConstructor->args)
-                if (name == param->name.value)
-                    return param->location;
-        }
-
-        return std::nullopt;
-    };
-
-    // An error about the class's own member `name` goes on the trait it breaks and on the member itself
-    auto reportOnMember = [&](const Name& name, Location traitLocation, const std::string& message)
-    {
-        reportError(traitLocation, GenericError{message});
-
-        if (std::optional<Location> memberLocation = ownMemberLocation(name))
-            reportError(*memberLocation, GenericError{message});
-    };
-
-    // "'x' must be public for 'C' to implement 'T'"
-    auto reportRequirement = [&](const Name& name, const char* requirement, const ExternType* traitType, Location location)
-    {
-        reportOnMember(
-            name, location, format("'%s' must be %s for '%s' to implement '%s'", name.c_str(), requirement, className.c_str(), traitType->name.c_str())
-        );
-    };
-
-    auto checkOverrideAccess = [&](
-        const Name& name,
-        const Property& traitProp,
-        const Property* ownProp,
-        const ExternType* traitType,
-        Location location
-    )
-    {
-        bool changesAccess = ownProp && ownProp->isPrivate != traitProp.isPrivate;
-        if (!changesAccess || !accessReported.insert(name).second)
-            return;
-
-        reportRequirement(name, traitProp.isPrivate ? "private" : "public", traitType, location);
-    };
-
-    // Whether the class gives its own field `name` a value: a default, or the primary constructor parameter it restates
-    auto ownFieldHasValue = [&](const Name& name)
-    {
-        for (const AstClassMember& member : cls->members)
-        {
-            const AstClassProperty* prop = member.get_if<AstClassProperty>();
-            if (prop && name == prop->name.value && prop->defaultValue && !prop->qualifiedTrait)
-                return true;
-        }
-
-        if (cls->primaryConstructor)
-        {
-            for (AstLocal* param : cls->primaryConstructor->args)
-                if (name == param->name.value)
-                    return true;
-        }
-
-        return false;
-    };
-
-    // A class field that overrides a trait's keeps what the trait promises about it: whether it is public, whether it
-    // is const, and its type, which TypeChecker2 compares (checkTraitFieldExpectations) and an unannotated initializer
-    // is inferred against. The class also has to give it a value: otherwise it would keep a value the trait computes,
-    // but lose a constant one (luaR_implementtraits refuses it too).
-    auto checkFieldOverride = [&](const Name& name, const Property& traitProp, TypeId trait, const ExternType* traitType, Location location)
-    {
-        const Property* ownProp = ownProperty(name);
-        checkOverrideAccess(name, traitProp, ownProp, traitType, location);
-
-        bool changesConst = ownProp && ownProp->isConst != traitProp.isConst;
-        if (changesConst && accessReported.insert(name).second)
-            reportRequirement(name, traitProp.isConst ? "const" : "non-const", traitType, location);
-
-        if (!ownFieldHasValue(name))
-            reportOnMember(
-                name,
-                location,
-                format(
-                    "Class '%s' overrides '%s' of trait '%s', so it has to give '%s' a value",
-                    className.c_str(),
-                    name.c_str(),
-                    traitType->name.c_str(),
-                    name.c_str()
-                )
-            );
-
-        if (traitProp.readTy)
-            expectedFieldTypes.try_emplace(name, instantiateMember(trait, *traitProp.readTy, location));
-    };
-
-    // An expected `__init` asks for a constructor; the POD table constructor's `__init` doesn't count
-    bool hasConstructor = cls->primaryConstructor != nullptr;
-    for (const AstClassMember& member : cls->members)
-    {
-        if (const AstClassMethod* method = member.get_if<AstClassMethod>(); method && method->functionName == "__init")
-            hasConstructor = true;
-    }
-
-    // Every trait that provides each name the class doesn't define itself
-    std::map<Name, std::vector<const ExternType*>> providers;
-    for (const auto& traitEntry : traits)
-    {
-        const ExternType* traitType = get<ExternType>(traitEntry.first);
-        const ExternType::TraitInfo& info = *traitType->traitInfo;
-
-        // A static (on the trait's value) is overridden by the class's own static, an instance member by its own member
-        auto addProvider = [&](const Name& name, bool isStatic)
-        {
-            bool provided = !belongsToTraitAlone(info, name) && !info.expectations.count(name) && !info.fromNeeds.count(name);
-            bool classDefines = isStatic ? ownStatics.count(name) > 0 : own.count(name) > 0;
-            if (!provided || classDefines)
-                return;
-
-            std::vector<const ExternType*>& list = providers[name];
-            if (std::find(list.begin(), list.end(), traitType) == list.end())
-                list.push_back(traitType);
-        };
-
-        for (const auto& [name, _] : traitType->props())
-            addProvider(name, /* isStatic */ false);
-
-        const TableType* traitMetatable = traitType->metatable ? get<TableType>(follow(*traitType->metatable)) : nullptr;
-        if (traitMetatable)
-        {
-            for (const auto& [name, _] : traitMetatable->props)
-                addProvider(name, /* isStatic */ false);
-        }
-
-        if (const ExternType* traitValueType = classValueTypeOf(traitType))
-        {
-            for (const auto& [name, _] : traitValueType->props())
-            {
-                if (!info.notOnClassValues.count(name))
-                    addProvider(name, /* isStatic */ true);
-            }
-        }
-        for (const auto& [name, _] : info.classesOnlyProps)
-            addProvider(name, /* isStatic */ true);
-    }
-
-    // The trait whose member the class gets for each name: a trait's function overrides the function of a trait it
-    // needs, so the provider that needs every other one wins (luaR_overridingtrait's rule). Absent when none does.
-    std::map<Name, const ExternType*> winners;
-    for (const auto& [name, list] : providers)
-    {
-        for (const ExternType* candidate : list)
-        {
-            bool needsAll = std::all_of(
-                list.begin(),
-                list.end(),
-                [&](const ExternType* other)
-                {
-                    return other == candidate || isSubclass(candidate, other);
-                }
-            );
-
-            if (needsAll)
-            {
-                winners[name] = candidate;
-                break;
-            }
-        }
-    }
-
-    // For a name no provider wins, the first two providers neither of which needs the other, as the runtime reports them.
-    // A name can be both a property and a metamethod of one trait, so each clash is reported once.
-    std::map<Name, std::pair<const ExternType*, const ExternType*>> clashes;
-    std::set<Name> clashReported;
-    for (const auto& [name, list] : providers)
-    {
-        if (winners.count(name))
-            continue;
-
-        for (size_t i = 0; i < list.size() && !clashes.count(name); ++i)
-        {
-            for (size_t j = i + 1; j < list.size() && !clashes.count(name); ++j)
-            {
-                bool related = isSubclass(list[i], list[j]) || isSubclass(list[j], list[i]);
-                if (!related)
-                    clashes[name] = {list[i], list[j]};
-            }
-        }
-    }
-
-    for (const auto& traitEntry : traits)
-    {
-        TypeId trait = traitEntry.first;
-        // a named local rather than a structured binding: the lambdas below capture it (C++17)
-        Location location = traitEntry.second;
-
-        auto instantiation = instantiations.find(trait);
-        TypeId implemented = instantiation != instantiations.end() ? instantiation->second.instantiated : trait;
-        classType->implementedTraits.push_back(implemented);
-
-        const ExternType* traitType = get<ExternType>(trait);
-        const ExternType::TraitInfo& info = *traitType->traitInfo;
-        std::set<Name>* traitFields = fieldNamesOf(traitType);
-
-        // the class's value is a `class<Trait>`, and implements the trait itself when nothing in it needs an object
-        if (classValueType && info.implementorClass)
-            classValueType->implementedTraits.push_back(*info.implementorClass);
-        if (classValueType && traitDescribesClassValues(traitType))
-            classValueType->implementedTraits.push_back(implemented);
-
-        auto isTraitField = [&](const Name& name)
-        {
-            return traitFields && traitFields->count(name) > 0;
-        };
-
-        // Whether the trait's member `name` is added to the class, reporting a clash when it can't be
-        auto provide = [&](const Name& name, const Property& traitProp)
-        {
-            // a trait's constructor and hooks belong to the trait alone, and a needed trait's members to that trait
-            if (belongsToTraitAlone(info, name) || info.expectations.count(name) || info.fromNeeds.count(name))
-                return false;
-
-            // The class's own member overrides the trait's, a field as well as a function, unless the trait's is final
-            if (own.count(name))
-            {
-                bool classDeclaresField = classFields && classFields->count(name);
-                bool overridesField = isTraitField(name) && classDeclaresField;
-
-                if (isTraitField(name) != classDeclaresField)
-                    reportOnMember(name, location, format("'%s' is already provided by trait '%s'", name.c_str(), traitType->name.c_str()));
-                else if (info.finals.count(name))
-                    reportOnMember(name, location, format("'%s' is final in trait '%s' and can't be overridden", name.c_str(), traitType->name.c_str()));
-                else if (overridesField)
-                    checkFieldOverride(name, traitProp, trait, traitType, location);
-                else
-                    checkOverrideAccess(name, traitProp, ownProperty(name), traitType, location);
-
-                return false;
-            }
-
-            if (auto winner = winners.find(name); winner != winners.end())
-                return winner->second == traitType;
-
-            // No provider needs every other one: reported once, on the entry of the second of the clashing pair
-            auto clash = clashes.find(name);
-            bool reportsHere = clash != clashes.end() && clash->second.second == traitType;
-            if (!reportsHere || !clashReported.insert(name).second)
-                return false;
-
-            const ExternType* first = clash->second.first;
-            std::string message = format(
-                "Traits '%s' and '%s' both provide '%s' and neither needs the other; define '%s' in class '%s' to choose",
-                first->name.c_str(),
-                traitType->name.c_str(),
-                name.c_str(),
-                name.c_str(),
-                className.c_str()
-            );
-
-            reportError(location, GenericError{std::move(message)});
-            return false;
-        };
-
-        for (const auto& [name, prop] : traitType->props())
-        {
-            if (!provide(name, prop))
-                continue;
-
-            auto selfTemplate = info.selfFieldTemplates.find(name);
-            if (selfTemplate != info.selfFieldTemplates.end() && info.selfMarker)
-                classType->props()[name] = instantiateSelfField(trait, prop, selfTemplate->second, *info.selfMarker, location);
-            else
-                classType->props()[name] = instantiateMemberOf(trait, traitType, name, prop, location);
-
-            if (classFields && isTraitField(name))
-                classFields->insert(name);
-        }
-
-        ExternType* traitValueType = classValueTypeOf(traitType);
-        if (traitValueType && classValueType)
-        {
-            // the class value gets the trait value's members implementing classes' values read, and the ones only they read
-            std::vector<std::pair<Name, Property>> classValueMembers;
-            for (const auto& [name, prop] : traitValueType->props())
-            {
-                if (!info.notOnClassValues.count(name))
-                    classValueMembers.emplace_back(name, prop);
-            }
-            for (const auto& [name, prop] : info.classesOnlyProps)
-                classValueMembers.emplace_back(name, prop);
-
-            for (const auto& [name, prop] : classValueMembers)
-            {
-                bool provided = !belongsToTraitAlone(info, name) && info.expectations.count(name) == 0;
-                if (provided && ownStatics.count(name))
-                {
-                    // provide() met the members objects read, and reported a final one there
-                    bool staticOnly = traitType->props().count(name) == 0;
-                    auto own = classValueType->props().find(name);
-                    if (staticOnly && info.finals.count(name))
-                        reportOnMember(
-                            name, location, format("'%s' is final in trait '%s' and can't be overridden", name.c_str(), traitType->name.c_str())
-                        );
-                    else
-                        checkOverrideAccess(name, prop, own != classValueType->props().end() ? &own->second : nullptr, traitType, location);
-                    continue;
-                }
-
-                // the winning provider's static (a method is on the value too; its winner is the same)
-                auto winner = winners.find(name);
-                bool isWinner = winner == winners.end() || winner->second == traitType;
-                if (provided && isWinner && !classValueType->props().count(name))
-                    classValueType->props()[name] = instantiateMemberOf(trait, traitType, name, prop, location);
-            }
-        }
-
-        const TableType* traitMetatable = traitType->metatable ? get<TableType>(follow(*traitType->metatable)) : nullptr;
-        if (traitMetatable && classMetatable)
-        {
-            for (const auto& [name, prop] : traitMetatable->props)
-            {
-                if (provide(name, prop))
-                    classMetatable->props[name] = instantiateMemberOf(trait, traitType, name, prop, location);
-            }
-        }
-    }
-
-    // Every expectation has to be met by the finished class, by the class itself or by another trait
-    for (const auto& [trait, location] : traits)
-    {
-        const ExternType* traitType = get<ExternType>(trait);
-
-        for (const auto& [name, optional] : traitType->traitInfo->expectations)
-        {
-            // `expect trait to implement own`: the traits needing it define the member, not the class
-            if (traitType->traitInfo->traitOnly.count(name))
-                continue;
-
-            // `expect trait to implement`: only a trait that needs this one may provide the member
-            auto target = traitType->traitInfo->expectTargets.find(name);
-            bool onlyTraitsProvide = target != traitType->traitInfo->expectTargets.end() &&
-                                     target->second == ExternType::TraitInfo::Provider::Trait;
-            if (onlyTraitsProvide && (own.count(name) || ownStatics.count(name)))
-            {
-                reportOnMember(
-                    name,
-                    location,
-                    format(
-                        "Class '%s' can't provide '%s': only traits that need '%s' can",
-                        className.c_str(),
-                        name.c_str(),
-                        traitType->name.c_str()
-                    )
-                );
-                continue;
-            }
-
-            // An expected `__init` asks for a constructor, of any access (the trait may call a private one). Its
-            // parameters are compared with the constructor's by TypeChecker2.
-            if (name == "__init")
-            {
-                if (!hasConstructor)
-                    reportError(
-                        location,
-                        GenericError{format("Missing constructor required for '%s' to implement '%s'", className.c_str(), traitType->name.c_str())}
-                    );
-                continue;
-            }
-
-            auto expectedProp = traitType->props().find(name);
-            auto found = classType->props().find(name);
-            bool inMetatable = classMetatable && classMetatable->props.count(name);
-
-            if (found == classType->props().end() && !inMetatable)
-            {
-                // an optional function the class leaves out reads as nil, with the trait's `F?` type
-                if (optional && expectedProp != traitType->props().end() && expectedProp->second.readTy)
-                {
-                    classType->props()[name] = instantiateProperty(trait, expectedProp->second, location);
-                    continue;
-                }
-
-                // TypeChecker2 reports it, once the member's type is known (checkTraitFieldExpectations)
-                continue;
-            }
-
-            if (found == classType->props().end() || expectedProp == traitType->props().end())
-                continue;
-
-            if (found->second.isPrivate != expectedProp->second.isPrivate)
-                reportRequirement(name, expectedProp->second.isPrivate ? "private" : "public", traitType, location);
-            else if (found->second.isConst != expectedProp->second.isConst)
-                reportRequirement(name, expectedProp->second.isConst ? "const" : "non-const", traitType, location);
-            // A field's type is compared with the trait's by TypeChecker2, once both are known. An unannotated field's
-            // default is inferred against it, so `const kind = "Bolt"` fits `expect const kind: "Las" | "Bolt"`.
-            std::set<Name>* traitFields = fieldNamesOf(traitType);
-            if (traitFields && traitFields->count(name) && expectedProp->second.readTy)
-                expectedFieldTypes.try_emplace(name, instantiateMember(trait, *expectedProp->second.readTy, location));
-        }
-    }
-
-    return expectedFieldTypes;
-}
-
 void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstStatBlock* block)
 {
     DenseHashMap<Name, Location> typeNameLocations{Name{}};
@@ -3973,11 +2747,21 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
         statements = AstArray<AstStat*>{withNestedDeclarations.data(), withNestedDeclarations.size()};
     }
 
+    // Luwu Traits (rfcs/classes/traits.md): the block's `local`s and traits, for linking the traits once all are prototyped
+    std::vector<AstStatLocal*> locals;
+    std::vector<AstStatClass*> traits;
+
     // In order to enable mutually-recursive type aliases, we need to
     // populate the type bindings before we actually check any of the
     // alias statements.
     for (AstStat* stat : statements)
     {
+        if (AstStatLocal* local = stat->as<AstStatLocal>())
+        {
+            locals.push_back(local);
+            continue;
+        }
+
         if (auto alias = stat->as<AstStatTypeAlias>())
         {
             if (FFlag::LuauDisallowRedefiningBuiltinTypes && globalScope->builtinTypeNames.contains(alias->name.value))
@@ -4140,6 +2924,8 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
         else if (auto classDecl = stat->as<AstStatClass>())
         {
             prototypeClass(scope, classDecl, typeNameLocations, /* declared= */ false);
+            if (classDecl->isTrait)
+                traits.push_back(classDecl);
         }
         else if (auto declaredClass = stat->as<AstStatDeclareClass>())
         {
@@ -4148,6 +2934,8 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
                 continue;
 
             prototypeClass(scope, declaredClass->shape, typeNameLocations, /* declared= */ true);
+            if (declaredClass->shape->isTrait)
+                traits.push_back(declaredClass->shape);
         }
     }
 
@@ -4156,19 +2944,18 @@ void ConstraintGenerator::prototypeTypeDefinitions(const ScopePtr& scope, AstSta
     if (FFlag::LuwuTraits)
     {
         // Luwu Traits (rfcs/classes/traits.md): a trait can need one another module exports (`needs core.Element`), so the
-        // block's requires are imported before its traits are linked. Visiting each `local` imports it again, to the same
-        // types.
-        for (AstStat* stat : statements)
-        {
-            if (AstStatLocal* statLocal = stat->as<AstStatLocal>())
-                importRequiredTypes(scope, statLocal);
-        }
+        // block's requires are imported before its traits are linked
+        for (AstStatLocal* local : locals)
+            importRequiredTypes(scope, local);
 
-        linkTraitNeeds(scope, statements);
+        if (!traits.empty())
+            traitResolver().linkTraitNeeds(scope, traits);
     }
 
-    if (hasTypeFunction)
-        typeFunctionEnvScope = std::make_shared<Scope>(typeFunctionRuntime->rootScope);
+    if (!hasTypeFunction)
+        return;
+
+    typeFunctionEnvScope = std::make_shared<Scope>(typeFunctionRuntime->rootScope);
 
     std::vector<TypeFunctionInstanceType*> createdTypeFunctions;
     DenseHashMap<AstStatTypeFunction*, const TypeFunctionInstanceType*> referencedTypeFunctions{nullptr};
@@ -4340,6 +3127,25 @@ std::optional<size_t> pushedValueIndex(const AstExprCall* call, const AstLocal* 
     return index;
 }
 
+// The locals with a constructor in `pending` that a statement reads or writes, listed once per read or write
+struct PendingLocalFinder : AstVisitor
+{
+    const DenseHashMap<const AstLocal*, AstExprCall*>& pending;
+    std::vector<const AstLocal*> found;
+
+    explicit PendingLocalFinder(const DenseHashMap<const AstLocal*, AstExprCall*>& pending)
+        : pending(pending)
+    {
+    }
+
+    bool visit(AstExprLocal* expr) override
+    {
+        if (AstExprCall* const* constructor = pending.find(expr->local); constructor && *constructor)
+            found.push_back(expr->local);
+        return false;
+    }
+};
+
 } // namespace
 
 // Luwu collections: finds each `local x = C()` in `block`, without arguments or an annotation, whose next use is a push.
@@ -4347,9 +3153,40 @@ std::optional<size_t> pushedValueIndex(const AstExprCall* call, const AstLocal* 
 // when `C` turns out to be Vec or VecDeque.
 void ConstraintGenerator::findFirstPushes(AstStatBlock* block)
 {
-    for (size_t i = 0; i < block->body.size; i++)
+    // Each candidate with its constructor call, until a statement uses the candidate and sets its constructor to null.
+    // One walk over each statement finds every candidate it uses.
+    DenseHashMap<const AstLocal*, AstExprCall*> pending{nullptr};
+    size_t open = 0;
+
+    for (AstStat* stat : block->body)
     {
-        const AstStatLocal* declaration = block->body.data[i]->as<AstStatLocal>();
+        if (open > 0)
+        {
+            PendingLocalFinder finder{pending};
+            stat->visit(&finder);
+
+            const AstStatExpr* statement = stat->as<AstStatExpr>();
+            AstExprCall* push = statement ? statement->expr->as<AstExprCall>() : nullptr;
+
+            for (const AstLocal* container : finder.found)
+            {
+                // A candidate used twice in the statement is listed twice
+                AstExprCall*& constructor = pending[container];
+                if (!constructor)
+                    continue;
+
+                if (std::optional<size_t> valueIndex = push ? pushedValueIndex(push, container) : std::nullopt)
+                {
+                    TypeId elementType = arena->addType(BlockedType{});
+                    firstPushElementTypes[constructor] = elementType;
+                    firstPushes[push] = FirstPush{elementType, *valueIndex};
+                }
+                constructor = nullptr;
+                open--;
+            }
+        }
+
+        const AstStatLocal* declaration = stat->as<AstStatLocal>();
         bool oneValue = declaration && declaration->vars.size == 1 && declaration->values.size == 1;
         if (!oneValue || declaration->vars.data[0]->annotation)
             continue;
@@ -4359,23 +3196,8 @@ void ConstraintGenerator::findFirstPushes(AstStatBlock* block)
         if (!empty || constructor->func->is<AstExprInstantiate>())
             continue;
 
-        AstLocal* container = declaration->vars.data[0];
-        for (size_t j = i + 1; j < block->body.size; j++)
-        {
-            AstStat* stat = block->body.data[j];
-            if (!mentionsLocal(stat, container))
-                continue;
-
-            const AstStatExpr* statement = stat->as<AstStatExpr>();
-            AstExprCall* push = statement ? statement->expr->as<AstExprCall>() : nullptr;
-            if (std::optional<size_t> valueIndex = push ? pushedValueIndex(push, container) : std::nullopt)
-            {
-                TypeId elementType = arena->addType(BlockedType{});
-                firstPushElementTypes[constructor] = elementType;
-                firstPushes[push] = FirstPush{elementType, *valueIndex};
-            }
-            break;
-        }
+        pending[declaration->vars.data[0]] = constructor;
+        open++;
     }
 }
 
@@ -4631,6 +3453,11 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatLocal* stat
 
 void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal)
 {
+    if (importedRequires.contains(statLocal))
+        return;
+
+    importedRequires.insert(statLocal);
+
     // To correctly handle 'require', we need to import the exported type bindings into the variable 'namespace'.
     for (size_t i = 0; i < statLocal->values.size && i < statLocal->vars.size; ++i)
     {
@@ -4638,7 +3465,7 @@ void ConstraintGenerator::importRequiredTypes(const ScopePtr& scope, AstStatLoca
         if (!call)
             continue;
 
-        auto maybeRequire = matchRequire(*call);
+        auto maybeRequire = TypeChecker::matchRequire(*call);
         if (!maybeRequire)
             continue;
 
@@ -5510,11 +4337,7 @@ ControlFlow ConstraintGenerator::visit(const ScopePtr& scope, AstStatDeclareExte
         // generic extern type, `self` needs to be `Box<T>` (applied to the type's own generics),
         // not the bare, unparameterized `Box` -- otherwise calling a method on `Box<number>`
         // fails to match against `self`, since neither side would look like the other nominally.
-        for (const GenericTypeDefinition& param : bindingIt->second.typeParams)
-            etv->instantiatedTypeParams.push_back(param.ty);
-        for (const GenericTypePackDefinition& param : bindingIt->second.typePackParams)
-            etv->instantiatedTypePackParams.push_back(param.tp);
-        etv->hasUnresolvedGenerics = !etv->instantiatedTypeParams.empty() || !etv->instantiatedTypePackParams.empty();
+        instantiateWithOwnGenerics(*etv, bindingIt->second.typeParams, bindingIt->second.typePackParams);
     }
 
     if (declaredExternType->indexer)
@@ -5818,9 +4641,14 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
     // Luwu Traits (rfcs/classes/traits.md): before anything uses the class's members. This is the second pass, so a trait
     // from a required module is resolvable now, which it isn't while prototyping.
+    // Luwu Traits (rfcs/classes/traits.md): the type each `implements` entry names, looked up once for every check below
+    std::vector<std::optional<TypeFun>> implemented;
+    for (const AstClassTraitRef& ref : statClass->implements)
+        implemented.push_back(lookupTraitRef(bodyScope, ref));
+
     std::map<Name, TypeId> traitFieldTypes;
     if (FFlag::LuwuTraits && statClass->implements.size > 0)
-        traitFieldTypes = implementTraits(bodyScope, statClass, classDeclRecord);
+        traitFieldTypes = traitResolver().implementTraits(bodyScope, statClass, classDeclRecord, implemented);
 
     // Luwu Classes (rfcs/classes): a primary constructor's parameters are in scope for the class's
     // field initializer expressions and nowhere else, so they are bound in a scope of their own that
@@ -5838,17 +4666,12 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
     if (const AstClassPrimaryConstructor* primaryConstructor = statClass->primaryConstructor)
     {
-        // Deliberately not childScope(): that would register the scope under the *class's* location,
+        // Not childScope(statClass): that would register the scope under the *class's* location,
         // and TypeChecker2's findInnermostScope would then hand it to everything inside the class,
         // method bodies included -- which loses their return types. Registering it under the
         // parameter list's own location keeps it owned (so types referring to it stay valid) without
         // it enclosing anything it has no business enclosing.
-        initializerScope = std::make_shared<Scope>(bodyScope);
-        initializerScope->location = primaryConstructor->argLocation;
-        initializerScope->returnType = bodyScope->returnType;
-        initializerScope->varargPack = bodyScope->varargPack;
-        bodyScope->children.emplace_back(initializerScope.get());
-        scopes.emplace_back(primaryConstructor->argLocation, initializerScope);
+        initializerScope = childScope(primaryConstructor->argLocation, bodyScope);
 
         for (size_t i = 0; i < primaryConstructor->args.size; ++i)
         {
@@ -5898,23 +4721,25 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
     }
 
     if (FFlag::LuwuTraits && statClass->implements.size > 0)
-        checkTraitArguments(initializerScope, statClass);
+        checkTraitArguments(initializerScope, statClass, implemented);
 
     if (FFlag::LuwuTraits)
-        checkScopedExpectations(bodyScope, statClass);
+    {
+        std::vector<TypeId> listed;
+        for (const std::optional<TypeFun>& traitFun : implemented)
+            listed.push_back(traitObjectType(traitFun));
+        for (const AstClassTraitRef& ref : statClass->needs)
+            listed.push_back(resolveTraitRef(bodyScope, ref));
+
+        traitResolver().checkScopedExpectations(bodyScope, statClass, listed);
+    }
 
     // Which parameter, if any, a class member restates -- `class Card(hash: string) private const hash
     // end` names one field, declared by the parameter and given its access by the restatement.
     auto primaryCtorParamIndex = [&](const AstName& name) -> std::optional<size_t>
     {
-        if (!statClass->primaryConstructor)
-            return std::nullopt;
-
-        for (size_t i = 0; i < statClass->primaryConstructor->args.size; ++i)
-            if (statClass->primaryConstructor->args.data[i]->name == name)
-                return i;
-
-        return std::nullopt;
+        const AstClassMemberIndex::Entry* entry = classDeclRecord->members.find(name.value);
+        return entry ? entry->parameter : std::nullopt;
     };
 
     for (const auto& member : statClass->members)
@@ -5934,7 +4759,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     }
 
                     auto entry = memberTypesFor(
-                                     writtenClassOnly(classProp.placement, classProp.inheritPattern),
+                                     isClassOnlyPlacement(classProp.placement, classProp.inheritPattern),
                                      classProp.scopedLocation.has_value(),
                                      classDeclRecord->memberTypes,
                                      classDeclRecord->staticMemberTypes,
@@ -5989,7 +4814,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         // a static field is never one of a trait's object fields, even when it shares a name with one
                         auto traitFieldType = traitFieldTypes.find(classProp.name.value);
                         std::optional<TypeId> expectedType;
-                        if (traitFieldType != traitFieldTypes.end() && !writtenClassOnly(classProp.placement, classProp.inheritPattern))
+                        if (traitFieldType != traitFieldTypes.end() && !isClassOnlyPlacement(classProp.placement, classProp.inheritPattern))
                             expectedType = traitFieldType->second;
 
                         target = check(fieldScope, classProp.defaultValue, expectedType).ty;
@@ -6013,7 +4838,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     DenseHashMap<AstName, TypeId>* types = &classDeclRecord->valueMetamethodTypes;
                     if (!isValueMetamethod(method))
                         types = &memberTypesFor(
-                            writtenClassOnly(method.placement, method.inheritPattern),
+                            isClassOnlyPlacement(method.placement, method.inheritPattern),
                             method.scopedLocation.has_value(),
                             classDeclRecord->memberTypes,
                             classDeclRecord->staticMemberTypes,
@@ -6060,11 +4885,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         overrides = expectedType.has_value();
                     }
 
-                    FunctionSignature sig;
-                    {
-                        ScopedMemberValue<bool> override{checkingOverride, overrides};
-                        sig = checkFunctionSignature(bodyScope, classDeclRecord, method.function, expectedType, method.function->location);
-                    }
+                    FunctionSignature sig = checkMemberSignature(bodyScope, classDeclRecord, method.function, expectedType, overrides);
 
                     if (statClass->isTrait)
                         traitFunctionSignatures[follow(classDeclRecord->ty)][method.functionName.value] = sig.signature;
@@ -6090,31 +4911,17 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     const FunctionType* createSig = isTraitCreate ? get<FunctionType>(follow(sig.signature)) : nullptr;
                     if (createSig && classDeclRecord->ctorTy && is<BlockedType>(follow(classDeclRecord->ctorTy)))
                     {
-                        auto [argHead, argTail] = flatten(createSig->argTypes);
-
-                        std::vector<TypeId> ctorArgs{builtinTypes->unknownType};
-                        ctorArgs.insert(ctorArgs.end(), argHead.begin(), argHead.end());
-
-                        TypePackId ctorArgsPack = argTail ? arena->addTypePack(std::move(ctorArgs), *argTail) : arena->addTypePack(std::move(ctorArgs));
                         TypePackId ctorRets = method.function->returnAnnotation ? createSig->retTypes : arena->addTypePack({classDeclRecord->ty});
-
-                        TypeId ctor = arena->addType(FunctionType{
-                            createSig->generics, createSig->genericPacks, ctorArgsPack, ctorRets, /* defn */ std::nullopt, /* hasSelf */ true
-                        });
-
-                        if (FunctionType* ctorFtv = getMutable<FunctionType>(ctor))
-                        {
-                            ctorFtv->argNames.push_back(std::nullopt);
-                            ctorFtv->argNames.insert(ctorFtv->argNames.end(), createSig->argNames.begin(), createSig->argNames.end());
-                        }
-
+                        TypeId ctor = constructorFromSignature(
+                            *arena, builtinTypes, *createSig, /* replacesObject */ false, ctorRets, createSig->generics, createSig->genericPacks
+                        );
                         emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), ctor);
                     }
 
                     // Luwu Traits (rfcs/classes/traits.md): a trait's expected `__init` is how `class<Trait>` is called: with its arguments after
                     // `self`, returning the trait
                     if (statClass->isTrait && method.functionName == "__init")
-                        bindTraitImplementorConstructor(classDeclRecord, sig.signature);
+                        traitResolver().bindTraitImplementorConstructor(classDeclRecord, sig.signature);
 
                     if (method.functionName == "__init" && !statClass->isTrait)
                     {
@@ -6126,66 +4933,33 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
 
                         if (const FunctionType* initSig = get<FunctionType>(follow(sig.signature)); initSig && is<BlockedType>(follow(classDeclRecord->ctorTy)))
                         {
-                            auto [argHead, argTail] = flatten(initSig->argTypes);
-
-                            std::vector<TypeId> ctorArgs;
-                            ctorArgs.push_back(builtinTypes->unknownType);
-                            if (argHead.size() > 1)
-                                ctorArgs.insert(ctorArgs.end(), argHead.begin() + 1, argHead.end());
-
-                            TypePackId ctorArgsPack =
-                                argTail ? arena->addTypePack(std::move(ctorArgs), *argTail) : arena->addTypePack(std::move(ctorArgs));
-
-                            std::vector<TypeId> ctorGenerics;
-                            std::vector<TypePackId> ctorGenericPacks;
-                            for (const GenericTypeDefinition& param : classDeclRecord->typeParams)
-                                ctorGenerics.push_back(param.ty);
-                            for (const GenericTypePackDefinition& param : classDeclRecord->typePackParams)
-                                ctorGenericPacks.push_back(param.tp);
-
-                            TypeId newCtorTy = arena->addType(FunctionType{
-                                std::move(ctorGenerics),
-                                std::move(ctorGenericPacks),
-                                ctorArgsPack,
+                            // with `__init`'s parameter names for hover: `Cat(name: string, age: number)`
+                            TypeId newCtorTy = constructorFromSignature(
+                                *arena,
+                                builtinTypes,
+                                *initSig,
+                                /* replacesObject */ true,
                                 arena->addTypePack({classDeclRecord->ty}),
-                                /* defn */ std::nullopt,
-                                /* hasSelf */ true
-                            });
-
-                            // Preserve `__init`'s parameter names (e.g. `name`, `age`) on the
-                            // synthesized constructor type, so tooling that prints the
-                            // constructor's signature (e.g. hover) shows `Cat(name: string, age:
-                            // number)` rather than unnamed parameters.
-                            if (FunctionType* newCtorFtv = getMutable<FunctionType>(newCtorTy))
-                                newCtorFtv->argNames = initSig->argNames;
-
+                                genericTypesOf(classDeclRecord->typeParams),
+                                genericPacksOf(classDeclRecord->typePackParams)
+                            );
                             emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), newCtorTy);
                         }
                     }
 
-                    NotNull<Scope> constraintScope{sig.signatureScope ? sig.signatureScope.get() : sig.bodyScope.get()};
-                    std::unique_ptr<Constraint> c = std::make_unique<Constraint>(
-                        constraintScope, method.function->location, GeneralizationConstraint{functionType, sig.signature}
-                    );
-
-                    propagateDeprecatedAttributeToConstraint(c->c, method.function);
+                    ConstraintV generalizationV{GeneralizationConstraint{functionType, sig.signature}};
+                    propagateDeprecatedAttributeToConstraint(generalizationV, method.function);
+                    GeneralizationConstraint gc = *get_if<GeneralizationConstraint>(&generalizationV);
 
                     TypeId* classValueMethodTy = classDeclRecord->classValueMethodTypes.find(method.functionName);
                     if (classValueMethodTy)
                     {
-                        GeneralizationConstraint* gc = get_if<GeneralizationConstraint>(&c->c);
-                        LUAU_ASSERT(gc);
-                        gc->classValueMethodType = *classValueMethodTy;
-                        for (const GenericTypeDefinition& param : classDeclRecord->typeParams)
-                            gc->classGenerics.push_back(param.ty);
-                        for (const GenericTypePackDefinition& param : classDeclRecord->typePackParams)
-                            gc->classGenericPacks.push_back(param.tp);
+                        gc.classValueMethodType = *classValueMethodTy;
+                        gc.classGenerics = genericTypesOf(classDeclRecord->typeParams);
+                        gc.classGenericPacks = genericPacksOf(classDeclRecord->typePackParams);
                     }
 
-                    addAllAsDependenciesAndChainReturns(start, end, this, NotNull{c.get()});
-
-                    NotNull<Constraint> generalization = addConstraint(scope, std::move(c));
-                    getMutable<BlockedType>(functionType)->setOwner(generalization);
+                    NotNull<Constraint> generalization = addGeneralization(scope, method.function, sig, std::move(gc), start, end);
                     if (classValueMethodTy)
                         getMutable<BlockedType>(*classValueMethodTy)->setOwner(generalization);
                 }
@@ -6199,15 +4973,8 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
     // the RFC says it defines, and the field each parameter the class body didn't restate declares.
     if (const AstClassPrimaryConstructor* primaryConstructor = statClass->primaryConstructor)
     {
-        std::vector<TypeId> ctorArgs;
-        std::vector<TypeId> initArgs;
-        std::vector<std::optional<FunctionArgument>> argNames;
-
-        // the constructor is reached as the class value's `__call`, so its first argument is the
-        // class itself; `__init` takes the instance instead
-        ctorArgs.push_back(builtinTypes->unknownType);
-        initArgs.push_back(classDeclRecord->ty);
-        argNames.push_back(std::nullopt);
+        std::vector<TypeId> params;
+        std::vector<std::optional<FunctionArgument>> argNames{std::nullopt};
 
         for (size_t i = 0; i < primaryConstructor->args.size; ++i)
         {
@@ -6223,8 +4990,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             bool hasDefault = primaryConstructor->argsDefaults.data[i] || declaredDefault;
             TypeId argTy = hasDefault ? makeOption(builtinTypes, *arena, paramTy) : paramTy;
 
-            ctorArgs.push_back(argTy);
-            initArgs.push_back(argTy);
+            params.push_back(argTy);
             argNames.push_back(FunctionArgument{param->name.value, param->location});
 
             // the parameter's own field, when the class body doesn't restate it (a restatement
@@ -6237,40 +5003,17 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
             }
         }
 
-        std::vector<TypeId> ctorGenerics;
-        std::vector<TypePackId> ctorGenericPacks;
-        for (const GenericTypeDefinition& param : classDeclRecord->typeParams)
-            ctorGenerics.push_back(param.ty);
-        for (const GenericTypePackDefinition& param : classDeclRecord->typePackParams)
-            ctorGenericPacks.push_back(param.tp);
-
-        TypeId newCtorTy = arena->addType(FunctionType{
-            ctorGenerics,
-            ctorGenericPacks,
-            arena->addTypePack(std::move(ctorArgs)),
-            arena->addTypePack({classDeclRecord->ty}),
-            /* defn */ std::nullopt,
-            /* hasSelf */ true
-        });
-
         // keep the parameter names, so tooling prints `Cat(name: string, age: number)`
-        if (FunctionType* newCtorFtv = getMutable<FunctionType>(newCtorTy))
-            newCtorFtv->argNames = argNames;
+        auto [newCtorTy, newInitTy] = constructorAndInit(
+            classDeclRecord->ty,
+            std::move(params),
+            std::move(argNames),
+            genericTypesOf(classDeclRecord->typeParams),
+            genericPacksOf(classDeclRecord->typePackParams)
+        );
 
         if (classDeclRecord->ctorTy && is<BlockedType>(follow(classDeclRecord->ctorTy)))
             emplaceType<BoundType>(asMutable(follow(classDeclRecord->ctorTy)), newCtorTy);
-
-        TypeId newInitTy = arena->addType(FunctionType{
-            std::move(ctorGenerics),
-            std::move(ctorGenericPacks),
-            arena->addTypePack(std::move(initArgs)),
-            arena->addTypePack({}),
-            /* defn */ std::nullopt,
-            /* hasSelf */ true
-        });
-
-        if (FunctionType* newInitFtv = getMutable<FunctionType>(newInitTy))
-            newInitFtv->argNames = std::move(argNames);
 
         if (classDeclRecord->primaryInitTy && is<BlockedType>(follow(classDeclRecord->primaryInitTy)))
             emplaceType<BoundType>(asMutable(follow(classDeclRecord->primaryInitTy)), newInitTy);
@@ -7128,12 +5871,8 @@ Inference ConstraintGenerator::checkIndexName(
 static std::optional<TypeId> receiverClassObject(NotNull<BuiltinTypes> builtinTypes, TypeId receiver)
 {
     std::optional<TypeId> object = objectTypeOfClassValue(builtinTypes, receiver);
-    if (!object)
-    {
-        const ExternType* type = get<ExternType>(follow(receiver));
-        bool isObject = type && type->relation && type->relation->get_if<Klass>();
-        object = isObject ? std::optional<TypeId>{receiver} : std::nullopt;
-    }
+    if (!object && declaringValueOf(receiver))
+        object = receiver;
 
     const ExternType* objectType = object ? get<ExternType>(follow(*object)) : nullptr;
     if (!objectType || objectType->traitInfo)
@@ -7156,21 +5895,13 @@ TypeId ConstraintGenerator::qualifiedMemberFor(
 {
     const ExternType::TraitInfo& info = *get<ExternType>(follow(trait))->traitInfo;
     const auto& functions = scoped ? info.scopedSelfFunctions : info.selfFunctions;
-    auto self = functions.find(indexName->index.value);
-    std::optional<TypeId> object = self != functions.end() ? receiverClassObject(builtinTypes, receiver) : std::nullopt;
+    bool namesSelf = functions.count(indexName->index.value) > 0;
+    std::optional<TypeId> object = namesSelf ? receiverClassObject(builtinTypes, receiver) : std::nullopt;
     if (!object)
         return member;
 
-    TraitInstantiation instantiation;
-    instantiation.instantiated = trait;
-    instantiation.params.push_back(self->second.generic);
-    instantiation.args.push_back(*object);
-    if (self->second.selfType)
-    {
-        instantiation.params.push_back(self->second.selfType);
-        instantiation.args.push_back(*object);
-    }
-
+    SelfSubstitution self = selfFunctionSubstitution(info, indexName->index.value, scoped, *object);
+    TraitInstantiation instantiation{trait, std::move(self.params), std::move(self.args)};
     return instantiateTraitMember(scope, indexName->location, trait, instantiation, member);
 }
 
@@ -8108,7 +6839,8 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
     // implementing class, or the trait for a value typed as the trait.
     TypeId traitSelf = nullptr;
     TypeId traitSelfType = nullptr;
-    bool inferredSelfReturn = !fn->returnAnnotation && returnsOnlySelf(fn, methodSelf(fn));
+    bool inTrait = FFlag::LuwuTraits && isTraitRecord(enclosingClass);
+    bool inferredSelfReturn = inTrait && !fn->returnAnnotation && returnsOnlySelf(fn, methodSelf(fn));
     // An override of a function generic over its trait's `Self` (its expected type) is generic over its own
     std::vector<TypeId> overriddenSelves;
     if (expectedFunction)
@@ -8120,8 +6852,8 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
                 overriddenSelves.push_back(generic);
         }
     }
-    bool usesSelf = signatureNamesSelf(fn) || inferredSelfReturn || !overriddenSelves.empty();
-    if (FFlag::LuwuTraits && isTraitRecord(enclosingClass) && usesSelf && isOwnSelf(*signatureScope, enclosingClass))
+    bool usesSelf = inTrait && (!overriddenSelves.empty() || inferredSelfReturn || signatureNamesSelf(fn));
+    if (usesSelf && isOwnSelf(*signatureScope, enclosingClass))
     {
         traitSelf = arena->addType(GenericType{signatureScope.get(), "Self", Polarity::Mixed});
         getMutable<GenericType>(traitSelf)->traitSelf = true;
@@ -8163,12 +6895,12 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
         );
     }
 
-    bool hasExplicitSelf;
-    bool hasSelf;
+    bool hasExplicitSelf = false;
+    bool hasSelf = false;
 
     if (FFlag::LuwuClasses)
     {
-        hasExplicitSelf = enclosingClass != nullptr && fn->args.size > 0 && fn->args.data[0]->name == "self";
+        hasExplicitSelf = enclosingClass != nullptr && hasSelfParameter(*fn);
         hasSelf = hasExplicitSelf || fn->self != nullptr;
 
         if (hasSelf)
@@ -8222,17 +6954,14 @@ ConstraintGenerator::FunctionSignature ConstraintGenerator::checkFunctionSignatu
     // Luwu Traits (rfcs/classes/traits.md): a class method's `Self` (`function f(Self)`) is the class value: the class's own,
     // or in a trait, that of any class implementing it
     std::optional<TypeId> classMethodSelf;
-    if (FFlag::LuwuTraits && enclosingClass && fn->args.size > 0 && fn->args.data[0]->name == "Self")
+    if (FFlag::LuwuTraits && enclosingClass && hasClassParameter(*fn))
     {
         const ExternType* objectType = get<ExternType>(follow(enclosingClass->ty));
-        const Klass* klass = objectType && objectType->relation ? get_if<Klass>(&*objectType->relation) : nullptr;
         bool forTraitsOnly = forTraitsOnlyFunctions.contains(fn);
         if (objectType && objectType->traitInfo && forTraitsOnly)
             classMethodSelf = objectType->traitInfo->implementorTrait;
-        else if (objectType && objectType->traitInfo)
-            classMethodSelf = objectType->traitInfo->implementorClass;
-        else if (klass)
-            classMethodSelf = klass->ty;
+        else
+            classMethodSelf = classValueOfObjectType(builtinTypes, enclosingClass->ty);
     }
 
     for (size_t i = 0; i < fn->args.size; ++i)
@@ -8736,10 +7465,11 @@ TypeId ConstraintGenerator::resolveReferenceType(
 
         // Luwu Traits (rfcs/classes/traits.md): `class<Trait>` is the class value of any class implementing the trait
         const ExternType* traitType = get<ExternType>(follow(objectTy));
-        if (traitType && traitType->traitInfo && traitType->traitInfo->implementorClass)
+        std::optional<TypeId> implementorClass = traitType && traitType->traitInfo ? classValueOfObjectType(builtinTypes, objectTy) : std::nullopt;
+        if (implementorClass)
         {
-            module->astResolvedTypes[ty] = *traitType->traitInfo->implementorClass;
-            return *traitType->traitInfo->implementorClass;
+            module->astResolvedTypes[ty] = *implementorClass;
+            return *implementorClass;
         }
 
         // createTypeFunctionInstance already queues the ReduceConstraint.
@@ -8755,10 +7485,9 @@ TypeId ConstraintGenerator::resolveReferenceType(
         {
             TypeId objectTy = follow(resolveType_(scope, ref->parameters.data[0].type, /*inTypeArguments*/ false));
             const ExternType* traitType = get<ExternType>(objectTy);
-            const Klass* klass = traitType && traitType->traitInfo && traitType->relation ? get_if<Klass>(&*traitType->relation) : nullptr;
-
-            if (klass)
-                traitValueTy = klass->ty;
+            std::optional<TypeId> traitValue = traitType && traitType->traitInfo ? declaringValueOf(objectTy) : std::nullopt;
+            if (traitValue)
+                traitValueTy = *traitValue;
         }
 
         if (traitValueTy == builtinTypes->errorType)
