@@ -526,4 +526,28 @@ assert(math.isnan("123.45") == false)
 assert(math.isinf("123.45") == false)
 assert(math.isfinite("123.45") == true)
 
+-- clamp with min > max has to fail even when an argument is a constant that is not stored on the fast path
+do
+  local function clampconst(x, lo)
+    return math.clamp(x, lo, 2)
+  end
+
+  local function clampstale(x, lo)
+    local t = { x, x * 2, x * 3, x * 4, x * 5 }
+    return math.clamp(x, lo, 2)
+  end
+
+  local ok, err = pcall(clampconst, 1, 3)
+  assert(not ok and string.find(err, "max must be greater than or equal to min"))
+
+  ok, err = pcall(clampstale, 10, 3)
+  assert(not ok and string.find(err, "max must be greater than or equal to min"))
+
+  ok, err = pcall(clampconst, 1, nan)
+  assert(not ok and string.find(err, "max must be greater than or equal to min"))
+
+  assert(clampconst(noinline(5), 1) == 2)
+  assert(clampstale(noinline(-5), 1) == 1)
+end
+
 return('OK')

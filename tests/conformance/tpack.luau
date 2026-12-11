@@ -326,4 +326,16 @@ do    -- testing out of range values
   checkerror("missing size", unpack, "c-2", "")
 end
 
+-- Luwu: NaN and numbers outside the integer range pack as a fixed value or fail the range check, instead of an undefined
+-- C++ conversion
+do
+  assert(string.unpack("i8", string.pack("i8", 1e300)) == -2^63)
+  assert(string.unpack("i8", string.pack("i8", 0/0)) == -2^63)
+  assert(string.unpack("I8", string.pack("I8", 2^63 + 2^11)) == 2^63 + 2^11)
+  checkerror("overflow", pack, "i4", 0/0)
+  checkerror("overflow", pack, "i4", 1e300)
+  checkerror("overflow", pack, "I4", 0/0)
+  checkerror("overflow", pack, "I4", 1e300)
+end
+
 return "OK"

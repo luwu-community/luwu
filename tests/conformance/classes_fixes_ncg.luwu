@@ -237,4 +237,28 @@ do
     assert(w.f44 == 44 and w.f257 == 257)
 end
 
+-- class.isinstance on a value that isn't an object skips the class comparison. The table built between the two checks
+-- spills the class pointer, and the second check must restore it on both paths: the member read after it uses the
+-- same pointer.
+class InstanceProbe
+    public function hello(self)
+        return 1
+    end
+end
+
+do
+    local function check(a, b, C)
+        local first = class.isinstance(a, C)
+        local t = {}
+        local second = class.isinstance(b, C)
+        return C.hello, t, first, second
+    end
+
+    for _ = 1, 3 do
+        local hello, t, first, second = check(InstanceProbe(), 12345, InstanceProbe)
+        assert(hello == InstanceProbe.hello and type(t) == "table")
+        assert(first == true and second == false)
+    end
+end
+
 return 'OK'

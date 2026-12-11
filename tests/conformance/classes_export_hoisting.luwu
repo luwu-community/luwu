@@ -46,4 +46,20 @@ assert(typeof(result) == "object", `expected typeof(result) == "object", got {ty
 
 print("ok: exported class referenced by another class in the same module is not nil")
 
+-- An exported class whose constant index is past LOADK's 16-bit range is loaded with LOADKX. The chunk names
+-- table.freeze first so the export table's freeze gets low constant ids.
+local lines = { "local _ = table.freeze", "local t = {}" }
+for i = 1, 33000 do
+    table.insert(lines, `t.k{i} = true`)
+end
+table.insert(lines, "export class FarCat")
+table.insert(lines, "    name: string = \"Taz\"")
+table.insert(lines, "end")
+table.insert(lines, "farTestResult = FarCat")
+local far = loadstring(table.concat(lines, "\n"))
+assert(far, "failed to compile the far constant chunk")
+far()
+assert(typeof(farTestResult) == "class", `expected the far exported class, got {typeof(farTestResult)}`)
+assert(farTestResult().name == "Taz")
+
 return 'OK'

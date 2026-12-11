@@ -810,14 +810,16 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         Label fresh; // used when guard aborts execution or jumps to a VM exit
         Label& fail = getTargetLabel(OP_C(inst), index, fresh);
 
-        // guard against divide by zero
+        // Luwu: every register is allocated before the first branch. An eviction after it would happen on the
+        // nonzero-divisor path alone, while the allocator counts it on both.
         RegisterA64 regB = tempInt64(OP_B(inst));
-        build.cbz(regB, fail);
-
-        // guard against if a is -2^63 and b is -1
         RegisterA64 regA = tempInt64(OP_A(inst));
         RegisterA64 tempRotate = regs.allocTemp(KindA64::x);
 
+        // guard against divide by zero
+        build.cbz(regB, fail);
+
+        // guard against if a is -2^63 and b is -1
         // bit trick, if we are integer.minsigned (0x8000000000000000), then if we rotate by 63, we will get 1
         build.ror(tempRotate, regA, 63);
 
@@ -1400,20 +1402,24 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         {
             Label notBool, exit;
 
-            build.cmp(regOp(OP_A(inst)), uint16_t(LUA_TBOOLEAN));
+            // Luwu: the temp and both operands are loaded before the first branch. An eviction or a restore after it
+            // would happen on one path alone, while the allocator counts it on both.
+            RegisterA64 tag = regOp(OP_A(inst));
+            RegisterA64 value = OP_B(inst).kind == IrOpKind::Constant ? noreg : regOp(OP_B(inst));
+            RegisterA64 temp = regs.allocTemp(KindA64::w);
+
+            build.cmp(tag, uint16_t(LUA_TBOOLEAN));
             build.b(ConditionA64::NotEqual, notBool);
 
             if (OP_B(inst).kind == IrOpKind::Constant)
                 build.mov(inst.regA64, intOp(OP_B(inst)) == 0 ? 1 : 0);
             else
-                build.eor(inst.regA64, regOp(OP_B(inst)), 1); // boolean => invert value
+                build.eor(inst.regA64, value, 1); // boolean => invert value
 
             build.b(exit);
 
             // not boolean => result is true iff tag was nil or symnone (the other falsy tags; see l_isfalse)
             build.setLabel(notBool);
-            RegisterA64 tag = regOp(OP_A(inst));
-            RegisterA64 temp = regs.allocTemp(KindA64::w);
             build.cmp(tag, uint16_t(LUA_TNIL));
             build.cset(temp, ConditionA64::Equal);
             build.cmp(tag, uint16_t(LUA_TSYMNONE));
@@ -1941,6 +1947,10 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         // reserved before the tag branch, which skips to `done` on the main line
         RegisterA64 temp = regs.allocTemp(KindA64::x);
+        // Every operand is loaded before the tag branch too. A spilled one restored after it would be restored on the
+        // object path alone, while the allocator counts it as restored on both, so later uses would read a stale register.
+        RegisterA64 value = regOp(OP_B(inst));
+        RegisterA64 classdef = regOp(OP_C(inst));
         Label done;
 
         if (!knownTag)
@@ -1949,8 +1959,8 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             build.b(ConditionA64::NotEqual, done);
         }
 
-        build.ldr(temp, mem(regOp(OP_B(inst)), offsetof(LuauObject, lclass)));
-        build.cmp(temp, regOp(OP_C(inst)));
+        build.ldr(temp, mem(value, offsetof(LuauObject, lclass)));
+        build.cmp(temp, classdef);
         build.cset(inst.regA64, ConditionA64::Equal);
 
         build.setLabel(done);
@@ -2115,6 +2125,18 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         inst.regA64 = regs.allocReg(KindA64::w, index);
         RegisterA64 temp = tempDouble(OP_A(inst));
         build.fcvtzs(inst.regA64, temp);
+
+        // Luwu: NaN and values from 2^31 up convert to INT_MIN, as x64's cvttsd2si and the VM's luai_num2int give them.
+        // fcvtzs gives 0 for NaN and INT_MAX above the range, so a NaN buffer offset read offset 0 instead of failing its
+        // bounds check. Values below the range already saturate to INT_MIN.
+        RegisterA64 limitBits = regs.allocTemp(KindA64::x);
+        RegisterA64 limit = regs.allocTemp(KindA64::d);
+        RegisterA64 outOfRange = regs.allocTemp(KindA64::w);
+        build.movz(limitBits, 0x41e0, 48); // 2^31
+        build.fmov(limit, limitBits);
+        build.movz(outOfRange, 0x8000, 16); // INT_MIN
+        build.fcmp(temp, limit);
+        build.csel(inst.regA64, inst.regA64, outOfRange, ConditionA64::Minus); // ordered and below 2^31
         break;
     }
     case IrCmd::NUM_TO_INT64:
@@ -2130,6 +2152,16 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 temp = tempDouble(OP_A(inst));
         // note: we don't use fcvtzu for consistency with C++ code
         build.fcvtzs(castReg(KindA64::x, inst.regA64), temp);
+
+        // Luwu: values from 2^63 up convert to 0, as x64's cvttsd2si and the VM's luai_num2unsigned give them. fcvtzs
+        // saturates them to INT64_MAX, so buffer.writeu32 wrote 0xffffffff for 2^70. NaN already gives 0, and values
+        // below -2^63 saturate to INT64_MIN, whose low 32 bits are 0.
+        RegisterA64 limitBits = regs.allocTemp(KindA64::x);
+        RegisterA64 limit = regs.allocTemp(KindA64::d);
+        build.movz(limitBits, 0x43e0, 48); // 2^63
+        build.fmov(limit, limitBits);
+        build.fcmp(temp, limit);
+        build.csel(inst.regA64, inst.regA64, wzr, ConditionA64::Minus); // ordered and below 2^63
         break;
     }
     case IrCmd::FLOAT_TO_NUM:
@@ -2521,11 +2553,19 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
 
         Label skip;
 
+        // Luwu: the value is loaded before the first branch. Restored after the tag test, it would be restored on the
+        // boolean path alone, while the allocator counts it as restored on both.
+        RegisterA64 value = OP_B(inst).kind == IrOpKind::Constant ? noreg : regOp(OP_B(inst));
+
         if (OP_A(inst).kind != IrOpKind::Constant)
         {
             // fail to fallback on 'nil' (falsy)
             CODEGEN_ASSERT(LUA_TNIL == 0);
             build.cbz(regOp(OP_A(inst)), target);
+
+            // Luwu: `none` is falsy (l_isfalse)
+            build.cmp(regOp(OP_A(inst)), uint16_t(LUA_TSYMNONE));
+            build.b(ConditionA64::Equal, target);
 
             // skip value test if it's not a boolean (truthy)
             build.cmp(regOp(OP_A(inst)), uint16_t(LUA_TBOOLEAN));
@@ -2535,7 +2575,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         // fail to fallback on 'false' boolean value (falsy)
         if (OP_B(inst).kind != IrOpKind::Constant)
         {
-            build.cbz(regOp(OP_B(inst)), target);
+            build.cbz(value, target);
         }
         else
         {
