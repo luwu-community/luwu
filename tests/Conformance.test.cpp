@@ -7,6 +7,8 @@
 #include "lstate.h"
 #include "lclass.h"
 #include "lgc.h"
+#include "ldo.h"
+#include "ldebug.h"
 #include "lualib.h"
 #include "luacode.h"
 #include "luacodegen.h"
@@ -3273,6 +3275,46 @@ TEST_CASE("ApiStack")
 
         REQUIRE(lua_checkstack(L, LUAI_MAXCSTACK * 2) == 0);
     }
+}
+
+// Luwu structured runtime errors: a protected call that discards its error, like the GC's resizes and lua_checkstack,
+// leaves an error that coroutine.wrap or `try` still has to catch recorded
+TEST_CASE("ErrorRecordSurvivesDiscardedOutOfMemory")
+{
+    StateRef globalState(lua_newstate(blockableRealloc, nullptr), lua_close);
+    lua_State* L = globalState.get();
+
+    // caught the way coroutine.wrap catches it, so the record stays and its sentinel is on top
+    auto raiseRecorded = [](lua_State* L)
+    {
+        Pfunc raise = [](lua_State* L, void*)
+        {
+            luaG_runerror(L, "recorded");
+        };
+        REQUIRE(luaD_rawrunprotectedrecorded(L, raise, nullptr) == LUA_ERRRUN);
+        REQUIRE(luaG_iserrorrecord(L, L->top - 1));
+    };
+
+    raiseRecorded(L);
+    blockableReallocAllowed = false;
+    CHECK(lua_checkstack(L, 5000) == 0);
+    blockableReallocAllowed = true;
+    CHECK(luaG_iserrorrecord(L, L->top - 1));
+
+    // a call that grew the stack and returned leaves a stack the GC shrinks, which fails
+    lua_settop(L, 0);
+    lua_CFunction grow = [](lua_State* L)
+    {
+        REQUIRE(lua_checkstack(L, 1000) == 1);
+        return 0;
+    };
+    lua_pushcfunction(L, grow, "grow");
+    lua_call(L, 0, 0);
+    raiseRecorded(L);
+    blockableReallocAllowed = false;
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    blockableReallocAllowed = true;
+    CHECK(luaG_iserrorrecord(L, L->top - 1));
 }
 
 // Luwu Classes (rfcs/classes): an index past the top has no value for luaL_tolstring's private `__tostring` check

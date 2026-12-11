@@ -587,7 +587,8 @@ static void shrinkstackprotected(lua_State* L)
     } ctx = {};
 
     // the resize call can fail on exception, in which case we will continue with original size
-    int status = luaD_rawrunprotected(L, &CallContext::run, &ctx);
+    // Luwu structured runtime errors: a discarded error mustn't end an error that's still recorded
+    int status = luaD_rawrunprotectedrecorded(L, &CallContext::run, &ctx);
     LUAU_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
 }
 
@@ -738,7 +739,8 @@ static void tableresizeprotected(lua_State* L, LuaTable* t, int nhsize)
     } ctx = {t, nhsize};
 
     // the resize call can fail on exception, in which case we will continue with original size
-    int status = luaD_rawrunprotected(L, &CallContext::run, &ctx);
+    // Luwu structured runtime errors: a discarded error mustn't end an error that's still recorded
+    int status = luaD_rawrunprotectedrecorded(L, &CallContext::run, &ctx);
     LUAU_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
 }
 
@@ -860,7 +862,8 @@ static void stringresizeprotected(lua_State* L, int newsize)
     } ctx = {newsize};
 
     // the resize call can fail on exception, in which case we will continue with original size
-    int status = luaD_rawrunprotected(L, &CallContext::run, &ctx);
+    // Luwu structured runtime errors: a discarded error mustn't end an error that's still recorded
+    int status = luaD_rawrunprotectedrecorded(L, &CallContext::run, &ctx);
     LUAU_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
 }
 

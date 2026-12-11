@@ -193,7 +193,8 @@ int lua_checkstack(lua_State* L, int size)
             } ctx = {size};
 
             // there could be no memory to extend the stack
-            if (luaD_rawrunprotected(L, &CallContext::run, &ctx) != LUA_OK)
+            // Luwu structured runtime errors: a discarded error mustn't end an error that's still recorded
+            if (luaD_rawrunprotectedrecorded(L, &CallContext::run, &ctx) != LUA_OK)
                 return 0;
         }
         else
