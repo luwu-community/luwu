@@ -623,6 +623,12 @@ struct TableMutationTracker : AstVisitor
                 markEscaped(ifElse->trueExpr); // recurse through true branch
                 expr = ifElse->falseExpr;      // continue loop with false branch
             }
+            // Luwu ok operators: `a ? b` gives either side
+            else if (AstExprOkCoalesce* coalesce = expr->as<AstExprOkCoalesce>())
+            {
+                markEscaped(coalesce->left);
+                expr = coalesce->right;
+            }
             else if (AstExprBinary* bin = expr->as<AstExprBinary>())
             {
                 if (bin->op == AstExprBinary::And || bin->op == AstExprBinary::Or)
