@@ -2164,6 +2164,16 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         RegisterA64 temp = tempDouble(OP_A(inst));
         // note: we don't use fcvtzu for consistency with C++ code
         build.fcvtzs(castReg(KindA64::x, inst.regA64), temp);
+
+        // Luwu: values from 2^63 up convert to 0, as x64's cvttsd2si and the VM's luai_num2unsigned give them. fcvtzs
+        // saturates them to INT64_MAX, so buffer.writeu32 wrote 0xffffffff for 2^70. NaN already gives 0, and values
+        // below -2^63 saturate to INT64_MIN, whose low 32 bits are 0.
+        RegisterA64 limitBits = regs.allocTemp(KindA64::x);
+        RegisterA64 limit = regs.allocTemp(KindA64::d);
+        build.movz(limitBits, 0x43e0, 48); // 2^63
+        build.fmov(limit, limitBits);
+        build.fcmp(temp, limit);
+        build.csel(inst.regA64, inst.regA64, wzr, ConditionA64::Minus); // ordered and below 2^63
         break;
     }
     case IrCmd::FLOAT_TO_NUM:
