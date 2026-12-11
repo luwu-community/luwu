@@ -386,6 +386,17 @@ int32_t BytecodeBuilder::addConstantIntegerHeap(StringRef value, uint8_t mode)
     return addConstant(k, c);
 }
 
+int32_t BytecodeBuilder::addConstantSymbol(StringRef name)
+{
+    Constant c = {Constant::Type_Symbol};
+    c.valueString = addStringTableEntry(name);
+
+    ConstantKey k = {Constant::Type_Symbol};
+    k.value = ++symbolDeclarations;
+
+    return addConstant(k, c);
+}
+
 int32_t BytecodeBuilder::addConstantVectorf(float x, float y, float z, float w)
 {
     Constant c = {Constant::Type_Vectorf};
@@ -1085,6 +1096,10 @@ void BytecodeBuilder::writeFunction(std::string& ss, uint32_t id, uint8_t flags,
             writeClassShape(ss, classShapes[c.valueClassShape]);
             break;
 
+        case Constant::Type_Symbol:
+            writeByte(ss, LBC_CONSTANT_SYMBOL);
+            writeVarInt(ss, c.valueString);
+            break;
 
         default:
             LUAU_ASSERT(!"Unsupported constant type");
@@ -1197,6 +1212,8 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_IMPLEMENTS;
     if (!cs.expectTargets.empty())
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
+    if (cs.isSymbol)
+        shapeFlags |= LBC_CLASSSHAPE_SYMBOL;
     writeVarInt(ss, shapeFlags);
     // Each member's name and flags byte are written together (properties first, then methods,
     // matching offset order) so the reader can fill in offsetToMember/memberFlags in one pass.
@@ -2182,7 +2199,7 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_NEWOBJECT:
-            LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_APPLY);
+            LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_SYMBOL);
             // with a user __init the instruction lays out `__init`, `self` and the arguments above A;
             // the other forms use one register per argument or per field
             VREG(LUAU_INSN_A(insn) + (LUAU_INSN_C(insn) == LBC_NEWOBJECT_INIT ? 2 : 0) + insns[i + 1]);
@@ -2438,6 +2455,12 @@ void BytecodeBuilder::dumpConstant(std::string& result, int k, bool detailed) co
     {
         const StringRef& str = debugStrings[data.valueString - 1];
         formatAppend(result, "%.*sint", int(str.length), str.data);
+        break;
+    }
+    case Constant::Type_Symbol:
+    {
+        const StringRef& name = debugStrings[data.valueString - 1];
+        formatAppend(result, "symbol %.*s", int(name.length), name.data);
         break;
     }
     case Constant::Type_Vectorf:
@@ -3109,10 +3132,13 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         const char* form = "";
         if (LUAU_INSN_C(insn) == LBC_SELFCLASS_CLASSMETHOD)
             form = " CLASS";
-        else if (LUAU_INSN_C(insn) != 0)
+        else if (LUAU_INSN_C(insn) & 1)
             form = " SELF";
 
-        formatAppend(result, "]%s\n", form);
+        // Luwu Symbols (rfcs/symbols.md): a symbol class's check is marked SYMBOL
+        const char* symbol = (LUAU_INSN_C(insn) & LBC_SELFCLASS_SYMBOL) ? " SYMBOL" : "";
+
+        formatAppend(result, "]%s%s\n", form, symbol);
         break;
     }
 
@@ -3152,8 +3178,8 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_NEWOBJECT:
     {
-        static const char* const kForms[] = {"", " INIT", " FIELDS", " ALLOC", " APPLY"};
-        LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_APPLY);
+        static const char* const kForms[] = {"", " INIT", " FIELDS", " ALLOC", " APPLY", " SYMBOL"};
+        LUAU_ASSERT(LUAU_INSN_C(insn) <= LBC_NEWOBJECT_SYMBOL);
         formatAppend(result, "NEWOBJECT R%d R%d %d%s\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), *code++, kForms[LUAU_INSN_C(insn)]);
         break;
     }
