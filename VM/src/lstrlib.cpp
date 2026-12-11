@@ -1345,15 +1345,12 @@ static int str_split(lua_State* L)
         // exception.
         if (memcmp(iter, needle, needleLen) == 0)
         {
-            if (limited && numMatches + 1 == maxPieces)
+            if (limited && spans.count + 1 == maxPieces)
             {
                 stoppedEarly = true;
                 break;
             }
 
-            lua_pushinteger(L, ++numMatches);
-            lua_pushlstring(L, spanStart, iter - spanStart);
-            lua_settable(L, -3);
             addsplitspan(L, spans, spanStart, iter - spanStart);
 
             spanStart = iter + needleLen;
@@ -1363,12 +1360,6 @@ static int str_split(lua_State* L)
     }
 
     if (needleLen > 0 || stoppedEarly)
-    {
-        lua_pushinteger(L, ++numMatches);
-        lua_pushlstring(L, spanStart, end - spanStart);
-        lua_settable(L, -3);
-    }
-    if (needleLen > 0)
         addsplitspan(L, spans, spanStart, end - spanStart);
 
     lua_createstringarray(L, spans.starts, spans.lens, spans.count);
