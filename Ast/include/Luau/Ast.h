@@ -11,6 +11,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <string.h>
@@ -1586,6 +1587,15 @@ uint8_t classPlacementBits(const AstClassMethod& method);
 // and it isn't scoped to a trait or a class's value of a trait's scoped field
 bool isObjectField(const AstClassProperty& prop);
 
+// Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `self` first, as a method does
+bool hasSelfParameter(const AstExprFunction& fn);
+// Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `Self` first, as a class method does
+bool hasClassParameter(const AstExprFunction& fn);
+
+// Luwu Traits (rfcs/classes/traits.md): whether only the class or trait value reads a member, by the placement written on
+// it: `static`, `own`, or a pattern with `own` or `classes` and no `objects`. Such a member may share an object field's name.
+bool isClassOnlyPlacement(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern);
+
 // Luwu Traits (rfcs/classes/traits.md): whether a metamethod is the class or trait value's own rather than its objects':
 // `function __tostring(Self)` (or `static function __tostring(Self)`) in a class, `own function __tostring(trait)`
 // in a trait. ClassMemberName::onValues says which names can be.
@@ -1734,6 +1744,47 @@ public:
 
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the name as written after `class`, `Node` for `List.Node`
     const char* declaredName() const;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): a class's or trait's members by name, from one pass over its body, for the checks
+// that ask what it declares. A qualified member (`function Json.name`) gives another trait's member a value and isn't in
+// the index.
+class AstClassMemberIndex
+{
+public:
+    struct Entry
+    {
+        // the first member with the name
+        const AstClassMember* member = nullptr;
+        // the first member with the name that isn't an expectation
+        const AstClassMember* provided = nullptr;
+        // whether an object field (isObjectField) has the name. Such a field restates the primary constructor parameter.
+        bool objectField = false;
+        // whether a field with the name has a default value
+        bool fieldHasDefault = false;
+        // the index of the primary constructor parameter with the name
+        std::optional<size_t> parameter;
+    };
+
+    explicit AstClassMemberIndex(const AstStatClass& cls);
+
+    const Entry* find(std::string_view name) const;
+    // Where the class declares `name`: its member, the primary constructor for `__init`, or the primary constructor
+    // parameter of that name
+    std::optional<Location> location(std::string_view name) const;
+    // Where the class declares a member `name` it provides rather than expects
+    std::optional<Location> providedLocation(std::string_view name) const;
+
+    // a method named `__init`, an expected one included, or a primary constructor
+    bool hasConstructor = false;
+    // a `__create` that isn't an expectation
+    bool definesCreate = false;
+    // an expected `__init`
+    bool expectsInit = false;
+
+private:
+    const AstClassPrimaryConstructor* primaryConstructor;
+    std::unordered_map<std::string_view, Entry> entries;
 };
 
 // Luwu Declare Statements (rfcs/declare-statements.md): `[export] declare class`, a class that exists at runtime but

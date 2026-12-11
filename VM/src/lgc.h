@@ -131,6 +131,34 @@
         o->memcat = L->activememcat; \
     }
 
+// Keeps every collection from running while it lives, including the ones lua_gc starts. Objects under construction that
+// only C++ locals point to stay alive.
+struct ScopedDisableGC
+{
+public:
+    explicit ScopedDisableGC(global_State* global) noexcept
+        : global{global}
+        , originalGcDisabled{global->gcdisabled}
+    {
+        global->gcdisabled = 1;
+    }
+
+    ScopedDisableGC(const ScopedDisableGC&) = delete;
+    ScopedDisableGC(ScopedDisableGC&&) = delete;
+
+    ScopedDisableGC& operator=(const ScopedDisableGC&) = delete;
+    ScopedDisableGC& operator=(ScopedDisableGC&&) = delete;
+
+    ~ScopedDisableGC() noexcept
+    {
+        global->gcdisabled = originalGcDisabled;
+    }
+
+private:
+    global_State* global = nullptr;
+    uint8_t originalGcDisabled = 0;
+};
+
 LUAI_FUNC void luaC_freeall(lua_State* L);
 LUAI_FUNC size_t luaC_step(lua_State* L, bool assist);
 LUAI_FUNC void luaC_fullgc(lua_State* L);

@@ -2568,7 +2568,7 @@ static TypeFunctionReductionResult<TypeId> objectTypeHelper(TypeId targetTy, Not
         return {*objectType, Reduction::MaybeOk, {}, {}};
 
     // An object type (linked back to its class or trait with `Klass`) is already what `object<...>` gives
-    if (const ExternType* etv = get<ExternType>(targetTy); etv && etv->relation && etv->relation->get_if<Klass>())
+    if (declaringValueOf(targetTy))
         return {targetTy, Reduction::MaybeOk, {}, {}};
 
     if (auto ut = get<UnionType>(targetTy))
@@ -2647,24 +2647,8 @@ static TypeFunctionReductionResult<TypeId> classValueHelper(TypeId targetTy, Not
     if (isPending(targetTy, ctx->solver))
         return {std::nullopt, Reduction::MaybeOk, {targetTy}, {}};
 
-    // An uninhabited object type was produced by no class, so `class<never>` is vacuously never.
-    if (is<NeverType>(targetTy))
-        return {ctx->builtins->neverType, Reduction::MaybeOk, {}, {}};
-
-    // `object` is the top of the object lattice, so the class that produced such a value could be
-    // any class at all -- which is exactly `class`, the top of the class lattice.
-    if (targetTy == ctx->builtins->objectType)
-        return {ctx->builtins->classType, Reduction::MaybeOk, {}, {}};
-
-    // Luwu Traits (rfcs/classes/traits.md): an object known only by a trait was made by some class implementing it
-    if (auto obj = get<ExternType>(targetTy); obj && obj->traitInfo && obj->traitInfo->implementorClass)
-        return {*obj->traitInfo->implementorClass, Reduction::MaybeOk, {}, {}};
-
-    if (auto obj = get<ExternType>(targetTy); obj && obj->root == ctx->builtins->objectType && obj->relation)
-    {
-        if (auto klass = obj->relation->get_if<Klass>())
-            return {klass->ty, Reduction::MaybeOk, {}, {}};
-    }
+    if (std::optional<TypeId> classValue = classValueOfObjectType(ctx->builtins, targetTy))
+        return {*classValue, Reduction::MaybeOk, {}, {}};
 
     if (auto ut = get<UnionType>(targetTy))
     {

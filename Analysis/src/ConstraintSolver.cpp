@@ -4005,6 +4005,14 @@ bool ConstraintSolver::tryDispatchIterableTable(TypeId iteratorTy, const Iterabl
     else if (auto iteratorMetatable = get<MetatableType>(iteratorTy))
     {
         // If the metatable does not contain a `__iter` metamethod, then we iterate over the table part of the metatable.
+        // Upstream 0.749 (LuauIterableMetatableSelfReference): a degenerate metatable whose table is the type itself
+        // (`x = setmetatable(x, {})` with `x` unknown) would recurse until the stack overflows.
+        if (follow(iteratorMetatable->table) == iteratorTy)
+        {
+            unpack(builtinTypes->errorType);
+            return true;
+        }
+
         return tryDispatchIterableTable(iteratorMetatable->table, c, constraint, force);
     }
     else if (auto primitiveTy = get<PrimitiveType>(iteratorTy); primitiveTy && primitiveTy->type == PrimitiveType::Type::Table)
