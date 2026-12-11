@@ -10,7 +10,6 @@
 #include <utility>
 #include <vector>
 
-LUAU_DYNAMIC_FASTFLAG(LuauSelfIsSelfAndAlwaysSelf)
 LUAU_FASTFLAG(LuauCyclicRequireShortCircuit)
 
 // Luwu: the boolean flag `name`, or nullptr when the build has none
@@ -51,8 +50,7 @@ TEST_SUITE_BEGIN("FlagPresets");
 // every library that defines one.
 TEST_CASE("PresetsNameRealFlags")
 {
-    // Nothing else in this binary uses Require's preset flags, and an object file nothing uses isn't linked
-    CHECK(findBoolFlag("LuauSelfIsSelfAndAlwaysSelf") == &DFFlag::LuauSelfIsSelfAndAlwaysSelf);
+    // Nothing else in this binary uses Require's only preset flag, and an object file nothing uses isn't linked
     CHECK(findBoolFlag("LuauCyclicRequireShortCircuit") == &FFlag::LuauCyclicRequireShortCircuit);
 
     size_t count = 0;

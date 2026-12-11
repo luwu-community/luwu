@@ -14,9 +14,7 @@ LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuauAssertOnForcedConstraint)
 LUAU_FASTFLAG(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
 LUAU_FASTFLAG(LuauIndexingIntoErrorGivesError);
-LUAU_FASTFLAG(LuauAvoidTrivialPhis)
 LUAU_FASTFLAG(LuauTruthyFalsy)
-LUAU_FASTFLAG(LuauAllowIntersectionOfOneTableWithExtern)
 
 using namespace Luau;
 
@@ -1762,19 +1760,7 @@ TEST_CASE_FIXTURE(RefinementExternTypeFixture, "isa_type_refinement_must_be_know
 
     if (!FFlag::DebugLuauForceOldSolver)
     {
-        // Luwu: without LuauAllowIntersectionOfOneTableWithExtern, inference makes `x` `never` where `x:IsA` reads it,
-        // which looks like a type checker bug (UnreachableCodeUse, PossibleTypeBug). Upstream reports nothing.
-        if (FFlag::LuauAllowIntersectionOfOneTableWithExtern)
-        {
-            LUAU_REQUIRE_NO_ERRORS(result);
-        }
-        else
-        {
-            LUAU_REQUIRE_ERROR_COUNT(1, result);
-            const UnreachableCodeUse* unreachable = get<UnreachableCodeUse>(result.errors[0]);
-            REQUIRE(unreachable);
-            CHECK_EQ(UnreachableCodeUse::Reason::PossibleTypeBug, unreachable->reason);
-        }
+        LUAU_REQUIRE_NO_ERRORS(result);
 
         CHECK_EQ("t1 where t1 = Instance & { read IsA: (t1, string) -> (unknown, ...unknown) }", toString(requireTypeAtPosition({3, 28})));
         CHECK_EQ("t1 where t1 = Instance & { read IsA: (t1, string) -> (unknown, ...unknown) }", toString(requireTypeAtPosition({5, 28})));
@@ -3378,8 +3364,6 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "indexing_into_error_gives_error")
 
 TEST_CASE_FIXTURE(Fixture, "cli_181894_refinement_cancelled_by_for_loop")
 {
-    ScopedFastFlag _{FFlag::LuauAvoidTrivialPhis, true};
-
     LUAU_REQUIRE_NO_ERRORS(check(R"(
         --!strict
         type LightingChanger = { [string]: number, Instances: LightingChanger }
@@ -3488,6 +3472,34 @@ TEST_CASE_FIXTURE(Fixture, "singleton_refinements_list_each_value_once")
 
     CHECK_EQ("\"NaN\"", toString(requireTypeAtPosition({3, 26})));
     CHECK_EQ("\"NaN\" | \"x\"", toString(requireTypeAtPosition({6, 26})));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "refine_not_nil_waits_for_blocked_target")
+{
+    DOES_NOT_PASS_OLD_SOLVER_GUARD();
+
+    ScopedFastFlag sff{FFlag::DebugLuauAssertOnForcedConstraint, true};
+
+    CheckResult result = check(R"(
+        local M = {}
+        function M.id<T>(v: T): T
+            return v
+        end
+
+        local s = M.id({} :: { a: string?, b: string? })
+        local w = if true then s.a else nil
+        local u = if true then s.a or s.b else nil
+        if w ~= nil then
+            local x = w
+        end
+        if u ~= nil then
+            local y = u
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("string", toString(requireTypeAtPosition({10, 22})));
+    CHECK_EQ("string", toString(requireTypeAtPosition({13, 22})));
 }
 
 TEST_SUITE_END();
