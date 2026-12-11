@@ -407,6 +407,7 @@ private:
         TypeId refined,
         const RefinementPartition& partition
     );
+    TypeId intersectPropertyTests(const ScopePtr& scope, Location location, const Scope::PropertyTest& last);
 
     LUAU_NOINLINE void prototypeTypeDefinitions(const ScopePtr& scope, AstStatBlock* block);
     // Luwu Traits (rfcs/classes/traits.md): links and implements traits, calling back here for the parts that add constraints

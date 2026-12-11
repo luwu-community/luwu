@@ -17,7 +17,6 @@
 using namespace Luau;
 using namespace Luau::Bytecode;
 
-LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 
@@ -190,7 +189,6 @@ TEST_SUITE_BEGIN("BytecodeInliner");
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "simple_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -235,7 +233,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "simple_inlining_undercall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -285,7 +282,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "simple_inlining_under_return")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -324,7 +320,6 @@ RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "namecall_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -387,7 +382,6 @@ RETURN R3 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "early_return_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -443,7 +437,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "multi_return_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -502,7 +495,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "var_return_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // If target contains vararg returns it cannot be inlined.
     REQUIRE(!compileAndInline(R"(
@@ -519,7 +511,6 @@ TEST_CASE_FIXTURE(BytecodeInlinerFixture, "var_return_inlining")
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_func_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -582,7 +573,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "mixed_vararg_func_inlining")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -631,7 +621,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "mixed_vararg_func_inlining_nil_factory")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -684,7 +673,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_func_vararg_multi_usage")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -743,7 +731,6 @@ RETURN R0 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "vararg_func_vararg_multi_usage_2")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -801,7 +788,6 @@ RETURN R0 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "loop_phis")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -869,7 +855,6 @@ RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "retain_target_on_block_split")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     /*
         Function 0 (inlinee):
@@ -928,7 +913,6 @@ L3: RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -966,7 +950,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_chained")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // Multiple arithmetic ops that should all fold
     std::string result = inlineAndPrint(
@@ -1005,7 +988,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_div_by_zero")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // Division by zero should fold to inf
     std::string result = inlineAndPrint(
@@ -1042,7 +1024,6 @@ RETURN R2 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_with_branch")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1082,7 +1063,6 @@ RETURN R1 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_with_branches")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1122,7 +1102,6 @@ RETURN R0 1
 
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_with_for_loop")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1169,7 +1148,6 @@ RETURN R1 1
 // tests JUMPIF(NOT)LT path in evaluateComparisonCondition
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_prunes_ordering_branch")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1207,7 +1185,6 @@ RETURN R0 1
 // JUMPIFEQ equality comparison folding
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_prunes_equality_branch")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1246,7 +1223,6 @@ RETURN R0 1
 // constant string argument compared against a string literal tests evaluateXeqkCondition
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_string_equality")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1285,7 +1261,6 @@ RETURN R0 1
 // the missing parameter is treated as a LOADNIL, which SCCP can fold to prune `return 1`
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "fold_constants_nil_argument")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
@@ -1324,7 +1299,6 @@ RETURN R0 1
 //  when the caller passes runtime values, no operand is constant, so the inlined ADD must survive unfolded
 TEST_CASE_FIXTURE(BytecodeInlinerFixture, "does_not_fold_runtime_arguments")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     std::string result = inlineAndPrint(
         R"(
