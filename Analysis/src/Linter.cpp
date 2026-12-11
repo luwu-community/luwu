@@ -1311,12 +1311,13 @@ private:
 
             // Luwu: a parameter's name is checked even when the body never reads it
             bool checksShadow = l.second.used || l.second.arg;
-            if (checksShadow)
-            {
-                if (!shadowsClass)
-                    reportUsedLocal(l.first, l.second);
-            }
-            else if (l.second.defined)
+            if (checksShadow && !shadowsClass)
+                reportUsedLocal(l.first, l.second);
+
+            if (l.second.used)
+                continue;
+
+            if (l.second.defined)
                 reportUnusedLocal(l.first, l.second);
             else if (reportsUnusedParameter(l.first, l.second))
                 // Luwu: `recurse(tab)` iterating an upvalue instead of `tab`: a name written and then not the one used

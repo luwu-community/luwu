@@ -686,7 +686,7 @@ local function foo(x: number, lo: number)
 end
 )"),
         R"(
-; function foo($arg0, $arg1) line 2
+; function foo(x, lo) line 2
 bb_0:
   CHECK_TAG R0, tnumber, exit(entry)
   CHECK_TAG R1, tnumber, exit(entry)
@@ -8503,8 +8503,6 @@ bb_linear_17:
 TEST_CASE_FIXTURE(LoweringFixture, "CollectionsMethodsRunInlineWithoutACall")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // Luwu collections: a `Vec` or `VecDeque` method on an untyped receiver runs inline in the object path
     // (translateStorageMethod). The table path stays as it is, and every slow path joins the one CALL.
@@ -8809,8 +8807,6 @@ bb_2:
 TEST_CASE_FIXTURE(LoweringFixture, "CollectionsFastMethodsRunWithoutACall")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // Luwu collections: a method with an interpreter fast method, like `OrderedMap:get`, runs it through INVOKE_FAST_METHOD
     // in the untyped receiver's object path. When there's none for the receiver, or it bails, the generic object path and
@@ -9899,8 +9895,8 @@ end
                    /* includeIrTypes */ true
                ),
         R"(
-; function foo($arg0) line 2
-; R0: vec2? [argument]
+; function foo(b) line 2
+; R0: vec2? [argument 'b']
 bb_0:
   %0 = LOAD_TAG R0
   JUMP_EQ_TAG %0, tnil, bb_2, bb_3
@@ -10029,8 +10025,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "TryRangeHandlerIsABlockOnlyTheVmEnters")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::DebugLuwuTryExpressions, true},
-        // the saved pcs below are for a CALL; CALLFB takes one more word
-        {FFlag::LuauEmitCallFeedback, false},
     };
 
     // The handler (bb_bytecode_1) has no uses but stays. Inside the range, savedpc names the call before it runs.
@@ -10056,9 +10050,9 @@ bb_bytecode_0:
   %2 = LOAD_TVALUE R1
   STORE_TVALUE R3, %2
   INTERRUPT 2u
-  SET_SAVEDPC 3u
-  CALL R2, 1i, 1i
   SET_SAVEDPC 4u
+  CALL R2, 1i, 1i
+  SET_SAVEDPC 5u
   STORE_TAG R3, tnil
   STORE_TAG R4, tnil
   STORE_TAG R5, tnil
@@ -10079,7 +10073,7 @@ bb_4:
   STORE_TAG R7, tsymnone
   JUMP bb_5
 bb_5:
-  INTERRUPT 6u
+  INTERRUPT 7u
   RETURN R7, 1i
 )"
     );

@@ -14732,7 +14732,7 @@ return foo(), cat:meow()
 
 TEST_CASE("NoinlineAttributeIsNotMarkedInlinable")
 {
-    ScopedFastFlag sffs[] = {{FFlag::LuwuNoinlineAttribute, true}, {FFlag::LuauEmitCallFeedback, true}};
+    ScopedFastFlag sff{FFlag::LuwuNoinlineAttribute, true};
 
     Luau::BytecodeBuilder bcb;
     Luau::CompileOptions options;
@@ -15896,7 +15896,6 @@ TEST_CASE("CollectionsBundleDestructuringCreatesNoObject")
         {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuDoExpr, true},
         {FFlag::DebugLuwuBundles, true},
-        {FFlag::LuauEmitCallFeedback, false},
     };
 
     CHECK_EQ(
@@ -15987,7 +15986,7 @@ GETGLOBAL R2 K0 ['bundle']
 GETTABLEKS R2 R2 K1 ['pack']
 MOVE R3 R0
 MOVE R4 R1
-CALL R2 2 1
+CALLFB R2 2 1 [0]
 GETPOSITIONAL R3 R2 0 [1]
 RETURN R3 1
 )"
