@@ -713,6 +713,35 @@ struct TableMutationTracker : AstVisitor
         return true;
     }
 
+    // Luwu Classes (rfcs/classes/classes.md): objects store their field defaults, and constructor defaults and trait
+    // arguments go to code that can store them, so each one aliases a table local it names
+    bool visit(AstStatClass* node) override
+    {
+        if (node->primaryConstructor)
+        {
+            for (AstExpr* argDefault : node->primaryConstructor->argsDefaults)
+            {
+                if (argDefault)
+                    markEscaped(argDefault);
+            }
+        }
+
+        for (const AstClassTraitRef& ref : node->implements)
+        {
+            for (AstExpr* arg : ref.args)
+                markEscaped(arg);
+        }
+
+        for (const AstClassMember& member : node->members)
+        {
+            const AstClassProperty* prop = Luau::get_if<AstClassProperty>(&member);
+            if (prop && prop->defaultValue)
+                markEscaped(prop->defaultValue);
+        }
+
+        return true;
+    }
+
     bool visit(AstStatFunction* node) override
     {
         // Adding a method on a table mutates it
