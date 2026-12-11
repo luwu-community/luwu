@@ -6796,4 +6796,34 @@ TEST_CASE("ClassesInterpreterMemberSlotCacheSkipsWideOffsets")
     CHECK(LUAU_INSN_C(*farCallInsn) == farCallHint);
 }
 
+static void pushZeroVector(lua_State* L)
+{
+#if LUA_VECTOR_SIZE == 4
+    lua_pushvector(L, 0.0f, 0.0f, 0.0f, 0.0f);
+#else
+    lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+#endif
+}
+
+TEST_CASE("SandboxFreezesVectorMetatable")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    pushZeroVector(L);
+
+    luaL_newmetatable(L, "Vector7");
+    lua_pushboolean(L, true);
+    lua_setfield(L, -2, "Supported");
+
+    lua_setmetatable(L, -2);
+
+    luaL_sandbox(L);
+
+    pushZeroVector(L);
+
+    CHECK(lua_getmetatable(L, -1));
+    CHECK(lua_getreadonly(L, -1));
+}
+
 TEST_SUITE_END();
