@@ -132,6 +132,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuClasses", FlagPreset::New},
     {"LuwuDeclareStatements", FlagPreset::New},
     {"LuwuDefaultArguments", FlagPreset::New},
+    {"LuwuDestructuring", FlagPreset::New},
     {"LuwuExternTypeGenericMethods", FlagPreset::New},
     {"LuwuGenericNominals", FlagPreset::New},
     {"LuwuInLuwuDocs", FlagPreset::New},
