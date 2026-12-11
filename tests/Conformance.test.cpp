@@ -10728,6 +10728,34 @@ return caller(obj, 10, 20)
         CHECK_EQ(lua_tonumber(L, -1), 130);
         lua_pop(L, 1);
 
+        // lua_debugtrace marks the frame a tail call replaced
+        lua_pushcfunction(
+            L,
+            [](lua_State* L)
+            {
+                lua_pushstring(L, lua_debugtrace(L));
+                return 1;
+            },
+            "debugtrace"
+        );
+        lua_setglobal(L, "debugtrace");
+
+        std::string trace = R"(
+local function leaf()
+    local trace = debugtrace()
+    return trace
+end
+local function middle(n)
+    if n == 0 then return leaf() end
+    return middle(n - 1)
+end
+local trace = middle(3)
+return trace
+)";
+        CHECK(runSource(trace, 1) == LUA_OK);
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "[C] function debugtrace\ntco_test:3 function leaf\n(...tail calls...)\ntco_test:11\n");
+        lua_pop(L, 1);
+
         // C function tail call & metamethod __call
         std::string cfunc = R"(
 local function tail_pcall(fn, arg)
