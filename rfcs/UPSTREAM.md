@@ -143,7 +143,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (35)
+## Backported from upstream (37)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -168,7 +168,9 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Exit sync restores arguments before overwriting their registers | 0.742 | `LuauCodegenExitSyncUpdate` | none | A VM exit's stores could overwrite the register a pending value was restored from, so the exit wrote the new value in place of the old one. The same change makes running out of registers fall back to the interpreter instead of emitting code with no register. |
 | Ints spilled to the stack are reloaded from the stack | 0.740 ([#2987](https://github.com/luau-lang/luau/pull/2987)) | `LuauCodegenX64IntSpillRestore` | none | An int spilled to a stack slot was reloaded by converting the double in its VM register, which may hold a different value by then. A buffer index reloaded that way after its range check could read or write out of bounds. |
 | Linear blocks never clone a call | 0.732 | `LuauCodegenLinearNoCall` | none | A call returns to the code after it in the block that holds it, never to a linear clone of that block. Values the clone kept as constants were never stored, so `local v = 71 return a + f(t.x, g(), v)` passed `nil` for `v` at `-O0` under native code. The do expression fuzzer found it. |
-| `CALLFB` is always two words | 0.742 | `LuauCallFeedback` (its instruction length part) | none | The interpreter and native code skipped `CALLFB`'s feedback slot only while the VM collected call feedback. Bytecode compiled with `LuauEmitCallFeedback` on and run with `LuauCallFeedback` off executed the slot as an instruction: an assertion or a crash in the interpreter, `SIGILL` or `SIGSEGV` in native code. Luwu keeps the flag only for the tests that set it. |
+| Call feedback always on | 0.742 (VM), 0.748 (compiler) | `LuauCallFeedback`, `LuauEmitCallFeedback` | none | The compiler emits `CALLFB` for every call the JIT inliner could inline, and the VM and native code always skip its feedback slot. With the compiler's flag on and the VM's off, the slot ran as an instruction: an assertion or a crash in the interpreter, `SIGILL` or `SIGSEGV` in native code. |
+| Feedback slots follow long jump expansion | 0.742 | `LuauCompileCallFbRemap` | none | A jump too long for its instruction gets a trampoline, which moves every instruction after it. Feedback slots kept the old positions, so the JIT inliner read whatever instruction moved there. |
+| Functions that call `require` aren't inlined | 0.746 | `LuauCompileRequireNoInline` | none | `require` resolves paths from the chunk of the function that calls it. Inlined into another chunk's function, it resolved them from the wrong chunk. |
 | Load forwarding checks the register link | 0.732 | `LuauCodegenOriginVerifyMatch` | none | Constant propagation reused an earlier load linked to another register, which read a value that had changed since. |
 | Builtin value checked with extra arguments | 0.733 | `LuauCodegenStoreTagCheck` | none | A buffer write builtin skipped the type check of its value when the call passed more arguments than it uses. |
 | `continue` closes locals declared before it | 0.737 | `LuauCompileContinueEagerClose` | none | A second `continue` moved the point locals are closed from, so it left open a captured local declared after the first `continue`. |

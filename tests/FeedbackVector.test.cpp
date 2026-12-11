@@ -14,8 +14,6 @@
 #include <cstdlib>
 
 LUAU_FASTINT(LuauInlineHitsThreshold)
-LUAU_FASTFLAG(LuauCallFeedback)
-LUAU_FASTFLAG(LuauEmitCallFeedback)
 
 using namespace Luau;
 
@@ -100,8 +98,6 @@ Proto* idInlinerWithAssert(lua_State* L, Closure* caller, Closure* target, uint3
 
 TEST_CASE_FIXTURE(FeedbackVectorFixture, "simple_call")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
     ScopedFastInt inlineThreshold{FInt::LuauInlineHitsThreshold, 2};
 
     compile(R"(
@@ -149,8 +145,6 @@ RETURN R0 1
 
 TEST_CASE_FIXTURE(FeedbackVectorFixture, "simple_call_sealed")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
     ScopedFastInt inlineThreshold{FInt::LuauInlineHitsThreshold, 2};
 
     compile(R"(
@@ -178,8 +172,6 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "simple_call_sealed")
 
 TEST_CASE_FIXTURE(FeedbackVectorFixture, "simple_call_sealed_on_inline")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
     ScopedFastInt inlineThreshold{FInt::LuauInlineHitsThreshold, 2};
 
     compile(R"(
@@ -204,8 +196,6 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "simple_call_sealed_on_inline")
 
 TEST_CASE_FIXTURE(FeedbackVectorFixture, "high_order_call")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
     ScopedFastInt inlineThreshold{FInt::LuauInlineHitsThreshold, 2};
 
     compile(R"(
@@ -253,8 +243,6 @@ RETURN R1 1
 
 TEST_CASE_FIXTURE(FeedbackVectorFixture, "polymorphic_call_sealed")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
     ScopedFastInt inlineThreshold{FInt::LuauInlineHitsThreshold, 2};
 
     compile(R"(
@@ -280,8 +268,6 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "polymorphic_call_sealed")
 
 TEST_CASE_FIXTURE(FeedbackVectorFixture, "c_call_sealed")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
     ScopedFastInt inlineThreshold{FInt::LuauInlineHitsThreshold, 2};
 
     compile(R"(
@@ -307,8 +293,6 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "c_call_sealed")
 
 TEST_CASE_FIXTURE(FeedbackVectorFixture, "metamethod_call_sealed")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
     ScopedFastInt inlineThreshold{FInt::LuauInlineHitsThreshold, 2};
 
     compile(R"(
@@ -339,8 +323,6 @@ TEST_CASE_FIXTURE(FeedbackVectorFixture, "metamethod_call_sealed")
 
 TEST_CASE_FIXTURE(FeedbackVectorFixture, "namecall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
     ScopedFastInt inlineThreshold{FInt::LuauInlineHitsThreshold, 2};
 
     compile(R"(
@@ -384,6 +366,46 @@ RETURN R1 1
     CHECK_EQ(fbslot.call_target.proto, g->funid);
     CHECK_EQ(fbslot.call_target.hits, 2);
     CHECK_EQ(data->called, true);
+}
+
+TEST_CASE_FIXTURE(FeedbackVectorFixture, "call_slot_after_long_jump")
+{
+    // A jump too long for its instruction gets a trampoline, which moves every instruction after it
+    std::string source = "local function g(x) return x + 1 end\nlocal function f(c, n)\n  if c then\n";
+
+    for (int i = 0; i < 40000; i++)
+        source += "    n = n + 1\n";
+
+    source += "  end\n  local r = g(n)\n  return r\nend\nreturn f(false, 1)\n";
+
+    compile(source);
+
+    Proto* top = load();
+    Proto* f = top->p[1];
+
+    REQUIRE_EQ(f->feedbackvecsize, 1);
+
+    FeedbackVectorSlot& fbslot = f->feedbackvec[0];
+    REQUIRE_EQ(fbslot.kind, FeedbackVectorSlotKind::CALL_TARGET);
+    REQUIRE(fbslot.call_target.pc < uint32_t(f->sizecode));
+    CHECK_EQ(LUAU_INSN_OP(f->code[fbslot.call_target.pc]), LOP_CALLFB);
+}
+
+TEST_CASE_FIXTURE(FeedbackVectorFixture, "require_call_blocks_inline")
+{
+    compile(R"(
+        local function withRequire() require("mod") return 1 end
+        local function noRequire() return 1 end
+        withRequire()
+        noRequire()
+    )");
+
+    Proto* top = load();
+    Proto* withRequire = top->p[0];
+    Proto* noRequire = top->p[1];
+
+    CHECK_EQ(withRequire->flags & LPF_INLINABLE, 0);
+    CHECK_NE(noRequire->flags & LPF_INLINABLE, 0);
 }
 
 TEST_SUITE_END();

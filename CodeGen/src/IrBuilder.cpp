@@ -12,7 +12,6 @@
 
 #include <string.h>
 
-LUAU_FASTFLAG(LuauCallFeedback)
 
 namespace Luau
 {

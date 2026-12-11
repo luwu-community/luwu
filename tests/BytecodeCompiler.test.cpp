@@ -16,7 +16,6 @@
 using namespace Luau;
 using namespace Luau::Bytecode;
 
-LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAG(LuwuClasses)
 
 namespace
@@ -386,7 +385,6 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "repeat_until_loop")
 
 TEST_CASE_FIXTURE(BytecodeCompilerFixture, "for_loop_and_backward_input")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     auto fn = buildBytecode(R"(
         function fn()
@@ -561,7 +559,6 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "nested_loops")
 
 TEST_CASE_FIXTURE(BytecodeCompilerFixture, "multi_call_fixed")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     auto fn = buildBytecode(R"(
         local function x()
@@ -614,7 +611,6 @@ TEST_CASE_FIXTURE(BytecodeCompilerFixture, "multi_call_fixed")
 
 TEST_CASE_FIXTURE(BytecodeCompilerFixture, "multi_call_variadic")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     auto fn = buildBytecode(R"(
         local function fn(n)

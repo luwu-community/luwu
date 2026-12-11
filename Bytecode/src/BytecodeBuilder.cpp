@@ -10,7 +10,6 @@
 
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuwuClasses)
-LUAU_FASTFLAG(LuauEmitCallFeedback)
 
 namespace Luau
 {
@@ -1512,6 +1511,9 @@ std::vector<uint32_t> BytecodeBuilder::expandJumps(bool& hasLongJumpError)
         typedLocal.startpc = remap[typedLocal.startpc];
     }
 
+    for (uint32_t& pc : fbSlots)
+        pc = remap[pc];
+
     // Luwu pretty bytecode dumps: a scope can start or end after the last instruction
     for (std::pair<uint32_t, uint32_t>& change : inlinedDumpScopeChanges)
         change.first = change.first < remap.size() ? remap[change.first] : uint32_t(insns.size());
@@ -2090,7 +2092,6 @@ void BytecodeBuilder::validateVariadic() const
 
         if (op == LOP_CALL || op == LOP_CALLFB)
         {
-            LUAU_ASSERT(FFlag::LuauEmitCallFeedback || op != LOP_CALLFB);
             // note: calls may end one variadic sequence and start a new one
 
             if (LUAU_INSN_B(insn) == 0)
