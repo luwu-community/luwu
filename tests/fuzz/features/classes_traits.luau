@@ -1,6 +1,8 @@
 --[=[
     Classes and traits (rfcs/classes): construction, field reads, methods, metamethods, a field written by a method,
-    and a trait's default methods reached through a class that implements it.
+    and a trait's default methods reached through a class that implements it. Also primary constructors with default
+    and private parameters, a custom `__init`, a class with more fields than an 8-bit operand holds, and objects that
+    loops and closures write after a garbage collection.
 
     The classes are declared once in the prelude. Every method wraps its arithmetic with `% 9973`, so the model computes
     the same values from the arguments it evaluated, in the order the code evaluates them.
@@ -54,7 +56,48 @@ end
 
 class FzSquare(public side: number) implements FzShape
 end
+
+class FzCellPadded
+    pad
+    value
+end
+
+class FzAcc(public total: number, private step: number = 3)
+    public function add(self, n)
+        self.total = (self.total + n * self.step) % 9973
+        return self
+    end
+end
+
+class FzInit
+    public a
+    public b
+    private hidden
+
+    public function __init(self, x, y)
+        self.a = x
+        self.b = (x + y) % 9973
+        self.hidden = y
+    end
+
+    public function get(self)
+        return (self.a * 3 + self.b + self.hidden) % 9973
+    end
+end
 ]====]
+
+--- How many fields `FzWide` has: past 255, so member indices don't fit an 8-bit operand.
+const WIDE_FIELDS = 300
+
+--- A POD class with `WIDE_FIELDS` fields named `f1` up.
+local function wide_class(): string
+    const lines = { "class FzWide" }
+    for i = 1, WIDE_FIELDS do
+        table.insert(lines, `    f{i}`)
+    end
+    table.insert(lines, "end")
+    return table.concat(lines, "\n") .. "\n"
+end
 
 local function point_sum(gen: Gen, depth: number): Expr
     const a = gen:expr(depth + 1)
@@ -123,11 +166,138 @@ local function implements_test(gen: Gen, depth: number): Expr
     end)
 end
 
+--- A primary constructor's default parameter, or one given, read through a private field in a method chain.
+local function acc_chain(gen: Gen, depth: number): Expr
+    const a = gen:expr(depth + 1)
+    const step = if gen.rng:int(1, 2) == 1 then nil else gen.rng:int(1, 5)
+    const b = gen:expr(depth + 1)
+    const c = gen:expr(depth + 1)
+    const constructed = if step then `FzAcc({a.code}, {step})` else `FzAcc({a.code})`
+    return core.expr_of(`{constructed}:add({b.code}):add({c.code}).total`, function(env)
+        const k = step or 3
+        local total = a.eval(env)
+        total = wrap(total + b.eval(env) * k)
+        return wrap(total + c.eval(env) * k)
+    end)
+end
+
+local function init_get(gen: Gen, depth: number): Expr
+    const a = gen:expr(depth + 1)
+    const b = gen:expr(depth + 1)
+    return core.expr_of(`FzInit({a.code}, {b.code}):get()`, function(env)
+        const x = a.eval(env)
+        const y = b.eval(env)
+        return wrap(x * 3 + wrap(x + y) + y)
+    end)
+end
+
+--- Fields past the 255th, set by the POD constructor and by an assignment, then read back.
+local function wide_fields(gen: Gen, depth: number): Expr
+    -- the values are built inside the closure, so nothing in them may leave it
+    local a: Expr
+    local b: Expr
+    local c: Expr
+    core.in_function(gen, function()
+        gen.returnable = false
+        a = gen:expr(depth + 1)
+        b = gen:expr(depth + 1)
+        c = gen:expr(depth + 1)
+    end)
+    const low = gen.rng:int(1, 200)
+    const high = gen.rng:int(256, WIDE_FIELDS)
+    const written = gen.rng:int(250, WIDE_FIELDS)
+    const object = gen:fresh("w")
+    const code = `(function()\n`
+        .. `    local {object} = FzWide \{ f{low} = {a.code}, f{high} = {b.code} }\n`
+        .. `    {object}.f{written} = {c.code}\n`
+        .. `    return ({object}.f{low} + {object}.f{high} * 3 + {object}.f{written} * 7) % 9973\n`
+        .. `end)()`
+    return core.expr_of(code, function(env)
+        const values = { [low] = a.eval(env) }
+        values[high] = b.eval(env)
+        values[written] = c.eval(env)
+        return wrap(values[low] + values[high] * 3 + values[written] * 7)
+    end)
+end
+
+--- An object a loop writes and a closure keeps, with a garbage collection between the closure's calls.
+local function mutated_object(gen: Gen, depth: number): Expr
+    local a: Expr
+    local b: Expr
+    local c: Expr
+    core.in_function(gen, function()
+        gen.returnable = false
+        a = gen:expr(depth + 1)
+        b = gen:expr(depth + 1)
+        c = gen:expr(depth + 1)
+    end)
+    const count = gen.rng:int(1, 3)
+    const object = gen:fresh("o")
+    const adder = gen:fresh("g")
+    const code = `(function()\n`
+        .. `    local {object} = FzAcc({a.code})\n`
+        .. `    for _ = 1, {count} do\n`
+        .. `        {object}.total = ({object}.total + 1) % 9973\n`
+        .. `    end\n`
+        .. `    local {adder} = function(n) return {object}:add(n).total end\n`
+        .. `    {adder}({b.code})\n`
+        .. `    GC(0)\n`
+        .. `    return {adder}({c.code})\n`
+        .. `end)()`
+    return core.expr_of(code, function(env)
+        local total = wrap(a.eval(env) + count)
+        total = wrap(total + b.eval(env) * 3)
+        return wrap(total + c.eval(env) * 3)
+    end)
+end
+
+--[=[
+    A loop whose local holds an `FzCell`, an `FzCellPadded` (whose `value` is at another offset) or a table, in turn,
+    and reads and writes `.value` through it. Native code that keeps the first iteration's class reads the wrong slot.
+]=]
+local function alternating_layouts(gen: Gen, depth: number): Expr
+    local a: Expr
+    core.in_function(gen, function()
+        gen.returnable = false
+        a = gen:expr(depth + 1)
+    end)
+    const order = { "FzCell \{ value = %s }", "FzCellPadded \{ pad = 1, value = %s }", "\{ value = %s }" }
+    const first = gen.rng:int(1, 3)
+    const iterations = gen.rng:int(2, 6)
+    const x = gen:fresh("lx")
+    const v = gen:fresh("lv")
+    const acc = gen:fresh("la")
+    const i = gen:fresh("li")
+    const function make(k: number): string
+        return string.format(order[(first + k - 1) % 3 + 1], x)
+    end
+    const lines = {
+        `(function()`,
+        `    local {x} = {a.code}`,
+        `    local {acc} = 0`,
+        `    for {i} = 1, {iterations} do`,
+        `        local {v} = if {i} % 3 == 1 then {make(0)} elseif {i} % 3 == 2 then {make(1)} else {make(2)}`,
+        `        {v}.value = ({v}.value + {i}) % 9973`,
+        `        {acc} = ({acc} + {v}.value) % 9973`,
+        `    end`,
+        `    return {acc}`,
+        `end)()`,
+    }
+    return core.expr_of(table.concat(lines, "\n"), function(env)
+        const n = a.eval(env)
+        local total = 0
+        for k = 1, iterations do
+            total = wrap(total + wrap(n + k))
+        end
+        return total
+    end)
+end
+
 return {
     name = "classes_traits",
     luwu = true,
     fflags = { "LuwuClasses", "LuwuTraits" },
-    prelude = PRELUDE,
+    prelude = PRELUDE .. wide_class(),
     expressions = {
         point_sum,
         point_add,
@@ -135,5 +305,11 @@ return {
         cell_chain,
         square_grown,
         implements_test,
+        acc_chain,
+        init_get,
+        wide_fields,
+        mutated_object,
+        alternating_layouts,
+        alternating_layouts,
     },
 }
