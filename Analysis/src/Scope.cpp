@@ -212,13 +212,8 @@ std::optional<TypeFun> Scope::lookupTraitRef(const AstClassTraitRef& ref) const
     if (!index)
         return std::nullopt;
 
-    std::optional<TypeFun> imported;
-    if (AstExprLocal* moduleLocal = index->expr->as<AstExprLocal>())
-        imported = lookupImportedType(moduleLocal->local->name.value, index->index.value);
-    else if (AstExprGlobal* moduleGlobal = index->expr->as<AstExprGlobal>())
-        imported = lookupImportedType(moduleGlobal->name.value, index->index.value);
-
-    if (imported)
+    std::optional<AstName> prefix = traitRefPrefix(ref);
+    if (std::optional<TypeFun> imported = prefix ? lookupImportedType(prefix->value, index->index.value) : std::nullopt)
         return imported;
 
     AstExpr* root = pathRoot(index);
@@ -229,6 +224,60 @@ std::optional<TypeFun> Scope::lookupTraitRef(const AstClassTraitRef& ref) const
         rootValue = lookup(global->name);
 
     return rootValue ? objectsThroughTables(*rootValue, index) : std::nullopt;
+}
+
+TypeId Scope::lookupTrait(const AstClassTraitRef& ref) const
+{
+    return traitObjectType(lookupTraitRef(ref));
+}
+
+TypeId traitObjectType(const std::optional<TypeFun>& found)
+{
+    TypeId ty = found ? follow(found->type) : nullptr;
+    const ExternType* etv = ty ? get<ExternType>(ty) : nullptr;
+    return etv && etv->traitInfo ? ty : nullptr;
+}
+
+std::optional<AstName> traitRefName(const AstClassTraitRef& ref)
+{
+    if (AstExprGlobal* global = ref.trait->as<AstExprGlobal>())
+        return global->name;
+    if (AstExprIndexName* index = ref.trait->as<AstExprIndexName>())
+        return index->index;
+    return std::nullopt;
+}
+
+std::optional<AstName> traitRefPrefix(const AstClassTraitRef& ref)
+{
+    AstExprIndexName* index = ref.trait->as<AstExprIndexName>();
+    if (!index)
+        return std::nullopt;
+
+    if (AstExprLocal* moduleLocal = index->expr->as<AstExprLocal>())
+        return moduleLocal->local->name;
+    if (AstExprGlobal* moduleGlobal = index->expr->as<AstExprGlobal>())
+        return moduleGlobal->name;
+    return std::nullopt;
+}
+
+std::vector<std::optional<TypeId>> traitArgumentTypes(const TypeFun& traitFun, const AstClassTraitRef& ref)
+{
+    std::vector<std::optional<TypeId>> types(ref.args.size);
+
+    const ExternType* traitType = get<ExternType>(follow(traitFun.type));
+    bool isGeneric = !traitFun.typeParams.empty() || !traitFun.typePackParams.empty();
+    if (!traitType || !traitType->traitInfo || isGeneric)
+        return types;
+
+    const std::vector<ExternType::TraitInfo::Parameter>& params = traitType->traitInfo->parameters;
+    for (size_t i = 0; i < ref.args.size && i < params.size(); ++i)
+    {
+        auto field = traitType->props().find(params[i].name);
+        if (field != traitType->props().end())
+            types[i] = field->second.readTy;
+    }
+
+    return types;
 }
 
 std::optional<TypeFun> Scope::lookupImportedType(const Name& moduleAlias, const Name& name) const

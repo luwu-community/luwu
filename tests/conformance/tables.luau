@@ -1031,4 +1031,153 @@ do
   assert(t.a == 99)
 end
 
+-- a NaN key reads as nil, like any other missing key; converting the NaN to int to check it is undefined behavior
+do
+  local nan = 0/0
+
+  local t = {1, 2, 3}
+  assert(t[nan] == nil)
+
+  local u = setmetatable({1, 2, 3}, {})
+  assert(u[nan] == nil)
+
+  -- assigning one still raises, as it always has
+  local ok, err = pcall(function() local v = {}; v[nan] = 1 end)
+  assert(not ok and string.find(err, "table index is NaN"))
+
+  local ok2, err2 = pcall(function() local v = {1, 2, 3}; v[nan] = 1 end)
+  assert(not ok2 and string.find(err2, "table index is NaN"))
+end
+
+-- the same holds for a key too large to fit an int, which arrayindex() and arrayornewkey() also convert
+do
+  local huge = 2^60
+
+  local t = {1, 2, 3}
+  assert(t[huge] == nil)
+  t[huge] = "far"
+  assert(t[huge] == "far")
+
+  -- string.sub, string.byte and friends convert their index arguments the same unchecked way, in their fastcalls and in
+  -- lua_tointegerx. An out-of-range index becomes INT_MIN, so string.sub starts at the first character.
+  assert(string.sub("hello", huge) == "hello")
+  assert(string.byte("hello", huge) == nil)
+  assert(string.byte("hello", 1, huge) == nil)
+  assert(string.sub("hello", 1, huge) == "")
+  assert(not pcall(function() local c = string.char(huge) return c end))
+  assert(not pcall(function() local c = string.char(65, 0/0) return c end))
+  assert(select("#", table.unpack({1, 2}, 1, -huge)) == 0)
+
+  local function pick(...)
+    local v = select(-2^31, ...)
+    return v
+  end
+  assert(not pcall(pick, 1, 2))
+end
+
+-- test appending to a sparse array that can shrink during rehash
+for tsize = 1,32 do
+  local arr = table.create(tsize, 42)
+
+  for i = 1,tsize - 1 do
+    arr[i] = nil
+  end
+
+  assert(#arr == tsize)
+  table.insert(arr, 43)
+  assert(arr[tsize] == 42)
+  assert(arr[tsize + 1] == 43)
+end
+
+-- test sparse appends switching into an array
+for tsize = 1,32 do
+  local t = {}
+
+  for i = 2,tsize do
+    table.insert(t, i, i)
+  end
+
+  for i = 2,tsize do
+    assert(t[i] == i)
+  end
+end
+
+do
+  local t = {}
+
+  t[64] = "item"
+  for i = 1,200 do t["key" .. i] = i end
+
+  -- resize the table array part, but force a failure at node reallocation
+  setallocationlimit(3000)
+  local ok = pcall(table.move, t, 1, 128, 1, t)
+  setallocationlimit(0)
+
+  -- table should remain unmodified after that failure
+  -- we should see our number/string keys
+  assert(not ok)
+  assert(t[64] == "item")
+  assert(t.key1 == 1)
+
+  -- and the table should remain consistent for iteration
+  local seen = {}
+  local key = nil
+
+  while true do
+    key = next(t, key)
+    if key == nil then
+      break
+    elseif seen[key] then
+      assert(false, "found a repeat")
+    end
+
+    seen[key] = true
+  end
+end
+
+do
+  local t = table.create(1024, 1)
+  t.foo = "foo"
+  t.bar = "bar"
+
+  -- make the array sparse
+  for i = 257, 1024 do t[i] = nil end
+
+  -- force the reallocation which will shrink the array part and fail
+  setallocationlimit(3000)
+  local ok = pcall(function() t[1025] = true end)
+  setallocationlimit(0)
+
+  assert(not ok)
+
+  assert(t.foo == "foo")
+  assert(t.bar == "bar")
+
+  assert(t[1] == 1)
+  assert(t[128] == 1)
+
+  assert(t[513] == nil)
+end
+
+do
+  local t = table.create(1024, 1)
+
+  t.__index = {}
+
+  -- freezing might attempt to restructure the array part
+  setallocationlimit(1)
+  table.freeze(t)
+  setallocationlimit(0)
+
+  -- check allocator path for small blocks
+  local t = table.create(2, 1)
+
+  t.__index = {}
+
+  setallocationlimit(1)
+  table.freeze(t)
+  setallocationlimit(0)
+end
+
+
 return "OK"

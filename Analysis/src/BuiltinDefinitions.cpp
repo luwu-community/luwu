@@ -2089,19 +2089,12 @@ bool MagicClassName::infer(const MagicFunctionCallContext& context)
 // The class value that made an object of type `ty`, or nullopt when `ty` isn't an object type known to come from one
 static std::optional<TypeId> classOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId ty)
 {
+    // `class<object>` is `class`, but `class.of` of a value typed `object` has nothing to narrow to
     const ExternType* etv = get<ExternType>(follow(ty));
-    if (!etv || etv->root != builtinTypes->objectType)
+    if (!etv || etv->root != builtinTypes->objectType || follow(ty) == builtinTypes->objectType)
         return std::nullopt;
 
-    // an object known only by a trait was made by some class implementing it
-    if (etv->traitInfo)
-        return etv->traitInfo->implementorClass;
-
-    const Klass* klass = etv->relation ? etv->relation->get_if<Klass>() : nullptr;
-    if (!klass)
-        return std::nullopt;
-
-    return klass->ty;
+    return classValueOfObjectType(builtinTypes, ty);
 }
 
 std::optional<WithPredicate<TypePackId>> MagicClassOf::handleOldSolver(
