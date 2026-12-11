@@ -665,6 +665,13 @@ static void resume_handle(lua_State* L, void* ud)
 
         int n = cl->c.cont(L, status);
 
+        // the continuation started a yieldable protected call (upstream 0.742, LuauPcallErrorContinuationReentry)
+        if (L->status == SCHEDULED_REENTRY)
+        {
+            resume_continue(L);
+            return;
+        }
+
         if (L->status != LUA_OK)
             return;
 
