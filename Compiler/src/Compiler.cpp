@@ -57,7 +57,6 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAGVARIABLE(LuauCompileStringInterpTargetTop)
 LUAU_FASTFLAG(DebugLuauNoInline)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
-LUAU_FASTFLAGVARIABLE(LuauEmitCallFeedback)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAGVARIABLE(LuwuExportedClassIsNilWorkaround)
 
@@ -725,9 +724,10 @@ struct Compiler
         if (func->hasNativeAttribute())
             protoflags |= LPF_NATIVE_FUNCTION;
 
-        bool isInlinable = !hasMultiRet && !getfenvUsed && !setfenvUsed;
+        // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it
+        bool isInlinable = !hasMultiRet && !hasRequire && !getfenvUsed && !setfenvUsed;
         uint64_t costModel = 0;
-        if (FFlag::LuauEmitCallFeedback && isInlinable && upvals.empty())
+        if (isInlinable && upvals.empty())
         {
             protoflags |= LPF_INLINABLE;
             costModel = modelCost(func->body, func->args.data, func->args.size, builtins, constants);
@@ -780,6 +780,7 @@ struct Compiler
 
         hasLoops = false;
         hasMultiRet = false;
+        hasRequire = false;
         currentFunction = nullptr;
 
         return fid;
@@ -3853,6 +3854,12 @@ struct Compiler
 
         setDebugLine(expr); // normally compileExpr sets up line info, but compileExprCall can be called directly
 
+        if (!expr->self)
+        {
+            if (AstExprGlobal* g = expr->func->as<AstExprGlobal>(); g && g->name == "require")
+                hasRequire = true;
+        }
+
         // try inlining the function
         if (options.optimizationLevel >= 2 && !expr->self)
         {
@@ -4110,7 +4117,7 @@ struct Compiler
         // Without deoptimization we cannot break VARARG sequences.
         // So VARARG producer or consumer cannot be inlined, because it creates a diamond(with slow path).
         bool canInline = currentFunction->functionDepth != 0 && !multCall && !multRet;
-        if (FFlag::LuauEmitCallFeedback && bfid < 0 && canInline)
+        if (bfid < 0 && canInline)
         {
             uint32_t fbSlot = bytecode.addFbSlot(LuauFeedbackType::LFT_CALLTARGET);
             bytecode.emitABC(LOP_CALLFB, regs, multCall ? 0 : uint8_t(expr->self + expr->args.size + 1), multRet ? 0 : uint8_t(targetCount + 1));
@@ -9180,6 +9187,7 @@ struct Compiler
     size_t argCount = 0;
     bool hasLoops = false;
     bool hasMultiRet = false;
+    bool hasRequire = false;
     AstExprFunction* currentFunction = nullptr;
 
     size_t blockDepth = 0;

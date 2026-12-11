@@ -34,7 +34,6 @@ LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
 LUAU_FASTFLAG(DebugLuauNoInline)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
-LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuGenericNominals)
@@ -312,7 +311,6 @@ RETURN R1 1
 
 TEST_CASE("BasicFunctionCall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     Luau::BytecodeBuilder bcb;
     bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
@@ -440,7 +438,6 @@ L1: RETURN R1 -1
 
 TEST_CASE("FakeImportCall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     const char* source = "math = {} function math.max() return 0 end function test() return math.max(1, 2) end";
 
@@ -620,7 +617,6 @@ RETURN R0 0
 
 TEST_CASE("ForBytecodeBuiltin")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // we generally recognize builtins like pairs/ipairs and emit special opcodes
     CHECK_EQ("\n" + compileFunction0("for k,v in ipairs({}) do end"), R"(
@@ -1151,7 +1147,6 @@ RETURN R0 1
 
 TEST_CASE("CaptureSelf")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     Luau::BytecodeBuilder bcb;
     bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
@@ -2345,7 +2340,6 @@ RETURN R0 0
 
 TEST_CASE("LoopContinueUntil")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // it's valid to use locals defined inside the loop in until expression if they're defined before continue
     CHECK_EQ("\n" + compileFunction0("repeat local r = math.random() if r > 0.5 then continue end r = r + 0.3 until r < 0.5"), R"(
@@ -2878,7 +2872,6 @@ RETURN R1 1
 
 TEST_CASE("JumpFold")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // jump-to-return folding to return
     CHECK_EQ("\n" + compileFunction0("return a and 1 or 0"), R"(
@@ -3144,7 +3137,6 @@ L1: RETURN R3 -1
 
 TEST_CASE("UpvaluesLoopsBytecode")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction(
@@ -3702,7 +3694,6 @@ RETURN R1 1
 
 TEST_CASE("DebugLocals")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     const char* source = R"(
 function foo(e, f)
@@ -3927,7 +3918,6 @@ end
 
 TEST_CASE("DebugTypes")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     const char* source = R"(
 local up: number = 2
@@ -5075,7 +5065,6 @@ TEST_CASE("CompileBytecode")
 
 TEST_CASE("NestedNamecall")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction0(R"(
@@ -6608,7 +6597,6 @@ TEST_CASE("LoopUnrollCostBuiltins")
         {FInt::LuauCompileLoopUnrollThreshold, 25},
         {FInt::LuauCompileLoopUnrollThresholdMaxBoost, 300},
     };
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // this loop uses builtins and is close to the cost budget so it's important that we model builtins as cheaper than regular calls
     CHECK_EQ(
@@ -6894,7 +6882,6 @@ RETURN R1 1
 
 TEST_CASE("InlineProhibitedRecursion")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
     // we can't inline recursive invocations of functions in the functions
     // this is actually profitable in certain cases, but it complicates the compiler as it means a local has multiple registers/values
 
@@ -8214,7 +8201,6 @@ RETURN R1 1
 
 TEST_CASE("InlineNonConstInitializers")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction(
@@ -8750,7 +8736,6 @@ RETURN R1 2
 
 TEST_CASE("InlineOnlyRemoveTerminatingJump")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction(
@@ -10976,7 +10961,6 @@ L1: RETURN R0 0
 
 TEST_CASE("ConstStringFolding")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
     ScopedFastFlag luauCompileStringInterpTempReg{FFlag::LuauCompileStringInterpTargetTop, true};
 
     CHECK_EQ(
@@ -11217,7 +11201,6 @@ TEST_CASE("ClassTypedLocalRangeStartsAfterInitializer")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
     ScopedFastFlag genericNominals{FFlag::LuwuGenericNominals, true};
-    ScopedFastFlag noCallFb{FFlag::LuauEmitCallFeedback, false};
 
     // `local box: Box<number> = Box.make()` evaluates `Box.make` in the local's own register. That register
     // holds the class, then the function, and only then the object. Codegen trusts a declared register type
@@ -11249,10 +11232,10 @@ end
 
     CHECK_EQ("\n" + bcb.dumpFunction(1), R"(
 U0: class
-R0: object from 4 to 5
+R0: object from 5 to 6
 GETUPVAL R0 0
 GETTABLEKS R0 R0 K0 ['make']
-CALL R0 0 1
+CALLFB R0 0 1 [0]
 RETURN R0 1
 )");
 }
@@ -12513,7 +12496,7 @@ end
     std::string init = compileFunction(source, 2, 2);
 
     // one call remains, to writeConst; writeOther's `obj.d = 1` was inlined next to the prologue's defaults.
-    // With LuauEmitCallFeedback, a call to a function that could have been inlined is a CALLFB.
+    // A call to a function that could have been inlined is a CALLFB.
     size_t calls = 0;
     for (const char* op : {"\nCALL ", "\nCALLFB "})
     {
@@ -12548,11 +12531,6 @@ return r
 TEST_CASE("ClassDeclWithMethod")
 {
     ScopedFastFlag _{FFlag::LuwuClasses, true};
-    // This dump expects a plain CALL for the in-method `error(...)`; pin the
-    // feedback-vector opcode off so it stays deterministic under --fflags=true
-    // (where LuauEmitCallFeedback would otherwise emit CALLFB for this nested,
-    // non-builtin call). Tests that want CALLFB opt in explicitly.
-    ScopedFastFlag noCallFb{FFlag::LuauEmitCallFeedback, false};
 
     std::string source = R"(
         class Point
@@ -12768,7 +12746,6 @@ TEST_CASE("ClassMethodInlineSelfCheck")
     ScopedFastFlag _{FFlag::LuwuClasses, true};
     // see ClassDeclWithMethod: pin the feedback-vector opcode off so the in-method `error(...)`
     // stays a plain CALL in this dump
-    ScopedFastFlag noCallFb{FFlag::LuauEmitCallFeedback, false};
     // this test is about receivers the compiler knows only from an annotation
     ScopedFastFlag trustAnnotations{FFlag::DebugLuwuCompilerTrustsTypeAnnotations, true};
 
@@ -12820,7 +12797,6 @@ TEST_CASE("ClassMethodInlineNoRecursion")
     ScopedFastFlag _{FFlag::LuwuClasses, true};
     // see ClassDeclWithMethod: pin the feedback-vector opcode off so the non-inlined recursive
     // `self:pong(...)` stays a plain CALL in this dump
-    ScopedFastFlag noCallFb{FFlag::LuauEmitCallFeedback, false};
 
     // A method that calls itself, directly or through a sibling method, must never be inlined into
     // its own body.
@@ -12940,7 +12916,7 @@ LOADN R2 0
 RETURN R2 1
 L1: SUBK R6 R3 K1 [1]
 NAMECALL R4 R0 K0 ['pong']
-CALL R4 2 1
+CALLFB R4 2 1 [0]
 MOVE R2 R4
 RETURN R2 1
 )"
@@ -12953,7 +12929,6 @@ TEST_CASE("ClassDeclWithAmbiguousGlobal")
     ScopedFastFlag sffs[] = {
         {FFlag::LuauCompileStringInterpTargetTop, true},
         {FFlag::LuwuClasses, true},
-        {FFlag::LuauEmitCallFeedback, true},
     };
 
     std::string source = R"(
@@ -13657,7 +13632,6 @@ RETURN R1 1
 // We do not optimize these as tracking escapes through returns is challenging
 TEST_CASE("FoldConstTablePropsReturnLocal")
 {
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + compileFunction0(R"(

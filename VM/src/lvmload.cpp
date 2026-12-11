@@ -19,7 +19,6 @@
 #include <stdio.h>
 #include <string.h>
 
-LUAU_FASTFLAG(LuauCallFeedback)
 
 template<typename T>
 struct TempBuffer
