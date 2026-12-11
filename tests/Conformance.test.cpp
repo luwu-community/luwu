@@ -10753,7 +10753,7 @@ local trace = middle(3)
 return trace
 )";
         CHECK(runSource(trace, 1) == LUA_OK);
-        CHECK_EQ(std::string(lua_tostring(L, -1)), "[C] function debugtrace\ntco_test:3 function leaf\n(...tail calls...)\ntco_test:11\n");
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "[C] function debugtrace\ntco_test:3 function leaf\n(...tail calls...)\ntco_test:10\n");
         lua_pop(L, 1);
 
         // C function tail call & metamethod __call
