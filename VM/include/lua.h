@@ -389,6 +389,27 @@ LUA_API l_noret lua_error(lua_State* L);
 
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
+// Luwu: a value read from a table without pushing it, for walking big tables without a stack push per entry. `type` is its
+// LUA_T* type, and a boolean, number, integer or string also gives its value. A string's bytes stay valid while the table
+// holds it.
+typedef struct lua_Scalar
+{
+    int type;
+    int boolean;
+    double number;
+    int64_t integer;
+    const char* string;
+    size_t length;
+} lua_Scalar;
+// Luwu: lua_rawiter that reads the key and the value into `key` and `value` instead of pushing them. `lua_rawiter(L, idx,
+// iter - 1)` pushes the entry it returned `iter` for, when a value needs the stack.
+LUA_API int lua_rawiterscalars(lua_State* L, int idx, int iter, lua_Scalar* key, lua_Scalar* value);
+// Luwu: reads `t[n]` of the table at `idx` into `value` without pushing it, and returns its type. Raw: metatables aren't
+// consulted.
+LUA_API int lua_rawgetiscalar(lua_State* L, int idx, int n, lua_Scalar* value);
+// Luwu: `n` when the keys of the table at `idx` are exactly 1 to `n`, so it's an array with no holes, and -1 otherwise. An
+// empty table gives 0. Raw: metatables aren't consulted.
+LUA_API int lua_arraylength(lua_State* L, int idx);
 
 LUA_API void lua_concat(lua_State* L, int n);
 
@@ -774,6 +795,17 @@ LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename,
 LUA_API void lua_packbundle(lua_State* L, int n);
 LUA_API int lua_unpackbundle(lua_State* L, int idx);
 LUA_API int lua_isbundle(lua_State* L, int idx);
+
+// Luwu object notation: how objects of the class (or the object's class) at `idx` can be written as data. Returns the
+// form the constructor takes, and for LUA_CLASSDATA_POSITIONAL and LUA_CLASSDATA_TABLE pushes an array of the field names
+// in constructor order (nothing for LUA_CLASSDATA_NONE). Sets `hasmethods` when the class has methods or metamethods.
+enum lua_ClassDataShape
+{
+    LUA_CLASSDATA_NONE = 0,   // a constructor that runs code of its own, or a primary constructor that doesn't set every field
+    LUA_CLASSDATA_POSITIONAL, // a primary constructor whose parameters are all the fields: `Point(1, 2)`
+    LUA_CLASSDATA_TABLE,      // the default constructor, which takes a table of fields: `Point { x = 1, y = 2 }`
+};
+LUA_API int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods);
 
 LUA_API int lua_getbuffermode(lua_State* L, int idx);
 LUA_API void* lua_getbufferuserdata(lua_State* L, int idx);
