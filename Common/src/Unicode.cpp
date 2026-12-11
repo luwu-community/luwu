@@ -900,6 +900,9 @@ static void appendDecomposition(std::vector<int32_t>& out, int32_t codepoint, bo
         out.push_back(int32_t(kSequences[offset + i]));
 }
 
+// The longest run of non-starters orderCanonically sorts with an insertion sort
+static const size_t kMaxInsertionSortRun = 32;
+
 // Sorts each run of non-starters by combining class, keeping the order of equal classes (the Canonical Ordering
 // Algorithm).
 static void orderCanonically(std::vector<int32_t>& codepoints)
@@ -917,7 +920,22 @@ static void orderCanonically(std::vector<int32_t>& codepoints)
         while (end < codepoints.size() && combiningClass(codepoints[end]) != 0)
             end++;
 
-        // runs are short, so an insertion sort beats std::stable_sort, and it keeps equal classes in order too
+        // A script controls the run's length, and the insertion sort below is quadratic in it
+        if (end - start > kMaxInsertionSortRun)
+        {
+            std::stable_sort(
+                codepoints.begin() + start,
+                codepoints.begin() + end,
+                [](int32_t a, int32_t b)
+                {
+                    return combiningClass(a) < combiningClass(b);
+                }
+            );
+            start = end;
+            continue;
+        }
+
+        // real runs are short, so an insertion sort beats std::stable_sort, and it keeps equal classes in order too
         for (size_t i = start + 1; i < end; i++)
         {
             int32_t codepoint = codepoints[i];

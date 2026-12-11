@@ -156,6 +156,12 @@ assert(utf8.normalize("가", "nfd") == "\u{1100}\u{1161}")
 assert(utf8.normalize("abc") == "abc")
 assert(utf8.normalize("") == "")
 assert(utf8.normalize("a\u{323}\u{307}") == utf8.normalize("a\u{307}\u{323}"))
+-- a long run of marks out of order sorts in n log n time and keeps marks of one class in order
+do
+    const long_run = string.rep("\u{301}\u{316}\u{308}", 100000)
+    const expected = "a" .. string.rep("\u{316}", 100000) .. string.rep("\u{301}\u{308}", 100000)
+    assert(utf8.normalize("a" .. long_run, "nfd") == expected)
+end
 assert(raises(utf8.normalize, "abc", "NFC"))
 assert(raises(utf8.normalize, "\xFF"))
 
