@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #pragma once
 
+#include "Luau/ClassMemberNames.h"
 #include "Luau/Common.h"
 #include "Luau/Location.h"
 #include "Luau/Variant.h"
@@ -10,12 +11,14 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <string.h>
 #include <stdint.h>
 
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuTraits)
 
 namespace Luau
 {
@@ -235,6 +238,8 @@ public:
         // Luwu @noinline (rfcs/noinline-attribute.md): upstream's `DebugNoinline` (`@debugnoinline`), shipped as
         // `@noinline`.
         Noinline,
+        // Luwu user-defined refinements: `@[truthy(param, Type)]`
+        Truthy,
         // Luwu: `@[nolint(Name, ...)]` turns lints off inside the function, class or field it is written on, and
         // `@[lint(Name, ...)]` turns them back on. Without names, all of them.
         Nolint,
@@ -328,6 +333,14 @@ public:
     Type type;
     AstArray<AstExpr*> args;
     AstName name;
+
+    // Luwu user-defined refinements: `@[truthy(param, Type)]` (behind DebugLuwuUserDefinedRefinements) says that when
+    // the function returns a truthy value, the argument for its parameter `param` is a `Type`. Only a `Truthy`
+    // attribute has them; its `args` stay empty, since `Type` is a type, not an expression.
+    AstName refinedParam;
+    Location refinedParamLocation;
+    AstType* refinedType = nullptr;
+
     // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): written as a `--@[...]` comment. It means
     // the same as an attribute in the code, but the pretty printer doesn't print it.
     bool comment = false;
@@ -546,6 +559,9 @@ public:
     void visit(AstVisitor* visitor) override;
 
     AstName name;
+    // Luwu Traits (rfcs/classes/traits.md): written `Self` in a class's body, or in a trait function without `self`.
+    // `name` is the class or trait, so `Self` compiles and type checks exactly like its name.
+    bool writtenAsSelf = false;
 };
 
 class AstExprVarargs : public AstExpr
@@ -605,6 +621,22 @@ public:
     Location indexLocation;
     Position opPosition;
     char op = '.';
+    // Luwu Traits (rfcs/classes/traits.md): the trait in a qualified read, `obj:Trait:name` or `Class:Trait.name`, which
+    // reads the class's version of the trait's member `name`. `op` is the second operator. nullptr for a plain index.
+    AstExpr* qualifiedTrait = nullptr;
+    // Luwu Traits (rfcs/classes/traits.md): the trait was written in brackets, `obj:[expr]:name`, so it's whatever value
+    // `expr` has at runtime rather than a binding in scope
+    bool dynamicTrait = false;
+    // Luwu Traits (rfcs/classes/traits.md): the trait was written `Self`, as in `Move:Self.up`: the receiver is the trait,
+    // and the read gets the trait's own version of its scoped member. `qualifiedTrait` is the `Self` as written.
+    bool selfQualified = false;
+
+    // Luwu Traits (rfcs/classes/traits.md): the expression whose value is the trait of a qualified read: the receiver for
+    // `Trait:Self.name`, and otherwise the trait as written
+    AstExpr* traitExpr() const
+    {
+        return selfQualified ? expr : qualifiedTrait;
+    }
 };
 
 class AstExprIndexExpr : public AstExpr
@@ -825,6 +857,23 @@ public:
     /// `strings` will always have one more element than `expressions`.
     AstArray<AstArray<char>> strings;
     AstArray<AstExpr*> expressions;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): `Self` in a trait method or a trait's field default, the class of the
+// object it's called on or initializes. `Self` everywhere else in a class or trait body is the class or trait itself
+// (AstExprGlobal::writtenAsSelf).
+class AstExprSelfClass : public AstExpr
+{
+public:
+    LUAU_RTTI(AstExprSelfClass)
+
+    AstExprSelfClass(const Location& location, AstExprCall* classOf);
+
+    void visit(AstVisitor* visitor) override;
+
+    // `class.of(self)`, with the method's `self` or the trait's AstStatClass::initSelf. Everything past the parser compiles
+    // and type checks this call.
+    AstExprCall* classOf;
 };
 
 // f<<T>>
@@ -1332,6 +1381,78 @@ enum class AstClassMemberVisibility
 };
 
 std::string toString(AstClassMemberVisibility visibility);
+
+// Luwu Traits (rfcs/classes/traits.md): where a member lives, written as one modifier after the access specifier.
+// `Default` is a field on each object, a method (shared) or a function without `self` (static), by its shape.
+enum class AstClassMemberPlacement
+{
+    Default,
+    // `shared`: one value on the class, readable through its objects too
+    Shared,
+    // `static`: on the class value only
+    Static,
+    // `own`: on the trait value only; implementing classes don't get it
+    TraitOnly,
+};
+
+// Luwu Traits (rfcs/classes/traits.md): the words of an `inherit(...)` pattern, as bits. Each says who reads the member,
+// relative to the class or trait that declares it.
+enum AstClassInheritWord : uint8_t
+{
+    // `own`: the declaring class or trait value
+    AstClassInherit_Own = 1 << 0,
+    // `classes`: implementing classes' values. In a class, `own` and `classes` both mean the class value.
+    AstClassInherit_Classes = 1 << 1,
+    // `objects`: objects
+    AstClassInherit_Objects = 1 << 2,
+    // `traits`: each trait that needs the declaring one gets a copy
+    AstClassInherit_Traits = 1 << 3,
+};
+
+// Luwu Traits (rfcs/classes/traits.md): a word of `inherit(own & classes)` as written, for printing
+struct AstClassInheritWordAt
+{
+    AstClassInheritWord word;
+    Location location;
+    // the `&` before the word; nullopt for the first word
+    std::optional<Location> ampersandLocation;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): a placement written as the readers it has, `inherit(own & classes)`. `static`,
+// `shared` and `own` are spellings of a pattern, and a member that has one of those patterns also gets that
+// keyword's AstClassMemberPlacement.
+struct AstClassInheritPattern
+{
+    // from `inherit` to its `)`, or to the last word when the `)` is missing
+    Location location;
+    // nullopt when `(` is missing, `inherit function f()`
+    std::optional<Location> openParenLocation;
+    std::optional<Location> closeParenLocation;
+    AstArray<AstClassInheritWordAt> words;
+    // the AstClassInheritWord bits of `words`
+    uint8_t bits = 0;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): the name of an `inherit(...)` word
+const char* toString(AstClassInheritWord word);
+
+// Luwu Traits (rfcs/classes/traits.md): who may provide an expected member. `Any` is a bare `expect`.
+enum class AstClassExpectTarget
+{
+    Any,
+    // `expect class to implement`: only an implementing class
+    Class,
+    // `expect trait to implement`: only a trait that needs this one
+    Trait,
+};
+
+// The keyword a placement is written with; nullptr for `Default`
+const char* toString(AstClassMemberPlacement placement);
+
+// Luwu Traits (rfcs/classes/traits.md): a written placement as the member name registry spells it (ClassMemberNames.h).
+// `Default` isn't a placement anyone writes; it maps to `Shared`.
+ClassMemberNamePlacement toClassMemberNamePlacement(AstClassMemberPlacement placement);
+
 template<>
 std::optional<AstClassMemberVisibility> fromString<AstClassMemberVisibility>(std::string_view s);
 
@@ -1354,6 +1475,29 @@ struct AstClassProperty
     // Attributes written above the field, e.g. `@deprecated`. A method's attributes live on its
     // AstExprFunction instead, since that is where a function's attributes already are.
     AstArray<AstAttr*> attributes{nullptr, 0};
+    // Luwu Traits (rfcs/classes/traits.md): location of `expect` in a trait's `expect name: T`, a field every implementing
+    // class must declare itself. nullopt for a provided field, and always in a class.
+    std::optional<Location> expectLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): location of `final` in a trait's `final name = value`: a const field only the
+    // trait sets, from its default; not even an implementing class's `__init` can write it. nullopt in a class.
+    std::optional<Location> finalLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected field, and the `class to implement` or
+    // `trait to implement` phrase that says so
+    AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
+    std::optional<Location> expectTargetLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `own`, and where it's written
+    AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
+    std::optional<Location> placementLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): the placement written as `inherit(...)`, or nullptr. `placementLocation` is
+    // its location when a keyword spells the pattern.
+    AstClassInheritPattern* inheritPattern = nullptr;
+    // Luwu Traits (rfcs/classes/traits.md): location of `scoped` in a trait's `scoped species = value`. A scoped field is
+    // in the trait's slot of each implementing class, and only `obj:Trait.name` and `Class:Trait.name` reach it. Its
+    // placement says where: on each object by default, or on the class when `shared` or `static`.
+    std::optional<Location> scopedLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): the trait in a class's `Animal.species = value`, which gives that trait's scoped
+    // field `species` its value for the class. nullptr otherwise.
+    AstExpr* qualifiedTrait = nullptr;
 };
 
 struct AstClassMethod
@@ -1365,9 +1509,68 @@ struct AstClassMethod
     Location nameLocation;
     AstExprFunction* function;
     bool hasSemicolon = false;
+    // Luwu Traits (rfcs/classes/traits.md): location of `expect` in a trait's `expect function name(self)`, a function every
+    // implementing class must define. Its `function` is a signature with an empty body. nullopt in a class.
+    std::optional<Location> expectLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): `expect function name?(self)`, an expected function a class may leave out; reading
+    // it on such a class gives nil. Only set together with expectLocation.
+    bool isOptional = false;
+    // Luwu Traits (rfcs/classes/traits.md): location of `final` in a trait's `final function`, which no implementing class may
+    // define itself. nullopt in a class.
+    std::optional<Location> finalLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): who may provide an expected function, and the `class to implement` or
+    // `trait to implement` phrase that says so
+    AstClassExpectTarget expectTarget = AstClassExpectTarget::Any;
+    std::optional<Location> expectTargetLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): `shared`, `static` or `own`, and where it's written
+    AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
+    std::optional<Location> placementLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): the placement written as `inherit(...)`, or nullptr. `placementLocation` is
+    // its location when a keyword spells the pattern.
+    AstClassInheritPattern* inheritPattern = nullptr;
+    // Luwu Traits (rfcs/classes/traits.md): location of `scoped` in a trait's `scoped function name`. A scoped function
+    // isn't a member of implementing classes: `obj:Trait:name()` and `Class:Trait.name()` reach it.
+    std::optional<Location> scopedLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): the trait in a class's `function Json.name`, a qualified implementation of that
+    // trait's member `name`. It isn't a member of the class. nullptr otherwise.
+    AstExpr* qualifiedTrait = nullptr;
 };
 
 using AstClassMember = Variant<AstClassProperty, AstClassMethod>;
+
+// Luwu Traits (rfcs/classes/traits.md): where a function lives when it's written without `shared`, `static` or
+// `own`: a name the language gives a meaning has its own placement (ClassMemberNames.h), a method (`self`) is
+// shared, and any other function, a class method (`Self`) among them, is static. A placement written on the function is
+// returned as written.
+AstClassMemberPlacement effectivePlacement(const AstClassMethod& method);
+// Luwu Traits (rfcs/classes/traits.md): `placement` as a trait (`isTrait`) or a class means it. In a class, `own` and `static` both put a member on
+// the class value, so `own` is `Static` there.
+AstClassMemberPlacement classMemberPlacementIn(bool isTrait, AstClassMemberPlacement placement);
+
+// Luwu Traits (rfcs/classes/traits.md): the AstClassInheritWord bits of a member's placement, from its `inherit(...)`
+// pattern or its keyword. Without either, a field is each object's and a function is a method, or a static by its first
+// parameter (effectivePlacement). `own` and `classes` are as written: in a class both mean the class value.
+uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern, bool isField);
+uint8_t classPlacementBits(const AstClassProperty& prop);
+uint8_t classPlacementBits(const AstClassMethod& method);
+
+// Luwu Traits (rfcs/classes/traits.md): whether a field is each object's: objects read it, neither `own` nor `classes` does,
+// and it isn't scoped to a trait or a class's value of a trait's scoped field
+bool isObjectField(const AstClassProperty& prop);
+
+// Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `self` first, as a method does
+bool hasSelfParameter(const AstExprFunction& fn);
+// Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `Self` first, as a class method does
+bool hasClassParameter(const AstExprFunction& fn);
+
+// Luwu Traits (rfcs/classes/traits.md): whether only the class or trait value reads a member, by the placement written on
+// it: `static`, `own`, or a pattern with `own` or `classes` and no `objects`. Such a member may share an object field's name.
+bool isClassOnlyPlacement(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern);
+
+// Luwu Traits (rfcs/classes/traits.md): whether a metamethod is the class or trait value's own rather than its objects':
+// `function __tostring(Self)` (or `static function __tostring(Self)`) in a class, `own function __tostring(trait)`
+// in a trait. ClassMemberName::onValues says which names can be.
+bool isValueMetamethod(const AstClassMethod& method);
 
 // Luwu Classes (rfcs/classes): the access specifier and modifiers written directly on a primary
 // constructor parameter, Kotlin-style: `class SshKey(public const public_key: string)`. A parameter
@@ -1407,6 +1610,23 @@ struct AstClassPrimaryConstructor
     Location argLocation;
 };
 
+// Luwu Traits (rfcs/classes/traits.md): one entry of a class's `implements` list or a trait's `needs` list:
+// `Element("div")`, `Iterable<number>`, `mod.Trait`.
+struct AstClassTraitRef
+{
+    // The trait value: a name, or a name indexed with `.` (`mod.Trait`).
+    AstExpr* trait = nullptr;
+    // The whole entry, generic and trait arguments included.
+    Location location;
+    AstArray<AstTypeOrPack> typeArguments{nullptr, 0};
+    // Whether the entry has a trait argument list, even an empty one: `Element()` passes no arguments, but says so.
+    bool hasArgs = false;
+    // Trait arguments, parsed like a class field's default value: one function scope deeper than the class, with the
+    // class's primary constructor parameters in scope.
+    AstArray<AstExpr*> args{nullptr, 0};
+    Location argsLocation;
+};
+
 class AstStatClass : public AstStat
 {
 public:
@@ -1441,6 +1661,69 @@ public:
 
     // Attributes written above this declaration, e.g. `@deprecated`. Empty when there are none.
     AstArray<AstAttr*> attributes{nullptr, 0};
+
+    // Luwu Traits (rfcs/classes/traits.md): `trait Name ... end` is parsed as a class with this set. A trait's primary
+    // constructor holds its trait parameters (`trait Element(tag: string)`), and `keywordLocation` is its `trait`.
+    bool isTrait = false;
+    // Luwu Traits (rfcs/classes/traits.md): the object a trait's field defaults initialize, when one of them uses `Self`
+    // (the class of this object). The compiler's `__traitinit` takes it as its `self`.
+    AstLocal* initSelf = nullptr;
+    // Luwu Traits (rfcs/classes/traits.md): a class's `implements` list. Always empty on a trait.
+    AstArray<AstClassTraitRef> implements{nullptr, 0};
+    // Luwu Traits (rfcs/classes/traits.md): the `implements` and `needs` keywords; nullopt when the list is absent
+    std::optional<Location> implementsLocation = std::nullopt;
+    std::optional<Location> needsLocation = std::nullopt;
+    // Luwu Traits (rfcs/classes/traits.md): a trait's `needs` list; entries never have trait arguments. Always empty on a class.
+    AstArray<AstClassTraitRef> needs{nullptr, 0};
+    // Luwu Traits (rfcs/classes/traits.md): every `inherit(...)` written in the body, the ones whose member isn't typed yet
+    // included, for editors to complete
+    AstArray<AstClassInheritPattern*> inheritPatterns{nullptr, 0};
+    // Luwu Classes (rfcs/classes): upstream Luau's `open class` and `extends Base`, which are parse errors since Luwu has
+    // no inheritance. They're kept so tools can rewrite upstream classes. Null and nullopt when not written.
+    std::optional<Location> openLocation = std::nullopt;
+    std::optional<Location> extendsLocation = std::nullopt;
+    AstExpr* extendsBase = nullptr;
+};
+
+// Luwu Traits (rfcs/classes/traits.md): a class's or trait's members by name, from one pass over its body, for the checks
+// that ask what it declares. A qualified member (`function Json.name`) gives another trait's member a value and isn't in
+// the index.
+class AstClassMemberIndex
+{
+public:
+    struct Entry
+    {
+        // the first member with the name
+        const AstClassMember* member = nullptr;
+        // the first member with the name that isn't an expectation
+        const AstClassMember* provided = nullptr;
+        // whether an object field (isObjectField) has the name. Such a field restates the primary constructor parameter.
+        bool objectField = false;
+        // whether a field with the name has a default value
+        bool fieldHasDefault = false;
+        // the index of the primary constructor parameter with the name
+        std::optional<size_t> parameter;
+    };
+
+    explicit AstClassMemberIndex(const AstStatClass& cls);
+
+    const Entry* find(std::string_view name) const;
+    // Where the class declares `name`: its member, the primary constructor for `__init`, or the primary constructor
+    // parameter of that name
+    std::optional<Location> location(std::string_view name) const;
+    // Where the class declares a member `name` it provides rather than expects
+    std::optional<Location> providedLocation(std::string_view name) const;
+
+    // a method named `__init`, an expected one included, or a primary constructor
+    bool hasConstructor = false;
+    // a `__create` that isn't an expectation
+    bool definesCreate = false;
+    // an expected `__init`
+    bool expectsInit = false;
+
+private:
+    const AstClassPrimaryConstructor* primaryConstructor;
+    std::unordered_map<std::string_view, Entry> entries;
 };
 
 // Luwu Declare Statements (rfcs/declare-statements.md): `[export] declare class`, a class that exists at runtime but
@@ -1905,6 +2188,10 @@ public:
         return visit(static_cast<AstExpr*>(node));
     }
     virtual bool visit(class AstExprInterpString* node)
+    {
+        return visit(static_cast<AstExpr*>(node));
+    }
+    virtual bool visit(class AstExprSelfClass* node)
     {
         return visit(static_cast<AstExpr*>(node));
     }
