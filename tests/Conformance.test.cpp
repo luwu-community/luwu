@@ -83,6 +83,7 @@ LUAU_FASTFLAG(LuauCodegenFixBufferLenCheck)
 LUAU_FASTFLAG(LuauYieldIter2)
 LUAU_FASTFLAG(LuauCustomYieldablePcalls)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
@@ -3187,7 +3188,7 @@ TEST_CASE("ApiPcallMulti")
     CHECK_EQ(std::string(lua_tostring(L, -2)), "traceback2");
     CHECK_EQ(std::string(lua_tostring(L, -1)), "test error");
     lua_pop(L, 3); // pop results
-    
+
     // Test multiple returns where we pass nresults = LUA_MULTRET
     lua_getglobal(L, "errorfunc");
     status = lua_pcallmulti(L, 0, LUA_MULTRET, handler_idx);
@@ -3386,6 +3387,17 @@ TEST_CASE("ApiStack")
 
         REQUIRE(lua_checkstack(L, LUAI_MAXCSTACK * 2) == 0);
     }
+}
+
+// Luwu Classes (rfcs/classes): an index past the top has no value for luaL_tolstring's private `__tostring` check
+TEST_CASE("ApiToLStringPastTheTop")
+{
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+
+    lua_pushnumber(L, 1);
+    CHECK(luaL_tolstring(L, 3, nullptr) != nullptr);
+    CHECK(lua_gettop(L) == 2);
 }
 
 TEST_CASE("ApiAlloc")
@@ -4771,6 +4783,102 @@ TEST_CASE("UserdataDirectAccess")
     );
 }
 
+// Luwu Traits (rfcs/classes/traits.md)
+TEST_CASE("Traits")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        // trait and primary constructor parameter defaults are function parameter defaults
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    runConformance("traits.luwu");
+}
+
+TEST_CASE("TraitsClassValues")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    runConformance("traits_class_values.luwu");
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a class's copy of a trait method keeps the breakpoints set in the original
+TEST_CASE("TraitsDebugger")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    static int breakhits = 0;
+    breakhits = 0;
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.debugLevel = 2;
+    copts.optimizationLevel = 0;
+
+    runConformance(
+        "traits_debugger.luwu",
+        [](lua_State* L)
+        {
+            // every hit just continues
+            lua_callbacks(L)->debugbreak = [](lua_State* L, lua_Debug* ar)
+            {
+                breakhits++;
+            };
+
+            lua_pushcclosurek(
+                L,
+                [](lua_State* L) -> int
+                {
+                    int line = luaL_checkinteger(L, 1);
+
+                    lua_Debug ar = {};
+                    lua_getinfo(L, lua_stackdepth(L) - 1, "f", &ar);
+
+                    lua_breakpoint(L, -1, line, true);
+                    return 0;
+                },
+                "breakpoint",
+                0,
+                nullptr
+            );
+            lua_setglobal(L, "breakpoint");
+        },
+        nullptr,
+        nullptr,
+        &copts,
+        /* skipCodegen */ true
+    );
+
+    // Cat's copy, Dog's copy, and Cat's again through the trait
+    CHECK(breakhits == 3);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): reloading traits, passing them off as classes, odd member order, traits as
+// values, and classes implementing a trait from chunks the trait's own code loads
+TEST_CASE("CursedClasses")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    runConformance("cursed_classes.luwu");
+}
+
 TEST_CASE("ClassesExportHoistingRepro")
 {
     ScopedFastFlag sffs[] = {
@@ -4795,6 +4903,8 @@ TEST_CASE("Classes")
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuGenericNominals, true},
+        // a function without `self` is static, which objects can't reach
+        {FFlag::LuwuTraits, true},
     };
 
     runConformance(
@@ -4874,7 +4984,10 @@ TEST_CASE("ClassesInlining")
 
 TEST_CASE("ClassesNativeCodegen")
 {
-    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
 
     // Deliberately a separate file from classes.luwu: that one contains `@native` functions, and a module
     // with any `@native` function natively compiles only those, so the rest of its protos stay interpreted
@@ -4893,6 +5006,8 @@ static void runClassesFixesConformance(const char* name)
         {FFlag::LuwuGenericNominals, true},
         // names the variable in const-binding errors ("Variable 'self' is constant ...")
         {FFlag::LuauExportValueSyntax, true},
+        // a trait's `__create` is what reaches the C constructor (the constructor closure lifetime case)
+        {FFlag::LuwuTraits, true},
     };
 
     for (int level = 0; level <= 2; ++level)
@@ -4976,6 +5091,107 @@ std::string classesCApiProtected(lua_State* L, std::function<void(lua_State*)> f
 
 } // namespace
 
+// Luwu Traits (rfcs/classes/traits.md): the traits C API, from an embedder context with no Lua frame
+TEST_CASE("TraitsCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    const char* source = R"(
+trait Component
+    final function id(self)
+        return 1
+    end
+
+    function describe(self)
+        return "component"
+    end
+end
+
+trait Card needs Component end
+
+class Ace() implements Card end
+
+class Plain() end
+
+trait Factory
+    function make(Self)
+        return Self()
+    end
+end
+
+class Deck() implements Factory end
+
+return Component, Card, Ace(), Plain(), Ace, Factory, Deck
+)";
+
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
+    int loadResult = luau_load(L, "=TraitsCApi", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loadResult == 0);
+    REQUIRE(lua_pcall(L, 0, 7, 0) == LUA_OK);
+    // stack: Component, Card, an Ace, a Plain, Ace, Factory, Deck
+
+    SUBCASE("lua_istrait")
+    {
+        CHECK(lua_istrait(L, 1) == 1);
+        CHECK(lua_istrait(L, 2) == 1);
+        CHECK(lua_istrait(L, 5) == 0);
+        CHECK(lua_istrait(L, 3) == 0);
+    }
+
+    SUBCASE("lua_classimplements")
+    {
+        CHECK(lua_classimplements(L, 3, 2) == 1);
+        CHECK(lua_classimplements(L, 3, 1) == 1); // through `Card needs Component`
+        CHECK(lua_classimplements(L, 4, 1) == 0);
+        CHECK(lua_classimplements(L, 5, 1) == 0); // Component's methods take `self`
+        CHECK(lua_classimplements(L, 7, 6) == 1); // every member of Factory is on the class value
+        CHECK(lua_classimplements(L, 12, 1) == 0); // an unused stack slot
+
+        std::string err = classesCApiProtected(
+            L,
+            [](lua_State* L)
+            {
+                lua_pushnumber(L, 1);
+                lua_pushnumber(L, 2);
+                lua_classimplements(L, 1, 2);
+            }
+        );
+        CHECK(err == "expected a trait, got number");
+    }
+
+    SUBCASE("lua_ismemberfinal")
+    {
+        CHECK(lua_ismemberfinal(L, 1, "id") == 1);
+        CHECK(lua_ismemberfinal(L, 1, "describe") == 0);
+        CHECK(lua_ismemberfinal(L, 1, "nope") == 0);
+        CHECK(lua_ismemberfinal(L, 3, "id") == 1); // an implementing class keeps the trait's final member
+        CHECK(lua_ismemberfinal(L, 5, "describe") == 0);
+
+        std::string err = classesCApiProtected(
+            L,
+            [](lua_State* L)
+            {
+                lua_pushliteral(L, "hi");
+                lua_ismemberfinal(L, 1, "x");
+            }
+        );
+        CHECK(err == "expected a class or object, got string");
+    }
+
+    CHECK(lua_gettop(L) == 7);
+}
+
 TEST_CASE("ClassesFieldDefaultsGiveTheMainFunctionNoUpvalues")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -5054,6 +5270,8 @@ TEST_CASE("ClassesCApi")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuNonePrimitive, true},
+        // a trait's `__create` is what reaches the C constructor (the debug name case)
+        {FFlag::LuwuTraits, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
@@ -5757,11 +5975,11 @@ Yielder_ = Yielder
         luaL_openlibs(QL);
 
         std::string className(1100, 'N');
-        std::string classSource = "class " + className +
+        // a class constructs through its compiled constructor, which debug.info never hands out; a trait's `__create`
+        // reaches the C constructor
+        std::string classSource = "trait " + className +
                                   "\n"
-                                  "    x: number\n"
-                                  "    function __init(self)\n"
-                                  "        self.x = 1\n"
+                                  "    function __create()\n"
                                   "        LEAKED_CTOR = debug.info(2, 'f')\n"
                                   "    end\n"
                                   "end\n"
@@ -5988,6 +6206,217 @@ counter = Counter { a = 1, b = 2 }
     }
 
     CHECK(namecalls == 1);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a class's copy of a default from a trait in the same file is compiled with the
+// module, so native code compiles it too. A copy the VM makes when the class implements the trait never would be, which
+// no behavioral test can see, so check the copy's proto itself.
+TEST_CASE("TraitsSameFileDefaultsCompileNatively")
+{
+    if (!luau_codegen_supported())
+        return;
+
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    luau_codegen_create(L);
+
+    const char* source = R"(
+trait Summing
+    expect public items: { number }
+    public function sum(self): number
+        local total = 0
+        for _, v in self.items do
+            total += v
+        end
+        return total
+    end
+end
+
+class Bag(items: { number }) implements Summing
+    public items
+end
+
+bag = Bag({ 1, 2, 3 })
+traitSum = Summing.sum
+bagSum = Bag.sum
+)";
+
+    luwu_CompileOptions compileOptions = {};
+    compileOptions.optimizationLevel = 2;
+    size_t bytecodeSize = 0;
+    char* bytecode = luwu_compile(source, strlen(source), &compileOptions, &bytecodeSize);
+    int loadResult = luau_load(L, "=TraitsSameFileDefaultsCompileNatively", bytecode, bytecodeSize, 0);
+    free(bytecode);
+    REQUIRE(loadResult == 0);
+
+    Luau::CodeGen::CompilationResult nativeResult = Luau::CodeGen::compile(L, -1, defaultCodegenOptions());
+    REQUIRE(nativeResult.result == Luau::CodeGen::CodeGenCompilationResult::Success);
+    REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_OK);
+
+    lua_getglobal(L, "bagSum");
+    const Closure* copy = static_cast<const Closure*>(lua_topointer(L, -1));
+    REQUIRE(copy);
+    REQUIRE(!copy->isC);
+    CHECK(copy->l.p->execdata != nullptr);
+
+    lua_getglobal(L, "bag");
+    CHECK(copy->l.p->ownerclass == static_cast<const LuauObject*>(lua_topointer(L, -1))->lclass);
+
+    // a method read through its trait is the trait's dispatcher, a C function
+    lua_getglobal(L, "traitSum");
+    CHECK(lua_iscfunction(L, -1));
+
+    lua_getglobal(L, "bagSum");
+    lua_getglobal(L, "bag");
+    REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
+    CHECK(lua_tonumber(L, -1) == 6);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a class implementing a trait from another chunk gets copies the VM makes at
+// runtime, after native code compiled the trait's chunk. Each copy runs the native code of the function it copies,
+// nested functions included, without compiling its own (lua_ExecutionCallbacks::functioncopied). A copy of an
+// interpreted function stays interpreted. Invisible to any behavioral test, so check the copies' protos.
+TEST_CASE("TraitsCopiedFromAnotherChunkShareNativeCode")
+{
+    if (!luau_codegen_supported())
+        return;
+
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+    luau_codegen_create(L);
+
+    auto run = [&](const char* name, const char* source, bool native)
+    {
+        luwu_CompileOptions compileOptions = {};
+        compileOptions.optimizationLevel = 2;
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), &compileOptions, &bytecodeSize);
+        int loadResult = luau_load(L, name, bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loadResult == 0);
+
+        if (native)
+        {
+            Luau::CodeGen::CompilationResult nativeResult = Luau::CodeGen::compile(L, -1, defaultCodegenOptions());
+            REQUIRE(nativeResult.result == Luau::CodeGen::CodeGenCompilationResult::Success);
+        }
+
+        REQUIRE(lua_pcall(L, 0, 0, 0) == LUA_OK);
+    };
+
+    run("=nativeTrait", R"(
+trait Summing
+    expect public items: { number }
+    public function sum(self): number
+        local total = 0
+        for _, v in self.items do
+            total += v
+        end
+        return total
+    end
+    public function summer(self): () -> number
+        return function()
+            local total = 0
+            for _, v in self.items do
+                total += v
+            end
+            return total
+        end
+    end
+end
+NativeSumming = Summing
+)",
+        /* native */ true);
+
+    run("=interpretedTrait", R"(
+trait Counting
+    expect public items: { number }
+    public function count(self): number
+        return #self.items
+    end
+end
+InterpretedCounting = Counting
+)",
+        /* native */ false);
+
+    // the class's chunk stays interpreted: only the hook can give its copies native code
+    run("=classes", R"(
+class Bag(items: { number }) implements NativeSumming, InterpretedCounting
+    public items
+end
+bag = Bag({ 1, 2, 3 })
+bagSum = Bag.sum
+bagSummer = Bag.summer
+bagCount = Bag.count
+traitSum = NativeSumming.sum
+traitSummer = NativeSumming.summer
+)",
+        /* native */ false);
+
+    // `Trait.method` reads as a dispatcher whose third upvalue is the trait's own closure, the one classes copy
+    auto traitOwnFunction = [&](const char* global) -> const Closure*
+    {
+        lua_getglobal(L, global);
+        REQUIRE(lua_iscfunction(L, -1));
+        REQUIRE(lua_getupvalue(L, -1, 3));
+        const Closure* own = static_cast<const Closure*>(lua_topointer(L, -1));
+        lua_pop(L, 2);
+        REQUIRE(own);
+        REQUIRE(!own->isC);
+        return own;
+    };
+
+    lua_getglobal(L, "bagSum");
+    const Closure* sum = static_cast<const Closure*>(lua_topointer(L, -1));
+    REQUIRE(sum);
+    REQUIRE(!sum->isC);
+    CHECK(sum->l.p->execdata != nullptr);
+    CHECK(sum->l.p->execdata == traitOwnFunction("traitSum")->l.p->execdata);
+
+    lua_getglobal(L, "bagSummer");
+    const Closure* summer = static_cast<const Closure*>(lua_topointer(L, -1));
+    REQUIRE(summer);
+    REQUIRE(!summer->isC);
+    REQUIRE(summer->l.p->sizep == 1);
+    const Closure* ownSummer = traitOwnFunction("traitSummer");
+    REQUIRE(ownSummer->l.p->sizep == 1);
+    CHECK(summer->l.p->p[0] != ownSummer->l.p->p[0]);
+    CHECK(summer->l.p->p[0]->execdata != nullptr);
+    CHECK(summer->l.p->p[0]->execdata == ownSummer->l.p->p[0]->execdata);
+
+    lua_getglobal(L, "bagCount");
+    const Closure* count = static_cast<const Closure*>(lua_topointer(L, -1));
+    REQUIRE(count);
+    REQUIRE(!count->isC);
+    CHECK(count->l.p->execdata == nullptr);
+
+    lua_getglobal(L, "bagSum");
+    lua_getglobal(L, "bag");
+    REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
+    CHECK(lua_tonumber(L, -1) == 6);
+    lua_pop(L, 1);
+
+    // the closure the shared native code creates is over the copy's nested proto, and runs natively too
+    lua_getglobal(L, "bagSummer");
+    lua_getglobal(L, "bag");
+    REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
+    const Closure* created = static_cast<const Closure*>(lua_topointer(L, -1));
+    REQUIRE(created);
+    CHECK(created->l.p == summer->l.p->p[0]);
+    REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+    CHECK(lua_tonumber(L, -1) == 6);
 }
 
 TEST_CASE("ExportedClasses")
@@ -6734,8 +7163,19 @@ TEST_CASE("LegacyBytecodeRefusesLuwuAdditions")
     std::string opcode = asLegacyBytecode(Luau::compile("class A x: number = 1 end local a = A() return a", options));
     CHECK(contains(getLoadError(opcode), "uses opcode"));
 
-    // a class shape, whatever its layout
-    std::string shape = asLegacyBytecode(Luau::compile("class A end return A", options));
+    // a class shape, whatever its layout. A compiled class also has a constructor using NEWOBJECT, which the loader
+    // refuses first, so this chunk holds the shape and nothing else.
+    Luau::BytecodeBuilder bcb;
+    uint32_t main = bcb.beginFunction(0, /* isvararg= */ true);
+    Luau::BytecodeBuilder::ClassShape classShape;
+    classShape.className = bcb.addConstantString(Luau::BytecodeBuilder::StringRef{"A", 1});
+    REQUIRE(bcb.addClassShape(classShape) >= 0);
+    bcb.emitABC(LOP_RETURN, 0, 1, 0);
+    bcb.endFunction(1, 0);
+    bcb.setMainFunction(main);
+    bcb.finalize();
+
+    std::string shape = asLegacyBytecode(bcb.getBytecode());
     CHECK(contains(getLoadError(shape), "contains classes"));
 }
 

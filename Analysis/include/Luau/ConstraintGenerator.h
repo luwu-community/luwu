@@ -17,6 +17,7 @@
 #include "Luau/Refinement.h"
 #include "Luau/Set.h"
 #include "Luau/Symbol.h"
+#include "Luau/TraitResolver.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeIds.h"
 #include "Luau/TypeStateMap.h"
@@ -92,9 +93,24 @@ struct ClassDeclRecord
     // through the class value, blocked until the method is generalized (see GeneralizationConstraint).
     // A non-generic class shares the instance member's type instead.
     DenseHashMap<AstName, TypeId> classValueMethodTypes{AstName{""}};
+
+    // Luwu Traits (rfcs/classes/traits.md): the types of the `static` members, which `memberTypes` doesn't have: a static
+    // member may share its name with an object field
+    DenseHashMap<AstName, TypeId> staticMemberTypes{AstName{""}};
+
+    // Luwu Traits (rfcs/classes/traits.md): the types of a trait's scoped members, which may share their names with
+    // unscoped ones
+    DenseHashMap<AstName, TypeId> scopedMemberTypes{AstName{""}};
+
+    // Luwu Traits (rfcs/classes/traits.md): the types of the class or trait value's own metamethods (`function
+    // __tostring(Self)`), which are in the value's metatable rather than members
+    DenseHashMap<AstName, TypeId> valueMetamethodTypes{AstName{""}};
+
+    // Luwu Traits (rfcs/classes/traits.md): the members the class or trait declares, by name
+    AstClassMemberIndex members;
 };
 
-struct ConstraintGenerator
+struct ConstraintGenerator final : TraitConstraints
 {
     // A list of all the scopes in the module. This vector holds ownership of the
     // scope pointers; the scopes themselves borrow pointers to other scopes to
@@ -184,6 +200,9 @@ struct ConstraintGenerator
     DenseHashMap<AstExpr*, Inference> inferredExprCache{nullptr};
 
     DenseHashMap<AstLocal*, std::unique_ptr<ClassDeclRecord>> classDeclRecords{nullptr};
+    // Luwu Traits (rfcs/classes/traits.md): a trait's class methods only the traits needing it get (`inherit(traits)` without
+    // `classes`), whose `Self` is `trait<Trait>` (TraitInfo::implementorTrait)
+    DenseHashSet<AstExprFunction*> forTraitsOnlyFunctions{nullptr};
 
     DcrLogger* logger;
 
@@ -275,6 +294,9 @@ private:
      * @param parent the parent scope of the new scope. Must not be null.
      */
     ScopePtr childScope(AstNode* node, const ScopePtr& parent);
+    // Luwu: a child scope of `parent` for something that isn't an AST node, like a primary constructor's parameter list or
+    // a trait's `needs` entry. It is registered under `location` alone and encloses nothing else.
+    ScopePtr childScope(Location location, const ScopePtr& parent);
 
     std::optional<TypeId> lookup(const ScopePtr& scope, Location location, DefId def, bool prototype = true);
 
@@ -340,6 +362,68 @@ private:
     );
 
     LUAU_NOINLINE void prototypeTypeDefinitions(const ScopePtr& scope, AstStatBlock* block);
+    // Luwu Traits (rfcs/classes/traits.md): links and implements traits, calling back here for the parts that add constraints
+    TraitResolver traitResolver();
+
+    // Luwu Classes (rfcs/classes): a class's constructor `(class, params...) -> objectType` and its `__init`
+    // `(objectType, params...) -> ()`, generic over the class's generics
+    std::pair<TypeId, TypeId> constructorAndInit(
+        TypeId objectType,
+        std::vector<TypeId> params,
+        std::vector<std::optional<FunctionArgument>> argNames,
+        std::vector<TypeId> generics,
+        std::vector<TypePackId> genericPacks
+    );
+    void recordNeededTypeArguments(AstStatClass* trait, const AstClassTraitRef& ref, TypeId needed, ExternType* traitType) override;
+    // Luwu Traits (rfcs/classes/traits.md): the trait an `implements`/`needs` entry names, as its object type, or nullptr.
+    std::optional<TypeFun> lookupTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) override;
+    TypeId resolveTraitRef(const ScopePtr& scope, const AstClassTraitRef& ref) override;
+    std::optional<TraitInstantiation> instantiateTraitRef(
+        const ScopePtr& scope,
+        const AstClassTraitRef& ref,
+        const std::optional<TypeFun>& traitFun
+    ) override;
+    // Luwu Traits (rfcs/classes/traits.md): the type of `self` in each trait method generic over `Self` (`Self & Trait`).
+    // `class.of(self)(...)` there makes another object of self's class, so it has that type too (checkPack).
+    DenseHashSet<TypeId> traitSelfTypes{nullptr};
+
+    // Luwu Traits (rfcs/classes/traits.md): set while checking the signature of an override, whose expected type is the
+    // function it overrides. Its unannotated `...` then takes that function's variadic type too, which upstream leaves
+    // `any` for a lambda's.
+    bool checkingOverride = false;
+
+    // Luwu Traits (rfcs/classes/traits.md): each trait's function signatures in this module, keyed by the trait's object type,
+    // as checkFunctionSignature made them. A function's member type is blocked until the solver generalizes it, so an
+    // override in this module reads the function it overrides from here.
+    DenseHashMap<TypeId, std::map<Name, TypeId>> traitFunctionSignatures{nullptr};
+
+    // Luwu Traits (rfcs/classes/traits.md): records the template of a trait field naming `Self` (TraitInfo::selfFieldTemplates)
+    void resolveSelfFieldTemplate(const ScopePtr& traitScope, ClassDeclRecord* trait, const AstClassProperty& field);
+    TraitInstantiation instantiateImpliedTrait(
+        const ScopePtr& scope,
+        Location location,
+        TypeId trait,
+        std::vector<TypeId> args,
+        std::vector<TypeId> copiedReferences
+    ) override;
+    TypeId instantiateTraitMember(
+        const ScopePtr& scope,
+        Location location,
+        TypeId trait,
+        const TraitInstantiation& instantiation,
+        TypeId ty
+    ) override;
+    // Luwu Traits (rfcs/classes/traits.md): checks the arguments of each `implements` entry against its trait's parameters,
+    // in the scope the class's field initializers are checked in
+    // Luwu Traits (rfcs/classes/traits.md): checks the trait arguments of a class's `implements` entries. `implemented` is
+    // the type each entry names.
+    void checkTraitArguments(const ScopePtr& initializerScope, AstStatClass* cls, const std::vector<std::optional<TypeFun>>& implemented);
+    // Luwu Traits (rfcs/classes/traits.md): a class's `function Json.name`, checked like an override of trait Json's `name`
+    // with `self` the class
+    void checkQualifiedImplementation(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record, const AstClassMethod& method, bool declared);
+    // Luwu Traits (rfcs/classes/traits.md): a class's `Animal.species = value`, which has to set a scoped field of trait Animal
+    // with a value of its type
+    void checkQualifiedField(const ScopePtr& scope, AstStatClass* cls, ClassDeclRecord* record, const AstClassProperty& prop);
     void checkDeclaredTypeName(const AstClassProperty& property, const Name& className);
     void prototypeClass(
         const ScopePtr& scope,
@@ -353,6 +437,10 @@ private:
     ControlFlow visit(const ScopePtr& scope, AstStat* stat);
     ControlFlow visit(const ScopePtr& scope, AstStatBlock* block);
     ControlFlow visit(const ScopePtr& scope, AstStatLocal* local);
+    void importRequiredTypes(const ScopePtr& scope, AstStatLocal* statLocal);
+    // Luwu Traits (rfcs/classes/traits.md): the `local`s whose required types are imported. A block's prologue imports them
+    // before linking its traits: a trait can need a trait from a required module.
+    DenseHashSet<AstStatLocal*> importedRequires{nullptr};
     ControlFlow visit(const ScopePtr& scope, AstStatFor* for_);
     ControlFlow visit(const ScopePtr& scope, AstStatForIn* forIn);
     ControlFlow visit(const ScopePtr& scope, AstStatWhile* while_);
@@ -418,6 +506,14 @@ private:
     Inference check(const ScopePtr& scope, AstExprGlobal* global);
     Inference checkIndexName(const ScopePtr& scope, const RefinementKey* key, AstExpr* indexee, const std::string& index, Location indexLocation);
     Inference check(const ScopePtr& scope, AstExprIndexName* indexName);
+    TypeId qualifiedMemberFor(
+        const ScopePtr& scope,
+        AstExprIndexName* indexName,
+        TypeId trait,
+        TypeId member,
+        TypeId receiver,
+        bool scoped
+    );
     Inference check(const ScopePtr& scope, AstExprIndexExpr* indexExpr);
     Inference check(const ScopePtr& scope, AstExprFunction* func, std::optional<TypeId> expectedType, bool generalize);
     Inference check(const ScopePtr& scope, AstExprUnary* unary);
@@ -460,6 +556,10 @@ private:
         // The scope that encompasses the function's body. Is a child scope of
         // signatureScope, if present.
         ScopePtr bodyScope;
+        // Luwu Traits (rfcs/classes/traits.md): for a trait method generic over `Self`, that generic and the type of
+        // `self` (`Self & Trait`)
+        TypeId traitSelf = nullptr;
+        TypeId traitSelfType = nullptr;
     };
 
     FunctionSignature checkFunctionSignature(
@@ -470,12 +570,33 @@ private:
         std::optional<Location> originalName = {}
     );
 
+    // Luwu Traits (rfcs/classes/traits.md): a class's or trait's function signature. When `overrides` is set, the function
+    // takes what it leaves unannotated from `expectedType`, the function it overrides.
+    FunctionSignature checkMemberSignature(
+        const ScopePtr& scope,
+        ClassDeclRecord* record,
+        AstExprFunction* fn,
+        std::optional<TypeId> expectedType,
+        bool overrides
+    );
+    // Luwu Classes (rfcs/classes): adds `generalization` of the function `fn`, after the constraints its body added between
+    // `bodyStart` and `bodyEnd`, and makes it the owner of the blocked type it generalizes into
+    NotNull<Constraint> addGeneralization(
+        const ScopePtr& scope,
+        AstExprFunction* fn,
+        const FunctionSignature& sig,
+        GeneralizationConstraint generalization,
+        Checkpoint bodyStart,
+        Checkpoint bodyEnd
+    );
+
     /**
      * Checks the body of a function expression.
      * @param scope the interior scope of the body of the function.
      * @param fn the function expression to check.
      */
     void checkFunctionBody(const ScopePtr& scope, AstExprFunction* fn);
+    std::optional<FunctionType::TruthyRefinement> resolveTruthyRefinement(const ScopePtr& signatureScope, AstExprFunction* fn);
 
     // Specializations of 'resolveType' below
     TypeId resolveReferenceType(const ScopePtr& scope, AstType* ty, AstTypeReference* ref, bool inTypeArguments, bool replaceErrorWithFresh);
@@ -575,7 +696,7 @@ private:
 
     Inference flattenPack(const ScopePtr& scope, Location location, InferencePack pack);
 
-    void reportError(Location location, TypeErrorData err);
+    void reportError(Location location, TypeErrorData err) override;
     void reportCodeTooComplex(Location location);
 
     // make a union type function of these two types
