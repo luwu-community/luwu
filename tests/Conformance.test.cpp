@@ -81,6 +81,7 @@ LUAU_FASTFLAG(LuauEmitCallFeedback)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(LuwuManagedReferences2)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauUdataDirectAccess6)
@@ -3456,6 +3457,157 @@ TEST_CASE("ApiSymbolsGc")
         lua_gc(L, LUA_GCCOLLECT, 0);
     }
     CHECK(seen == 2);
+}
+
+// An allocator that overwrites every block it frees, so a read through a stale pointer reads garbage
+static void* poisonFreedBlocks(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    void* block = nsize > 0 ? malloc(nsize) : nullptr;
+    if (nsize > 0 && !block)
+        return nullptr;
+
+    if (ptr)
+    {
+        if (block)
+            memcpy(block, ptr, osize < nsize ? osize : nsize);
+        memset(ptr, 0xff, osize);
+        free(ptr);
+    }
+
+    return block;
+}
+
+// Luwu Symbols (rfcs/symbols.md): lua_pushsymbol reads its payload after growing the stack, and a symbol in the ref pool
+// keeps its declaration through a collection that was already running when the ref was taken
+TEST_CASE("ApiSymbolsKeepPayloadsAndDeclarations")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::LuwuManagedReferences2, true},
+    };
+
+    // Where upstream's LuauAutoStack flag still exists, the C API grows the stack only with it on
+    struct AutoStack
+    {
+        Luau::FValue<bool>* flag = nullptr;
+        bool old = false;
+
+        AutoStack()
+        {
+            for (Luau::FValue<bool>* f = Luau::FValue<bool>::list; f; f = f->next)
+            {
+                if (strcmp(f->name, "LuauAutoStack") == 0)
+                    flag = f;
+            }
+            if (flag)
+            {
+                old = flag->value;
+                flag->value = true;
+            }
+        }
+
+        ~AutoStack()
+        {
+            if (flag)
+                flag->value = old;
+        }
+    } autoStack;
+
+    {
+        StateRef globalState(lua_newstate(poisonFreedBlocks, nullptr), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        // the outer function grows the stack past the sizes the allocator's pages hold, so freeing it reaches the allocator;
+        // the inner one fills its frame, so pushing the symbol grows the stack again and moves it
+        lua_pushcfunction(
+            L,
+            [](lua_State* L) -> int
+            {
+                lua_checkstack(L, 300);
+                lua_pushcfunction(
+                    L,
+                    [](lua_State* L) -> int
+                    {
+                        int wrapped = lua_newsymboltype(L, "Wrapped", "value");
+                        lua_newtable(L);
+                        int payload = lua_gettop(L);
+
+                        while (L->stack_last - L->top > 2)
+                        {
+                            lua_checkstack(L, 1);
+                            lua_pushnil(L);
+                        }
+                        lua_checkstack(L, 1);
+                        lua_pushvalue(L, payload);
+
+                        lua_pushsymbol(L, wrapped, -1);
+                        bool same = lua_getsymbolpayload(L, -1) == LUA_TTABLE && lua_rawequal(L, -1, payload);
+                        lua_pushboolean(L, same);
+                        return 1;
+                    },
+                    "pushsymbol"
+                );
+                lua_call(L, 0, 1);
+                return 1;
+            },
+            "grow"
+        );
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK(lua_toboolean(L, -1));
+    }
+
+    {
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+        lua_gc(L, LUA_GCSETSTEPSIZE, 1);
+
+        // enough garbage that marking takes many steps
+        lua_newtable(L);
+        for (int i = 1; i <= 20000; i++)
+        {
+            lua_newtable(L);
+            lua_rawseti(L, -2, i);
+        }
+        lua_setglobal(L, "ballast");
+
+        // the declaration is reachable only through the value once the chunk is collected
+        const char* source = "symbol Done\nreturn Done";
+        luwu_CompileOptions options = defaultOptions();
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), &options, &bytecodeSize);
+        REQUIRE(luau_load(L, "=symbol", bytecode, bytecodeSize, 0) == 0);
+        free(bytecode);
+        lua_call(L, 0, 1);
+        lua_newtable(L);
+        lua_insert(L, -2);
+        lua_rawseti(L, -2, 1);
+        lua_setglobal(L, "holder");
+        lua_gc(L, LUA_GCCOLLECT, 0);
+
+        while (L->global->gcstate != GCSpropagate)
+            lua_gc(L, LUA_GCSTEP, 0);
+
+        // move the symbol from `holder` into the ref pool while the collection marks
+        lua_getglobal(L, "holder");
+        lua_rawgeti(L, -1, 1);
+        int ref = lua_refpool(L, -1);
+        int id = lua_symbolid(L, -1);
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        lua_rawseti(L, -2, 1);
+        lua_settop(L, 0);
+
+        while (L->global->gcstate != GCSpause)
+            lua_gc(L, LUA_GCSTEP, 0);
+
+        // a freed declaration has no name, and a new one would reuse its id
+        lua_getrefpool(L, ref);
+        CHECK(lua_symbolid(L, -1) == id);
+        CHECK(strcmp(luaL_tolstring(L, -1, nullptr), "Done") == 0);
+    }
 }
 
 TEST_CASE("ApiBuffer")

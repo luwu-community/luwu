@@ -2080,8 +2080,7 @@ int lua_newsymboltype(lua_State* L, const char* name, const char* field)
 void lua_pushsymbol(lua_State* L, int id, int idx)
 {
     api_check(L, unsigned(id) < unsigned(L->global->symbolcount) && L->global->symbols[id].name);
-    const TValue* payload = index2addr(L, idx);
-    api_check(L, payload != luaO_nilobject);
+    api_check(L, index2addr(L, idx) != luaO_nilobject);
 
     const LuwuSymbolInfo* info = luaY_info(L->global, id);
     if (!info->field)
@@ -2090,6 +2089,8 @@ void lua_pushsymbol(lua_State* L, int id, int idx)
     ensure_stack(L, 1);
     luaC_checkGC(L);
     luaC_threadbarrier(L);
+    // the payload's address is read after the stack has grown, which moves it
+    const TValue* payload = index2addr(L, idx);
     TValue sym;
     luaY_setsymbol(L, &sym, id, payload);
     setobj2s(L, L->top, &sym);
@@ -2799,7 +2800,9 @@ int lua_refpool(lua_State* L, int idx)
             setobj2n(L, &g->ref_array[ref], p);
         }
         
-        if (iscollectable(p))
+        // Luwu Symbols (rfcs/symbols.md): a symbol holds its declaration live, and a non-collectable one only gets marked when
+        // atomic traverses the ref pool again
+        if (iscollectable(p) || ttissymbol(p))
             g->gc_ref_gray = 1;
     }
     
