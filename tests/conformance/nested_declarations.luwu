@@ -1,0 +1,282 @@
+-- Luwu Nested Declarations (rfcs/nested-declarations.md): classes and traits declared in class and trait bodies, and the
+-- member types that compile to nothing
+
+local function raises(f: () -> (), expected: string)
+    local ok, err = pcall(f)
+    assert(not ok, `expected an error containing '{expected}'`)
+    assert(string.find(tostring(err), expected, 1, true), `'{err}' doesn't contain '{expected}'`)
+end
+
+class List
+    private head: unknown = nil
+    private count = 0
+
+    public type Value = number
+
+    public class Node(public value: Self.Value)
+        -- private means private: nesting gives no access to the outer class's private fields
+        public function first(list: List): unknown
+            return list.head
+        end
+    end
+
+    private class Cache(private size: number)
+    end
+
+    -- a static field's value can use a nested class: they get their values first
+    public static empty = List.Node(0)
+
+    public function push(self, value: number)
+        self.head = List.Node(value)
+        self.count += 1
+    end
+
+    -- the outer class can use its private nested class, but not the nested class's private fields
+    public function cache(n: number)
+        return List.Cache(n)
+    end
+
+    public function cached(n: number): number
+        return List.Cache(n).size
+    end
+end
+
+local list = List()
+list:push(3)
+assert(List.empty.value == 0)
+
+-- a nested class's name is the one written after `class`
+assert(class.name(List.Node) == "Node")
+assert(class.name(List.Node(1)) == "Node")
+assert(typeof(List.Node) == "class")
+
+-- the nested class is a constant member of the class value only
+raises(function()
+    return (list :: any).Node
+end, "Node")
+raises(function()
+    (List :: any).Node = 1
+end, "const")
+raises(function()
+    return List.Cache
+end, "private")
+
+-- no private access across nesting, in either direction
+raises(function()
+    return List.Node.first(list)
+end, "private")
+raises(function()
+    return List.cached(7)
+end, "private")
+raises(function()
+    return List.cache(1).size
+end, "private")
+
+-- class.parent and class.children
+assert(class.parent(List.Node) == List)
+assert(class.parent(List) == nil)
+local children = class.children(List)
+assert(#children == 1 and children[1] == List.Node)
+local all = class.children(List, true)
+assert(#all == 2 and all[1] == List.Node and class.name(all[2]) == "Cache")
+
+-- siblings and deeper nesting
+class Outer
+    class Middle
+        class Inner(private secret: number)
+        end
+
+        function peek(n: number): number
+            return Outer.Middle.Inner(n).secret
+        end
+    end
+
+    class Sibling
+        function peek(n: number): number
+            return Outer.Middle.Inner(n).secret
+        end
+    end
+end
+
+raises(function()
+    return Outer.Middle.peek(4)
+end, "private")
+raises(function()
+    return Outer.Sibling.peek(5)
+end, "private")
+assert(class.name(Outer.Middle.Inner) == "Inner")
+assert(class.parent(class.parent(Outer.Middle.Inner)) == Outer)
+
+-- a class assigned to an `own const` member isn't nested
+class Stranger(private secret: number)
+end
+
+class Host
+    own const Guest = Stranger
+end
+
+assert(class.parent(Stranger) == nil)
+assert(Host.Guest == Stranger)
+
+-- a trait's nested classes stay on the trait
+trait Shape
+    class Point(x: number, y: number)
+    end
+
+    function origin()
+        return Shape.Point(0, 0)
+    end
+end
+
+class Square implements Shape
+    side = 1
+end
+
+assert(Shape.origin().x == 0)
+assert(class.parent(Shape.Point) == Shape)
+raises(function()
+    return (Square :: any).Point
+end, "Point")
+
+-- the outer trait is in its local before its nested classes are built, so they can implement it and capture it
+trait FsError
+    function describe(self)
+        return `{class.name(class.of(self))}: {self.path}`
+    end
+
+    class NotFound(path: string) implements FsError
+    end
+
+    class PermissionDenied(path: string, err: string) implements FsError
+        function outer()
+            return FsError
+        end
+    end
+
+    shared const missing = FsError.NotFound("missing")
+end
+
+assert(FsError.NotFound("a"):describe() == "NotFound: a")
+assert(FsError.PermissionDenied.outer() == FsError)
+assert(FsError.missing:describe() == "NotFound: missing")
+
+-- nested classes and the values on the class value are set in declaration order, so a nested class that implements its
+-- outer trait gets the values declared above it
+trait Polygon
+    static const sides = 0
+
+    class Circle implements Polygon
+    end
+
+    shared const unit = Polygon.Circle()
+end
+
+assert(Polygon.Circle.sides == 0 and class.of(Polygon.unit) == Polygon.Circle)
+
+-- a nested class uses the outer class's generics, which are erased
+class Stack<T>
+    class Entry(value: T)
+    end
+
+    items: { Stack<T>.Entry } = {}
+
+    function push(self, value: T)
+        table.insert(self.items, Stack.Entry(value))
+    end
+end
+
+local stack: Stack<number> = Stack()
+stack:push(2)
+assert(stack.items[1].value == 2)
+
+-- types declared in bodies, in table types and with dotted names compile to nothing
+export type Response =
+    | Response.Success
+    | Response.Failure
+
+export type Response.Success = {
+    type Animal = {
+        name: string,
+    },
+    ok: true,
+    content: { Animal },
+}
+
+export type Response.Failure = {
+    ok: false,
+}
+
+local response: Response.Success = { ok = true, content = { { name = "Nanuk" } } }
+assert(response.content[1].name == "Nanuk")
+
+-- a nested class or trait is an `own` member by default, and a placement modifier puts it where a const field with that
+-- placement goes
+trait Health
+    class Owned
+    end
+
+    static class Points(public n: number)
+    end
+
+    shared class Regen
+    end
+
+    inherit(classes) class ForClasses
+    end
+
+    inherit(traits) class ForTraits
+    end
+end
+
+trait Armor needs Health
+end
+
+class Npc implements Health, Armor
+end
+
+assert(Npc.Points(3).n == 3 and Npc.Points == Health.Points)
+assert(Npc.Regen == Health.Regen and Npc().Regen == Health.Regen)
+assert(Npc.ForClasses ~= nil and Armor.ForTraits ~= nil)
+raises(function() return Npc.Owned end, "does not have a member named 'Owned'")
+raises(function() return Npc().Points end, "can't reach its static field 'Points'")
+raises(function() return Health.ForClasses end, "is a member of classes implementing trait 'Health'")
+raises(function() return Health.ForTraits end, "is a member of traits that need trait 'Health'")
+raises(function() Npc.Points = Health.Regen end, "is a const field")
+
+-- the class or trait that declares a nested one is its parent, and only that one lists it as a child
+assert(class.parent(Npc.Points) == Health and class.parent(Armor.ForTraits) == Health)
+assert(#class.children(Health) == 5 and #class.children(Npc) == 0 and #class.children(Armor) == 0)
+
+class Box
+    static class Lid
+    end
+
+    inherit(objects) class Seen
+    end
+end
+
+assert(Box.Lid ~= nil and Box().Seen ~= nil)
+raises(function() return Box().Lid end, "can't reach its static field 'Lid'")
+raises(function() return Box.Seen end, "is a member of objects of 'Box'")
+assert(#class.children(Box) == 2)
+
+-- a class's nested class overrides the trait's like a field with a value does
+class Elite implements Health
+    static class Points(public n: number)
+    end
+end
+
+assert(Elite.Points ~= Health.Points and class.parent(Elite.Points) == Elite)
+
+-- a class is a constant of the chunk that declares it, so running the chunk again nests the same class again
+local chunk = loadstring([[
+class Again
+    class Inner
+    end
+end
+return Again
+]])
+local first = chunk()
+assert(chunk() == first and class.parent(first.Inner) == first)
+
+return "OK"

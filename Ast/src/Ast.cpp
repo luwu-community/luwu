@@ -1599,7 +1599,42 @@ void AstStatClass::visit(AstVisitor* visitor)
                 member
             );
         }
+
+        for (const AstClassNestedDeclaration& nested : nestedDeclarations)
+        {
+            if (nested.typeAlias)
+                nested.typeAlias->visit(visitor);
+            else if (nested.classDecl)
+                nested.classDecl->visit(visitor);
+        }
     }
+}
+
+const char* AstStatClass::declaredName() const
+{
+    // only a nested class's name has a `.`, which no identifier can
+    const char* dot = strrchr(name->name.value, '.');
+    return dot ? dot + 1 : name->name.value;
+}
+
+Location AstClassNestedDeclaration::location() const
+{
+    Location declaration = typeAlias ? typeAlias->location : classDecl->location;
+    Location start = qualifierLocation ? *qualifierLocation : declaration;
+    return Location(start, declaration);
+}
+
+uint8_t classPlacementBits(const AstClassNestedDeclaration& nested)
+{
+    if (!nested.inheritPattern && nested.placement == AstClassMemberPlacement::Default)
+        return AstClassInherit_Own;
+
+    return classPlacementBits(nested.placement, nested.inheritPattern, /* isField */ true);
+}
+
+bool reachesImplementingClasses(const AstClassNestedDeclaration& nested)
+{
+    return (classPlacementBits(nested) & AstClassInherit_Classes) != 0;
 }
 
 std::string toString(AstClassMemberVisibility visibility)
@@ -2085,8 +2120,52 @@ void AstTypeReference::visit(AstVisitor* visitor)
 {
     if (visitor->visit(this))
     {
+        for (const AstTypeReferenceQualifier& qualifier : qualifiers)
+            visitTypeOrPackArray(visitor, qualifier.parameters);
+
         visitTypeOrPackArray(visitor, parameters);
     }
+}
+
+std::string AstTypeReference::prefixKey() const
+{
+    LUAU_ASSERT(prefix);
+    if (qualifiers.size == 0)
+        return prefix->value;
+
+    std::string key;
+    for (const AstTypeReferenceQualifier& qualifier : qualifiers)
+    {
+        if (!key.empty())
+            key += '.';
+        key += qualifier.name.value;
+    }
+
+    return key;
+}
+
+AstArray<AstTypeOrPack> AstTypeReference::allParameters(std::vector<AstTypeOrPack>& storage) const
+{
+    if (qualifiers.size == 0)
+        return parameters;
+
+    storage.clear();
+    for (const AstTypeReferenceQualifier& qualifier : qualifiers)
+        storage.insert(storage.end(), qualifier.parameters.begin(), qualifier.parameters.end());
+
+    storage.insert(storage.end(), parameters.begin(), parameters.end());
+    return AstArray<AstTypeOrPack>{storage.data(), storage.size()};
+}
+
+bool AstTypeReference::hasAnyParameterList() const
+{
+    for (const AstTypeReferenceQualifier& qualifier : qualifiers)
+    {
+        if (qualifier.hasParameterList)
+            return true;
+    }
+
+    return hasParameterList;
 }
 
 AstTypeTable::AstTypeTable(const Location& location, const AstArray<AstTableProp>& props, AstTableIndexer* indexer)
@@ -2112,6 +2191,9 @@ void AstTypeTable::visit(AstVisitor* visitor)
             indexer->indexType->visit(visitor);
             indexer->resultType->visit(visitor);
         }
+
+        for (AstStatTypeAlias* declaration : declarations)
+            declaration->visit(visitor);
     }
 }
 
