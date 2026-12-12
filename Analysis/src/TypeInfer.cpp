@@ -362,11 +362,15 @@ const AstStat* getFallthrough(
     {
         for (const AstMatchArm& arm : stat->arms)
         {
-            if (const AstStat* armf = getFallthrough(arm.body))
+            if (const AstStat* armf = getFallthrough(arm.body, neverReturningCalls, exhaustiveStatements))
                 return armf;
         }
 
-        return matchesEveryValue(stat->arms) ? nullptr : stat;
+        // Luwu exhaustive fallthrough: the arms cover every value of the subject's type
+        if (matchesEveryValue(stat->arms) || (exhaustiveStatements && exhaustiveStatements->contains(stat)))
+            return nullptr;
+
+        return stat;
     }
     else if (node->is<AstStatReturn>())
     {
