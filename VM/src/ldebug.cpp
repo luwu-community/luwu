@@ -1498,7 +1498,7 @@ static size_t appendtrace(lua_State* L, char* buf, size_t bufsize, int levels)
         offset = append(buf, bufsize, offset, "\n");
 
         if (ar.istailcall)
-            offset = append(buf, sizeof(buf), offset, "(...tail calls...)\n");
+            offset = append(buf, bufsize, offset, "(...tail calls...)\n");
 
         if (depth > limit1 + limit2 && level == limit1 - 1)
         {
