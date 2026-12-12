@@ -2217,6 +2217,63 @@ TEST_CASE_FIXTURE(Fixture, "parse_error_broken_comment")
     matchParseError("local x = 1 --[[unfinished work", expected);
 }
 
+// Luwu: a pasted Markdown code fence is one error, and the code between fences parses
+TEST_CASE_FIXTURE(Fixture, "markdown_code_fences_are_reported_and_skipped")
+{
+    const char* message =
+        "Got unexpected markdown codeblock or malformed interpolated string; did you mean to remove this code fence or put it in a doc comment "
+        "(--[=[)?";
+
+    ParseResult result = tryParse("```lua\nlocal x = 1\n  ```\nprint(x)\n");
+    REQUIRE_EQ(result.errors.size(), 2);
+    CHECK_EQ(result.errors[0].getMessage(), message);
+    CHECK_EQ(result.errors[0].getLocation(), Location({0, 0}, {0, 6}));
+    CHECK_EQ(result.errors[1].getLocation(), Location({2, 2}, {2, 5}));
+    CHECK_EQ(result.root->body.size, 2);
+
+    // two backticks are still an empty interpolated string, and backticks after code on a line are code
+    CHECK(tryParse("local s = ``\n.. `a`\nreturn s").errors.empty());
+    matchParseError("local s = ```", "Expected identifier when parsing expression, got malformed string");
+}
+
+// Luwu: a merge conflict is one error at its `<<<<<<<`, and only its first side is parsed
+TEST_CASE_FIXTURE(Fixture, "merge_conflict_markers_are_reported_and_skipped")
+{
+    const char* message =
+        "Unresolved merge conflict: keep the code you want from each side, then remove the '<<<<<<<', '|||||||', '=======' and '>>>>>>>' lines";
+
+    ParseResult result = tryParse(R"(local function f()
+<<<<<<< HEAD
+    return 1
+||||||| base
+    return 0
+=======
+    return 2
+>>>>>>> feature
+end
+return f
+)");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getMessage(), message);
+    CHECK_EQ(result.errors[0].getLocation().begin.line, 1);
+    REQUIRE_EQ(result.root->body.size, 2);
+    AstStatLocalFunction* function = result.root->body.data[0]->as<AstStatLocalFunction>();
+    REQUIRE(function);
+    CHECK_EQ(function->func->body->body.size, 1);
+
+    // a marker with no `<<<<<<<` before it is reported where it is
+    matchParseError("local x = 1\n=======\nlocal y = 2\n>>>>>>> feature\n", message, Location({1, 0}, {3, 15}));
+
+    // seven `>` with no `<<<<<<<` before them close nested generics
+    CHECK(tryParse("type A<T> = { T }\nlocal x: A<A<A<A<A<A<A<number\n>>>>>>> = {}\nreturn x").errors.empty());
+    CHECK(tryParse("local x: A<A<A<A<A<A<A<number\n>>>>>>>\nreturn x").errors.empty());
+
+    // only a marker at the start of a line, followed by a space or the line's end, is one
+    CHECK(tryParse("local a, b = 1, 2\nlocal c = a\n== b\nreturn c").errors.empty());
+    for (const ParseError& error : tryParse("local x = 1 <<<<<<< y").errors)
+        CHECK_NE(error.getMessage(), message);
+}
+
 TEST_CASE_FIXTURE(Fixture, "string_literals_escapes_broken")
 {
     const char* expected = "String literal contains malformed escape sequence";
