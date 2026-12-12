@@ -3902,7 +3902,7 @@ struct Compiler
             int fi = fnumber ? int(fc.valueNumber) : -1;
             int wi = wnumber ? int(wc.valueNumber) : -1;
 
-            if (fi >= 0 && wi > 0 && fi + wi <= 32)
+            if (fi >= 0 && wi > 0 && wi <= 32 - fi)
             {
                 int fwp = fi | ((wi - 1) << 5);
                 int32_t cid = bytecode.addConstantNumber(fwp);

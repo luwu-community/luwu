@@ -415,7 +415,7 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
             int f = int(args[1].valueNumber);
             int w = count == 2 ? 1 : int(args[2].valueNumber);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            if (f >= 0 && w > 0 && w <= 32 - f)
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
 
@@ -454,7 +454,7 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
             int f = int(args[2].valueNumber);
             int w = count == 3 ? 1 : int(args[3].valueNumber);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            if (f >= 0 && w > 0 && w <= 32 - f)
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
 

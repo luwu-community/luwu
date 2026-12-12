@@ -283,4 +283,28 @@ do
     assert(not pcall(function() return bit32.extract(0xffff, 2^40, 2) end))
 end
 
+-- Luwu: a field that starts or ends past bit 31 is out of range in every path. Computing f + w overflowed for starts and
+-- widths near 2^31, which made the fast paths accept them.
+do
+    local function extract(f, w)
+        return bit32.extract(0xffffffff, f, w)
+    end
+
+    local function replace(f, w)
+        return bit32.replace(0, 1, f, w)
+    end
+
+    for _, field in { { 2^31 - 1, 2 }, { 1, 2^31 - 1 }, { 2^31 - 16, 2^31 - 16 } } do
+        local f, w = field[1], field[2]
+        assert(not pcall(extract, f, w))
+        assert(not pcall(replace, f, w))
+        assert(not pcall(bit32.extract, 0xffffffff, f, w))
+        assert(not pcall(bit32.replace, 0, 1, f, w))
+    end
+
+    assert(not pcall(function() return bit32.extract(0xffffffff, 2^31 - 1, 2) end))
+    assert(not pcall(function() return bit32.replace(0, 1, 1, 2^31 - 1) end))
+    assert(extract(30, 2) == 3 and replace(30, 2) == 2^30)
+end
+
 return('OK')

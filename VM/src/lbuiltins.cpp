@@ -648,7 +648,7 @@ static int luauF_extract(lua_State* L, StkId res, TValue* arg0, int nresults, St
             double a3 = nvalue(args + 1);
             int w = numtointwrapped(a3);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            if (f >= 0 && w > 0 && w <= 32 - f)
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
                 uint32_t r = (n >> f) & m;
@@ -741,7 +741,7 @@ static int luauF_replace(lua_State* L, StkId res, TValue* arg0, int nresults, St
             double a4 = nvalue(args + 2);
             int w = numtointwrapped(a4);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            if (f >= 0 && w > 0 && w <= 32 - f)
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
                 uint32_t r = (n & ~(m << f)) | ((v & m) << f);

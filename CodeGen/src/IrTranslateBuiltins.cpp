@@ -672,9 +672,11 @@ static BuiltinImplResult translateBuiltinBit32Extract(IrBuilder& build, int npar
         IrOp w = build.inst(IrCmd::NUM_TO_INT, vc);
         IrOp fw = build.inst(IrCmd::ADD_INT, f, w);
 
-        // f >= 0 && w > 0 && f + w <= 32
-        build.inst(IrCmd::CHECK_CMP_INT, f, build.constInt(0), build.cond(IrCondition::GreaterEqual), build.vmExit(pcpos));
+        // f >= 0 && w > 0 && f + w <= 32. Luwu: f and w are also checked to be at most 32 (f as unsigned, which covers f >= 0),
+        // so f + w can't wrap around past INT_MAX and pass the last check.
+        build.inst(IrCmd::CHECK_CMP_INT, f, build.constInt(32), build.cond(IrCondition::UnsignedLessEqual), build.vmExit(pcpos));
         build.inst(IrCmd::CHECK_CMP_INT, w, build.constInt(0), build.cond(IrCondition::Greater), build.vmExit(pcpos));
+        build.inst(IrCmd::CHECK_CMP_INT, w, build.constInt(32), build.cond(IrCondition::UnsignedLessEqual), build.vmExit(pcpos));
         build.inst(IrCmd::CHECK_CMP_INT, fw, build.constInt(32), build.cond(IrCondition::LessEqual), build.vmExit(pcpos));
 
         IrOp shift = build.inst(IrCmd::BITLSHIFT_UINT, build.constInt(0xfffffffe), build.inst(IrCmd::SUB_INT, w, build.constInt(1)));
@@ -790,9 +792,11 @@ static BuiltinImplResult translateBuiltinBit32Replace(IrBuilder& build, int npar
         IrOp w = build.inst(IrCmd::NUM_TO_INT, vd);
         IrOp fw = build.inst(IrCmd::ADD_INT, f, w);
 
-        // f >= 0 && w > 0 && f + w <= 32
-        build.inst(IrCmd::CHECK_CMP_INT, f, build.constInt(0), build.cond(IrCondition::GreaterEqual), build.vmExit(pcpos));
+        // f >= 0 && w > 0 && f + w <= 32. Luwu: f and w are also checked to be at most 32 (f as unsigned, which covers f >= 0),
+        // so f + w can't wrap around past INT_MAX and pass the last check.
+        build.inst(IrCmd::CHECK_CMP_INT, f, build.constInt(32), build.cond(IrCondition::UnsignedLessEqual), build.vmExit(pcpos));
         build.inst(IrCmd::CHECK_CMP_INT, w, build.constInt(0), build.cond(IrCondition::Greater), build.vmExit(pcpos));
+        build.inst(IrCmd::CHECK_CMP_INT, w, build.constInt(32), build.cond(IrCondition::UnsignedLessEqual), build.vmExit(pcpos));
         build.inst(IrCmd::CHECK_CMP_INT, fw, build.constInt(32), build.cond(IrCondition::LessEqual), build.vmExit(pcpos));
 
         IrOp shift1 = build.inst(IrCmd::BITLSHIFT_UINT, build.constInt(0xfffffffe), build.inst(IrCmd::SUB_INT, w, build.constInt(1)));

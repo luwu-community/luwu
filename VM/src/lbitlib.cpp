@@ -155,7 +155,7 @@ static int fieldargs(lua_State* L, int farg, int* width)
     int w = luaL_optinteger(L, farg + 1, 1);
     luaL_argcheck(L, 0 <= f, farg, "field cannot be negative");
     luaL_argcheck(L, 0 < w, farg + 1, "width must be positive");
-    if (f + w > NBITS)
+    if (w > NBITS - f)
         luaL_error(L, "trying to access non-existent bits");
     *width = w;
     return f;
