@@ -2590,6 +2590,15 @@ static LuauObject* pushcopy(lua_State* L, LuauObject* container, uint32_t offset
     if (!storage)
         return result;
 
+    // A class's constructor can give the new container an empty block of its own (ast.NodeList types its entries). The
+    // copy's block replaces it, so it's freed here.
+    if (LuauStorage* made = luaR_storage(result))
+    {
+        LUAU_ASSERT(made->count == 0 && made->views == 0);
+        setstorage(result, NULL);
+        luaM_free_(L, made, luaR_storagesize(made->capacity, made->slotshift), made->memcat);
+    }
+
     LuauStorage* copy = newstoragelike(L, result, storage, count);
     for (uint32_t i = 0; i < count; i++)
     {

@@ -239,6 +239,11 @@ const made = ast.NodeList(call, declaration)
 assert(#made == 2)
 assert(made:at(2) == declaration)
 
+-- a list extended with itself reads from a copy, and the copy doesn't keep the empty block NodeList's constructor made
+const doubled = ast.NodeList(call)
+doubled:extend(doubled)
+assert(#doubled == 2 and doubled:at(2) == call)
+
 -- a list whose entries aren't built yet, passed to another list's methods, builds them first
 const deep = ast.parse(`f({string.rep("(", 200)}1{string.rep(")", 200)}, 2, 3)`):expect("parses")
 const deepcall = deep.root.body:at(1)
