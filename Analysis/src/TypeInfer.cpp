@@ -584,6 +584,13 @@ ControlFlow TypeChecker::check(const ScopePtr& scope, const AstStat& program)
         return check(scope, *assign);
     else if (auto push = program.as<AstStatPush>())
         return check(scope, *push);
+    else if (auto assign = program.as<AstStatOkAssign>())
+    {
+        // Luwu ok operators: only the new solver types them
+        checkExpr(scope, *assign->var);
+        checkExpr(scope, *assign->value);
+        return ControlFlow::None;
+    }
     else if (program.is<AstStatFunction>())
         ice("Should not be calling two-argument check() on a function statement", program.location);
     else if (program.is<AstStatLocalFunction>())
@@ -2225,6 +2232,28 @@ WithPredicate<TypeId> TypeChecker::checkExpr(const ScopePtr& scope, const AstExp
     {
         // Luwu try expressions: only the new solver types them
         checkExpr(scope, *a->expr);
+        result = WithPredicate{anyType};
+    }
+    // Luwu ok operators: only the new solver types them
+    else if (auto a = expr.as<AstExprOkStep>())
+    {
+        checkExpr(scope, *a->expr);
+        result = WithPredicate{anyType};
+    }
+    else if (auto a = expr.as<AstExprOkTest>())
+    {
+        checkExpr(scope, *a->expr);
+        result = WithPredicate{booleanType};
+    }
+    else if (auto a = expr.as<AstExprOkChain>())
+    {
+        checkExpr(scope, *a->expr);
+        result = WithPredicate{anyType};
+    }
+    else if (auto a = expr.as<AstExprOkCoalesce>())
+    {
+        checkExpr(scope, *a->left);
+        checkExpr(scope, *a->right);
         result = WithPredicate{anyType};
     }
     else
