@@ -109,6 +109,65 @@ local function division(gen: Gen, depth: number): Expr
     end)
 end
 
+--[=[
+    Integer bit methods (`i:band(j)`, `i:bxor(j)`, `i:lshift(n)`, `i:popcount()`): each compiles to the bit builtin's
+    fastcall with a method call as its fallback. The receiver is an `int`, a `u16` or a table with its own `band`, in turn
+    at one call site, so the fastcall runs for integers and falls back for the table.
+]=]
+local function bit_methods(gen: Gen, depth: number): Expr
+    local a: Expr
+    local b: Expr
+    core.in_function(gen, function()
+        gen.returnable = false
+        a = gen:expr(depth + 1)
+        b = gen:expr(depth + 1)
+    end)
+    const shift = gen.rng:int(0, 5)
+    const receivers = gen:fresh("br")
+    const k = gen:fresh("bk")
+    const acc = gen:fresh("ba")
+    const lines = {
+        `(function()`,
+        `    local {receivers} = \{ integer.cast({a.code}), integer.cast({a.code} % 65536, integer.u16), \{ band = function(self, m) return 7int end } }`,
+        `    local masks = \{ integer.cast({b.code}), nil, nil }`,
+        `    masks[2] = integer.cast(tonumber(masks[1]) % 65536, integer.u16)`,
+        `    masks[3] = masks[1]`,
+        `    local {acc} = 0`,
+        `    for {k} = 1, 3 do`,
+        `        local r = {receivers}[{k}]`,
+        `        local mask = masks[{k}]`,
+        `        {acc} = ({acc} + tonumber(r:band(mask))) % 9973`,
+        `        if {k} < 3 then`,
+        `            {acc} = ({acc} + tonumber(r:bxor(mask)) % 9973 + tonumber(r:lshift({shift}int)) % 9973 + tonumber(r:popcount())) % 9973`,
+        `        end`,
+        `    end`,
+        `    return {acc}`,
+        `end)()`,
+    }
+    return core.expr_of(table.concat(lines, "\n"), function(env)
+        const x = a.eval(env)
+        const y = a.eval(env)
+        const mask = b.eval(env)
+        local total = 0
+        for index, r in { x, y % 65536 } do
+            const m = if index == 2 then mask % 65536 else mask
+            local popcount = 0
+            local bits = r
+            while bits > 0 do
+                popcount += bits % 2
+                bits = bits // 2
+            end
+            local shifted = r * 2 ^ shift
+            if index == 2 then
+                shifted %= 65536
+            end
+            total = wrap(total + bit32.band(r, m))
+            total = wrap(total + bit32.bxor(r, m) % 9973 + shifted % 9973 + popcount)
+        end
+        return wrap(total + 7)
+    end)
+end
+
 return {
     name = "integers",
     luwu = true,
@@ -118,5 +177,6 @@ return {
         big_round_trip,
         sized_arith,
         division,
+        bit_methods,
     },
 }

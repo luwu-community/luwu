@@ -106,14 +106,66 @@ do
     assert(integer.u8.min == 0u8 and integer.u8.max == 255u8)
     assert(integer.i8.min == -128i8 and integer.i8.max == 127i8)
     assert(integer.u64.max == 18446744073709551615u64 and integer.i64.min == -9223372036854775808i64)
-    assert(integer.dynamic.min == -9223372036854775808int and integer.dynamic.max == 9223372036854775807int)
-    assert(not integer.isbig(integer.dynamic.max) and integer.isbig(integer.dynamic.max + 1int))
     assert(tostring(integer.u16) == "IntegerMode<u16>" and tostring(integer.dynamic) == "IntegerMode<int>")
     assert(typeof(integer.u8) == "integermode" and class.isinstance(integer.u8, integer.Mode))
     assert(integer.mode(5u8) == integer.u8 and integer.mode(100000000000000000000int) == integer.dynamic)
     assert(integer.isbig(100000000000000000000int) and not integer.isbig(5int) and not integer.isbig(5u8))
     local suffixes = { bundle.unpack(integer.suffixes) }
     assert(#suffixes == 9 and suffixes[1] == "int" and suffixes[2] == "u8" and suffixes[9] == "i64")
+end
+
+-- an int has no smallest or largest value, so integer.dynamic.min and max are limits below and above every other int
+do
+    local min, max = integer.dynamic.min, integer.dynamic.max
+    local huge = 2int ^ 200int
+    assert(min < -huge and -huge < 0int and huge < max and min < max and min <= min and max >= max)
+    assert(id(min) == integer.dynamic.min and min ~= max and max ~= huge and min ~= -9223372036854775808int)
+    assert(not integer.isbig(min) and not integer.isbig(max) and integer.mode(max) == integer.dynamic)
+    assert(typeof(max) == "int" and type(min) == "integer")
+    assert(tostring(max) == "inf" and tostring(min) == "-inf" and `{max}` == "inf")
+    assert(string.format("%d %s %q", min, max, max) == "-inf inf integer.dynamic.max")
+
+    -- code written for every mode works on an int
+    local function largest(values: { unknown }, mode: unknown): unknown
+        local best = (mode :: any).min
+        for _, value in values do
+            best = integer.max(best, value :: any)
+        end
+        return best
+    end
+    assert(largest({ 3u8, 200u8, 7u8 }, integer.u8) == 200u8 and largest({ -huge, huge, 5int }, integer.dynamic) == huge)
+    assert(largest({}, integer.dynamic) == min and integer.clamp(huge, min, max) == huge)
+    assert(integer.min(max, huge, min) == min and integer.signum(min) == -1int and integer.abs(min) == max)
+
+    -- the limits are keys, and convert to the infinities and to no sized mode
+    local seen = { [max] = "max" }
+    assert(seen[integer.dynamic.max] == "max" and seen[min] == nil)
+    assert(integer.cast(max) == max and integer.dynamic(min) == min)
+    assert(integer.tonumber(max) == Ok(math.huge) and integer.tonumber(min) == Ok(-math.huge))
+    assert(raisesvariant(function()
+        integer.cast(max, integer.i64)
+    end, Error.Overflow))
+    assert(raisesvariant(function()
+        integer.cast(min, integer.u8)
+    end, Error.Underflow))
+
+    -- they only compare: arithmetic and the library's other functions raise
+    assert(not pcall(function()
+        return id(max) + 1int
+    end))
+    assert(not pcall(function()
+        return -id(min)
+    end))
+    assert(not pcall(function()
+        return 2int ^ id(max)
+    end))
+    assert(raisesvariant(function()
+        integer.band(max, 1int)
+    end, Error.InvalidArgument))
+    assert(raisesvariant(function()
+        integer.lshift(1int, min)
+    end, Error.InvalidArgument))
+    assert(not pcall(string.format, "%x", max))
 end
 
 -- casting integers between modes is checked
