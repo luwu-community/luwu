@@ -1030,6 +1030,15 @@ std::string getCollectionsDefinitionSource()
         source.replace(at, bundleInit.size(), "public function __init(self)");
     }
 
+    // Luwu try expressions: with the result library, `v.type` is `none` until the first value and then `Some(type)`
+    // (initstorage in lcollectionslib.cpp)
+    if (resultLibraryEnabled())
+    {
+        const std::string typeMember = "public const type: unknown";
+        for (size_t at = source.find(typeMember); at != std::string::npos; at = source.find(typeMember, at))
+            source.replace(at, typeMember.size(), "public const type: Option<unknown>");
+    }
+
     return source;
 }
 
