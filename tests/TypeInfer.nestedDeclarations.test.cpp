@@ -1,0 +1,381 @@
+// This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): member types declared as table type entries, with dotted
+// names and in class and trait bodies, and classes and traits declared in class and trait bodies
+
+#include "ClassesFixture.h"
+#include "Fixture.h"
+#include "Typewriter.h"
+
+#include "Luau/Error.h"
+#include "ScopedFlags.h"
+#include "doctest.h"
+
+using namespace Luau;
+
+LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(LuwuGenericNominals)
+LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+
+namespace
+{
+
+struct NestedDeclarationsFixture : ClassesFixture
+{
+    ScopedFastFlag flags[5]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuGenericNominals, true},
+        // primary constructor parameter defaults
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+};
+
+const char* const kTypewriterAfter = R"(
+local unrelated = 1
+print(unrelated + 1)
+)";
+
+} // namespace
+
+TEST_SUITE_BEGIN("TypeInferNestedDeclarations");
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "dotted_members_and_entries")
+{
+    CheckResult result = check(R"(
+export type Response =
+    | Response.Success
+    | Response.Failure
+
+export type Response.Success = {
+    type Animal = {
+        name: string,
+        age: number,
+    },
+    ok: true,
+    content: { Animal },
+}
+
+export type Response.Failure = {
+    type Reason =
+        | "TooManyRequests"
+        | "BraincellsAreMisaligned",
+    ok: false,
+    err: Reason,
+}
+
+local success: Response = { ok = true, content = { { name = "Nanuk", age = 3 } } }
+local failure: Response = { ok = false, err = "TooManyRequests" }
+local animal: Response.Success.Animal = { name = "Chimera", age = 2 }
+local reason: Response.Failure.Reason = "Nope"
+print(success, failure, animal, reason)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 25);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "members_use_the_outer_types_generics")
+{
+    CheckResult result = check(R"(
+type Result<T> = {
+    type Ok = { ok: true, value: T },
+    type Err = { ok: false, message: string },
+    result: Ok | Err,
+}
+
+type Result.Pair<U> = { first: T, second: U }
+
+local ok: Result<number>.Ok = { ok = true, value = 1 }
+local pair: Result<string>.Pair<number> = { first = "a", second = 2 }
+local wrong: Result<number>.Ok = { ok = true, value = "one" }
+print(ok, pair, wrong)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 11);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "entries_outside_an_alias_name_each_other")
+{
+    CheckResult result = check(R"(
+local function f(point: { type Coordinate = number, x: Coordinate, y: Coordinate }): number
+    return point.x + point.y
+end
+print(f({ x = 1, y = 2 }))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "member_type_errors")
+{
+    CheckResult result = check(R"(
+type Local = { type Entry = number, entry: Entry }
+export type Local.Child = string
+type Missing.Child = number
+type Local.Entry = string
+local nope: Local.Nope = 1
+local entry: Local.Entry = 1
+print(nope, entry)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK_EQ(toString(result.errors[0]), "Export 'Local' too: an exported member type's outer type has to be exported");
+    CHECK_EQ(toString(result.errors[1]), "Declare 'Missing' in this module to add 'Child' to it");
+    CHECK(get<DuplicateTypeDefinition>(result.errors[2]));
+    const UnknownSymbol* unknown = get<UnknownSymbol>(result.errors[3]);
+    REQUIRE(unknown);
+    CHECK(unknown->qualifier == UnknownSymbol::Qualifier::NoMemberType);
+    CHECK_EQ(unknown->name, "Local.Nope");
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_module_exports_member_types_by_their_qualified_names")
+{
+    fileResolver.source["game/A"] = R"(
+export type Response = { export type Animal = { name: string }, content: { Animal } }
+export type Response.Failure = { err: string }
+type Response.Hidden = number
+export class Player
+    public type UserId = number
+    private type Gold = number
+    public class Node
+        public type Id = string
+    end
+end
+return {}
+    )";
+
+    fileResolver.source["game/B"] = R"(
+local A = require(game.A)
+local animal: A.Response.Animal = { name = "Nanuk" }
+local failure: A.Response.Failure = { err = "x" }
+local id: A.Player.UserId = 1
+local nodeId: A.Player.Node.Id = "n"
+local hidden: A.Response.Hidden = 1
+local gold: A.Player.Gold = 1
+print(animal, failure, id, nodeId, hidden, gold)
+    )";
+
+    CheckResult result = getFrontend().check("game/B");
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 6);
+    CHECK_EQ(result.errors[1].location.begin.line, 7);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "class_member_types")
+{
+    CheckResult result = check(R"(
+class Player(
+    public const id: Self.UserId,
+    private gold: Self.Gold = 0
+)
+    public type UserId = number
+    private type Gold = number
+    public type Inventory = {
+        type Slot = {
+            item: string,
+            count: number,
+        },
+        slots: { Slot },
+    }
+
+    public inventory: Self.Inventory = { slots = {} }
+
+    public function rich(self): Self.Gold
+        local gold: Self.Gold = self.gold
+        return gold
+    end
+
+    public function bare(self): Gold
+        return 1
+    end
+end
+
+local players_by_id: { [Player.UserId]: Player } = {}
+local slot: Player.Inventory.Slot = { item = "sword", count = 1 }
+local gold: Player.Gold = 1
+print(players_by_id, slot, gold)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    const UnknownSymbol* bare = get<UnknownSymbol>(result.errors[0]);
+    REQUIRE(bare);
+    CHECK(bare->qualifier == UnknownSymbol::Qualifier::SelfMemberType);
+    CHECK_EQ(toString(result.errors[0]), "Write 'Self.Gold' here: in its class, a member type is named through 'Self'");
+    const UnknownSymbol* privateGold = get<UnknownSymbol>(result.errors[1]);
+    REQUIRE(privateGold);
+    CHECK(privateGold->qualifier == UnknownSymbol::Qualifier::PrivateMemberType);
+    CHECK_EQ(toString(result.errors[1]), "Type 'Player.Gold' is private to 'Player'; only code in 'Player' can name it");
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "generic_class_member_types")
+{
+    CheckResult result = check(R"(
+class Box<T>
+    public type Item = { inner: T }
+    public item: Self.Item? = nil
+end
+
+local item: Box<number>.Item = { inner = 1 }
+local wrong: Box<number>.Item = { inner = "no" }
+print(item, wrong)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 7);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "trait_member_types_by_placement")
+{
+    CheckResult result = check(R"(
+trait Health
+    type Points = number
+    static type Max = number
+    shared type Regen = number
+    function heal(self, points: Self.Points) end
+end
+
+class Npc implements Health
+    hp: Npc.Max = 100
+    function regen(self): Self.Regen
+        return 1
+    end
+end
+
+local points: Health.Points = 1
+local max: Npc.Max = 1
+local regen: Npc.Regen = 1
+local own: Npc.Points = 1
+print(points, max, regen, own)
+    )");
+
+    // `own` keeps `Points` on the trait
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 18);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes")
+{
+    CheckResult result = check(R"(
+class List
+    public class Node
+        public value: number
+        public next: List.Node?
+    end
+
+    private class Cache(private size: number)
+        public function sizeof(list: List): number
+            return list.count
+        end
+    end
+
+    private count = 0
+    public head: List.Node? = nil
+
+    public function push(self, value: number)
+        self.head = List.Node { value = value, next = self.head }
+        self.count += 1
+    end
+
+    public function cached(n: number): number
+        return List.Cache(n).size
+    end
+end
+
+local node: List.Node = List.Node { value = 1, next = nil }
+local value: number = node.value
+local cache = List.Cache
+local fromObject = List().Node
+print(value, cache, fromObject)
+    )");
+
+    // private means private: neither the nested class nor the outer one reads the other's private fields
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK_EQ(toString(result.errors[0]), "Field 'count' of class 'List' is private; accessing it here will raise a runtime error");
+    CHECK_EQ(toString(result.errors[1]), "Field 'size' of class 'List.Cache' is private; accessing it here will raise a runtime error");
+    CHECK_EQ(toString(result.errors[2]), "Class 'Cache' of class 'List' is private; using it here will raise a runtime error");
+    CHECK_EQ(result.errors[3].location.begin.line, 29);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_use_the_outer_classes_generics")
+{
+    CheckResult result = check(R"(
+class List<T>
+    public class Node(public value: T, public next: List<T>.Node?)
+        public function get(self): T
+            return self.value
+        end
+    end
+
+    -- its own `T` shadows the list's
+    public class Shadow<T>(public other: T)
+    end
+
+    public head: Self.Node? = nil
+
+    public function push(self, value: T)
+        self.head = List.Node(value, self.head)
+    end
+end
+
+local node: List<number>.Node = List.Node(5, nil)
+local value: number = node:get()
+local wrongNode: List<number>.Node = List.Node("x", nil)
+local shadow: List<number>.Shadow<string> = List.Shadow("str")
+local wrongShadow: List<number>.Shadow<string> = List.Shadow(1)
+local unapplied: List.Node = node
+print(value, wrongNode, shadow, wrongShadow, unapplied)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 21);
+    CHECK_EQ(result.errors[1].location.begin.line, 23);
+    CHECK(get<IncorrectGenericParameterCount>(result.errors[2]));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_parent_and_children_are_declared")
+{
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+    };
+
+    CheckResult result = check(R"(
+class List
+    class Node end
+end
+local parent: (class | trait)? = class.parent(List.Node)
+local children: { class | trait } = class.children(List, true)
+print(parent, children)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_nested_declarations")
+{
+    checkTypewriting(*this, "", "type Response = {\n    type Animal = { name: string },\n    content: { Animal },\n}", kTypewriterAfter);
+    checkTypewriting(*this, "type Response = { ok: boolean }\n", "type Response.Success = { ok: true }", kTypewriterAfter);
+    checkTypewriting(*this, "type Response = { type Item = number, value: Item }\n", "local r: Response.Item = 1", kTypewriterAfter);
+    // a block's `end` is stepped over only after a line of its body (Typewriter.cpp), so each nested class has one
+    checkTypewriting(
+        *this,
+        "",
+        "class List\n    public type Value = number\n    public class Node(public value: List.Value)\n        public label = \"\"\n    end\nend",
+        kTypewriterAfter
+    );
+    checkTypewriting(
+        *this, "", "trait Shape\n    static type Area = number\n    class Point(x: number)\n        label = \"\"\n    end\nend", kTypewriterAfter
+    );
+}
+
+TEST_SUITE_END();
