@@ -11366,6 +11366,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_symbols")
         local some: symbol = Some(1)
         local ok: symbol = Ok("yes")
         local err: symbol = Err("no")
+        local option: Option<number> = Some(3)
+        local throughAlias: symbol? = if option ~= none then option else nil
     )");
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);

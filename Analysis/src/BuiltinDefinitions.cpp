@@ -1319,6 +1319,28 @@ static void declareSymbolValues(NotNull<BuiltinTypes> builtinTypes, TypeId decla
     values->root = builtinTypes->symbolType;
 }
 
+// Luwu Symbols (rfcs/symbols.md): the instantiations the definitions made of `templates` before their classes became symbol
+// classes, like the `Some<T>` in `Option<T>`
+struct EarlySymbolInstantiations : TypeOnceVisitor
+{
+    NotNull<BuiltinTypes> builtinTypes;
+    DenseHashSet<TypeId> templates{nullptr};
+
+    explicit EarlySymbolInstantiations(NotNull<BuiltinTypes> builtinTypes)
+        : TypeOnceVisitor("EarlySymbolInstantiations", /* skipBoundTypes */ true)
+        , builtinTypes(builtinTypes)
+    {
+    }
+
+    bool visit(TypeId ty, const ExternType& etv) override
+    {
+        bool instantiatesTemplate = etv.genericTemplate && templates.contains(follow(*etv.genericTemplate));
+        if (instantiatesTemplate && etv.parent == builtinTypes->objectType)
+            declareSymbolValues(builtinTypes, ty);
+        return true;
+    }
+};
+
 void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
 {
     LUAU_ASSERT(!globals.globalTypes.types.isFrozen());
@@ -1347,13 +1369,24 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     // are symbols before anything instantiates the generic classes.
     if (FFlag::DebugLuwuSymbols && resultLibraryEnabled())
     {
+        EarlySymbolInstantiations instantiations{builtinTypes};
         for (const char* name : {"Some", "Ok"})
         {
             std::optional<TypeFun> declared = globals.globalScope->lookupType(name);
             LUAU_ASSERT(declared);
-            if (declared)
-                declareSymbolValues(builtinTypes, declared->type);
+            if (!declared)
+                continue;
+
+            declareSymbolValues(builtinTypes, declared->type);
+            instantiations.templates.insert(follow(declared->type));
         }
+
+        for (const auto& [_, alias] : globals.globalScope->exportedTypeBindings)
+            instantiations.traverse(alias.type);
+        for (const auto& [_, alias] : globals.globalScope->privateTypeBindings)
+            instantiations.traverse(alias.type);
+        for (const auto& [_, binding] : globals.globalScope->bindings)
+            instantiations.traverse(binding.typeId);
     }
 
     if (classLibraryModule)
