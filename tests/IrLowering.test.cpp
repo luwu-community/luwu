@@ -2917,43 +2917,43 @@ bb_linear_34:
   %261 = NUM_TO_FLOAT %259
   STORE_VECTOR R2, %260, %261, 0
   STORE_TAG R2, tvector
-  %266 = LOAD_TVALUE R1, 0i, tvector
-  %267 = LOAD_TVALUE R2, 0i, tvector
-  %268 = MUL_VEC %266, %267
-  %271 = LOAD_TVALUE K5 (0.5, 0.5, 0), 0i, tvector
-  %273 = SUB_VEC %268, %271
-  %276 = FLOOR_VEC %273
-  %279 = CEIL_VEC %273
-  %282 = SUB_VEC %273, %276
-  %283 = TAG_VECTOR %282
-  STORE_TVALUE R4, %283
-  %285 = EXTRACT_VEC %276, 0i
-  %286 = FLOAT_TO_NUM %285
+  %267 = LOAD_TVALUE R1, 0i, tvector
+  %268 = LOAD_TVALUE R2, 0i, tvector
+  %269 = MUL_VEC %267, %268
+  %272 = LOAD_TVALUE K5 (0.5, 0.5, 0), 0i, tvector
+  %274 = SUB_VEC %269, %272
+  %277 = FLOOR_VEC %274
+  %281 = CEIL_VEC %274
+  %285 = SUB_VEC %274, %277
+  %286 = TAG_VECTOR %285
+  STORE_TVALUE R4, %286
+  %288 = EXTRACT_VEC %277, 0i
+  %289 = FLOAT_TO_NUM %288
   STORE_TVALUE R7, %11
-  %301 = MOD_NUM %286, %258
-  STORE_DOUBLE R5, %301
+  %304 = MOD_NUM %289, %258
+  STORE_DOUBLE R5, %304
   STORE_TAG R5, tnumber
-  %307 = EXTRACT_VEC %279, 0i
-  %308 = FLOAT_TO_NUM %307
-  STORE_DOUBLE R7, %308
+  %310 = EXTRACT_VEC %281, 0i
+  %311 = FLOAT_TO_NUM %310
+  STORE_DOUBLE R7, %311
   STORE_TVALUE R8, %11
-  %323 = MOD_NUM %308, %258
-  STORE_SPLIT_TVALUE R6, tnumber, %323
-  %329 = EXTRACT_VEC %276, 1i
-  %330 = FLOAT_TO_NUM %329
+  %326 = MOD_NUM %311, %258
+  STORE_SPLIT_TVALUE R6, tnumber, %326
+  %332 = EXTRACT_VEC %277, 1i
+  %333 = FLOAT_TO_NUM %332
   STORE_TVALUE R10, %250
-  %345 = MOD_NUM %330, %259
-  STORE_DOUBLE R8, %345
+  %348 = MOD_NUM %333, %259
+  STORE_DOUBLE R8, %348
   STORE_TVALUE R9, %11
-  %361 = MUL_NUM %345, %258
-  STORE_DOUBLE R7, %361
-  %367 = EXTRACT_VEC %279, 1i
-  %368 = FLOAT_TO_NUM %367
-  STORE_DOUBLE R10, %368
-  %383 = MOD_NUM %368, %259
-  STORE_DOUBLE R9, %383
-  %399 = MUL_NUM %383, %258
-  STORE_DOUBLE R8, %399
+  %364 = MUL_NUM %348, %258
+  STORE_DOUBLE R7, %364
+  %370 = EXTRACT_VEC %281, 1i
+  %371 = FLOAT_TO_NUM %370
+  STORE_DOUBLE R10, %371
+  %386 = MOD_NUM %371, %259
+  STORE_DOUBLE R9, %386
+  %402 = MUL_NUM %386, %258
+  STORE_DOUBLE R8, %402
   INTERRUPT 49u
   RETURN R4, 5i
 )"
@@ -5742,11 +5742,12 @@ bb_bytecode_1:
   %74 = BUFFER_READU8 %29, %27, tbuffer
   BUFFER_WRITEI8 %29, %27, %74, tbuffer
   %113 = LOAD_POINTER R2
-  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %10, exit(32)
+  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %10, bb_exit_21
+   ; exit sync: R8, R5, {%11}
   %117 = LOAD_BUFFER_DATA %113
   %118 = BUFFER_READI8 %117, %27, tbuffer
-  CHECK_BUFFER_MUTABLE %113, bb_exit_21
-   ; exit sync: R6, {%118}
+  CHECK_BUFFER_MUTABLE %113, bb_exit_22
+   ; exit sync: R6, R5, {%11, %118}
   BUFFER_WRITEI8 %117, %27, %118, tbuffer
   %162 = BUFFER_READU8 %117, %27, tbuffer
   BUFFER_WRITEI8 %117, %27, %162, tbuffer
@@ -5807,11 +5808,12 @@ bb_bytecode_1:
   %74 = BUFFER_READU8 %29, %27, tbuffer
   BUFFER_WRITEI8 %29, %27, %74, tbuffer
   %113 = LOAD_POINTER R2
-  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %11, exit(32)
+  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %11, bb_exit_21
+   ; exit sync: R8, R5, {%11}
   %117 = LOAD_BUFFER_DATA %113
   %118 = BUFFER_READI8 %117, %27, tbuffer
-  CHECK_BUFFER_MUTABLE %113, bb_exit_21
-   ; exit sync: R6, {%118}
+  CHECK_BUFFER_MUTABLE %113, bb_exit_22
+   ; exit sync: R6, R5, {%11, %118}
   BUFFER_WRITEI8 %117, %27, %118, tbuffer
   %162 = BUFFER_READU8 %117, %27, tbuffer
   BUFFER_WRITEI8 %117, %27, %162, tbuffer
@@ -6199,12 +6201,12 @@ bb_linear_11:
   %116 = BUFFER_READF64 %20, 0i, tbuffer
   STORE_DOUBLE R4, %116
   STORE_TAG R4, tnumber
-  %119 = LOAD_TVALUE R1
-  STORE_TVALUE R5, %119
-  %121 = LOAD_TVALUE R2
-  STORE_TVALUE R6, %121
-  %123 = LOAD_TVALUE R3
-  STORE_TVALUE R7, %123
+  %120 = LOAD_TVALUE R1
+  STORE_TVALUE R5, %120
+  %122 = LOAD_TVALUE R2
+  STORE_TVALUE R6, %122
+  %124 = LOAD_TVALUE R3
+  STORE_TVALUE R7, %124
   INTERRUPT 42u
   RETURN R4, 4i
 )"
@@ -8199,6 +8201,64 @@ bb_linear_19:
   CHECK_SLOT_MATCH %149, K1 ('id'), bb_fallback_17
   %151 = LOAD_TVALUE %149, 0i
   STORE_TVALUE R6, %151
+  JUMP bb_18
+bb_4:
+  %18 = LOAD_POINTER R1
+  %19 = GET_SLOT_NODE_ADDR %18, 2u, K1 ('id')
+  CHECK_SLOT_MATCH %19, K1 ('id'), bb_fallback_5
+  %21 = LOAD_TVALUE %19, 0i
+  STORE_TVALUE R4, %21
+  JUMP bb_6
+bb_6:
+  CHECK_TAG R0, ttable, bb_fallback_7
+  %28 = LOAD_POINTER R0
+  %29 = GET_SLOT_NODE_ADDR %28, 4u, K0 ('map')
+  CHECK_SLOT_MATCH %29, K0 ('map'), bb_fallback_7
+  %31 = LOAD_TVALUE %29, 0i
+  STORE_TVALUE R7, %31
+  JUMP bb_8
+bb_8:
+  %38 = LOAD_POINTER R1
+  %39 = GET_SLOT_NODE_ADDR %38, 6u, K1 ('id')
+  CHECK_SLOT_MATCH %39, K1 ('id'), bb_fallback_9
+  %41 = LOAD_TVALUE %39, 0i
+  STORE_TVALUE R8, %41
+  JUMP bb_10
+bb_10:
+  SET_SAVEDPC 9u
+  GET_TABLE R6, R7, R8
+  CHECK_TAG R6, tnumber, bb_fallback_11
+  %52 = LOAD_DOUBLE R6
+  %54 = ADD_NUM %52, R2
+  STORE_DOUBLE R5, %54
+  STORE_TAG R5, tnumber
+  JUMP bb_12
+bb_12:
+  SET_SAVEDPC 11u
+  SET_TABLE R5, R3, R4
+  CHECK_TAG R0, ttable, bb_fallback_13
+  %65 = LOAD_POINTER R0
+  %66 = GET_SLOT_NODE_ADDR %65, 11u, K2 ('foo')
+  CHECK_SLOT_MATCH %66, K2 ('foo'), bb_fallback_13
+  %68 = LOAD_TVALUE %66, 0i
+  STORE_TVALUE R3, %68
+  JUMP bb_14
+bb_14:
+  CHECK_TAG R0, ttable, bb_fallback_15
+  %75 = LOAD_POINTER R0
+  %76 = GET_SLOT_NODE_ADDR %75, 13u, K0 ('map')
+  CHECK_SLOT_MATCH %76, K0 ('map'), bb_fallback_15
+  %78 = LOAD_TVALUE %76, 0i
+  STORE_TVALUE R5, %78
+  JUMP bb_16
+bb_16:
+  %85 = LOAD_POINTER R1
+  %86 = GET_SLOT_NODE_ADDR %85, 15u, K1 ('id')
+  CHECK_SLOT_MATCH %86, K1 ('id'), bb_fallback_17
+  %88 = LOAD_TVALUE %86, 0i
+  STORE_TVALUE R6, %88
+  JUMP bb_18
+bb_18:
   SET_SAVEDPC 18u
   GET_TABLE R4, R5, R6
   INTERRUPT 18u

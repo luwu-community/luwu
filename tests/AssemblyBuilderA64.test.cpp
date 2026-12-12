@@ -365,7 +365,7 @@ TEST_CASE_FIXTURE(AssemblyBuilderA64Fixture, "Constants")
     CHECK(check(
         [](AssemblyBuilderA64& build) {
             char arr[12] = "hello world";
-            build.adr(x0, arr, 12);
+            build.adr(x0, arr, 12, 4);
             build.adr(x0, uint64_t(0x1234567887654321));
             build.adr(x0, 1.0);
         },

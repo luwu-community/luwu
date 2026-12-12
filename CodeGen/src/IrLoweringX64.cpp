@@ -2643,7 +2643,9 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             int endOffset = FFlag::LuauCodegenFixBufferLenCheck ? maxOffset : accessSize;
 
             // Constant folding can take care of it, but for safety we avoid overflow/underflow cases here
-            if (offset < 0 || unsigned(offset) + unsigned(endOffset) >= unsigned(INT_MAX))
+            // Luwu: from upstream's LuauCodegenConstPropMinOffset (0.741). A merged check's access can start before the offset
+            // (`minOffset < 0`), and that start must not fall before the buffer.
+            if (offset < 0 || offset + minOffset < 0 || unsigned(offset) + unsigned(endOffset) >= unsigned(INT_MAX))
                 jumpOrAbortOnUndefNoFinalize(ConditionX64::Count, OP_F(inst), index, next, fresh);
             else
                 build.cmp(dword[regA + offsetof(Buffer, len)], offset + endOffset);
@@ -4116,6 +4118,13 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     regs.currInstIdx = kInvalidInstIdx;
 
     regs.freeLastUseRegs(inst, index);
+
+    // Luwu: from upstream's LuauCodegenCmpAnySideEffecting (0.745), the register of a result nothing uses is freed
+    if (inst.lastUse == 0 && hasResult(inst.cmd))
+    {
+        regs.freeReg(inst.regX64);
+        inst.regX64 = noreg;
+    }
 }
 
 void IrLoweringX64::startBlock(const IrBlock& curr)
@@ -4207,6 +4216,10 @@ void IrLoweringX64::finishFunction()
 
 bool IrLoweringX64::hasError() const
 {
+    // Luwu: from upstream's LuauCodegenExitSyncUpdate (0.742)
+    if (regs.error)
+        return true;
+
     // If register allocator had to use more stack slots than we have available, this function can't run natively
     if (FFlag::LuauCodegenNoEcbData)
     {

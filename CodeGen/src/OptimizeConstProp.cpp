@@ -10,6 +10,8 @@
 #include "lobject.h"
 #include "lstate.h"
 
+#include <bitset>
+
 #include <limits.h>
 #include <math.h>
 
@@ -30,6 +32,9 @@ namespace Luau
 {
 namespace CodeGen
 {
+
+// A register version shares IrOp::index with the register number (`reg | version << 8`), which leaves 20 bits for it
+constexpr uint32_t kRegisterVersionLimit = 0x0007ffff;
 
 constexpr uint8_t kUpvalueEmptyKey = 0xff;
 
@@ -182,6 +187,9 @@ struct ConstPropState
             {
                 info->tag = tag;
                 info->version++;
+
+                if (info->version == kRegisterVersionLimit)
+                    reachedLimits = true;
             }
         }
     }
@@ -204,7 +212,25 @@ struct ConstPropState
             {
                 info->value = value;
                 info->version++;
+
+                if (info->version == kRegisterVersionLimit)
+                    reachedLimits = true;
             }
+        }
+    }
+
+    // Luwu: from upstream's LuauCodegenMarkUsed (0.745). A store that repeats the register's value is redundant, except
+    // after MARK_DEAD: dead store elimination has removed the earlier store by then, so the register is marked used instead.
+    void killStore(IrBlock& block, IrInst& inst)
+    {
+        if (OP_A(inst).kind == IrOpKind::VmReg && markedDead[vmRegOp(OP_A(inst))])
+        {
+            markedDead.reset(vmRegOp(OP_A(inst)));
+            replace(function, block, function.getInstIndex(inst), {IrCmd::MARK_USED, {OP_A(inst), build.constInt(1)}});
+        }
+        else
+        {
+            kill(function, inst);
         }
     }
 
@@ -221,6 +247,9 @@ struct ConstPropState
         }
 
         reg.version++;
+
+        if (reg.version == kRegisterVersionLimit)
+            reachedLimits = true;
     }
 
     void invalidateTag(IrOp regOp)
@@ -407,7 +436,7 @@ struct ConstPropState
     {
         CODEGEN_ASSERT(op.kind == IrOpKind::VmReg);
         uint32_t version = regs[vmRegOp(op)].version;
-        CODEGEN_ASSERT(version <= 0xffffff);
+        CODEGEN_ASSERT(version <= kRegisterVersionLimit);
         op.index = vmRegOp(op) | (version << 8);
         return IrInst{loadCmd, {op}};
     }
@@ -616,14 +645,18 @@ struct ConstPropState
             if (tvalueLoad.cmd != IrCmd::LOAD_TVALUE || OP_A(tvalueLoad).kind != IrOpKind::VmReg)
                 return false;
 
-            if (vmRegOp(OP_A(tvalueLoad)) == vmRegOp(OP_A(loadInst)))
+            uint8_t prevLoadReg = vmRegOp(OP_A(tvalueLoad));
+
+            if (prevLoadReg == vmRegOp(OP_A(loadInst)))
                 return false;
 
-            if (tryGetRegLink(IrOp{IrOpKind::Inst, *prevIdx}) == nullptr)
-                return false;
-
-            replace(function, OP_A(loadInst), OP_A(tvalueLoad));
-            return true;
+            // Luwu: from upstream's LuauCodegenOriginVerifyMatch (0.732). The previous load must still be linked to the register it
+            // read: a link to any other register reads a value that has changed since.
+            if (RegisterLink* link = tryGetRegLink(IrOp{IrOpKind::Inst, *prevIdx}); link && link->reg == prevLoadReg)
+            {
+                replace(function, OP_A(loadInst), OP_A(tvalueLoad));
+                return true;
+            }
         }
 
         return false;
@@ -634,7 +667,7 @@ struct ConstPropState
         IrOp op = OP_A(loadInst);
         CODEGEN_ASSERT(op.kind == IrOpKind::VmUpvalue);
         uint32_t version = regs[vmUpvalueOp(op)].version;
-        CODEGEN_ASSERT(version <= 0xffffff);
+        CODEGEN_ASSERT(version <= kRegisterVersionLimit);
         op.index = vmUpvalueOp(OP_A(loadInst)) | (version << 8);
         return IrInst{loadInst.cmd, {op}};
     }
@@ -755,12 +788,14 @@ struct ConstPropState
                 base.offset -= int(*rhsNum) * base.scale;
                 base.op = OP_A(inst);
             }
-            else if (inst.cmd == IrCmd::MUL_NUM && lhsNum && isValidDoubleForImmediate(*lhsNum))
+            // Luwu: from upstream's LuauCodegenNoZeroScale (0.742). A scale of 0 is never folded. When `x * 4` overflows to infinity,
+            // `x * 4 * 0` is NaN but `x * 0` is 0, and the two indices can't share a bounds check.
+            else if (inst.cmd == IrCmd::MUL_NUM && lhsNum && isValidDoubleForImmediate(*lhsNum) && int(*lhsNum) != 0)
             {
                 base.scale *= int(*lhsNum);
                 base.op = OP_B(inst);
             }
-            else if (inst.cmd == IrCmd::MUL_NUM && rhsNum && isValidDoubleForImmediate(*rhsNum))
+            else if (inst.cmd == IrCmd::MUL_NUM && rhsNum && isValidDoubleForImmediate(*rhsNum) && int(*rhsNum) != 0)
             {
                 base.scale *= int(*rhsNum);
                 base.op = OP_A(inst);
@@ -1391,6 +1426,7 @@ struct ConstPropState
         maxReg = 0;
         instPos = 0u;
 
+        reachedLimits = false;
         inSafeEnv = false;
         checkedGc = false;
 
@@ -1405,6 +1441,8 @@ struct ConstPropState
         instNoMetatable.clear();
         instArraySize.clear();
         instBufferMutable.clear();
+
+        markedDead.reset();
 
         invalidateValuePropagation();
         invalidateHeapTableData();
@@ -1423,6 +1461,8 @@ struct ConstPropState
     // Number of the instruction being processed
     uint32_t instPos = 0;
 
+    // Some register ran out of versions: stop learning about values, or a stale load could match a newer version
+    bool reachedLimits = false;
     bool inSafeEnv = false;
     bool checkedGc = false;
 
@@ -1483,6 +1523,9 @@ struct ConstPropState
 
     // Mutable buffer tracking
     DenseHashSet<uint32_t> instBufferMutable{kInvalidInstIdx};
+
+    // Luwu: from upstream's LuauCodegenMarkUsed (0.745), the registers MARK_DEAD declared dead
+    std::bitset<256> markedDead;
 
     std::vector<uint32_t> rangeEndTemp;
 };
@@ -1938,7 +1981,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
 
                 if (state.tryGetTag(source) == value)
                 {
-                    kill(function, inst);
+                    state.killStore(block, inst);
                 }
                 else
                 {
@@ -1972,7 +2015,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                 {
                     if (*prevIdx == OP_B(inst).index)
                     {
-                        kill(function, inst);
+                        state.killStore(block, inst);
                         break;
                     }
                 }
@@ -1990,7 +2033,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (OP_B(inst).kind == IrOpKind::Constant)
             {
                 if (state.tryGetValue(OP_A(inst)) == OP_B(inst))
-                    kill(function, inst);
+                    state.killStore(block, inst);
                 else
                     state.saveValue(OP_A(inst), OP_B(inst));
             }
@@ -2000,7 +2043,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                 {
                     if (*prevIdx == OP_B(inst).index)
                     {
-                        kill(function, inst);
+                        state.killStore(block, inst);
                         break;
                     }
                 }
@@ -2020,7 +2063,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (OP_B(inst).kind == IrOpKind::Constant)
             {
                 if (state.tryGetValue(OP_A(inst)) == OP_B(inst))
-                    kill(function, inst);
+                    state.killStore(block, inst);
                 else
                     state.saveValue(OP_A(inst), OP_B(inst));
             }
@@ -2030,7 +2073,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                 {
                     if (*prevIdx == OP_B(inst).index)
                     {
-                        kill(function, inst);
+                        state.killStore(block, inst);
                         break;
                     }
                 }
@@ -2049,7 +2092,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (OP_B(inst).kind == IrOpKind::Constant)
             {
                 if (state.tryGetValue(OP_A(inst)) == OP_B(inst))
-                    kill(function, inst);
+                    state.killStore(block, inst);
                 else
                     state.saveValue(OP_A(inst), OP_B(inst));
             }
@@ -2059,7 +2102,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                 {
                     if (*prevIdx == OP_B(inst).index)
                     {
-                        kill(function, inst);
+                        state.killStore(block, inst);
                         break;
                     }
                 }
@@ -2094,7 +2137,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                     {
                         if (*prevIdx == OP_B(inst).index)
                         {
-                            kill(function, inst);
+                            state.killStore(block, inst);
                             break;
                         }
                     }
@@ -2461,7 +2504,9 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         if (bufferOffset)
         {
             // Negative offsets and offsets overflowing signed integer will jump to fallback, no need to keep the check
-            if (*bufferOffset < 0 || unsigned(*bufferOffset) + unsigned(accessSize) >= unsigned(INT_MAX))
+            // Luwu: from upstream's LuauCodegenConstPropMinOffset (0.741). The access's start (`*bufferOffset + minOffset`) must not
+            // fall before the buffer either.
+            if (*bufferOffset < 0 || *bufferOffset + minOffset < 0 || unsigned(*bufferOffset) + unsigned(accessSize) >= unsigned(INT_MAX))
             {
                 replace(function, block, index, {IrCmd::JUMP, {OP_F(inst)}});
                 break;
@@ -3515,6 +3560,19 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         state.substituteOrRecord(inst, index);
         break;
 
+    // Luwu: from upstream's LuauCodegenMarkUsed (0.745), see killStore
+    case IrCmd::MARK_USED:
+    case IrCmd::MARK_DEAD:
+    {
+        int startReg = vmRegOp(OP_A(inst));
+        int count = function.intOp(OP_B(inst));
+        int end = count == -1 ? state.maxReg : std::min(startReg + count - 1, state.maxReg);
+
+        for (int i = startReg; i <= end; i++)
+            state.markedDead.set(i, inst.cmd == IrCmd::MARK_DEAD);
+        break;
+    }
+
     case IrCmd::CHECK_NODE_NO_NEXT:
     case IrCmd::CHECK_NODE_VALUE:
     case IrCmd::BARRIER_TABLE_BACK:
@@ -3524,8 +3582,6 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::CLOSE_UPVALS: // Doesn't change memory that we track
     case IrCmd::CAPTURE:
     case IrCmd::SUBSTITUTE:
-    case IrCmd::MARK_USED:
-    case IrCmd::MARK_DEAD:
     case IrCmd::ADJUST_STACK_TO_REG: // Changes stack top, but not the values
     case IrCmd::ADJUST_STACK_TO_TOP: // Changes stack top, but not the values
     case IrCmd::CHECK_FASTCALL_RES:  // Changes stack top, but not the values
@@ -3749,6 +3805,11 @@ static void constPropInBlock(IrBuilder& build, IrBlock& block, ConstPropState& s
 
         foldConstants(build, function, block, index);
 
+        // Luwu: from upstream 0.741's LuauCodegenLimitVersions. If limits have been reached, substitutions and folds
+        // still apply
+        if (state.reachedLimits)
+            continue;
+
         constPropInInst(state, build, function, block, inst, index);
 
         // Optimizations might have killed the current block
@@ -3789,6 +3850,9 @@ static void constPropInBlockChain(IrBuilder& build, std::vector<uint8_t>& visite
         block->sortkey = startSortkey;
         block->chainkey = chainPos++;
 
+        if (state.reachedLimits)
+            break;
+
         IrInst& termInst = function.instructions[block->finish];
 
         IrBlock* nextBlock = nullptr;
@@ -3816,6 +3880,20 @@ static void constPropInBlockChain(IrBuilder& build, std::vector<uint8_t>& visite
 
         block = nextBlock;
     }
+}
+
+static bool includeBlockInLinearPath(IrFunction& function, const IrBlock& block)
+{
+    for (uint32_t index = block.start; index <= block.finish; index++)
+    {
+        const IrInst& inst = function.instructions[index];
+
+        // Call cannot return to the linear block upon completion, so it cannot be included in a linear path clone
+        if (inst.cmd == IrCmd::CALL)
+            return false;
+    }
+
+    return true;
 }
 
 // Note that blocks in the collected path are marked as visited
@@ -3852,9 +3930,11 @@ static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, st
 
                 if (liveIns == 0 && liveOuts == 0)
                 {
-                    visited[targetIdx] = true;
-                    path.push_back(targetIdx);
+                    std::vector<uint32_t> chain;
 
+                    visited[targetIdx] = true;
+
+                    chain.push_back(targetIdx);
                     nextBlock = &target;
 
                     for (;;)
@@ -3864,8 +3944,8 @@ static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, st
                             uint32_t nextInChainIdx = function.getBlockIndex(*nextInChain);
 
                             visited[nextInChainIdx] = true;
-                            path.push_back(nextInChainIdx);
 
+                            chain.push_back(nextInChainIdx);
                             nextBlock = nextInChain;
                         }
                         else
@@ -3873,6 +3953,21 @@ static std::vector<uint32_t> collectDirectBlockJumpPath(IrFunction& function, st
                             break;
                         }
                     }
+
+                    // Check that the block chain is valid to include in the linear path
+                    bool allValidForInclusion = std::all_of(
+                        chain.begin(),
+                        chain.end(),
+                        [&](uint32_t blockIdx)
+                        {
+                            return includeBlockInLinearPath(function, function.blocks[blockIdx]);
+                        }
+                    );
+
+                    if (!allValidForInclusion)
+                        break;
+
+                    path.insert(path.end(), chain.begin(), chain.end());
                 }
             }
         }
@@ -3922,6 +4017,9 @@ static void tryCreateLinearBlock(IrBuilder& build, std::vector<uint8_t>& visited
     setupBlockEntryState(build, function, startingBlock, state);
 
     constPropInBlock(build, startingBlock, state);
+
+    if (state.reachedLimits)
+        return;
 
     // Verify that target hasn't changed
     if (startingBlock.finish != termInstIdx || OP_A(function.instructions[termInstIdx]).index != targetBlockIdx)

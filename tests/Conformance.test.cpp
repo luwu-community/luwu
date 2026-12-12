@@ -69,6 +69,7 @@ void luaC_validate(lua_State* L);
 #define lua_pushvector3(L, x, y, z) lua_pushvector(L, x, y, z)
 #endif
 
+LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTFLAG(LuauEmitCallFeedback)
@@ -4554,6 +4555,9 @@ TEST_CASE("Native")
     // This tests requires code to run natively, otherwise all 'is_native' checks will fail
     if (!codegen || !luau_codegen_supported())
         return;
+
+    // the CLI and embedders run with dead store elimination's restore hints, which exitRestoresTag needs
+    ScopedFastFlag dseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
 
     luwu_CompileOptions copts = defaultOptions();
 

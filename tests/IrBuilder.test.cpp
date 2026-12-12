@@ -15,6 +15,7 @@
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuauCodegenInteger3)
 LUAU_FASTFLAG(LuauCodegenVmExitSyncMultiUse)
+LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauIntegerLibrary)
 LUAU_FASTFLAG(LuauCodegenSubstituteReplacements)
@@ -4218,6 +4219,82 @@ bb_1:
 )");
 }
 
+TEST_CASE_FIXTURE(IrBuilderFixture, "NoLinearExtractionForBlockWithCall")
+{
+    IrOp block1 = build.block(IrBlockKind::Internal);
+    IrOp fallback1 = build.fallbackBlock(0u);
+    IrOp block2 = build.block(IrBlockKind::Internal);
+    IrOp fallback2 = build.fallbackBlock(0u);
+    IrOp block3 = build.block(IrBlockKind::Internal);
+    IrOp block4 = build.block(IrBlockKind::Internal);
+    IrOp block5 = build.block(IrBlockKind::Internal);
+
+    build.beginBlock(block1);
+    IrOp tag1 = build.inst(IrCmd::LOAD_TAG, build.vmReg(2));
+    build.inst(IrCmd::CHECK_TAG, tag1, build.constTag(tnumber), fallback1);
+    build.inst(IrCmd::JUMP, block2);
+
+    build.beginBlock(fallback1);
+    build.inst(IrCmd::DO_LEN, build.vmReg(1), build.vmReg(2));
+    build.inst(IrCmd::JUMP, block2);
+
+    build.beginBlock(block2);
+    build.inst(IrCmd::CALL, build.vmReg(0), build.constInt(1), build.constInt(1));
+    build.inst(IrCmd::JUMP, block3);
+
+    build.beginBlock(block3);
+    IrOp tag3 = build.inst(IrCmd::LOAD_TAG, build.vmReg(2));
+    build.inst(IrCmd::CHECK_TAG, tag3, build.constTag(tnumber), fallback2);
+    build.inst(IrCmd::JUMP, block4);
+
+    build.beginBlock(fallback2);
+    build.inst(IrCmd::DO_LEN, build.vmReg(0), build.vmReg(2));
+    build.inst(IrCmd::JUMP, block4);
+
+    build.beginBlock(block4);
+    build.inst(IrCmd::JUMP, block5);
+
+    build.beginBlock(block5);
+    build.inst(IrCmd::RETURN, build.vmReg(0), build.constInt(0));
+
+    updateUseCounts(build.function);
+    constPropInBlockChains(build);
+    createLinearBlocks(build);
+
+    CHECK("\n" + toString(build.function, IncludeUseInfo::No) == R"(
+bb_0:
+   %0 = LOAD_TAG R2
+   CHECK_TAG %0, tnumber, bb_fallback_1
+   JUMP bb_2
+
+bb_fallback_1:
+   DO_LEN R1, R2
+   JUMP bb_2
+
+bb_2:
+   CALL R0, 1i, 1i
+   JUMP bb_4
+; glued to: bb_4
+
+bb_fallback_3:
+   DO_LEN R0, R2
+   JUMP bb_5
+
+bb_4:
+   %7 = LOAD_TAG R2
+   CHECK_TAG %7, tnumber, bb_fallback_3
+   JUMP bb_5
+
+bb_5:
+   JUMP bb_6
+; glued to: bb_6
+
+bb_6:
+   RETURN R0, 0i
+
+)");
+}
+
 TEST_CASE_FIXTURE(IrBuilderFixture, "PartialStoreInvalidation")
 {
     IrOp block = build.block(IrBlockKind::Internal);
@@ -6139,6 +6216,25 @@ bb_0:
 )");
 }
 
+TEST_CASE_FIXTURE(IrBuilderFixture, "VersionLimitCheck")
+{
+    IrOp entry = build.block(IrBlockKind::Internal);
+
+    build.beginBlock(entry);
+
+    for (int i = 0; i < 150000; i++)
+    {
+        build.inst(IrCmd::STORE_TAG, build.vmReg(0), build.constTag(tnil));
+        build.inst(IrCmd::STORE_TAG, build.vmReg(0), build.constTag(tnumber));
+        build.inst(IrCmd::STORE_DOUBLE, build.vmReg(0), build.constDouble(1.0));
+    }
+
+    build.inst(IrCmd::RETURN, build.constUint(0));
+
+    updateUseCounts(build.function);
+    constPropInBlockChains(build); // Checking for no assertions
+}
+
 TEST_SUITE_END();
 
 TEST_SUITE_BEGIN("DeadStoreRemoval");
@@ -8020,6 +8116,134 @@ bb_exit_1:
 
 )");
 }
+
+// Upstream 0.747 (LuauCodegenExitSyncExpectedTag): a register whose tag store was removed because its tag was known gets
+// that tag back in the exit sync, so the interpreter doesn't resume with the register's old tag
+TEST_CASE_FIXTURE(IrBuilderFixture, "DseVmExitSyncHintedPartialStoreTag")
+{
+    ScopedFastFlag dseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
+
+    IrOp block = build.block(IrBlockKind::Internal);
+    build.beginBlock(block);
+
+    build.inst(IrCmd::CHECK_TAG, build.inst(IrCmd::LOAD_TAG, build.vmReg(1)), build.constTag(tnumber), build.vmExit(0));
+    build.inst(IrCmd::CHECK_TAG, build.inst(IrCmd::LOAD_TAG, build.vmReg(2)), build.constTag(tnumber), build.vmExit(0));
+
+    IrOp load = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(0));
+    IrOp add = build.inst(IrCmd::ADD_NUM, load, build.constDouble(1.0));
+
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(1), add);
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(2), build.constDouble(6.0));
+    build.inst(IrCmd::STORE_SPLIT_TVALUE, build.vmReg(3), build.constTag(tnumber), add);
+    build.inst(IrCmd::CHECK_SAFE_ENV, build.vmExit(1));
+
+    IrOp result = build.inst(IrCmd::UINT_TO_NUM, build.inst(IrCmd::NUM_TO_UINT, add));
+    build.inst(IrCmd::STORE_SPLIT_TVALUE, build.vmReg(0), build.constTag(tnumber), result);
+    build.inst(IrCmd::RETURN, build.vmReg(0), build.constInt(1));
+
+    updateUseCounts(build.function);
+    computeCfgInfo(build.function);
+    constPropInBlockChains(build);
+    markDeadStoresInBlockChains(build);
+
+    CHECK("\n" + toString(build.function, IncludeUseInfo::No) == R"(
+bb_0:
+; in regs: R0, R1, R2
+   %0 = LOAD_TAG R1
+   CHECK_TAG %0, tnumber, exit(0)
+   %2 = LOAD_TAG R2
+   CHECK_TAG %2, tnumber, exit(0)
+   %4 = LOAD_DOUBLE R0
+   %5 = ADD_NUM %4, 1
+   CHECK_SAFE_ENV bb_exit_1
+   ; exit sync: R3, R2, R1, {%5}
+   %10 = NUM_TO_UINT %5
+   %11 = UINT_TO_NUM %10
+   STORE_SPLIT_TVALUE R0, tnumber, %11
+   RETURN R0, 1i
+
+bb_exit_1:
+   STORE_SPLIT_TVALUE R3, tnumber, %5
+   STORE_DOUBLE R2, 6
+   STORE_TAG R1, tnumber
+   STORE_DOUBLE R1, %5
+   JUMP exit(1)
+
+)");
+}
+
+TEST_CASE_FIXTURE(IrBuilderFixture, "kill_large_dead_block_chain")
+{
+    // deep enough that killing the chain recursively would overflow the native stack
+    constexpr uint32_t kBlockCount = 1 << 18;
+
+    for (uint32_t i = 0; i < kBlockCount; i++)
+        build.block(IrBlockKind::Internal);
+
+    for (uint32_t i = 0; i < kBlockCount; i++)
+    {
+        build.beginBlock({IrOpKind::Block, i});
+
+        if (i + 1 < kBlockCount)
+            build.inst(IrCmd::JUMP, {IrOpKind::Block, i + 1});
+        else
+            build.inst(IrCmd::RETURN, build.constUint(0));
+    }
+
+    updateUseCounts(build.function);
+    kill(build.function, build.function.instructions[build.function.blocks[0].finish]);
+
+    CHECK(build.function.blocks[0].kind == IrBlockKind::Internal);
+    CHECK(build.function.blocks[0].start == 0);
+    CHECK(build.function.blocks[0].finish == 0);
+
+    for (uint32_t i = 1; i < kBlockCount; i++)
+    {
+        CAPTURE(i);
+        CHECK(build.function.blocks[i].kind == IrBlockKind::Dead);
+        CHECK(build.function.blocks[i].useCount == 0);
+        CHECK(build.function.blocks[i].start == ~0u);
+        CHECK(build.function.blocks[i].finish == ~0u);
+    }
+
+    for (const IrInst& inst : build.function.instructions)
+    {
+        CHECK(inst.cmd == IrCmd::NOP);
+        CHECK(inst.useCount == 0);
+        CHECK(inst.ops.empty());
+    }
+}
+
+TEST_CASE_FIXTURE(IrBuilderFixture, "kill_large_instruction_chain")
+{
+    // deep enough that killing the chain recursively would overflow the native stack
+    constexpr uint32_t kInstCount = 1 << 18;
+
+    build.beginBlock(build.block(IrBlockKind::Internal));
+    IrOp value = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(0));
+
+    for (uint32_t i = 1; i < kInstCount; i++)
+        value = build.inst(IrCmd::ADD_NUM, value, value);
+
+    IrOp ret = build.inst(IrCmd::RETURN, build.constUint(0));
+    updateUseCounts(build.function);
+    addUse(build.function, value);
+    removeUse(build.function, value);
+
+    for (uint32_t i = 0; i < kInstCount; i++)
+    {
+        CAPTURE(i);
+        const IrInst& inst = build.function.instructions[i];
+        CHECK(inst.cmd == IrCmd::NOP);
+        CHECK(inst.useCount == 0);
+        CHECK(inst.ops.empty());
+    }
+
+    CHECK(build.function.instOp(ret).cmd == IrCmd::RETURN);
+    CHECK(build.function.blocks[0].kind == IrBlockKind::Internal);
+    CHECK(build.function.blocks[0].finish == uint32_t(ret.index));
+}
+
 
 TEST_SUITE_END();
 

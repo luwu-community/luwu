@@ -142,3 +142,59 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Extended numeric literal syntax](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-number-literals.md) | 2021-05-03 | |
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
+
+## Backported from upstream (25)
+
+Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
+the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
+runs without a flag still name upstream's flag, so a later sync can find what it replaces.
+
+| Feature | Upstream version | Upstream FFlag | Luwu FFlag | Reason |
+| --- | --- | --- | --- | --- |
+
+| Lazy restore locations stay lazy in conditional spills | 0.742 | `LuauCodegenScopedSpillKeepLazy` | none | Native code wrote a value to its lazy VM register only inside a write barrier's slow path, then reloaded it from that register on the path that skipped the barrier. Two inlined class constructions stored a class pointer tagged as an object, which corrupted the heap. The classes fuzzer found it at O2 with native code. |
+
+| Exit sync restores arguments before overwriting their registers | 0.742 | `LuauCodegenExitSyncUpdate` | none | A VM exit's stores could overwrite the register a pending value was restored from, so the exit wrote the new value in place of the old one. The same change makes running out of registers fall back to the interpreter instead of emitting code with no register. |
+
+| Ints spilled to the stack are reloaded from the stack | 0.740 ([#2987](https://github.com/luau-lang/luau/pull/2987)) | `LuauCodegenX64IntSpillRestore` | none | An int spilled to a stack slot was reloaded by converting the double in its VM register, which may hold a different value by then. A buffer index reloaded that way after its range check could read or write out of bounds. |
+| Load forwarding checks the register link | 0.732 | `LuauCodegenOriginVerifyMatch` | none | Constant propagation reused an earlier load linked to another register, which read a value that had changed since. |
+
+| Builtin value checked with extra arguments | 0.733 | `LuauCodegenStoreTagCheck` | none | A buffer write builtin skipped the type check of its value when the call passed more arguments than it uses. |
+
+| `continue` closes locals declared before it | 0.737 | `LuauCompileContinueEagerClose` | none | A second `continue` moved the point locals are closed from, so it left open a captured local declared after the first `continue`. |
+
+| Jumps too long to encode are an error | 0.737 | `LuauCompileExpandLimit` | none | A jump still too long after its trampoline had its offset truncated, and the VM jumped somewhere else. |
+
+| Trampolines at exactly the conservative distance | 0.738 | `LuauCompileExpandShortLimit` | none | A jump of exactly the conservative distance got no trampoline and could overflow once others were added. |
+
+
+| Merged buffer checks cover the access's start | 0.741 | `LuauCodegenConstPropMinOffset` | none | A merged bounds check could start before the buffer, which let a negative index read or write out of bounds. |
+
+| GC heap growth when the heap shrinks | 0.741 ([#2996](https://github.com/luau-lang/luau/pull/2996)) | `LuauGcHeapShrinkFix` | none | A heap that shrank between measurements made the growth computation wrap around, which is undefined behavior and broke GC pacing. |
+
+| Operands of metamethod operators escape constant table folding | 0.742 | `LuauCompileTableFoldFix` | none | The compiler folded reads of a table that `__add`, `__concat`, `__index` or `__newindex` could change. |
+
+| A scale of 0 is never folded | 0.742 | `LuauCodegenNoZeroScale` | none | `x * 4 * 0` is NaN when `x * 4` overflows, but was folded to `x * 0`, so two buffer indices shared one bounds check. |
+
+| Dead store elimination tracks tag invalidation | 0.744 | `LuauCodegenDseTrackTagInvalidation` | none | A tag guard on a load from before a store told dead store elimination the register's tag, which the store had changed. |
+
+| `MARK_USED` and `MARK_DEAD` liveness | 0.745 | `LuauCodegenMarkUsed` | none | Dead store elimination removed a store a VM exit needed after a register was marked dead, and cloned blocks dropped the marks. |
+
+| `CMP_ANY` has side effects | 0.745 | `LuauCodegenCmpAnySideEffecting` | none | A comparison whose result nothing used was removed, so its `__eq` or `__lt` never ran and its error was never raised. |
+
+| X64 memory operands check for writes in between | 0.746 | `LuauCodegenX64ConflictCheck` | none | A load folded into a later instruction read the register after another instruction had written it. |
+
+| Fastcall analysis stays inside the call's arguments | 0.747 | `LuauCodegenFastcallAnalysisLimit` | none | Bytecode analysis annotated three registers past a builtin call's base, which could run off the end of the register tags. |
+
+| Unrolled loops keep `-0` | 0.747 | `LuauCompileLoopUnrollNegativeZero` | none | An unrolled `for i = -0, ...` loop's first iteration got `+0`, so `1 / i` gave `inf` instead of `-inf`. |
+
+| A separate internal error reporter for each module check | 0.742 | `LuauSplitIceHandler` | none | Modules checked on several threads all wrote the module name into the Frontend's one reporter. The race corrupted the heap: luwu-analyze crashed in about 1 of 60 runs on a 37-module project. |
+| Linear blocks never clone a call | 0.732 | `LuauCodegenLinearNoCall` | none | A call returns to the code after it in the block that holds it, never to a linear clone of that block. Values the clone kept as constants were never stored, so `local v = 71 return a + f(t.x, g(), v)` passed `nil` for `v` at `-O0` under native code. The do expression fuzzer found it. |
+| Register versions stop at their limit | 0.741, 0.742 | `LuauCodegenLimitVersions`, `LuauCodegenLimitVersionsExtra` | none | Constant propagation packs a register's version into 20 bits of an IR operand. Past 2^20 versions it wrapped, and a load could be forwarded from an older value of the same register. It now stops learning about values once a register reaches the limit, and still applies substitutions and folds. |
+| Exit sync restores a known tag | 0.747 | `LuauCodegenExitSyncExpectedTag` | none | When dead store elimination had dropped a register's tag store because the tag was known, a VM exit wrote back only the register's value, and the interpreter read the slot's old tag. A plain Luau function at `-O2` with native code got `nil` where the interpreter computed a number. |
+
+| Killing dead code is iterative | 0.750 | `LuauCodegenIterativeKill` | none | Killing an instruction or block recursed through every instruction and block that it left without uses. A long chain of dead blocks or dependent instructions could overflow the native stack while native code compiled a function. |
+
+| Coroutine resume checks the stack it pushes to | 0.750 | `LuauCoroResumeSpace` | none | `coroutine.resume` moved up to 19 results to the resuming thread without checking its free stack, which a host can leave below `LUA_MINSTACK`. |
+
+| A64 constants aligned for their type | 0.750 | `LuauCodegenA64AlignTValue` | none | A64 native code embedded `TValue` keys for `GET_TABLE` and `SET_TABLE` at 4-byte alignment and passed their address to C functions that read them as 8-byte aligned. |
