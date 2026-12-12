@@ -423,7 +423,8 @@ trait type Opaque
 end
 )CLASS_SRC";
 
-// Luwu class reflection (rfcs/classes): `class.Member`, which `class.member` gives and `class.fields` lists (lclasslib.cpp).
+// Luwu class reflection (rfcs/classes): `class.Member`, which `class.member` gives and `class.members` and `class.fields`
+// list (lclasslib.cpp).
 // The VM makes them, and its constructor is private. It's an export of the `class` module, and a global type only where the
 // library can't be a module (classLibraryIsModule).
 static const char* kBuiltinDefinitionClassMemberSrc = R"CLASS_SRC(
@@ -433,7 +434,8 @@ class type Member<T>(
     public const isconst: boolean,
     public const isfinal: boolean,
     public const visibility: "public" | "private",
-    public const position: number?
+    public const position: number?,
+    public const kind: "field" | "function"
 )
     public function get(self, object: unknown): T
     public function __tostring(self): string
@@ -450,6 +452,7 @@ declare class: {
     name: @checked (o: class | object | trait) -> string,
     member: @checked (o: class | object, name: string) -> Member<unknown>,
     fields: @checked (o: class | object) -> { Member<unknown> },
+    members: @checked (o: class | object | trait) -> { Member<unknown> },
     Member: class<Member>,
 )CLASS_SRC";
 
