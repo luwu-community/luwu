@@ -579,6 +579,8 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
     // scoped expectation is checked.
     std::optional<std::set<std::pair<TypeId, Name>>> qualified;
     std::set<Name> scoped;
+    // the class's unqualified members, which never fill a trait's scoped member
+    std::set<Name> unqualified;
     auto declares = [&](TypeId trait, const Name& name)
     {
         if (!qualified)
@@ -592,8 +594,11 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
                 bool isScoped = method ? method->scopedLocation.has_value() : prop->scopedLocation.has_value();
                 AstExpr* qualifiedTrait = method ? method->qualifiedTrait : prop->qualifiedTrait;
 
-                if (cls->isTrait && isScoped)
+                // a class's `scoped` member is a syntax error that names the qualified spelling, so it isn't reported again
+                if (isScoped)
                     scoped.insert(memberName);
+                if (!isScoped && !qualifiedTrait)
+                    unqualified.insert(memberName);
                 if (TypeId qualifier = qualifiedTrait ? constraints->resolveTraitRef(scope, qualifierTraitRef(qualifiedTrait)) : nullptr)
                     qualified->emplace(qualifier, memberName);
             }
@@ -627,12 +632,15 @@ void TraitResolver::checkScopedExpectations(const ScopePtr& scope, AstStatClass*
                     )}
                 );
             else
-                constraints->reportError(
-                    ref.location,
-                    GenericError{format(
-                        "Missing %s '%s.%s' required for '%s' to implement '%s'", isField ? "field" : "function", traitName, name.c_str(), className, traitName
-                    )}
-                );
+            {
+                const char* kind = isField ? "field" : "function";
+                std::string written = isField ? format("'%s.%s = value'", traitName, name.c_str()) : format("'function %s.%s(...)'", traitName, name.c_str());
+                std::string missing = format("Missing %s '%s.%s' required for '%s' to implement '%s'", kind, traitName, name.c_str(), className, traitName);
+                std::string fix = unqualified.count(name) > 0
+                                      ? format("The '%s' in '%s' is a separate %s: write %s instead", name.c_str(), className, kind, written.c_str())
+                                      : format(isField ? "Give it a value with %s in the class body" : "Implement it with %s in the class body", written.c_str());
+                constraints->reportError(ref.location, GenericError{missing + ". " + fix});
+            }
         }
     }
 }
