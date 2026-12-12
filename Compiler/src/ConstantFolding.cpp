@@ -732,6 +732,15 @@ struct TableMutationTracker : AstVisitor
         return true;
     }
 
+    // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `target <+ values` changes the target and stores the values in it
+    bool visit(AstStatPush* node) override
+    {
+        markEscaped(node->target);
+        for (AstExpr* value : node->values)
+            markEscaped(value);
+        return true;
+    }
+
     bool visit(AstStatAssign* node) override
     {
         // RHS values that are table locals are being aliased
@@ -1215,6 +1224,11 @@ struct ConstantVisitor : AstVisitor
                 if (alternative.operand)
                     analyze(alternative.operand);
             }
+        }
+        else if (AstExprPop* expr = node->as<AstExprPop>())
+        {
+            // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a pop mutates its container, so it's never a constant
+            analyze(expr->expr);
         }
         else
         {
