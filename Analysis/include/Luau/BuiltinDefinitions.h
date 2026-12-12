@@ -162,6 +162,14 @@ void assignPropDocumentationSymbols(TableType::Props& props, const std::string& 
 // declares as a builtin module instead
 std::string getBuiltinDefinitionSource(bool classLibraryModule = false);
 
+// Luwu try expressions: whether Analysis has the `Ok`, `Err`, `Some` and `None` globals: the flags the VM opens them
+// with (luaL_openlibs), LuwuDeclareStatements, which parses their declarations, and LuwuGenericNominals, which types
+// their generic classes
+bool resultLibraryEnabled();
+// Luwu structured runtime errors: the declarations of `Error` and its variant classes, a builtin module of their own.
+// Analysis has them with the result library.
+std::string getErrorDefinitionSource();
+
 // Luwu builtin classes: the fast flags still off that the builtin library or library member `name` (`collections`,
 // `collections.Text`) needs, so an error can name them. Empty when it's on or isn't gated.
 std::vector<const char*> disabledBuiltinFlags(std::string_view name);
@@ -193,6 +201,23 @@ std::optional<TypeId> builtinClassTypeofType(
 // Luwu collections: "Vec" or "VecDeque" when `classValue` is that class's value, whose objects fix their element type to
 // their first value's at runtime. nullopt for any other type. `scope` is any scope of the module.
 std::optional<std::string> fixedElementContainerName(TypeArena* arena, const Scope* scope, TypeId classValue);
+
+// Luwu try expressions: the builtin enum an object of type `ty` belongs to at runtime, named the way the VM's errors name
+// its values: "options" for `Some`, "results" for `Ok` and `Err`. A Vec or VecDeque of an enum takes all of its variants.
+// nullopt for any other type. `scope` is any scope of the module.
+std::optional<std::string> builtinEnumPlural(const Scope* scope, TypeId ty);
+
+// Luwu try expressions: the builtin variant class `Some`, `Ok` or `Err` an object belongs to, and the type of the value it
+// holds when `ty` is an instantiation (`ConfigFileAliases?` for `Ok<ConfigFileAliases?>`)
+struct BuiltinVariant
+{
+    const char* name;
+    std::optional<TypeId> value;
+};
+
+// Luwu try expressions: the builtin variant of type `ty`, or nullopt for any other type. `scope` is any scope of the
+// module.
+std::optional<BuiltinVariant> builtinVariant(const Scope* scope, TypeId ty);
 
 // Luwu bundles: the most values a bundle with a class of its size holds (LUWU_BUNDLE_FIXED_MAX in the VM). Larger
 // bundles share the class `BigBundle`.
