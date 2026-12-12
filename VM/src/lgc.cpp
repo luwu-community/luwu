@@ -1218,6 +1218,13 @@ static size_t atomic(lua_State* L)
     if (g->nativeclassids)
         markobject(g, g->nativeclassids);
 
+    // Luwu Builtin Classes: a library opened after markroot stores its classes only in global_State
+    for (int i = 0; i < LUWU_BUILTIN__COUNT; i++)
+    {
+        if (g->builtinclasses[i])
+            markobject(g, g->builtinclasses[i]);
+    }
+
     work += propagateall(g);
 
 #ifdef LUAI_GCMETRICS
