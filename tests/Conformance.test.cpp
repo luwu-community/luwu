@@ -4838,7 +4838,7 @@ TEST_CASE("UserdataDirectAccess")
 }
 
 // Luwu Traits (rfcs/classes/traits.md)
-// Luwu class reflection (rfcs/classes): class.member, class.fields and class.Member
+// Luwu class reflection (rfcs/classes): class.member, class.members, class.fields and class.Member
 TEST_CASE("ClassMembers")
 {
     ScopedFastFlag sffs[] = {
@@ -4848,6 +4848,7 @@ TEST_CASE("ClassMembers")
         {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::LuwuDefaultArguments, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     runConformance("class_members.luwu");
