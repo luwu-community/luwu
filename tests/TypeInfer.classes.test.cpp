@@ -8980,6 +8980,36 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_hold_every_variant_of_a_builtin_
     CHECK(toString(result.errors[0]).find("but you passed an option") != std::string::npos);
 }
 
+// Luwu try expressions: with the result library, `v.type` is an option, `none` until the first value and then
+// `Some(type)`, so `v.type.value` and `v.type:get()` read the element type
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_an_option")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local list = collections.Vec(Some(1), none, Some(3))
+        local queue = collections.VecDeque<<string>>()
+        local listtype = list.type
+        local queuetype = queue.type
+        local element = if list.type ~= none then list.type.value else nil
+        local got = queue.type:get()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("listtype")), "Some<unknown> | none");
+    CHECK_EQ(toString(requireType("queuetype")), "Some<unknown> | none");
+}
+
 // Luwu try expressions: options and results are global classes, and an empty option is `none`, which gets `get` and
 // `expect` while the library exists
 TEST_CASE_FIXTURE(BuiltinsFixture, "option_and_result_types")
