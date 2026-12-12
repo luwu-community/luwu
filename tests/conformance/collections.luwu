@@ -2061,4 +2061,31 @@ do
     collections.Vec():shrink()
 end
 
+-- a container that contains itself prints as `Vec(...)` where it's already being printed, and an entry that raises
+-- doesn't leave it marked
+class RaisesInTostring
+    function __tostring(self)
+        error("boom")
+    end
+end
+
+do
+    local nested = collections.Vec(collections.Vec(0))
+    nested:push(nested)
+    assert(tostring(nested) == "Vec(Vec(0), Vec(...))")
+    assert(tostring(collections.Vec(nested, nested)) == "Vec(Vec(Vec(0), Vec(...)), Vec(Vec(0), Vec(...)))")
+
+    local queue = collections.VecDeque(collections.VecDeque(0))
+    queue:pushback(queue)
+    assert(tostring(queue) == "VecDeque(VecDeque(0), VecDeque(...))")
+
+    local raising = collections.Vec(RaisesInTostring())
+    raises(function()
+        tostring(raising)
+    end, "boom")
+    raises(function()
+        tostring(raising)
+    end, "boom")
+end
+
 return "OK"
