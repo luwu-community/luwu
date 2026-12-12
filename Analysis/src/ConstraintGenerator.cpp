@@ -186,6 +186,17 @@ static void recordTraitMemberReaders(const AstStatClass* trait, ExternType::Trai
         info.needsObject |= needsOtherThan(bits, takesSelf, classesAndObjects, AstClassInherit_Classes);
         info.notOnTraitValues |= needsOtherThan(bits, takesSelf, classesAndObjects | AstClassInherit_Traits, AstClassInherit_Traits);
     }
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a member too
+    for (const AstClassNestedDeclaration& nested : trait->nestedDeclarations)
+    {
+        if (!nested.classDecl)
+            continue;
+
+        uint8_t bits = classPlacementBits(nested);
+        info.needsObject |= needsOtherThan(bits, /* takesSelf */ false, classesAndObjects, AstClassInherit_Classes);
+        info.notOnTraitValues |= needsOtherThan(bits, /* takesSelf */ false, classesAndObjects | AstClassInherit_Traits, AstClassInherit_Traits);
+    }
 }
 
 // Luwu Traits (rfcs/classes/traits.md): the map of a class's member types that has the members of this placement. A static
@@ -211,6 +222,16 @@ static bool onDeclaringValue(const AstStatClass* decl, uint8_t bits)
 {
     uint8_t words = decl->isTrait ? AstClassInherit_Own : AstClassInherit_Own | AstClassInherit_Classes;
     return (bits & words) != 0;
+}
+
+// Luwu Traits (rfcs/classes/traits.md): records a trait member that implementing classes' values don't read. Neither they nor
+// objects read an `own` member, and objects alone read an `inherit(objects)` one.
+static void recordTraitPlacement(ExternType::TraitInfo& info, const char* name, uint8_t bits)
+{
+    if (!(bits & (AstClassInherit_Classes | AstClassInherit_Objects)))
+        info.traitOnly.insert(name);
+    else if ((bits & AstClassInherit_Objects) && !(bits & AstClassInherit_Classes))
+        info.notOnClassValues.insert(name);
 }
 
 
@@ -1325,10 +1346,15 @@ void ConstraintGenerator::prototypeNestedClasses(
     AstStatClass* classDecl,
     DenseHashMap<Name, Location>& typeNameLocations,
     TableType::Props& staticProps,
+    TypeId classInstanceTy,
     const std::vector<GenericTypeDefinition>& typeParams,
     const std::vector<GenericTypePackDefinition>& typePackParams
 )
 {
+    ExternType* objectType = getMutable<ExternType>(classInstanceTy);
+    LUAU_ASSERT(objectType);
+    std::optional<ExternType::TraitInfo>& traitInfo = objectType->traitInfo;
+
     for (const AstClassNestedDeclaration& nested : classDecl->nestedDeclarations)
     {
         AstStatClass* inner = nested.classDecl;
@@ -1350,7 +1376,28 @@ void ConstraintGenerator::prototypeNestedClasses(
         prop.location = inner->name->location;
         prop.isPrivate = nested.visibility == AstClassMemberVisibility::Private;
         prop.isConst = true;
-        staticProps[inner->declaredName()] = prop;
+
+        // placed like a const field with a value (prototypeClass)
+        const char* name = inner->declaredName();
+        uint8_t bits = classPlacementBits(nested);
+        if (onDeclaringValue(classDecl, bits))
+            staticProps[name] = prop;
+        else if (traitInfo && (bits & AstClassInherit_Classes))
+            traitInfo->classesOnlyProps[name] = prop;
+
+        if (bits & AstClassInherit_Objects)
+        {
+            Property objectProp = prop;
+            objectProp.isSharedField = true;
+            objectType->props()[name] = objectProp;
+        }
+
+        if (!traitInfo)
+            continue;
+
+        if (bits & AstClassInherit_Traits)
+            traitInfo->forTraitsProps[name] = prop;
+        recordTraitPlacement(*traitInfo, name, bits);
     }
 }
 
@@ -1535,8 +1582,9 @@ void ConstraintGenerator::prototypeClassMemberTypes(
             scope->privateMemberTypes.insert(member->qualifiedName);
     }
 
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): a trait's `static` and `shared` member types are member types of the
-    // classes implementing it too. Only a trait from this module that has no generics gives them yet.
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the types, classes and traits a trait declares `static`, `shared`
+    // or with `classes` in their pattern are member types of the classes implementing it too. Only a trait from this module
+    // that has no generics gives them yet.
     for (const AstClassTraitRef& ref : classDecl->implements)
     {
         AstExprGlobal* traitName = ref.trait->as<AstExprGlobal>();
@@ -1546,14 +1594,29 @@ void ConstraintGenerator::prototypeClassMemberTypes(
 
         for (const AstClassNestedDeclaration& nested : (*trait)->nestedDeclarations)
         {
-            const MemberTypeDeclaration* member = nested.typeAlias ? memberTypeDeclarations.find(nested.typeAlias) : nullptr;
-            bool reachesClass = member && reachesImplementingClasses(nested) && nested.visibility == AstClassMemberVisibility::Public;
+            bool reachesClass = reachesImplementingClasses(nested) && nested.visibility == AstClassMemberVisibility::Public;
             if (!reachesClass)
                 continue;
 
-            TypeFun fun{member->typeParams, member->typePackParams, member->type, nested.typeAlias->location};
-            scope->importedTypeBindings[className][nested.typeAlias->name.value] = fun;
-            (*defnScope)->importedTypeBindings["Self"][nested.typeAlias->name.value] = fun;
+            std::optional<TypeFun> fun;
+            std::string name;
+            if (AstStatClass* inner = nested.classDecl)
+            {
+                fun = scope->lookupType(inner->name->name.value);
+                name = inner->declaredName();
+            }
+            else if (const MemberTypeDeclaration* member = memberTypeDeclarations.find(nested.typeAlias))
+            {
+                fun = TypeFun{member->typeParams, member->typePackParams, member->type, nested.typeAlias->location};
+                name = nested.typeAlias->name.value;
+            }
+
+            // the class's own declaration of the name overrides the trait's
+            if (!fun || (*defnScope)->importedTypeBindings["Self"].count(name))
+                continue;
+
+            scope->importedTypeBindings[className][name] = *fun;
+            (*defnScope)->importedTypeBindings["Self"][name] = *fun;
         }
     }
 }
@@ -2018,10 +2081,8 @@ void ConstraintGenerator::prototypeClass(
             AstName memberName = written ? written->name : writtenMethod->functionName;
             uint8_t bits = written ? classPlacementBits(*written) : classPlacementBits(*writtenMethod);
             bool qualified = written ? written->qualifiedTrait != nullptr : writtenMethod->qualifiedTrait != nullptr;
-            if (!qualified && !(bits & (AstClassInherit_Classes | AstClassInherit_Objects)))
-                info.traitOnly.insert(memberName.value);
-            else if (!qualified && (bits & AstClassInherit_Objects) && !(bits & AstClassInherit_Classes))
-                info.notOnClassValues.insert(memberName.value);
+            if (!qualified)
+                recordTraitPlacement(info, memberName.value, bits);
 
             bool expected = written ? written->expectLocation.has_value() : writtenMethod->expectLocation.has_value();
             if (expected && (bits & AstClassInherit_Traits))
@@ -2080,7 +2141,7 @@ void ConstraintGenerator::prototypeClass(
         }
 
         info.classesOnlyProps = std::move(classesOnlyProps);
-        info.forTraitsProps = forTraitsProps;
+        info.forTraitsProps = std::move(forTraitsProps);
         recordTraitMemberReaders(classDecl, info);
         getMutable<ExternType>(classInstanceTy)->traitInfo = std::move(info);
     }
@@ -2122,7 +2183,7 @@ void ConstraintGenerator::prototypeClass(
     }
 
     if (!declared)
-        prototypeNestedClasses(scope, defnScope, classDecl, typeNameLocations, staticProps, classTypeParams, classTypePackParams);
+        prototypeNestedClasses(scope, defnScope, classDecl, typeNameLocations, staticProps, classInstanceTy, classTypeParams, classTypePackParams);
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` in a class is the class's own object type (`Box<T>` in `class Box<T>`).
     // In a trait it is whichever class implements it. The trait itself stands in for that class here, which is what a
@@ -2272,10 +2333,10 @@ void ConstraintGenerator::prototypeClass(
         getMutable<ExternType>(classInstanceTy)->traitInfo->implementorClass = implementorTy;
 
         // `trait<Trait>`, the value of any trait needing this one, which has the members those traits get
-        if (!forTraitsProps.empty())
+        if (!traitInfo.forTraitsProps.empty())
         {
             TypeId implementorTrait = arena->addType(
-                ExternType{"trait<" + declName + ">", forTraitsProps, builtinTypes->traitType, std::nullopt, Tags{}, nullptr, module->name, classDecl->location}
+                ExternType{"trait<" + declName + ">", traitInfo.forTraitsProps, builtinTypes->traitType, std::nullopt, Tags{}, nullptr, module->name, classDecl->location}
             );
             getMutable<ExternType>(classInstanceTy)->traitInfo->implementorTrait = implementorTrait;
         }
