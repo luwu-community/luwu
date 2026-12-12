@@ -13,6 +13,7 @@
 using namespace Luau;
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
+LUAU_FASTFLAG(LuwuHelpfulSubtypingErrors)
 
 TEST_SUITE_BEGIN("ToString");
 
@@ -1152,6 +1153,31 @@ TEST_CASE_FIXTURE(Fixture, "expanded_root_alias_prints_recursive_references_by_n
     std::string list = toString(requireTypeAlias("List"), opts);
     CHECK_EQ(std::string::npos, list.find("CYCLE"));
     CHECK_NE(std::string::npos, list.find("next: List<T>?"));
+}
+
+// Luwu: a generic alias that names a union or an intersection prints with its type arguments, like a table does
+TEST_CASE_FIXTURE(Fixture, "generic_union_alias_prints_its_type_arguments")
+{
+    ScopedFastFlag helpful{FFlag::LuwuHelpfulSubtypingErrors, true};
+
+    CheckResult result = check(R"(
+        --!strict
+        type Error = { message: string }
+        type Result<T> = T | Error
+        type Both<A, B> = A & B
+        local held: { result: Result<number>, both: Both<{ a: number }, { b: string }> } = nil :: any
+        local function get(): Result<number>
+            return "x"
+        end
+    )");
+
+    CHECK_EQ("{ both: Both<{ a: number }, { b: string }>, result: Result<number> }", toString(requireType("held")));
+
+    // a mismatch spells the union out, since the bare name would hide which `T` was expected
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const std::string message = toString(result.errors[0]);
+    CHECK(message.find("'number | Error'") != std::string::npos);
+    CHECK(message.find("'Result'") == std::string::npos);
 }
 
 TEST_CASE_FIXTURE(Fixture, "recursive_union_alias_prints_by_name")
