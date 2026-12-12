@@ -15,6 +15,7 @@
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuauCodegenInteger3)
 LUAU_FASTFLAG(LuauCodegenVmExitSyncMultiUse)
+LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauIntegerLibrary)
 LUAU_FASTFLAG(LuauCodegenSubstituteReplacements)
@@ -8111,6 +8112,61 @@ bb_exit_1:
    STORE_DOUBLE R2, %14
    STORE_TAG R1, tnumber
    STORE_DOUBLE R1, %15
+   JUMP exit(1)
+
+)");
+}
+
+// Upstream 0.747 (LuauCodegenExitSyncExpectedTag): a register whose tag store was removed because its tag was known gets
+// that tag back in the exit sync, so the interpreter doesn't resume with the register's old tag
+TEST_CASE_FIXTURE(IrBuilderFixture, "DseVmExitSyncHintedPartialStoreTag")
+{
+    ScopedFastFlag dseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
+
+    IrOp block = build.block(IrBlockKind::Internal);
+    build.beginBlock(block);
+
+    build.inst(IrCmd::CHECK_TAG, build.inst(IrCmd::LOAD_TAG, build.vmReg(1)), build.constTag(tnumber), build.vmExit(0));
+    build.inst(IrCmd::CHECK_TAG, build.inst(IrCmd::LOAD_TAG, build.vmReg(2)), build.constTag(tnumber), build.vmExit(0));
+
+    IrOp load = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(0));
+    IrOp add = build.inst(IrCmd::ADD_NUM, load, build.constDouble(1.0));
+
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(1), add);
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(2), build.constDouble(6.0));
+    build.inst(IrCmd::STORE_SPLIT_TVALUE, build.vmReg(3), build.constTag(tnumber), add);
+    build.inst(IrCmd::CHECK_SAFE_ENV, build.vmExit(1));
+
+    IrOp result = build.inst(IrCmd::UINT_TO_NUM, build.inst(IrCmd::NUM_TO_UINT, add));
+    build.inst(IrCmd::STORE_SPLIT_TVALUE, build.vmReg(0), build.constTag(tnumber), result);
+    build.inst(IrCmd::RETURN, build.vmReg(0), build.constInt(1));
+
+    updateUseCounts(build.function);
+    computeCfgInfo(build.function);
+    constPropInBlockChains(build);
+    markDeadStoresInBlockChains(build);
+
+    CHECK("\n" + toString(build.function, IncludeUseInfo::No) == R"(
+bb_0:
+; in regs: R0, R1, R2
+   %0 = LOAD_TAG R1
+   CHECK_TAG %0, tnumber, exit(0)
+   %2 = LOAD_TAG R2
+   CHECK_TAG %2, tnumber, exit(0)
+   %4 = LOAD_DOUBLE R0
+   %5 = ADD_NUM %4, 1
+   CHECK_SAFE_ENV bb_exit_1
+   ; exit sync: R3, R2, R1, {%5}
+   %10 = NUM_TO_UINT %5
+   %11 = UINT_TO_NUM %10
+   STORE_SPLIT_TVALUE R0, tnumber, %11
+   RETURN R0, 1i
+
+bb_exit_1:
+   STORE_SPLIT_TVALUE R3, tnumber, %5
+   STORE_DOUBLE R2, 6
+   STORE_TAG R1, tnumber
+   STORE_DOUBLE R1, %5
    JUMP exit(1)
 
 )");

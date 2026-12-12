@@ -1534,6 +1534,8 @@ struct VmExitStoreRecord
 struct VmExitStoreInfo
 {
     uint8_t reg = 0;
+    // The register's tag when only its value is stored: the tag store was removed because the tag was already known
+    uint8_t expectedTag = kUnknownTag;
     SmallVector<VmExitStoreRecord, 2> stores;
 };
 

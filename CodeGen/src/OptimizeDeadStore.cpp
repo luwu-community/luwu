@@ -397,6 +397,9 @@ struct RemoveDeadStoreState
 
                     storeInfo.reg = uint8_t(i);
 
+                    if (regInfo.tagInstIdx == kInvalidInstIdx)
+                        storeInfo.expectedTag = regInfo.knownTag;
+
                     auto recordStore = [&](uint32_t instIdx)
                     {
                         IrInst& store = function.instructions[instIdx];
@@ -1632,6 +1635,22 @@ static void generateVmExitBlocks(IrBuilder& build, const std::vector<uint32_t>& 
         // Start with the store instruction we got
         for (auto& regStore : syncInfo.regStores)
         {
+            if (regStore.expectedTag != kUnknownTag)
+            {
+                for (auto& record : regStore.stores)
+                {
+                    IrCmd cmd = record.backup.cmd;
+                    bool partialStore = cmd == IrCmd::STORE_DOUBLE || cmd == IrCmd::STORE_INT || cmd == IrCmd::STORE_POINTER;
+
+                    // If it's only a partial store and could be used for a spill, restore the tag from the constant
+                    if (partialStore && function.findStoreLocationHint(record.instIdx))
+                    {
+                        storeInstructions.push_back({IrCmd::STORE_TAG, {build.vmReg(regStore.reg), build.constTag(regStore.expectedTag)}});
+                        break;
+                    }
+                }
+            }
+
             for (auto& record : regStore.stores)
             {
                 storeInstructions.push_back(record.backup);
