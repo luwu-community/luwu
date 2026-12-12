@@ -63,7 +63,8 @@ IntegerMode luaZ_checkmode(lua_State* L, int idx)
     return IntegerMode(mode);
 }
 
-static const TValue* checkinteger(lua_State* L, int idx)
+// The integer at `idx`, which can be one of the limits of `int`
+static const TValue* checkintegerorlimit(lua_State* L, int idx)
 {
     const TValue* o = luaA_toobject(L, idx);
     if (!o || !ttisinteger(o))
@@ -71,16 +72,43 @@ static const TValue* checkinteger(lua_State* L, int idx)
     return o;
 }
 
-// The integer at `idx`, which has to have the mode of `first`
-static const TValue* checksamemode(lua_State* L, int idx, const TValue* first)
+static l_noret invalidargument(lua_State* L, int argument, int idx, const char* message);
+
+// The integer at `idx`, which can't be one of the limits of `int`: those only compare
+static const TValue* checkinteger(lua_State* L, int idx)
 {
-    const TValue* o = checkinteger(L, idx);
+    const TValue* o = checkintegerorlimit(L, idx);
+    if (luaZ_islimit(o))
+    {
+        bool smallest = luaZ_sign(o) < 0;
+        const char* message = smallest ? "integer.dynamic.min can only be compared: an int has no smallest value"
+                                       : "integer.dynamic.max can only be compared: an int has no largest value";
+        invalidargument(L, idx, idx, message);
+    }
+    return o;
+}
+
+// `o`, the integer at `idx`, which has to have the mode of `first`
+static const TValue* requiresamemode(lua_State* L, int idx, const TValue* o, const TValue* first)
+{
     if (integermode(o) != integermode(first))
     {
         const char* message = lua_pushfstring(L, "expected %s, got %s", luaZ_modename(integermode(first)), luaZ_modename(integermode(o)));
         luaL_argerrorL(L, idx, message);
     }
     return o;
+}
+
+// The integer at `idx`, which has to have the mode of `first`
+static const TValue* checksamemode(lua_State* L, int idx, const TValue* first)
+{
+    return requiresamemode(L, idx, checkinteger(L, idx), first);
+}
+
+// The integer at `idx`, which has to have the mode of `first` and can be one of the limits of `int`
+static const TValue* checksamemodeorlimit(lua_State* L, int idx, const TValue* first)
+{
+    return requiresamemode(L, idx, checkintegerorlimit(L, idx), first);
 }
 
 static void pushinteger(lua_State* L, const TValue* o)
@@ -401,14 +429,14 @@ static int integer_cast(lua_State* L)
 // `i:cast(mode)`, which only casts integers and needs its mode
 static int integer_castmethod(lua_State* L)
 {
-    checkinteger(L, 1);
+    checkintegerorlimit(L, 1);
     return castto(L, 1, int(luaZ_checkmode(L, 2)));
 }
 
 static int integer_tonumber(lua_State* L)
 {
     double n = 0;
-    bool exact = luaZ_tonumber(checkinteger(L, 1), &n);
+    bool exact = luaZ_tonumber(checkintegerorlimit(L, 1), &n);
 
     TValue number;
     setnvalue(&number, n);
@@ -419,13 +447,14 @@ static int integer_tonumber(lua_State* L)
 
 static int integer_mode(lua_State* L)
 {
-    luaZ_pushmode(L, integermode(checkinteger(L, 1)));
+    luaZ_pushmode(L, integermode(checkintegerorlimit(L, 1)));
     return 1;
 }
 
 static int integer_isbig(lua_State* L)
 {
-    lua_pushboolean(L, ttype(checkinteger(L, 1)) == LUA_THEAPINTEGER);
+    const TValue* i = checkintegerorlimit(L, 1);
+    lua_pushboolean(L, ttype(i) == LUA_THEAPINTEGER && !luaZ_islimit(i));
     return 1;
 }
 
@@ -433,11 +462,11 @@ static int integer_isbig(lua_State* L)
 template<bool Max>
 static int minmax(lua_State* L)
 {
-    const TValue* best = checkinteger(L, 1);
+    const TValue* best = checkintegerorlimit(L, 1);
     int count = lua_gettop(L);
     for (int i = 2; i <= count; i++)
     {
-        const TValue* o = checksamemode(L, i, best);
+        const TValue* o = checksamemodeorlimit(L, i, best);
         int order = luaZ_compare(o, best);
         if (Max ? order > 0 : order < 0)
             best = o;
@@ -448,9 +477,9 @@ static int minmax(lua_State* L)
 
 static int integer_clamp(lua_State* L)
 {
-    const TValue* i = checkinteger(L, 1);
-    const TValue* lower = checksamemode(L, 2, i);
-    const TValue* upper = checksamemode(L, 3, i);
+    const TValue* i = checkintegerorlimit(L, 1);
+    const TValue* lower = checksamemodeorlimit(L, 2, i);
+    const TValue* upper = checksamemodeorlimit(L, 3, i);
     if (luaZ_compare(lower, upper) > 0)
         luaL_argerrorL(L, 3, "max must be greater than or equal to min");
 
@@ -471,10 +500,17 @@ static bool issmallest(const TValue* i)
 
 static int integer_abs(lua_State* L)
 {
-    const TValue* i = checkinteger(L, 1);
+    const TValue* i = checkintegerorlimit(L, 1);
     if (luaZ_sign(i) >= 0)
     {
         pushinteger(L, i);
+        return 1;
+    }
+
+    // the absolute value of integer.dynamic.min is integer.dynamic.max
+    if (luaZ_islimit(i))
+    {
+        pushinteger(L, &luaR_members(L->global->integermodes[IntegerMode_Dynamic])[ModeField_Max]);
         return 1;
     }
 
@@ -488,7 +524,7 @@ static int integer_abs(lua_State* L)
 
 static int integer_signum(lua_State* L)
 {
-    const TValue* i = checkinteger(L, 1);
+    const TValue* i = checkintegerorlimit(L, 1);
     pushint(L, luaZ_sign(i), integermode(i));
     return 1;
 }
@@ -1088,11 +1124,11 @@ static void openmodes(lua_State* L)
         // A new object is white, so storing into it needs no barrier
         LuauObject* object = luaR_newobjectuninit(L, classdef);
         TValue* members = luaR_members(object);
-        // an `int` has no limit, so its mode's are where it stops being inline and becomes a bigint
+        // an `int` has no smallest or largest value, so its mode's are limits below and above every other `int`
         if (mode == IntegerMode_Dynamic)
         {
-            luaZ_setint(&members[ModeField_Min], INT64_MIN, IntegerMode_Dynamic);
-            luaZ_setint(&members[ModeField_Max], INT64_MAX, IntegerMode_Dynamic);
+            setintegerheap(&members[ModeField_Min], luaZ_newlimit(L, true), IntegerMode_Dynamic);
+            setintegerheap(&members[ModeField_Max], luaZ_newlimit(L, false), IntegerMode_Dynamic);
         }
         else
         {

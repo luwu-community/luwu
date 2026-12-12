@@ -353,11 +353,13 @@ typedef struct LuauBuffer
 } Buffer;
 
 // Luwu Integers (rfcs/integers.md): a dynamically-sized integer that doesn't fit in 64 bits, as a sign and the 64-bit
-// digits of its absolute value, lowest first, without zero digits at the top
+// digits of its absolute value, lowest first, without zero digits at the top. A limit (`integer.dynamic.min` or `max`)
+// has no digits: it's below or above every other `int` by its sign.
 typedef struct HeapInteger
 {
     CommonHeader;
     bool isNegative;
+    bool isLimit;
     uint32_t size;
     uint32_t capacity;
     uint64_t* digits;

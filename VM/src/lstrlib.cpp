@@ -1072,6 +1072,13 @@ static void addformattedinteger(lua_State* L, luaL_Strbuf* b, int arg, const cha
 static void addquotedinteger(lua_State* L, luaL_Strbuf* b, int arg)
 {
     const TValue* value = luaA_toobject(L, arg);
+    if (luaZ_islimit(value))
+    {
+        bool negative = luaZ_sign(value) < 0;
+        luaL_addstring(b, negative ? "integer.dynamic.min" : "integer.dynamic.max");
+        return;
+    }
+
     // pushing the digits can move the stack `value` is on, so the suffix is read first
     const char* suffix = luaZ_modename(integermode(value));
     luaZ_pushstring(L, value);
