@@ -727,7 +727,8 @@ std::pair<AstName, Lexeme::Type> Lexer::readName()
 // Luwu: the kind of line pasted from elsewhere that starts here, if any. A code fence is three backticks with only spaces
 // before them, which can't start valid code: two backticks are an empty interpolated string, and another can't follow it.
 // A conflict marker is seven `<`, `|`, `=` or `>` at the start of the line followed by a space or the line's end, as git
-// writes them.
+// writes them. Seven `>` also close nested generics (`A<B<C<D<E<F<G<number` and `>>>>>>>` on the next line), so they're a
+// marker only after a `<<<<<<<` line.
 std::optional<Lexeme::Type> Lexer::pastedLineType() const
 {
     char ch = peekch();
@@ -763,9 +764,33 @@ std::optional<Lexeme::Type> Lexer::pastedLineType() const
 
     if (ch == '<')
         return Lexeme::ConflictMarkerStart;
+    if (ch == '>' && !conflictStartsBefore())
+        return std::nullopt;
     if (ch == '>')
         return Lexeme::ConflictMarkerEnd;
     return Lexeme::ConflictMarker;
+}
+
+// Luwu: whether a `<<<<<<<` conflict marker line comes before the current line
+bool Lexer::conflictStartsBefore() const
+{
+    for (size_t at = lineOffset; at > 0; --at)
+    {
+        bool lineStart = at == 1 || buffer[at - 2] == '\n';
+        if (!lineStart || buffer[at - 1] != '<')
+            continue;
+
+        size_t begin = at - 1;
+        bool marker = begin + 7 <= bufferSize;
+        for (size_t i = 0; marker && i < 7; ++i)
+            marker = buffer[begin + i] == '<';
+
+        char after = begin + 7 < bufferSize ? buffer[begin + 7] : 0;
+        if (marker && (after == ' ' || after == '\t' || after == '\r' || after == '\n' || after == 0))
+            return true;
+    }
+
+    return false;
 }
 
 // Luwu: where the line of the `>>>>>>>` that ends the merge conflict ends, read from a `|||||||` or `=======` marker. 0 when

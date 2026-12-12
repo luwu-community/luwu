@@ -1983,7 +1983,10 @@ return f
 
     // a marker with no `<<<<<<<` before it is reported where it is
     matchParseError("local x = 1\n=======\nlocal y = 2\n>>>>>>> feature\n", message, Location({1, 0}, {3, 15}));
-    matchParseError("local x = 1\n>>>>>>> feature\n", message, Location({1, 0}, {1, 15}));
+
+    // seven `>` with no `<<<<<<<` before them close nested generics
+    CHECK(tryParse("type A<T> = { T }\nlocal x: A<A<A<A<A<A<A<number\n>>>>>>> = {}\nreturn x").errors.empty());
+    CHECK(tryParse("local x: A<A<A<A<A<A<A<number\n>>>>>>>\nreturn x").errors.empty());
 
     // only a marker at the start of a line, followed by a space or the line's end, is one
     CHECK(tryParse("local a, b = 1, 2\nlocal c = a\n== b\nreturn c").errors.empty());

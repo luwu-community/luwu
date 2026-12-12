@@ -244,6 +244,7 @@ private:
     Lexeme readUtf8Error();
     std::optional<Lexeme::Type> pastedLineType() const;
     unsigned int conflictEndOffset() const;
+    bool conflictStartsBefore() const;
     Lexeme readNext();
 
     const char* buffer;
