@@ -8183,8 +8183,12 @@ AstStatTypeAlias* Parser::parseTypeEntry()
     TypeDeclarationSiteGuard site(*this, TypeDeclarationSite::Statement);
     AstStat* stat = parseTypeAlias(start, exported, typeKeywordLocation.begin, typeKeywordLocation);
     AstStatTypeAlias* entry = stat->as<AstStatTypeAlias>();
-    // a name follows `type`, so this is never a type function
-    LUAU_ASSERT(entry);
+    // `export type function` reaches here: `function` only rules out the unexported form
+    if (!entry)
+    {
+        report(stat->location, "Declare type functions in a 'type function' statement: a table type's entries can only be type aliases");
+        return nullptr;
+    }
 
     if (entry->qualifiers.size > 0)
         report(
@@ -8265,6 +8269,12 @@ AstType* Parser::parseTableType(bool inDeclarationContext)
         if (typeEntryFollows())
         {
             AstStatTypeAlias* entry = parseTypeEntry();
+            if (!entry)
+            {
+                if (lexer.current().type == ',' || lexer.current().type == ';')
+                    nextLexeme();
+                continue;
+            }
             declarations.push_back(entry);
 
             if (options.storeCstData)
