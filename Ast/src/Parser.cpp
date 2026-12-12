@@ -6768,13 +6768,47 @@ AstTypeError* Parser::reportMissingTypeError(const Location& parseErrorLocation,
     return allocator.alloc<AstTypeError>(astErrorLocation, AstArray<AstType*>{}, true, unsigned(parseErrors.size() - 1));
 }
 
+// Luwu: a line pasted from elsewhere that can't be code (Lexer::pastedLineType)
+static bool isPastedLine(Lexeme::Type type)
+{
+    return type == Lexeme::PastedCodeFence || type == Lexeme::ConflictMarkerStart || type == Lexeme::ConflictMarker ||
+           type == Lexeme::ConflictMarkerEnd;
+}
+
 void Parser::nextLexeme()
 {
     Lexeme::Type type = lexer.next(/* skipComments= */ false, true).type;
 
-    while (type == Lexeme::BrokenComment || type == Lexeme::Comment || type == Lexeme::BlockComment)
+    while (type == Lexeme::BrokenComment || type == Lexeme::Comment || type == Lexeme::BlockComment || isPastedLine(type))
     {
         const Lexeme& lexeme = lexer.current();
+
+        // Luwu: a pasted line is reported once and skipped, so the code around it parses as if it weren't there. A conflict
+        // is reported at its `<<<<<<<`, and the lexer skips its other side, so only the first side is parsed. A marker
+        // with no `<<<<<<<` before it is reported where it is.
+        if (isPastedLine(type))
+        {
+            if (type == Lexeme::PastedCodeFence)
+                report(
+                    lexeme.location,
+                    "Got unexpected markdown codeblock or malformed interpolated string; did you mean to remove this code fence or put it "
+                    "in a doc comment (--[=[)?"
+                );
+            else if (type == Lexeme::ConflictMarkerStart || !insideMergeConflict)
+                report(
+                    lexeme.location,
+                    "Unresolved merge conflict: keep the code you want from each side, then remove the '<<<<<<<', '|||||||', '=======' "
+                    "and '>>>>>>>' lines"
+                );
+
+            if (type == Lexeme::ConflictMarkerStart)
+                insideMergeConflict = true;
+            else if (type == Lexeme::ConflictMarkerEnd)
+                insideMergeConflict = false;
+
+            type = lexer.next(/* skipComments= */ false, /* updatePrevLocation= */ false).type;
+            continue;
+        }
 
         if (options.captureComments)
             commentLocations.push_back(Comment{lexeme.type, lexeme.location});

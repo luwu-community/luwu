@@ -608,6 +608,8 @@ private:
     Allocator& allocator;
 
     std::vector<Comment> commentLocations;
+    // Luwu: whether a `<<<<<<<` was skipped and its `>>>>>>>` wasn't yet, so the markers between them aren't reported again
+    bool insideMergeConflict = false;
     std::vector<HotComment> hotcomments;
 
     bool hotcommentHeader = true;
