@@ -8,6 +8,9 @@ assert(types.number ~= types.string)
 assert(types["function"] ~= types.userdata)
 assert(types.class ~= nil)
 
+-- `nil` is a keyword, so its type is read with brackets
+assert(types["nil"] ~= nil and types["nil"] ~= types.boolean)
+
 -- a name of the type function library raises and says where it works
 local ok, message = pcall(function()
     return types.unionof
