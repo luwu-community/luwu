@@ -6283,6 +6283,16 @@ TEST_CASE_FIXTURE(Fixture, "member_modifier_exclusions")
     // `expect`, the override targets and `scoped` are only for traits
     matchParseError("class C expect class to implement x: number end", "Only traits can 'expect' members");
     matchParseError("class C scoped function f(self) end end", "Only traits can have 'scoped' members");
+    // a class implementing traits that writes `scoped` is told how to fill a trait's scoped member
+    matchParseError(
+        "class C implements Animal scoped const species = 1 end",
+        "Write 'Animal.species = value' to give a trait's scoped field its value: a class names the trait and leaves out 'scoped' and 'const'"
+    );
+    matchParseError(
+        "class C implements Animal scoped function speak(self) end end",
+        "Write 'function Animal.speak(...)' to implement a trait's scoped function: a class names the trait and leaves out 'scoped'"
+    );
+    matchParseError("class C implements A, B scoped x = 1 end", "Write 'Trait.x = value' to give a trait's scoped field its value: a class names the trait and leaves out 'scoped'");
     matchParseError("trait T scoped own x = 1 end", "Remove 'own': a scoped member is on each implementing class");
 
     // a parameter is a field of each object
