@@ -60,6 +60,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "runtime_types_holds_the_primitive_types")
     CheckResult result = check(R"(
         local number: types.PrimitiveType = types.number
         local same = types.number == types.string
+        local nothing: types.PrimitiveType = types["nil"]
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);

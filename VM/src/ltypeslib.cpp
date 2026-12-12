@@ -10,12 +10,14 @@
 // One byte per type tag, so each primitive type has a distinct address to give as its value
 static const char kPrimitiveTypes[LUA_T_COUNT] = {};
 
-// The names `types` gives the primitive types. A light userdata is `lightuserdata`, apart from a full userdata.
+// The names `types` gives the primitive types. A light userdata is `lightuserdata`, apart from a full userdata. `nil` is a
+// keyword, so code reads its type as `types["nil"]`.
 static const struct
 {
     const char* name;
     lua_Type tag;
 } kPrimitiveTypeNames[] = {
+    {"nil", LUA_TNIL},
     {"boolean", LUA_TBOOLEAN},
     {"lightuserdata", LUA_TLIGHTUSERDATA},
     {"number", LUA_TNUMBER},

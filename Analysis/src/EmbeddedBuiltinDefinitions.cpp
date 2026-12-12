@@ -937,6 +937,7 @@ declare extern type PrimitiveType with
 end
 
 declare types: {
+    read ["nil"]: PrimitiveType,
     read boolean: PrimitiveType,
     read lightuserdata: PrimitiveType,
     read number: PrimitiveType,
