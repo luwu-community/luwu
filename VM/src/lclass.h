@@ -425,6 +425,8 @@ LUAI_FUNC void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TStrin
 // Luwu Classes (rfcs/classes): whether `tostring` leaves out `value`'s `__tostring` because it's private and the Luwu code
 // asking is outside its class. That code then gets the default text.
 LUAI_FUNC bool luaR_hidesprivatetostring(lua_State* L, const TValue* value);
+// Luwu Symbols (rfcs/symbols.md): whether `tostring` hides the private field of the symbol `sym` from the code asking
+LUAI_FUNC bool luaR_hidessymbolfield(lua_State* L, const TValue* sym);
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): writes the field at `offset` of the class value `classdef`, `Cat.species = v`.
@@ -512,16 +514,18 @@ LUAI_FUNC LuauObject* luaR_checknativeself(lua_State* L, const LuauClass* classd
 // argument for it stays nil.
 LUAI_FUNC int luaR_fieldsinit(lua_State* L);
 
-// Luwu try expressions: a new `Some`, `Ok` or `Err` (`kind`) holding `value`, for the C API and `try`. Raises if the
-// library isn't open.
-LUAI_FUNC LuauObject* luaR_newpayload(lua_State* L, LuwuBuiltinClass kind, const TValue* value);
+// Luwu try expressions: writes a new `Some`, `Ok` or `Err` (`kind`) holding `value` to `out`, which may be `value`, for
+// the C API and `try`. Luwu Symbols (rfcs/symbols.md): a `Some` or `Ok` is a symbol once the library made them symbol
+// classes. Raises if the library isn't open.
+LUAI_FUNC void luaR_setpayload(lua_State* L, TValue* out, LuwuBuiltinClass kind, const TValue* value);
 
 // Luwu try expressions: LOP_WRAPRESULT. Replaces the value in `ra` with an `Ok` holding it, or with `caught` an `Err`
 // holding the error in `ra` and where it was raised in `ra + 1` to `ra + 3`. Doesn't run the collector.
 LUAI_FUNC void luaR_wrapresult(lua_State* L, StkId ra, bool caught);
 
-// Luwu try expressions: the value a `Some`, `Ok` or `Err` holds, or NULL for any other value
-LUAI_FUNC const TValue* luaR_payload(lua_State* L, const TValue* value);
+// Luwu try expressions: writes the value a `Some`, `Ok` or `Err` holds to `out` and returns true, or returns false for
+// any other value
+LUAI_FUNC bool luaR_getpayload(lua_State* L, const TValue* value, TValue* out);
 
 // Luwu structured runtime errors: writes the `kind` positions of `record`, an `Error.Runtime`'s and an
 // `Error.NotIndexable`'s, from its `subkind` as the strings the variants hold. Call it while the record is a GC root.
@@ -586,7 +590,8 @@ LUAI_FUNC void luaR_addshowntop(struct luaL_Strbuf* b);
 // Luwu collections: adds how an error names the type of `value` to `b`: "a number", "nil", "nothing" for `none`, "a
 // bundle of 2 values", "a Vec of strings"
 LUAI_FUNC void luaR_addvaluetype(struct luaL_Strbuf* b, const TValue* value);
-// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object", "a u8 integer"
+// Adds "a" or "an" and the type name `name`, which may start with a quote: "an 'Account' object", "a u8 integer", "an 'Ok'
+// symbol"
 LUAI_FUNC void luaR_addarticle(struct luaL_Strbuf* b, const char* name);
 
 // Luwu collections: the storage block of a `Vec` or `VecDeque`, or NULL before its first value. Its `__init` sets the
@@ -867,6 +872,8 @@ LUAI_FUNC bool luaR_valueimplements(lua_State* L, LuauClass* classdef, LuauClass
 // Luwu bundles: a bundle is a table key by its values. luaR_keyhash gives equal bundles equal hashes, and luaR_keyequal
 // compares their values raw (no `__eq`), nested bundles by their values too.
 LUAI_FUNC unsigned int luaR_keyhash(const LuauObject* bundle);
+// A value's hash: raw-equal values hash the same (see the definition for what that drops)
+LUAI_FUNC unsigned int luaR_valuehash(const TValue* value);
 LUAI_FUNC bool luaR_keyequal(const LuauObject* a, const LuauObject* b);
 
 // Luwu bundles: whether comparing `bundle` by value could take too long, past a weight limit. Such a bundle is only equal
