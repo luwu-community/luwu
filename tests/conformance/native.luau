@@ -855,4 +855,26 @@ end
 assert(guard4(4) == 0)
 assert(guard4({}) == 4)
 
+-- A VM exit writes back a register's known tag with its value. The inlined call's 'number' parameter gets a string, so
+-- its guard exits after the loop that computed 'total', and the interpreter reads 'total' from the stack.
+local function exitRestoresTag()
+    return (function(ap: number, aq: string, at: { v: number }) return (ap + aq * 2 + at * 3) % 9973 end)(tostring(887), 14, (function()
+        local dc = 717
+        local function dh(q)
+            if q == nil then
+                q = dc
+            end
+            dc = (dc + 52) % 9973
+            return q
+        end
+        local total = 0
+        for i = 1, 3 do
+            total = (total + dh(if i % 2 == 0 then i else nil)) % 9973
+        end
+        return total
+    end)())
+end
+
+assert(exitRestoresTag() == 5535)
+
 return('OK')
