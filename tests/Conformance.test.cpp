@@ -97,6 +97,7 @@ LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(LuwuTableComprehensions)
+LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(LuwuTableFunctionFields)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -121,13 +122,14 @@ LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
-LUAU_FASTFLAG(LuwuBufferBatched)
+LUAU_FASTFLAG(DebugLuwuBufferBatched)
 LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(LuwuNoFenv)
 LUAU_FASTFLAG(DebugLuwuProperTailCalls)
+LUAU_FASTFLAG(LuauCIProto)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -1320,7 +1322,7 @@ TEST_CASE("Buffers")
 // Luwu Batched Buffer Read/Write (rfcs/buffer-batched.md)
 TEST_CASE("BufferBatched")
 {
-    ScopedFastFlag bufferBatched{FFlag::LuwuBufferBatched, true};
+    ScopedFastFlag bufferBatched{FFlag::DebugLuwuBufferBatched, true};
 
     runConformance(
         "buffer_batched.luwu",
@@ -1334,7 +1336,7 @@ TEST_CASE("BufferBatched")
 // the whole library addition disappears with the flag off, so an embedder that turns it off gets upstream shapes
 TEST_CASE("BufferBatchedFlagDisabled")
 {
-    ScopedFastFlag bufferBatched{FFlag::LuwuBufferBatched, false};
+    ScopedFastFlag bufferBatched{FFlag::DebugLuwuBufferBatched, false};
 
     StateRef globalState(luaL_newstate(), lua_close);
     lua_State* L = globalState.get();
@@ -3741,7 +3743,7 @@ TEST_CASE("ApiPcallMulti")
     CHECK_EQ(std::string(lua_tostring(L, -2)), "traceback2");
     CHECK_EQ(std::string(lua_tostring(L, -1)), "test error");
     lua_pop(L, 3); // pop results
-
+    
     // Test multiple returns where we pass nresults = LUA_MULTRET
     lua_getglobal(L, "errorfunc");
     status = lua_pcallmulti(L, 0, LUA_MULTRET, handler_idx);
@@ -5986,6 +5988,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuauIntegerType2, true},
         {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuUnicodeText, true},
     };
 
     Luau::NullFileResolver fileResolver;
@@ -6061,9 +6064,27 @@ TEST_CASE("Collections")
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     runConformance("collections.luwu");
+}
+
+// Luwu Text: `collections.Text`, UTF-8 text stored as `u8` integers
+TEST_CASE("Text")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuUnicodeText, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    runConformance("text.luwu");
 }
 
 // Luwu Serialization (rfcs/serialization.md): serialization.Json, opened as luaopen_require would
@@ -6100,6 +6121,7 @@ TEST_CASE("SerializationCollections")
         {FFlag::DebugLuwuSerialization, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     runConformance(
@@ -6136,6 +6158,26 @@ TEST_CASE("SerializationLuwon")
     );
 }
 
+// Luwu try expressions: `try e case ...`, which needs match expressions and destructuring's patterns
+TEST_CASE("TryExpressionsWithCaseArms")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    runConformance("try_match.luwu");
+    runConformance("try_match_registers.luwu");
+    runConformance("try_nested_patterns.luwu");
+}
+
 TEST_CASE("TryExpressions")
 {
     ScopedFastFlag sffs[] = {
@@ -6147,8 +6189,6 @@ TEST_CASE("TryExpressions")
         {FFlag::DebugLuwuTryExpressions, true},
         // an `Error.Context`'s argument can be a `.(name, position)` bundle
         {FFlag::DebugLuwuBundles, true},
-        // a generic `for` iterator yields
-        {FFlag::LuauYieldIter2, true},
     };
 
     runConformance(
@@ -6178,6 +6218,23 @@ TEST_CASE("Integers")
 
     runConformance("integers.luwu");
     runConformance("integer_library.luwu");
+}
+
+TEST_CASE("IntegerPatterns")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    runConformance("integer_patterns.luwu");
 }
 
 TEST_CASE("IntegersInterrupt")
@@ -6302,6 +6359,51 @@ TEST_CASE("OkOperators")
 
     runConformance("ok_operators.luwu");
 }
+// Luwu ok operators: `? return`, `? break`, `? continue`, and `case` and `when` arms after `?`
+TEST_CASE("OkOperatorGuardsAndArms")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuOkOperators, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+    };
+
+    runConformance("ok_guards.luwu");
+}
+
+// Luwu try expressions: ranges around `do` expressions, which can write locals before they raise and leave the range
+// early
+TEST_CASE("TryExpressionsWithDoExpressions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuTableComprehensions, true},
+    };
+
+    runConformance("try_do.luwu");
+}
+
+// Luwu try expressions: results bound by `if const` and the other `when` chains, which are kept in registers
+TEST_CASE("TryExpressionsInWhenChains")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+    };
+
+    runConformance("try_when.luwu");
+}
 
 TEST_CASE("OptionAndResult")
 {
@@ -6313,6 +6415,7 @@ TEST_CASE("OptionAndResult")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     runConformance("option_result.luwu");
@@ -6329,7 +6432,7 @@ TEST_CASE("OptionAndResultSymbols")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
-        {FFlag::LuauYieldIter2, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
         {FFlag::DebugLuwuSymbols, true},
     };
 
@@ -9876,10 +9979,27 @@ TEST_CASE("PositionalSlotsFromC")
     CHECK(lua_getpositionalcount(L, -1) == -1);
 }
 
+TEST_CASE("CollectionsUnfolding")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+    };
+
+    runConformance("collections_unfolding.luwu");
+}
+
 TEST_CASE("IfLocal")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuNonePrimitive, true},
     };
 
@@ -9891,6 +10011,7 @@ TEST_CASE("LoopWhenChains")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuTableComprehensions, true},
         {FFlag::LuwuDoExpr, true},
     };
@@ -9921,6 +10042,23 @@ TEST_CASE("TableComprehensions")
     runConformance("table_comprehensions.luwu");
 }
 
+// Luwu Symbols (rfcs/symbols.md): `is` patterns on symbols
+TEST_CASE("SymbolPatterns")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    runConformance("symbols_patterns.luwu");
+}
+
 TEST_CASE("MatchExpressions")
 {
     ScopedFastFlag sffs[] = {
@@ -9930,9 +10068,21 @@ TEST_CASE("MatchExpressions")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuBundles, true},
     };
 
     runConformance("match.luwu");
+}
+
+TEST_CASE("PushPopOperators")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuPoperators, true},
+        {FFlag::LuwuClasses, true},
+    };
+
+    runConformance("push_pop.luwu");
 }
 
 TEST_CASE("TableFunctionFields")
@@ -9991,6 +10141,19 @@ TEST_CASE("SymbolsGc")
     };
 
     runConformance("symbols_gc.luwu", setup);
+}
+
+// Luwu Symbols (rfcs/symbols.md): `.0` and positions on symbols
+TEST_CASE("SymbolPositions")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    runConformance("symbols_positions.luwu");
 }
 
 TEST_CASE("None")
@@ -10548,6 +10711,327 @@ TEST_CASE("LuwuNoFenv")
     }
 }
 
+// Luwu proper tail calls: runs `source` at every optimization level, natively too when codegen is on, and checks that it
+// returns "OK"
+static void checkTailCallsAtEveryLevel(const char* chunkname, const std::string& source)
+{
+    for (int level = 0; level <= 2; level++)
+    {
+        INFO("optimization level " << level);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        if (codegen && luau_codegen_supported())
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        luwu_CompileOptions options = defaultOptions();
+        options.optimizationLevel = level;
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source.data(), source.size(), &options, &bytecodeSize);
+        int loaded = luau_load(L, chunkname, bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (codegen && luau_codegen_supported())
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
+    }
+}
+
+// Luwu proper tail calls: a TAILCALL that runs out of memory growing the stack leaves the caller's frame whole. An
+// xpcall handler then reads the caller's line, not the callee's line table at the caller's pc
+static long tailCallAllocationsLeft = -1;
+
+static void* tailCallRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    if (nsize == 0)
+    {
+        free(ptr);
+        return nullptr;
+    }
+
+    // fails one allocation and allocates normally after it
+    if (nsize > osize && tailCallAllocationsLeft >= 0 && tailCallAllocationsLeft-- == 0)
+        return nullptr;
+
+    return realloc(ptr, nsize);
+}
+
+TEST_CASE("ProperTailCallsOutOfMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+        {FFlag::LuauCIProto, false},
+    };
+
+    std::string locals;
+    for (int i = 1; i <= 200; i++)
+        locals += (i > 1 ? ", a" : "a") + std::to_string(i);
+
+    // the TAILCALL grows the stack: the callee's frame needs far more of it than a new coroutine has
+    std::string source = "local function big(...)\n    local " + locals + R"( = ...
+    return a1
+end
+
+local function g(x)
+    local pad = x + 1
+    return big(pad)
+end
+
+local failures = 0
+for n = 0, 40 do
+    local co = coroutine.create(function()
+        failallocationsafter(n)
+        local ok, info = xpcall(g, function(e)
+            failallocationsafter(-1)
+            return { name = debug.info(2, "n"), line = debug.info(2, "l") }
+        end, 1)
+        failallocationsafter(-1)
+        return ok, info
+    end)
+    local resumed, ok, info = coroutine.resume(co)
+    failallocationsafter(-1)
+    if resumed and not ok and type(info) == "table" and info.name == "g" then
+        assert(info.line == 8, `line {info.line}`)
+        failures += 1
+    end
+end
+assert(failures > 0)
+return "OK"
+)";
+
+    for (bool native : {false, true})
+    {
+        if (native && !(codegen && luau_codegen_supported()))
+            continue;
+
+        INFO("native " << native);
+
+        StateRef globalState(lua_newstate(tailCallRealloc, nullptr), lua_close);
+        lua_State* L = globalState.get();
+        if (native)
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        lua_pushcfunction(
+            L,
+            [](lua_State* L)
+            {
+                tailCallAllocationsLeft = long(luaL_checkinteger(L, 1));
+                return 0;
+            },
+            "failallocationsafter"
+        );
+        lua_setglobal(L, "failallocationsafter");
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "=tail_call_oom", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (native)
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        tailCallAllocationsLeft = -1;
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
+    }
+}
+
+// Luwu proper tail calls: a return of a fast method's call (a collection's `get`, or any method named like one) runs
+// the method inline or tail calls it
+TEST_CASE("ProperTailCallsToFastMethodNames")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=fast_methods", R"(
+local v = collections.Vec.from({ 10, 20, 30 })
+local function get(i)
+    return v:get(i)
+end
+for i = 1, 3 do
+    assert(get(i) == i * 10 and select("#", get(i)) == 1)
+end
+
+-- native code guesses at the untyped `other` and has to keep the call a tail call
+class Ping
+    function has(self, other, n: number): number
+        if n == 0 then
+            return 7
+        end
+        return other:has(self, n - 1)
+    end
+end
+assert(Ping():has(Ping(), 100000) == 7)
+
+-- `get` with one argument compiles to the collection builtin's fastcall, whose fallback has to be a tail call
+class Counter
+    function get(self, n: number): number
+        if n == 0 then
+            return 7
+        end
+        return self:get(n - 1)
+    end
+end
+assert(Counter():get(100000) == 7)
+return "OK"
+)");
+}
+
+// Luwu proper tail calls: a return inside a tail call's arguments (a do expression's or a match arm's) compiles a tail
+// call of its own, and the outer return still gets its RETURN
+TEST_CASE("ProperTailCallsWithReturnsInArguments")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=returns_in_arguments", R"(
+local function id(x)
+    return x
+end
+
+local function len(c)
+    return ("" .. tostring(id(do
+        if c then
+            return id(1)
+        end
+        give 22))):len()
+end
+assert(len(false) == 2 and len(true) == 1)
+
+local function arm(v)
+    return ("" .. tostring(id(match v
+        case is 1 then do
+            return id(10)
+        else 333))):len()
+end
+assert(arm(1) == 10 and arm(2) == 3)
+return "OK"
+)");
+}
+
+// Luwu proper tail calls: a return of an integer bit method's call (`band`, or any method named like one) runs the
+// builtin or tail calls the method
+TEST_CASE("ProperTailCallsToIntegerMethodNames")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=integer_methods", R"(
+local function low(i)
+    return i:band(10int)
+end
+assert(low(12int) == 8int and select("#", low(12int)) == 1)
+
+class Mask
+    function band(self, n: number): number
+        if n == 0 then
+            return 7
+        end
+        return self:band(n - 1)
+    end
+end
+assert(Mask():band(100000) == 7)
+return "OK"
+)");
+}
+
+// Luwu proper tail calls: a return of a string method's call (`contains`, or any method named like one) runs the
+// builtin or tail calls the method
+TEST_CASE("ProperTailCallsToStringMethodNames")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=string_methods", R"(
+local function has(s, part)
+    return s:contains(part)
+end
+assert(has("hello", "ell") == true and select("#", has("hello", "ell")) == 1)
+
+class Text
+    function contains(self, n: number): number
+        if n == 0 then
+            return 7
+        end
+        return self:contains(n - 1)
+    end
+end
+assert(Text():contains(100000) == 7)
+return "OK"
+)");
+}
+
+// Luwu proper tail calls: a return inside a try range is a plain call: the range has to catch what the callee raises
+TEST_CASE("ProperTailCallsInTryRanges")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    // runConformance turns off LuwuNoFenv and with it proper tail calls
+    std::ifstream stream(conformanceSourcePath("try_tail_calls.luwu"), std::ios::binary);
+    REQUIRE(stream);
+    std::string source((std::istreambuf_iterator<char>(stream)), {});
+
+    for (int level = 0; level <= 2; level++)
+    {
+        INFO("optimization level " << level);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        if (codegen && luau_codegen_supported())
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        luwu_CompileOptions options = defaultOptions();
+        options.optimizationLevel = level;
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source.data(), source.size(), &options, &bytecodeSize);
+        int loaded = luau_load(L, "=try_tail_calls", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (codegen && luau_codegen_supported())
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
+    }
+}
+
 TEST_CASE("ProperTailCallsRuntime")
 {
     StateRef globalState(luaL_newstate(), lua_close);
@@ -10668,6 +11152,34 @@ return caller(obj, 10, 20)
 )";
         CHECK(runSource(method, 1) == LUA_OK);
         CHECK_EQ(lua_tonumber(L, -1), 130);
+        lua_pop(L, 1);
+
+        // lua_debugtrace marks the frame a tail call replaced
+        lua_pushcfunction(
+            L,
+            [](lua_State* L)
+            {
+                lua_pushstring(L, lua_debugtrace(L));
+                return 1;
+            },
+            "debugtrace"
+        );
+        lua_setglobal(L, "debugtrace");
+
+        std::string trace = R"(
+local function leaf()
+    local trace = debugtrace()
+    return trace
+end
+local function middle(n)
+    if n == 0 then return leaf() end
+    return middle(n - 1)
+end
+local trace = middle(3)
+return trace
+)";
+        CHECK(runSource(trace, 1) == LUA_OK);
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "[C] function debugtrace\ntco_test:3 function leaf\n(...tail calls...)\ntco_test:10\n");
         lua_pop(L, 1);
 
         // C function tail call & metamethod __call
@@ -10970,6 +11482,7 @@ TEST_CASE("CollectionsHostCApi")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
@@ -11061,6 +11574,44 @@ TEST_CASE("CollectionsHostCApi")
         lua_releasevecview(L, &empty);
         CHECK(!lua_vecview(L, -1, LUA_VECNUMBER, &empty));
     }
+}
+
+// Luwu Text: a host makes a `Text` from its UTF-8 bytes and appends more without making a string per piece
+TEST_CASE("TextHostCApi")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuUnicodeText, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    REQUIRE(lua_newtext(L, "caf\xC3\xA9", 5) == 1);
+    CHECK(lua_textpush(L, -1, " e\xCC\x81", 4) == 1);
+    CHECK(lua_textpush(L, -1, "", 0) == 1);
+    lua_setglobal(L, "text");
+
+    REQUIRE(runNativeClassSource(L, "return typeof(text), tostring(text), #text, text:at(6)", 4) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -4), "text") == 0);
+    CHECK(strcmp(lua_tostring(L, -3), "caf\xC3\xA9 e\xCC\x81") == 0);
+    CHECK(lua_tonumber(L, -2) == 6);
+    CHECK(strcmp(lua_tostring(L, -1), "e\xCC\x81") == 0);
+    lua_settop(L, 0);
+
+    // invalid UTF-8 and values that aren't Texts change nothing
+    lua_getglobal(L, "text");
+    CHECK(lua_textpush(L, -1, "\xFF", 1) == 0);
+    CHECK(lua_newtext(L, "a\xC3", 2) == 0);
+    CHECK(lua_gettop(L) == 1);
+    lua_pushstring(L, "plain");
+    CHECK(lua_textpush(L, -1, "x", 1) == 0);
+    REQUIRE(runNativeClassSource(L, "return tostring(text)", 1) == LUA_OK);
+    CHECK(strcmp(lua_tostring(L, -1), "caf\xC3\xA9 e\xCC\x81") == 0);
 }
 
 TEST_CASE("TablePresizingLearnsFromTheLastTableOfASite")

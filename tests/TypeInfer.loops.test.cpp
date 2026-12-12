@@ -17,6 +17,7 @@ using namespace Luau;
 
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
+LUAU_FASTFLAG(LuwuDestructuring)
 
 TEST_SUITE_BEGIN("TypeInferLoops");
 
@@ -1921,6 +1922,39 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_through_iter_metame
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "Did you mean 'for item in bag' without the placeholder?"));
     CHECK(contains(message, "only produces 1 value but you bound 2"));
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): the suggestion quotes a pattern as written, not its hidden local
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_quotes_a_pattern_as_written")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+
+    CheckResult unnamed = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for _, .{ a }, c in t do
+        end
+    )");
+    CHECK(contains(loopVariablesMessage(unnamed), "Did you mean 'for .{ a }, c in t' without the placeholder?"));
+
+    CheckResult named = check(R"(
+        local t: { [string]: { a: number, b: number } } = {}
+        for _, row.{a, b as total}, c in t do
+        end
+    )");
+    CHECK(contains(loopVariablesMessage(named), "Did you mean 'for row.{a, b as total}, c in t' without the placeholder?"));
+
+    // a pattern over several lines doesn't fit in the message, so it gets the one without a suggestion
+    CheckResult multiline = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for _, .{
+            a
+        }, c in t do
+        end
+    )");
+    CHECK(contains(loopVariablesMessage(multiline), "This loop unexpectedly binds an extra value"));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_from_unquotable_iteratee")
