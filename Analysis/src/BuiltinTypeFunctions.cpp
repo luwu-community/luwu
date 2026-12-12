@@ -2431,10 +2431,11 @@ static TypeFunctionReductionResult<TypeId> getmetatableHelper(TypeId targetTy, c
 
     if (auto clazz = get<ExternType>(targetTy))
     {
-        // Luwu Classes (rfcs/classes): an object's, class's or trait's metatable is internal. `getmetatable` returns nil
-        // for all of them at runtime without looking at `__metatable`, so the type their `metatable` field records is
-        // not what the call gives.
-        if (luwuNominalKind(targetTy))
+        // Luwu Classes (rfcs/classes): an object's, symbol's, class's or trait's metatable is internal. `getmetatable`
+        // returns nil for all of them at runtime without looking at `__metatable`, so the type their `metatable` field
+        // records is not what the call gives.
+        std::optional<LuwuNominalKind> kind = luwuNominalKindOf(targetTy);
+        if (kind && kind != LuwuNominalKind::Vector)
             return {ctx->builtins->nilType, Reduction::MaybeOk, {}, {}};
 
         result = clazz->metatable;
@@ -2588,9 +2589,11 @@ static TypeFunctionReductionResult<TypeId> objectTypeHelper(TypeId targetTy, Not
     if (is<NeverType>(targetTy))
         return {ctx->builtins->neverType, Reduction::MaybeOk, {}, {}};
 
-    // `class` and `trait`, the tops of the value lattices, make objects of any class: `object`
-    if (targetTy == ctx->builtins->classType || targetTy == ctx->builtins->traitType || targetTy == ctx->builtins->objectType)
-        return {ctx->builtins->objectType, Reduction::MaybeOk, {}, {}};
+    // `class` and `trait`, the tops of the value lattices, make values of any class: `object`, or a symbol
+    if (targetTy == ctx->builtins->classType || targetTy == ctx->builtins->traitType)
+        return {anyMadeByClassType(ctx->builtins, ctx->arena), Reduction::MaybeOk, {}, {}};
+    if (targetTy == ctx->builtins->objectType || targetTy == ctx->builtins->symbolType)
+        return {targetTy, Reduction::MaybeOk, {}, {}};
 
     if (std::optional<TypeId> objectType = objectTypeOfClassValue(ctx->builtins, targetTy))
         return {*objectType, Reduction::MaybeOk, {}, {}};

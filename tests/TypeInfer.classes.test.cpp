@@ -10221,4 +10221,101 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_
     CHECK_EQ(result.errors[2].location.begin.line, 11);
 }
 
+// Luwu Symbols (rfcs/symbols.md): every symbol has the type `symbol`, and `typeof` tells symbols and objects apart
+TEST_CASE_FIXTURE(ClassesFixture, "symbols_have_the_symbol_type")
+{
+    ScopedFastFlag symbols{FFlag::DebugLuwuSymbols, true};
+
+    CheckResult result = check(R"(
+        symbol Continue
+        symbol Wins(count: number) end
+        class Cat(public name: string) end
+
+        local function describe(value: symbol): string
+            return tostring(value)
+        end
+        describe(Continue)
+        describe(Wins(4))
+        describe(Cat("Nanuk"))
+
+        local function split(value: Wins | Cat | string)
+            if typeof(value) == "symbol" then
+                local symbolic = value
+            elseif typeof(value) == "object" then
+                local cat = value
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 10);
+    CHECK_EQ("Wins", toString(requireTypeAtPosition({14, 34})));
+    CHECK_EQ("Cat", toString(requireTypeAtPosition({16, 29})));
+
+    const char* before = "symbol Wins(count: number) end\n";
+    checkTypewriting(*this, before, "local value: symbol = Wins(4)\nprint(value)", "\nlocal unrelated = 1\nprint(unrelated)\n");
+}
+
+// Luwu Symbols (rfcs/symbols.md): symbols and objects are both made by classes, so a symbol class implements traits, and
+// `class.isinstance` and `class.of` narrow symbols as they do objects
+TEST_CASE_FIXTURE(ClassesFixture, "symbols_get_what_classes_give_objects")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Scored
+            expect function score(self): number
+        end
+        symbol Wins(count: number) implements Scored
+            function score(self): number
+                return self.count
+            end
+        end
+        class Cat(public name: string) end
+
+        local function total(value: Scored): number
+            return value:score()
+        end
+        local points = total(Wins(3))
+
+        local function pick(value: Wins | Cat)
+            if class.isinstance(value, Wins) then
+                local wins = value
+            end
+        end
+        local made = class.of(Wins(1))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("number", toString(requireType("points")));
+    CHECK_EQ("Wins", toString(requireTypeAtPosition({18, 29})));
+}
+
+// Luwu Symbols (rfcs/symbols.md): `Some` and `Ok` values are symbols, and `Err` values are objects
+TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_symbols")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        local some: symbol = Some(1)
+        local ok: symbol = Ok("yes")
+        local err: symbol = Err("no")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
+}
+
 TEST_SUITE_END();

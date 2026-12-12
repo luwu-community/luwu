@@ -48,6 +48,7 @@ LUAU_DYNAMIC_FASTINTVARIABLE(LuauConstraintGeneratorRecursionLimit, 300)
 LUAU_FASTINT(LuauCheckRecursionLimit)
 LUAU_FASTFLAG(DebugLuauLogSolverToJson)
 LUAU_FASTFLAG(DebugLuauMagicTypes)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTINTVARIABLE(LuauPrimitiveInferenceInTableLimit, 500)
 LUAU_FASTFLAGVARIABLE(LuauDisallowRedefiningBuiltinTypes)
 LUAU_FASTFLAG(LuauTypeFunctionStructuredErrors)
@@ -2048,11 +2049,13 @@ void ConstraintGenerator::prototypeClass(
     auto classFieldUserData = std::make_shared<ClassFieldUserData>();
     classFieldUserData->fieldNames = std::move(instanceFieldNames);
 
+    // Luwu Symbols (rfcs/symbols.md): a symbol class's values, and a bodyless symbol, are symbols
+    bool isSymbol = classDecl->symbolKind != AstSymbolKind::None;
     TypeId classInstanceTy = arena->addType(
         ExternType{
             declName,
             std::move(props),
-            builtinTypes->objectType,
+            isSymbol ? builtinTypes->symbolType : builtinTypes->objectType,
             instanceMetatable,
             Tags{},
             std::move(classFieldUserData),
@@ -5520,11 +5523,11 @@ InferencePack ConstraintGenerator::checkExprCall(
 
         target = follow(target);
 
-        // Luwu Classes (rfcs/classes): setmetatable raises on an object, class or trait value, and
+        // Luwu Classes (rfcs/classes): setmetatable raises on an object, symbol, class, trait or vector, and
         // MagicSetMetatable::typeCheck reports it. Leave the target's binding alone, so later uses don't see a metatable
         // wrapped around an object. A target whose type isn't known yet here (a local initialized from a call) still
         // gets one.
-        if (luwuNominalKind(target))
+        if (luwuNominalKindOf(target))
             return InferencePack{arena->addTypePack({target}), {refinementArena.variadic(returnRefinements)}};
 
         AstExpr* targetExpr = call->args.data[0];
@@ -6345,7 +6348,7 @@ static std::optional<TypeId> typeofNameableGlobalType(const Scope* globalScope, 
 
     TypeId ty = follow(typeFun->type);
     const ExternType* etv = get<ExternType>(ty);
-    bool nameable = etv && (etv->parent == builtinTypes->externType || ty == builtinTypes->objectType || ty == builtinTypes->classType ||
+    bool nameable = etv && (etv->parent == builtinTypes->externType || ty == builtinTypes->objectType || ty == builtinTypes->symbolType || ty == builtinTypes->classType ||
                             hasTag(ty, kTypeofRootTag));
     if (!nameable)
         return std::nullopt;
@@ -6448,6 +6451,9 @@ std::tuple<TypeId, TypeId, RefinementId> ConstraintGenerator::checkBinary(
             discriminantTy = builtinTypes->classType;
         else if (FFlag::LuwuClasses && typeguard->type == "object")
             discriminantTy = builtinTypes->objectType;
+        // Luwu Symbols (rfcs/symbols.md): `type` and `typeof` answer "symbol" for a symbol
+        else if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols && typeguard->type == "symbol")
+            discriminantTy = builtinTypes->symbolType;
         else if (FFlag::LuwuClasses && FFlag::LuwuTraits && typeguard->type == "trait")
             discriminantTy = builtinTypes->traitType;
         else if (builtinClass)

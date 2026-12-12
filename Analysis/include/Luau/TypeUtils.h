@@ -511,15 +511,56 @@ std::optional<std::string> describeOptionalOperands(TypeId left, std::optional<T
 bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleName, const Location& location);
 
 /**
- * Luwu Classes (rfcs/classes): "object", "class" or "trait" when `ty` is an object, a class value or a trait value
- * (or one of those roots itself), and nullptr for anything else. These are the words `type` and `typeof` answer at
- * runtime. A union answers only when every member has the same kind.
+ * Luwu Classes (rfcs/classes): the kinds of OOP-like value, each the values under one nominal root. Objects and symbols
+ * are made by classes, so they share fields, positions, methods, traits, `is` patterns and `class.of` (isMadeByClass),
+ * and only `type` and `typeof` tell them apart. Class values, trait values and vectors have members too.
  */
-const char* luwuNominalKind(TypeId ty);
+enum class LuwuNominalKind
+{
+    Object,
+    // Luwu Symbols (rfcs/symbols.md): `Continue`, `Wins(40)`, `Some(1)`
+    Symbol,
+    Class,
+    Trait,
+    Vector,
+};
+
+/**
+ * Luwu Classes (rfcs/classes): the kind of `ty` when it's an OOP-like value's type (or one of the roots itself), and
+ * nullopt for anything else. A union has a kind only when every member has the same one.
+ */
+std::optional<LuwuNominalKind> luwuNominalKindOf(TypeId ty);
+
+/**
+ * Luwu Classes (rfcs/classes): what `type` and `typeof` answer for values of `kind` ("object", "symbol", "class",
+ * "trait", "vector"), except that builtin classes name their objects and symbols themselves ("vec", "some")
+ */
+const char* luwuNominalKindName(LuwuNominalKind kind);
+
+/**
+ * Luwu Classes (rfcs/classes): whether values of `kind` are made by classes: objects and symbols
+ */
+bool isMadeByClass(LuwuNominalKind kind);
+
+/**
+ * Luwu Classes (rfcs/classes): whether `ty`'s kind is one made by classes, which is false for anything that has no kind
+ */
+bool isMadeByClass(TypeId ty);
+
+/**
+ * Luwu Classes (rfcs/classes): whether `root` is the root of values made by classes: `object`, or `symbol`
+ */
+bool isMadeByClassRoot(NotNull<BuiltinTypes> builtinTypes, TypeId root);
+
+/**
+ * Luwu Classes (rfcs/classes): the type of any value a class makes: `object`, or `object | symbol` with symbols
+ */
+TypeId anyMadeByClassType(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena);
 
 /**
  * Luwu Classes (rfcs/classes): `ty` described for an error message: "an object of class 'Cat'", "an object implementing
- * 'Named'" (a value typed by a trait), "class 'Cat'", "trait 'Named'", or the quoted type for anything else.
+ * 'Named'" (a value typed by a trait), "symbol 'Wins'", "class 'Cat'", "trait 'Named'", "a vector", or the quoted type
+ * for anything else.
  */
 std::string describeLuwuNominalValue(TypeId ty);
 

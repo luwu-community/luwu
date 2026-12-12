@@ -36,6 +36,7 @@
 
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 
 namespace Luau
 {
@@ -1289,6 +1290,23 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     );
     LUAU_ASSERT(loadResult.success);
 
+    // Luwu Symbols (rfcs/symbols.md): `Some` and `Ok` are symbol classes (makesymbolclass in lresultlib.cpp). Their values
+    // are symbols before anything instantiates the generic classes.
+    if (FFlag::DebugLuwuSymbols && resultLibraryEnabled())
+    {
+        for (const char* name : {"Some", "Ok"})
+        {
+            std::optional<TypeFun> declared = globals.globalScope->lookupType(name);
+            ExternType* values = declared ? getMutable<ExternType>(follow(declared->type)) : nullptr;
+            LUAU_ASSERT(values && values->root == builtinTypes->objectType);
+            if (values)
+            {
+                values->parent = builtinTypes->symbolType;
+                values->root = builtinTypes->symbolType;
+            }
+        }
+    }
+
     if (classLibraryModule)
         registerBuiltinModule(frontend, globals, "class", getClassDefinitionSource(), typeCheckForAutocomplete);
 
@@ -2407,7 +2425,7 @@ static bool reportLuwuNominalFirstArgument(const MagicFunctionTypeCheckContext& 
         return false;
 
     TypeId firstArgument = follow(paramTypes[0]);
-    if (!luwuNominalKind(firstArgument))
+    if (!luwuNominalKindOf(firstArgument))
         return false;
 
     ctx.typechecker->reportError(TypeMismatch{ctx.builtinTypes->tableType, firstArgument}, ctx.callSite->args.data[0]->location);
@@ -2895,7 +2913,7 @@ static bool collectClassName(NotNull<BuiltinTypes> builtinTypes, TypeId ty, std:
         return false;
 
     TypeId root = *etv->root;
-    if (root != builtinTypes->classType && root != builtinTypes->objectType && root != builtinTypes->traitType)
+    if (root != builtinTypes->classType && !isMadeByClassRoot(builtinTypes, root) && root != builtinTypes->traitType)
         return false;
 
     // a class and its objects share a name, as do the instantiations of a generic class
@@ -2946,12 +2964,12 @@ bool MagicClassName::infer(const MagicFunctionCallContext& context)
     return true;
 }
 
-// The class value that made an object of type `ty`, or nullopt when `ty` isn't an object type known to come from one
+// The class value that made an object or symbol of type `ty`, or nullopt when `ty` isn't known to come from one
 static std::optional<TypeId> classOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId ty)
 {
-    // `class<object>` is `class`, but `class.of` of a value typed `object` has nothing to narrow to
+    // `class<object>` is `class`, but `class.of` of a value typed `object` or `symbol` has nothing to narrow to
     const ExternType* etv = get<ExternType>(follow(ty));
-    if (!etv || etv->root != builtinTypes->objectType || follow(ty) == builtinTypes->objectType)
+    if (!etv || !etv->root || !isMadeByClassRoot(builtinTypes, *etv->root))
         return std::nullopt;
 
     return classValueOfObjectType(builtinTypes, ty);
@@ -3117,9 +3135,9 @@ void MagicClassInstanceCheck::refine(const MagicRefinementContext& context)
     TypeId passed = objectTypeOfClassValue(builtinTypes, argTypes[1]).value_or(builtinTypes->errorType);
 
     // Luwu Traits (rfcs/classes/traits.md): with no specific class or trait known (`expected: class | trait`), a value that
-    // passes is only known to be some object
+    // passes is only known to be some object, or a symbol
     if (passed == builtinTypes->errorType && isAnyClassOrTraitValue(builtinTypes, argTypes[1]))
-        passed = builtinTypes->objectType;
+        passed = anyMadeByClassType(builtinTypes, context.solver->arena);
     else if (std::optional<TypeId> classValues = classValuesImplementing(passed))
         passed = context.solver->arena->addType(UnionType{{passed, *classValues}});
 

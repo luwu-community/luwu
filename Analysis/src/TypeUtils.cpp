@@ -15,6 +15,8 @@
 
 #include <algorithm>
 
+LUAU_FASTFLAG(DebugLuwuSymbols)
+
 namespace Luau
 {
 
@@ -1377,24 +1379,29 @@ bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleNam
     return true;
 }
 
-static const char* luwuNominalKindOfExternType(const ExternType* etv)
+// The roots, `object`, `symbol`, `class`, `trait` and `vector`, have no root of their own
+static std::optional<LuwuNominalKind> luwuNominalKindOfExternType(const ExternType* etv)
 {
-    // The roots `object`, `class` and `trait` have no root of their own.
     const ExternType* rootEtv = etv->root ? get<ExternType>(follow(*etv->root)) : etv;
     if (!rootEtv)
-        return nullptr;
+        return std::nullopt;
 
-    if (rootEtv->name == "object")
-        return "object";
-    if (rootEtv->name == "class")
-        return "class";
-    if (rootEtv->name == "trait")
-        return "trait";
-
-    return nullptr;
+    static const std::pair<const char*, LuwuNominalKind> kRoots[] = {
+        {"object", LuwuNominalKind::Object},
+        {"symbol", LuwuNominalKind::Symbol},
+        {"class", LuwuNominalKind::Class},
+        {"trait", LuwuNominalKind::Trait},
+        {"vector", LuwuNominalKind::Vector},
+    };
+    for (const auto& [name, kind] : kRoots)
+    {
+        if (rootEtv->name == name)
+            return kind;
+    }
+    return std::nullopt;
 }
 
-const char* luwuNominalKind(TypeId ty)
+std::optional<LuwuNominalKind> luwuNominalKindOf(TypeId ty)
 {
     ty = follow(ty);
 
@@ -1403,16 +1410,16 @@ const char* luwuNominalKind(TypeId ty)
 
     const UnionType* utv = get<UnionType>(ty);
     if (!utv)
-        return nullptr;
+        return std::nullopt;
 
     // UnionTypeIterator follows and flattens nested unions, and stops on cycles.
-    const char* kind = nullptr;
+    std::optional<LuwuNominalKind> kind;
     for (TypeId option : utv)
     {
         const ExternType* etv = get<ExternType>(option);
-        const char* optionKind = etv ? luwuNominalKindOfExternType(etv) : nullptr;
-        if (!optionKind || (kind && std::string_view(kind) != optionKind))
-            return nullptr;
+        std::optional<LuwuNominalKind> optionKind = etv ? luwuNominalKindOfExternType(etv) : std::nullopt;
+        if (!optionKind || (kind && *kind != *optionKind))
+            return std::nullopt;
 
         kind = optionKind;
     }
@@ -1420,24 +1427,72 @@ const char* luwuNominalKind(TypeId ty)
     return kind;
 }
 
+const char* luwuNominalKindName(LuwuNominalKind kind)
+{
+    switch (kind)
+    {
+    case LuwuNominalKind::Object:
+        return "object";
+    case LuwuNominalKind::Symbol:
+        return "symbol";
+    case LuwuNominalKind::Class:
+        return "class";
+    case LuwuNominalKind::Trait:
+        return "trait";
+    case LuwuNominalKind::Vector:
+        return "vector";
+    }
+    LUAU_UNREACHABLE();
+}
+
+bool isMadeByClass(LuwuNominalKind kind)
+{
+    return kind == LuwuNominalKind::Object || kind == LuwuNominalKind::Symbol;
+}
+
+bool isMadeByClass(TypeId ty)
+{
+    std::optional<LuwuNominalKind> kind = luwuNominalKindOf(ty);
+    return kind && isMadeByClass(*kind);
+}
+
+bool isMadeByClassRoot(NotNull<BuiltinTypes> builtinTypes, TypeId root)
+{
+    return root == builtinTypes->objectType || root == builtinTypes->symbolType;
+}
+
+TypeId anyMadeByClassType(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena)
+{
+    if (!FFlag::DebugLuwuSymbols)
+        return builtinTypes->objectType;
+
+    return arena->addType(UnionType{{builtinTypes->objectType, builtinTypes->symbolType}});
+}
+
 std::string describeLuwuNominalValue(TypeId ty)
 {
     ty = follow(ty);
     const ExternType* etv = get<ExternType>(ty);
-    const char* kind = etv ? luwuNominalKindOfExternType(etv) : nullptr;
+    std::optional<LuwuNominalKind> kind = etv ? luwuNominalKindOfExternType(etv) : std::nullopt;
     if (!kind)
         return "'" + toString(ty) + "'";
 
-    if (std::string_view(kind) != "object")
-        return std::string(kind) + " '" + etv->name + "'";
+    if (*kind == LuwuNominalKind::Vector)
+        return "a vector";
+
+    // toString keeps a generic class's type arguments (`Box<number>`, `Some<number>`)
+    if (*kind == LuwuNominalKind::Symbol)
+        return "symbol '" + toString(ty) + "'";
+
+    if (*kind != LuwuNominalKind::Object)
+        return std::string(luwuNominalKindName(*kind)) + " '" + etv->name + "'";
 
     // An object's type points at its declaration (a class or a trait) through a `Klass` relation.
     std::optional<TypeId> declaration = declaringValueOf(ty);
-    const char* declarationKind = declaration ? luwuNominalKind(*declaration) : nullptr;
-    if (declarationKind && std::string_view(declarationKind) == "trait")
+    std::optional<LuwuNominalKind> declarationKind = declaration ? luwuNominalKindOf(*declaration) : std::nullopt;
+    if (declarationKind == LuwuNominalKind::Trait)
         return "an object implementing '" + etv->name + "'";
 
-    // toString keeps a generic class's type arguments (`Box<number>`)
     return "an object of class '" + toString(ty) + "'";
 }
 
@@ -1511,7 +1566,7 @@ std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes,
 
     // `object` is the top of the object lattice, so the class that produced such a value could be
     // any class at all -- which is exactly `class`, the top of the class lattice.
-    if (objectType == builtinTypes->objectType)
+    if (objectType == builtinTypes->objectType || objectType == builtinTypes->symbolType)
         return builtinTypes->classType;
 
     const ExternType* obj = get<ExternType>(objectType);
@@ -1520,7 +1575,7 @@ std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes,
     if (obj && obj->traitInfo && obj->traitInfo->implementorClass)
         return *obj->traitInfo->implementorClass;
 
-    const Klass* klass = obj && obj->root == builtinTypes->objectType ? klassOf(obj) : nullptr;
+    const Klass* klass = obj && obj->root && isMadeByClassRoot(builtinTypes, *obj->root) ? klassOf(obj) : nullptr;
     return klass ? std::optional<TypeId>{klass->ty} : std::nullopt;
 }
 
