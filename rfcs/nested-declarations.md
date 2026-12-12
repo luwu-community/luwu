@@ -140,9 +140,12 @@ A generic class's member types use the class's generic parameters: a `type Item 
 
 ### Classes and traits in classes and traits
 
-A `class` or `trait` declared in a class or trait body is an `own const` member of the outer class value. `List.Node` reads it
-from the class value, and reading it through an object (`list.Node`) raises like any other missing field. In a trait it stays
-on the trait, and the classes implementing the trait don't get it. A nested class belongs to no object of the outer class.
+A `class` or `trait` declared in a class or trait body is an `own const` member of the outer class value by default. `List.Node`
+reads it from the class value, and reading it through an object (`list.Node`) raises like any other missing field. In a trait an
+`own` nested class stays on the trait, and the classes implementing the trait don't get it. A placement modifier overrides the
+default and puts the nested class where a const field with that placement goes: `static class Points` in `trait Health` gives
+each class implementing `Health` a `Points` member (`Npc.Points`), and a `shared class` is read through objects too. A nested
+class belongs to no object of the outer class.
 
 ```luwu
 class List
