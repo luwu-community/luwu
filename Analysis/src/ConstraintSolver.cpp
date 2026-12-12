@@ -2572,6 +2572,15 @@ bool ConstraintSolver::tryDispatch(const HasPropConstraint& c, NotNull<const Con
     if (std::optional<TypeId> signature = methodSignatureInItsBody(found, constraint))
         found = *signature;
 
+    // Luwu Generic Nominals (rfcs/generics-on-extern-types.md): an instantiation builds its members on first read, so
+    // a type function its template applies to the class's generics (`typevalue<T>`) is copied here, and reduced
+    const ExternType* subjectExtern = get<ExternType>(follow(subjectType));
+    if (FFlag::LuwuGenericNominals && subjectExtern && subjectExtern->genericTemplate)
+    {
+        InstantiationQueuer queuer{constraint->scope, constraint->location, this};
+        queuer.run(found);
+    }
+
     bind(constraint, resultType, found);
     return true;
 }

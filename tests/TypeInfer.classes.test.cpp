@@ -2034,6 +2034,33 @@ TEST_CASE_FIXTURE(ClassesFixture, "misspelled_field_is_one_typo")
     CHECK_EQ(toString(result.errors[0]), "Did you mean 'self.level' instead of 'self.levle'?");
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a declared generic class's member typed by a type function
+// of the class's generics (`keyof<T>`) is reduced in each instantiation, which builds the member on its first read
+TEST_CASE_FIXTURE(BuiltinsFixture, "declared_generic_class_member_typed_by_a_type_function_of_its_generics")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    LoadDefinitionFileResult loaded = loadDefinition(R"(
+        class type Keyed<T>(public const inner: T)
+            public const chosen: keyof<T>?
+        end
+        declare function makekeyed<T>(inner: T): Keyed<T>
+    )");
+    REQUIRE(loaded.success);
+
+    CheckResult result = check(R"(
+        local keyed = makekeyed({ name = "Nanuk", lives = 9 })
+        local key = keyed.chosen
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("(\"lives\" | \"name\")?", toString(requireType("key")));
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "generic_class_instantiated_from_inside_its_own_body")
 {
     ScopedFastFlag sffs[] = {
