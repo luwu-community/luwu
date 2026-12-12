@@ -1,0 +1,72 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing try expressions with proper tail calls")
+
+local function fail(n: number)
+    error(`failed {n}`, 0)
+end
+
+-- a return inside a try range is a plain call: the range still catches what the callee raises
+do
+    local function returned(n: number)
+        local r = try do
+            local m = n + 1
+            return fail(m)
+        return "after", r
+    end
+    for n = 1, 20 do
+        local word, r = returned(n)
+        assert(word == "after" and class.isinstance(r, Err) and r.error == `failed {n + 1}`)
+    end
+end
+
+-- the same for a method call and for a result kept in registers
+do
+    local thrower = {}
+    function thrower:go(n: number)
+        error(`method {n}`, 0)
+    end
+    local function method(n: number)
+        local r = try do
+            return thrower:go(n)
+        if r:ok() then
+            return "ok"
+        end
+        return r:err()
+    end
+    for n = 1, 20 do
+        assert(method(n) == `method {n}`)
+    end
+end
+
+-- a function the range calls still tail calls: its frame is above the range's
+do
+    local function deep(n: number): number
+        if n == 0 then
+            fail(0)
+        end
+        return deep(n - 1)
+    end
+    local function outer()
+        local r = try do
+            return (function()
+                return deep(100000)
+            end)()
+        return r
+    end
+    local r = outer()
+    assert(class.isinstance(r, Err) and r.error == "failed 0")
+end
+
+-- a return outside the range is still a tail call
+do
+    local function loop(n: number): string
+        local r = try fail(n)
+        if n == 0 then
+            return r.error
+        end
+        return loop(n - 1)
+    end
+    assert(loop(100000) == "failed 0")
+end
+
+return "OK"
