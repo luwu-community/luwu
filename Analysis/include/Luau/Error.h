@@ -780,6 +780,10 @@ struct PositionalDestructuring
     bool notObject = false;
     // An element of a positional pattern rather than `x.1`
     bool inPattern = false;
+    // `className` is `unknown` or one option of a union with positions: the value needs narrowing, not indexing
+    bool needsNarrowing = false;
+    // The value read from as written (`v.type`), empty when it isn't a read path
+    std::string valueName;
 
     bool operator==(const PositionalDestructuring& rhs) const;
 };

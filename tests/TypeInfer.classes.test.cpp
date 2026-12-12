@@ -3170,6 +3170,38 @@ const .(n, a, extra) = Cat("Taz", 12)
     CHECK_EQ(get<PositionalDestructuring>(result.errors[2])->parameters->size(), 2);
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): reading a position of `unknown`, or of a union where some options have
+// positions, suggests narrowing the value instead of indexing it
+TEST_CASE_FIXTURE(ClassesFixture, "positional_read_of_unknown_suggests_narrowing")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+    CheckResult result = check(R"(
+class Cat(name: string, age: number) end
+local holder: { value: unknown } = { value = Cat("Taz", 12) }
+local first = holder.value.1
+local function pick(c: Cat | string)
+    return c.1
+end
+local list = { 1, 2 }
+local item = list.1
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    const PositionalDestructuring* unknownRead = get<PositionalDestructuring>(result.errors[0]);
+    REQUIRE(unknownRead);
+    CHECK(unknownRead->needsNarrowing);
+    CHECK_EQ(unknownRead->valueName, "holder.value");
+
+    const PositionalDestructuring* unionRead = get<PositionalDestructuring>(result.errors[1]);
+    REQUIRE(unionRead);
+    CHECK(unionRead->needsNarrowing);
+    CHECK_EQ(unionRead->className, "string");
+
+    const PositionalDestructuring* tableRead = get<PositionalDestructuring>(result.errors[2]);
+    REQUIRE(tableRead);
+    CHECK_FALSE(tableRead->needsNarrowing);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "positional_destructuring_respects_private_fields")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};

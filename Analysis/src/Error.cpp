@@ -2038,6 +2038,11 @@ struct ErrorConverter
 
     std::string operator()(const PositionalDestructuring& e) const
     {
+        if (e.notObject && e.needsNarrowing)
+        {
+            std::string value = e.valueName.empty() ? "the value" : "'" + e.valueName + "'";
+            return "'" + e.className + "' has no positions; narrow " + value + " into something that has positions first";
+        }
         if (e.notObject && e.inPattern)
             return "'" + e.className + "' has no positions; destructure it by index with '.[...]' instead";
         if (e.notObject)
@@ -2558,7 +2563,7 @@ bool ConstructorReadByName::operator==(const ConstructorReadByName& rhs) const
 bool PositionalDestructuring::operator==(const PositionalDestructuring& rhs) const
 {
     return className == rhs.className && position == rhs.position && parameters == rhs.parameters && notObject == rhs.notObject &&
-           inPattern == rhs.inPattern;
+           inPattern == rhs.inPattern && needsNarrowing == rhs.needsNarrowing && valueName == rhs.valueName;
 }
 
 bool PrivateConstructorAccess::operator==(const PrivateConstructorAccess& rhs) const

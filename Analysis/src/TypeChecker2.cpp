@@ -4320,6 +4320,30 @@ TypeId TypeChecker2::stripFromNilAndReport(TypeId ty, const Location& location)
     return ty;
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): `expr` as written when it's a read path (`v.type`, `pair.1`), for messages
+static std::optional<std::string> readPathName(const AstExpr* expr)
+{
+    if (const AstExprGroup* group = expr->as<AstExprGroup>())
+        return readPathName(group->expr);
+    if (const AstExprLocal* local = expr->as<AstExprLocal>())
+        return std::string(local->local->name.value);
+    if (const AstExprGlobal* global = expr->as<AstExprGlobal>())
+        return std::string(global->name.value);
+
+    if (const AstExprIndexName* index = expr->as<AstExprIndexName>())
+    {
+        std::optional<std::string> base = readPathName(index->expr);
+        return base ? std::optional<std::string>{*base + "." + index->index.value} : std::nullopt;
+    }
+
+    const AstExprIndexExpr* positional = expr->as<AstExprIndexExpr>();
+    const AstExprConstantNumber* number = positional && positional->positional ? positional->index->as<AstExprConstantNumber>() : nullptr;
+    std::optional<std::string> base = number ? readPathName(positional->expr) : std::nullopt;
+    if (!base)
+        return std::nullopt;
+    return *base + "." + std::to_string(size_t(number->value));
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): a position read (`x.1`, or an element of `.(a, b)`) from an object, or a
 // union of objects, reads the field each class's primary constructor takes at that position. Anything else has no
 // positions. Returns false only when the position isn't a number literal.
@@ -4348,6 +4372,17 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
     // the parser writes the position of a pattern's element nowhere in the source
     bool inPattern = indexExpr->index->location.begin == indexExpr->index->location.end;
 
+    // `unknown`, or a union where some options have positions, needs narrowing before a position can be read
+    bool someHavePositions = std::any_of(
+        options.begin(),
+        options.end(),
+        [](TypeId option)
+        {
+            return getClassFieldUserData(option) != nullptr;
+        }
+    );
+    std::string valueName = readPathName(indexExpr->expr).value_or("");
+
     for (TypeId option : options)
     {
         const ExternType* cls = get<ExternType>(option);
@@ -4356,8 +4391,13 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
         {
             // only objects have positions; `any` and an earlier error read as anything
             bool readsAnything = get<AnyType>(option) || get<ErrorType>(option);
-            if (!readsAnything)
-                reportError(PositionalDestructuring{toString(option), position, std::nullopt, /* notObject */ true, inPattern}, indexExpr->location);
+            if (readsAnything)
+                continue;
+
+            PositionalDestructuring error{toString(option), position, std::nullopt, /* notObject */ true, inPattern};
+            error.needsNarrowing = get<UnknownType>(option) || someHavePositions;
+            error.valueName = valueName;
+            reportError(std::move(error), indexExpr->location);
             continue;
         }
         LUAU_ASSERT(cls);
