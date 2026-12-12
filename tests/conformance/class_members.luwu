@@ -56,7 +56,7 @@ assert(class.fields(p)[1] ~= x)
 assert(tostring(x) == "public const x")
 assert(tostring(class.member(p, "x")) == "public const x = 1")
 assert(tostring(class.member(p, "label")) == 'public label = "p"')
-assert(tostring(class.member(Point, "norm")) == "public function norm")
+assert(tostring(class.member(Point, "norm")) == "public shared function norm")
 
 -- a member's text longer than the string buffer's stack space, in its name and its value
 do
@@ -194,7 +194,13 @@ assert(names(Npc("a")) == "field name, field hp, function damage, function wave,
 
 -- a nested class is a const field on the class value
 local points = class.members(Health)[5]
-assert(points.value:get() == Health.Points and tostring(points) == `public const Points = {Health.Points}`)
+assert(points.value:get() == Health.Points and tostring(points) == `public own const Points = {Health.Points}`)
+
+-- a member stored on the class value prints its placement; an object field's `inherit(objects)` is left out
+assert(tostring(class.member(Npc, "make")) == "public static function make")
+assert(tostring(class.member(Npc, "wave")) == "public inherit(objects) function wave")
+assert(tostring(class.member(Npc, "max")) == "public shared const max = 100")
+assert(tostring(class.member(Npc, "hp")) == "public hp")
 
 -- the listing doesn't depend on the caller: the class's code gets the same public list
 class Secretive

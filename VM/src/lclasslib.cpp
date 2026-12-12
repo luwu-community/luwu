@@ -188,6 +188,56 @@ static int classmember_get(lua_State* L)
     return 1;
 }
 
+// Adds the placement of the member at `offset` of `owner` to `buffer` as a declaration spells it (`own`, `static`, `shared`
+// or `inherit(...)`), followed by a space. An object field's `inherit(objects)` is left out, as declarations leave it out.
+static void addplacement(luaL_Strbuf* buffer, const LuauClass* owner, uint32_t offset)
+{
+    if (offset < owner->numberofinstancemembers)
+        return;
+
+    uint16_t placement = owner->memberflags[offset] & LBC_CLASSMEMBER_PLACEMENT;
+    const char* keyword = NULL;
+    if (placement == LBC_CLASSMEMBER_OWN)
+        keyword = "own ";
+    else if (placement == (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES))
+        keyword = "static ";
+    else if (placement == (LBC_CLASSMEMBER_OWN | LBC_CLASSMEMBER_CLASSES | LBC_CLASSMEMBER_OBJECTS))
+        keyword = "shared ";
+
+    if (keyword)
+    {
+        luaL_addstring(buffer, keyword);
+        return;
+    }
+
+    if (placement == 0)
+        return;
+
+    static const struct
+    {
+        uint16_t bit;
+        const char* word;
+    } kWords[] = {
+        {LBC_CLASSMEMBER_OWN, "own"},
+        {LBC_CLASSMEMBER_CLASSES, "classes"},
+        {LBC_CLASSMEMBER_OBJECTS, "objects"},
+        {LBC_CLASSMEMBER_TRAITS, "traits"},
+    };
+
+    luaL_addstring(buffer, "inherit(");
+    bool first = true;
+    for (const auto& word : kWords)
+    {
+        if (!(placement & word.bit))
+            continue;
+        if (!first)
+            luaL_addstring(buffer, " & ");
+        luaL_addstring(buffer, word.word);
+        first = false;
+    }
+    luaL_addstring(buffer, ") ");
+}
+
 // tostring(member): the member as a class body declares it, without its type: `public const x = 1`, `public x`,
 // `public final function f`. A bundle's position prints as `public const 1 = 5`.
 static int classmember_tostring(lua_State* L)
@@ -216,6 +266,8 @@ static int classmember_tostring(lua_State* L)
     luaL_buffinit(L, &buffer);
     luaL_addstring(&buffer, svalue(&fields[kMemberVisibility]));
     luaL_addchar(&buffer, ' ');
+    if (ttisnumber(&fields[kMemberOffset]))
+        addplacement(&buffer, classvalue(&fields[kMemberOwner]), uint32_t(nvalue(&fields[kMemberOffset])));
     if (bvalue(&fields[kMemberIsFinal]))
         luaL_addstring(&buffer, "final ");
     if (bvalue(&fields[kMemberIsConst]))
