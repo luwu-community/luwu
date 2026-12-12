@@ -645,6 +645,11 @@ struct TableMutationTracker : AstVisitor
                     markEscaped(arm.value);
                 return;
             }
+            // Luwu Try Expressions: `try t` stores t in the Ok it gives, which aliases it
+            else if (AstExprTry* tryExpr = expr->as<AstExprTry>())
+            {
+                expr = tryExpr->expr;
+            }
             else if (AstExprBinary* bin = expr->as<AstExprBinary>())
             {
                 if (bin->op == AstExprBinary::And || bin->op == AstExprBinary::Or)
@@ -1260,6 +1265,11 @@ struct ConstantVisitor : AstVisitor
         else if (AstExprPop* expr = node->as<AstExprPop>())
         {
             // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a pop mutates its container, so it's never a constant
+            analyze(expr->expr);
+        }
+        else if (AstExprTry* expr = node->as<AstExprTry>())
+        {
+            // Luwu try expressions: a new result object every time, never a constant
             analyze(expr->expr);
         }
         else
