@@ -7298,6 +7298,74 @@ TEST_CASE_FIXTURE(ClassesFixture, "implemented_hook_is_given_the_class")
     CHECK(get<UnknownProperty>(result.errors[1]));
 }
 
+// Luwu class reflection (rfcs/classes): `class.member` with a literal name has the member's type, and reports a name the
+// class doesn't have; `class.fields` lists `class.Member`s
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_has_the_members_type")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        class Point(public const x: number, public y: string)
+        end
+
+        local p = Point(1, "a")
+        local x = class.member(Point, "x")
+        local n = x:get(p)
+        local name = class.fields(p)[1].name
+        local nope = class.member(p, "nope")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 8);
+    CHECK(get<UnknownProperty>(result.errors[0]));
+    CHECK_EQ(toString(requireType("x")), "Member<number>");
+    CHECK_EQ(toString(requireType("n")), "number");
+    CHECK_EQ(toString(requireType("name")), "string");
+}
+
+// Luwu class reflection (rfcs/classes): `class.members` takes a class, a trait or an object and lists `class.Member`s,
+// whose `kind` tells fields from functions
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_members_lists_members_of_classes_traits_and_objects")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Named
+            public name = "named"
+        end
+
+        class Point(public const x: number) implements Named
+        end
+
+        local of_class = class.members(Point)
+        local of_trait = class.members(Named)
+        local kind = class.members(Point(1))[1].kind
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("of_class")), "{Member<unknown>}");
+    CHECK_EQ(toString(requireType("of_trait")), "{Member<unknown>}");
+    CHECK_EQ(toString(requireType("kind")), "\"field\" | \"function\"");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a missing scoped member's error names the qualified spelling, and says when the
 // class declared an unqualified member of the same name instead. A `scoped` member in a class is a syntax error that
 // names the spelling, so it isn't reported missing again.
