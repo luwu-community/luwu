@@ -1,8 +1,9 @@
 --[=[
     Classes and traits (rfcs/classes): construction, field reads, methods, metamethods, a field written by a method,
     and a trait's default methods reached through a class that implements it. Also primary constructors with default
-    and private parameters, a custom `__init`, a class with more fields than an 8-bit operand holds, and objects that
-    loops and closures write after a garbage collection.
+    and private parameters, a custom `__init`, a class with more fields than an 8-bit operand holds, objects that
+    loops and closures write after a garbage collection, and traits with parameters whose fields a class's `implements`
+    list computes from its own parameters.
 
     The classes are declared once in the prelude. Every method wraps its arithmetic with `% 9973`, so the model computes
     the same values from the arguments it evaluated, in the order the code evaluates them.
@@ -16,6 +17,20 @@ type Expr = core.Expr
 const wrap = core.wrap
 
 const PRELUDE = [====[
+trait FzTrParams(public const p: number, public q: number = 10)
+    public r = (p * 2 + q) % 9973
+end
+
+trait FzTrCounted(private start: number)
+    public count = (start + 1) % 9973
+end
+
+class FzTrUser(public x: number) implements FzTrParams(x, 3), FzTrCounted(x * 2)
+end
+
+class FzTrOther(public x: number, public y: number) implements FzTrParams(y)
+end
+
 class FzPoint
     x
     y
@@ -293,6 +308,32 @@ local function alternating_layouts(gen: Gen, depth: number): Expr
     end)
 end
 
+--- Fields of traits with parameters, which the class's `implements` list passes from its own parameters
+local function trait_params(gen: Gen, depth: number): Expr
+    const a = gen:expr(depth + 1)
+    const b = gen:expr(depth + 1)
+    const form = gen.rng:int(1, 4)
+    if form == 1 then
+        return core.expr_of(`FzTrUser({a.code}).r`, function(env)
+            return (a.eval(env) * 2 + 3) % 9973
+        end)
+    elseif form == 2 then
+        return core.expr_of(`FzTrUser({a.code}).count`, function(env)
+            return (a.eval(env) * 2 + 1) % 9973
+        end)
+    elseif form == 3 then
+        return core.expr_of(`FzTrOther({a.code}, {b.code}).r`, function(env)
+            a.eval(env)
+            return (b.eval(env) * 2 + 10) % 9973
+        end)
+    end
+    return core.expr_of(`(FzTrOther({a.code}, {b.code}).q + FzTrUser({b.code}).p) % 9973`, function(env)
+        a.eval(env)
+        b.eval(env)
+        return (10 + b.eval(env)) % 9973
+    end)
+end
+
 return {
     name = "classes_traits",
     luwu = true,
@@ -311,5 +352,6 @@ return {
         mutated_object,
         alternating_layouts,
         alternating_layouts,
+        trait_params,
     },
 }
