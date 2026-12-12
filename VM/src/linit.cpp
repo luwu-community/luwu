@@ -11,6 +11,7 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 
 static const luaL_Reg lualibs[] = {
     {"", luaopen_base},
@@ -34,6 +35,14 @@ void luaL_openlibs(lua_State* L)
     {
         lua_pushcfunction(L, lib->func, NULL);
         lua_pushstring(L, lib->name);
+        lua_call(L, 1, 0);
+    }
+
+    // Before the libraries that add their types to it
+    if (FFlag::DebugLuwuRuntimeTypesLibrary)
+    {
+        lua_pushcfunction(L, luaopen_types, NULL);
+        lua_pushstring(L, LUA_TYPESLIBNAME);
         lua_call(L, 1, 0);
     }
 
