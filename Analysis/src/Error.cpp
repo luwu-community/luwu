@@ -2208,6 +2208,12 @@ struct ErrorConverter
 
     std::string operator()(const PositionalDestructuring& e) const
     {
+        if (e.zeroOnObject)
+            return "Attempt to access a symbol-only field on an object; did you mean position '.1' instead?";
+        if (e.positionOnSymbol)
+            return "Symbols only have position '.0'; did you mean '.0' instead?";
+        if (e.bundleSize)
+            return "'" + e.className + "' has no position " + std::to_string(e.position + 1) + "; it holds " + MismatchWording::countValues(*e.bundleSize);
         if (e.notObject && e.needsNarrowing)
         {
             std::string value = e.valueName.empty() ? "the value" : "'" + e.valueName + "'";
@@ -2748,7 +2754,8 @@ bool ConstructorReadByName::operator==(const ConstructorReadByName& rhs) const
 bool PositionalDestructuring::operator==(const PositionalDestructuring& rhs) const
 {
     return className == rhs.className && position == rhs.position && parameters == rhs.parameters && notObject == rhs.notObject &&
-           inPattern == rhs.inPattern && needsNarrowing == rhs.needsNarrowing && valueName == rhs.valueName;
+           inPattern == rhs.inPattern && needsNarrowing == rhs.needsNarrowing && valueName == rhs.valueName && bundleSize == rhs.bundleSize &&
+           zeroOnObject == rhs.zeroOnObject && positionOnSymbol == rhs.positionOnSymbol;
 }
 
 bool PrivateConstructorAccess::operator==(const PrivateConstructorAccess& rhs) const

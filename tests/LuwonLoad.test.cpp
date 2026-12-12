@@ -33,6 +33,27 @@ std::unique_ptr<lua_State, void (*)(lua_State*)> newState()
 
 TEST_SUITE_BEGIN("LuwonLoad");
 
+LUAU_FASTFLAG(LuauIntegerType2)
+LUAU_FASTFLAG(DebugLuwuIntegers)
+
+TEST_CASE("luwon_load_refuses_integers")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuauIntegerType2, true},
+        {FFlag::DebugLuwuIntegers, true},
+    };
+
+    std::unique_ptr<lua_State, void (*)(lua_State*)> state = newState();
+    lua_State* L = state.get();
+    for (const char* source : {"return 7u8", "return { 7i }"})
+    {
+        INFO(source);
+        REQUIRE(luwon_load(L, "@n.luwon", source, std::string(source).size()) == 1);
+        CHECK(std::string(lua_tostring(L, -1)) == "n.luwon:1: Write a number here: data files can't hold integers yet");
+        lua_pop(L, 1);
+    }
+}
+
 TEST_CASE("luwon_formats_numbers_like_the_vm")
 {
     std::unique_ptr<lua_State, void (*)(lua_State*)> state = newState();
