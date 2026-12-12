@@ -3505,6 +3505,14 @@ void translateInstJumpXType(IrBuilder& build, const Instruction* pc, int pcpos)
         build.beginBlock(notFullUserdata);
         build.inst(IrCmd::JUMP_EQ_TAG, loaded, build.constTag(LUA_TLIGHTUSERDATA), matched, unmatched);
     }
+    else if (type == LBC_TYPE_INTEGER)
+    {
+        // Luwu Integers (rfcs/integers.md): a bigint has a tag of its own, and `is integer` matches it too (ttisinteger)
+        IrOp notInline = build.block(IrBlockKind::Internal);
+        build.inst(IrCmd::JUMP_EQ_TAG, loaded, build.constTag(LUA_TINTEGER), matched, notInline);
+        build.beginBlock(notInline);
+        build.inst(IrCmd::JUMP_EQ_TAG, loaded, build.constTag(LUA_THEAPINTEGER), matched, unmatched);
+    }
     else
     {
         build.inst(IrCmd::JUMP_EQ_TAG, loaded, build.constTag(*tag), matched, unmatched);

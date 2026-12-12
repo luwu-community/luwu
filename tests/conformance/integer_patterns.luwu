@@ -91,4 +91,25 @@ do
     assert(name("5") == "other")
 end
 
+-- A bigint has a tag of its own, and `is integer` matches it in native code too
+do
+    local function kind(x: unknown): string
+        if x is integer then
+            return "integer"
+        end
+        return "other"
+    end
+
+    local function arm(x: unknown): string
+        return match x
+            case is integer then "integer"
+            else "other"
+    end
+
+    local big = 9223372036854775807int * 4int
+    assert(kind(big) == "integer" and arm(big) == "integer")
+    assert(kind(3int) == "integer" and arm(3u8) == "integer")
+    assert(kind(2.5) == "other" and arm("x") == "other")
+end
+
 return "OK"
