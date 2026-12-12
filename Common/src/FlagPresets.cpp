@@ -60,6 +60,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuBufferIsFrozen", FlagPreset::Recommended},
     {"LuwuExternallyManagedBuffers", FlagPreset::Recommended},
     {"LuwuExternalString", FlagPreset::Recommended},
+    {"LuwuFastStringHash", FlagPreset::Recommended},
     {"LuwuFatCClosure", FlagPreset::Recommended},
     {"LuwuHelpfulSubtypingErrors", FlagPreset::Recommended},
     {"LuwuManagedReferences2", FlagPreset::Recommended},
