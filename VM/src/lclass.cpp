@@ -3016,15 +3016,39 @@ static void luaR_implementqualified(lua_State* L, LuauClass* classdef, int first
             bool listed = uint32_t(i) < nlisted;
             bool missing = expected && !implementedhere && !provided && listed && !(flags & LBC_CLASSMEMBER_OPTIONAL);
             if (missing)
+            {
+                // the class's own member with the same name is the likely mistake: it doesn't fill the trait's
+                const char* spelling = isfield ? "'%s.%s = value'" : "'function %s.%s(...)'";
+                char written[256];
+                snprintf(written, sizeof(written), spelling, getstr(trait->name), getstr(name));
+
+                if (!ttisnil(luaH_getstr(classdef->memberstooffset, name)))
+                    luaG_runerror(
+                        L,
+                        "missing %s '%s.%s' required for '%s' to implement '%s'. The '%s' in '%s' is a separate %s: write %s instead",
+                        luaR_memberkind(isfield),
+                        getstr(trait->name),
+                        getstr(name),
+                        getstr(classdef->name),
+                        getstr(trait->name),
+                        getstr(name),
+                        getstr(classdef->name),
+                        luaR_memberkind(isfield),
+                        written
+                    );
+
                 luaG_runerror(
                     L,
-                    "missing %s '%s.%s' required for '%s' to implement '%s'",
+                    "missing %s '%s.%s' required for '%s' to implement '%s'. %s with %s in the class body",
                     luaR_memberkind(isfield),
                     getstr(trait->name),
                     getstr(name),
                     getstr(classdef->name),
-                    getstr(trait->name)
+                    getstr(trait->name),
+                    isfield ? "Give it a value" : "Implement it",
+                    written
                 );
+            }
 
             // a per-object field the class gives a value has the class's slot already
             if (luaR_isscopedobjectfield(trait, off))
