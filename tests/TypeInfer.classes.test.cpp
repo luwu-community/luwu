@@ -2040,6 +2040,33 @@ TEST_CASE_FIXTURE(ClassesFixture, "misspelled_field_is_one_typo")
     CHECK_EQ(toString(result.errors[0]), "Did you mean 'self.level' instead of 'self.levle'?");
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a declared generic class's member typed by a type function
+// of the class's generics (`keyof<T>`) is reduced in each instantiation, which builds the member on its first read
+TEST_CASE_FIXTURE(BuiltinsFixture, "declared_generic_class_member_typed_by_a_type_function_of_its_generics")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    LoadDefinitionFileResult loaded = loadDefinition(R"(
+        class type Keyed<T>(public const inner: T)
+            public const chosen: keyof<T>?
+        end
+        declare function makekeyed<T>(inner: T): Keyed<T>
+    )");
+    REQUIRE(loaded.success);
+
+    CheckResult result = check(R"(
+        local keyed = makekeyed({ name = "Nanuk", lives = 9 })
+        local key = keyed.chosen
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("(\"lives\" | \"name\")?", toString(requireType("key")));
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "generic_class_instantiated_from_inside_its_own_body")
 {
     ScopedFastFlag sffs[] = {
@@ -9047,6 +9074,36 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_hold_every_variant_of_a_builtin_
     CHECK_EQ(result.errors[0].location.begin.line, 9);
     CHECK(toString(result.errors[0]).find("can only accept results") != std::string::npos);
     CHECK(toString(result.errors[0]).find("but you passed an option") != std::string::npos);
+}
+
+// Luwu try expressions: with the result library, `v.type` is an option, `none` until the first value and then
+// `Some(type)`, so `v.type.value` and `v.type:get()` read the element type
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_an_option")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local list = collections.Vec(Some(1), none, Some(3))
+        local queue = collections.VecDeque<<string>>()
+        local listtype = list.type
+        local queuetype = queue.type
+        local element = if list.type ~= none then list.type.value else nil
+        local got = queue.type:get()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("listtype")), "Some<unknown> | none");
+    CHECK_EQ(toString(requireType("queuetype")), "Some<unknown> | none");
 }
 
 // Luwu try expressions: options and results are global classes, and an empty option is `none`, which gets `get` and
