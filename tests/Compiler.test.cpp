@@ -15817,6 +15817,37 @@ TEST_CASE("OpenEndedBundlePatternLoadsAFarCountConstant")
     CHECK(bytecode.find(" K-") == std::string::npos);
 }
 
+TEST_CASE("PatternElementsPastTheLimitDontCompile")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::DebugLuwuBundles, true},
+    };
+
+    // GETPOSITIONAL names the position in one byte: element 300 would read element 44
+    auto pattern = [](int elements)
+    {
+        std::string source = "local b = bundle.pack(1)\nreturn b is .(";
+        for (int i = 1; i < elements; i++)
+            source += "_, ";
+        return source + "_ is string)\n";
+    };
+
+    compileFunction0(pattern(255).c_str());
+
+    try
+    {
+        Luau::BytecodeBuilder bcb;
+        Luau::compileOrThrow(bcb, pattern(300));
+        CHECK(!"Expected CompileError");
+    }
+    catch (Luau::CompileError& e)
+    {
+        CHECK(std::string(e.what()).find("300") != std::string::npos);
+    }
+}
+
 TEST_CASE("PatternsCompileToOneJumpPerAlternative")
 {
     ScopedFastFlag sffs[] = {

@@ -130,6 +130,7 @@ LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(LuwuNoFenv)
 LUAU_FASTFLAG(DebugLuwuProperTailCalls)
+LUAU_FASTFLAG(LuauCIProto)
 
 #ifndef LUAU_CONFORMANCE_SOURCE_DIR
 // Walks up from the current directory looking for the Client folder,
@@ -6090,6 +6091,7 @@ TEST_CASE("TryExpressionsWithCaseArms")
 
     runConformance("try_match.luwu");
     runConformance("try_match_registers.luwu");
+    runConformance("try_nested_patterns.luwu");
 }
 
 TEST_CASE("TryExpressions")
@@ -10603,6 +10605,290 @@ TEST_CASE("LuwuNoFenv")
         CHECK(lua_pcall(L, 0, 1, 0) == LUA_OK);
         CHECK(lua_istable(L, -1));
         lua_pop(L, 1);
+    }
+}
+
+// Luwu proper tail calls: runs `source` at every optimization level, natively too when codegen is on, and checks that it
+// returns "OK"
+static void checkTailCallsAtEveryLevel(const char* chunkname, const std::string& source)
+{
+    for (int level = 0; level <= 2; level++)
+    {
+        INFO("optimization level " << level);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        if (codegen && luau_codegen_supported())
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        luwu_CompileOptions options = defaultOptions();
+        options.optimizationLevel = level;
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source.data(), source.size(), &options, &bytecodeSize);
+        int loaded = luau_load(L, chunkname, bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (codegen && luau_codegen_supported())
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
+    }
+}
+
+// Luwu proper tail calls: a TAILCALL that runs out of memory growing the stack leaves the caller's frame whole. An
+// xpcall handler then reads the caller's line, not the callee's line table at the caller's pc
+static long tailCallAllocationsLeft = -1;
+
+static void* tailCallRealloc(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    if (nsize == 0)
+    {
+        free(ptr);
+        return nullptr;
+    }
+
+    // fails one allocation and allocates normally after it
+    if (nsize > osize && tailCallAllocationsLeft >= 0 && tailCallAllocationsLeft-- == 0)
+        return nullptr;
+
+    return realloc(ptr, nsize);
+}
+
+TEST_CASE("ProperTailCallsOutOfMemory")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+        {FFlag::LuauCIProto, false},
+    };
+
+    std::string locals;
+    for (int i = 1; i <= 200; i++)
+        locals += (i > 1 ? ", a" : "a") + std::to_string(i);
+
+    // the TAILCALL grows the stack: the callee's frame needs far more of it than a new coroutine has
+    std::string source = "local function big(...)\n    local " + locals + R"( = ...
+    return a1
+end
+
+local function g(x)
+    local pad = x + 1
+    return big(pad)
+end
+
+local failures = 0
+for n = 0, 40 do
+    local co = coroutine.create(function()
+        failallocationsafter(n)
+        local ok, info = xpcall(g, function(e)
+            failallocationsafter(-1)
+            return { name = debug.info(2, "n"), line = debug.info(2, "l") }
+        end, 1)
+        failallocationsafter(-1)
+        return ok, info
+    end)
+    local resumed, ok, info = coroutine.resume(co)
+    failallocationsafter(-1)
+    if resumed and not ok and type(info) == "table" and info.name == "g" then
+        assert(info.line == 8, `line {info.line}`)
+        failures += 1
+    end
+end
+assert(failures > 0)
+return "OK"
+)";
+
+    for (bool native : {false, true})
+    {
+        if (native && !(codegen && luau_codegen_supported()))
+            continue;
+
+        INFO("native " << native);
+
+        StateRef globalState(lua_newstate(tailCallRealloc, nullptr), lua_close);
+        lua_State* L = globalState.get();
+        if (native)
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        lua_pushcfunction(
+            L,
+            [](lua_State* L)
+            {
+                tailCallAllocationsLeft = long(luaL_checkinteger(L, 1));
+                return 0;
+            },
+            "failallocationsafter"
+        );
+        lua_setglobal(L, "failallocationsafter");
+
+        size_t bytecodeSize = 0;
+        char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+        int loaded = luau_load(L, "=tail_call_oom", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (native)
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        tailCallAllocationsLeft = -1;
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
+    }
+}
+
+// Luwu proper tail calls: a return of a fast method's call (a collection's `get`, or any method named like one) runs
+// the method inline or tail calls it
+TEST_CASE("ProperTailCallsToFastMethodNames")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=fast_methods", R"(
+local v = collections.Vec.from({ 10, 20, 30 })
+local function get(i)
+    return v:get(i)
+end
+for i = 1, 3 do
+    assert(get(i) == i * 10 and select("#", get(i)) == 1)
+end
+
+-- native code guesses at the untyped `other` and has to keep the call a tail call
+class Ping
+    function has(self, other, n: number): number
+        if n == 0 then
+            return 7
+        end
+        return other:has(self, n - 1)
+    end
+end
+assert(Ping():has(Ping(), 100000) == 7)
+
+-- `get` with one argument compiles to the collection builtin's fastcall, whose fallback has to be a tail call
+class Counter
+    function get(self, n: number): number
+        if n == 0 then
+            return 7
+        end
+        return self:get(n - 1)
+    end
+end
+assert(Counter():get(100000) == 7)
+return "OK"
+)");
+}
+
+// Luwu proper tail calls: a return of an integer bit method's call (`band`, or any method named like one) runs the
+// builtin or tail calls the method
+TEST_CASE("ProperTailCallsToIntegerMethodNames")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=integer_methods", R"(
+local function low(i)
+    return i:band(10int)
+end
+assert(low(12int) == 8int and select("#", low(12int)) == 1)
+
+class Mask
+    function band(self, n: number): number
+        if n == 0 then
+            return 7
+        end
+        return self:band(n - 1)
+    end
+end
+assert(Mask():band(100000) == 7)
+return "OK"
+)");
+}
+
+// Luwu proper tail calls: a return of a string method's call (`contains`, or any method named like one) runs the
+// builtin or tail calls the method
+TEST_CASE("ProperTailCallsToStringMethodNames")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=string_methods", R"(
+local function has(s, part)
+    return s:contains(part)
+end
+assert(has("hello", "ell") == true and select("#", has("hello", "ell")) == 1)
+
+class Text
+    function contains(self, n: number): number
+        if n == 0 then
+            return 7
+        end
+        return self:contains(n - 1)
+    end
+end
+assert(Text():contains(100000) == 7)
+return "OK"
+)");
+}
+
+// Luwu proper tail calls: a return inside a try range is a plain call: the range has to catch what the callee raises
+TEST_CASE("ProperTailCallsInTryRanges")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    // runConformance turns off LuwuNoFenv and with it proper tail calls
+    std::ifstream stream(conformanceSourcePath("try_tail_calls.luwu"), std::ios::binary);
+    REQUIRE(stream);
+    std::string source((std::istreambuf_iterator<char>(stream)), {});
+
+    for (int level = 0; level <= 2; level++)
+    {
+        INFO("optimization level " << level);
+
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        if (codegen && luau_codegen_supported())
+            luau_codegen_create(L);
+        luaL_openlibs(L);
+
+        luwu_CompileOptions options = defaultOptions();
+        options.optimizationLevel = level;
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source.data(), source.size(), &options, &bytecodeSize);
+        int loaded = luau_load(L, "=try_tail_calls", bytecode, bytecodeSize, 0);
+        free(bytecode);
+        REQUIRE(loaded == 0);
+
+        if (codegen && luau_codegen_supported())
+            luau_codegen_compile(L, -1);
+
+        int status = lua_pcall(L, 0, 1, 0);
+        REQUIRE_MESSAGE(status == LUA_OK, lua_tostring(L, -1));
+        CHECK_EQ(std::string(lua_tostring(L, -1)), "OK");
     }
 }
 

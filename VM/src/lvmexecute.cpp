@@ -1157,7 +1157,7 @@ reentry:
                         if (LUAU_UNLIKELY(inst->lclass->fastmethods != NULL) && inst->lclass->fastmethods[slot])
                         {
                             Instruction call = *pc;
-                            LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_CALLFB);
+                            LUAU_ASSERT(LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_TAILCALL);
                             // B counts `self` and is 0 when the arguments end in a multret call
                             int nargs = LUAU_INSN_B(call) - 2;
                             int nresults = LUAU_INSN_C(call) - 1;
@@ -4731,6 +4731,15 @@ reentry:
                 }
 
                 // Lua tailcall: reuse current stack frame
+                // Grow the stack before the frame changes: running out of memory here must leave the caller's frame whole.
+                // The shift below only moves values down: room past argtop is also room past the callee's top.
+                VM_PROTECT_PC();
+                ptrdiff_t raOffset = savestack(L, ra);
+                ptrdiff_t argtopOffset = savestack(L, argtop);
+                luaD_checkstack(L, ccl->stacksize);
+                ra = restorestack(L, raOffset);
+                argtop = restorestack(L, argtopOffset);
+
                 // Close open upvalues in current frame before overwriting stack
                 if (L->openupval && L->openupval->v >= L->base)
                     luaF_close(L, L->base);
@@ -4744,16 +4753,8 @@ reentry:
                 while (vali < argtop)
                     setobj2s(L, res++, vali++);
 
-                L->base = ci->base = pfunc + 1;
-                L->top = res;
-
-                // Check stack space for the callee's stacksize
-                luaD_checkstack(L, ccl->stacksize);
-
-                // Stack may have been reallocated; reload pointers
-                pfunc = ci->func;
-                ccl = clvalue(pfunc);
                 base = L->base = ci->base = pfunc + 1;
+                L->top = res;
                 ci->top = L->top + ccl->stacksize;
 
                 if (FFlag::LuauCIProto)

@@ -3219,7 +3219,7 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     // A FASTCALL's fallback needs the CALL it translates
     if (objectSpeculation && !build.activeFastcallFallback)
     {
-        CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
+        CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL || LUAU_INSN_OP(call) == LOP_TAILCALL);
         const TString* name = tsvalue(&build.function.proto->k[aux]);
         StorageMethodInfo candidate = storageMethodOf(name);
         // The call passes `self` and the arguments, and may take any number of results
@@ -3363,7 +3363,10 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     build.function.blockOp(next).startpc = uint32_t(callpc);
     build.inst(IrCmd::INTERRUPT, build.constUint(callpc));
     build.inst(IrCmd::SET_SAVEDPC, build.constUint(callpc + getOpLength(LuauOpcode(LUAU_INSN_OP(call)))));
-    build.inst(IrCmd::CALL, build.vmReg(LUAU_INSN_A(call)), build.constInt(LUAU_INSN_B(call) - 1), build.constInt(LUAU_INSN_C(call) - 1));
+    if (LUAU_INSN_OP(call) == LOP_TAILCALL)
+        build.inst(IrCmd::TAILCALL, build.vmReg(LUAU_INSN_A(call)), build.constInt(LUAU_INSN_B(call) - 1));
+    else
+        build.inst(IrCmd::CALL, build.vmReg(LUAU_INSN_A(call)), build.constInt(LUAU_INSN_B(call) - 1), build.constInt(LUAU_INSN_C(call) - 1));
     build.inst(IrCmd::JUMP, afterCall);
 
     // The next instruction goes in the block after the call

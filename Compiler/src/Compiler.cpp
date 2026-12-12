@@ -4656,8 +4656,17 @@ struct Compiler
     // Luwu String Extensions (rfcs/string-extensions.md): `s:name(...)` where `name` is a string builtin, as that builtin's
     // fastcall with the method call as its fallback. The builtin takes only a string receiver, so a table or userdata with
     // its own `name` reaches the NAMECALL and runs that. The fastcall reads its operands from the registers it names, since
-    // the receiver isn't in the call's first argument register until NAMECALL has run.
-    void compileStringMethodFastcall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop, bool multRet, uint8_t regs, int bfid)
+    // the receiver isn't in the call's first argument register until NAMECALL has run. A `tailCall` falls back to a TAILCALL.
+    void compileStringMethodFastcall(
+        AstExprCall* expr,
+        uint8_t target,
+        uint8_t targetCount,
+        bool targetTop,
+        bool multRet,
+        bool tailCall,
+        uint8_t regs,
+        int bfid
+    )
     {
         AstExprIndexName* method = expr->func->as<AstExprIndexName>();
         LUAU_ASSERT(method && expr->args.size <= 2);
@@ -4698,6 +4707,9 @@ struct Compiler
         if (bytecode.needsDebugRemarks())
             bytecode.addDebugRemark("builtin string.%s/%d", method->index.value, int(operandCount));
 
+        if (tailCall)
+            closeLocals(0);
+
         size_t fastcallLabel = bytecode.emitLabel();
         emitFastcallN(opc, bfid, operands);
 
@@ -4717,6 +4729,15 @@ struct Compiler
         size_t callLabel = bytecode.emitLabel();
         if (!bytecode.patchSkipC(fastcallLabel, callLabel))
             CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
+
+        if (tailCall)
+        {
+            // A fastcall that succeeds skips the TAILCALL and returns its results
+            bytecode.emitABC(LOP_TAILCALL, regs, uint8_t(operandCount + 1), 0);
+            bytecode.emitABC(LOP_RETURN, regs, 0, 0);
+            tailCallEmitted = true;
+            return;
+        }
 
         bytecode.emitABC(LOP_CALL, regs, uint8_t(operandCount + 1), multRet ? 0 : uint8_t(targetCount + 1));
 
@@ -4830,8 +4851,17 @@ struct Compiler
     // `x:name(...)` as the fastcall of the builtin `bfid`, with the method call as its fallback. The builtin runs only for
     // the receivers it was made for, so anything else reaches the NAMECALL and runs its own `name`. The fastcall reads its
     // operands from the registers it names, since the receiver isn't in the call's first argument register until NAMECALL
-    // has run.
-    void compileMethodFastcall(AstExprCall* expr, uint8_t target, uint8_t targetCount, bool targetTop, bool multRet, uint8_t regs, int bfid)
+    // has run. A `tailCall` falls back to a TAILCALL.
+    void compileMethodFastcall(
+        AstExprCall* expr,
+        uint8_t target,
+        uint8_t targetCount,
+        bool targetTop,
+        bool multRet,
+        bool tailCall,
+        uint8_t regs,
+        int bfid
+    )
     {
         AstExprIndexName* method = expr->func->as<AstExprIndexName>();
         LUAU_ASSERT(method && expr->args.size <= 2);
@@ -4872,6 +4902,9 @@ struct Compiler
         if (bytecode.needsDebugRemarks())
             bytecode.addDebugRemark("builtin method %s/%d", method->index.value, int(operandCount));
 
+        if (tailCall)
+            closeLocals(0);
+
         size_t fastcallLabel = bytecode.emitLabel();
         emitFastcallN(opc, bfid, operands);
 
@@ -4891,6 +4924,15 @@ struct Compiler
         size_t callLabel = bytecode.emitLabel();
         if (!bytecode.patchSkipC(fastcallLabel, callLabel))
             CompileError::raise(expr->func->location, "Exceeded jump distance limit; simplify the code to compile");
+
+        if (tailCall)
+        {
+            // A fastcall that succeeds skips the TAILCALL and returns its results
+            bytecode.emitABC(LOP_TAILCALL, regs, uint8_t(operandCount + 1), 0);
+            bytecode.emitABC(LOP_RETURN, regs, 0, 0);
+            tailCallEmitted = true;
+            return;
+        }
 
         bytecode.emitABC(LOP_CALL, regs, uint8_t(operandCount + 1), multRet ? 0 : uint8_t(targetCount + 1));
 
@@ -5077,16 +5119,16 @@ struct Compiler
             bool argsFit = expr->args.size <= 2 && (expr->args.size == 0 || !isExprMultRet(expr->args.data[expr->args.size - 1]));
 
             if (int methodBfid = stringMethodBuiltin(expr); methodBfid >= 0 && argsFit)
-                return compileStringMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+                return compileStringMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall, regs, methodBfid);
         }
 
         // Luwu collections: a method call that may be on a `Vec` or `VecDeque` tries its builtin first
         if (options.optimizationLevel >= 1 && expr->self)
         {
             if (int methodBfid = collectionMethodBuiltin(expr); methodBfid >= 0)
-                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall, regs, methodBfid);
             if (int methodBfid = integerMethodBuiltin(expr); methodBfid >= 0)
-                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, regs, methodBfid);
+                return compileMethodFastcall(expr, target, targetCount, targetTop, multRet, tailCall, regs, methodBfid);
         }
 
         if (bfid >= 0 && bytecode.needsDebugRemarks())
@@ -7406,6 +7448,11 @@ struct Compiler
 
     // Luwu Destructuring (rfcs/destructuring.md): field `i` of `fields`, read from `value` into `target` the way the
     // pattern binds it: by name, by position, by index or by a written key
+    // Luwu Destructuring (rfcs/destructuring.md): the most elements a pattern can test. LOP_GETPOSITIONAL
+    // and LOP_GETTABLEN name the position in a one-byte operand. Luwu Symbols (rfcs/symbols.md): the last
+    // operand value of LOP_GETPOSITIONAL is `.0` (LBC_POSITION_ZERO).
+    static constexpr int kMaxPatternElements = 255;
+
     void compilePatternFieldRead(AstExprMatchPattern* pattern, uint8_t value, const AstDestructurePattern& fields, size_t i, uint8_t target)
     {
         const AstDestructureField& field = fields.fields.data[i];
@@ -7414,6 +7461,15 @@ struct Compiler
         AstExprConstantNumber* written = field.keyExpr ? field.keyExpr->as<AstExprConstantNumber>() : nullptr;
         if (written && field.keyIsPosition)
             position = written->value;
+
+        if ((fields.positional || field.keyIsPosition || fields.array) && position > kMaxPatternElements)
+            CompileError::raise(
+                field.keyLocation,
+                "A pattern can test at most %d elements; read element %d with '[%d]' instead",
+                kMaxPatternElements,
+                int(position),
+                int(position)
+            );
 
         if (fields.positional || field.keyIsPosition)
         {
@@ -10073,7 +10129,9 @@ struct Compiler
         // The registers after reg are free while expr runs: the VM writes them only once expr has raised, and the flag
         // is written once it hasn't. So expr computes at reg as if it were the top, which spares a call's result a move.
         size_t startLabel = bytecode.emitLabel();
+        tryRangeDepth++;
         compileExprTempTop(expr->expr, reg);
+        tryRangeDepth--;
         size_t endLabel = bytecode.emitLabel();
 
         if (inRegisters)
@@ -12263,7 +12321,7 @@ struct Compiler
 
         AstExprCall* tailCallExpr = stat->list.size == 1 ? stat->list.data[0]->as<AstExprCall>() : nullptr;
         if (FFlag::LuwuNoFenv && FFlag::DebugLuwuProperTailCalls && tailCallExpr && !isConstant(tailCallExpr) && !isTryResultCall(tailCallExpr) &&
-            !isRequireCall(tailCallExpr) && inlineFrames.empty())
+            !isRequireCall(tailCallExpr) && inlineFrames.empty() && tryRangeDepth == 0)
         {
             hasMultiRet = true;
             RegScope rs(this);
@@ -14069,7 +14127,9 @@ struct Compiler
             for (const AstPatternAlternative& alternative : node->alternatives)
             {
                 bool variant = alternative.kind == AstPatternAlternative::Class && compiler.builtinResultVariant(alternative.operand);
-                if (variant)
+                // a pattern nested in the variant's fields (`Ok(_ is string)`) reads the field from the result's object
+                bool nested = alternative.fields && hasNestedPatterns(*alternative.fields);
+                if (variant && !nested)
                     continue;
 
                 if (node->subject)
@@ -15487,6 +15547,9 @@ struct Compiler
     bool hasRequire = false;
     // Luwu: whether compileStatReturn's call compiled to a TAILCALL (DebugLuwuProperTailCalls)
     bool tailCallEmitted = false;
+    // Luwu proper tail calls: how many try ranges enclose the code being compiled. A tail call there would replace the
+    // frame whose range catches the callee's errors.
+    unsigned int tryRangeDepth = 0;
     AstExprFunction* currentFunction = nullptr;
 
     size_t blockDepth = 0;

@@ -3,8 +3,11 @@
     raised, from `error`, from the VM (indexing `nil`), from deep in a call chain or after a yield.
 
     `fztry_or(try e, fallback)` reads the `Ok`'s value or gives `fallback`, which is an argument and so always runs. The
-    model evaluates `e` up to where it raises, keeping the ticks before the error, then the fallback. Nothing inside a
-    `try` leaves it with `break`, `continue`, `give` or `return`: what those mean across a `try` isn't generated.
+    model evaluates `e` up to where it raises, keeping the ticks before the error, then the fallback.
+
+    Half the tried expressions can leave the `try` with `break`, `continue`, `give` or `return` (from a `do` expression
+    or an early exit inside them). The model raises its signal through the `try` unchanged. With proper tail calls on, a
+    `return f()` there is a plain call: the range has to catch what `f` raises.
 ]=]
 
 const core = require("../core")
@@ -39,12 +42,14 @@ end
 --- What a tried expression does in the model: its value, or nil when it raised.
 type Attempt = (env: Env) -> number?
 
---- An operand that raises sometimes, built where nothing can leave it.
+--- An operand that raises sometimes. Half of them are built where nothing can leave them.
 local function tried(gen: Gen, depth: number): (string, Attempt)
     const saved = gen:scope()
-    gen.breakable = false
-    gen.giveable = false
-    gen.returnable = false
+    if gen.rng:chance(0.5) then
+        gen.breakable = false
+        gen.giveable = false
+        gen.returnable = false
+    end
     const value = gen:expr(depth + 1)
     gen:restore(saved)
 

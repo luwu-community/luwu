@@ -13898,7 +13898,7 @@ TEST_CASE_FIXTURE(Fixture, "destructuring_mistakes_get_one_error_that_names_the_
     matchOnlyDestructuringError(*this, "local v = x.01", "Write the position without leading zeros");
     matchOnlyDestructuringError(*this, "local v = x.1e2", "A position is a whole number, like 'x.1'");
     matchOnlyDestructuringError(
-        *this, "local v = x.300", "Positions past 256 can't be written this way; read a larger one from a bundle with '[300]'"
+        *this, "local v = x.300", "Positions past 255 can't be written this way; read a larger one from a bundle with '[300]'"
     );
     matchOnlyDestructuringError(*this, "x.1 = 2", "A position can only be read; assign the field by its name");
 
