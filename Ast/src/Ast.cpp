@@ -1276,12 +1276,17 @@ Location AstClassNestedDeclaration::location() const
     return Location(start, declaration);
 }
 
+uint8_t classPlacementBits(const AstClassNestedDeclaration& nested)
+{
+    if (!nested.inheritPattern && nested.placement == AstClassMemberPlacement::Default)
+        return AstClassInherit_Own;
+
+    return classPlacementBits(nested.placement, nested.inheritPattern, /* isField */ true);
+}
+
 bool reachesImplementingClasses(const AstClassNestedDeclaration& nested)
 {
-    if (nested.inheritPattern)
-        return (nested.inheritPattern->bits & AstClassInherit_Classes) != 0;
-
-    return nested.placement == AstClassMemberPlacement::Static || nested.placement == AstClassMemberPlacement::Shared;
+    return (classPlacementBits(nested) & AstClassInherit_Classes) != 0;
 }
 
 std::string toString(AstClassMemberVisibility visibility)

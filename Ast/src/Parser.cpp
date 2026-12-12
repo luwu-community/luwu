@@ -5207,6 +5207,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
         reportClassModifierOrder(written);
 
+        // Luwu Traits (rfcs/classes/traits.md): only traits are needed by other traits
+        if (traitsPattern && !isTrait)
+            report(inheritPattern->location, "Remove 'traits': a class has no traits that need it, only a trait does");
+
         // Luwu Nested Declarations (rfcs/nested-declarations.md): `type X = T`, `class Node ... end` and `trait Shape ... end`
         // declare a member type, class or trait
         if (nestedClassDeclarationFollows())
@@ -5227,11 +5231,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 report(*constLocation, "Remove 'const': types are always immutable");
             else if (constLocation)
                 report(*constLocation, "Remove 'const': a nested %s is always const", word.value);
-
-            // a nested class or trait is an `own const` member of the class or trait value
-            bool ownPlacement = placement == AstClassMemberPlacement::TraitOnly && !inheritPattern;
-            if (!declaresType && placementLocation && !ownPlacement)
-                report(*placementLocation, "Remove '%s': a nested %s is always an 'own' member", placementText().c_str(), word.value);
 
             AstClassNestedDeclaration nested;
             nested.qualifierLocation = qualifierLocation;
@@ -5300,8 +5299,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
             memberTypeNames.insert(declaredName);
 
-            // a nested class or trait is a member of the class value too, and shares its names
-            if (nested.classDecl && !claimMemberName(Name(declaredName, nameLocation), /* isObjectField= */ false, /* isStatic= */ true))
+            // a nested class or trait is a member too and shares the member names. Without a placement it's `own`.
+            bool placementWritten = nested.inheritPattern || nested.placement != AstClassMemberPlacement::Default;
+            bool classOnly = !placementWritten || isClassOnlyPlacement(nested.placement, nested.inheritPattern);
+            if (nested.classDecl && !claimMemberName(Name(declaredName, nameLocation), /* isObjectField= */ false, classOnly))
                 continue;
 
             if (!qualifierLocation)
@@ -5322,10 +5323,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             report(*scopedLocation, "Only traits can have 'scoped' members");
         else if (scopedLocation && placement == AstClassMemberPlacement::TraitOnly)
             report(*placementLocation, "Remove '%s': a scoped member is on each implementing class", placementText().c_str());
-
-        // Luwu Traits (rfcs/classes/traits.md): only traits are needed by other traits
-        if (traitsPattern && !isTrait)
-            report(inheritPattern->location, "Remove 'traits': a class has no traits that need it, only a trait does");
 
         if (finalLocation && !isTrait)
             report(*finalLocation, "Only trait members can be 'final'");

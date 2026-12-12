@@ -304,6 +304,72 @@ print(value, cache, fromObject)
     CHECK_EQ(result.errors[3].location.begin.line, 29);
 }
 
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_by_placement")
+{
+    CheckResult result = check(R"(
+trait Health
+    class Owned end
+    static class Points(public n: number) end
+    shared class Regen end
+    inherit(classes) class ForClasses end
+    inherit(traits) class ForTraits end
+end
+
+trait Armor needs Health end
+
+class Npc implements Health, Armor
+    function make(): Self.Points
+        return Self.Points(1)
+    end
+end
+
+class Box
+    static class Lid end
+    inherit(objects) class Seen end
+end
+
+local points: Npc.Points = Npc.Points(3)
+local n: number = points.n
+local regen = Npc().Regen
+local forClasses = Npc.ForClasses
+local forTraits = Armor.ForTraits
+local lid = Box.Lid
+local seen = Box().Seen
+print(n, regen, forClasses, forTraits, lid, seen)
+
+local _ = Npc.Owned
+local _ = Npc().Points
+local _ = Health.ForClasses
+local _ = Health.ForTraits
+local _ = Box().Lid
+local _ = Box.Seen
+    )");
+
+    // each placement is read where a const field with it is: `own` stays on the trait
+    LUAU_REQUIRE_ERROR_COUNT(6, result);
+    for (size_t i = 0; i < 6; ++i)
+        CHECK_EQ(result.errors[i].location.begin.line, 31 + i);
+}
+
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_class_overrides_a_traits_nested_class")
+{
+    CheckResult result = check(R"(
+trait Health
+    static class Points(public n: number) end
+end
+
+class Elite implements Health
+    static class Points(public label: string) end
+end
+
+local points: Elite.Points = Elite.Points("gold")
+local label: string = points.label
+print(label)
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_use_the_outer_classes_generics")
 {
     CheckResult result = check(R"(
@@ -375,6 +441,9 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_nested_declarations")
     );
     checkTypewriting(
         *this, "", "trait Shape\n    static type Area = number\n    class Point(x: number)\n        label = \"\"\n    end\nend", kTypewriterAfter
+    );
+    checkTypewriting(
+        *this, "", "trait Shape\n    inherit(classes) class Point(x: number)\n        label = \"\"\n    end\nend", kTypewriterAfter
     );
 }
 
