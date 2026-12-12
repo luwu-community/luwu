@@ -9179,6 +9179,48 @@ TEST_CASE("BundleCApi")
     CHECK(tooMany == "lua_packbundle: a bundle holds at most 1024 values, but got 1025");
 }
 
+// Luwu bundles: an embedder can open the bundle library while a collection is marking, and its classes survive the cycle
+TEST_CASE("BundleLibraryOpenedMidCollection")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    {
+        ScopedFastFlag noBundles{FFlag::DebugLuwuBundles, false};
+        luaL_openlibs(L);
+    }
+    ScopedFastFlag bundles{FFlag::DebugLuwuBundles, true};
+
+    lua_gc(L, LUA_GCSETSTEPSIZE, 1);
+    while (L->global->gcstate != GCSpropagate)
+        lua_gc(L, LUA_GCSTEP, 0);
+
+    lua_pushcfunction(L, luaopen_bundle, nullptr);
+    lua_call(L, 0, 0);
+
+    while (L->global->gcstate != GCSpause)
+        lua_gc(L, LUA_GCSTEP, 0);
+
+    // a freed class's block starts with the allocator's free list link instead of its header
+    for (int i = 0; i < LUWU_BUILTIN__COUNT; i++)
+    {
+        if (LuauClass* cls = L->global->builtinclasses[i])
+            CHECK(cls->tt == LUA_TCLASS);
+    }
+
+    lua_getglobal(L, "bundle");
+    lua_getfield(L, -1, "pack");
+    lua_pushnumber(L, 1);
+    lua_pushnumber(L, 2);
+    lua_call(L, 2, 1);
+    CHECK(strcmp(luaL_tolstring(L, -1, nullptr), ".(1, 2)") == 0);
+}
+
 // Luwu collections: a host writes entries straight into a `Vec`'s storage and reads them through a view that a later
 // change doesn't touch
 TEST_CASE("CollectionsHostCApi")
