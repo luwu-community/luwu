@@ -1249,6 +1249,7 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         state.checkLiveIns(OP_B(inst), index, true);
         break;
     case IrCmd::CHECK_OBJECT_CLASS:
+    case IrCmd::CHECK_SYMBOL_CLASS:
         state.checkLiveIns(OP_C(inst), index, true);
         break;
     case IrCmd::CHECK_STORAGE:
