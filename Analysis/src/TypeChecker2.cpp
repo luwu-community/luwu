@@ -1561,10 +1561,10 @@ void TypeChecker2::visit(AstStatFor* forStatement)
 }
 
 // Luwu Classes (rfcs/classes): `for ... in x` where `x` is an object (or a class or trait value) without `__iter`.
-// `kind` is luwuNominalKind(iteratorTy).
-static std::string notIterableMessage(TypeId iteratorTy, const char* kind)
+// `kind` is luwuNominalKindOf(iteratorTy).
+static std::string notIterableMessage(TypeId iteratorTy, LuwuNominalKind kind)
 {
-    if (std::string_view(kind) == "object")
+    if (isMadeByClass(kind))
         return "Cannot iterate over " + describeLuwuNominalValue(iteratorTy) + ": its class doesn't define '__iter'";
 
     return "Cannot iterate over " + describeLuwuNominalValue(iteratorTy) + " itself; only objects can be iterated, when their class defines '__iter'";
@@ -2024,8 +2024,8 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
     {
         // Luwu Classes (rfcs/classes): upstream reports any other iteratee as "Cannot call a value of type X", which
         // for an object hides that its class just doesn't define `__iter`.
-        if (const char* kind = luwuNominalKind(iteratorTy))
-            reportError(GenericError{notIterableMessage(iteratorTy, kind)}, forInStatement->values.data[0]->location);
+        if (std::optional<LuwuNominalKind> kind = luwuNominalKindOf(iteratorTy))
+            reportError(GenericError{notIterableMessage(iteratorTy, *kind)}, forInStatement->values.data[0]->location);
         else
             reportError(CannotCallNonFunction{iteratorTy}, forInStatement->values.data[0]->location);
     }
@@ -5269,9 +5269,9 @@ void TypeChecker2::checkPrivatePropertyAccess(TypeId tableTy, const std::string&
             {
                 PrivatePropertyAccess error{tableTy, prop, found->isReadOnly(), cls->name};
                 // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a read-only member too
-                const char* kind = found->readTy ? luwuNominalKind(*found->readTy) : nullptr;
-                if (kind && (strcmp(kind, "class") == 0 || strcmp(kind, "trait") == 0))
-                    error.nestedKind = kind;
+                std::optional<LuwuNominalKind> kind = found->readTy ? luwuNominalKindOf(*found->readTy) : std::nullopt;
+                if (kind == LuwuNominalKind::Class || kind == LuwuNominalKind::Trait)
+                    error.nestedKind = luwuNominalKindName(*kind);
                 reportError(std::move(error), location);
             }
             return;
@@ -5290,8 +5290,8 @@ bool TypeChecker2::checkConstructorReadByName(TypeId tableTy, const std::string&
         return false;
 
     const ExternType* cls = get<ExternType>(follow(tableTy));
-    const bool isClassOrObject =
-        cls && (cls->root == builtinTypes->classType || cls->root == builtinTypes->objectType || cls->root == builtinTypes->traitType);
+    std::optional<LuwuNominalKind> kind = luwuNominalKindOf(tableTy);
+    const bool isClassOrObject = cls && kind && (isMadeByClass(*kind) || kind == LuwuNominalKind::Class || kind == LuwuNominalKind::Trait);
     if (!isClassOrObject)
         return false;
 
@@ -6773,8 +6773,7 @@ static std::optional<std::string> luwuNominalCheckHint(TypeId queriedTy)
     if (!declaration)
         return std::nullopt;
 
-    const char* declarationKind = luwuNominalKind(*declaration);
-    bool isTrait = declarationKind && std::string_view(declarationKind) == "trait";
+    bool isTrait = luwuNominalKindOf(*declaration) == LuwuNominalKind::Trait;
     return luwuNominalCheckSuggestion(etv->name, isTrait);
 }
 
@@ -6811,14 +6810,16 @@ void TypeChecker2::checkLuwuNominalTypeComparison(AstExprBinary* expr)
         return;
 
     TypeId queriedTy = lookupType(query->argument);
-    const char* kind = luwuNominalKind(queriedTy);
+    std::optional<LuwuNominalKind> nominalKind = luwuNominalKindOf(queriedTy);
+    const char* kind = nominalKind ? luwuNominalKindName(*nominalKind) : nullptr;
     std::string_view comparedName{compared->value.data, compared->value.size};
     if (!kind || comparedName == kind)
         return;
 
-    // Luwu builtin classes: `typeof` names an object of a builtin class after its class ("bundle", "vec"), not "object"
+    // Luwu builtin classes: `typeof` names an object or symbol of a builtin class after its class ("bundle", "vec",
+    // "some"), not "object" or "symbol"
     bool builtinClassTypeof =
-        query->function == "typeof" && std::string_view(kind) == "object" && isBuiltinClassTypeofName(std::string(comparedName));
+        query->function == "typeof" && isMadeByClass(*nominalKind) && isBuiltinClassTypeofName(std::string(comparedName));
     if (builtinClassTypeof)
         return;
 
@@ -9969,9 +9970,11 @@ bool TypeChecker2::checkIndexTypeFromType(
             else if (auto et = get<ExternType>(tableTy))
             {
                 // Luwu Classes (rfcs/classes): upstream calls a write to a missing property of an extern type
-                // "read-only", since an embedder's type can't grow new properties. For an object, class or trait
-                // that hides a misspelled field name, so report the field as not found.
-                bool reportAsUnknown = et->indexer || luwuNominalKind(tableTy);
+                // "read-only", since an embedder's type can't grow new properties. For an object, symbol, class or
+                // trait that hides a misspelled field name, so report the field as not found. A vector's members are
+                // read-only.
+                std::optional<LuwuNominalKind> kind = luwuNominalKindOf(tableTy);
+                bool reportAsUnknown = et->indexer || (kind && kind != LuwuNominalKind::Vector);
                 if (reportAsUnknown)
                     reportMissingProperty(UnknownProperty{tableTy, prop}, tableTy, prop, receiver, location);
                 else

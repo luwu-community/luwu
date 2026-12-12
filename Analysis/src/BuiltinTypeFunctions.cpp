@@ -25,6 +25,8 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauRemovePrimitiveTypeConstraintAndSubtypingUnifier)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 
 namespace Luau
 {
@@ -2515,10 +2517,11 @@ static TypeFunctionReductionResult<TypeId> getmetatableHelper(TypeId targetTy, c
 
     if (auto clazz = get<ExternType>(targetTy))
     {
-        // Luwu Classes (rfcs/classes): an object's, class's or trait's metatable is internal. `getmetatable` returns nil
-        // for all of them at runtime without looking at `__metatable`, so the type their `metatable` field records is
-        // not what the call gives.
-        if (luwuNominalKind(targetTy))
+        // Luwu Classes (rfcs/classes): an object's, symbol's, class's or trait's metatable is internal. `getmetatable`
+        // returns nil for all of them at runtime without looking at `__metatable`, so the type their `metatable` field
+        // records is not what the call gives.
+        std::optional<LuwuNominalKind> kind = luwuNominalKindOf(targetTy);
+        if (kind && kind != LuwuNominalKind::Vector)
             return {ctx->builtins->nilType, Reduction::MaybeOk, {}, {}};
 
         result = clazz->metatable;
@@ -2672,9 +2675,11 @@ static TypeFunctionReductionResult<TypeId> objectTypeHelper(TypeId targetTy, Not
     if (is<NeverType>(targetTy))
         return {ctx->builtins->neverType, Reduction::MaybeOk, {}, {}};
 
-    // `class` and `trait`, the tops of the value lattices, make objects of any class: `object`
-    if (targetTy == ctx->builtins->classType || targetTy == ctx->builtins->traitType || targetTy == ctx->builtins->objectType)
-        return {ctx->builtins->objectType, Reduction::MaybeOk, {}, {}};
+    // `class` and `trait`, the tops of the value lattices, make values of any class: `object`, or a symbol
+    if (targetTy == ctx->builtins->classType || targetTy == ctx->builtins->traitType)
+        return {anyMadeByClassType(ctx->builtins, ctx->arena), Reduction::MaybeOk, {}, {}};
+    if (targetTy == ctx->builtins->objectType || targetTy == ctx->builtins->symbolType)
+        return {targetTy, Reduction::MaybeOk, {}, {}};
 
     if (std::optional<TypeId> objectType = objectTypeOfClassValue(ctx->builtins, targetTy))
         return {*objectType, Reduction::MaybeOk, {}, {}};
@@ -2835,6 +2840,141 @@ TypeFunctionReductionResult<TypeId> classTypeFunction(
     }
 
     return classValueHelper(typeParams.at(0), ctx);
+}
+
+// Luwu Symbols (rfcs/symbols.md): the type of `types.<name>`, or `symbol` when the `types` library isn't declared
+static TypeId typesLibraryMember(NotNull<TypeFunctionContext> ctx, const char* name)
+{
+    std::optional<Binding> types = ctx->scope->linearSearchForBinding("types");
+    const TableType* library = types ? get<TableType>(follow(types->typeId)) : nullptr;
+    auto member = library ? library->props.find(name) : TableType::Props::const_iterator{};
+    if (!library || member == library->props.end() || !member->second.readTy)
+        return ctx->builtins->symbolType;
+
+    return *member->second.readTy;
+}
+
+// The name of `types.<name>` that describes the primitive `ty` at runtime, or nullptr when `ty` isn't one
+static const char* primitiveTypeValueName(NotNull<BuiltinTypes> builtinTypes, TypeId ty)
+{
+    if (ty == builtinTypes->vectorType)
+        return "vector";
+
+    const PrimitiveType* primitive = get<PrimitiveType>(ty);
+    if (!primitive)
+        return nullptr;
+
+    switch (primitive->type)
+    {
+    case PrimitiveType::Number:
+        return "number";
+    case PrimitiveType::Integer:
+        return "integer";
+    case PrimitiveType::String:
+        return "string";
+    case PrimitiveType::Boolean:
+        return "boolean";
+    case PrimitiveType::Buffer:
+        return "buffer";
+    case PrimitiveType::Thread:
+        return "thread";
+    case PrimitiveType::Function:
+        return "function";
+    // Luwu try expressions: an empty option, which a container of options holds as `types.option`
+    case PrimitiveType::NoneType:
+        return "option";
+    default:
+        return nullptr;
+    }
+}
+
+// Luwu try expressions: "option" or "result" when `ty` is an object or symbol of the builtin `Some`, `Ok` or `Err`
+static const char* builtinEnumTypeValueName(TypeId ty)
+{
+    const ExternType* etv = get<ExternType>(ty);
+    if (!etv || !isMadeByClass(ty) || etv->definitionModuleName != "@luau")
+        return nullptr;
+
+    if (etv->name == "Some")
+        return "option";
+    if (etv->name == "Ok" || etv->name == "Err")
+        return "result";
+    return nullptr;
+}
+
+// One option of `typevalue<T>`'s argument, or nullopt when it says nothing about the container
+static std::optional<TypeId> typeValueOf(NotNull<TypeFunctionContext> ctx, TypeId ty)
+{
+    if (const char* name = primitiveTypeValueName(ctx->builtins, ty))
+        return typesLibraryMember(ctx, name);
+    if (const char* name = builtinEnumTypeValueName(ty))
+        return typesLibraryMember(ctx, name);
+
+    // Luwu Traits (rfcs/classes/traits.md): a container given a trait as its type holds the trait, and one typed by the
+    // trait without it holds the class of its first value
+    const ExternType* etv = get<ExternType>(ty);
+    if (etv && etv->traitInfo)
+    {
+        std::optional<TypeId> trait = declaringValueOf(ty);
+        std::optional<TypeId> implementor = classValueOfObjectType(ctx->builtins, ty);
+        if (trait && implementor)
+            return ctx->arena->addType(UnionType{{*trait, *implementor}});
+        return trait ? trait : implementor;
+    }
+
+    if (isMadeByClass(ty))
+        return classValueOfObjectType(ctx->builtins, ty);
+
+    return std::nullopt;
+}
+
+// `class | trait | symbol`: any value a container can hold in `v.type`
+static TypeId anyTypeValue(NotNull<TypeFunctionContext> ctx)
+{
+    std::vector<TypeId> options{ctx->builtins->classType};
+    if (FFlag::LuwuTraits)
+        options.push_back(ctx->builtins->traitType);
+    options.push_back(ctx->builtins->symbolType);
+    return ctx->arena->addType(UnionType{std::move(options)});
+}
+
+TypeFunctionReductionResult<TypeId> typevalueTypeFunction(
+    TypeId instance,
+    const std::vector<TypeId>& typeParams,
+    const std::vector<TypePackId>& packParams,
+    NotNull<TypeFunctionContext> ctx
+)
+{
+    if (typeParams.size() != 1 || !packParams.empty())
+    {
+        ctx->ice->ice("typevalue type function: encountered a type function instance without the required argument structure");
+        LUAU_ASSERT(false);
+    }
+
+    TypeId targetTy = follow(typeParams.at(0));
+    if (isPending(targetTy, ctx->solver))
+        return {std::nullopt, Reduction::MaybeOk, {targetTy}, {}};
+
+    if (is<NeverType>(targetTy))
+        return {ctx->builtins->neverType, Reduction::MaybeOk, {}, {}};
+
+    // A container holds one kind of value, or options or results of either variant: every option has to agree
+    std::vector<TypeId> elements;
+    if (const UnionType* union_ = get<UnionType>(targetTy))
+        elements.assign(begin(union_), end(union_));
+    else
+        elements.push_back(targetTy);
+
+    std::optional<TypeId> agreed;
+    for (TypeId element : elements)
+    {
+        std::optional<TypeId> value = typeValueOf(ctx, follow(element));
+        if (!value || (agreed && follow(*agreed) != follow(*value)))
+            return {anyTypeValue(ctx), Reduction::MaybeOk, {}, {}};
+        agreed = value;
+    }
+
+    return {agreed ? *agreed : anyTypeValue(ctx), Reduction::MaybeOk, {}, {}};
 }
 
 TypeFunctionReductionResult<TypeId> weakoptionalTypeFunc(
@@ -3237,6 +3377,7 @@ BuiltinTypeFunctions::BuiltinTypeFunctions()
     , objectFunc{"object", objectTypeFunction}
     , integerFunc{"integer", integerTypeFunction}
     , classFunc{"class", classTypeFunction}
+    , typevalueFunc{"typevalue", typevalueTypeFunction}
     , weakoptionalFunc{"weakoptional", weakoptionalTypeFunc}
     , unlessneverFunc{"unlessnever", unlessneverTypeFunction}
     , raisesFunc{"raises", raisesTypeFunction}
@@ -3304,6 +3445,8 @@ void BuiltinTypeFunctions::addToScope(NotNull<TypeArena> arena, NotNull<Scope> s
 
     if (FFlag::DebugLuwuTryExpressions)
         scope->exportedTypeBindings[raisesFunc.name] = mkUnaryTypeFunction(&raisesFunc);
+    if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols)
+        scope->exportedTypeBindings[typevalueFunc.name] = mkUnaryTypeFunction(&typevalueFunc);
 }
 
 } // namespace Luau
