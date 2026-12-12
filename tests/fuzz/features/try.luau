@@ -102,6 +102,44 @@ local function try_pair(gen: Gen, depth: number): Expr
     end)
 end
 
+--[=[
+    A result kept in a local, which the compiler keeps in registers when the local is only read through `ok`, `err` and
+    `expect`. `ok` and `err` give `none` for the other variant. The closure keeps `return` in the tried code from
+    leaving it.
+]=]
+local function kept(gen: Gen, depth: number): Expr
+    local code: string
+    local attempt: Attempt
+    local add: Expr
+    local fallback: Expr
+    core.in_function(gen, function()
+        gen.returnable = false
+        code, attempt = tried(gen, depth)
+        add = gen:expr(depth + 1)
+        fallback = gen:expr(depth + 1)
+    end)
+    const r = gen:fresh("tr")
+    const v = gen:fresh("tv")
+    const forms = {
+        `local {v} = {r}:ok()\n    if {v} ~= none then\n        return ({v} + {add.code}) % 9973\n    end\n    return {fallback.code}`,
+        `return if {r}:err() ~= none then {fallback.code} else ({r}:expect("kept") + {add.code}) % 9973`,
+    }
+    const form = gen.rng:pick(forms)
+    const lines = {
+        "(function()",
+        `    local {r} = try fztry_id({core.indent(code, 1)})`,
+        `    {core.indent(form, 0)}`,
+        "end)()",
+    }
+    return core.expr_of(table.concat(lines, "\n"), function(env)
+        const value = attempt(env)
+        if value == nil then
+            return fallback.eval(env)
+        end
+        return (value + add.eval(env)) % 9973
+    end)
+end
+
 return {
     name = "try",
     luwu = true,
@@ -110,5 +148,6 @@ return {
     expressions = {
         try_or,
         try_pair,
+        kept,
     },
 }
