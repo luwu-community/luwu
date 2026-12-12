@@ -701,9 +701,10 @@ void AssemblyBuilderA64::tbnz(RegisterA64 src, uint8_t bit, Label& label)
     placeBTR("tbnz", label, 0b011011'1, src, bit);
 }
 
-void AssemblyBuilderA64::adr(RegisterA64 dst, const void* ptr, size_t size)
+// Luwu: from upstream's LuauCodegenA64AlignTValue (0.750), the data is aligned for the type the code reads it as
+void AssemblyBuilderA64::adr(RegisterA64 dst, const void* ptr, size_t size, size_t align)
 {
-    size_t pos = allocateData(size, 4);
+    size_t pos = allocateData(size, align);
     uint32_t location = getCodeSize();
 
     memcpy(&data[pos], ptr, size);
