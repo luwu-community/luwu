@@ -75,6 +75,11 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuIntegers)
 // bytecode (version 200) with OKTEST.
 LUAU_FASTFLAGVARIABLE(DebugLuwuOkOperators)
 
+// Luwu Symbols (rfcs/symbols.md): `symbol Name(field: T)` and `symbol class Name`, values that compare by declaration and
+// payload and live in the TValue. A Debug flag while it's in progress. The parser gates the syntax, and while it is on
+// the compiler emits WIP bytecode (version 200), whose constants include symbol declarations. Needs LuwuClasses.
+LUAU_FASTFLAGVARIABLE(DebugLuwuSymbols)
+
 // Luwu bundles: the `bundle` library, its classes, and the compiler's fastcalls and unfolding for it. A prototype whose
 // API can still change. Needs LuwuClasses.
 LUAU_FASTFLAGVARIABLE(DebugLuwuBundles)
