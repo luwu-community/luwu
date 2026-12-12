@@ -9,7 +9,12 @@ seal tests/fuzz/run.luau --features do_expressions,match --seed 4000 --count 50
 seal tests/fuzz/run.luau --list
 ```
 
-Use an assert-enabled build (`build-assert`): many bugs only show as a failed `LUAU_ASSERT`. The options are listed at
+Use an assert-enabled build (`build-assert`): many bugs only show as a failed `LUAU_ASSERT`.
+Run with `--seal` whenever a change can reach code seal or mluau runs. seal turns on a fast flag preset and flags that no
+feature generator asks for, proper tail calls among them, and `--seal` gives every program the same ones (it reads them
+from seal's `src/main.rs` and needs a CLI with `--fflag-preset`). Without it, a bug that only two features together show
+can pass every run: in V138, a `do` expression's `return` inside a tail call's arguments dropped the function's last
+`RETURN`, and only proper tail calls compiled the call as `TAILCALL`. The options are listed at
 the top of `run.luau`. Failing programs and their reductions go to `fuzz_failures/` (`--out` changes it).
 
 ## What a program checks

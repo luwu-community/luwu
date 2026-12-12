@@ -2044,6 +2044,33 @@ TEST_CASE_FIXTURE(ClassesFixture, "misspelled_field_is_one_typo")
     CHECK_EQ(toString(result.errors[0]), "Did you mean 'self.level' instead of 'self.levle'?");
 }
 
+// Luwu Generic Nominals (rfcs/generics-on-extern-types.md): a declared generic class's member typed by a type function
+// of the class's generics (`keyof<T>`) is reduced in each instantiation, which builds the member on its first read
+TEST_CASE_FIXTURE(BuiltinsFixture, "declared_generic_class_member_typed_by_a_type_function_of_its_generics")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    LoadDefinitionFileResult loaded = loadDefinition(R"(
+        class type Keyed<T>(public const inner: T)
+            public const chosen: keyof<T>?
+        end
+        declare function makekeyed<T>(inner: T): Keyed<T>
+    )");
+    REQUIRE(loaded.success);
+
+    CheckResult result = check(R"(
+        local keyed = makekeyed({ name = "Nanuk", lives = 9 })
+        local key = keyed.chosen
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("(\"lives\" | \"name\")?", toString(requireType("key")));
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "generic_class_instantiated_from_inside_its_own_body")
 {
     ScopedFastFlag sffs[] = {
@@ -3074,6 +3101,38 @@ const .(n, a, extra) = Cat("Taz", 12)
     CHECK_EQ(result.errors[2].location.begin.line, 14);
     CHECK_EQ(get<PositionalDestructuring>(result.errors[2])->position, 2);
     CHECK_EQ(get<PositionalDestructuring>(result.errors[2])->parameters->size(), 2);
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): reading a position of `unknown`, or of a union where some options have
+// positions, suggests narrowing the value instead of indexing it
+TEST_CASE_FIXTURE(ClassesFixture, "positional_read_of_unknown_suggests_narrowing")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+    CheckResult result = check(R"(
+class Cat(name: string, age: number) end
+local holder: { value: unknown } = { value = Cat("Taz", 12) }
+local first = holder.value.1
+local function pick(c: Cat | string)
+    return c.1
+end
+local list = { 1, 2 }
+local item = list.1
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    const PositionalDestructuring* unknownRead = get<PositionalDestructuring>(result.errors[0]);
+    REQUIRE(unknownRead);
+    CHECK(unknownRead->needsNarrowing);
+    CHECK_EQ(unknownRead->valueName, "holder.value");
+
+    const PositionalDestructuring* unionRead = get<PositionalDestructuring>(result.errors[1]);
+    REQUIRE(unionRead);
+    CHECK(unionRead->needsNarrowing);
+    CHECK_EQ(unionRead->className, "string");
+
+    const PositionalDestructuring* tableRead = get<PositionalDestructuring>(result.errors[2]);
+    REQUIRE(tableRead);
+    CHECK_FALSE(tableRead->needsNarrowing);
 }
 
 TEST_CASE_FIXTURE(ClassesFixture, "positional_destructuring_respects_private_fields")
@@ -8439,6 +8498,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_at_gives_the_element_and_get_an_
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     CheckResult result = check(R"(
@@ -8591,7 +8651,6 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_number_methods_and_element_typed
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
-        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     CheckResult result = check(R"(
@@ -9115,6 +9174,36 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_hold_every_variant_of_a_builtin_
     CHECK_EQ(result.errors[0].location.begin.line, 9);
     CHECK(toString(result.errors[0]).find("can only accept results") != std::string::npos);
     CHECK(toString(result.errors[0]).find("but you passed an option") != std::string::npos);
+}
+
+// Luwu try expressions: with the result library, `v.type` is an option, `none` until the first value and then
+// `Some(type)`, so `v.type.value` and `v.type:get()` read the element type
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_an_option")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        local list = collections.Vec(Some(1), none, Some(3))
+        local queue = collections.VecDeque<<string>>()
+        local listtype = list.type
+        local queuetype = queue.type
+        local element = if list.type ~= none then list.type.value else nil
+        local got = queue.type:get()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("listtype")), "Some<unknown> | none");
+    CHECK_EQ(toString(requireType("queuetype")), "Some<unknown> | none");
 }
 
 // Luwu try expressions: options and results are global classes, and an empty option is `none`, which gets `get` and
@@ -11080,6 +11169,38 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_nest_in_class_bodies")
     CHECK_EQ(result.errors[0].location.begin.line, 9);
 }
 
+// Luwu Symbols (rfcs/symbols.md): a symbol's field is `.0` and an object's positions start at `.1`, so each written the
+// other way is an error. A positional pattern's first element reads either.
+TEST_CASE_FIXTURE(ClassesFixture, "symbol_and_object_positions_are_reported_the_other_way_round")
+{
+    ScopedFastFlag flags[] = {{FFlag::DebugLuwuSymbols, true}, {FFlag::LuwuDestructuring, true}};
+
+    CheckResult result = check(R"(
+        symbol Wins(count: number) end
+        class Pair(public first: number, public second: number) end
+
+        local w = Wins(4)
+        local field = w.0
+        local first = w.1
+        local p = Pair(1, 2)
+        local left = p.1
+        local zero = p.0
+        const .(count) = w
+        print(field, first, left, zero, count)
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    const PositionalDestructuring* onSymbol = get<PositionalDestructuring>(result.errors[0]);
+    REQUIRE(onSymbol);
+    CHECK(onSymbol->positionOnSymbol);
+    CHECK_EQ(result.errors[0].location.begin.line, 6);
+
+    const PositionalDestructuring* onObject = get<PositionalDestructuring>(result.errors[1]);
+    REQUIRE(onObject);
+    CHECK(onObject->zeroOnObject);
+    CHECK_EQ(result.errors[1].location.begin.line, 9);
+}
+
 TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_not_callable")
 {
     ScopedFastFlag symbols{FFlag::DebugLuwuSymbols, true};
@@ -11106,6 +11227,148 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_are_constant_and_field_less_ones_are_
     CHECK_EQ(result.errors[1].location.begin.line, 9);
     CHECK(get<ConstPropertyAssignment>(result.errors[2]));
     CHECK_EQ(result.errors[2].location.begin.line, 11);
+}
+
+// Luwu Symbols (rfcs/symbols.md): every symbol has the type `symbol`, and `typeof` tells symbols and objects apart
+TEST_CASE_FIXTURE(ClassesFixture, "symbols_have_the_symbol_type")
+{
+    ScopedFastFlag symbols{FFlag::DebugLuwuSymbols, true};
+
+    CheckResult result = check(R"(
+        symbol Continue
+        symbol Wins(count: number) end
+        class Cat(public name: string) end
+
+        local function describe(value: symbol): string
+            return tostring(value)
+        end
+        describe(Continue)
+        describe(Wins(4))
+        describe(Cat("Nanuk"))
+
+        local function split(value: Wins | Cat | string)
+            if typeof(value) == "symbol" then
+                local symbolic = value
+            elseif typeof(value) == "object" then
+                local cat = value
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 10);
+    CHECK_EQ("Wins", toString(requireTypeAtPosition({14, 34})));
+    CHECK_EQ("Cat", toString(requireTypeAtPosition({16, 29})));
+
+    const char* before = "symbol Wins(count: number) end\n";
+    checkTypewriting(*this, before, "local value: symbol = Wins(4)\nprint(value)", "\nlocal unrelated = 1\nprint(unrelated)\n");
+}
+
+// Luwu Symbols (rfcs/symbols.md): symbols and objects are both made by classes, so a symbol class implements traits, and
+// `class.isinstance` and `class.of` narrow symbols as they do objects
+TEST_CASE_FIXTURE(ClassesFixture, "symbols_get_what_classes_give_objects")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuSymbols, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Scored
+            expect function score(self): number
+        end
+        symbol Wins(count: number) implements Scored
+            function score(self): number
+                return self.count
+            end
+        end
+        class Cat(public name: string) end
+
+        local function total(value: Scored): number
+            return value:score()
+        end
+        local points = total(Wins(3))
+
+        local function pick(value: Wins | Cat)
+            if class.isinstance(value, Wins) then
+                local wins = value
+            end
+        end
+        local made = class.of(Wins(1))
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("number", toString(requireType("points")));
+    CHECK_EQ("Wins", toString(requireTypeAtPosition({18, 29})));
+}
+
+// Luwu Symbols (rfcs/symbols.md): a container's `type` is an option of what describes its elements at runtime: the class
+// that makes them, a `types` value, or `class | trait | symbol` when the element type isn't known
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_typed_from_the_elements")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Cat(public name: string) end
+        local cats = collections.Vec(Cat("Nanuk"))
+        local cattype = cats.type
+        local numbers = collections.Vec(1, 2)
+        local numbertype = numbers.type
+        local options = collections.Vec(Some(1), none)
+        local optiontype = options.type
+        local pushed = collections.VecDeque()
+        pushed:pushback("a")
+        local pushedtype = pushed.type
+        local function unknownElements<T>(items: collections.Vec<T>)
+            return items.type
+        end
+        local made = if cats.type ~= none then cats.type.value("Taz") else nil
+        local anything = collections.Vec<<unknown>>()
+        local anythingtype = anything.type
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("cattype")), "Some<Cat> | none");
+    CHECK_EQ(toString(requireType("numbertype")), "Some<PrimitiveType> | none");
+    CHECK_EQ(toString(requireType("optiontype")), "Some<PrimitiveType> | none");
+    CHECK_EQ(toString(requireType("pushedtype")), "Some<PrimitiveType> | none");
+    CHECK_EQ(toString(requireType("made")), "Cat?");
+    CHECK_EQ(toString(requireType("anythingtype")), "Some<class | symbol | trait> | none");
+}
+
+// Luwu Symbols (rfcs/symbols.md): `Some` and `Ok` values are symbols, and `Err` values are objects
+TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_symbols")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        local some: symbol = Some(1)
+        local ok: symbol = Ok("yes")
+        local err: symbol = Err("no")
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
 }
 
 // Calls that should take their type arguments from the expected type and don't yet. `may_fail` keeps CI green until the

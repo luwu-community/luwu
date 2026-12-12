@@ -818,6 +818,14 @@ struct PositionalDestructuring
     bool inPattern = false;
     // Luwu bundles: the number of values of the bundle read past its end, whose type `className` is
     std::optional<size_t> bundleSize;
+    // `className` is `unknown` or one option of a union with positions: the value needs narrowing, not indexing
+    bool needsNarrowing = false;
+    // The value read from as written (`v.type`), empty when it isn't a read path
+    std::string valueName;
+    // Luwu Symbols (rfcs/symbols.md): `x.0` on an object, whose positions start at `.1`
+    bool zeroOnObject = false;
+    // Luwu Symbols (rfcs/symbols.md): `x.1` or a later position on a symbol, whose one field is `.0`
+    bool positionOnSymbol = false;
 
     bool operator==(const PositionalDestructuring& rhs) const;
 };

@@ -231,9 +231,11 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
         if (!info->field)
             luaG_runerror(L, "Symbol '%s' has no positions: it has no field", getstr(info->name));
 
-        luaG_runerror(L, "Symbol '%s' has no position %d; read its field with '.0' or '.1'", getstr(info->name), position + 1);
+        luaG_runerror(L, "Symbols only have position '.0'; did you mean '.0' instead?");
     }
 
+    if (position == LBC_POSITION_ZERO && ttisobject(t))
+        luaG_runerror(L, "Attempt to access a symbol-only field on an object; did you mean position '.1' instead?");
     if (position == LBC_POSITION_ZERO)
         luaG_runerror(L, "Can't read '.0' of a %s; only a symbol has a '.0'", luaT_objtypename(L, t));
 

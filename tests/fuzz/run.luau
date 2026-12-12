@@ -13,6 +13,10 @@
         --no-reduce          report failures without reducing them
         --keep               keep the programs that pass too
         --list               list the feature generators and exit
+        --preset <name>      run every program with this fast flag preset on (fixes, recommended, new, workinprogress)
+        --fflags <a,b>       turn these fast flags on for every program
+        --seal               run with the preset and flags seal turns on, read from seal's src/main.rs. Use it whenever
+                             a change could reach code seal or mluau runs: they turn on flags no generator asks for.
 ]=]
 
 const fs = require("@std/fs")
@@ -38,12 +42,44 @@ type Options = {
     reduce: boolean,
     keep: boolean,
     list: boolean,
+    preset: string?,
+    fflags: { string },
 }
 
 local function fail(message: string): never
     print(message)
     process.exit(2)
     error(message)
+end
+
+--- The checkouts seal is built from on the user's two machines
+const SEAL_CHECKOUTS = {
+    `{env.vars.get("HOME") or ""}/Repositories/seal`,
+    `{env.vars.get("HOME") or ""}/Repositories/seal-classes`,
+}
+
+--- The preset and flags seal's `src/main.rs` turns on at startup
+local function read_seal_flags(): runner.Embedder
+    local source: string? = nil
+    for _, checkout in SEAL_CHECKOUTS do
+        const main = `{checkout}/src/main.rs`
+        if fs.path.exists(main) then
+            source = fs.readfile(main)
+            break
+        end
+    end
+    const text = source or fail("--seal needs a seal checkout at ~/Repositories/seal or ~/Repositories/seal-classes")
+
+    const preset = string.match(text, 'set_fflag_preset%("([%w_]+)"%)')
+    const list = string.match(text, "set_fflags%(%[(.-)%]%)") or fail("couldn't find set_fflags([...]) in seal's main.rs")
+    const fflags = {}
+    for name in string.gmatch(list, '"([%w_]+)"') do
+        table.insert(fflags, name)
+    end
+    return {
+        preset = preset,
+        fflags = fflags,
+    }
 end
 
 local function parse_options(): Options
@@ -57,6 +93,8 @@ local function parse_options(): Options
         reduce = true,
         keep = false,
         list = false,
+        preset = nil,
+        fflags = {},
     }
 
     const args = env.args
@@ -76,6 +114,14 @@ local function parse_options(): Options
             options.keep = true
             i += 1
             continue
+        elseif flag == "--seal" then
+            const seal_flags = read_seal_flags()
+            options.preset = seal_flags.preset
+            for _, name in seal_flags.fflags do
+                table.insert(options.fflags, name)
+            end
+            i += 1
+            continue
         end
 
         if value == nil then
@@ -93,6 +139,12 @@ local function parse_options(): Options
             options.features = string.split(value, ",")
         elseif flag == "--out" then
             options.out = value
+        elseif flag == "--preset" then
+            options.preset = value
+        elseif flag == "--fflags" then
+            for _, name in string.split(value, ",") do
+                table.insert(options.fflags, name)
+            end
         else
             fail(`unknown option {flag}`)
         end
@@ -184,6 +236,10 @@ end
 
 local function main()
     const options = parse_options()
+    runner.configure({
+        preset = options.preset,
+        fflags = options.fflags,
+    })
     const available = discover_features()
 
     if options.list then

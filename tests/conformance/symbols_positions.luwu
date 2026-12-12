@@ -41,14 +41,21 @@ end))
 assert(not pcall(function()
     return Continue.0
 end))
-assert(not pcall(function()
+const _, past_field = pcall(function()
     return w.2
-end))
+end)
+assert(string.find(tostring(past_field), "Symbols only have position '.0'", 1, true))
 
 -- `.0` on anything else raises
 assert(not pcall(function()
     local t: any = { 1 }
     return t.0
 end))
+class Pair(public first: number, public second: number) end
+const _, object_zero = pcall(function()
+    local p: any = Pair(1, 2)
+    return p.0
+end)
+assert(string.find(tostring(object_zero), "symbol-only field on an object", 1, true))
 
 return "OK"

@@ -38,6 +38,7 @@ LUAU_FASTFLAGVARIABLE(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
 LUAU_FASTFLAG(LuwuNonePrimitive)
@@ -2398,6 +2399,9 @@ private:
         if (FFlag::LuwuClasses && (name == "class" || name == "object"))
             return Kind_Primitive;
         if (FFlag::LuwuClasses && FFlag::LuwuTraits && name == "trait")
+            return Kind_Primitive;
+        // Luwu Symbols (rfcs/symbols.md): `type` and `typeof` answer "symbol" for a symbol
+        if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols && name == "symbol")
             return Kind_Primitive;
 
         // Luwu builtin classes: `typeof` names an object of one after what it is ("bundle", "vec"), as it does userdata
@@ -8050,8 +8054,7 @@ private:
 
                 std::optional<TypeId> fieldType = context->getType(calls.field);
                 const ExternType* object = fieldType ? get<ExternType>(follow(*fieldType)) : nullptr;
-                const char* kind = fieldType ? luwuNominalKind(*fieldType) : nullptr;
-                bool isObject = kind && std::string_view(kind) == "object";
+                bool isObject = fieldType && isMadeByClass(*fieldType);
                 bool isLocalClassObject = object && isObject && classes.count(object->name) > 0;
                 if (!isLocalClassObject)
                     continue;

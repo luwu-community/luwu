@@ -11,6 +11,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuUnicodeText)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferBatched)
@@ -1706,6 +1707,20 @@ std::string getCollectionsDefinitionSource()
         source.insert(at + library.size(), "    Text: class<Text>,\n");
         source.insert(at, kBuiltinDefinitionTextSrc);
     }
+
+    // Luwu try expressions: with the result library, `v.type` is `none` until the first value and then `Some(type)`
+    // (initstorage in lcollectionslib.cpp). Without it, `v.type` is nil until then. Luwu Symbols (rfcs/symbols.md):
+    // `typevalue<T>` is the type that describes T.
+    const char* described = FFlag::LuwuClasses && FFlag::DebugLuwuSymbols ? "typevalue<T>" : "unknown";
+    const std::string typeMember = "public const type: unknown";
+    std::string declared = "public const type: unknown";
+    if (resultLibraryEnabled())
+        declared = std::string("public const type: Option<") + described + ">";
+    else if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols)
+        declared = std::string("public const type: ") + described + "?";
+    for (size_t at = source.find(typeMember); at != std::string::npos; at = source.find(typeMember, at + declared.size()))
+        source.replace(at, typeMember.size(), declared);
+
     return source;
 }
 

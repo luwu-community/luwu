@@ -111,15 +111,15 @@ static const std::unordered_set<std::string> kUnreachableTypeFunctions{"refine",
 // hierarchy root rather than telling someone that `Dog` is an external type.
 static const char* externTypeNoun(TypeId t)
 {
-    const char* kind = get<ExternType>(t) ? luwuNominalKind(t) : nullptr;
-    return kind ? kind : "external type";
+    std::optional<LuwuNominalKind> kind = get<ExternType>(t) ? luwuNominalKindOf(t) : std::nullopt;
+    return kind ? luwuNominalKindName(*kind) : "external type";
 }
 
-// Luwu Classes (rfcs/classes): objects, classes and traits have members (fields and functions). Tables and embedder
-// types have keys.
+// Luwu Classes (rfcs/classes): objects, symbols, classes, traits and vectors have members (fields and functions).
+// Tables and embedder types have keys.
 static const char* memberNoun(TypeId t)
 {
-    return luwuNominalKind(t) ? "Member" : "Key";
+    return luwuNominalKindOf(t) ? "Member" : "Key";
 }
 
 // Luwu: the libraries every Luau runtime has. Their tables are named `typeof(debug)` and so on, which is what
@@ -388,7 +388,7 @@ static std::optional<std::string> tableOrStringNoun(TypeId wanted)
 // parameter as a table shape (`next` wants `{+ [K]: V +}`). Say what the value is instead of comparing it to that shape.
 static std::optional<std::string> luwuNominalWhereTableExpected(TypeId given, TypeId wanted)
 {
-    const char* kind = luwuNominalKind(given);
+    std::optional<LuwuNominalKind> kind = luwuNominalKindOf(given);
     if (!kind)
         return std::nullopt;
 
@@ -396,11 +396,25 @@ static std::optional<std::string> luwuNominalWhereTableExpected(TypeId given, Ty
     if (!wantedNoun)
         return std::nullopt;
 
-    std::string_view plural = "objects";
-    if (std::string_view(kind) == "class")
+    std::string_view plural;
+    switch (*kind)
+    {
+    case LuwuNominalKind::Object:
+        plural = "objects";
+        break;
+    case LuwuNominalKind::Symbol:
+        plural = "symbols";
+        break;
+    case LuwuNominalKind::Class:
         plural = "classes";
-    else if (std::string_view(kind) == "trait")
+        break;
+    case LuwuNominalKind::Trait:
         plural = "traits";
+        break;
+    case LuwuNominalKind::Vector:
+        plural = "vectors";
+        break;
+    }
 
     return "Expected this to be " + *wantedNoun + ", but got " + describeLuwuNominalValue(given) + "; " + std::string(plural) + " are not tables";
 }
@@ -443,17 +457,15 @@ static std::optional<ObjectAgainstDeclaration> classifyObjectAgainstDeclaration(
             continue;
         }
 
-        const char* kind = luwuNominalKind(option);
         const ExternType* etv = get<ExternType>(option);
-        if (!etv || !kind || std::string_view(kind) != "object")
+        if (!etv || !isMadeByClass(option))
             return std::nullopt;
 
         ++objectCount;
 
         // the `object` root itself has no relation
         std::optional<TypeId> declaration = declaringValueOf(option);
-        const char* declarationKind = declaration ? luwuNominalKind(*declaration) : nullptr;
-        bool typedByTrait = declarationKind && std::string_view(declarationKind) == "trait";
+        bool typedByTrait = declaration && luwuNominalKindOf(*declaration) == LuwuNominalKind::Trait;
 
         // isSubclass also answers whether the object's class implements a trait, through `needs` too
         if (declarationObject && isSubclass(etv, declarationObject))
@@ -496,8 +508,7 @@ static std::optional<std::string> classComparisonHelp(const CannotCompareUnrelat
     if (!declarationEtv || !relation)
         return std::nullopt;
 
-    const char* kind = luwuNominalKind(declarationValue);
-    bool isTrait = kind && std::string_view(kind) == "trait";
+    bool isTrait = luwuNominalKindOf(declarationValue) == LuwuNominalKind::Trait;
     const std::string& name = declarationEtv->name;
     std::string display = nominalDisplayName(declarationValue).value_or(name);
 
@@ -2197,8 +2208,17 @@ struct ErrorConverter
 
     std::string operator()(const PositionalDestructuring& e) const
     {
+        if (e.zeroOnObject)
+            return "Attempt to access a symbol-only field on an object; did you mean position '.1' instead?";
+        if (e.positionOnSymbol)
+            return "Symbols only have position '.0'; did you mean '.0' instead?";
         if (e.bundleSize)
             return "'" + e.className + "' has no position " + std::to_string(e.position + 1) + "; it holds " + MismatchWording::countValues(*e.bundleSize);
+        if (e.notObject && e.needsNarrowing)
+        {
+            std::string value = e.valueName.empty() ? "the value" : "'" + e.valueName + "'";
+            return "'" + e.className + "' has no positions; narrow " + value + " into something that has positions first";
+        }
         if (e.notObject && e.inPattern)
             return "'" + e.className + "' has no positions; destructure it by index with '.[...]' instead";
         if (e.notObject)
@@ -2734,7 +2754,8 @@ bool ConstructorReadByName::operator==(const ConstructorReadByName& rhs) const
 bool PositionalDestructuring::operator==(const PositionalDestructuring& rhs) const
 {
     return className == rhs.className && position == rhs.position && parameters == rhs.parameters && notObject == rhs.notObject &&
-           inPattern == rhs.inPattern && bundleSize == rhs.bundleSize;
+           inPattern == rhs.inPattern && needsNarrowing == rhs.needsNarrowing && valueName == rhs.valueName && bundleSize == rhs.bundleSize &&
+           zeroOnObject == rhs.zeroOnObject && positionOnSymbol == rhs.positionOnSymbol;
 }
 
 bool PrivateConstructorAccess::operator==(const PrivateConstructorAccess& rhs) const
