@@ -112,10 +112,14 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
         // While ADJUST_STACK_TO_REG would semantically define the result range, we need to define it immediately
         invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), function.intOp(OP_G(inst)));
         break;
+    case IrCmd::INVOKE_FAST_METHOD:
+        invalidateRestoreVmRegs(vmRegOp(OP_C(inst)), function.intOp(OP_E(inst)));
+        break;
     case IrCmd::DO_ARITH:
     case IrCmd::DO_LEN:
     case IrCmd::GET_TABLE:
     case IrCmd::GET_CACHED_IMPORT:
+    case IrCmd::COPY_STORAGE_ENTRY:
         invalidateRestoreOp(OP_A(inst), /*skipValueInvalidation*/ false);
         break;
     case IrCmd::CONCAT:
@@ -160,6 +164,10 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
     case IrCmd::FALLBACK_GETQUALIFIED:
         invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), 1);
         break;
+    case IrCmd::FALLBACK_TABLEBUNDLE:
+        if (function.intOp(OP_F(inst)) == 0)
+            invalidateRestoreVmRegs(vmRegOp(OP_B(inst)), 1);
+        break;
 
         // Make sure all VmReg referencing instructions are handled explicitly (only register reads here)
     case IrCmd::FALLBACK_NEWCLASSMEMBER:
@@ -169,6 +177,7 @@ void IrValueLocationTracking::beforeInstLowering(IrInst& inst)
     case IrCmd::LOAD_DOUBLE:
     case IrCmd::LOAD_INT64:
     case IrCmd::LOAD_INT:
+    case IrCmd::LOAD_EXTRA:
     case IrCmd::LOAD_FLOAT:
     case IrCmd::LOAD_TVALUE:
     case IrCmd::CMP_ANY:
