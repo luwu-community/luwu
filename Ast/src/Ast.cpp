@@ -3,7 +3,10 @@
 
 #include "Luau/Common.h"
 
+#include <cstring>
+
 LUAU_FASTFLAG(LuwuDefaultArguments)
+LUAU_FASTFLAG(LuwuTraits)
 
 namespace Luau
 {
@@ -75,6 +78,9 @@ void AstAttr::visit(AstVisitor* visitor)
     {
         for (AstExpr* arg : args)
             arg->visit(visitor);
+
+        if (refinedType)
+            refinedType->visit(visitor);
     }
 }
 
@@ -305,7 +311,12 @@ AstExprIndexName::AstExprIndexName(
 void AstExprIndexName::visit(AstVisitor* visitor)
 {
     if (visitor->visit(this))
+    {
         expr->visit(visitor);
+
+        if (qualifiedTrait)
+            qualifiedTrait->visit(visitor);
+    }
 }
 
 AstExprIndexExpr::AstExprIndexExpr(const Location& location, AstExpr* expr, AstExpr* index)
@@ -612,6 +623,18 @@ void AstExprInterpString::visit(AstVisitor* visitor)
         for (AstExpr* expr : expressions)
             expr->visit(visitor);
     }
+}
+
+AstExprSelfClass::AstExprSelfClass(const Location& location, AstExprCall* classOf)
+    : AstExpr(ClassIndex(), location)
+    , classOf(classOf)
+{
+}
+
+void AstExprSelfClass::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+        classOf->visit(visitor);
 }
 
 AstExprInstantiate::AstExprInstantiate(const Location& location, AstExpr* expr, AstArray<AstTypeOrPack> types)
@@ -1133,6 +1156,9 @@ void AstStatClass::visit(AstVisitor* visitor)
         for (AstGenericTypePack* genericPack : genericPacks)
             genericPack->visit(visitor);
 
+        if (extendsBase)
+            extendsBase->visit(visitor);
+
         if (primaryConstructor)
         {
             for (AstLocal* arg : primaryConstructor->args)
@@ -1150,6 +1176,28 @@ void AstStatClass::visit(AstVisitor* visitor)
             }
         }
 
+        auto visitTraitRefs = [&](const AstArray<AstClassTraitRef>& refs)
+        {
+            for (const AstClassTraitRef& ref : refs)
+            {
+                ref.trait->visit(visitor);
+
+                for (const AstTypeOrPack& param : ref.typeArguments)
+                {
+                    if (param.type)
+                        param.type->visit(visitor);
+                    else if (param.typePack)
+                        param.typePack->visit(visitor);
+                }
+
+                for (AstExpr* arg : ref.args)
+                    arg->visit(visitor);
+            }
+        };
+
+        visitTraitRefs(needs);
+        visitTraitRefs(implements);
+
         for (const auto& member : members)
         {
             Luau::visit(
@@ -1158,6 +1206,8 @@ void AstStatClass::visit(AstVisitor* visitor)
                     {
                         visitAttributes(prop.attributes, visitor);
 
+                        if (prop.qualifiedTrait)
+                            prop.qualifiedTrait->visit(visitor);
                         if (prop.ty)
                             prop.ty->visit(visitor);
                         if (prop.defaultValue)
@@ -1165,6 +1215,9 @@ void AstStatClass::visit(AstVisitor* visitor)
                     },
                     [&](const AstClassMethod& method)
                     {
+                        if (method.qualifiedTrait)
+                            method.qualifiedTrait->visit(visitor);
+
                         method.function->visit(visitor);
                     }
                 },
@@ -1185,6 +1238,245 @@ std::string toString(AstClassMemberVisibility visibility)
     default:
         return "unknown";
     }
+}
+
+const char* toString(AstClassMemberPlacement placement)
+{
+    switch (placement)
+    {
+    case AstClassMemberPlacement::Shared:
+        return "shared";
+    case AstClassMemberPlacement::Static:
+        return "static";
+    case AstClassMemberPlacement::TraitOnly:
+        return "own";
+    case AstClassMemberPlacement::Default:
+        break;
+    }
+
+    return nullptr;
+}
+
+const char* toString(AstClassInheritWord word)
+{
+    switch (word)
+    {
+    case AstClassInherit_Own:
+        return "own";
+    case AstClassInherit_Classes:
+        return "classes";
+    case AstClassInherit_Objects:
+        return "objects";
+    case AstClassInherit_Traits:
+        return "traits";
+    }
+
+    return nullptr;
+}
+
+ClassMemberNamePlacement toClassMemberNamePlacement(AstClassMemberPlacement placement)
+{
+    switch (placement)
+    {
+    case AstClassMemberPlacement::Static:
+        return ClassMemberNamePlacement::Static;
+    case AstClassMemberPlacement::TraitOnly:
+        return ClassMemberNamePlacement::TraitOnly;
+    case AstClassMemberPlacement::Shared:
+    case AstClassMemberPlacement::Default:
+        break;
+    }
+
+    return ClassMemberNamePlacement::Shared;
+}
+
+AstClassMemberPlacement classMemberPlacementIn(bool isTrait, AstClassMemberPlacement placement)
+{
+    if (!isTrait && placement == AstClassMemberPlacement::TraitOnly)
+        return AstClassMemberPlacement::Static;
+    return placement;
+}
+
+bool hasSelfParameter(const AstExprFunction& fn)
+{
+    return fn.args.size > 0 && fn.args.data[0]->name == "self";
+}
+
+bool hasClassParameter(const AstExprFunction& fn)
+{
+    return fn.args.size > 0 && fn.args.data[0]->name == "Self";
+}
+
+AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
+{
+    if (method.placement != AstClassMemberPlacement::Default)
+        return method.placement;
+
+    // with the placement modifiers off, objects read every function of a class
+    if (!FFlag::LuwuTraits)
+        return AstClassMemberPlacement::Shared;
+
+    if (const ClassMemberName* special = findClassMemberName(method.functionName.value))
+    {
+        // the class value's own metamethod takes the class as `Self`
+        if (special->onValues && hasClassParameter(*method.function))
+            return AstClassMemberPlacement::Static;
+
+        switch (special->placement)
+        {
+        case ClassMemberNamePlacement::Static:
+            return AstClassMemberPlacement::Static;
+        case ClassMemberNamePlacement::TraitOnly:
+            return AstClassMemberPlacement::TraitOnly;
+        case ClassMemberNamePlacement::Shared:
+            return AstClassMemberPlacement::Shared;
+        }
+    }
+
+    return hasSelfParameter(*method.function) ? AstClassMemberPlacement::Shared : AstClassMemberPlacement::Static;
+}
+
+uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern, bool isField)
+{
+    if (pattern)
+        return pattern->bits;
+
+    const uint8_t onValue = AstClassInherit_Own | AstClassInherit_Classes;
+
+    switch (placement)
+    {
+    case AstClassMemberPlacement::Static:
+        return onValue;
+    case AstClassMemberPlacement::TraitOnly:
+        return AstClassInherit_Own;
+    case AstClassMemberPlacement::Shared:
+        return onValue | AstClassInherit_Objects;
+    case AstClassMemberPlacement::Default:
+        break;
+    }
+
+    return isField ? AstClassInherit_Objects : onValue | AstClassInherit_Objects;
+}
+
+uint8_t classPlacementBits(const AstClassProperty& prop)
+{
+    return classPlacementBits(prop.placement, prop.inheritPattern, /* isField */ true);
+}
+
+uint8_t classPlacementBits(const AstClassMethod& method)
+{
+    return classPlacementBits(effectivePlacement(method), method.inheritPattern, /* isField */ false);
+}
+
+bool isObjectField(const AstClassProperty& prop)
+{
+    uint8_t bits = classPlacementBits(prop);
+    bool perObject = (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
+    return perObject && !prop.scopedLocation && !prop.qualifiedTrait;
+}
+
+bool isClassOnlyPlacement(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern)
+{
+    // a written `Default` reads through objects whether the member is a field or a function
+    uint8_t bits = classPlacementBits(placement, pattern, /* isField */ false);
+    return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
+}
+
+bool isValueMetamethod(const AstClassMethod& method)
+{
+    const ClassMemberName* special = findClassMemberName(method.functionName.value);
+    if (!special || !special->onValues || method.qualifiedTrait || method.scopedLocation)
+        return false;
+
+    AstClassMemberPlacement placement = effectivePlacement(method);
+    return placement == AstClassMemberPlacement::Static || placement == AstClassMemberPlacement::TraitOnly;
+}
+
+// The name and location of the name of `member`
+static std::pair<const char*, Location> classMemberName(const AstClassMember& member)
+{
+    if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
+        return {prop->name.value, prop->nameLocation};
+
+    const AstClassMethod* method = member.get_if<AstClassMethod>();
+    return {method->functionName.value, method->nameLocation};
+}
+
+AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
+    : primaryConstructor(cls.primaryConstructor)
+{
+    hasConstructor = primaryConstructor != nullptr;
+
+    for (const AstClassMember& member : cls.members)
+    {
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        const AstClassMethod* method = member.get_if<AstClassMethod>();
+        bool expected = prop ? prop->expectLocation.has_value() : method->expectLocation.has_value();
+
+        if (method && method->functionName == "__init")
+        {
+            hasConstructor = true;
+            expectsInit |= expected;
+        }
+        else if (method && method->functionName == "__create" && !expected)
+            definesCreate = true;
+
+        bool qualified = prop ? prop->qualifiedTrait != nullptr : method->qualifiedTrait != nullptr;
+        if (qualified)
+            continue;
+
+        Entry& entry = entries[classMemberName(member).first];
+        if (!entry.member)
+            entry.member = &member;
+        if (!entry.provided && !expected)
+            entry.provided = &member;
+
+        if (prop)
+        {
+            entry.objectField |= isObjectField(*prop);
+            entry.fieldHasDefault |= prop->defaultValue != nullptr;
+        }
+    }
+
+    if (primaryConstructor)
+    {
+        for (size_t i = 0; i < primaryConstructor->args.size; ++i)
+        {
+            Entry& entry = entries[primaryConstructor->args.data[i]->name.value];
+            if (!entry.parameter)
+                entry.parameter = i;
+        }
+    }
+}
+
+const AstClassMemberIndex::Entry* AstClassMemberIndex::find(std::string_view name) const
+{
+    auto it = entries.find(name);
+    return it != entries.end() ? &it->second : nullptr;
+}
+
+std::optional<Location> AstClassMemberIndex::location(std::string_view name) const
+{
+    const Entry* entry = find(name);
+    if (entry && entry->member)
+        return classMemberName(*entry->member).second;
+
+    if (primaryConstructor && name == "__init")
+        return primaryConstructor->argLocation;
+
+    if (entry && entry->parameter)
+        return primaryConstructor->args.data[*entry->parameter]->location;
+
+    return std::nullopt;
+}
+
+std::optional<Location> AstClassMemberIndex::providedLocation(std::string_view name) const
+{
+    const Entry* entry = find(name);
+    if (entry && entry->provided)
+        return classMemberName(*entry->provided).second;
+
+    return std::nullopt;
 }
 
 template<>

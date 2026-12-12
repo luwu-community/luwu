@@ -178,11 +178,14 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
             shape.className = readVarInt(data, offset);
             uint32_t propertyCount = readVarInt(data, offset);
             uint32_t methodCount = readVarInt(data, offset);
+            uint32_t shapeFlags = readVarInt(data, offset);
+            shape.isTrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
+            shape.implementsTraits = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
 
             for (uint32_t j = 0; j < propertyCount; ++j)
             {
                 shape.propertyNames.push_back(readVarInt(data, offset));
-                shape.propertyFlags.push_back(uint8_t(readVarInt(data, offset)));
+                shape.propertyFlags.push_back(uint16_t(readVarInt(data, offset)));
                 shape.propertyDefaults.push_back(
                     (shape.propertyFlags.back() & LBC_CLASSMEMBER_CONSTDEFAULT) ? int32_t(readVarInt(data, offset)) : -1
                 );
@@ -191,7 +194,18 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
             for (uint32_t j = 0; j < methodCount; ++j)
             {
                 shape.methodNames.push_back(readVarInt(data, offset));
-                shape.methodFlags.push_back(uint8_t(readVarInt(data, offset)));
+                shape.methodFlags.push_back(uint16_t(readVarInt(data, offset)));
+            }
+
+            if (shapeFlags & LBC_CLASSSHAPE_EXPECTTARGETS)
+            {
+                uint32_t targetCount = readVarInt(data, offset);
+                for (uint32_t j = 0; j < targetCount; ++j)
+                {
+                    uint32_t member = readVarInt(data, offset);
+                    uint8_t target = read<uint8_t>(data, offset);
+                    shape.expectTargets.emplace_back(member, target);
+                }
             }
 
             fn.classShapes.push_back(std::move(shape));
