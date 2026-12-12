@@ -32,6 +32,7 @@ HeapInteger* luaZB_newheapinteger(lua_State* L, uint32_t capacity)
     h->capacity = capacity;
     h->size = 0;
     h->isNegative = false;
+    h->isLimit = false;
     h->digits = nullptr;
     if (capacity > 0)
         h->digits = luaM_newarray(L, capacity, uint64_t, L->activememcat);

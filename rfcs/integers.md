@@ -183,6 +183,9 @@ This means a sized integer takes no more memory than a dynamically-sized integer
 A dynamically-sized integer that doesn't fit is a bigint with type tag `LUA_THEAPINTEGER`. Just like numbers, vectors,
 and smaller integers, bigints are compared and hashed by value. Since integers are immutable, all bigint arithmetic
 operations *allocate a new bigint* on the heap.
+`integer.dynamic.min` and `integer.dynamic.max` are two bigints without digits that the integer library creates once
+per state. Using them never allocates, and the inline fast paths of the interpreter and native code reject them by their
+tag at no extra cost.
 
 TODO: measure cost of bigints in luwu vs other languages with bigints to see if we need mutable representation
 
@@ -335,8 +338,21 @@ We add namespaces for each supported mode as objects of a builtin class `Mode`, 
 We chose to call this class `Mode` instead of `IntegerLibrary` or `IntegerMode` to prevent stuttering.
 
 A mode's `min` and `max` are the smallest and largest integers of that mode, such as `integer.u8.max == 255u8`. An `int`
-has no limit, so `integer.dynamic.min` and `integer.dynamic.max` are the smallest and largest `int` stored inline
-(`-9223372036854775808int` and `9223372036854775807int`). Past them, an `int` is a bigint.
+has no smallest or largest value, so `integer.dynamic.min` and `integer.dynamic.max` are limits below and above every
+other `int`, bigints included. Code written for every mode works on `int`: starting a search for the largest value at
+`mode.min` or clamping to `mode.min` and `mode.max` gives the same results for an `int` as for a sized integer. Use
+`integer.i64.min` and `integer.i64.max` for the range of a 64-bit integer.
+
+```luwu
+assert(integer.dynamic.min < -(2int ^ 200int) and 2int ^ 200int < integer.dynamic.max)
+print(integer.dynamic.max, integer.dynamic.min) -- inf -inf
+```
+
+The limits can only be compared. They print as `inf` and `-inf`, `string.format`'s `%q` writes them as
+`integer.dynamic.max` and `integer.dynamic.min`, and `integer.tonumber` converts them to `math.huge` and `-math.huge`.
+Casting a limit to a sized mode raises `Error.Overflow` or `Error.Underflow`. Arithmetic on a limit raises an error, and
+so does passing one to a library function other than `cast`, `tonumber`, `mode`, `isbig`, `min`, `max`, `clamp`, `abs` and
+`signum`. `integer.isbig` returns `false` for both, and `integer.abs(integer.dynamic.min)` is `integer.dynamic.max`.
 
 Although field access is fast, we further optimize field access on `Mode` through the `integer` library to be constant loads in safeenv
 (sandboxed mode) when the `integer` library isn't shadowed.

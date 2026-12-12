@@ -83,6 +83,7 @@ void luaC_validate(lua_State* L);
 #endif
 
 LUAU_FASTFLAG(DebugLuwuLuauClassCompat)
+LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuwuFastStringHash)
 LUAU_FASTFLAG(LuauBytecodeFold)
@@ -5567,6 +5568,9 @@ TEST_CASE("Native")
     // This tests requires code to run natively, otherwise all 'is_native' checks will fail
     if (!codegen || !luau_codegen_supported())
         return;
+
+    // the CLI and embedders run with dead store elimination's restore hints, which exitRestoresTag needs
+    ScopedFastFlag dseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
 
     luwu_CompileOptions copts = defaultOptions();
 
