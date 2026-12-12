@@ -15,6 +15,7 @@ LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTFLAG(DebugLuwuPoperators)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(LuwuStringFormatFastcall)
 
 namespace Luau
 {
@@ -1605,8 +1606,8 @@ std::string BytecodeBuilder::getError(const std::string& message)
 
 uint8_t BytecodeBuilder::getVersion()
 {
-    // Luwu Classes (rfcs/classes) and Luwu try expressions: work-in-progress formats
-    if (FFlag::LuwuClasses || FFlag::DebugLuwuTryExpressions)
+    // Luwu Classes (rfcs/classes), Luwu try expressions and the string.format fastcall: work-in-progress formats
+    if (FFlag::LuwuClasses || FFlag::DebugLuwuTryExpressions || FFlag::LuwuStringFormatFastcall)
         return LWBC_VERSION_WIP;
 
     // Luwu Destructuring (rfcs/destructuring.md): LOP_GETPOSITIONAL is WIP bytecode too
