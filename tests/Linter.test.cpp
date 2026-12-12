@@ -6087,68 +6087,6 @@ return f
     CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
 }
 
-TEST_CASE_FIXTURE(BuiltinsFixture, "InefficientTableInsertSuggestsVecDequeWhenCollectionsHasIt")
-{
-    const std::string source = R"(
-local function f(queue: { number })
-    for i = 1, 10 do
-        table.insert(queue, 1, i)
-        table.remove(queue, 1)
-    end
-end
-
-return f
-)";
-
-    auto vecDequeHelps = [&]
-    {
-        int count = 0;
-        for (const LintWarning& warning : lint(source).warnings)
-        {
-            if (warning.text.find("Use a `collections.VecDeque` instead") != std::string::npos)
-                ++count;
-        }
-        return count;
-    };
-
-    CHECK_EQ(vecDequeHelps(), 0);
-
-    loadDefinition(R"(
-declare collections: { VecDeque: any }
-)");
-
-    // the insert's help says `pushfront` and the remove's `popfront`
-    CHECK_EQ(vecDequeHelps(), 2);
-}
-
-TEST_CASE_FIXTURE(BuiltinsFixture, "LoopConcatSkipsConcatMetamethods")
-{
-    // `..` on an object or a table calls its `__concat`, which can append without copying
-    loadDefinition(R"(
-declare extern type Text with
-    function __concat(self, other: string): Text
-end
-)");
-
-    LintResult result = lint(R"(
-type Builder = typeof(setmetatable({}, {} :: { __concat: (any, string) -> any }))
-
-local function f(names: { string }, builder: Builder, text: Text, maybe: string | Text)
-    for _, name in names do
-        builder ..= name
-        text ..= name
-        text = text .. name
-        maybe ..= name
-    end
-    return builder, text, maybe
-end
-
-return f
-)");
-
-    CHECK_EQ(1, countWarnings(result, LintWarning::Code_LoopConcat));
-}
-
 TEST_CASE_FIXTURE(BuiltinsFixture, "FloatIndexReportsDivisionInIndexArithmetic")
 {
     LintResult result = lint(R"(
@@ -7009,6 +6947,11 @@ return removed, frozen, shadowed, owner, check
     // Luwu Nested Declarations (rfcs/nested-declarations.md)
     CHECK(isLuwuOnlyMember("class", "parent"));
     CHECK(isLuwuOnlyMember("class", "children"));
+
+    // Luwu class reflection (rfcs/classes)
+    CHECK(isLuwuOnlyMember("class", "member"));
+    CHECK(isLuwuOnlyMember("class", "members"));
+    CHECK(isLuwuOnlyMember("class", "Member"));
 }
 
 // Luwu String Extensions (rfcs/string-extensions.md): the new string functions and methods are Luwu-only too

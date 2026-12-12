@@ -7486,6 +7486,40 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_member_has_the_members_type")
     CHECK_EQ(toString(requireType("name")), "string");
 }
 
+// Luwu class reflection (rfcs/classes): `class.members` takes a class, a trait or an object and lists `class.Member`s,
+// whose `kind` tells fields from functions
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_members_lists_members_of_classes_traits_and_objects")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+        {FFlag::LuwuGenericNominals, true},
+    };
+
+    CheckResult result = check(R"(
+        trait Named
+            public name = "named"
+        end
+
+        class Point(public const x: number) implements Named
+        end
+
+        local of_class = class.members(Point)
+        local of_trait = class.members(Named)
+        local kind = class.members(Point(1))[1].kind
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("of_class")), "{Member<unknown>}");
+    CHECK_EQ(toString(requireType("of_trait")), "{Member<unknown>}");
+    CHECK_EQ(toString(requireType("kind")), "\"field\" | \"function\"");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a scoped function is read through the trait, and a class implements it with
 // `function Trait.name`; neither is a member of the class
 TEST_CASE_FIXTURE(ClassesFixture, "trait_scoped_functions_and_qualified_implementations")

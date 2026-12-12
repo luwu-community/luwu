@@ -1,5 +1,5 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
--- Luwu class reflection (rfcs/classes): class.member, class.fields and class.Member.
+-- Luwu class reflection (rfcs/classes): class.member, class.members, class.fields and class.Member.
 --!nocheck
 print("testing class members")
 
@@ -56,7 +56,7 @@ assert(class.fields(p)[1] ~= x)
 assert(tostring(x) == "public const x")
 assert(tostring(class.member(p, "x")) == "public const x = 1")
 assert(tostring(class.member(p, "label")) == 'public label = "p"')
-assert(tostring(class.member(Point, "norm")) == "public function norm")
+assert(tostring(class.member(Point, "norm")) == "public shared function norm")
 
 -- a member's text longer than the string buffer's stack space, in its name and its value
 do
@@ -159,6 +159,71 @@ end
 
 assert(#class.fields(Tally) == 1 and class.fields(Tally)[1].name == "label")
 assert(#class.fields(Tally()) == 1 and tostring(class.fields(Tally())[1]) == 'public label = "tally"')
+collectgarbage()
+
+-- class.members lists the public fields first, then the functions and the fields on the class value. Through a class or
+-- trait it also lists what its objects read, and through an object only that.
+trait Health
+    public hp = 100
+    public function heal(self) end
+    public shared const max = 100
+    public static function make() end
+    public class Points(n) end
+    private secret = 1
+    expect public function damage(self)
+end
+
+class Npc(public name) implements Health
+    public function damage(self) end
+    public inherit(objects) function wave(self) end
+    private function hidden(self) end
+end
+
+local function names(x)
+    local list = {}
+    for _, member in class.members(x) do
+        table.insert(list, `{member.kind} {member.name}`)
+    end
+    return table.concat(list, ", ")
+end
+
+-- expectations aren't members, and a trait's nested classes stay on the trait
+assert(names(Health) == "field hp, function heal, field max, function make, field Points")
+assert(names(Npc) == "field name, field hp, function damage, function wave, function heal, field max, function make")
+assert(names(Npc("a")) == "field name, field hp, function damage, function wave, function heal, field max")
+
+-- a nested class is a const field on the class value
+local points = class.members(Health)[5]
+assert(points.value:get() == Health.Points and tostring(points) == `public own const Points = {Health.Points}`)
+
+-- a member stored on the class value prints its placement; an object field's `inherit(objects)` is left out
+assert(tostring(class.member(Npc, "make")) == "public static function make")
+assert(tostring(class.member(Npc, "wave")) == "public inherit(objects) function wave")
+assert(tostring(class.member(Npc, "max")) == "public shared const max = 100")
+assert(tostring(class.member(Npc, "hp")) == "public hp")
+
+-- the listing doesn't depend on the caller: the class's code gets the same public list
+class Secretive
+    public shown = 1
+    private hidden = 2
+
+    public function list(self)
+        return class.members(self)
+    end
+end
+
+assert(#Secretive():list() == 2 and Secretive():list()[2].name == "list")
+
+-- through the class the list is made once; through an object members carry its values
+assert(class.members(Npc) == class.members(Npc) and table.isfrozen(class.members(Npc("b"))))
+assert(class.members(Npc("c"))[1].value:get() == "c")
+assert(class.members(Npc)[1] == class.member(Npc, "name"))
+
+-- a bundle lists its positions, then its methods
+local pair = class.members(bundle.pack(1, 2))
+assert(pair[1].name == "1" and pair[2].name == "2" and pair[3].kind == "function")
+
+expectfail("members of an opaque class", "can't list the members of class 'Sealed': it's opaque", class.members, Sealed)
 collectgarbage()
 
 return "OK"

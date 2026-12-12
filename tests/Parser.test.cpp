@@ -13464,6 +13464,42 @@ end
     CHECK(visitor->isTrait);
 }
 
+TEST_CASE_FIXTURE(Fixture, "nested_class_declarations_take_placements")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+trait Health
+    class Owned end
+    inherit(traits) class Points end
+    shared trait Damage end
+    static class Tally end
+end
+class Npc
+    own class Owned end
+    inherit(objects) class Seen end
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 2);
+
+    AstStatClass* health = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(health);
+    REQUIRE_EQ(health->nestedDeclarations.size, 4);
+    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[0]), AstClassInherit_Own);
+    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[1]), AstClassInherit_Traits);
+    CHECK_EQ(classPlacementBits(health->nestedDeclarations.data[2]), AstClassInherit_Own | AstClassInherit_Classes | AstClassInherit_Objects);
+    CHECK(health->nestedDeclarations.data[3].placement == AstClassMemberPlacement::Static);
+    CHECK(reachesImplementingClasses(health->nestedDeclarations.data[3]));
+    CHECK(!reachesImplementingClasses(health->nestedDeclarations.data[0]));
+
+    AstStatClass* npc = block->body.data[1]->as<AstStatClass>();
+    REQUIRE(npc);
+    REQUIRE_EQ(npc->nestedDeclarations.size, 2);
+    CHECK(npc->nestedDeclarations.data[0].placement == AstClassMemberPlacement::TraitOnly);
+    CHECK_EQ(classPlacementBits(npc->nestedDeclarations.data[1]), AstClassInherit_Objects);
+}
+
 TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
@@ -13482,7 +13518,7 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
     );
     matchParseError("class C const type X = number end", "Remove 'const': types are always immutable");
     matchParseError("class C type X.Y = number end", "Write 'type Y' here: a type in a class body declares a member of the class");
-    matchParseError("class C static class D end end", "Remove 'static': a nested class is always an 'own' member");
+    matchParseError("class C inherit(traits) class D end end", "Remove 'traits': a class has no traits that need it, only a trait does");
     matchParseError("class C const class D end end", "Remove 'const': a nested class is always const");
     matchParseError("class C type X = number type X = string end", "Duplicate member type 'X' in class 'C'");
     matchParseError("class C class D end static D = 1 end", "Duplicate class member 'D'");

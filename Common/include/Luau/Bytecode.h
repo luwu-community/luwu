@@ -959,9 +959,9 @@ enum LuwuBytecodeTag
 #define LBC_CLASSMEMBER_POSITIONAL (1 << 14)
 // Luwu Symbols (rfcs/symbols.md): operand C of LOP_GETPOSITIONAL for `x.0`, which reads a symbol's field
 #define LBC_POSITION_ZERO 255
-// Luwu Nested Declarations (rfcs/nested-declarations.md): a const field on the class value that holds a class or trait
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a const field in a static slot, placed as written, that holds a class or trait
 // declared in the class's body. Giving it its value (LBC_NEWCLASSMEMBER_FIELD) makes the class the nested one's outer
-// class (`class.parent`). Only with LBC_CLASSMEMBER_FIELD and LBC_CLASSMEMBER_CONST.
+// class (`class.parent`). Only with LBC_CLASSMEMBER_FIELD, LBC_CLASSMEMBER_CONST and LBC_CLASSMEMBER_HASDEFAULT.
 #define LBC_CLASSMEMBER_NESTED (1 << 15)
 
 // Luwu Traits (rfcs/classes/traits.md): who may provide an expected member, in the shape's expect targets
