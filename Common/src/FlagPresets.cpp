@@ -146,6 +146,7 @@ const FlagPresetEntry kEntries[] = {
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
     {"DebugLuwuMatchExpressions", FlagPreset::WorkInProgress},
+    {"DebugLuwuPoperators", FlagPreset::WorkInProgress},
     {"DebugLuwuUserDefinedRefinements", FlagPreset::WorkInProgress},
 };
 
