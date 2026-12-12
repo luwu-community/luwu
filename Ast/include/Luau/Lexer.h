@@ -65,6 +65,14 @@ struct Lexeme
         BrokenComment,
         BrokenUnicode,
         BrokenInterpDoubleBrace,
+        // Luwu: a line pasted from elsewhere that can't be code, which the parser reports and skips (Lexer::readPastedLine).
+        // A Markdown code fence, then a git merge conflict's `<<<<<<<`, its `|||||||` or `=======`, and its `>>>>>>>`. The
+        // lexeme for `|||||||` or `=======` takes the rest of the conflict through its `>>>>>>>` and is a ConflictMarkerEnd,
+        // so only the first side is parsed.
+        PastedCodeFence,
+        ConflictMarkerStart,
+        ConflictMarker,
+        ConflictMarkerEnd,
         Error,
 
         Reserved_BEGIN,
@@ -252,6 +260,8 @@ private:
     Lexeme readNumber(const Position& start, unsigned int startOffset);
 
     Lexeme readUtf8Error();
+    std::optional<Lexeme::Type> pastedLineType() const;
+    unsigned int conflictEndOffset() const;
     Lexeme readNext();
 
     const char* buffer;
