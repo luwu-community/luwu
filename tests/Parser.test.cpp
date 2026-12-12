@@ -1994,6 +1994,27 @@ return f
         CHECK_NE(error.getMessage(), message);
 }
 
+// Luwu: the lexer looks for a conflict's `<<<<<<<` and `>>>>>>>` once, not again for every marker line. Rescanning made these
+// sources take minutes to parse.
+TEST_CASE_FIXTURE(Fixture, "merge_conflict_marker_checks_are_linear")
+{
+    std::string generics = "type A<T> = { T }\n";
+    for (int i = 0; i < 100000; ++i)
+        generics += "local x: A<A<A<A<A<A<A<number\n>>>>>>> = {}\n";
+    CHECK(tryParse(generics).errors.empty());
+
+    std::string conflict = "<<<<<<< HEAD\n";
+    for (int i = 0; i < 100000; ++i)
+        conflict += "=======\n";
+    CHECK_EQ(tryParse(conflict).errors.size(), 1);
+
+    // a `>>>>>>>` before the first `<<<<<<<` closes generics, and the conflict's `>>>>>>>` after it ends the conflict
+    ParseResult result = tryParse("local x: A<A<A<A<A<A<A<number\n>>>>>>> = {}\n<<<<<<< a\nlocal y = 1\n=======\nlocal y = 2\n>>>>>>> b\nreturn y");
+    REQUIRE_EQ(result.errors.size(), 1);
+    CHECK_EQ(result.errors[0].getLocation().begin.line, 2);
+    CHECK_EQ(result.root->body.size, 3);
+}
+
 TEST_CASE_FIXTURE(Fixture, "string_literals_escapes_broken")
 {
     const char* expected = "String literal contains malformed escape sequence";

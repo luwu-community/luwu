@@ -243,6 +243,7 @@ private:
 
     Lexeme readUtf8Error();
     std::optional<Lexeme::Type> pastedLineType() const;
+    bool conflictMarkerAt(std::size_t at, char ch) const;
     unsigned int conflictEndOffset() const;
     bool conflictStartsBefore() const;
     Lexeme readNext();
@@ -265,6 +266,20 @@ private:
     bool readNames;
 
     std::vector<BraceType> braceStack;
+
+    // Luwu: the offset of the first `<<<<<<<` line, or bufferSize when there's none. conflictStartsBefore finds it once
+    // instead of rescanning the buffer for every `>>>>>>>` line.
+    mutable std::optional<std::size_t> firstConflictStart;
+
+    // Luwu: the last forward scan for the `>>>>>>>` that ends a conflict (conflictEndOffset). Scans from any offset in
+    // [from, stop] stop at the same line and give the same result.
+    struct ConflictEndScan
+    {
+        std::size_t from = 0;
+        std::size_t stop = 0;
+        unsigned int end = 0;
+    };
+    mutable std::optional<ConflictEndScan> lastConflictEndScan;
 };
 
 inline bool isSpace(char ch)

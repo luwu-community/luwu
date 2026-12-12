@@ -748,18 +748,7 @@ std::optional<Lexeme::Type> Lexer::pastedLineType() const
     }
 
     bool markerCharacter = ch == '<' || ch == '|' || ch == '=' || ch == '>';
-    if (!markerCharacter || offset != lineOffset)
-        return std::nullopt;
-
-    for (unsigned int i = 1; i < 7; ++i)
-    {
-        if (peekch(i) != ch)
-            return std::nullopt;
-    }
-
-    char after = peekch(7);
-    bool lineContinues = after != ' ' && after != '\t' && after != '\r' && after != '\n' && after != 0;
-    if (lineContinues)
+    if (!markerCharacter || offset != lineOffset || !conflictMarkerAt(offset, ch))
         return std::nullopt;
 
     if (ch == '<')
@@ -771,62 +760,68 @@ std::optional<Lexeme::Type> Lexer::pastedLineType() const
     return Lexeme::ConflictMarker;
 }
 
+// Luwu: whether seven `ch` start at `at`, followed by a space or the line's end
+bool Lexer::conflictMarkerAt(size_t at, char ch) const
+{
+    for (size_t i = 0; i < 7; ++i)
+    {
+        if (at + i >= bufferSize || buffer[at + i] != ch)
+            return false;
+    }
+
+    char after = at + 7 < bufferSize ? buffer[at + 7] : 0;
+    return after == ' ' || after == '\t' || after == '\r' || after == '\n' || after == 0;
+}
+
 // Luwu: whether a `<<<<<<<` conflict marker line comes before the current line
 bool Lexer::conflictStartsBefore() const
 {
-    for (size_t at = lineOffset; at > 0; --at)
+    if (!firstConflictStart)
     {
-        bool lineStart = at == 1 || buffer[at - 2] == '\n';
-        if (!lineStart || buffer[at - 1] != '<')
-            continue;
-
-        size_t begin = at - 1;
-        bool marker = begin + 7 <= bufferSize;
-        for (size_t i = 0; marker && i < 7; ++i)
-            marker = buffer[begin + i] == '<';
-
-        char after = begin + 7 < bufferSize ? buffer[begin + 7] : 0;
-        if (marker && (after == ' ' || after == '\t' || after == '\r' || after == '\n' || after == 0))
-            return true;
+        firstConflictStart = bufferSize;
+        for (size_t begin = 0; begin < bufferSize; ++begin)
+        {
+            bool lineStart = begin == 0 || buffer[begin - 1] == '\n';
+            if (lineStart && conflictMarkerAt(begin, '<'))
+            {
+                firstConflictStart = begin;
+                break;
+            }
+        }
     }
 
-    return false;
+    return *firstConflictStart < lineOffset;
 }
 
 // Luwu: where the line of the `>>>>>>>` that ends the merge conflict ends, read from a `|||||||` or `=======` marker. 0 when
 // another conflict starts first, or none ends.
 unsigned int Lexer::conflictEndOffset() const
 {
-    auto markerAt = [&](size_t at, char ch)
-    {
-        for (size_t i = 0; i < 7; ++i)
-        {
-            if (at + i >= bufferSize || buffer[at + i] != ch)
-                return false;
-        }
+    if (lastConflictEndScan && offset >= lastConflictEndScan->from && offset <= lastConflictEndScan->stop)
+        return lastConflictEndScan->end;
 
-        char after = at + 7 < bufferSize ? buffer[at + 7] : 0;
-        return after == ' ' || after == '\t' || after == '\r' || after == '\n' || after == 0;
-    };
-
-    for (size_t at = offset; at < bufferSize; ++at)
+    size_t at = offset;
+    unsigned int end = 0;
+    for (; at < bufferSize; ++at)
     {
         if (buffer[at] != '\n')
             continue;
 
-        if (markerAt(at + 1, '<'))
-            return 0;
+        if (conflictMarkerAt(at + 1, '<'))
+            break;
 
-        if (!markerAt(at + 1, '>'))
+        if (!conflictMarkerAt(at + 1, '>'))
             continue;
 
-        size_t end = at + 1;
-        while (end < bufferSize && buffer[end] != '\n')
-            ++end;
-        return unsigned(end);
+        size_t lineEnd = at + 1;
+        while (lineEnd < bufferSize && buffer[lineEnd] != '\n')
+            ++lineEnd;
+        end = unsigned(lineEnd);
+        break;
     }
 
-    return 0;
+    lastConflictEndScan = ConflictEndScan{offset, at, end};
+    return end;
 }
 
 Lexeme Lexer::readNext()
