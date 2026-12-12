@@ -2251,11 +2251,12 @@ void BytecodeBuilder::validateVariadic() const
             // (we can't simply start a variadic sequence here because that would trigger assertions during linked CALL validation)
         }
         else if (op == LOP_CLOSEUPVALS || op == LOP_NAMECALL || op == LOP_GETIMPORT || op == LOP_MOVE || op == LOP_GETUPVAL || op == LOP_GETGLOBAL ||
-                 op == LOP_GETTABLEKS || op == LOP_COVERAGE)
+                 op == LOP_GETTABLEKS || op == LOP_COVERAGE || op == LOP_GETQUALIFIED)
         {
             // instructions inside a variadic sequence must be neutral (can't change L->top)
             // while there are many neutral instructions like this, here we check that the instruction is one of the few
             // that we'd expect to exist in FASTCALL fallback sequences or between consecutive CALLs for encoding reasons
+            // Luwu Traits (rfcs/classes/traits.md): a qualified call looks its function up after its arguments, as NAMECALL does
         }
         else
         {
