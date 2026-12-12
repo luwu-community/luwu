@@ -136,9 +136,11 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuGenericNominals", FlagPreset::New},
     {"LuwuInLuwuDocs", FlagPreset::New},
     {"LuwuNoinlineAttribute", FlagPreset::New},
+    {"LuwuTraits", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
+    {"DebugLuwuUserDefinedRefinements", FlagPreset::WorkInProgress},
 };
 
 // Turns on the boolean flag `name`; false when the build has no such flag
