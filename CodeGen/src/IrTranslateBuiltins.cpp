@@ -622,7 +622,9 @@ static BuiltinImplResult translateBuiltinBit32Extract(IrBuilder& build, int npar
     if (nparams < 2 || nresults > 1)
         return {BuiltinImplType::None, -1};
 
-    if (nparams == 2 && args.kind == IrOpKind::Constant && unsigned(int(build.function.doubleOp(args))) >= 32)
+    // Luwu: a constant field must truncate to [0, 32). It's compared as a double: casting NaN or a number outside int's
+    // range is undefined behavior.
+    if (nparams == 2 && args.kind == IrOpKind::Constant && !(build.function.doubleOp(args) > -1.0 && build.function.doubleOp(args) < 32.0))
         return {BuiltinImplType::None, -1};
 
     builtinCheckDouble(build, build.vmReg(arg), pcpos);

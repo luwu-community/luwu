@@ -3896,8 +3896,11 @@ struct Compiler
             Constant fc = getConstant(expr->args.data[1]);
             Constant wc = getConstant(expr->args.data[2]);
 
-            int fi = fc.type == Constant::Type_Number ? int(fc.valueNumber) : -1;
-            int wi = wc.type == Constant::Type_Number ? int(wc.valueNumber) : -1;
+            // Luwu: converting NaN or a number outside int's range is undefined behavior, and such a field is never in range
+            bool fnumber = fc.type == Constant::Type_Number && fc.valueNumber >= -2147483648.0 && fc.valueNumber < 2147483648.0;
+            bool wnumber = wc.type == Constant::Type_Number && wc.valueNumber >= -2147483648.0 && wc.valueNumber < 2147483648.0;
+            int fi = fnumber ? int(fc.valueNumber) : -1;
+            int wi = wnumber ? int(wc.valueNumber) : -1;
 
             if (fi >= 0 && wi > 0 && fi + wi <= 32)
             {
