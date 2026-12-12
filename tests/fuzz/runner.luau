@@ -11,6 +11,26 @@ const process = require("@std/process")
 const TIMEOUT_SECONDS = 60
 const EXIT_MARKER = "__fuzz_exit="
 
+--[=[
+    The fast flags every run gets on top of its program's: a preset and single flags, the way an embedder sets them.
+    seal and mluau turn on a preset and flags that no feature generator asks for, such as proper tail calls, and bugs
+    from those flags only show with them on.
+]=]
+export type Embedder = {
+    preset: string?,
+    fflags: { string },
+}
+
+local embedder: Embedder = {
+    preset = nil,
+    fflags = {},
+}
+
+--- Gives every later run `settings`'s preset and flags.
+local function configure(settings: Embedder)
+    embedder = settings
+end
+
 --- How a run ended.
 export type Outcome =
     | "Passed"
@@ -73,11 +93,21 @@ local function run(luwu: string, mode: { string }, fflags: { string }, path: str
     for _, arg in mode do
         table.insert(args, arg)
     end
-    if #fflags > 0 then
-        const settings = {}
-        for _, flag in fflags do
+    -- the preset comes first, so --fflags can change single flags after it
+    if embedder.preset then
+        table.insert(args, `--fflag-preset={embedder.preset}`)
+    end
+
+    const settings = {}
+    for _, flag in embedder.fflags do
+        table.insert(settings, `{flag}=true`)
+    end
+    for _, flag in fflags do
+        if not table.find(embedder.fflags, flag) then
             table.insert(settings, `{flag}=true`)
         end
+    end
+    if #settings > 0 then
         table.insert(args, `--fflags={table.concat(settings, ",")}`)
     end
     table.insert(args, path)
@@ -106,5 +136,6 @@ end
 return {
     DEFAULT_MODES = DEFAULT_MODES,
     mode_name = mode_name,
+    configure = configure,
     run = run,
 }
