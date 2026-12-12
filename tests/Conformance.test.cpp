@@ -5215,6 +5215,37 @@ TEST_CASE("IntegersInterrupt")
     CHECK(run("return 9223372036854775807int ^ 1000000int", timeout).find("timeout") != std::string::npos);
     CHECK(run("return tostring(7int ^ 100000int)", timeout).find("timeout") != std::string::npos);
     CHECK(run("local x = 7int ^ 200000int return x * x", timeout).find("timeout") != std::string::npos);
+
+    // a callback that runs Lua while Vec:concat formats a bigint can empty the Vec, and concat raises instead of reading
+    // the entries the callback freed
+    auto emptiesVec = [](lua_State* L, int gc)
+    {
+        if (gc >= 0 || calls > 0)
+            return;
+
+        lua_Debug ar;
+        if (!lua_getinfo(L, 0, "sn", &ar) || strcmp(ar.what, "C") != 0 || !ar.name || !strstr(ar.name, "concat"))
+            return;
+
+        calls++;
+        lua_getglobal(L, "on_interrupt");
+        lua_call(L, 0, 0);
+    };
+
+    const char* concatSource = R"(
+local big = 2int ^ 40000int
+local v = collections.Vec()
+for i = 1, 200 do
+    v:push(big + 1int)
+end
+function on_interrupt()
+    v:clear()
+    v:shrink()
+end
+return v:concat(",")
+)";
+    CHECK(run(concatSource, emptiesVec).find("the interrupt callback changed the container") != std::string::npos);
+    CHECK(calls == 1);
 }
 
 TEST_CASE("OptionAndResult")
