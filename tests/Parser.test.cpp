@@ -10793,6 +10793,10 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
     matchParseError("type T = { type A.B = number }", "Write 'type B' here: an entry declares a member of the type whose braces it's in");
     matchParseError("type T = { type A = number a: A }", "Expected ',' after 'type A = ...', got 'a'");
     matchParseError(
+        "local x: { export type function F(t: type): type return t end }",
+        "Declare type functions in a 'type function' statement: a table type's entries can only be type aliases"
+    );
+    matchParseError(
         "class C\n    private x = 1\n    class D end\nend",
         "This class contains non-public members; put the 'public' or 'private' keyword in front of this class to prevent ambiguity"
     );
