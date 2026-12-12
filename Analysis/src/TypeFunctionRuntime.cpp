@@ -19,6 +19,7 @@
 #include "Luau/TypeFormat.h"
 #include "Luau/TypeUtils.h"
 #include "Luau/VisitType.h"
+#include "Luau/TypesLibraryNames.h"
 
 #include "lua.h"
 #include "lualib.h"
@@ -3534,6 +3535,15 @@ static int formatTypeFunctionType(lua_State* L)
     return 1;
 }
 
+// Luwu runtime types library: `types.lightuserdata` and the other names of the runtime library raise instead of giving nil
+static int typesLibraryIndex(lua_State* L)
+{
+    const char* name = lua_tostring(L, 2);
+    if (name && isRuntimeTypesName(name))
+        luaL_error(L, "'types.%s' only exists at runtime, not in type functions", name);
+    return 0;
+}
+
 void registerTypesLibrary(lua_State* L)
 {
     luaL_Reg methods[] = {
@@ -3601,6 +3611,12 @@ void registerTypesLibrary(lua_State* L)
             lua_setfield(L, -2, l->name);
         }
     }
+
+    lua_createtable(L, 0, 1);
+    lua_pushcfunction(L, typesLibraryIndex, "__index");
+    lua_setfield(L, -2, "__index");
+    lua_setreadonly(L, -1, true);
+    lua_setmetatable(L, -2);
 
     lua_pop(L, 1);
 }
