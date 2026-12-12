@@ -374,18 +374,18 @@ static void setelementtype(lua_State* L, LuauStorage* storage, const TValue* val
     storage->elementclass = builtinenum == NOT_AN_ENUM && ttisobject(value) ? objectvalue(value)->lclass : NULL;
 }
 
-// Luwu try expressions: the values `types.option` and `types.result` give, by BuiltinEnum
+// Luwu try expressions: the keys of `types.option` and `types.result` (luaTY_addtype), by BuiltinEnum
 static const char kEnumTypes[3] = {};
 
 // The value the `types` library gives a primitive type, which `v.type` gives for a container of that type
-static void setprimitivetype(TValue* out, lua_Type tag)
+static void setprimitivetype(lua_State* L, TValue* out, lua_Type tag)
 {
-    setpvalue(out, const_cast<void*>(luaTY_primitivetype(tag)), 0);
+    luaTY_settype(L, out, luaTY_primitivetype(tag));
 }
 
-static void setenumtype(TValue* out, BuiltinEnum builtinenum)
+static void setenumtype(lua_State* L, TValue* out, BuiltinEnum builtinenum)
 {
-    setpvalue(out, const_cast<char*>(&kEnumTypes[builtinenum]), 0);
+    luaTY_settype(L, out, &kEnumTypes[builtinenum]);
 }
 
 // The element type of `storage` as `v.type` gives it: the class of its objects, or the value in `types` of its
@@ -398,7 +398,7 @@ static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
         setclassvalue(L, out, storage->elementclass);
         break;
     case LUAR_STORAGE_ENUM:
-        setenumtype(out, BuiltinEnum(storage->elementenum));
+        setenumtype(L, out, BuiltinEnum(storage->elementenum));
         break;
     case LUAR_STORAGE_SYMBOL:
         // Luwu Symbols (rfcs/symbols.md): the symbol class, or the bodyless symbol itself
@@ -417,7 +417,7 @@ static void elementtypeof(lua_State* L, const LuauStorage* storage, TValue* out)
         break;
     default:
         LUAU_ASSERT(storage->elementtag < LUA_T_COUNT);
-        setprimitivetype(out, lua_Type(storage->elementtag));
+        setprimitivetype(L, out, lua_Type(storage->elementtag));
         break;
     }
 }
@@ -2524,13 +2524,17 @@ static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass
     if (mode >= 0)
         return {LUAR_STORAGE_INTEGER, NULL, uint8_t(mode), -1};
 
-    int tag = ttislightuserdata(value) ? luaTY_primitivetag(pvalue(value)) : -1;
+    const void* key = luaTY_typekey(L, value);
+    int tag = key ? luaTY_primitivetag(key) : -1;
+    // nil never goes in a container
+    if (tag == LUA_TNIL)
+        luaL_error(L, "%s.%s: a %s can't hold nil", getstr(containerclass->name), method, getstr(containerclass->name));
     if (tag >= 0)
         return {uint8_t(tag), NULL, 0, -1};
 
     for (int builtinenum = ENUM_OPTION; builtinenum <= ENUM_RESULT; builtinenum++)
     {
-        if (ttislightuserdata(value) && pvalue(value) == &kEnumTypes[builtinenum])
+        if (key == &kEnumTypes[builtinenum])
             return {LUAR_STORAGE_ENUM, NULL, uint8_t(builtinenum), -1};
     }
 

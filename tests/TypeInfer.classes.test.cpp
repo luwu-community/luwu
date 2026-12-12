@@ -38,6 +38,7 @@ LUAU_FASTINT(LuauTarjanChildLimit)
 LUAU_FASTFLAG(DebugLuwuUserDefinedRefinements)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
+LUAU_FASTFLAG(DebugLuwuRuntimeTypesLibrary)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuSerialization)
 LUAU_FASTFLAG(DebugLuwuBundles)
@@ -8470,6 +8471,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_concat_and_buffer_need_strings_o
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     CheckResult result = check(R"(
@@ -8507,6 +8509,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_of_presized_sub_and_find_are_typ
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     CheckResult result = check(R"(
@@ -8553,6 +8556,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_groups_class_is_not_nameable")
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     CheckResult result = check(R"(
@@ -8587,6 +8591,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_number_methods_and_element_typed
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     CheckResult result = check(R"(
