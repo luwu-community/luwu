@@ -227,7 +227,9 @@ struct Frontend
         std::string_view source,
         const std::string& packageName,
         bool captureComments,
-        bool typeCheckForAutocomplete = false
+        bool typeCheckForAutocomplete = false,
+        // Luwu: the language the definitions are written in
+        Language language = Language::Luwu
     );
 
     // Batch module checking. Queue modules and check them together, retrieve results with 'getCheckResult'
