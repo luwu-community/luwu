@@ -1,0 +1,79 @@
+--!nocheck
+-- Luwu collections: an OrderedMap change that runs out of memory partway leaves the map as it was.
+-- `failallocationsafter(n)` makes the (n + 1)th growing allocation from now fail; -1 turns that off. Nothing between
+-- turning it on and the protected call may allocate, so each change is a function made beforehand.
+
+local function check(map)
+    local count = 0
+    for key, value in map do
+        count += 1
+        assert(value ~= nil, `key {key} has no value`)
+        assert(map:get(key) == value, `key {key} reads back another value`)
+    end
+    assert(count == #map, `#map is {#map}, but iterating it gives {count} entries`)
+end
+
+local function setnew(map)
+    map:set("new", 1)
+end
+
+local function insertnew(map)
+    map:insert(1, "new", 1)
+end
+
+local function remove(map, key)
+    map:remove(key)
+end
+
+local function filled(size: number)
+    const map = collections.OrderedMap()
+    for i = 1, size do
+        map:set(i, i)
+    end
+    return map
+end
+
+-- a new key is added whole or not at all, at every size the map's buffers grow at
+for size = 1, 140 do
+    for failing = 0, 10 do
+        const map = filled(size)
+        failallocationsafter(failing)
+        const added = pcall(setnew, map)
+        failallocationsafter(-1)
+
+        assert(map:has("new") == added, `set at size {size} failing allocation {failing}`)
+        check(map)
+        map:remove("new")
+        map:insert(1, "front", 2)
+        check(map)
+    end
+end
+
+for size = 1, 70 do
+    for failing = 0, 6 do
+        const map = filled(size)
+        failallocationsafter(failing)
+        const inserted = pcall(insertnew, map)
+        failallocationsafter(-1)
+
+        assert(map:has("new") == inserted, `insert at size {size} failing allocation {failing}`)
+        check(map)
+    end
+end
+
+-- a removal that can't grow the free list leaves the entry in place
+for size = 1, 40 do
+    for failing = 0, 3 do
+        const map = filled(size)
+        for i = 1, size do
+            failallocationsafter(failing)
+            const removed = pcall(remove, map, i)
+            failallocationsafter(-1)
+
+            assert(map:has(i) ~= removed, `remove at size {size} failing allocation {failing}`)
+            check(map)
+        end
+    end
+end
+
+return "OK"
