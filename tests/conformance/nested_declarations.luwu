@@ -138,6 +138,28 @@ raises(function()
     return (Square :: any).Point
 end, "Point")
 
+-- the outer trait is in its local before its nested classes are built, so they can implement it and capture it
+trait FsError
+    function describe(self)
+        return `{class.name(class.of(self))}: {self.path}`
+    end
+
+    class NotFound(path: string) implements FsError
+    end
+
+    class PermissionDenied(path: string, err: string) implements FsError
+        function outer()
+            return FsError
+        end
+    end
+
+    shared const missing = FsError.NotFound("missing")
+end
+
+assert(FsError.NotFound("a"):describe() == "NotFound: a")
+assert(FsError.PermissionDenied.outer() == FsError)
+assert(FsError.missing:describe() == "NotFound: missing")
+
 -- a nested class uses the outer class's generics, which are erased
 class Stack<T>
     class Entry(value: T)

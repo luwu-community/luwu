@@ -6144,8 +6144,14 @@ struct Compiler
             bytecode.emitAux(uint32_t(count));
         }
 
-        // Luwu Nested Declarations (rfcs/nested-declarations.md): the nested classes, declared before this class, come
-        // before the other fields' values, which may use them
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): the nested classes are built once this class's local
+        // holds it, so they can implement it or capture it, and before the other fields' values, which may use them
+        for (size_t i = 0; nestedClasses && i < nestedClasses->size(); ++i)
+        {
+            compileClassDeclaration((*nestedClasses)[i].decl);
+            compileTraitCopyResolution((*nestedClasses)[i].decl);
+        }
+
         for (size_t i = 0; nestedClasses && i < nestedClasses->size(); ++i)
         {
             int reg = getLocalReg((*nestedClasses)[i].decl->name);
@@ -9636,8 +9642,11 @@ struct Compiler
         }
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
-            compileClassDeclaration(node->as<AstStatClass>());
-            compileTraitCopyResolution(node->as<AstStatClass>());
+            if (!nestedClassDecls.contains(node->as<AstStatClass>()))
+            {
+                compileClassDeclaration(node->as<AstStatClass>());
+                compileTraitCopyResolution(node->as<AstStatClass>());
+            }
         }
         else
         {
@@ -11129,6 +11138,9 @@ struct Compiler
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the classes and traits declared in each class's body, in
     // declaration order (hoistNestedClasses)
     DenseHashMap<AstStatClass*, std::vector<NestedClassMember>> nestedClassMembers{nullptr};
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): every nested class or trait. The outer class compiles
+    // them, so the statement walk skips them.
+    DenseHashSet<AstStatClass*> nestedClassDecls{nullptr};
 
     // Luwu Traits (rfcs/classes/traits.md): a copy shares the trait function's body, so every function nested in it is copied too: otherwise the class's copy
     // would create closures from the trait's own protos, and luaR_stampownerclass would stamp those with the class. Each
@@ -11397,6 +11409,9 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     Compiler compiler(bytecode, options, names);
     compiler.trustTypeAnnotations = trustTypeAnnotations;
     compiler.nestedClassMembers = std::move(nestedClassMembers);
+    for (const auto& [outer, members] : compiler.nestedClassMembers)
+        for (const Compiler::NestedClassMember& member : members)
+            compiler.nestedClassDecls.insert(member.decl);
     compiler.nativeModule = (mainFlags & LPF_NATIVE_MODULE) != 0;
 
     // Backing storage for AstExprFunction/AstStatBlock/AstStatReturn/AstStatAssign nodes synthesized
