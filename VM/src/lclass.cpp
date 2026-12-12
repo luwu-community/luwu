@@ -400,7 +400,8 @@ bool luaR_closureownsprivateaccess(const LuauClass* classdef, const Closure* cl)
 // this is not the rule for an access a C function performs itself -- see luaR_checkprivateaccess.
 static const Closure* luaR_callingluafrom(lua_State* L, CallInfo* from)
 {
-    for (CallInfo* ci = from; ci > L->base_ci; ci--)
+    // a frame below the call boundary isn't authority for a sandboxed call
+    for (CallInfo* ci = from; ci > L->base_ci + L->callboundary; ci--)
         if (isLua(ci))
             return clvalue(ci->func);
 
