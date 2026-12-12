@@ -101,6 +101,7 @@ static void preinit_state(lua_State* L, global_State* g)
     L->base_ci = L->ci = NULL;
     L->namecall = NULL;
     L->cachedslot = 0;
+    L->callboundary = 0;
     L->singlestep = false;
     L->isactive = false;
     L->activememcat = 0;
@@ -181,6 +182,7 @@ void lua_resetthread(lua_State* L)
     L->base = L->ci->base;
     L->top = L->ci->base;
     L->nCcalls = L->baseCcalls = 0;
+    L->callboundary = 0;
     // clear thread stack
     if (L->stacksize != BASIC_STACK_SIZE + EXTRA_STACK)
         luaD_reallocstack(L, BASIC_STACK_SIZE, 0);
