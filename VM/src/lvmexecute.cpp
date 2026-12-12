@@ -2,6 +2,7 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #include "lclass.h"
 #include "linteger.h"
+#include "lsymbol.h"
 #include "lvm.h"
 
 #include "lstate.h"
@@ -1648,6 +1649,13 @@ reentry:
 
                     // Class objects are only ever physically equal, so check
                     // for pointer equality.
+                    // Luwu Symbols (rfcs/symbols.md): symbols have no `__eq`
+                    case LUA_TSYMBOL:
+                    case LUA_TGCSYMBOL:
+                        pc += luaY_rawequal(ra, rb) ? LUAU_INSN_D(insn) : 1;
+                        VM_ASSERT_PC(pc);
+                        VM_NEXT();
+
                     case LUA_TCLASS:
                         pc += classvalue(ra) == classvalue(rb) ? LUAU_INSN_D(insn) : 1;
                         VM_ASSERT_PC(pc);
@@ -1786,6 +1794,13 @@ reentry:
 
                     // Class objects are only ever physically equal, so check
                     // for pointer inequality.
+                    // Luwu Symbols (rfcs/symbols.md): symbols have no `__eq`
+                    case LUA_TSYMBOL:
+                    case LUA_TGCSYMBOL:
+                        pc += !luaY_rawequal(ra, rb) ? LUAU_INSN_D(insn) : 1;
+                        VM_ASSERT_PC(pc);
+                        VM_NEXT();
+
                     case LUA_TCLASS:
                         pc += classvalue(ra) != classvalue(rb) ? LUAU_INSN_D(insn) : 1;
                         VM_ASSERT_PC(pc);
@@ -4059,6 +4074,11 @@ reentry:
                 {
                     VM_NEXT();
                 }
+                // Luwu Symbols (rfcs/symbols.md): a symbol class's values are symbols
+                else if (!classmethod && ttissymbol(self) && symbolid(self) == classdef->symbolid)
+                {
+                    VM_NEXT();
+                }
                 else if (classmethod)
                 {
                     VM_PROTECT_PC();
@@ -4068,7 +4088,7 @@ reentry:
                 {
                     // cold: always raises
                     VM_PROTECT_PC();
-                    luaG_selfclasserror(L, self, classdef, tsvalue(VM_KV(aux)), LUAU_INSN_C(insn) != 0);
+                    luaG_selfclasserror(L, self, classdef, tsvalue(VM_KV(aux)), (LUAU_INSN_C(insn) & 1) != 0);
                 }
             }
 
@@ -4107,6 +4127,13 @@ reentry:
 
                 LuauClass* classdef = classvalue(classReg);
 
+                // Luwu Symbols (rfcs/symbols.md): see LBC_NEWOBJECT_SYMBOL
+                if (form == LBC_NEWOBJECT_SYMBOL)
+                {
+                    VM_PROTECT(luaY_newclasssymbol(L, classdef, ra, form, aux));
+                    VM_NEXT();
+                }
+
                 // The APPLY form finishes a POD object the ALLOC form started: the site has stored its trait fields and
                 // defaults since, and the argument, when there is one, is in the register above the object.
                 if (applyform)
@@ -4124,7 +4151,8 @@ reentry:
                 // a class with computed field defaults is only constructed by a site that evaluates them (ALLOC, then APPLY)
                 LUAU_ASSERT(custominit || allocform || !classdef->haspoddefaultsfn);
                 LUAU_ASSERT(!classdef->istrait);
-                LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0);
+                // Luwu Symbols (rfcs/symbols.md): a symbol class builds its values without the ALLOC form, traits or not
+                LUAU_ASSERT(custominit || allocform || classdef->numtraits == 0 || classdef->symbolid >= 0);
                 LUAU_ASSERT(!fieldsform || classdef->numberofinstancemembers == aux);
                 LUAU_ASSERT(!allocform || aux == 0);
                 // the POD form takes at most one argument; more compile to a call, which raises
@@ -4158,6 +4186,14 @@ reentry:
                 }
 
                 VM_PROTECT_PC(); // the allocation below may fail due to OOM
+
+                // Luwu Symbols (rfcs/symbols.md): a symbol class's value is a symbol holding its field. With `__init`, the
+                // INIT form builds an object for it to fill in, and the SYMBOL form after its call takes the field.
+                if (LUAU_UNLIKELY(classdef->symbolid >= 0 && !custominit))
+                {
+                    VM_PROTECT(luaY_newclasssymbol(L, classdef, ra, form, aux));
+                    VM_NEXT();
+                }
 
                 // When the construction site supplies every member (the FIELDS form) and the class has
                 // no constant defaults to preserve, the members are written here from registers -- so
@@ -4540,8 +4576,9 @@ reentry:
 
                 if (aux & LBC_JUMPXISA_CHECKCLASS)
                 {
-                    // a class the compiler couldn't resolve: raise exactly what the builtin would
-                    if (LUAU_UNLIKELY(!ttisclass(classReg)))
+                    // a class the compiler couldn't resolve: raise exactly what the builtin would. Luwu Symbols
+                    // (rfcs/symbols.md): a bodyless symbol tests like a class, matching itself.
+                    if (LUAU_UNLIKELY(!ttisclass(classReg) && !luaY_istype(L->global, classReg)))
                     {
                         VM_PROTECT_PC();
                         luaG_runerror(L, "invalid argument #2 to 'isinstance' (class expected, got %s)", luaT_objtypename(L, classReg));
@@ -4552,7 +4589,8 @@ reentry:
                     LUAU_ASSERT(ttisclass(classReg));
                 }
 
-                bool isInstance = ttisobject(ra) && objectvalue(ra)->lclass == classvalue(classReg);
+                bool isInstance = ttisobject(ra) ? ttisclass(classReg) && objectvalue(ra)->lclass == classvalue(classReg)
+                                                 : luaY_isinstance(L->global, ra, classReg);
                 bool jumpIfInstance = (aux & LBC_JUMPXISA_JUMPIFINSTANCE) != 0;
 
                 pc += isInstance == jumpIfInstance ? LUAU_INSN_D(insn) : 1;

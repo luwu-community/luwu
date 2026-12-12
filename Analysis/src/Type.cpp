@@ -34,6 +34,7 @@ LUAU_FASTFLAG(LuauInstantiateInSubtyping)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 
 namespace Luau
 {
@@ -897,6 +898,7 @@ BuiltinTypes::BuiltinTypes()
     , functionType(arena->addType(Type{PrimitiveType{PrimitiveType::Function}, /*persistent*/ true}))
     , externType(arena->addType(Type{ExternType{"userdata", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , objectType(arena->addType(Type{ExternType{"object", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
+    , symbolType(arena->addType(Type{ExternType{"symbol", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , classType(arena->addType(Type{ExternType{"class", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , traitType(arena->addType(Type{ExternType{"trait", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
     , vectorType(arena->addType(Type{ExternType{"vector", {}, std::nullopt, std::nullopt, {}, {}, {}, {}}, /*persistent*/ true}))
@@ -960,9 +962,14 @@ TypePackId BuiltinTypes::errorRecoveryTypePack(TypePackId guess) const
 
 BuiltinTypes::NominalRoots BuiltinTypes::nominalRoots() const
 {
-    // Luwu Traits (rfcs/classes/traits.md): no value is a trait without traits, so `trait` stays out of the top
-    size_t count = FFlag::LuwuClasses && FFlag::LuwuTraits ? 5 : 4;
-    return {{externType, classType, objectType, vectorType, traitType}, count};
+    // Luwu Traits (rfcs/classes/traits.md): no value is a trait without traits, so `trait` stays out of the top. Luwu
+    // Symbols (rfcs/symbols.md): the same goes for `symbol`.
+    NominalRoots roots{{externType, classType, objectType, vectorType}, 4};
+    if (FFlag::LuwuClasses && FFlag::LuwuTraits)
+        roots.roots[roots.count++] = traitType;
+    if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols)
+        roots.roots[roots.count++] = symbolType;
+    return roots;
 }
 
 // A nominal type's root is its parent's root (or the parent itself, if the
