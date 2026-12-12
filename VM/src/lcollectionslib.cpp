@@ -627,20 +627,24 @@ static void checkelement(lua_State* L, LuauObject* container, const LuauStorage*
     checkelementnamed(L, storage, value, functionname, "value");
 }
 
-// `__tostring`: the call that builds an equal container, `Vec(1, 2)`, or `Vec()` when it's empty. `get` reads an
-// entry by position. An entry's `__tostring` can remove the entries after it, which then print as nil.
-static int containertostring(lua_State* L, LuauObject* container, uint32_t count, lua_CFunction get)
+// The registry table of the containers whose `__tostring` is running (containertostring)
+static const char* const kPrintingContainers = "collections.printing";
+
+// containertostring's text, run protected: 1 is the container, 2 the function reading an entry by position, 3 the count
+static int containertostringentries(lua_State* L)
 {
-    const char* name = getstr(container->lclass->name);
+    LuauObject* container = objectvalue(luaA_toobject(L, 1));
+    uint32_t count = uint32_t(lua_tonumber(L, 3));
+
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
-    luaL_addstring(&b, name);
+    luaL_addstring(&b, getstr(container->lclass->name));
     luaL_addchar(&b, '(');
     for (uint32_t i = 1; i <= count; i++)
     {
         if (i > 1)
             luaL_addstring(&b, ", ");
-        lua_pushcfunction(L, get, "get");
+        lua_pushvalue(L, 2);
         lua_pushvalue(L, 1);
         lua_pushnumber(L, i);
         lua_call(L, 2, 1);
@@ -648,6 +652,49 @@ static int containertostring(lua_State* L, LuauObject* container, uint32_t count
     }
     luaL_addchar(&b, ')');
     luaL_pushresult(&b);
+    return 1;
+}
+
+// `__tostring`: the call that builds an equal container, `Vec(1, 2)`, or `Vec()` when it's empty. `get` reads an
+// entry by position. An entry's `__tostring` can remove the entries after it, which then print as nil. A container
+// that contains itself, directly or through others, prints as `Vec(...)` where it's already being printed.
+static int containertostring(lua_State* L, LuauObject* container, uint32_t count, lua_CFunction get)
+{
+    lua_settop(L, 1);
+    if (lua_rawgetfield(L, LUA_REGISTRYINDEX, kPrintingContainers) == LUA_TNIL)
+    {
+        lua_pop(L, 1);
+        lua_createtable(L, 0, 1);
+        lua_pushvalue(L, -1);
+        lua_rawsetfield(L, LUA_REGISTRYINDEX, kPrintingContainers);
+    }
+
+    lua_pushvalue(L, 1);
+    bool printing = lua_rawget(L, 2) != LUA_TNIL;
+    lua_pop(L, 1);
+    if (printing)
+    {
+        lua_pushfstring(L, "%s(...)", getstr(container->lclass->name));
+        return 1;
+    }
+
+    lua_pushvalue(L, 1);
+    lua_pushboolean(L, true);
+    lua_rawset(L, 2);
+
+    lua_pushcfunction(L, containertostringentries, "__tostring");
+    lua_pushvalue(L, 1);
+    lua_pushcfunction(L, get, "get");
+    lua_pushnumber(L, count);
+    int status = lua_pcall(L, 3, 1, 0);
+
+    // the mark goes either way, so an entry that raised doesn't leave the container printing as `Vec(...)`
+    lua_pushvalue(L, 1);
+    lua_pushnil(L);
+    lua_rawset(L, 2);
+
+    if (status != LUA_OK)
+        lua_error(L);
     return 1;
 }
 
