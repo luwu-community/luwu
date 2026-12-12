@@ -1196,6 +1196,31 @@ do
     end)
 end
 
+-- a qualified call's arguments can end in a call or `...` that gives any number of values
+trait ArgCounted
+    public scoped function count(self, ...)
+        return select("#", ...)
+    end
+end
+
+class ArgCountedThing implements ArgCounted
+end
+
+do
+    local function many(n)
+        return table.unpack(table.create(n, 7))
+    end
+
+    local function forward(o, ...)
+        return o:ArgCounted:count(...)
+    end
+
+    local thing = ArgCountedThing()
+    assert(thing:ArgCounted:count(many(0)) == 0)
+    assert(thing:ArgCounted:count(many(300)) == 300)
+    assert(forward(thing, 1, nil, 3) == 3)
+end
+
 -- a class gets a copy of the scoped defaults of the traits it reaches through `needs`
 trait Pretty needs Encoder
     scoped function tag(self): string
