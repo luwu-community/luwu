@@ -1890,7 +1890,15 @@ do
         assert(string.find(err, message, 1, true), err)
     end
 
-    fails("trait T expect scoped x: number end class C implements T end", "missing field 'T.x' required for 'C' to implement 'T'")
+    fails("trait T expect scoped x: number end class C implements T end", "missing field 'T.x' required for 'C' to implement 'T'. Give it a value with 'T.x = value' in the class body")
+    fails(
+        "trait T expect scoped x: number end class C implements T x = 1 end",
+        "missing field 'T.x' required for 'C' to implement 'T'. The 'x' in 'C' is a separate field: write 'T.x = value' instead"
+    )
+    fails(
+        "trait T expect scoped function f(self) end class C implements T end",
+        "missing function 'T.f' required for 'C' to implement 'T'. Implement it with 'function T.f(...)' in the class body"
+    )
     fails("trait T scoped final x = 1 end class C implements T T.x = 2 end", "'x' is final in trait 'T' and can't be overridden")
     fails("trait T scoped x = 1 end class C implements T T.y = 2 end", "trait 'T' has no scoped field 'y' for class 'C' to set")
     fails("trait T scoped function f(self) end end class C implements T T.f = 2 end", "trait 'T' has no scoped field 'f' for class 'C' to set")

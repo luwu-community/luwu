@@ -4516,10 +4516,30 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
         else if (expectTargetLocation && !expectLocation)
             report(*expectTargetLocation, "Write 'expect' before '%s': it says who provides an expected member", classExpectTargetText(expectTarget));
 
-        if (scopedLocation && !isTrait)
+        // Luwu Traits (rfcs/classes/traits.md): a class that writes `scoped` on a member of a trait it implements most likely
+        // means to give the trait's scoped member its value. That error names the qualified spelling once the name is known.
+        std::optional<Location> scopedInClass;
+        if (scopedLocation && !isTrait && implements.size > 0)
+            scopedInClass = scopedLocation;
+        else if (scopedLocation && !isTrait)
             report(*scopedLocation, "Only traits can have 'scoped' members");
         else if (scopedLocation && placement == AstClassMemberPlacement::TraitOnly)
             report(*placementLocation, "Remove '%s': a scoped member is on each implementing class", placementText().c_str());
+
+        auto reportScopedInClass = [&](const Name& memberName, bool isFunction)
+        {
+            std::string trait = implements.size == 1 ? printedQualifier(implements.data[0].trait) : "Trait";
+            std::string spelling = isFunction ? format("function %s.%s(...)", trait.c_str(), memberName.name.value)
+                                              : format("%s.%s = value", trait.c_str(), memberName.name.value);
+            const char* leaveOut = constLocation && !isFunction ? "'scoped' and 'const'" : "'scoped'";
+            report(
+                *scopedInClass,
+                "Write '%s' to %s: a class names the trait and leaves out %s",
+                spelling.c_str(),
+                isFunction ? "implement a trait's scoped function" : "give a trait's scoped field its value",
+                leaveOut
+            );
+        };
 
         if (finalLocation && !isTrait)
             report(*finalLocation, "Only trait members can be 'final'");
@@ -4580,6 +4600,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value` gives trait Animal's scoped field its value for
             // this class
             AstExpr* qualifiedTrait = parseMemberQualifier(*propName, "class field name");
+            if (scopedInClass && !qualifiedTrait)
+                reportScopedInClass(*propName, /* isFunction= */ false);
+
             std::string qualifiedName;
             if (qualifiedTrait)
             {
@@ -5131,6 +5154,11 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             std::string qualifiedName;
             if (qualifiedTrait)
                 qualifiedName = printedQualifier(qualifiedTrait) + "." + name.name.value;
+
+            if (scopedInClass && !qualifiedTrait)
+                reportScopedInClass(name, /* isFunction= */ true);
+            else if (scopedInClass)
+                report(*scopedInClass, "Remove 'scoped': the trait declares '%s', and a class only implements it", qualifiedName.c_str());
 
             bool claimed = false;
             if (qualifiedTrait)

@@ -7182,6 +7182,54 @@ TEST_CASE_FIXTURE(ClassesFixture, "implemented_hook_is_given_the_class")
     CHECK(get<UnknownProperty>(result.errors[1]));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a missing scoped member's error names the qualified spelling, and says when the
+// class declared an unqualified member of the same name instead. A `scoped` member in a class is a syntax error that
+// names the spelling, so it isn't reported missing again.
+TEST_CASE_FIXTURE(ClassesFixture, "missing_scoped_members_name_the_qualified_spelling")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Animal
+            expect scoped const species: string
+            expect scoped function speak(self): string
+        end
+
+        class Cat implements Animal
+            const species = "felis catus"
+        end
+
+        class Dog implements Animal
+            scoped const species = "canis familiaris"
+            scoped function speak(self): string
+                return "woof"
+            end
+        end
+    )");
+
+    std::vector<std::string> messages;
+    for (const TypeError& error : result.errors)
+        if (const GenericError* generic = get<GenericError>(error))
+            messages.push_back(generic->message);
+
+    auto reported = [&](const char* text)
+    {
+        return std::any_of(
+            messages.begin(),
+            messages.end(),
+            [&](const std::string& message)
+            {
+                return message.find(text) != std::string::npos;
+            }
+        );
+    };
+
+    // only Cat's two are missing: Dog's `scoped` members are syntax errors
+    REQUIRE_EQ(messages.size(), 2);
+    CHECK(reported("The 'species' in 'Cat' is a separate field: write 'Animal.species = value'"));
+    CHECK(reported("Implement it with 'function Animal.speak(...)'"));
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a scoped function is read through the trait, and a class implements it with
 // `function Trait.name`; neither is a member of the class
 TEST_CASE_FIXTURE(ClassesFixture, "trait_scoped_functions_and_qualified_implementations")
