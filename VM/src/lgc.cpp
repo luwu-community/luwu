@@ -1213,6 +1213,13 @@ static size_t atomic(lua_State* L)
     markmt(g);        // mark basic metatables (again)
     markerrorrecord(g); // Luwu structured runtime errors: an error can be recorded after markroot
 
+    // Luwu Integers (rfcs/integers.md): an integer library opened after markroot stores its mode objects only in global_State
+    for (int i = 0; i <= IntegerMode_U64; i++)
+    {
+        if (g->integermodes[i])
+            markobject(g, g->integermodes[i]);
+    }
+
     if (FFlag::LuauUdataMetatablePinned)
         marktaggetmt(g); // mark tagged userdata metatables (again)
 
@@ -1225,6 +1232,13 @@ static size_t atomic(lua_State* L)
     // made after markroot is only marked here
     if (g->nativeclassids)
         markobject(g, g->nativeclassids);
+
+    // Luwu Builtin Classes: a library opened after markroot stores its classes only in global_State
+    for (int i = 0; i < LUWU_BUILTIN__COUNT; i++)
+    {
+        if (g->builtinclasses[i])
+            markobject(g, g->builtinclasses[i]);
+    }
 
     work += propagateall(g);
 

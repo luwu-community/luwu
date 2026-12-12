@@ -2391,8 +2391,24 @@ static int containerconcat(lua_State* L, LuauObject* container)
             }
             else
             {
-                luaZ_pushstring(L, &entry);
+                // Formatting a bigint calls the interrupt callback, which can run Lua that changes the container or collects
+                // garbage. The bigint stays on the stack while it's formatted, and the container is checked again after.
+                luaL_checkstack(L, 2, "concat");
+                luaC_threadbarrier(L);
+                setobj2s(L, L->top, &entry);
+                incr_top(L);
+                luaZ_pushstring(L, L->top - 1);
+                lua_remove(L, -2);
                 luaL_addvalue(&b);
+
+                storage = luaR_storage(container);
+                bool unchanged = storage && storage->count >= last && storage->elementtag == LUAR_STORAGE_INTEGER;
+                if (!unchanged)
+                {
+                    char functionname[96];
+                    runningfunction(L, functionname, sizeof(functionname));
+                    raiseinvalidstate(L, functionname, "the interrupt callback changed the container");
+                }
             }
         }
         luaL_pushresult(&b);

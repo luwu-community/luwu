@@ -12339,11 +12339,16 @@ struct Compiler
             hasMultiRet = true;
             RegScope rs(this);
             uint8_t target = regTop;
+            // A return inside the call's arguments (in a do expression or a match arm) compiles a tail call of its own and
+            // sets the flag. Restoring it on the way out keeps that return from answering for this one.
+            bool outerTailCallEmitted = tailCallEmitted;
             tailCallEmitted = false;
             compileExprCall(tailCallExpr, target, /* targetCount= */ 0, /* targetTop= */ true, /* multRet= */ true, /* tailCall= */ true);
+            bool emitted = tailCallEmitted;
+            tailCallEmitted = outerTailCallEmitted;
 
             // Luwu: a call compiled without a CALL (a method fastcall, a string method's function form) leaves its results at `target`
-            if (!tailCallEmitted)
+            if (!emitted)
             {
                 closeLocals(0);
                 bytecode.emitABC(LOP_RETURN, target, 0, 0);

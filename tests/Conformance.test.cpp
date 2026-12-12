@@ -89,6 +89,7 @@ LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSymbols)
+LUAU_FASTFLAG(LuwuManagedReferences2)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauCodegenBufferInteger)
@@ -4116,6 +4117,157 @@ TEST_CASE("ApiSymbolsGc")
     CHECK(seen == 2);
 }
 
+// An allocator that overwrites every block it frees, so a read through a stale pointer reads garbage
+static void* poisonFreedBlocks(void* ud, void* ptr, size_t osize, size_t nsize)
+{
+    void* block = nsize > 0 ? malloc(nsize) : nullptr;
+    if (nsize > 0 && !block)
+        return nullptr;
+
+    if (ptr)
+    {
+        if (block)
+            memcpy(block, ptr, osize < nsize ? osize : nsize);
+        memset(ptr, 0xff, osize);
+        free(ptr);
+    }
+
+    return block;
+}
+
+// Luwu Symbols (rfcs/symbols.md): lua_pushsymbol reads its payload after growing the stack, and a symbol in the ref pool
+// keeps its declaration through a collection that was already running when the ref was taken
+TEST_CASE("ApiSymbolsKeepPayloadsAndDeclarations")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::LuwuManagedReferences2, true},
+    };
+
+    // Where upstream's LuauAutoStack flag still exists, the C API grows the stack only with it on
+    struct AutoStack
+    {
+        Luau::FValue<bool>* flag = nullptr;
+        bool old = false;
+
+        AutoStack()
+        {
+            for (Luau::FValue<bool>* f = Luau::FValue<bool>::list; f; f = f->next)
+            {
+                if (strcmp(f->name, "LuauAutoStack") == 0)
+                    flag = f;
+            }
+            if (flag)
+            {
+                old = flag->value;
+                flag->value = true;
+            }
+        }
+
+        ~AutoStack()
+        {
+            if (flag)
+                flag->value = old;
+        }
+    } autoStack;
+
+    {
+        StateRef globalState(lua_newstate(poisonFreedBlocks, nullptr), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+
+        // the outer function grows the stack past the sizes the allocator's pages hold, so freeing it reaches the allocator;
+        // the inner one fills its frame, so pushing the symbol grows the stack again and moves it
+        lua_pushcfunction(
+            L,
+            [](lua_State* L) -> int
+            {
+                lua_checkstack(L, 300);
+                lua_pushcfunction(
+                    L,
+                    [](lua_State* L) -> int
+                    {
+                        int wrapped = lua_newsymboltype(L, "Wrapped", "value");
+                        lua_newtable(L);
+                        int payload = lua_gettop(L);
+
+                        while (L->stack_last - L->top > 2)
+                        {
+                            lua_checkstack(L, 1);
+                            lua_pushnil(L);
+                        }
+                        lua_checkstack(L, 1);
+                        lua_pushvalue(L, payload);
+
+                        lua_pushsymbol(L, wrapped, -1);
+                        bool same = lua_getsymbolpayload(L, -1) == LUA_TTABLE && lua_rawequal(L, -1, payload);
+                        lua_pushboolean(L, same);
+                        return 1;
+                    },
+                    "pushsymbol"
+                );
+                lua_call(L, 0, 1);
+                return 1;
+            },
+            "grow"
+        );
+        REQUIRE(lua_pcall(L, 0, 1, 0) == LUA_OK);
+        CHECK(lua_toboolean(L, -1));
+    }
+
+    {
+        StateRef globalState(luaL_newstate(), lua_close);
+        lua_State* L = globalState.get();
+        luaL_openlibs(L);
+        lua_gc(L, LUA_GCSETSTEPSIZE, 1);
+
+        // enough garbage that marking takes many steps
+        lua_newtable(L);
+        for (int i = 1; i <= 20000; i++)
+        {
+            lua_newtable(L);
+            lua_rawseti(L, -2, i);
+        }
+        lua_setglobal(L, "ballast");
+
+        // the declaration is reachable only through the value once the chunk is collected
+        const char* source = "symbol Done\nreturn Done";
+        luwu_CompileOptions options = defaultOptions();
+        size_t bytecodeSize = 0;
+        char* bytecode = luwu_compile(source, strlen(source), &options, &bytecodeSize);
+        REQUIRE(luau_load(L, "=symbol", bytecode, bytecodeSize, 0) == 0);
+        free(bytecode);
+        lua_call(L, 0, 1);
+        lua_newtable(L);
+        lua_insert(L, -2);
+        lua_rawseti(L, -2, 1);
+        lua_setglobal(L, "holder");
+        lua_gc(L, LUA_GCCOLLECT, 0);
+
+        while (L->global->gcstate != GCSpropagate)
+            lua_gc(L, LUA_GCSTEP, 0);
+
+        // move the symbol from `holder` into the ref pool while the collection marks
+        lua_getglobal(L, "holder");
+        lua_rawgeti(L, -1, 1);
+        int ref = lua_refpool(L, -1);
+        int id = lua_symbolid(L, -1);
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        lua_rawseti(L, -2, 1);
+        lua_settop(L, 0);
+
+        while (L->global->gcstate != GCSpause)
+            lua_gc(L, LUA_GCSTEP, 0);
+
+        // a freed declaration has no name, and a new one would reuse its id
+        lua_getrefpool(L, ref);
+        CHECK(lua_symbolid(L, -1) == id);
+        CHECK(strcmp(luaL_tolstring(L, -1, nullptr), "Done") == 0);
+    }
+}
+
 TEST_CASE("ApiBuffer")
 {
     StateRef globalState(luaL_newstate(), lua_close);
@@ -6230,6 +6382,37 @@ TEST_CASE("IntegersInterrupt")
     CHECK(run("return 9223372036854775807int ^ 1000000int", timeout).find("timeout") != std::string::npos);
     CHECK(run("return tostring(7int ^ 100000int)", timeout).find("timeout") != std::string::npos);
     CHECK(run("local x = 7int ^ 200000int return x * x", timeout).find("timeout") != std::string::npos);
+
+    // a callback that runs Lua while Vec:concat formats a bigint can empty the Vec, and concat raises instead of reading
+    // the entries the callback freed
+    auto emptiesVec = [](lua_State* L, int gc)
+    {
+        if (gc >= 0 || calls > 0)
+            return;
+
+        lua_Debug ar;
+        if (!lua_getinfo(L, 0, "sn", &ar) || strcmp(ar.what, "C") != 0 || !ar.name || !strstr(ar.name, "concat"))
+            return;
+
+        calls++;
+        lua_getglobal(L, "on_interrupt");
+        lua_call(L, 0, 0);
+    };
+
+    const char* concatSource = R"(
+local big = 2int ^ 40000int
+local v = collections.Vec()
+for i = 1, 200 do
+    v:push(big + 1int)
+end
+function on_interrupt()
+    v:clear()
+    v:shrink()
+end
+return v:concat(",")
+)";
+    CHECK(run(concatSource, emptiesVec).find("the interrupt callback changed the container") != std::string::npos);
+    CHECK(calls == 1);
 }
 
 TEST_CASE("OkOperators")
@@ -10788,6 +10971,43 @@ return "OK"
 )");
 }
 
+// Luwu proper tail calls: a return inside a tail call's arguments (a do expression's or a match arm's) compiles a tail
+// call of its own, and the outer return still gets its RETURN
+TEST_CASE("ProperTailCallsWithReturnsInArguments")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuStringExtensions, true},
+        {FFlag::LuwuNoFenv, true},
+        {FFlag::DebugLuwuProperTailCalls, true},
+    };
+
+    checkTailCallsAtEveryLevel("=returns_in_arguments", R"(
+local function id(x)
+    return x
+end
+
+local function len(c)
+    return ("" .. tostring(id(do
+        if c then
+            return id(1)
+        end
+        give 22))):len()
+end
+assert(len(false) == 2 and len(true) == 1)
+
+local function arm(v)
+    return ("" .. tostring(id(match v
+        case is 1 then do
+            return id(10)
+        else 333))):len()
+end
+assert(arm(1) == 10 and arm(2) == 3)
+return "OK"
+)");
+}
+
 // Luwu proper tail calls: a return of an integer bit method's call (`band`, or any method named like one) runs the
 // builtin or tail calls the method
 TEST_CASE("ProperTailCallsToIntegerMethodNames")
@@ -11291,6 +11511,48 @@ TEST_CASE("BundleCApi")
         }
     );
     CHECK(tooMany == "lua_packbundle: a bundle holds at most 1024 values, but got 1025");
+}
+
+// Luwu bundles: an embedder can open the bundle library while a collection is marking, and its classes survive the cycle
+TEST_CASE("BundleLibraryOpenedMidCollection")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    {
+        ScopedFastFlag noBundles{FFlag::DebugLuwuBundles, false};
+        luaL_openlibs(L);
+    }
+    ScopedFastFlag bundles{FFlag::DebugLuwuBundles, true};
+
+    lua_gc(L, LUA_GCSETSTEPSIZE, 1);
+    while (L->global->gcstate != GCSpropagate)
+        lua_gc(L, LUA_GCSTEP, 0);
+
+    lua_pushcfunction(L, luaopen_bundle, nullptr);
+    lua_call(L, 0, 0);
+
+    while (L->global->gcstate != GCSpause)
+        lua_gc(L, LUA_GCSTEP, 0);
+
+    // a freed class's block starts with the allocator's free list link instead of its header
+    for (int i = 0; i < LUWU_BUILTIN__COUNT; i++)
+    {
+        if (LuauClass* cls = L->global->builtinclasses[i])
+            CHECK(cls->tt == LUA_TCLASS);
+    }
+
+    lua_getglobal(L, "bundle");
+    lua_getfield(L, -1, "pack");
+    lua_pushnumber(L, 1);
+    lua_pushnumber(L, 2);
+    lua_call(L, 2, 1);
+    CHECK(strcmp(luaL_tolstring(L, -1, nullptr), ".(1, 2)") == 0);
 }
 
 // Luwu collections: a host writes entries straight into a `Vec`'s storage and reads them through a view that a later

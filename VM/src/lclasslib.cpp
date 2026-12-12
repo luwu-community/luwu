@@ -89,6 +89,11 @@ static void checkreflectable(lua_State* L, const LuauClass* cls, const char* wha
 {
     if (cls->isopaque)
         luaL_error(L, "can't %s of class '%s': it's opaque", what, getstr(cls->name));
+
+    // Luwu Traits (rfcs/classes/traits.md): implementing the traits moves the members, so a class.Member made before
+    // then would read another member's slot
+    if (cls->traitspending)
+        luaL_error(L, "can't %s of class '%s' before it implements its traits", what, getstr(cls->name));
 }
 
 static int class_fields(lua_State* L)

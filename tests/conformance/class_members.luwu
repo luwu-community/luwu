@@ -226,4 +226,30 @@ assert(pair[1].name == "1" and pair[2].name == "2" and pair[3].kind == "function
 expectfail("members of an opaque class", "can't list the members of class 'Sealed': it's opaque", class.members, Sealed)
 collectgarbage()
 
+-- a class's members can't be read while its class statement is still implementing its traits, since implementing them
+-- moves the members
+trait Hidden
+    private secret = "trait private field"
+end
+
+local earlyerror = nil
+local traitsource = setmetatable({}, {
+    __index = function()
+        local ok, err = pcall(class.member, Early, "f")
+        earlyerror = if ok then "read a member early" else tostring(err)
+        return Hidden
+    end,
+})
+
+class Early implements traitsource.Hidden
+    public a = 1
+
+    public function f(self)
+        return "f"
+    end
+end
+
+assert(earlyerror and string.find(earlyerror, "can't read the members of class 'Early' before it implements its traits", 1, true), earlyerror)
+assert(class.member(Early, "f"):get(Early()) ~= "trait private field")
+
 return "OK"
