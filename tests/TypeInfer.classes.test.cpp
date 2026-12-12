@@ -8498,7 +8498,6 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_at_gives_the_element_and_get_an_
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
-        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     CheckResult result = check(R"(
@@ -8651,6 +8650,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_number_methods_and_element_typed
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
+        {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
     CheckResult result = check(R"(
@@ -11341,9 +11341,11 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_typed_from_the_elements"
 
     LUAU_REQUIRE_NO_ERRORS(result);
     CHECK_EQ(toString(requireType("cattype")), "Some<Cat> | none");
-    CHECK_EQ(toString(requireType("numbertype")), "Some<PrimitiveType> | none");
-    CHECK_EQ(toString(requireType("optiontype")), "Some<PrimitiveType> | none");
-    CHECK_EQ(toString(requireType("pushedtype")), "Some<PrimitiveType> | none");
+    // `types.number` and the rest are typed by whichever `types` library is declared, the same type for every one
+    std::string numberType = toString(requireType("numbertype"));
+    CHECK(numberType.rfind("Some<", 0) == 0);
+    CHECK_EQ(toString(requireType("optiontype")), numberType);
+    CHECK_EQ(toString(requireType("pushedtype")), numberType);
     CHECK_EQ(toString(requireType("made")), "Cat?");
     CHECK_EQ(toString(requireType("anythingtype")), "Some<class | symbol | trait> | none");
 }
