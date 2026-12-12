@@ -10,6 +10,7 @@
 #include <regex>
 
 LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
+LUAU_FASTFLAG(LuauCodegenSharedLog)
 
 using namespace Luau::CodeGen;
 

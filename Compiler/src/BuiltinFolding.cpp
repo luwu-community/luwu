@@ -143,8 +143,21 @@ static Constant ctypeof(const Constant& c)
 
 static uint32_t bit32(double v)
 {
-    // convert through signed 64-bit integer to match runtime behavior and gracefully truncate negative integers
-    return uint32_t(int64_t(v));
+    // convert through signed 64-bit integer to match runtime behavior and gracefully truncate negative integers. Luwu: NaN
+    // and values outside int64_t's range give 0, as luai_num2unsigned gives at runtime. Casting them is undefined behavior.
+    bool inrange = v >= -9223372036854775808.0 && v < 9223372036854775808.0;
+    return inrange ? uint32_t(int64_t(v)) : 0;
+}
+
+// Luwu: does `v` convert to int without undefined behavior? A call with an argument that doesn't is left to the runtime.
+static bool isIntConvertible(double v)
+{
+    return v >= -2147483648.0 && v < 2147483648.0;
+}
+
+static bool isIntConvertible(const Constant& c)
+{
+    return c.type == Constant::Type_Number && isIntConvertible(c.valueNumber);
 }
 
 Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, size_t count, bool vectorDoublePrecision)
@@ -214,7 +227,7 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
         // Note: FREXP isn't folded since it returns multiple values
 
     case LBF_MATH_LDEXP:
-        if (count == 2 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number)
+        if (count == 2 && args[0].type == Constant::Type_Number && isIntConvertible(args[1]))
             return cnum(ldexp(args[0].valueNumber, int(args[1].valueNumber)));
         break;
 
@@ -313,7 +326,7 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
         break;
 
     case LBF_BIT32_ARSHIFT:
-        if (count == 2 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number)
+        if (count == 2 && args[0].type == Constant::Type_Number && isIntConvertible(args[1]))
         {
             uint32_t u = bit32(args[0].valueNumber);
             int s = int(args[1].valueNumber);
@@ -397,14 +410,13 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
         break;
 
     case LBF_BIT32_EXTRACT:
-        if (count >= 2 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number &&
-            (count == 2 || args[2].type == Constant::Type_Number))
+        if (count >= 2 && args[0].type == Constant::Type_Number && isIntConvertible(args[1]) && (count == 2 || isIntConvertible(args[2])))
         {
             uint32_t u = bit32(args[0].valueNumber);
             int f = int(args[1].valueNumber);
             int w = count == 2 ? 1 : int(args[2].valueNumber);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            if (f >= 0 && w > 0 && w <= 32 - f)
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
 
@@ -414,17 +426,17 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
         break;
 
     case LBF_BIT32_LROTATE:
-        if (count == 2 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number)
+        if (count == 2 && args[0].type == Constant::Type_Number && isIntConvertible(args[1]))
         {
             uint32_t u = bit32(args[0].valueNumber);
             int s = int(args[1].valueNumber);
 
-            return cnum(double((u << (s & 31)) | (u >> ((32 - s) & 31))));
+            return cnum(double((u << (s & 31)) | (u >> ((32u - unsigned(s)) & 31))));
         }
         break;
 
     case LBF_BIT32_LSHIFT:
-        if (count == 2 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number)
+        if (count == 2 && args[0].type == Constant::Type_Number && isIntConvertible(args[1]))
         {
             uint32_t u = bit32(args[0].valueNumber);
             int s = int(args[1].valueNumber);
@@ -435,15 +447,15 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
         break;
 
     case LBF_BIT32_REPLACE:
-        if (count >= 3 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number && args[2].type == Constant::Type_Number &&
-            (count == 3 || args[3].type == Constant::Type_Number))
+        if (count >= 3 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number && isIntConvertible(args[2]) &&
+            (count == 3 || isIntConvertible(args[3])))
         {
             uint32_t n = bit32(args[0].valueNumber);
             uint32_t v = bit32(args[1].valueNumber);
             int f = int(args[2].valueNumber);
             int w = count == 3 ? 1 : int(args[3].valueNumber);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            if (f >= 0 && w > 0 && w <= 32 - f)
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
 
@@ -453,17 +465,17 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
         break;
 
     case LBF_BIT32_RROTATE:
-        if (count == 2 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number)
+        if (count == 2 && args[0].type == Constant::Type_Number && isIntConvertible(args[1]))
         {
             uint32_t u = bit32(args[0].valueNumber);
             int s = int(args[1].valueNumber);
 
-            return cnum(double((u >> (s & 31)) | (u << ((32 - s) & 31))));
+            return cnum(double((u >> (s & 31)) | (u << ((32u - unsigned(s)) & 31))));
         }
         break;
 
     case LBF_BIT32_RSHIFT:
-        if (count == 2 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number)
+        if (count == 2 && args[0].type == Constant::Type_Number && isIntConvertible(args[1]))
         {
             uint32_t u = bit32(args[0].valueNumber);
             int s = int(args[1].valueNumber);
@@ -484,7 +496,7 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
             if (args[0].stringLength > 0)
                 return cnum(double(uint8_t(args[0].valueString[0])));
         }
-        else if (count == 2 && args[0].type == Constant::Type_String && args[1].type == Constant::Type_Number)
+        else if (count == 2 && args[0].type == Constant::Type_String && isIntConvertible(args[1]))
         {
             int i = int(args[1].valueNumber);
 
@@ -500,7 +512,7 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
 
             for (size_t i = 0; i < count; i++)
             {
-                if (args[i].type != Constant::Type_Number)
+                if (!isIntConvertible(args[i]))
                     return cvar();
 
                 int ch = int(args[i].valueNumber);
@@ -530,9 +542,9 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
         break;
 
     case LBF_STRING_SUB:
-        if (count >= 2 && args[0].type == Constant::Type_String && args[1].type == Constant::Type_Number)
+        if (count >= 2 && args[0].type == Constant::Type_String && isIntConvertible(args[1]))
         {
-            if (count >= 3 && args[2].type != Constant::Type_Number)
+            if (count >= 3 && !isIntConvertible(args[2]))
                 return cvar();
 
             const char* str = args[0].valueString;

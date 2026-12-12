@@ -152,7 +152,7 @@ Rows without notes are marked `**Status**: Implemented` in luau-lang/rfcs as of 
 | [Type ascriptions](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-type-ascription.md) | 2021-05-03 | |
 | [Typed variadics](https://github.com/luau-lang/rfcs/blob/c03475e9e3ca53ceb3449296882a4edb75a7ca38/docs/syntax-typed-variadics.md) | 2021-05-03 | |
 
-## Backported from upstream (38)
+## Backported from upstream (41)
 
 Upstream changes from after 0.730 that Luwu ported ahead of a sync, mostly performance fixes with no RFC. "Luwu FFlag" is
 the flag that gates the port here: upstream's name where it was kept, or none where the port is always on. Ports Luwu
@@ -199,3 +199,6 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 | Unrolled loops keep `-0` | 0.747 | `LuauCompileLoopUnrollNegativeZero` | none | An unrolled `for i = -0, ...` loop's first iteration got `+0`, so `1 / i` gave `inf` instead of `-inf`. |
 | Exit sync restores a known tag | 0.747 | `LuauCodegenExitSyncExpectedTag` | none | When dead store elimination had dropped a register's tag store because the tag was known, a VM exit wrote back only the register's value, and the interpreter read the slot's old tag. A plain Luau function at `-O2` with native code got `nil` where the interpreter computed a number. |
 | Inlined calls into captured registers | 0.748 | `LuauCompileCapturedCallTarget` | none | Inlined code could write the call's target register before a closure that captured it read the old value. |
+| Killing dead code is iterative | 0.750 | `LuauCodegenIterativeKill` | none | Killing an instruction or block recursed through every instruction and block that it left without uses. A long chain of dead blocks or dependent instructions could overflow the native stack while native code compiled a function. |
+| Coroutine resume checks the stack it pushes to | 0.750 | `LuauCoroResumeSpace` | none | `coroutine.resume` moved up to 19 results to the resuming thread without checking its free stack, which a host can leave below `LUA_MINSTACK`. |
+| A64 constants aligned for their type | 0.750 | `LuauCodegenA64AlignTValue` | none | A64 native code embedded `TValue` keys for `GET_TABLE` and `SET_TABLE` at 4-byte alignment and passed their address to C functions that read them as 8-byte aligned. |
