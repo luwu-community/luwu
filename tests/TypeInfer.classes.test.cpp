@@ -10325,6 +10325,51 @@ TEST_CASE_FIXTURE(ClassesFixture, "symbols_get_what_classes_give_objects")
     CHECK_EQ("Wins", toString(requireTypeAtPosition({18, 29})));
 }
 
+// Luwu Symbols (rfcs/symbols.md): a container's `type` is an option of what describes its elements at runtime: the class
+// that makes them, a `types` value, or `class | trait | symbol` when the element type isn't known
+TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_typed_from_the_elements")
+{
+    ScopedFastFlag flags[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuGenericNominals, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuBuiltinClasses, true},
+        {FFlag::DebugLuwuBundles, true},
+        {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuSymbols, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDeclareStatements, true},
+    };
+
+    CheckResult result = check(R"(
+        --!strict
+        class Cat(public name: string) end
+        local cats = collections.Vec(Cat("Nanuk"))
+        local cattype = cats.type
+        local numbers = collections.Vec(1, 2)
+        local numbertype = numbers.type
+        local options = collections.Vec(Some(1), none)
+        local optiontype = options.type
+        local pushed = collections.VecDeque()
+        pushed:pushback("a")
+        local pushedtype = pushed.type
+        local function unknownElements<T>(items: collections.Vec<T>)
+            return items.type
+        end
+        local made = if cats.type ~= none then cats.type.value("Taz") else nil
+        local anything = collections.Vec<<unknown>>()
+        local anythingtype = anything.type
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("cattype")), "Some<Cat> | none");
+    CHECK_EQ(toString(requireType("numbertype")), "Some<PrimitiveType> | none");
+    CHECK_EQ(toString(requireType("optiontype")), "Some<PrimitiveType> | none");
+    CHECK_EQ(toString(requireType("pushedtype")), "Some<PrimitiveType> | none");
+    CHECK_EQ(toString(requireType("made")), "Cat?");
+    CHECK_EQ(toString(requireType("anythingtype")), "Some<class | symbol | trait> | none");
+}
+
 // Luwu Symbols (rfcs/symbols.md): `Some` and `Ok` values are symbols, and `Err` values are objects
 TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_symbols")
 {

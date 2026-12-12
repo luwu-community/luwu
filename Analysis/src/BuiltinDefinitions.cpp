@@ -1266,6 +1266,19 @@ static void prepareBundleTypes(GlobalTypes& globals)
     }
 }
 
+// Luwu Symbols (rfcs/symbols.md): makes `declared`, a builtin class (under `object`) or extern type (under `userdata`),
+// a type of symbols
+static void declareSymbolValues(NotNull<BuiltinTypes> builtinTypes, TypeId declared)
+{
+    ExternType* values = getMutable<ExternType>(follow(declared));
+    LUAU_ASSERT(values && (values->parent == builtinTypes->objectType || values->parent == builtinTypes->externType));
+    if (!values)
+        return;
+
+    values->parent = builtinTypes->symbolType;
+    values->root = builtinTypes->symbolType;
+}
+
 void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeCheckForAutocomplete)
 {
     LUAU_ASSERT(!globals.globalTypes.types.isFrozen());
@@ -1297,13 +1310,9 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         for (const char* name : {"Some", "Ok"})
         {
             std::optional<TypeFun> declared = globals.globalScope->lookupType(name);
-            ExternType* values = declared ? getMutable<ExternType>(follow(declared->type)) : nullptr;
-            LUAU_ASSERT(values && values->root == builtinTypes->objectType);
-            if (values)
-            {
-                values->parent = builtinTypes->symbolType;
-                values->root = builtinTypes->symbolType;
-            }
+            LUAU_ASSERT(declared);
+            if (declared)
+                declareSymbolValues(builtinTypes, declared->type);
         }
     }
 
@@ -1478,7 +1487,17 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         prepareBundleTypes(globals);
     }
     if (collectionsLibraryEnabled())
+    {
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
+
+        // Luwu Symbols (rfcs/symbols.md): `types.number` and the other values that describe a container's elements are
+        // symbols at runtime
+        std::optional<Binding> types = FFlag::DebugLuwuSymbols ? globals.globalScope->linearSearchForBinding("types") : std::nullopt;
+        const TableType* library = types ? get<TableType>(follow(types->typeId)) : nullptr;
+        auto number = library ? library->props.find("number") : TableType::Props::const_iterator{};
+        if (library && number != library->props.end() && number->second.readTy)
+            declareSymbolValues(builtinTypes, *number->second.readTy);
+    }
     // Luwu structured runtime errors: `Error.NotIndexable` and the other variants are types too
     if (resultLibraryEnabled())
         registerBuiltinModule(frontend, globals, "Error", getErrorDefinitionSource(), typeCheckForAutocomplete);
