@@ -1594,9 +1594,6 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
     if (collectionsLibraryEnabled())
     {
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
-    // Luwu ast library: after `collections`, whose `Groups` NodeList's declaration names
-    if (astLibraryEnabled())
-        registerBuiltinModule(frontend, globals, "ast", getAstDefinitionSource(), typeCheckForAutocomplete);
 
         // Luwu Symbols (rfcs/symbols.md): `types.number` and the other values that describe a container's elements are
         // symbols at runtime. Their type is the opaque `PrimitiveType` the collections declarations give them, unless a
@@ -1608,6 +1605,9 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         if (opaque)
             declareSymbolValues(builtinTypes, *number->second.readTy);
     }
+    // Luwu ast library: after `collections`, whose `Groups` NodeList's declaration names
+    if (astLibraryEnabled())
+        registerBuiltinModule(frontend, globals, "ast", getAstDefinitionSource(), typeCheckForAutocomplete);
 
     if (serializationLibraryEnabled(frontend.getLuauSolverMode()))
         registerBuiltinModule(frontend, globals, "serialization", getSerializationDefinitionSource(), typeCheckForAutocomplete);
