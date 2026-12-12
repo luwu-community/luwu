@@ -160,6 +160,19 @@ assert(FsError.NotFound("a"):describe() == "NotFound: a")
 assert(FsError.PermissionDenied.outer() == FsError)
 assert(FsError.missing:describe() == "NotFound: missing")
 
+-- nested classes and the values on the class value are set in declaration order, so a nested class that implements its
+-- outer trait gets the values declared above it
+trait Polygon
+    static const sides = 0
+
+    class Circle implements Polygon
+    end
+
+    shared const unit = Polygon.Circle()
+end
+
+assert(Polygon.Circle.sides == 0 and class.of(Polygon.unit) == Polygon.Circle)
+
 -- a nested class uses the outer class's generics, which are erased
 class Stack<T>
     class Entry(value: T)

@@ -6145,23 +6145,6 @@ struct Compiler
             bytecode.emitAux(uint32_t(count));
         }
 
-        // Luwu Nested Declarations (rfcs/nested-declarations.md): the nested classes are built once this class's local
-        // holds it, so they can implement it or capture it, and before the other fields' values, which may use them
-        for (size_t i = 0; nestedClasses && i < nestedClasses->size(); ++i)
-        {
-            compileClassDeclaration((*nestedClasses)[i].decl);
-            compileTraitCopyResolution((*nestedClasses)[i].decl);
-        }
-
-        for (size_t i = 0; nestedClasses && i < nestedClasses->size(); ++i)
-        {
-            int reg = getLocalReg((*nestedClasses)[i].decl->name);
-            LUAU_ASSERT(reg >= 0);
-
-            bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_FIELD, uint8_t(reg));
-            bytecode.emitAux(nestedClassNames[i]);
-        }
-
         std::stable_sort(
             staticFieldValues.begin(),
             staticFieldValues.end(),
@@ -6171,8 +6154,31 @@ struct Compiler
             }
         );
 
-        for (const StaticFieldValue& field : staticFieldValues)
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): nested classes and the values of the fields on the class
+        // value are set in declaration order, once this class's local holds it. A nested class can implement or capture
+        // the outer class and sees the values declared above it, and a value can use the nested classes above it.
+        size_t nextNested = 0;
+        for (size_t nextField = 0; nextField <= staticFieldValues.size(); ++nextField)
         {
+            for (; nestedClasses && nextNested < nestedClasses->size(); ++nextNested)
+            {
+                AstStatClass* nested = (*nestedClasses)[nextNested].decl;
+                if (nextField < staticFieldValues.size() && staticFieldValues[nextField].prop->nameLocation.begin < nested->location.begin)
+                    break;
+
+                compileClassDeclaration(nested);
+                compileTraitCopyResolution(nested);
+
+                int reg = getLocalReg(nested->name);
+                LUAU_ASSERT(reg >= 0);
+                bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, LBC_NEWCLASSMEMBER_FIELD, uint8_t(reg));
+                bytecode.emitAux(nestedClassNames[nextNested]);
+            }
+
+            if (nextField == staticFieldValues.size())
+                break;
+
+            const StaticFieldValue& field = staticFieldValues[nextField];
             if (field.trait)
             {
                 RegScope rsValue(this);
