@@ -20,6 +20,8 @@ enum class ClassMemberNameKind : uint8_t
     ForbiddenMetamethod,
     // `__ok`, the field that tells the `?` operators whether a value is ok
     Field,
+    // a field only a builtin trait declares, like `__opaque` in `class.Opaque`. A class implements the trait instead.
+    BuiltinTraitField,
     // a function the compiler writes for the VM to call, like `__defaults` or `__traitinit`. No one can declare one.
     Internal,
 };
