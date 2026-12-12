@@ -1491,11 +1491,13 @@ void registerBuiltinGlobals(Frontend& frontend, GlobalTypes& globals, bool typeC
         registerBuiltinModule(frontend, globals, "collections", getCollectionsDefinitionSource(), typeCheckForAutocomplete);
 
         // Luwu Symbols (rfcs/symbols.md): `types.number` and the other values that describe a container's elements are
-        // symbols at runtime
+        // symbols at runtime. Their type is the opaque `PrimitiveType` the collections declarations give them, unless a
+        // fuller `types` library declares them otherwise.
         std::optional<Binding> types = FFlag::DebugLuwuSymbols ? globals.globalScope->linearSearchForBinding("types") : std::nullopt;
         const TableType* library = types ? get<TableType>(follow(types->typeId)) : nullptr;
         auto number = library ? library->props.find("number") : TableType::Props::const_iterator{};
-        if (library && number != library->props.end() && number->second.readTy)
+        bool opaque = library && number != library->props.end() && number->second.readTy && get<ExternType>(follow(*number->second.readTy));
+        if (opaque)
             declareSymbolValues(builtinTypes, *number->second.readTy);
     }
     // Luwu structured runtime errors: `Error.NotIndexable` and the other variants are types too
