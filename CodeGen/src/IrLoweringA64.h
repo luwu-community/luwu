@@ -48,7 +48,19 @@ struct IrLoweringA64
     void allocAndIncrementCounterAt(CodeGenCounter kind, uint32_t pcpos);
     void incrementCounterAt(size_t offset);
 
-    void checkObjectBarrierConditions(RegisterA64 object, RegisterA64 temp, RegisterA64 ra, IrOp raOp, int ratag, Label& skip);
+    // Luwu Symbols (rfcs/symbols.md): jumps to `symbol` for a symbol written to a black object (callBarrierSymbol)
+    void checkObjectBarrierConditions(RegisterA64 object, RegisterA64 temp, RegisterA64 ra, IrOp raOp, int ratag, Label& skip, Label& symbol);
+    // Luwu Symbols (rfcs/symbols.md): after the barrier call for other values, jumps over to `skip` and emits the `symbol`
+    // path, which calls barrierSymbol with the same registers kept as `live`. Emits nothing when `ratag` can't be a symbol.
+    void callBarrierSymbol(
+        RegisterA64 ra,
+        IrOp raOp,
+        int ratag,
+        uint32_t index,
+        std::initializer_list<RegisterA64> live,
+        Label& skip,
+        Label& symbol
+    );
 
     // Operand data build helpers
     // May emit data/address synthesis instructions
