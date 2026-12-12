@@ -466,6 +466,10 @@ static void traverseclass(global_State* g, LuauClass* classdef)
 {
     markobject(g, classdef->name);
     markobject(g, classdef->memberstooffset);
+    if (classdef->staticshadows)
+        markobject(g, classdef->staticshadows);
+    if (classdef->scopedtooffset)
+        markobject(g, classdef->scopedtooffset);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
         if (classdef->offsettomember[i])
             markobject(g, classdef->offsettomember[i]);
@@ -477,13 +481,34 @@ static void traverseclass(global_State* g, LuauClass* classdef)
     markobject(g, classdef->metatable);
     if (classdef->instancemetatable)
         markobject(g, classdef->instancemetatable);
+    if (classdef->constructor)
+        markobject(g, classdef->constructor);
+    for (uint32_t i = 0; i < classdef->numtraits; i++)
+        markobject(g, classdef->traits[i]);
+    for (uint32_t i = 0; i < classdef->numpendinghooks; i++)
+        markobject(g, classdef->pendinghooks[i]);
+
+    for (uint32_t i = 0; i < classdef->numtraitinits; i++)
+        markvalue(g, &classdef->traitinits[i]);
+    if (classdef->traitdefaults)
+        markobject(g, classdef->traitdefaults);
+    if (classdef->compiledtraitcopies)
+        markobject(g, classdef->compiledtraitcopies);
+    if (classdef->qualified)
+        markobject(g, classdef->qualified);
+    if (classdef->fromtraits)
+        markobject(g, classdef->fromtraits);
+    if (classdef->fromtraitsby)
+        markobject(g, classdef->fromtraitsby);
+    if (classdef->needed)
+        markobject(g, classdef->needed);
 }
 
 static void traverseobject(global_State* g, LuauObject* object)
 {
     markobject(g, object->lclass);
     for (uint32_t i = 0; i < object->numberofmembers; i++)
-        markvalue(g, &object->members[i]);
+        markvalue(g, &luaR_members(object)[i]);
 }
 
 static void clearstack(lua_State* l)
