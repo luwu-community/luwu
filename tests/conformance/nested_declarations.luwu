@@ -196,6 +196,65 @@ export type Response.Failure = {
 local response: Response.Success = { ok = true, content = { { name = "Nanuk" } } }
 assert(response.content[1].name == "Nanuk")
 
+-- a nested class or trait is an `own` member by default, and a placement modifier puts it where a const field with that
+-- placement goes
+trait Health
+    class Owned
+    end
+
+    static class Points(public n: number)
+    end
+
+    shared class Regen
+    end
+
+    inherit(classes) class ForClasses
+    end
+
+    inherit(traits) class ForTraits
+    end
+end
+
+trait Armor needs Health
+end
+
+class Npc implements Health, Armor
+end
+
+assert(Npc.Points(3).n == 3 and Npc.Points == Health.Points)
+assert(Npc.Regen == Health.Regen and Npc().Regen == Health.Regen)
+assert(Npc.ForClasses ~= nil and Armor.ForTraits ~= nil)
+raises(function() return Npc.Owned end, "does not have a member named 'Owned'")
+raises(function() return Npc().Points end, "can't reach its static field 'Points'")
+raises(function() return Health.ForClasses end, "is a member of classes implementing trait 'Health'")
+raises(function() return Health.ForTraits end, "is a member of traits that need trait 'Health'")
+raises(function() Npc.Points = Health.Regen end, "is a const field")
+
+-- the class or trait that declares a nested one is its parent, and only that one lists it as a child
+assert(class.parent(Npc.Points) == Health and class.parent(Armor.ForTraits) == Health)
+assert(#class.children(Health) == 5 and #class.children(Npc) == 0 and #class.children(Armor) == 0)
+
+class Box
+    static class Lid
+    end
+
+    inherit(objects) class Seen
+    end
+end
+
+assert(Box.Lid ~= nil and Box().Seen ~= nil)
+raises(function() return Box().Lid end, "can't reach its static field 'Lid'")
+raises(function() return Box.Seen end, "is a member of objects of 'Box'")
+assert(#class.children(Box) == 2)
+
+-- a class's nested class overrides the trait's like a field with a value does
+class Elite implements Health
+    static class Points(public n: number)
+    end
+end
+
+assert(Elite.Points ~= Health.Points and class.parent(Elite.Points) == Elite)
+
 -- a class is a constant of the chunk that declares it, so running the chunk again nests the same class again
 local chunk = loadstring([[
 class Again

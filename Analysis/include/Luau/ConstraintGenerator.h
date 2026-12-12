@@ -500,13 +500,15 @@ private:
     // the entries of the table types in `type`, but not the entries of those entries
     static std::vector<AstStatTypeAlias*> collectTypeEntries(AstType* type);
     void resolveMemberType(AstStatTypeAlias* member);
-    // the classes and traits declared in a class's body, which are `own const` fields of its class value
+    // the classes and traits declared in a class's body. Each is a const member that `staticProps`, the objects of
+    // `classInstanceTy` and a trait's TraitInfo get by its placement (`own` when none is written).
     void prototypeNestedClasses(
         const ScopePtr& scope,
         const ScopePtr& defnScope,
         AstStatClass* classDecl,
         DenseHashMap<Name, Location>& typeNameLocations,
         TableType::Props& staticProps,
+        TypeId classInstanceTy,
         const std::vector<GenericTypeDefinition>& typeParams,
         const std::vector<GenericTypePackDefinition>& typePackParams
     );

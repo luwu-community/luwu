@@ -1664,7 +1664,7 @@ struct AstClassNestedDeclaration
 {
     std::optional<Location> qualifierLocation = std::nullopt;
     AstClassMemberVisibility visibility = AstClassMemberVisibility::Public;
-    // `own` unless written otherwise; a nested class or trait is always `own const`
+    // `own` unless written otherwise (classPlacementBits). A nested class or trait is always const.
     AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
     std::optional<Location> placementLocation = std::nullopt;
     AstClassInheritPattern* inheritPattern = nullptr;
@@ -1674,8 +1674,12 @@ struct AstClassNestedDeclaration
     Location location() const;
 };
 
-// Luwu Nested Declarations (rfcs/nested-declarations.md): whether a member type of a trait is a member type of the
-// classes implementing it too (`static`, `shared` or an `inherit(...)` with `classes`)
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the AstClassInheritWord bits of a nested declaration's
+// placement, `own` when none is written
+uint8_t classPlacementBits(const AstClassNestedDeclaration& nested);
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): whether a type, class or trait declared in a trait is a member
+// of the classes implementing it too (`static`, `shared` or an `inherit(...)` with `classes`)
 bool reachesImplementingClasses(const AstClassNestedDeclaration& nested);
 
 class AstStatClass : public AstStat
