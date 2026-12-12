@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/Ast.h"
+#include "Luau/Config.h"
 #include "Luau/Helpifier.h"
 #include "Luau/Location.h"
 #include "Luau/NotNull.h"
@@ -203,6 +204,9 @@ struct UnknownProperty
 {
     TypeId table;
     Name key;
+    // Luwu: the language of the module the key is read in, for keys that exist in only one of the languages
+    // (`class.classof` is upstream's). Set when the error is reported, from the module's config.
+    Language language = Language::Luwu;
     // Luwu Classes (rfcs/classes): `table` is a class value and `key` is a field of its objects (`Paint.gloss`)
     bool fieldOfItsObjects = false;
     // Luwu Traits (rfcs/classes/traits.md): that member of its objects is a function only objects call (`inherit(objects)`)
