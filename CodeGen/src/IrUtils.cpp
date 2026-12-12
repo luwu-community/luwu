@@ -4,6 +4,7 @@
 #include "Luau/CodeGenCommon.h"
 #include "Luau/CodeGenOptions.h"
 #include "Luau/IrBuilder.h"
+#include "Luau/SmallVector.h"
 
 #include "BitUtils.h"
 #include "Luau/IrData.h"
@@ -461,28 +462,112 @@ IrValueKind getConstValueKind(const IrConst& constant)
     LUAU_UNREACHABLE();
 }
 
-static void removeInstUse(IrFunction& function, uint32_t instIdx)
+// Luwu: from upstream's LuauCodegenIterativeKill (0.750). Killing an instruction or block releases the uses it holds,
+// which can kill a long chain of instructions and blocks. The chain is walked with a work list instead of recursion, so a
+// large function can't overflow the native stack while it compiles.
+struct KillAction
 {
-    IrInst& inst = function.instructions[instIdx];
+    enum class Kind
+    {
+        RemoveUse,
+        KillInst,
+        KillBlock,
+        KillRange,
+        FinishBlock,
+    };
 
-    CODEGEN_ASSERT(inst.useCount);
-    inst.useCount--;
+    Kind kind;
+    IrOp op;
+    uint32_t start;
+    uint32_t end;
+};
 
-    // Luwu: from upstream's LuauCodegenCmpAnySideEffecting (0.745), an instruction with side effects stays without users
-    if (inst.useCount == 0 && !hasSideEffects(inst.cmd))
-        kill(function, inst);
-}
-
-static void removeBlockUse(IrFunction& function, uint32_t blockIdx)
+static void killIter(IrFunction& function, KillAction initialAction)
 {
-    IrBlock& block = function.blocks[blockIdx];
+    SmallVector<KillAction, 8> actions{initialAction};
 
-    CODEGEN_ASSERT(block.useCount);
-    block.useCount--;
+    while (!actions.empty())
+    {
+        KillAction action = actions.back();
+        actions.pop_back();
 
-    // Entry block is never removed because is has an implicit use
-    if (block.useCount == 0 && blockIdx != 0)
-        kill(function, block);
+        switch (action.kind)
+        {
+        case KillAction::Kind::RemoveUse:
+            if (action.op.kind == IrOpKind::Inst)
+            {
+                IrInst& inst = function.instructions[action.op.index];
+
+                CODEGEN_ASSERT(inst.useCount);
+                inst.useCount--;
+
+                // Luwu: from upstream's LuauCodegenCmpAnySideEffecting (0.745), an instruction with side effects stays without users
+                if (inst.useCount == 0 && !hasSideEffects(inst.cmd))
+                    actions.push_back({KillAction::Kind::KillInst, {}, action.op.index, 0});
+            }
+            else if (action.op.kind == IrOpKind::Block)
+            {
+                IrBlock& block = function.blocks[action.op.index];
+
+                CODEGEN_ASSERT(block.useCount);
+                block.useCount--;
+
+                // Entry block is never removed because it has an implicit use
+                if (block.useCount == 0 && action.op.index != 0)
+                    actions.push_back({KillAction::Kind::KillBlock, {}, action.op.index, 0});
+            }
+            break;
+        case KillAction::Kind::KillInst:
+        {
+            IrInst& inst = function.instructions[action.start];
+            CODEGEN_ASSERT(inst.useCount == 0);
+
+            inst.cmd = IrCmd::NOP;
+
+            for (size_t i = inst.ops.size(); i > 0; i--)
+                actions.push_back({KillAction::Kind::RemoveUse, inst.ops[i - 1], 0, 0});
+
+            inst.ops.clear();
+            break;
+        }
+        case KillAction::Kind::KillBlock:
+        {
+            IrBlock& block = function.blocks[action.start];
+            CODEGEN_ASSERT(block.useCount == 0);
+
+            block.kind = IrBlockKind::Dead;
+
+            actions.push_back({KillAction::Kind::FinishBlock, {}, action.start, 0});
+            actions.push_back({KillAction::Kind::KillRange, {}, block.start, block.finish});
+            break;
+        }
+        case KillAction::Kind::KillRange:
+        {
+            // Kill instructions in reverse order to avoid killing instructions that are still marked as used
+            if (action.start > action.end)
+                break;
+
+            CODEGEN_ASSERT(action.end < function.instructions.size());
+            IrInst& inst = function.instructions[action.end];
+
+            if (action.end > action.start)
+                actions.push_back({KillAction::Kind::KillRange, {}, action.start, action.end - 1});
+
+            // Do not force destruction of instructions that are still in use
+            // When the operands are released, the instruction will be released automatically
+            if (inst.cmd != IrCmd::NOP && inst.useCount == 0)
+                actions.push_back({KillAction::Kind::KillInst, {}, action.end, 0});
+            break;
+        }
+        case KillAction::Kind::FinishBlock:
+        {
+            IrBlock& block = function.blocks[action.start];
+            block.start = ~0u;
+            block.finish = ~0u;
+            break;
+        }
+        }
+    }
 }
 
 void addUse(IrFunction& function, IrOp op)
@@ -495,10 +580,7 @@ void addUse(IrFunction& function, IrOp op)
 
 void removeUse(IrFunction& function, IrOp op)
 {
-    if (op.kind == IrOpKind::Inst)
-        removeInstUse(function, op.index);
-    else if (op.kind == IrOpKind::Block)
-        removeBlockUse(function, op.index);
+    killIter(function, {KillAction::Kind::RemoveUse, op, 0, 0});
 }
 
 bool isGCO(uint8_t tag)
@@ -564,44 +646,19 @@ HostMetamethod tmToHostMetamethod(int tm)
 
 void kill(IrFunction& function, IrInst& inst)
 {
-    CODEGEN_ASSERT(inst.useCount == 0);
-
-    inst.cmd = IrCmd::NOP;
-
-    for (auto& op : inst.ops)
-        removeUse(function, op);
-    inst.ops.clear();
+    uint32_t instIdx = uint32_t(&inst - function.instructions.data());
+    killIter(function, {KillAction::Kind::KillInst, {}, instIdx, 0});
 }
 
 void kill(IrFunction& function, uint32_t start, uint32_t end)
 {
-    // Kill instructions in reverse order to avoid killing instructions that are still marked as used
-    for (int i = int(end); i >= int(start); i--)
-    {
-        CODEGEN_ASSERT(unsigned(i) < function.instructions.size());
-        IrInst& curr = function.instructions[i];
-
-        if (curr.cmd == IrCmd::NOP)
-            continue;
-
-        // Do not force destruction of instructions that are still in use
-        // When the operands are released, the instruction will be released automatically
-        if (curr.useCount != 0)
-            continue;
-
-        kill(function, curr);
-    }
+    killIter(function, {KillAction::Kind::KillRange, {}, start, end});
 }
 
 void kill(IrFunction& function, IrBlock& block)
 {
-    CODEGEN_ASSERT(block.useCount == 0);
-
-    block.kind = IrBlockKind::Dead;
-
-    kill(function, block.start, block.finish);
-    block.start = ~0u;
-    block.finish = ~0u;
+    uint32_t blockIdx = uint32_t(&block - function.blocks.data());
+    killIter(function, {KillAction::Kind::KillBlock, {}, blockIdx, 0});
 }
 
 void replace(IrFunction& function, IrOp& original, IrOp replacement)
