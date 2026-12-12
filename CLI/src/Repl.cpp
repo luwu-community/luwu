@@ -16,6 +16,7 @@
 #include "Luau/FlagPresets.h"
 #include "Luau/Flags.h"
 #include "Luau/JitInliner.h"
+#include "Luau/LuwonJsonCommand.h"
 #include "Luau/Profiler.h"
 #include "Luau/ReplRequirer.h"
 #include "Luau/Require.h"
@@ -704,6 +705,8 @@ static void displayHelp(const char* argv0)
     printf("  --fflag-preset=<name>: turn on a fast flag preset the way embedders do (fixes, recommended, new, workinprogress).\n");
     printf("    --fflags after it can change single flags.\n");
     printf("  --jit-inliner: enable JIT bytecode inliner\n");
+    printf("  --json <file>: write a .luwon data file as JSON (or --luwon-to-json)\n");
+    printf("  --luwon <file>: write a JSON or JSONC file as a .luwon data file (or --json-to-luwon; '-' reads stdin for both)\n");
 }
 
 static int assertionHandler(const char* expr, const char* file, int line, const char* function)
@@ -719,6 +722,9 @@ int replMain(int argc, char** argv)
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif
+
+    if (std::optional<int> converted = runLuwonJsonCommand(argc, argv))
+        return *converted;
 
     int profile = 0;
     bool coverage = false;
