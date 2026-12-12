@@ -13,8 +13,8 @@
 #include "lstate.h"
 #include "ltm.h"
 
-LUAU_FASTFLAG(LuauCodegenInteger3)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauCallFeedback)
 
 namespace Luau
@@ -108,10 +108,11 @@ static void translateInstLoadConstant(IrBuilder& build, int ra, int k)
         build.inst(IrCmd::STORE_INT, build.vmReg(ra), build.constInt(protok.value.b));
         build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TBOOLEAN));
     }
-    else if (FFlag::LuauCodegenInteger3 && protok.tt == LUA_TINTEGER)
+    else if (protok.tt == LUA_TINTEGER)
     {
         build.inst(IrCmd::STORE_INT64, build.vmReg(ra), build.constInt64(protok.value.l));
         build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TINTEGER));
+        build.inst(IrCmd::STORE_EXTRA, build.vmReg(ra), build.constInt(protok.extra[0]));
     }
     else if (protok.tt == LUA_TNUMBER)
     {
@@ -253,49 +254,6 @@ void translateInstJumpIfEqShortcut(IrBuilder& build, const Instruction* pc, int 
             IrCmd::CMP_SPLIT_TVALUE,
             build.constTag(LUA_TNUMBER),
             build.constTag(LUA_TNUMBER),
-            va,
-            vb,
-            build.cond(not_ ? IrCondition::NotEqual : IrCondition::Equal)
-        );
-
-        build.inst(IrCmd::STORE_INT, build.vmReg(rr), result);
-        build.inst(IrCmd::STORE_TAG, build.vmReg(rr), build.constTag(LUA_TBOOLEAN));
-        build.inst(IrCmd::JUMP, next);
-
-        // If we don't need a fallback, we are done
-        if (fallback.kind == IrOpKind::None)
-            return;
-
-        // Otherwise, start the fallback block
-        // Note that if the number fast-path is not taken at all code that would have been in the fallback is actually the main path
-        build.beginBlock(fallback);
-    }
-    else if (FFlag::LuauCodegenInteger3 && isExpectedOrUnknownBytecodeType(bcTypes.a, LBC_TYPE_INTEGER) &&
-             isExpectedOrUnknownBytecodeType(bcTypes.b, LBC_TYPE_INTEGER))
-    {
-        IrOp ta = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
-        build.inst(
-            IrCmd::CHECK_TAG,
-            ta,
-            build.constTag(LUA_TINTEGER),
-            bcTypes.a == LBC_TYPE_INTEGER ? build.vmExit(pcpos) : getInitializedFallback(build, fallback, pcpos)
-        );
-
-        IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
-        build.inst(
-            IrCmd::CHECK_TAG,
-            tb,
-            build.constTag(LUA_TINTEGER),
-            bcTypes.b == LBC_TYPE_INTEGER ? build.vmExit(pcpos) : getInitializedFallback(build, fallback, pcpos)
-        );
-
-        IrOp va = build.inst(IrCmd::LOAD_INT64, build.vmReg(ra));
-        IrOp vb = build.inst(IrCmd::LOAD_INT64, build.vmReg(rb));
-
-        IrOp result = build.inst(
-            IrCmd::CMP_SPLIT_TVALUE,
-            build.constTag(LUA_TINTEGER),
-            build.constTag(LUA_TINTEGER),
             va,
             vb,
             build.cond(not_ ? IrCondition::NotEqual : IrCondition::Equal)
@@ -650,12 +608,97 @@ void translateInstJumpxEqSShortcut(IrBuilder& build, const Instruction* pc, int 
         build.beginBlock(next);
 }
 
+// Luwu Integers (rfcs/integers.md): whether native code computes `tm` on two inline integers itself
+static bool lowersIntegerArith(IrOp opb, IrOp opc, TMS tm)
+{
+    bool loweredOp = tm == TM_ADD || tm == TM_SUB || tm == TM_MUL || tm == TM_UNM;
+    return FFlag::DebugLuwuIntegers && loweredOp && opb.kind == IrOpKind::VmReg && opc.kind == IrOpKind::VmReg;
+}
+
+// Luwu Integers (rfcs/integers.md): writes the int64 `value` to `ra` as an integer of `mode`
+static void storeInteger(IrBuilder& build, int ra, IrOp value, IrOp mode)
+{
+    build.inst(IrCmd::STORE_INTEGER, build.vmReg(ra), value, mode);
+}
+
+// Luwu Integers (rfcs/integers.md): `ra = rb op rc`, or `ra = -rb` for TM_UNM, on inline integers of one mode, then on to
+// `next`. A sized mode wraps to its width, so a result is always a value of its mode. An `int` that overflows, a bigint,
+// two modes, a negated unsigned mode or anything that isn't an integer takes `slow`: the VM's arithmetic, which grows an
+// `int` into a bigint (and a bigint result back into an inline integer) and raises for the rest.
+static void translateIntegerArith(IrBuilder& build, int ra, int rb, int rc, TMS tm, IrOp slow, IrOp next)
+{
+    IrOp checkRight = build.block(IrBlockKind::Internal);
+    IrOp checkModes = build.block(IrBlockKind::Internal);
+    IrOp compute = build.block(IrBlockKind::Internal);
+    IrOp dynamic = build.block(IrBlockKind::Internal);
+    IrOp sized = build.block(IrBlockKind::Internal);
+
+    IrOp leftTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+    build.inst(IrCmd::JUMP_EQ_TAG, leftTag, build.constTag(LUA_TINTEGER), checkRight, slow);
+
+    build.beginBlock(checkRight);
+    IrOp rightTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rc));
+    build.inst(IrCmd::JUMP_EQ_TAG, rightTag, build.constTag(LUA_TINTEGER), checkModes, slow);
+
+    build.beginBlock(checkModes);
+    // JUMP_CMP_INT compares with a constant, so the modes match when their bits do
+    IrOp mode = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rb));
+    IrOp rightMode = build.inst(IrCmd::LOAD_EXTRA, build.vmReg(rc));
+    IrOp modeBits = build.inst(IrCmd::BITXOR_UINT, mode, rightMode);
+    build.inst(IrCmd::JUMP_CMP_INT, modeBits, build.constInt(0), build.cond(IrCondition::Equal), compute, slow);
+
+    // unary minus is `0 - x`
+    build.beginBlock(compute);
+    IrOp left = tm == TM_UNM ? build.constInt64(0) : build.inst(IrCmd::LOAD_INT64, build.vmReg(rb));
+    IrOp right = build.inst(IrCmd::LOAD_INT64, build.vmReg(rc));
+    build.inst(IrCmd::JUMP_CMP_INT, mode, build.constInt(IntegerMode_Dynamic), build.cond(IrCondition::Equal), dynamic, sized);
+
+    IrCmd checkedCmd = IrCmd::MUL_INT64_CHECKED;
+    IrCmd wrappingCmd = IrCmd::MUL_INT64;
+    if (tm == TM_ADD)
+    {
+        checkedCmd = IrCmd::ADD_INT64_CHECKED;
+        wrappingCmd = IrCmd::ADD_INT64;
+    }
+    else if (tm == TM_SUB || tm == TM_UNM)
+    {
+        checkedCmd = IrCmd::SUB_INT64_CHECKED;
+        wrappingCmd = IrCmd::SUB_INT64;
+    }
+
+    build.beginBlock(dynamic);
+    IrOp exact = build.inst(checkedCmd, left, right, slow);
+    storeInteger(build, ra, exact, build.constInt(IntegerMode_Dynamic));
+    build.inst(IrCmd::JUMP, next);
+
+    // the sized modes are odd for signed and even for unsigned, and negating an unsigned value raises
+    build.beginBlock(sized);
+    if (tm == TM_UNM)
+    {
+        IrOp negatable = build.block(IrBlockKind::Internal);
+        IrOp isSigned = build.inst(IrCmd::BITAND_UINT, mode, build.constInt(1));
+        build.inst(IrCmd::JUMP_CMP_INT, isSigned, build.constInt(1), build.cond(IrCondition::Equal), negatable, slow);
+        build.beginBlock(negatable);
+    }
+    IrOp wrapped = build.inst(wrappingCmd, left, right, mode);
+    storeInteger(build, ra, wrapped, mode);
+    build.inst(IrCmd::JUMP, next);
+}
+
 static void translateBinaryNumericFallbackIfRequired(IrBuilder& build, IrOp fallback, int ra, IrOp opb, IrOp opc, TMS tm, int pcpos)
 {
     if (fallback.kind != IrOpKind::None)
     {
         IrOp next = build.blockAtInst(pcpos + 1);
         FallbackStreamScope scope(build, fallback, next);
+
+        // Luwu Integers (rfcs/integers.md): an integer fails the number path's tag check, so its arithmetic starts here
+        if (lowersIntegerArith(opb, opc, tm))
+        {
+            IrOp slow = build.block(IrBlockKind::Internal);
+            translateIntegerArith(build, ra, vmRegOp(opb), vmRegOp(opc), tm, slow, next);
+            build.beginBlock(slow);
+        }
 
         build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + 1));
         build.inst(IrCmd::DO_ARITH, build.vmReg(ra), opb, opc, build.constInt(tm));
@@ -1102,6 +1145,14 @@ void translateInstMinus(IrBuilder& build, const Instruction* pc, int pcpos)
         IrOp next = build.blockAtInst(pcpos + 1);
         FallbackStreamScope scope(build, fallback, next);
 
+        // Luwu Integers (rfcs/integers.md): an integer fails the number path's tag check, so its negation starts here
+        if (lowersIntegerArith(build.vmReg(rb), build.vmReg(rb), TM_UNM))
+        {
+            IrOp slow = build.block(IrBlockKind::Internal);
+            translateIntegerArith(build, ra, rb, rb, TM_UNM, slow, next);
+            build.beginBlock(slow);
+        }
+
         build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + 1));
         build.inst(IrCmd::DO_ARITH, build.vmReg(ra), build.vmReg(rb), build.vmReg(rb), build.constInt(TM_UNM));
         build.inst(IrCmd::JUMP, next);
@@ -1228,7 +1279,8 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
 
         if (protok.tt == LUA_TNUMBER)
             builtinArgs = build.constDouble(protok.value.n);
-        else if (FFlag::LuauCodegenInteger3 && protok.tt == LUA_TINTEGER)
+        // Luwu Integers (rfcs/integers.md): the bit builtins need the constant's mode too, so they read it from the constant
+        else if (protok.tt == LUA_TINTEGER && (bfid < LBF_INTEGER_BAND || bfid > LBF_INTEGER_BSWAP))
             builtinArgs = build.constInt64(protok.value.l);
     }
 
@@ -2577,12 +2629,31 @@ struct StorageOperands
     IrOp secondParts;
 };
 
-// Luwu collections: a storage block in the IR, and whether its slots are payloads rather than TValues
-// (LuauStorage::slotshift)
+// Luwu collections: what a storage block's slots hold (LuauStorage::slotshift and elementtag)
+enum class StorageSlots
+{
+    // TValues
+    Boxed,
+    // the value part of TValues of the element tag (LUAR_SLOT_PAYLOAD)
+    Payload,
+    // Luwu Integers (rfcs/integers.md): integers of the element mode at its width
+    Integer,
+};
+
+// Luwu collections: a storage block in the IR, and what its slots hold
 struct StorageOps
 {
     IrOp storage;
-    bool payload = false;
+    StorageSlots slots = StorageSlots::Boxed;
+
+    // Luwu Integers (rfcs/integers.md): the element mode of a block of integers, loaded where it's used: an instruction
+    // nothing uses keeps its register to the end of the function. The uint32 at `slotshift` also holds `elementtag` and
+    // `elementenum`, and the padding after them is 0.
+    IrOp mode(IrBuilder& build) const
+    {
+        IrOp kinds = build.inst(IrCmd::LOAD_STORAGE_INT, storage, build.constInt(offsetof(LuauStorage, slotshift)));
+        return build.inst(IrCmd::BITRSHIFT_UINT, kinds, build.constInt(16));
+    }
 };
 
 // Copies the entry `offset` places from the front of `block` to `reg`, whatever its slots hold (COPY_STORAGE_ENTRY)
@@ -2591,18 +2662,25 @@ static void loadStorageEntry(IrBuilder& build, const StorageOps& block, IrOp off
     build.inst(IrCmd::COPY_STORAGE_ENTRY, build.vmReg(reg), block.storage, offset);
 }
 
-// Stores `value`, which checkStorageElement accepted, in the entry `offset` places from the front of `block`. The caller
-// runs the GC barrier.
-static void storeStorageEntry(IrBuilder& build, const StorageOps& block, IrOp offset, IrOp value)
+// Stores `value`, which checkStorageElement accepted, in the entry `offset` places from the front of `block`. `parts`
+// holds the same value (StorageOperands). The caller runs the GC barrier.
+static void storeStorageEntry(IrBuilder& build, const StorageOps& block, IrOp offset, IrOp value, IrOp parts)
 {
-    if (block.payload)
+    switch (block.slots)
     {
+    case StorageSlots::Integer:
+        build.inst(IrCmd::STORE_STORAGE_INTEGER, block.storage, offset, build.inst(IrCmd::LOAD_INT64, parts));
+        break;
+    case StorageSlots::Payload:
         build.inst(IrCmd::STORE_STORAGE_PAYLOAD, block.storage, offset, build.inst(IrCmd::LOAD_TVALUE, value));
-        return;
+        break;
+    case StorageSlots::Boxed:
+    {
+        IrOp slot = build.inst(IrCmd::GET_STORAGE_ENTRY_ADDR, block.storage, offset);
+        build.inst(IrCmd::STORE_TVALUE, slot, build.inst(IrCmd::LOAD_TVALUE, value));
+        break;
     }
-
-    IrOp slot = build.inst(IrCmd::GET_STORAGE_ENTRY_ADDR, block.storage, offset);
-    build.inst(IrCmd::STORE_TVALUE, slot, build.inst(IrCmd::LOAD_TVALUE, value));
+    }
 }
 
 // Writes a call's `nresults` results from `callra` on: when `offset` is given, the entry that many places from the front
@@ -2624,14 +2702,25 @@ static void storeStorageResults(IrBuilder& build, int callra, int nresults, cons
         build.inst(IrCmd::ADJUST_STACK_TO_REG, build.vmReg(callra), build.constInt(stored));
 }
 
-// Checks `value` can be stored in `block`: it has the element type. A payload block may also be shared with buffers
-// from `buffer`, which the C method copies it away from first.
+// Checks `value` can be stored in `block`: it has the element type. Luwu Integers (rfcs/integers.md): a block of integers
+// takes inline integers of its mode. A block that isn't boxed may also be shared with buffers from `buffer`, which the C
+// method copies it away from first.
 static void checkStorageElement(IrBuilder& build, const StorageOps& block, IrOp value, IrOp fallback)
 {
-    IrOp tag = build.inst(IrCmd::LOAD_TAG, value);
-    IrOp gco = build.inst(IrCmd::LOAD_POINTER, value);
-    build.inst(IrCmd::CHECK_STORAGE_ELEMENT, block.storage, tag, gco, fallback);
-    if (!block.payload)
+    if (block.slots == StorageSlots::Integer)
+    {
+        build.loadAndCheckTag(value, LUA_TINTEGER, fallback);
+        IrOp mode = build.inst(IrCmd::LOAD_EXTRA, value);
+        build.inst(IrCmd::CHECK_CMP_INT, mode, block.mode(build), build.cond(IrCondition::Equal), fallback);
+    }
+    else
+    {
+        IrOp tag = build.inst(IrCmd::LOAD_TAG, value);
+        IrOp gco = build.inst(IrCmd::LOAD_POINTER, value);
+        build.inst(IrCmd::CHECK_STORAGE_ELEMENT, block.storage, tag, gco, fallback);
+    }
+
+    if (block.slots == StorageSlots::Boxed)
         return;
 
     IrOp views = build.inst(IrCmd::LOAD_STORAGE_INT, block.storage, build.constInt(offsetof(LuauStorage, views)));
@@ -2734,7 +2823,7 @@ static void translateStorageMethodOn(
             offset = build.constInt(0);
         }
 
-        storeStorageEntry(build, block, offset, operands.first);
+        storeStorageEntry(build, block, offset, operands.first, operands.firstParts);
         build.inst(IrCmd::STORE_STORAGE_INT, storage, countOffset, build.inst(IrCmd::ADD_INT, count, build.constInt(1)));
         break;
     }
@@ -2774,7 +2863,7 @@ static void translateStorageMethodOn(
     {
         IrOp offset = checkStoragePosition(build, storage, operands.firstParts, fallback);
         checkStorageElement(build, block, operands.secondParts, fallback);
-        storeStorageEntry(build, block, offset, operands.second);
+        storeStorageEntry(build, block, offset, operands.second, operands.secondParts);
         break;
     }
     case StorageMethod::None:
@@ -2790,8 +2879,9 @@ static void translateStorageMethodOn(
  * So every error and every first value stays the C method's. The results go to `callra` on, and `pcpos` is the
  * instruction the method's fallback blocks belong to.
  *
- * `push` and `set` get a separate copy of their IR for a block of payloads, picked at runtime by the block's slot size,
- * since the value's store differs. The other methods only read, and COPY_STORAGE_ENTRY reads either kind of block.
+ * `push` and `set` get a separate copy of their IR for each kind of slot (StorageSlots), picked at runtime from the
+ * block's slot size and element tag, since the value's check and store differ. The other methods only read, and
+ * COPY_STORAGE_ENTRY reads any kind of block.
  */
 static void translateStorageMethod(
     IrBuilder& build,
@@ -2804,21 +2894,29 @@ static void translateStorageMethod(
     IrOp fallback
 )
 {
+    // One uint32 load reads the slot size, the element tag and the element mode (StorageOps::mode)
+    static_assert(offsetof(LuauStorage, elementtag) == offsetof(LuauStorage, slotshift) + 1, "LuauStorage layout");
+    static_assert(offsetof(LuauStorage, elementenum) == offsetof(LuauStorage, slotshift) + 2, "LuauStorage layout");
+    static_assert(offsetof(LuauStorage, padding) == offsetof(LuauStorage, slotshift) + 3, "LuauStorage layout");
+
     auto loadStorage = [&]()
     {
         return build.inst(IrCmd::LOAD_STORAGE, build.inst(IrCmd::LOAD_POINTER, build.vmReg(receiver)));
     };
+    auto loadKinds = [&]()
+    {
+        return build.inst(IrCmd::LOAD_STORAGE_INT, loadStorage(), build.constInt(offsetof(LuauStorage, slotshift)));
+    };
     bool stores = method == StorageMethod::PushBack || method == StorageMethod::PushFront || method == StorageMethod::Set;
     if (!stores)
     {
-        translateStorageMethodOn(build, method, {loadStorage(), false}, operands, callra, nresults, fallback);
+        translateStorageMethodOn(build, method, {loadStorage(), StorageSlots::Boxed}, operands, callra, nresults, fallback);
         return;
     }
 
-    // Each block loads the container from `receiver` again. A value from before the branch that one copy used would be
-    // live across the calls in the code after the other copy, which optimization may lower in between.
-    IrOp kinds = build.inst(IrCmd::LOAD_STORAGE_INT, loadStorage(), build.constInt(offsetof(LuauStorage, slotshift)));
-    IrOp slotshift = build.inst(IrCmd::BITAND_UINT, kinds, build.constInt(0xff));
+    // Each block loads the container from `receiver` again. A value from before a branch that one copy used would be
+    // live across the calls in the code after another copy, which optimization may lower in between.
+    IrOp slotshift = build.inst(IrCmd::BITAND_UINT, loadKinds(), build.constInt(0xff));
 
     // The blocks are of the kind the method starts in. The dead store pass skips fallback blocks, so an internal block
     // can't use their values.
@@ -2827,21 +2925,32 @@ static void translateStorageMethod(
     {
         return inFallback ? build.fallbackBlock(pcpos) : build.block(IrBlockKind::Internal);
     };
+    IrOp unboxed = newBlock();
+    IrOp integers = newBlock();
     IrOp payload = newBlock();
     IrOp boxed = newBlock();
     IrOp done = newBlock();
-    build.inst(IrCmd::JUMP_CMP_INT, slotshift, build.constInt(LUAR_SLOT_TVALUE), build.cond(IrCondition::Equal), boxed, payload);
+    build.inst(IrCmd::JUMP_CMP_INT, slotshift, build.constInt(LUAR_SLOT_TVALUE), build.cond(IrCondition::Equal), boxed, unboxed);
+
+    build.beginBlock(unboxed);
+    IrOp elementtag = build.inst(IrCmd::BITAND_UINT, build.inst(IrCmd::BITRSHIFT_UINT, loadKinds(), build.constInt(8)), build.constInt(0xff));
+    build.inst(IrCmd::JUMP_CMP_INT, elementtag, build.constInt(LUAR_STORAGE_INTEGER), build.cond(IrCondition::Equal), integers, payload);
+
+    build.beginBlock(integers);
+    translateStorageMethodOn(build, method, {loadStorage(), StorageSlots::Integer}, operands, callra, nresults, fallback);
+    build.inst(IrCmd::JUMP, done);
 
     build.beginBlock(payload);
-    translateStorageMethodOn(build, method, {loadStorage(), true}, operands, callra, nresults, fallback);
+    translateStorageMethodOn(build, method, {loadStorage(), StorageSlots::Payload}, operands, callra, nresults, fallback);
     build.inst(IrCmd::JUMP, done);
 
     build.beginBlock(boxed);
-    translateStorageMethodOn(build, method, {loadStorage(), false}, operands, callra, nresults, fallback);
+    translateStorageMethodOn(build, method, {loadStorage(), StorageSlots::Boxed}, operands, callra, nresults, fallback);
     build.inst(IrCmd::JUMP, done);
 
     // A stored value's GC barrier runs after the copies join, since it may call: a block ending with values spilled must
-    // be followed by its only successor. The results come after it because they may overwrite `receiver`.
+    // be followed by its only successor. An integer isn't collectable, so the barrier only checks its tag. The results
+    // come after it because they may overwrite `receiver`.
     build.beginBlock(done);
     IrOp stored = method == StorageMethod::Set ? operands.secondParts : operands.firstParts;
     build.inst(IrCmd::BARRIER_OBJ, build.inst(IrCmd::LOAD_POINTER, build.vmReg(receiver)), stored, build.undef());
@@ -2883,6 +2992,7 @@ BuiltinImplResult translateCollectionBuiltin(
     translateStorageMethod(build, info.method, arg, operands, pcpos, ra, stored, fallback);
     return {BuiltinImplType::UsesFallback, stored};
 }
+
 
 bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
 {
