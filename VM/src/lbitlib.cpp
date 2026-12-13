@@ -66,16 +66,22 @@ static int b_not(lua_State* L)
     return 1;
 }
 
+// Luwu: -i, with INT_MIN negated to itself the way x86-64 wraps it. luaL_checkinteger gives INT_MIN for NaN and numbers
+// outside int's range, and upstream negates it, which is undefined behavior.
+static int negateshift(int i)
+{
+    return i == INT_MIN ? INT_MIN : -i;
+}
+
 static int b_shift(lua_State* L, b_uint r, int i)
 {
     if (i < 0)
     { // shift right?
-        i = -i;
         r = trim(r);
-        if (i >= NBITS)
+        if (i <= -NBITS)
             r = 0;
         else
-            r >>= i;
+            r >>= -i;
     }
     else
     { // shift left
@@ -96,7 +102,7 @@ static int b_lshift(lua_State* L)
 
 static int b_rshift(lua_State* L)
 {
-    return b_shift(L, luaL_checkunsigned(L, 1), -luaL_checkinteger(L, 2));
+    return b_shift(L, luaL_checkunsigned(L, 1), negateshift(luaL_checkinteger(L, 2)));
 }
 
 static int b_arshift(lua_State* L)
@@ -104,7 +110,7 @@ static int b_arshift(lua_State* L)
     b_uint r = luaL_checkunsigned(L, 1);
     int i = luaL_checkinteger(L, 2);
     if (i < 0 || !(r & ((b_uint)1 << (NBITS - 1))))
-        return b_shift(L, r, -i);
+        return b_shift(L, r, negateshift(i));
     else
     { // arithmetic shift for 'negative' number
         if (i >= NBITS)
@@ -134,7 +140,7 @@ static int b_lrot(lua_State* L)
 
 static int b_rrot(lua_State* L)
 {
-    return b_rot(L, -luaL_checkinteger(L, 2));
+    return b_rot(L, negateshift(luaL_checkinteger(L, 2)));
 }
 
 /*
@@ -149,7 +155,7 @@ static int fieldargs(lua_State* L, int farg, int* width)
     int w = luaL_optinteger(L, farg + 1, 1);
     luaL_argcheck(L, 0 <= f, farg, "field cannot be negative");
     luaL_argcheck(L, 0 < w, farg + 1, "width must be positive");
-    if (f + w > NBITS)
+    if (w > NBITS - f)
         luaL_error(L, "trying to access non-existent bits");
     *width = w;
     return f;
