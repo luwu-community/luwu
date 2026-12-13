@@ -11372,7 +11372,7 @@ return normal_call(), tail_call()
         CHECK(lua_toboolean(L, -1) == 1);
         lua_pop(L, 2);
 
-        // Traceback includes (...tail calls...) for tail call frames
+        // Traceback includes (...tail calls...) and materializes the last tail-called frame
         std::string tb_test = R"(
 local function err_leaf()
     error("tail_err")
@@ -11393,8 +11393,135 @@ return ok, trace
         const char* trace_str = lua_tostring(L, -1);
         CHECK(strstr(trace_str, "function err_leaf"));
         CHECK(strstr(trace_str, "(...tail calls...)"));
-        CHECK(!strstr(trace_str, "function intermediate"));
+        CHECK(strstr(trace_str, "function intermediate"));
+        CHECK(!strstr(trace_str, "function top_caller"));
         lua_pop(L, 2);
+
+        // Shadow frame materialization in debug.info (single tail call, 'f' pushes nil, 'e' marks elided, outer caller preserved)
+        std::string shadow_test = R"(
+local function target()
+    local s1, l1, n1, p1, v1, t1, e1 = debug.info(1, "slnate")
+    local s2, l2, n2, p2, v2, t2, e2, f2 = debug.info(2, "slnatef")
+    local n3, e3 = debug.info(3, "ne")
+    return s1, n1, t1, e1, s2, l2, n2, p2, v2, t2, e2, f2 == nil, n3, e3
+end
+local function tail_caller(a, b, ...)
+    return target()
+end
+local function outer()
+    local r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14 = tail_caller(1, 2, 3)
+    return r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14
+end
+return outer()
+)";
+        CHECK(runSource(shadow_test, 14) == LUA_OK);
+        CHECK_EQ(std::string(lua_tostring(L, -14)), "tco_test");
+        CHECK_EQ(std::string(lua_tostring(L, -13)), "target");
+        CHECK(lua_toboolean(L, -12) == 1); // t1
+        CHECK(lua_toboolean(L, -11) == 0); // e1
+        CHECK_EQ(std::string(lua_tostring(L, -10)), "tco_test");
+        CHECK_EQ(lua_tointeger(L, -9), 9);
+        CHECK_EQ(std::string(lua_tostring(L, -8)), "tail_caller");
+        CHECK_EQ(lua_tointeger(L, -7), 2);
+        CHECK(lua_toboolean(L, -6) == 1);
+        CHECK(lua_toboolean(L, -5) == 0); // t2
+        CHECK(lua_toboolean(L, -4) == 1); // e2
+        CHECK(lua_toboolean(L, -3) == 1); // f2 == nil
+        CHECK_EQ(std::string(lua_tostring(L, -2)), "outer");
+        CHECK(lua_toboolean(L, -1) == 0); // e3
+        lua_pop(L, 14);
+
+        // Cross-thread debug.info with 'f' and 'e' on a yielded tail-called coroutine
+        std::string co_shadow_test = R"(
+local function callee()
+    coroutine.yield()
+end
+local function tail_caller()
+    return callee()
+end
+local co = coroutine.create(tail_caller)
+coroutine.resume(co)
+local n1, t1, e1 = debug.info(co, 1, "nte")
+local s2, l2, n2, e2, f2 = debug.info(co, 2, "slnef")
+local n3 = debug.info(co, 3, "n")
+return n1, t1, e1, s2, l2, n2, e2, f2 == nil, n3 == nil
+)";
+        CHECK(runSource(co_shadow_test, 9) == LUA_OK);
+        CHECK_EQ(std::string(lua_tostring(L, -9)), "callee");
+        CHECK(lua_toboolean(L, -8) == 1); // t1
+        CHECK(lua_toboolean(L, -7) == 0); // e1
+        CHECK_EQ(std::string(lua_tostring(L, -6)), "tco_test");
+        CHECK_EQ(lua_tointeger(L, -5), 6);
+        CHECK_EQ(std::string(lua_tostring(L, -4)), "tail_caller");
+        CHECK(lua_toboolean(L, -3) == 1); // e2
+        CHECK(lua_toboolean(L, -2) == 1); // f2 == nil
+        CHECK(lua_toboolean(L, -1) == 1); // n3 == nil
+        lua_pop(L, 9);
+
+        // GC safety: tailp stays alive across full GC cycle even when caller closure is unreachable
+        lua_pushcfunction(
+            L,
+            [](lua_State* L) -> int {
+                lua_gc(L, LUA_GCCOLLECT, 0);
+                return 0;
+            },
+            "force_gc"
+        );
+        lua_setglobal(L, "force_gc");
+
+        std::string gc_shadow_test = R"(
+local function inspect()
+    force_gc()
+    return debug.info(2, "snl")
+end
+local function run()
+    local f = function()
+        return inspect()
+    end
+    local r1, r2, r3 = f()
+    return r1, r2, r3
+end
+return run()
+)";
+        CHECK(runSource(gc_shadow_test, 3) == LUA_OK);
+        CHECK_EQ(std::string(lua_tostring(L, -3)), "tco_test");
+        CHECK_EQ(std::string(lua_tostring(L, -2)), "");
+        CHECK_EQ(lua_tointeger(L, -1), 8);
+        lua_pop(L, 3);
+
+        // Native codegen tail call shadow frame
+        if (luau_codegen_supported())
+        {
+            StateRef nativeState(luaL_newstate(), lua_close);
+            lua_State* NL = nativeState.get();
+            luaL_openlibs(NL);
+            luau_codegen_create(NL);
+
+            size_t bytecodeSize = 0;
+            char* bytecode = luau_compile(shadow_test.data(), shadow_test.size(), nullptr, &bytecodeSize);
+            REQUIRE(bytecode);
+            int loadRes = luau_load(NL, "=tco_test", bytecode, bytecodeSize, 0);
+            free(bytecode);
+            REQUIRE(loadRes == 0);
+            luau_codegen_compile(NL, -1);
+
+            CHECK(lua_pcall(NL, 0, 14, 0) == LUA_OK);
+            CHECK_EQ(std::string(lua_tostring(NL, -14)), "tco_test");
+            CHECK_EQ(std::string(lua_tostring(NL, -13)), "target");
+            CHECK(lua_toboolean(NL, -12) == 1);
+            CHECK(lua_toboolean(NL, -11) == 0);
+            CHECK_EQ(std::string(lua_tostring(NL, -10)), "tco_test");
+            CHECK_EQ(lua_tointeger(NL, -9), 9);
+            CHECK_EQ(std::string(lua_tostring(NL, -8)), "tail_caller");
+            CHECK_EQ(lua_tointeger(NL, -7), 2);
+            CHECK(lua_toboolean(NL, -6) == 1);
+            CHECK(lua_toboolean(NL, -5) == 0);
+            CHECK(lua_toboolean(NL, -4) == 1);
+            CHECK(lua_toboolean(NL, -3) == 1);
+            CHECK_EQ(std::string(lua_tostring(NL, -2)), "outer");
+            CHECK(lua_toboolean(NL, -1) == 0);
+            lua_pop(NL, 14);
+        }
     }
 }
 

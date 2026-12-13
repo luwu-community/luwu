@@ -46,9 +46,53 @@ static Proto* getluaproto(CallInfo* ci)
         return (isLua(ci) ? cast_to(Proto*, ci_func(ci)->l.p) : NULL);
 }
 
+static bool findcallframe(lua_State* L, int level, CallInfo** out_ci, Proto** out_tailp, const Instruction** out_tailsavedpc)
+{
+    if (level < 0)
+        return false;
+
+    int cur = 0;
+    // Luwu sandboxed calls: the walk stops at the call boundary
+    for (CallInfo* ci = L->ci; ci > L->base_ci + L->callboundary; --ci)
+    {
+        if (cur == level)
+        {
+            *out_ci = ci;
+            *out_tailp = NULL;
+            *out_tailsavedpc = NULL;
+            return true;
+        }
+        cur++;
+
+        if ((ci->flags & LUA_CALLINFO_TAIL) && ci->tailp)
+        {
+            if (cur == level)
+            {
+                *out_ci = NULL;
+                *out_tailp = ci->tailp;
+                *out_tailsavedpc = ci->tailsavedpc;
+                return true;
+            }
+            cur++;
+        }
+    }
+
+    return false;
+}
+
+static CallInfo* findrealci(lua_State* L, int level)
+{
+    CallInfo* ci = NULL;
+    Proto* tailp = NULL;
+    const Instruction* tailsavedpc = NULL;
+    if (!findcallframe(L, level, &ci, &tailp, &tailsavedpc))
+        return NULL;
+    return ci;
+}
+
 int lua_getargument(lua_State* L, int level, int n)
 {
-    CallInfo* ci = luaG_levelci(L, level);
+    CallInfo* ci = findrealci(L, level);
     if (!ci)
         return 0;
 
@@ -80,7 +124,7 @@ int lua_getargument(lua_State* L, int level, int n)
 
 const char* lua_getlocal(lua_State* L, int level, int n)
 {
-    CallInfo* ci = luaG_levelci(L, level);
+    CallInfo* ci = findrealci(L, level);
     if (!ci)
         return NULL;
 
@@ -103,7 +147,7 @@ const char* lua_setlocal(lua_State* L, int level, int n)
 {
     api_check(L, L->top - L->base >= 1);
 
-    CallInfo* ci = luaG_levelci(L, level);
+    CallInfo* ci = findrealci(L, level);
     if (!ci)
         return NULL;
 
@@ -188,6 +232,11 @@ static Closure* auxgetinfo(lua_State* L, const char* what, lua_Debug* ar, Closur
             ar->istailcall = (ci && (ci->flags & LUA_CALLINFO_TAIL)) ? 1 : 0;
             break;
         }
+        case 'e':
+        {
+            ar->iselided = 0;
+            break;
+        }
         case 'f':
         {
             cl = f;
@@ -197,6 +246,64 @@ static Closure* auxgetinfo(lua_State* L, const char* what, lua_Debug* ar, Closur
         }
     }
     return cl;
+}
+
+static bool auxgettailinfo(const char* what, lua_Debug* ar, Proto* p, const Instruction* savedpc)
+{
+    bool pushfunc = false;
+    for (; *what; what++)
+    {
+        switch (*what)
+        {
+        case 's':
+        {
+            TString* source = p->source;
+            ar->source = getstr(source);
+            ar->what = "Lua";
+            ar->linedefined = p->linedefined;
+            ar->short_src = luaO_chunkid(ar->ssbuf, sizeof(ar->ssbuf), getstr(source), source->len);
+            break;
+        }
+        case 'l':
+        {
+            ar->currentline = savedpc ? luaG_getline(p, pcRel(savedpc, p)) : p->linedefined;
+            break;
+        }
+        case 'u':
+        {
+            ar->nupvals = p->nups;
+            break;
+        }
+        case 'a':
+        {
+            ar->isvararg = p->is_vararg;
+            ar->nparams = p->numparams;
+            break;
+        }
+        case 'n':
+        {
+            ar->name = p->debugname ? getstr(p->debugname) : nullptr;
+            break;
+        }
+        case 't':
+        {
+            ar->istailcall = 0;
+            break;
+        }
+        case 'e':
+        {
+            ar->iselided = 1;
+            break;
+        }
+        case 'f':
+        {
+            pushfunc = true;
+            break;
+        }
+        default:;
+        }
+    }
+    return pushfunc;
 }
 
 void lua_callhook(lua_State* L, lua_Hook hook, void* userdata)
@@ -209,13 +316,23 @@ void lua_callhook(lua_State* L, lua_Hook hook, void* userdata)
 
 int lua_stackdepth(lua_State* L)
 {
-    return luaG_visiblelevels(L);
+    int depth = 0;
+    // Luwu sandboxed calls: the walk stops at the call boundary
+    for (CallInfo* ci = L->ci; ci > L->base_ci + L->callboundary; --ci)
+    {
+        depth++;
+        if ((ci->flags & LUA_CALLINFO_TAIL) && ci->tailp)
+            depth++;
+    }
+    return depth;
 }
 
 int lua_getinfo(lua_State* L, int level, const char* what, lua_Debug* ar)
 {
     Closure* f = NULL;
     CallInfo* ci = NULL;
+    Proto* tailp = NULL;
+    const Instruction* tailsavedpc = NULL;
     if (level < 0)
     {
         // element has to be within stack
@@ -230,10 +347,13 @@ int lua_getinfo(lua_State* L, int level, const char* what, lua_Debug* ar)
 
         f = clvalue(func);
     }
-    else if ((ci = luaG_levelci(L, level)))
+    else if (findcallframe(L, level, &ci, &tailp, &tailsavedpc))
     {
-        LUAU_ASSERT(ttisfunction(ci->func));
-        f = clvalue(ci->func);
+        if (ci)
+        {
+            LUAU_ASSERT(ttisfunction(ci->func));
+            f = clvalue(ci->func);
+        }
     }
     if (f)
     {
@@ -251,8 +371,19 @@ int lua_getinfo(lua_State* L, int level, const char* what, lua_Debug* ar)
 
             incr_top(L);
         }
+        return 1;
     }
-    return f ? 1 : 0;
+    if (tailp)
+    {
+        // Materialize virtual/shadow frame from the last tail-called Proto*
+        if (auxgettailinfo(what, ar, tailp, tailsavedpc))
+        {
+            setnilvalue(L->top);
+            incr_top(L);
+        }
+        return 1;
+    }
+    return 0;
 }
 
 static const char* getfuncname(Closure* cl)
@@ -1257,7 +1388,7 @@ int luaG_getline(Proto* p, int pc)
 
 int luaG_isnative(lua_State* L, int level)
 {
-    CallInfo* ci = luaG_levelci(L, level);
+    CallInfo* ci = findrealci(L, level);
     if (!ci)
         return 0;
 
@@ -1266,7 +1397,7 @@ int luaG_isnative(lua_State* L, int level)
 
 int luaG_hasnative(lua_State* L, int level)
 {
-    CallInfo* ci = luaG_levelci(L, level);
+    CallInfo* ci = findrealci(L, level);
     if (!ci)
         return 0;
 
@@ -1470,7 +1601,7 @@ static size_t appendtrace(lua_State* L, char* buf, size_t bufsize, int levels)
     const int limit1 = 10;
     const int limit2 = 10;
 
-    int depth = luaG_visiblelevels(L);
+    int depth = lua_stackdepth(L);
     if (depth > levels)
         depth = levels;
     size_t offset = 0;

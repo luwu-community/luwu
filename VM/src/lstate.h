@@ -67,6 +67,9 @@ typedef struct CallInfo
         int errfunc; // For C functions, the error function index in the stack
     };
 
+    Proto* tailp;                   // Proto of the last tail-called frame (valid when LUA_CALLINFO_TAIL is set)
+    const Instruction* tailsavedpc; // savedpc of the last tail-called frame (valid when LUA_CALLINFO_TAIL is set)
+
     int nresults;       // expected number of results from this function
     unsigned int flags; // call frame flags, see LUA_CALLINFO_*
 } CallInfo;
