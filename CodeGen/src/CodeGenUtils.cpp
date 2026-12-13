@@ -619,7 +619,8 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
 
             VM_PROTECT_PC(); // private-member auth / missing-member checks can raise
 
-            if (slot < lco->numberofallmembers && slot >= lco->numberofinstancemembers && tsvalue(kv) == lco->offsettomember[slot])
+            if (slot < lco->numberofallmembers && slot >= lco->numberofinstancemembers && tsvalue(kv) == lco->offsettomember[slot] &&
+                !luaR_readsshadowedslot(lco, slot))
             {
                 luaR_checkclassvalueaccessfast(L, kv, lco, cl, slot);
                 setobj2s(L, ra, &lco->staticmembers[slot - lco->numberofinstancemembers]);
@@ -1187,16 +1188,16 @@ const Instruction* executeNEWCLASSMEMBER(lua_State* L, const Instruction* pc, St
         TValue* name = VM_KV(aux);
         LUAU_ASSERT(ttisstring(name) && ttisclass(rc + 1));
         VM_PROTECT_PC();
-        luaR_addcompiledtraitcopy(L, classvalue(ra), classvalue(rc + 1), tsvalue(name), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY);
+        luaR_addcompiledtraitcopy(L, classvalue(ra), classvalue(rc + 1), tsvalue(name), rc, luaR_newmemberlookup(LUAU_INSN_B(insn)));
         return pc;
     }
 
     TValue* membername = VM_KV(aux);
     LUAU_ASSERT(ttisstring(membername));
-    LUAU_ASSERT(LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED);
+    LUAU_ASSERT(LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS);
 
     VM_PROTECT_PC();
-    luaR_addclassmember(L, classvalue(ra), tsvalue(membername), rc, LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED);
+    luaR_addclassmember(L, classvalue(ra), tsvalue(membername), rc, luaR_newmemberlookup(LUAU_INSN_B(insn)));
 
     return pc;
 }

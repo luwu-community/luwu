@@ -1675,6 +1675,8 @@ using AstClassMember = Variant<AstClassProperty, AstClassMethod>;
 // shared, and any other function, a class method (`Self`) among them, is static. A placement written on the function is
 // returned as written.
 AstClassMemberPlacement effectivePlacement(const AstClassMethod& method);
+// Luwu Traits (rfcs/classes/traits.md): effectivePlacement for a function the parser hasn't built an AstClassMethod for yet
+AstClassMemberPlacement effectivePlacement(AstClassMemberPlacement placement, AstName name, const AstExprFunction& function);
 // Luwu Traits (rfcs/classes/traits.md): `placement` as a trait (`isTrait`) or a class means it. In a class, `own` and `static` both put a member on
 // the class value, so `own` is `Static` there.
 AstClassMemberPlacement classMemberPlacementIn(bool isTrait, AstClassMemberPlacement placement);
@@ -1695,9 +1697,10 @@ bool hasSelfParameter(const AstExprFunction& fn);
 // Luwu Traits (rfcs/classes/traits.md): whether a class's function takes `Self` first, as a class method does
 bool hasClassParameter(const AstExprFunction& fn);
 
-// Luwu Traits (rfcs/classes/traits.md): whether only the class or trait value reads a member, by the placement written on
-// it: `static`, `own`, or a pattern with `own` or `classes` and no `objects`. Such a member may share an object field's name.
-bool isClassOnlyPlacement(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern);
+// Luwu Traits (rfcs/classes/traits.md): whether only the class or trait value reads a member with these
+// classPlacementBits: `static`, `own`, a class method (`Self`), a function without `self`, or a pattern with `own` or
+// `classes` and no `objects`. Such a member may share its name with a member only objects read.
+bool isClassOnlyPlacement(uint8_t bits);
 
 // Luwu Traits (rfcs/classes/traits.md): whether a metamethod is the class or trait value's own rather than its objects':
 // `function __tostring(Self)` (or `static function __tostring(Self)`) in a class, `own function __tostring(trait)`

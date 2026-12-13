@@ -539,11 +539,15 @@ struct TypeMapVisitor : AstVisitor
         return !variable || variable->written;
     }
 
+    // The function `name` that reads through the class value find: one with `own` or `classes` in its placement, since a
+    // function only objects read may share its name
     static const AstClassMethod* findClassMethod(const AstStatClass* decl, AstName name)
     {
         for (const AstClassMember& member : decl->members)
         {
-            if (const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member); method && method->functionName == name && !method->qualifiedTrait)
+            const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member);
+            bool onValue = method && (classPlacementBits(*method) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
+            if (onValue && method->functionName == name && !method->qualifiedTrait && !method->scopedLocation)
                 return method;
         }
 
