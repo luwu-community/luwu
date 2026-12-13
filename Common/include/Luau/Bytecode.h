@@ -852,7 +852,13 @@ enum LuauClassExpectTarget
 // value` or `static Animal.kind = value`, computed with the class value's other fields after the IMPLEMENTS form. C holds the
 // value, C+1 the trait, and AUX names the field as a constant string.
 #define LBC_NEWCLASSMEMBER_QUALIFIEDVALUE 16
-#define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
+// Luwu Traits (rfcs/classes/traits.md): form 0 and LBC_NEWCLASSMEMBER_TRAITCOPY for a function only objects read
+// (`inherit(objects) function f(self)`). A function only the class value reads may share its name, so the VM finds the
+// slot through the name objects read.
+#define LBC_NEWCLASSMEMBER_OBJECTS 17
+#define LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY 18
+#define LBC_NEWCLASSMEMBER_ISTRAITCOPY(b) \
+    ((b) == LBC_NEWCLASSMEMBER_TRAITCOPY || (b) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY || (b) == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY)
 #define LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(b) ((b) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD || (b) == LBC_NEWCLASSMEMBER_PRIVATEVALUEMETAMETHOD)
 // Luwu Traits (rfcs/classes/traits.md): whether operand B of LOP_NEWCLASSMEMBER gives a trait's member a value for the class,
 // with the trait in C+1
