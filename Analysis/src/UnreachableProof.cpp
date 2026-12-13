@@ -448,6 +448,12 @@ struct AssignmentFinder : AstVisitor
         found = found || assigns(assign->var);
         return !found;
     }
+
+    bool visit(AstStatOkAssign* assign) override
+    {
+        found = found || assigns(assign->var);
+        return !found;
+    }
 };
 
 bool callsGlobal(AstNode* node, const char* name)
