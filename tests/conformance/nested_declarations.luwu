@@ -209,7 +209,7 @@ export type Response.Failure = {
 local response: Response.Success = { ok = true, content = { { name = "Nanuk" } } }
 assert(response.content[1].name == "Nanuk")
 
--- a nested class or trait is an `own` member by default, and a placement modifier puts it where a const field with that
+-- a nested class or trait is an `own const` member by default, and a placement modifier puts it where a field with that
 -- placement goes
 trait Health
     class Owned
@@ -241,7 +241,7 @@ raises(function() return Npc.Owned end, "does not have a member named 'Owned'")
 raises(function() return Npc().Points end, "can't reach its static field 'Points'")
 raises(function() return Health.ForClasses end, "is a member of classes implementing trait 'Health'")
 raises(function() return Health.ForTraits end, "is a member of traits that need trait 'Health'")
-raises(function() Npc.Points = Health.Regen end, "is a const field")
+raises(function() Health.Owned = Health.Regen end, "is a const field")
 
 -- the class or trait that declares a nested one is its parent, and only that one lists it as a child
 assert(class.parent(Npc.Points) == Health and class.parent(Armor.ForTraits) == Health)
@@ -278,5 +278,19 @@ return Again
 ]])
 local first = chunk()
 assert(chunk() == first and class.parent(first.Inner) == first)
+
+-- a written placement replaces the default `own const`, so `own class` is a field the trait can reassign
+trait Dad
+    own class Child(name) end
+    own const class Pinned end
+    class Default end
+end
+
+local child = Dad.Child("John")
+assert(class.parent(Dad.Child) == Dad and child.name == "John")
+Dad.Child = "foo"
+assert(Dad.Child == "foo")
+assert(not pcall(function() Dad.Pinned = 1 end))
+assert(not pcall(function() Dad.Default = 1 end))
 
 return "OK"
