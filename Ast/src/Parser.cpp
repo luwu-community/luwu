@@ -3542,7 +3542,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
     // Every parameter declares a field of the same name, so a *method* with that name collides with it.
     // A *field* with that name doesn't: restating a parameter's field in the class body is how the RFC
-    // gives it an access specifier or modifier. So parameters are kept out of classMemberNamespace, and a
+    // gives it an access specifier or modifier. So parameters are kept out of claimedMemberNames, and a
     // restated field is added to it like any other member.
     DenseHashSet<AstName> primaryConstructorParams{{}};
 
@@ -3608,48 +3608,101 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     //
     //  class Foo
     //      public x
-    //      function x() end
+    //      function x(self) end
     //  end
     //
     // ... must fail. This gets the job done but maybe we can do something
     // slightly more performant here (e.g.: a "scratch" set).
-    DenseHashSet<AstName> classMemberNamespace{{}};
-    // Luwu Traits (rfcs/classes/traits.md): a `static` member is only read through the class value and an object field only
-    // through objects, so the two may share a name. Static members are kept out of classMemberNamespace, which holds
-    // every other name.
-    DenseHashSet<AstName> staticMemberNamespace{{}};
-    DenseHashSet<AstName> objectFieldNames{{}};
-
-    // Reserves a member's name, or reports it when another member has it already
-    auto claimMemberName = [&](const Name& name, bool isObjectField, bool isStatic)
+    //
+    // Luwu Traits (rfcs/classes/traits.md): two members may share a name when no reader reads both: one only the class or
+    // trait value reads (`static`, `function f(Self)`) and one only objects read (an object field,
+    // `inherit(objects) function f(self)`).
+    struct ClaimedMember
     {
-        bool takenByField = objectFieldNames.contains(name.name);
-        bool takenByOther = classMemberNamespace.contains(name.name) && !takenByField;
-        bool takenByStatic = staticMemberNamespace.contains(name.name);
+        // the AstClassInheritWord bits of its placement
+        uint8_t bits = 0;
+        bool isObjectField = false;
+        // a method (`self`) written without a placement, which is shared
+        bool isImplicitMethod = false;
+        bool isWrittenShared = false;
+    };
 
-        bool clashes = takenByOther;
-        if (isStatic)
-            clashes |= takenByStatic;
-        else
-            clashes |= takenByField || (!isObjectField && takenByStatic);
+    // the members of one name: the one the class or trait value reads, and the one objects read. A shared member is both.
+    struct ClaimedName
+    {
+        std::optional<ClaimedMember> onValue;
+        std::optional<ClaimedMember> onObjects;
+    };
 
-        if (!clashes)
+    DenseHashMap<AstName, ClaimedName> claimedMemberNames{{}};
+
+    auto readByValue = [](uint8_t bits)
+    {
+        return (bits & (AstClassInherit_Own | AstClassInherit_Classes | AstClassInherit_Traits)) != 0;
+    };
+
+    auto readByBoth = [&](uint8_t bits)
+    {
+        return readByValue(bits) && (bits & AstClassInherit_Objects) != 0;
+    };
+
+    // Reserves a member's name, or reports it when a member some reader also reads has it already
+    auto claimMemberName = [&](const Name& name, const ClaimedMember& member)
+    {
+        ClaimedName& claimed = claimedMemberNames[name.name];
+        bool onValue = readByValue(member.bits);
+        bool onObjects = (member.bits & AstClassInherit_Objects) != 0;
+
+        const ClaimedMember* other = nullptr;
+        if (onValue && claimed.onValue)
+            other = &*claimed.onValue;
+        else if (onObjects && claimed.onObjects)
+            other = &*claimed.onObjects;
+
+        if (!other)
         {
-            if (isStatic)
-                staticMemberNamespace.insert(name.name);
-            else
-                classMemberNamespace.insert(name.name);
-
-            if (isObjectField)
-                objectFieldNames.insert(name.name);
+            if (onValue)
+                claimed.onValue = member;
+            if (onObjects)
+                claimed.onObjects = member;
 
             return true;
         }
 
-        // objects would read both: the field and a shared member or method
-        bool fieldAndShared = !isStatic && (isObjectField ? takenByOther : takenByField);
+        // the shared one of the two, when the other has a single reader: the fix is to take a reader away from it
+        const ClaimedMember* shared = nullptr;
+        if (readByBoth(member.bits) && !readByBoth(other->bits))
+            shared = &member;
+        else if (readByBoth(other->bits) && !readByBoth(member.bits))
+            shared = other;
+
+        bool sameValue = onValue && claimed.onValue;
+        bool fieldAndShared = shared && !sameValue && (member.isObjectField || other->isObjectField);
+
         if (fieldAndShared)
             report(name.location, "Duplicate %s member '%s': only a 'static' member can share a name with an object field", kind, name.name.value);
+        else if (shared && shared->isImplicitMethod)
+            report(
+                name.location,
+                "Duplicate %s member '%s': '%s.%s' would read both members. A method is shared with the %s value unless it's written "
+                "'inherit(objects) function %s(self)'",
+                kind,
+                name.name.value,
+                nameLocal->name.value,
+                name.name.value,
+                kind,
+                name.name.value
+            );
+        else if (shared && shared->isWrittenShared && sameValue)
+            report(
+                name.location,
+                "Duplicate %s member '%s': '%s.%s' would read both members. Write 'inherit(objects)' in place of 'shared' to put the "
+                "shared one on objects only",
+                kind,
+                name.name.value,
+                nameLocal->name.value,
+                name.name.value
+            );
         else
             report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
 
@@ -4228,8 +4281,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             // a nested class or trait is a member too and shares the member names. Without a placement it's `own`.
             bool placementWritten = nested.inheritPattern || nested.placement != AstClassMemberPlacement::Default;
-            bool classOnly = !placementWritten || isClassOnlyPlacement(nested.placement, nested.inheritPattern);
-            if (nested.classDecl && !claimMemberName(Name(declaredName, nameLocation), /* isObjectField= */ false, classOnly))
+            ClaimedMember claim{
+                placementWritten ? classPlacementBits(nested.placement, nested.inheritPattern, /* isField */ false) : uint8_t(AstClassInherit_Own),
+                /* isObjectField= */ false,
+                /* isImplicitMethod= */ false,
+                nested.placement == AstClassMemberPlacement::Shared && !nested.inheritPattern,
+            };
+            if (nested.classDecl && !claimMemberName(Name(declaredName, nameLocation), claim))
                 continue;
 
             if (!qualifierLocation)
@@ -4568,7 +4626,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (scopedLocation)
                 claimed = claimScopedName(*propName);
             else
-                claimed = claimMemberName(*propName, isObjectField, isClassOnlyPlacement(placement, inheritPattern));
+                claimed = claimMemberName(
+                    *propName,
+                    ClaimedMember{
+                        placementBits,
+                        isObjectField,
+                        /* isImplicitMethod= */ false,
+                        placement == AstClassMemberPlacement::Shared && !inheritPattern,
+                    }
+                );
 
             if (claimed)
             {
@@ -4874,18 +4940,28 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             else if (scopedInClass)
                 report(*scopedInClass, "Remove 'scoped': the trait declares '%s', and a class only implements it", qualifiedName.c_str());
 
+            AstClassMemberPlacement effective = effectivePlacement(placement, name.name, *body);
+            bool placementWritten = placement != AstClassMemberPlacement::Default || inheritPattern;
+            ClaimedMember claim{
+                classPlacementBits(effective, inheritPattern, /* isField */ false),
+                /* isObjectField= */ false,
+                !placementWritten && effective == AstClassMemberPlacement::Shared && hasSelfParameter(*body),
+                placement == AstClassMemberPlacement::Shared && !inheritPattern,
+            };
+
             bool claimed = false;
             if (qualifiedTrait)
                 claimed = claimQualifiedName(qualifiedName, name.location);
             // Luwu Traits (rfcs/classes/traits.md): the value's own metamethod can sit next to the objects' one of the same name
             else if (valueMetamethod)
                 claimed = claimQualifiedName(std::string("Self.") + name.name.value, name.location);
-            else if (primaryConstructorParams.contains(name.name))
+            // a parameter's field is read through objects, so only a function the class value alone reads may share its name
+            else if (primaryConstructorParams.contains(name.name) && !isClassOnlyPlacement(claim.bits))
                 report(name.location, "Duplicate %s member '%s'", kind, name.name.value);
             else if (scopedLocation)
                 claimed = claimScopedName(name);
             else
-                claimed = claimMemberName(name, /* isObjectField= */ false, isClassOnlyPlacement(placement, inheritPattern));
+                claimed = claimMemberName(name, claim);
 
             if (claimed)
             {
