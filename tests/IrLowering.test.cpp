@@ -5691,11 +5691,12 @@ bb_bytecode_1:
   %74 = BUFFER_READU8 %29, %27, tbuffer
   BUFFER_WRITEI8 %29, %27, %74, tbuffer
   %113 = LOAD_POINTER R2
-  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %10, exit(32)
+  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %10, bb_exit_21
+   ; exit sync: R8, R5, {%10}
   %117 = LOAD_BUFFER_DATA %113
   %118 = BUFFER_READI8 %117, %27, tbuffer
-  CHECK_BUFFER_MUTABLE %113, bb_exit_21
-   ; exit sync: R6, {%118}
+  CHECK_BUFFER_MUTABLE %113, bb_exit_22
+   ; exit sync: R6, R5, {%118, %10}
   BUFFER_WRITEI8 %117, %27, %118, tbuffer
   %162 = BUFFER_READU8 %117, %27, tbuffer
   BUFFER_WRITEI8 %117, %27, %162, tbuffer
