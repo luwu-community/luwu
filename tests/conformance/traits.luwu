@@ -2641,4 +2641,31 @@ end
 
 assert(Pending.holder().a == 1 and Pending.holder().y == 2)
 
+-- a function only objects read and one only the class value reads share a name
+class Purr
+    inherit(objects) function sound(self) return "object" end
+    function sound(Self) return "class" end
+    inherit(objects) function parse() return "object" end
+    function parse() return "class" end
+    count = 5
+    function count(Self) return "class" end
+end
+
+trait Yapper
+    inherit(objects) function speak(self) return "object" end
+    function speak(Self) return "class" end
+end
+
+class Barker implements Yapper end
+
+-- one call site reads both, so a slot an object read caches can't serve a read through the class value
+local function sound(x) return x.sound end
+for _ = 1, 3 do
+    assert(sound(Purr())(Purr()) == "object" and sound(Purr)(Purr) == "class")
+end
+assert(Purr:sound() == "class" and Purr():sound() == "object")
+assert(Purr.parse() == "class" and Purr().parse() == "object")
+assert(Purr:count() == "class" and Purr().count == 5)
+assert(Barker:speak() == "class" and Barker():speak() == "object")
+
 return 'OK'
