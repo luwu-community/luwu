@@ -4267,8 +4267,13 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             // a nested class or trait is a member too and shares the member names. Without a placement it's `own`.
             bool placementWritten = nested.inheritPattern || nested.placement != AstClassMemberPlacement::Default;
-            bool classOnly = !placementWritten || isClassOnlyPlacement(nested.placement, nested.inheritPattern);
-            if (nested.classDecl && !claimMemberName(Name(declaredName, nameLocation), /* isObjectField= */ false, classOnly))
+            ClaimedMember claim{
+                placementWritten ? classPlacementBits(nested.placement, nested.inheritPattern, /* isField */ false) : uint8_t(AstClassInherit_Own),
+                /* isObjectField= */ false,
+                /* isImplicitMethod= */ false,
+                nested.placement == AstClassMemberPlacement::Shared && !nested.inheritPattern,
+            };
+            if (nested.classDecl && !claimMemberName(Name(declaredName, nameLocation), claim))
                 continue;
 
             if (!qualifierLocation)
