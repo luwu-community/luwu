@@ -1602,6 +1602,11 @@ struct Printer
             {
                 visualizeClassQualifiers(nested.qualifierLocation, nested.visibility, std::nullopt);
                 visualizePlacementAndFinal({std::nullopt, nested.placement, nested.placementLocation, nested.inheritPattern, std::nullopt});
+                if (nested.constLocation)
+                {
+                    writer.advance(nested.constLocation->begin);
+                    writer.keyword("const");
+                }
 
                 if (nested.typeAlias)
                     visualize(*nested.typeAlias);

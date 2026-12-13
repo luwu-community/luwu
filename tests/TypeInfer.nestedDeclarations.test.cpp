@@ -304,6 +304,25 @@ print(value, cache, fromObject)
     CHECK_EQ(result.errors[3].location.begin.line, 29);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class with a written placement and no `const` can be
+// reassigned, with a value of its type
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_with_a_placement_are_mutable")
+{
+    CheckResult result = check(R"(
+trait Dad
+    own class Child(name) end
+    class Pinned end
+end
+
+Dad.Child = Dad.Child
+Dad.Pinned = Dad.Pinned
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 7);
+    CHECK_EQ(result.errors[1].location.begin.line, 7);
+}
+
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_by_placement")
 {
     CheckResult result = check(R"(

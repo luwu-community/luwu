@@ -10796,6 +10796,34 @@ end
     CHECK_EQ(classPlacementBits(npc->nestedDeclarations.data[1]), AstClassInherit_Objects);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is `own const` by default, and a written placement
+// replaces both words, so it's const only when `const` is written too
+TEST_CASE_FIXTURE(Fixture, "nested_classes_are_const_unless_a_placement_is_written")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+trait Dad
+    class Default end
+    own class Child(name) end
+    own const class Pinned end
+    const class Restated end
+    shared class Shared end
+end
+)");
+    REQUIRE(block);
+    AstStatClass* dad = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(dad);
+    REQUIRE_EQ(dad->nestedDeclarations.size, 5);
+    CHECK(dad->nestedDeclarations.data[0].isConst);
+    CHECK(!dad->nestedDeclarations.data[1].isConst);
+    CHECK(dad->nestedDeclarations.data[2].isConst);
+    CHECK(dad->nestedDeclarations.data[3].isConst);
+    CHECK(!dad->nestedDeclarations.data[4].isConst);
+
+    matchParseError("class C own const type T = number end", "Remove 'const': types are always immutable");
+}
+
 TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
@@ -10815,7 +10843,6 @@ TEST_CASE_FIXTURE(Fixture, "nested_declaration_parse_errors")
     matchParseError("class C const type X = number end", "Remove 'const': types are always immutable");
     matchParseError("class C type X.Y = number end", "Write 'type Y' here: a type in a class body declares a member of the class");
     matchParseError("class C inherit(traits) class D end end", "Remove 'traits': a class has no traits that need it, only a trait does");
-    matchParseError("class C const class D end end", "Remove 'const': a nested class is always const");
     matchParseError("class C type X = number type X = string end", "Duplicate member type 'X' in class 'C'");
     matchParseError("class C class D end static D = 1 end", "Duplicate class member 'D'");
     matchParseError("type T = { type A.B = number }", "Write 'type B' here: an entry declares a member of the type whose braces it's in");
