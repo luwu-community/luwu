@@ -377,14 +377,6 @@ void IrRegAllocA64::setupExitSyncEntry(uint32_t blockIdx)
     if (!args)
         return;
 
-    // Luwu: from upstream's LuauCodegenExitSyncUpdate (0.742). The exit's stores can overwrite a VM register that an argument is
-    // restored from, so such an argument is restored into a register first.
-    const VmExitSyncInfo* syncInfo = nullptr;
-    if (const uint32_t* guardInstIdx = function.blockToVmExitMap.find(blockIdx))
-        syncInfo = function.vmExitInfo.find(*guardInstIdx);
-
-    SmallVector<uint32_t, 8> argumentsToRestore;
-
     for (const ExitSyncArgA64& arg : *args)
     {
         IrInst& inst = function.instructions[arg.instIdx];
@@ -422,13 +414,8 @@ void IrRegAllocA64::setupExitSyncEntry(uint32_t blockIdx)
 
             spills.push_back({arg.instIdx, arg.originalReg, arg.slot});
 
-            if (syncInfo && arg.restoreLocation.op.kind == IrOpKind::VmReg && exitStoreClobbers(*syncInfo, vmRegOp(arg.restoreLocation.op), arg.instIdx))
-                argumentsToRestore.push_back(arg.instIdx);
         }
     }
-
-    for (uint32_t instIdx : argumentsToRestore)
-        restoreReg(function.instructions[instIdx]);
 }
 
 size_t IrRegAllocA64::spill(uint32_t index, std::initializer_list<RegisterA64> live, bool keepLazyLocations)
