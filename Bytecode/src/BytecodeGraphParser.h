@@ -816,6 +816,11 @@ struct BytecodeGraphParser
                 // names, which the graph pipeline can't express yet, so a function using it isn't rebuilt
                 return false;
 
+            case LOP_GETTABLEBUNDLE:
+            case LOP_SETTABLEBUNDLE:
+                // Luwu bundles: not supported by the graph pipeline yet
+                return false;
+
             case LOP_ADD:
             case LOP_SUB:
             case LOP_MUL:

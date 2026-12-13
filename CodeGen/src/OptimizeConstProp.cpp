@@ -1330,7 +1330,8 @@ struct ConstPropState
         else
         {
             // GET_CLOSURE_UPVAL_ADDR writes aren't cached anywhere else in this pass, nothing to invalidate
-            CODEGEN_ASSERT(targetAddr.cmd == IrCmd::GET_CLOSURE_UPVAL_ADDR);
+            // Luwu collections: neither are GET_STORAGE_ENTRY_ADDR writes
+            CODEGEN_ASSERT(targetAddr.cmd == IrCmd::GET_CLOSURE_UPVAL_ADDR || targetAddr.cmd == IrCmd::GET_STORAGE_ENTRY_ADDR);
         }
     }
 
@@ -1355,7 +1356,11 @@ struct ConstPropState
         }
         else
         {
-            CODEGEN_ASSERT(targetAddr.cmd == IrCmd::TABLE_SETNUM || targetAddr.cmd == IrCmd::GET_CLOSURE_UPVAL_ADDR);
+            // Luwu collections: loads from a GET_STORAGE_ENTRY_ADDR aren't cached, so nothing reads a forwarded store
+            CODEGEN_ASSERT(
+                targetAddr.cmd == IrCmd::TABLE_SETNUM || targetAddr.cmd == IrCmd::GET_CLOSURE_UPVAL_ADDR ||
+                targetAddr.cmd == IrCmd::GET_STORAGE_ENTRY_ADDR
+            );
         }
     }
 
@@ -1662,6 +1667,8 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_STRING_STARTSWITH:
     case LBF_STRING_ENDSWITH:
     case LBF_STRING_CONTAINS:
+    case LBF_BUNDLE_PACK:
+    case LBF_BUNDLE_UNPACK:
         break;
     case LBF_BUFFER_WRITEU8:
     case LBF_BUFFER_WRITEU16:
@@ -1674,6 +1681,21 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
     case LBF_TABLE_INSERT:
         state.invalidateHeap();
         return; // table.insert does not modify result registers.
+    case LBF_COLLECTION_AT:
+    case LBF_COLLECTION_GET:
+    case LBF_COLLECTION_FRONT:
+    case LBF_COLLECTION_BACK:
+        break;
+    case LBF_VEC_PUSH:
+    case LBF_VEC_POP:
+    case LBF_COLLECTION_SET:
+    case LBF_VECDEQUE_PUSHBACK:
+    case LBF_VECDEQUE_PUSHFRONT:
+    case LBF_VECDEQUE_POPBACK:
+    case LBF_VECDEQUE_POPFRONT:
+        // Luwu collections: the C fast methods write the container's storage block
+        state.invalidateHeap();
+        break;
     case LBF_RAWSET:
         state.invalidateHeap();
         break;
@@ -1781,6 +1803,8 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         }
         break;
     }
+    case IrCmd::LOAD_EXTRA:
+        break;
     case IrCmd::LOAD_FLOAT:
         if (OP_A(inst).kind == IrOpKind::VmReg)
         {
@@ -2711,6 +2735,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::INVOKE_FASTCALL:
         handleBuiltinEffects(state, LuauBuiltinFunction(function.uintOp(OP_A(inst))), vmRegOp(OP_B(inst)), function.intOp(OP_G(inst)));
         break;
+    case IrCmd::INVOKE_FAST_METHOD:
+        // Luwu collections: a fast method writes its container's tables and its results, and never calls Lua
+        state.invalidateHeap();
+        state.invalidateRegistersFrom(vmRegOp(OP_C(inst)));
+        break;
 
         // These instructions don't have an effect on register/memory state we are tracking
     case IrCmd::NOP:
@@ -2825,6 +2854,16 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     }
     case IrCmd::GET_HASH_NODE_ADDR:
     case IrCmd::GET_CLOSURE_UPVAL_ADDR:
+        break;
+    case IrCmd::LOAD_STORAGE:
+    case IrCmd::LOAD_STORAGE_INT:
+    case IrCmd::STORE_STORAGE_INT:
+    case IrCmd::GET_STORAGE_ENTRY_ADDR:
+    case IrCmd::STORE_STORAGE_PAYLOAD:
+        // Luwu collections: a storage block changes under calls and its own stores, so nothing is cached
+        break;
+    case IrCmd::COPY_STORAGE_ENTRY:
+        state.invalidate(OP_A(inst));
         break;
     case IrCmd::LOAD_OWNER_CLASS:
         // Proto::ownerclass is fixed for the executing closure; there is nothing to propagate
@@ -3401,6 +3440,9 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::CHECK_OBJECT_CLASS:
         // TODO(rfcs/classes): no redundant-check elimination yet, unlike CHECK_SLOT_MATCH above
         break;
+    case IrCmd::CHECK_STORAGE:
+    case IrCmd::CHECK_STORAGE_ELEMENT:
+        break;
 
     case IrCmd::ADD_VEC:
     case IrCmd::SUB_VEC:
@@ -3623,6 +3665,12 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::FALLBACK_GETQUALIFIED:
         // writes the function, and runs nothing
         state.invalidate(OP_B(inst));
+        break;
+    case IrCmd::FALLBACK_TABLEBUNDLE:
+        // a read writes its target, and either can run `__index` or `__newindex`
+        if (function.intOp(OP_F(inst)) == 0)
+            state.invalidate(OP_B(inst));
+        state.invalidateUserCall();
         break;
     case IrCmd::FALLBACK_SETQUALIFIED:
         // writes an object's or a class's memory, like FALLBACK_SETTABLEKS
