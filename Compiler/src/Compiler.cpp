@@ -6135,8 +6135,8 @@ struct Compiler
             );
         }
 
-        // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a const field placed as written,
-        // `own` by default. It gets its value with the class value's other fields.
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class or trait is a field placed as written, `own
+        // const` by default. It gets its value with the class value's other fields.
         const std::vector<NestedClassMember>* nestedClasses = nestedClassMembers.find(decl);
         std::vector<int32_t> nestedClassNames;
 
@@ -6147,7 +6147,9 @@ struct Compiler
             checkConstant(nameCid, nested.decl->name->location);
             nestedClassNames.push_back(nameCid);
 
-            uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_NESTED;
+            uint16_t flags = LBC_CLASSMEMBER_FIELD | LBC_CLASSMEMBER_HASDEFAULT | LBC_CLASSMEMBER_NESTED;
+            if (nested.declaration->isConst)
+                flags |= LBC_CLASSMEMBER_CONST;
             flags |= placementFlags(decl, classPlacementBits(*nested.declaration));
             if (nested.declaration->visibility == AstClassMemberVisibility::Private)
                 flags |= LBC_CLASSMEMBER_PRIVATE;

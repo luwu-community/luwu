@@ -4209,8 +4209,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
 
             if (constLocation && declaresType)
                 report(*constLocation, "Remove 'const': types are always immutable");
-            else if (constLocation)
-                report(*constLocation, "Remove 'const': a nested %s is always const", word.value);
 
             AstClassNestedDeclaration nested;
             nested.qualifierLocation = qualifierLocation;
@@ -4218,6 +4216,10 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             nested.placement = placement;
             nested.placementLocation = placementLocation;
             nested.inheritPattern = inheritPattern;
+            // a written placement replaces the default `own const`, so only a written `const` keeps the class const
+            bool placementWritten = placementLocation || inheritPattern;
+            nested.isConst = declaresType || !placementWritten || constLocation.has_value();
+            nested.constLocation = declaresType ? std::nullopt : constLocation;
 
             Location nameLocation;
             AstName declaredName;
@@ -4280,7 +4282,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             memberTypeNames.insert(declaredName);
 
             // a nested class or trait is a member too and shares the member names. Without a placement it's `own`.
-            bool placementWritten = nested.inheritPattern || nested.placement != AstClassMemberPlacement::Default;
             ClaimedMember claim{
                 placementWritten ? classPlacementBits(nested.placement, nested.inheritPattern, /* isField */ false) : uint8_t(AstClassInherit_Own),
                 /* isObjectField= */ false,
