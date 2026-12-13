@@ -13,6 +13,7 @@
 #include "Luau/TypeArena.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeFunctionRuntime.h"
+#include "Luau/TypeUtils.h"
 #include "Luau/TypePack.h"
 #include "Luau/TypeOrPack.h"
 #include "Luau/ToString.h"
@@ -602,7 +603,8 @@ private:
         // members are left out, and so are the constructor and a trait's hooks (`__init`, `__create`): they aren't part of the type,
         // and a generic class's `__init` is generic over the class's generics, which the type it would make has lost.
         const NotNull<BuiltinTypes> builtins = state->ctx->builtins;
-        const bool isUserNominal = c1->root == builtins->objectType || c1->root == builtins->classType || c1->root == builtins->traitType;
+        const bool isUserNominal =
+            c1->root && (isMadeByClassRoot(builtins, *c1->root) || c1->root == builtins->classType || c1->root == builtins->traitType);
 
         for (const auto& [k, p] : c1->props())
         {
