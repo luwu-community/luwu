@@ -636,15 +636,16 @@ TEST_CASE_FIXTURE(IrAssemblyFixture, "ExitSyncRestoreConflictedRegisters")
         R"(
 bb_exit_1:
 .L15:
+  ; %2 can be restored from R3
+  STORE_DOUBLE R3, 5
  vmovsd      xmm0,qword ptr [r14+030h]
   ; restore %2 (double xmm0) from R3
-  STORE_DOUBLE R3, 5
+  ; %2 can no longer be restored from R3
  vmovsd      xmm1,qword ptr [.start-8]
  vmovsd      qword ptr [r14+030h],xmm1
   STORE_TAG R1, tnumber
  mov         dword ptr [r14+01Ch],3
   STORE_DOUBLE R1, %2
-  ; %10 can no longer be restored from R1
  vmovsd      qword ptr [r14+010h],xmm0
   JUMP exit(0)
  jmp         .L12

@@ -154,7 +154,13 @@ runs without a flag still name upstream's flag, so a later sync can find what it
 
 | Lazy restore locations stay lazy in conditional spills | 0.742 | `LuauCodegenScopedSpillKeepLazy` | none | Native code wrote a value to its lazy VM register only inside a write barrier's slow path, then reloaded it from that register on the path that skipped the barrier. Two inlined class constructions stored a class pointer tagged as an object, which corrupted the heap. The classes fuzzer found it at O2 with native code. |
 
-| Exit sync restores arguments before overwriting their registers | 0.742 | `LuauCodegenExitSyncUpdate` | none | A VM exit's stores could overwrite the register a pending value was restored from, so the exit wrote the new value in place of the old one. The same change makes running out of registers fall back to the interpreter instead of emitting code with no register. |
+| Running out of registers falls back to the interpreter | 0.742 | `LuauCodegenExitSyncUpdate` | none | The x64 allocator emitted code with no register
+when it ran out. Lowering now fails and the function runs in the interpreter. The same flag restored a VM exit's arguments into registers; 0.743's
+`LuauCodegenImprovedExitSync` replaced that, below. |
+| Exit sync blocks rebuild their value tracking | 0.743 | `LuauCodegenImprovedExitSync` | none | A VM exit's stores could overwrite the register
+a pending value was restored from. 0.742 restored every such argument into a register, which with `LuauCodegenVmExitSyncMultiUse` ran x64 out of
+registers. An exit sync block now rebuilds the value tracker's registers from the exit's arguments, and restore locations record the instruction a
+conversion came from. |
 
 | Ints spilled to the stack are reloaded from the stack | 0.740 ([#2987](https://github.com/luau-lang/luau/pull/2987)) | `LuauCodegenX64IntSpillRestore` | none | An int spilled to a stack slot was reloaded by converting the double in its VM register, which may hold a different value by then. A buffer index reloaded that way after its range check could read or write out of bounds. |
 | Load forwarding checks the register link | 0.732 | `LuauCodegenOriginVerifyMatch` | none | Constant propagation reused an earlier load linked to another register, which read a value that had changed since. |

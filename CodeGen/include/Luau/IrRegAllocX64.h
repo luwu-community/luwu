@@ -53,8 +53,6 @@ struct IrRegAllocX64
     IrRegAllocX64(LogBuilder* logger, AssemblyBuilderX64& build, IrFunction& function, LoweringStats* stats);
 
     RegisterX64 allocReg(SizeX64 size, uint32_t instIdx);
-    // Whether allocReg can give a register of `size`: a free one, or one it can take by spilling a value
-    bool canAllocReg(SizeX64 size) const;
     RegisterX64 allocRegOrReuse(SizeX64 size, uint32_t instIdx, std::initializer_list<IrOp> oprefs);
     RegisterX64 takeReg(RegisterX64 reg, uint32_t instIdx);
 
@@ -84,8 +82,6 @@ struct IrRegAllocX64
     void preserveAndFreeInstValues();
 
     uint32_t findInstructionWithFurthestNextUse(const std::array<uint32_t, 16>& regInstUsers) const;
-    // The first free register of `size` in allocation order, or noreg when every one is taken
-    RegisterX64 findFreeReg(SizeX64 size) const;
 
     bool isExtraSpillSlot_DEPRECATED(unsigned slot) const;
     int getExtraSpillAddressOffset_DEPRECATED(unsigned slot) const;
