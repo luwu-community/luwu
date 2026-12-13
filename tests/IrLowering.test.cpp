@@ -5633,7 +5633,7 @@ end
     CHECK_EQ(
         "\n" + getCodegenAssembly(source),
         R"(
-; function foo($arg0, $arg1, $arg2) line 2
+; function foo(zero, b1, b2) line 2
 bb_0:
   CHECK_TAG R0, tnumber, exit(entry)
   CHECK_TAG R1, tbuffer, exit(entry)
@@ -8503,8 +8503,6 @@ bb_linear_17:
 TEST_CASE_FIXTURE(LoweringFixture, "CollectionsMethodsRunInlineWithoutACall")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // Luwu collections: a `Vec` or `VecDeque` method on an untyped receiver runs inline in the object path
     // (translateStorageMethod). The table path stays as it is, and every slow path joins the one CALL.
@@ -8566,8 +8564,7 @@ bb_fallback_3:
   CHECK_TAG R0, tobject, bb_fallback_2
   %27 = LOAD_POINTER R0
   CHECK_STORAGE %27, 1i, bb_fallback_8
-  %29 = LOAD_POINTER R0
-  %30 = LOAD_STORAGE %29
+  %30 = LOAD_STORAGE %27
   %31 = LOAD_STORAGE_INT %30, 12i
   %32 = BITAND_UINT %31, 255i
   JUMP_CMP_INT %32, 4i, eq, bb_fallback_12, bb_fallback_9
@@ -8633,16 +8630,21 @@ bb_fallback_13:
   JUMP bb_4
 bb_fallback_8:
   %90 = LOAD_POINTER R0
-  %91 = INVOKE_FAST_METHOD %90, 1u, R2, 1i, 0i
-  CHECK_CMP_INT %91, 0i, ge, bb_fallback_7
+  CHECK_STORAGE %90, 16i, bb_fallback_14
+  TEXT_PUSH %90, R4, 1i, bb_fallback_14
+  JUMP bb_4
+bb_fallback_14:
+  %94 = LOAD_POINTER R0
+  %95 = INVOKE_FAST_METHOD %94, 1u, R2, 1i, 0i
+  CHECK_CMP_INT %95, 0i, ge, bb_fallback_7
   JUMP bb_4
 bb_fallback_7:
-  %94 = LOAD_POINTER R0
-  %95 = TRY_OBJECT_NAMECALL_ADDR %94, 1u, K0 ('push'), bb_fallback_2
-  STORE_POINTER R3, %94
+  %98 = LOAD_POINTER R0
+  %99 = TRY_OBJECT_NAMECALL_ADDR %98, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %98
   STORE_TAG R3, tobject
-  %98 = LOAD_TVALUE %95
-  STORE_TVALUE R2, %98
+  %102 = LOAD_TVALUE %99
+  STORE_TVALUE R2, %102
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
@@ -8655,7 +8657,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "CollectionLoopStepsInline")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
     ScopedFastFlag collections{FFlag::DebugLuwuBuiltinClasses, true};
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
 
     // Luwu collections: a generic `for` over a `Vec` or `VecDeque` steps in the IR, a plain loop one entry at a time and
     // `v:groups(2)` two at a time when the loop has a variable for each. A table steps with FORGLOOP, and anything else
@@ -8806,8 +8807,6 @@ bb_2:
 TEST_CASE_FIXTURE(LoweringFixture, "CollectionsFastMethodsRunWithoutACall")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // Luwu collections: a method with an interpreter fast method, like `OrderedMap:get`, runs it through INVOKE_FAST_METHOD
     // in the untyped receiver's object path. When there's none for the receiver, or it bails, the generic object path and
@@ -8866,8 +8865,7 @@ bb_fallback_3:
   CHECK_TAG R0, tobject, bb_fallback_2
   %27 = LOAD_POINTER R0
   CHECK_STORAGE %27, 3i, bb_fallback_8
-  %29 = LOAD_POINTER R0
-  %30 = LOAD_STORAGE %29
+  %30 = LOAD_STORAGE %27
   CHECK_TAG R1, tnumber, bb_fallback_2
   %33 = LOAD_DOUBLE R1
   %34 = TRY_NUM_TO_INDEX %33, bb_fallback_2
@@ -9626,8 +9624,8 @@ TEST_CASE("TruthinessChecksRestoreTheValueBeforeTheirTagBranch")
     }
 }
 
-// Luwu: NOT_ANY and CHECK_DIV_INT64 take a scratch register. With every register holding a live value, taking it
-// evicts one, and that eviction has to happen before the first branch.
+// Luwu: NOT_ANY, CHECK_DIV_INT64 and MUL_INT64_CHECKED take a scratch register. With every register holding a live
+// value, taking it evicts one, and that eviction has to happen before the first branch.
 TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
 {
     using namespace Luau::CodeGen;
@@ -9639,7 +9637,7 @@ TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
 
     for (AssemblyOptions::Target target : {AssemblyOptions::A64, AssemblyOptions::X64_SystemV})
     {
-        for (IrCmd cmd : {IrCmd::NOT_ANY, IrCmd::CHECK_DIV_INT64})
+        for (IrCmd cmd : {IrCmd::NOT_ANY, IrCmd::CHECK_DIV_INT64, IrCmd::MUL_INT64_CHECKED})
         {
             CAPTURE(int(target));
             CAPTURE(int(cmd));
@@ -9664,11 +9662,17 @@ TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
                 IrOp value = build.inst(IrCmd::LOAD_INT, build.vmReg(0));
                 build.inst(IrCmd::STORE_INT, build.vmReg(3), build.inst(IrCmd::NOT_ANY, tag, value));
             }
-            else
+            else if (cmd == IrCmd::CHECK_DIV_INT64)
             {
                 IrOp dividend = build.inst(IrCmd::LOAD_INT64, build.vmReg(0));
                 IrOp divisor = build.inst(IrCmd::LOAD_INT64, build.vmReg(2));
                 build.inst(IrCmd::CHECK_DIV_INT64, dividend, divisor, fallback);
+            }
+            else
+            {
+                IrOp lhs = build.inst(IrCmd::LOAD_INT64, build.vmReg(0));
+                IrOp rhs = build.inst(IrCmd::LOAD_INT64, build.vmReg(2));
+                build.inst(IrCmd::STORE_INT64, build.vmReg(3), build.inst(IrCmd::MUL_INT64_CHECKED, lhs, rhs, fallback));
             }
 
             for (int i = 0; i < kLiveValues; i++)
@@ -9690,8 +9694,8 @@ TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
             FirstBranchScan scan = scanMovesAroundFirstBranch(text, cmd, "STORE_INT");
             CHECK(scan.branched);
 
-            // x64's NOT_ANY takes no scratch register, so nothing is evicted
-            bool takesScratch = target == AssemblyOptions::A64 || cmd != IrCmd::NOT_ANY;
+            // x64's NOT_ANY and MUL_INT64_CHECKED take no scratch register, so nothing is evicted
+            bool takesScratch = target == AssemblyOptions::A64 || cmd == IrCmd::CHECK_DIV_INT64;
             if (takesScratch)
                 CHECK(scan.movesBefore >= 1);
         }
@@ -10021,8 +10025,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "TryRangeHandlerIsABlockOnlyTheVmEnters")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
         {FFlag::DebugLuwuTryExpressions, true},
-        // the saved pcs below are for a CALL; CALLFB takes one more word
-        {FFlag::LuauEmitCallFeedback, false},
     };
 
     // The handler (bb_bytecode_1) has no uses but stays. Inside the range, savedpc names the call before it runs.
@@ -10048,9 +10050,9 @@ bb_bytecode_0:
   %2 = LOAD_TVALUE R1
   STORE_TVALUE R3, %2
   INTERRUPT 2u
-  SET_SAVEDPC 3u
-  CALL R2, 1i, 1i
   SET_SAVEDPC 4u
+  CALL R2, 1i, 1i
+  SET_SAVEDPC 5u
   STORE_TAG R3, tnil
   STORE_TAG R4, tnil
   STORE_TAG R5, tnil
@@ -10071,7 +10073,7 @@ bb_4:
   STORE_TAG R7, tsymnone
   JUMP bb_5
 bb_5:
-  INTERRUPT 6u
+  INTERRUPT 7u
   RETURN R7, 1i
 )"
     );

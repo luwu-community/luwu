@@ -7,6 +7,7 @@
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Cancellation.h"
 #include "Luau/Config.h"
+#include "Luau/DocRefs.h"
 #include "Luau/Error.h"
 #include "Luau/FileUtils.h"
 #include "Luau/FlagPresets.h"
@@ -843,9 +844,41 @@ struct luwu_Analysis
         if (registeredName)
         {
             frontend.parse(*registeredName);
+            traceDocRequires(*registeredName);
             addMissingModules(*registeredName);
         }
         return 0;
+    }
+
+    // Luwu doc references: resolves the requires in `name`'s doc comments (`[require("./x").y]`, `[x = require("./x")]`)
+    // like its code's, so the ones no registered module answers are missing modules too. Parsing doesn't trace them: a
+    // doc comment's require isn't a dependency of the module.
+    void traceDocRequires(const Luau::ModuleName& name)
+    {
+        const Luau::SourceModule* source = frontend.getSourceModule(name);
+        if (!source)
+            return;
+
+        Luau::ModuleInfo context{name};
+        for (const Luau::DocComment& comment : source->docComments)
+        {
+            for (const Luau::DocRef& ref : comment.refs)
+                traceDocRequire(context, ref.expr);
+            for (const Luau::DocBinding& binding : comment.bindings)
+                traceDocRequire(context, binding.value);
+        }
+    }
+
+    // The require at the root of a doc comment's expression (`require("./x")` in `require("./x").a.b`), if it has one
+    void traceDocRequire(const Luau::ModuleInfo& context, Luau::AstExpr* expr)
+    {
+        while (Luau::AstExprIndexName* index = expr ? expr->as<Luau::AstExprIndexName>() : nullptr)
+            expr = index->expr;
+
+        Luau::AstExprCall* call = expr ? expr->as<Luau::AstExprCall>() : nullptr;
+        if (!call || call->args.size != 1)
+            return;
+        fileResolver.resolveModule(&context, call->args.data[0], Luau::TypeCheckLimits{});
     }
 
     // Marks `name` and its dependents for checking again, and drops what its requires found last time

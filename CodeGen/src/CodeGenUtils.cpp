@@ -454,7 +454,7 @@ Closure* tailcallFallback(lua_State* L, StkId ra, StkId argtop)
     if (LUAU_UNLIKELY(!ttisfunction(ra)))
     {
         ptrdiff_t raOffset = savestack(L, ra);
-        luaV_tryfuncTM(L, ra);
+        luaV_tryfuncTM(L, ra, argtop);
         ra = restorestack(L, raOffset);
         argtop = L->top;
     }
@@ -463,6 +463,14 @@ Closure* tailcallFallback(lua_State* L, StkId ra, StkId argtop)
 
     if (!ccl->isC)
     {
+        // Grow the stack before the frame changes: running out of memory here must leave the caller's frame whole.
+        // The shift below only moves values down: room past argtop is also room past the callee's top.
+        ptrdiff_t raOffset = savestack(L, ra);
+        ptrdiff_t argtopOffset = savestack(L, argtop);
+        luaD_checkstack(L, ccl->stacksize);
+        ra = restorestack(L, raOffset);
+        argtop = restorestack(L, argtopOffset);
+
         // Close open upvalues in the current frame before reusing it
         luaF_close(L, L->base);
 
@@ -479,11 +487,6 @@ Closure* tailcallFallback(lua_State* L, StkId ra, StkId argtop)
 
         L->base = ci->base;
         L->top = argtop;
-
-        luaD_checkstack(L, ccl->stacksize);
-
-        // Stack may have reallocated; reload ci/ccl pointers
-        ccl = clvalue(ci->func);
         ci->top = L->top + ccl->stacksize;
         Proto* p = ccl->l.p;
 
