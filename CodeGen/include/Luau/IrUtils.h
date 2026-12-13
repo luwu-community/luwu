@@ -68,6 +68,7 @@ inline bool isNonTerminatingJump(IrCmd cmd)
     case IrCmd::CHECK_NODE_NO_NEXT:
     case IrCmd::CHECK_NODE_VALUE:
     case IrCmd::CHECK_OBJECT_CLASS:
+    case IrCmd::CHECK_SYMBOL_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
@@ -226,6 +227,11 @@ bool anyArgumentMatch(IrInst& inst, F&& func)
 }
 
 bool isGCO(uint8_t tag);
+// Luwu Symbols (rfcs/symbols.md): whether writing a value with `tag` to a heap object needs a GC barrier. A symbol needs
+// one to keep its declaration alive, even when it isn't a GC object.
+bool needsBarrier(uint8_t tag);
+// Whether a value with `tag` is a symbol; -1 is an unknown tag
+bool maybeSymbol(int tag);
 
 // Optional bit has to be cleared at call site, otherwise, this will return 'false' for 'userdata?'
 bool isUserdataBytecodeType(uint8_t ty);
