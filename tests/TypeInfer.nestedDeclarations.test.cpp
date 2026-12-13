@@ -466,4 +466,23 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_nested_declarations")
     );
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): classes nested past the constraint generator's recursion limit
+// are too complex to check, instead of overflowing the stack
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "deeply_nested_classes_are_too_complex")
+{
+    std::string source;
+    const int depth = 400;
+    for (int i = 1; i <= depth; ++i)
+        source += format("%sclass C%d<X%d>\n    public type V%d = { number }\n", i == 1 ? "" : "public ", i, i, i);
+    for (int i = 1; i <= depth; ++i)
+        source += "end\n";
+
+    CheckResult result = check(source);
+
+    bool tooComplex = false;
+    for (const TypeError& error : result.errors)
+        tooComplex = tooComplex || get<CodeTooComplex>(error) != nullptr;
+    CHECK(tooComplex);
+}
+
 TEST_SUITE_END();

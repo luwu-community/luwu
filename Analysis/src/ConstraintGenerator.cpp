@@ -1341,6 +1341,14 @@ void ConstraintGenerator::prototypeNestedClasses(
     const std::vector<GenericTypePackDefinition>& typePackParams
 )
 {
+    // each level of nesting recurses through prototypeClass
+    RecursionCounter counter{&recursionCount};
+    if (recursionCount >= DFInt::LuauConstraintGeneratorRecursionLimit)
+    {
+        reportCodeTooComplex(classDecl->location);
+        return;
+    }
+
     ExternType* objectType = getMutable<ExternType>(classInstanceTy);
     LUAU_ASSERT(objectType);
     std::optional<ExternType::TraitInfo>& traitInfo = objectType->traitInfo;
