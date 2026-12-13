@@ -4,9 +4,14 @@
 
 #include "lvm.h"
 
+#include <algorithm>
+#include <vector>
+
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+LUAU_FASTFLAG(DebugLuwuFFlagsReflection)
 
 static lua_State* getthread(lua_State* L, int* arg)
 {
@@ -131,6 +136,38 @@ static int db_traceback(lua_State* L)
     return 1;
 }
 
+// Luwu: `debug.fflags(which)`, the sorted names of the boolean fast flags that are "enabled",
+// "disabled", or "all" of them, for `types.analyze`'s `fflags` option
+static int db_fflags(lua_State* L)
+{
+    static const char* const options[] = {"all", "enabled", "disabled", NULL};
+    int which = luaL_checkoption(L, 1, "all", options);
+
+    std::vector<const char*> names;
+    for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
+    {
+        bool wanted = which == 0 || (which == 1) == flag->value;
+        if (wanted)
+            names.push_back(flag->name);
+    }
+    std::sort(
+        names.begin(),
+        names.end(),
+        [](const char* a, const char* b)
+        {
+            return strcmp(a, b) < 0;
+        }
+    );
+
+    lua_createtable(L, int(names.size()), 0);
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        lua_pushstring(L, names[i]);
+        lua_rawseti(L, -2, int(i) + 1);
+    }
+    return 1;
+}
+
 static const luaL_Reg dblib[] = {
     {"info", db_info},
     {"traceback", db_traceback},
@@ -140,5 +177,11 @@ static const luaL_Reg dblib[] = {
 int luaopen_debug(lua_State* L)
 {
     luaL_register(L, LUA_DBLIBNAME, dblib);
+
+    if (FFlag::DebugLuwuFFlagsReflection)
+    {
+        lua_pushcfunction(L, db_fflags, "fflags");
+        lua_setfield(L, -2, "fflags");
+    }
     return 1;
 }
