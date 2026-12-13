@@ -300,8 +300,11 @@ void luaR_mapmembername(
         return;
     }
 
-    bool shadowsfield = luaR_isclassonly(flags[offset]) && uint32_t(nvalue(slot)) < numberofinstancemembers;
-    LUAU_ASSERT(shadowsfield);
+#if defined(LUAU_ASSERTENABLED)
+    uint32_t existing = uint32_t(nvalue(slot));
+    bool existingobjectsonly = existing < numberofinstancemembers || (flags[existing] & LBC_CLASSMEMBER_ONVALUE) == 0;
+    LUAU_ASSERT(luaR_isclassonly(flags[offset]) && existingobjectsonly);
+#endif
     luaR_mapshadow(L, staticshadows, name, offset);
 }
 
@@ -862,10 +865,16 @@ static void luaR_stamptraitcopy(lua_State* L, Closure* copy, LuauClass* classdef
         luaR_stampownerclass(L, copy->l.p, classdef);
 }
 
-void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* value, bool scoped)
+void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* value, LuauNewMemberLookup lookup)
 {
     LUAU_ASSERT(classdef->staticmembers != nullptr);
-    const TValue* offset = scoped ? luaR_qualifiedoffset(classdef, name) : luaR_classvalueoffset(classdef, name);
+    const TValue* offset = nullptr;
+    if (lookup == LUAR_NEWMEMBER_SCOPED)
+        offset = luaR_qualifiedoffset(classdef, name);
+    else if (lookup == LUAR_NEWMEMBER_OBJECTS)
+        offset = luaH_getstr(classdef->memberstooffset, name);
+    else
+        offset = luaR_classvalueoffset(classdef, name);
     const uint32_t offsetint = uint32_t(nvalue(offset));
     LUAU_ASSERT(offsetint >= classdef->numberofinstancemembers && offsetint < classdef->numberofallmembers);
     LUAU_ASSERT(ttisfunction(value) && value->value.gc->gch.tt == LUA_TFUNCTION);
@@ -2266,7 +2275,7 @@ static uint32_t luaR_traitmemberoffset(const LuauClass* trait, TString* name, bo
 }
 
 // Luwu Traits (rfcs/classes/traits.md): the member of `classdef` named `name` that the member at `off` of `trait` meets,
-// to override or clash with, or nil. A static member and an object field of the same name don't meet.
+// to override or clash with, or nil. A static member and a member only objects read of the same name don't meet.
 static const TValue* luaR_counterpart(const LuauClass* classdef, TString* name, const LuauClass* trait, uint32_t off)
 {
     bool isstatic = luaR_isstaticat(trait, off);
@@ -2277,9 +2286,9 @@ static const TValue* luaR_counterpart(const LuauClass* classdef, TString* name, 
     uint32_t found = uint32_t(nvalue(offset));
     bool apart = false;
     if (isstatic)
-        apart = found < classdef->numberofinstancemembers;
+        apart = luaR_isobjectsonlyat(classdef, found);
     else
-        apart = off < trait->numberofinstancemembers && luaR_isstaticat(classdef, found);
+        apart = luaR_isobjectsonlyat(trait, off) && luaR_isstaticat(classdef, found);
 
     return apart ? luaO_nilobject : offset;
 }
@@ -2908,7 +2917,7 @@ static void luaR_placescopedobjectfield(lua_State* L, LuauClass* classdef, const
     setnvalue(entry, double(slot));
 }
 
-void luaR_addcompiledtraitcopy(lua_State* L, LuauClass* classdef, const LuauClass* trait, TString* name, const TValue* copy, bool scoped)
+void luaR_addcompiledtraitcopy(lua_State* L, LuauClass* classdef, const LuauClass* trait, TString* name, const TValue* copy, LuauNewMemberLookup lookup)
 {
     // the compiler only emits copies for a trait it resolved to its declaration, and of that trait's own functions
     LUAU_ASSERT(!classdef->istrait && trait->istrait);
@@ -2918,7 +2927,8 @@ void luaR_addcompiledtraitcopy(lua_State* L, LuauClass* classdef, const LuauClas
     if (!classdef->traitspending)
         return;
 
-    uint32_t off = scoped ? uint32_t(nvalue(luaR_qualifiedoffset(trait, name))) : luaR_traitmemberoffset(trait, name, /* classvalue= */ true);
+    uint32_t off = lookup == LUAR_NEWMEMBER_SCOPED ? uint32_t(nvalue(luaR_qualifiedoffset(trait, name)))
+                                                   : luaR_traitmemberoffset(trait, name, /* classvalue= */ lookup == LUAR_NEWMEMBER_CLASSVALUE);
     LUAU_ASSERT(!(trait->memberflags[off] & LBC_CLASSMEMBER_EXPECTED));
     const TValue* fn = luaR_traitownfunction(trait, off);
 
@@ -3433,7 +3443,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
         }
     }
 
-    // A static member and a member objects read only share a name when the second is an object field: the class value
+    // A static member and a member objects read only share a name when only objects read the second: the class value
     // would read both otherwise
     for (int i = 0; i < numtraits; i++)
     {
@@ -3447,10 +3457,10 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             if (ttisnil(other))
                 continue;
 
-            // an optional function nobody defines (`false`) is no object field either
+            // an optional function nobody defines (`false`) is placed like any other function
             LuauClass* othertrait = ttisclass(other) ? classvalue(other) : trait;
-            bool otherisfield = ttisclass(other) && luaR_traitmemberoffset(othertrait, name, false) < othertrait->numberofinstancemembers;
-            if (!otherisfield)
+            bool otherobjectsonly = ttisclass(other) && luaR_isobjectsonlyat(othertrait, luaR_traitmemberoffset(othertrait, name, false));
+            if (!otherobjectsonly)
                 luaR_traitrequirementerror(L, name, "static", classdef, othertrait);
         }
     }
@@ -3749,7 +3759,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             luaD_checkstack(L, 1);
             setclvalue(L, L->top, luaR_classtraitfunction(L, classdef, luaR_traitownfunction(trait, off)));
             L->top++;
-            luaR_addclassmember(L, classdef, name, L->top - 1, /* scoped= */ false);
+            luaR_addclassmember(L, classdef, name, L->top - 1, luaR_isobjectsonlyat(trait, off) ? LUAR_NEWMEMBER_OBJECTS : LUAR_NEWMEMBER_CLASSVALUE);
             L->top--;
         }
     }
@@ -4332,7 +4342,7 @@ static void luaR_addnativemethod(lua_State* L, LuauClass* classdef, const char* 
 {
     TValue value;
     setclvalue(L, &value, luaR_newnativemethod(L, name, method));
-    luaR_addclassmember(L, classdef, luaS_new(L, name), &value, /* scoped= */ false);
+    luaR_addclassmember(L, classdef, luaS_new(L, name), &value, LUAR_NEWMEMBER_CLASSVALUE);
 }
 
 int luaR_builtinclasstostring(lua_State* L)
@@ -4455,7 +4465,12 @@ static LuauClass* luaR_newnative(
         if (luaR_isnativevaluemetamethod(member))
             luaR_addvaluemetamethod(L, classdef, membername, L->top - 1, (member.flags & LBC_CLASSMEMBER_PRIVATE) != 0);
         else
-            luaR_addclassmember(L, classdef, membername, L->top - 1, istrait && (member.flags & LBC_CLASSMEMBER_SCOPED) != 0);
+        {
+            bool scoped = istrait && (member.flags & LBC_CLASSMEMBER_SCOPED) != 0;
+            bool objectsonly = (member.flags & (LBC_CLASSMEMBER_ONVALUE | LBC_CLASSMEMBER_OBJECTS)) == LBC_CLASSMEMBER_OBJECTS;
+            LuauNewMemberLookup lookup = scoped ? LUAR_NEWMEMBER_SCOPED : objectsonly ? LUAR_NEWMEMBER_OBJECTS : LUAR_NEWMEMBER_CLASSVALUE;
+            luaR_addclassmember(L, classdef, membername, L->top - 1, lookup);
+        }
         L->top--;
     }
 

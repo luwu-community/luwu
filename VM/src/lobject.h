@@ -665,9 +665,9 @@ typedef struct LuauClass
     // Mapping from member name to offset.
     LuaTable* memberstooffset;
 
-    // Luwu Traits (rfcs/classes/traits.md): the members only the class value reads (luaR_isclassonly) that share their name with an
-    // object field, by name. `memberstooffset` maps such a name to the field, which is what objects read, and reads
-    // through the class value look here (luaR_classvalueoffset). NULL when there are none.
+    // Luwu Traits (rfcs/classes/traits.md): the members only the class value reads (luaR_isclassonly) that share their name with a
+    // member only objects read (luaR_isobjectsonlyat), by name. `memberstooffset` maps such a name to the objects' member,
+    // and reads through the class value look here (luaR_classvalueoffset). NULL when there are none.
     LuaTable* staticshadows;
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's scoped members (LBC_CLASSMEMBER_SCOPED), by name. They belong to

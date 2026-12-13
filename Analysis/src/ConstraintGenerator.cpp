@@ -1858,7 +1858,7 @@ void ConstraintGenerator::prototypeClass(
                         return;
 
                     bool scoped = classProp.scopedLocation.has_value();
-                    bool classOnly = isClassOnlyPlacement(classProp.placement, classProp.inheritPattern);
+                    bool classOnly = isClassOnlyPlacement(classPlacementBits(classProp));
                     DenseHashMap<AstName, TypeId>& types = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
                     if (types.contains(classProp.name))
                         return;
@@ -1945,7 +1945,7 @@ void ConstraintGenerator::prototypeClass(
                     // Luwu Traits (rfcs/classes/traits.md): a qualified implementation isn't a member of the class
                     // (checkQualifiedImplementation)
                     bool scoped = method.scopedLocation.has_value();
-                    bool classOnly = isClassOnlyPlacement(method.placement, method.inheritPattern);
+                    bool classOnly = isClassOnlyPlacement(classPlacementBits(method));
                     DenseHashMap<AstName, TypeId>& types = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes);
                     if (method.qualifiedTrait || types.contains(method.functionName))
                         return;
@@ -2073,6 +2073,15 @@ void ConstraintGenerator::prototypeClass(
                 info.parameters.push_back({params->args.data[i]->name.value, params->argsDefaults.data[i] != nullptr});
         }
 
+        // a member only objects read may share its name with one implementing classes' values read, which keeps the name on them
+        std::set<Name> onClassValues;
+        for (const AstClassMember& member : classDecl->members)
+        {
+            const AstClassMethod* method = member.get_if<AstClassMethod>();
+            if (method && !method->qualifiedTrait && !method->scopedLocation && (classPlacementBits(*method) & AstClassInherit_Classes))
+                onClassValues.insert(method->functionName.value);
+        }
+
         for (const AstClassMember& member : classDecl->members)
         {
             const AstClassProperty* written = member.get_if<AstClassProperty>();
@@ -2083,7 +2092,8 @@ void ConstraintGenerator::prototypeClass(
             AstName memberName = written ? written->name : writtenMethod->functionName;
             uint8_t bits = written ? classPlacementBits(*written) : classPlacementBits(*writtenMethod);
             bool qualified = written ? written->qualifiedTrait != nullptr : writtenMethod->qualifiedTrait != nullptr;
-            if (!qualified)
+            // a class-only member of the same name keeps it on class values
+            if (!qualified && !onClassValues.count(memberName.value))
                 recordTraitPlacement(info, memberName.value, bits);
 
             bool expected = written ? written->expectLocation.has_value() : writtenMethod->expectLocation.has_value();
@@ -2302,7 +2312,7 @@ void ConstraintGenerator::prototypeClass(
                 continue;
 
             bool scoped = method->scopedLocation.has_value();
-            bool classOnly = isClassOnlyPlacement(method->placement, method->inheritPattern);
+            bool classOnly = isClassOnlyPlacement(classPlacementBits(*method));
             if (TypeId* methodTy = memberTypesFor(classOnly, scoped, memberTypes, staticMemberTypes, scopedMemberTypes).find(method->functionName))
             {
                 Property prop = Property::readonly(*methodTy);
@@ -4820,7 +4830,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     }
 
                     auto entry = memberTypesFor(
-                                     isClassOnlyPlacement(classProp.placement, classProp.inheritPattern),
+                                     isClassOnlyPlacement(classPlacementBits(classProp)),
                                      classProp.scopedLocation.has_value(),
                                      classDeclRecord->memberTypes,
                                      classDeclRecord->staticMemberTypes,
@@ -4875,7 +4885,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                         // a static field is never one of a trait's object fields, even when it shares a name with one
                         auto traitFieldType = traitFieldTypes.find(classProp.name.value);
                         std::optional<TypeId> expectedType;
-                        if (traitFieldType != traitFieldTypes.end() && !isClassOnlyPlacement(classProp.placement, classProp.inheritPattern))
+                        if (traitFieldType != traitFieldTypes.end() && !isClassOnlyPlacement(classPlacementBits(classProp)))
                             expectedType = traitFieldType->second;
 
                         target = check(fieldScope, classProp.defaultValue, expectedType).ty;
@@ -4899,7 +4909,7 @@ void ConstraintGenerator::visitClass(const ScopePtr& scope, AstStatClass* statCl
                     DenseHashMap<AstName, TypeId>* types = &classDeclRecord->valueMetamethodTypes;
                     if (!isValueMetamethod(method))
                         types = &memberTypesFor(
-                            isClassOnlyPlacement(method.placement, method.inheritPattern),
+                            isClassOnlyPlacement(classPlacementBits(method)),
                             method.scopedLocation.has_value(),
                             classDeclRecord->memberTypes,
                             classDeclRecord->staticMemberTypes,
