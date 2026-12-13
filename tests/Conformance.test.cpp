@@ -2234,7 +2234,15 @@ static void populateRTTI(lua_State* L, Luau::TypeId type)
     }
     else if (auto c = Luau::get<Luau::ExternType>(type))
     {
-        lua_pushstring(L, c->name.c_str());
+        // Luwu Classes (rfcs/classes): a class or trait value's type descends from the `class` or `trait` root, which is what
+        // `type` gives at runtime
+        const char* name = c->name.c_str();
+        for (const Luau::ExternType* ancestor = c; ancestor; ancestor = ancestor->parent ? Luau::get<Luau::ExternType>(*ancestor->parent) : nullptr)
+        {
+            if (ancestor->name == "class" || ancestor->name == "trait")
+                name = ancestor->name.c_str();
+        }
+        lua_pushstring(L, name);
     }
     else
     {
