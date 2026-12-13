@@ -1309,17 +1309,22 @@ bool hasClassParameter(const AstExprFunction& fn)
 
 AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
 {
-    if (method.placement != AstClassMemberPlacement::Default)
-        return method.placement;
+    return effectivePlacement(method.placement, method.functionName, *method.function);
+}
+
+AstClassMemberPlacement effectivePlacement(AstClassMemberPlacement placement, AstName name, const AstExprFunction& function)
+{
+    if (placement != AstClassMemberPlacement::Default)
+        return placement;
 
     // with the placement modifiers off, objects read every function of a class
     if (!FFlag::LuwuTraits)
         return AstClassMemberPlacement::Shared;
 
-    if (const ClassMemberName* special = findClassMemberName(method.functionName.value))
+    if (const ClassMemberName* special = findClassMemberName(name.value))
     {
         // the class value's own metamethod takes the class as `Self`
-        if (special->onValues && hasClassParameter(*method.function))
+        if (special->onValues && hasClassParameter(function))
             return AstClassMemberPlacement::Static;
 
         switch (special->placement)
@@ -1333,7 +1338,7 @@ AstClassMemberPlacement effectivePlacement(const AstClassMethod& method)
         }
     }
 
-    return hasSelfParameter(*method.function) ? AstClassMemberPlacement::Shared : AstClassMemberPlacement::Static;
+    return hasSelfParameter(function) ? AstClassMemberPlacement::Shared : AstClassMemberPlacement::Static;
 }
 
 uint8_t classPlacementBits(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern, bool isField)
@@ -1375,10 +1380,8 @@ bool isObjectField(const AstClassProperty& prop)
     return perObject && !prop.scopedLocation && !prop.qualifiedTrait;
 }
 
-bool isClassOnlyPlacement(AstClassMemberPlacement placement, const AstClassInheritPattern* pattern)
+bool isClassOnlyPlacement(uint8_t bits)
 {
-    // a written `Default` reads through objects whether the member is a field or a function
-    uint8_t bits = classPlacementBits(placement, pattern, /* isField */ false);
     return (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0 && (bits & AstClassInherit_Objects) == 0;
 }
 

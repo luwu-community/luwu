@@ -312,6 +312,8 @@ struct Compiler
         AstExprFunction* function;
         // a copy of a scoped function, which may share its name with an unscoped one
         bool scoped = false;
+        // a copy of a function only objects read, which may share its name with one only the class value reads
+        bool objectsOnly = false;
     };
 
     Compiler(BytecodeBuilder& bytecode, const CompileOptions& options, AstNameTable& names)
@@ -1814,6 +1816,13 @@ struct Compiler
     // (those are static members, at offsets past the instance ones), an unknown name, or a `const`
     // member being written, which has to keep going through SETTABLEKS so luaR_checkconstassign can
     // decide whether this closure may write it.
+    // Luwu Traits (rfcs/classes/traits.md): whether only objects read a class's or trait's function (LBC_NEWCLASSMEMBER_OBJECTS)
+    static bool isObjectsOnlyFunction(const AstClassMethod& method)
+    {
+        uint8_t bits = classPlacementBits(method);
+        return (bits & AstClassInherit_Objects) != 0 && (bits & (AstClassInherit_Own | AstClassInherit_Classes)) == 0;
+    }
+
     int classInstanceMemberOffset(AstStatClass* decl, const AstName& name, bool forWrite)
     {
         int offset = 0;
@@ -3036,8 +3045,7 @@ struct Compiler
             if (const AstClassMethod* m = member.get_if<AstClassMethod>())
             {
                 // Luwu Traits (rfcs/classes/traits.md): a static, trait-only or scoped method can't be read through an object
-                bool readableThroughObjects =
-                    !m->scopedLocation && (m->placement == AstClassMemberPlacement::Default || m->placement == AstClassMemberPlacement::Shared);
+                bool readableThroughObjects = !m->scopedLocation && (classPlacementBits(*m) & AstClassInherit_Objects) != 0;
                 if (m->functionName == name && classMethodOwner.contains(m->function) && !m->qualifiedTrait && readableThroughObjects)
                     return m->function;
             }
@@ -3229,13 +3237,15 @@ struct Compiler
     }
 
     // Luwu Classes (rfcs/classes): the static function `name` of `cls`: a member function the class doesn't call with
-    // `self` (classMethodOwner holds those)
+    // `self` (classMethodOwner holds those). Luwu Traits (rfcs/classes/traits.md): it's one the class value reads, since a
+    // function only objects read may share its name.
     AstExprFunction* findStaticFunction(AstStatClass* cls, AstName name)
     {
         for (const AstClassMember& member : cls->members)
         {
             const AstClassMethod* m = member.get_if<AstClassMethod>();
-            if (m && m->functionName == name && !classMethodOwner.contains(m->function))
+            bool onValue = m && (classPlacementBits(*m) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
+            if (onValue && m->functionName == name && !m->scopedLocation && !classMethodOwner.contains(m->function))
                 return m->function;
         }
         return nullptr;
@@ -5503,7 +5513,7 @@ struct Compiler
                         continue;
 
                     AstExprFunction* copy = copyTraitFunction(decl, method->function, method->nameLocation, allocator, functionsToCompile);
-                    copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value()});
+                    copies.push_back({trait, method->functionName, copy, method->scopedLocation.has_value(), isObjectsOnlyFunction(*method)});
                 }
 
                 // the trait's initializer too, which construction runs (LOP_INITTRAITS)
@@ -5864,7 +5874,11 @@ struct Compiler
                             flags |= LBC_CLASSMEMBER_TAKESCLASS;
                         addStaticSlot(methodNameCid, flags, 0);
 
-                        uint8_t form = method.scopedLocation ? LBC_NEWCLASSMEMBER_SCOPED : 0;
+                        uint8_t form = 0;
+                        if (method.scopedLocation)
+                            form = LBC_NEWCLASSMEMBER_SCOPED;
+                        else if (isObjectsOnlyFunction(method))
+                            form = LBC_NEWCLASSMEMBER_OBJECTS;
                         bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, temp);
                         bytecode.emitAux(methodNameCid);
                     }
@@ -6023,7 +6037,11 @@ struct Compiler
                 int nameCid = bytecode.addConstantString(sref(copy.name));
                 checkConstant(nameCid, copy.function->location);
 
-                uint8_t form = copy.scoped ? LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY : LBC_NEWCLASSMEMBER_TRAITCOPY;
+                uint8_t form = LBC_NEWCLASSMEMBER_TRAITCOPY;
+                if (copy.scoped)
+                    form = LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY;
+                else if (copy.objectsOnly)
+                    form = LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY;
                 bytecode.emitABC(LOP_NEWCLASSMEMBER, dest, form, copyRegs);
                 bytecode.emitAux(nameCid);
             }

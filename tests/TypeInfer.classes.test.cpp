@@ -6492,6 +6492,43 @@ TEST_CASE_FIXTURE(ClassesFixture, "own_members_and_object_fields_share_names")
     CHECK_EQ("string", toString(requireType("d")));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a function only objects read and one only the class value reads share a name, in a
+// class and through a trait
+TEST_CASE_FIXTURE(ClassesFixture, "objects_only_and_class_only_functions_share_names")
+{
+    ScopedFastFlag _{FFlag::LuwuTraits, true};
+
+    CheckResult result = check(R"(
+        trait Speaker
+            inherit(objects) function speak(self): number return 1 end
+            function speak(Self): string return "class" end
+        end
+        class Dog implements Speaker end
+
+        class Cat
+            inherit(objects) function meow(self): number return 1 end
+            function meow(Self): string return "class" end
+            count = 5
+            function count(Self): string return "class" end
+        end
+
+        local a = Dog():speak()
+        local b = Dog:speak()
+        local c = Cat():meow()
+        local d = Cat:meow()
+        local e = Cat().count
+        local f = Cat:count()
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("number", toString(requireType("a")));
+    CHECK_EQ("string", toString(requireType("b")));
+    CHECK_EQ("number", toString(requireType("c")));
+    CHECK_EQ("string", toString(requireType("d")));
+    CHECK_EQ("number", toString(requireType("e")));
+    CHECK_EQ("string", toString(requireType("f")));
+}
+
 // Luwu Classes (rfcs/classes): a private `__tostring` can't be read by name outside its class, like any private member
 TEST_CASE_FIXTURE(ClassesFixture, "private_metamethods_are_private_members")
 {
