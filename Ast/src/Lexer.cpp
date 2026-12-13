@@ -163,6 +163,14 @@ std::string Lexeme::toString() const
     case BrokenInterpDoubleBrace:
         return "'{{', which is invalid (did you mean '\\{'?)";
 
+    case PastedCodeFence:
+        return "Markdown code fence";
+
+    case ConflictMarkerStart:
+    case ConflictMarker:
+    case ConflictMarkerEnd:
+        return "merge conflict marker";
+
     case BrokenUnicode:
         if (codepoint)
         {
@@ -810,9 +818,121 @@ std::pair<AstName, Lexeme::Type> Lexer::readName()
     return readNames ? names.getOrAddWithType(name, length) : names.getWithType(name, length);
 }
 
+// Luwu: the kind of line pasted from elsewhere that starts here, if any. A code fence is three backticks with only spaces
+// before them, which can't start valid code: two backticks are an empty interpolated string, and another can't follow it.
+// A conflict marker is seven `<`, `|`, `=` or `>` at the start of the line followed by a space or the line's end, as git
+// writes them. Seven `>` also close nested generics (`A<B<C<D<E<F<G<number` and `>>>>>>>` on the next line), so they're a
+// marker only after a `<<<<<<<` line.
+std::optional<Lexeme::Type> Lexer::pastedLineType() const
+{
+    char ch = peekch();
+
+    if (ch == '`')
+    {
+        if (peekch(1) != '`' || peekch(2) != '`')
+            return std::nullopt;
+
+        for (unsigned int i = lineOffset; i < offset; ++i)
+        {
+            if (!isSpace(buffer[i]))
+                return std::nullopt;
+        }
+
+        return Lexeme::PastedCodeFence;
+    }
+
+    bool markerCharacter = ch == '<' || ch == '|' || ch == '=' || ch == '>';
+    if (!markerCharacter || offset != lineOffset || !conflictMarkerAt(offset, ch))
+        return std::nullopt;
+
+    if (ch == '<')
+        return Lexeme::ConflictMarkerStart;
+    if (ch == '>' && !conflictStartsBefore())
+        return std::nullopt;
+    if (ch == '>')
+        return Lexeme::ConflictMarkerEnd;
+    return Lexeme::ConflictMarker;
+}
+
+// Luwu: whether seven `ch` start at `at`, followed by a space or the line's end
+bool Lexer::conflictMarkerAt(size_t at, char ch) const
+{
+    for (size_t i = 0; i < 7; ++i)
+    {
+        if (at + i >= bufferSize || buffer[at + i] != ch)
+            return false;
+    }
+
+    char after = at + 7 < bufferSize ? buffer[at + 7] : 0;
+    return after == ' ' || after == '\t' || after == '\r' || after == '\n' || after == 0;
+}
+
+// Luwu: whether a `<<<<<<<` conflict marker line comes before the current line
+bool Lexer::conflictStartsBefore() const
+{
+    if (!firstConflictStart)
+    {
+        firstConflictStart = bufferSize;
+        for (size_t begin = 0; begin < bufferSize; ++begin)
+        {
+            bool lineStart = begin == 0 || buffer[begin - 1] == '\n';
+            if (lineStart && conflictMarkerAt(begin, '<'))
+            {
+                firstConflictStart = begin;
+                break;
+            }
+        }
+    }
+
+    return *firstConflictStart < lineOffset;
+}
+
+// Luwu: where the line of the `>>>>>>>` that ends the merge conflict ends, read from a `|||||||` or `=======` marker. 0 when
+// another conflict starts first, or none ends.
+unsigned int Lexer::conflictEndOffset() const
+{
+    if (lastConflictEndScan && offset >= lastConflictEndScan->from && offset <= lastConflictEndScan->stop)
+        return lastConflictEndScan->end;
+
+    size_t at = offset;
+    unsigned int end = 0;
+    for (; at < bufferSize; ++at)
+    {
+        if (buffer[at] != '\n')
+            continue;
+
+        if (conflictMarkerAt(at + 1, '<'))
+            break;
+
+        if (!conflictMarkerAt(at + 1, '>'))
+            continue;
+
+        size_t lineEnd = at + 1;
+        while (lineEnd < bufferSize && buffer[lineEnd] != '\n')
+            ++lineEnd;
+        end = unsigned(lineEnd);
+        break;
+    }
+
+    lastConflictEndScan = ConflictEndScan{offset, at, end};
+    return end;
+}
+
 Lexeme Lexer::readNext()
 {
     Position start = position();
+
+    if (std::optional<Lexeme::Type> pasted = pastedLineType())
+    {
+        unsigned int end = *pasted == Lexeme::ConflictMarker ? conflictEndOffset() : 0;
+        while (end > 0 && offset < end)
+            consumeAny();
+
+        while (peekch() != '\n' && peekch() != 0)
+            consume();
+
+        return Lexeme(Location(start, position()), end > 0 ? Lexeme::ConflictMarkerEnd : *pasted);
+    }
 
     switch (peekch())
     {
