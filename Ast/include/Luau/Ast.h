@@ -1667,10 +1667,14 @@ struct AstClassNestedDeclaration
 {
     std::optional<Location> qualifierLocation = std::nullopt;
     AstClassMemberVisibility visibility = AstClassMemberVisibility::Public;
-    // `own` unless written otherwise (classPlacementBits). A nested class or trait is always const.
+    // `own` unless written otherwise (classPlacementBits)
     AstClassMemberPlacement placement = AstClassMemberPlacement::Default;
     std::optional<Location> placementLocation = std::nullopt;
     AstClassInheritPattern* inheritPattern = nullptr;
+    // A nested class or trait is `own const` by default. With a placement written it's const only when `const` is written
+    // too: `own class Child` is a field the outer value can reassign.
+    bool isConst = true;
+    std::optional<Location> constLocation = std::nullopt;
     AstStatTypeAlias* typeAlias = nullptr;
     AstStatClass* classDecl = nullptr;
 
