@@ -4118,6 +4118,8 @@ reentry:
                     luaF_close(L, L->base);
 
                 CallInfo* ci = L->ci;
+                ci->tailp = FFlag::LuauCIProto ? ci->p : cl->l.p;
+                ci->tailsavedpc = pc;
                 StkId pfunc = ci->func;
 
                 // Shift function and arguments down to ci->func

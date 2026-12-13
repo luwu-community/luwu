@@ -415,6 +415,8 @@ Closure* tailcallFallback(lua_State* L, StkId ra, StkId argtop)
         luaF_close(L, L->base);
 
         CallInfo* ci = L->ci;
+        ci->tailp = FFlag::LuauCIProto ? ci->p : clvalue(ci->func)->l.p;
+        ci->tailsavedpc = ci->savedpc;
 
         // Shift closure and arguments down to ci->func
         StkId dst = ci->func;
