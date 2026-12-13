@@ -615,6 +615,7 @@ if(TARGET Luwu.UnitTest)
         tests/NonStrictTypeChecker.test.cpp
         tests/Normalize.test.cpp
         tests/NotNull.test.cpp
+        tests/OkOperators.test.cpp
         tests/OverloadResolver.test.cpp
         tests/Parser.test.cpp
         tests/PrettyPrinter.test.cpp
