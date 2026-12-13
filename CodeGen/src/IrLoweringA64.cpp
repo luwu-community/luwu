@@ -4762,7 +4762,13 @@ void IrLoweringA64::startBlock(const IrBlock& curr)
         );
 
     if (curr.kind == IrBlockKind::ExitSync)
-        regs.setupExitSyncEntry(function.getBlockIndex(curr));
+    {
+        uint32_t blockIdx = function.getBlockIndex(curr);
+        regs.setupExitSyncEntry(blockIdx);
+
+        // With register state restored, we can restore value location tracking
+        valueTracker.setupExitSyncEntry(blockIdx);
+    }
 }
 
 void IrLoweringA64::finishBlock(const IrBlock& curr, const IrBlock& next)

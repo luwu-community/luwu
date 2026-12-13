@@ -6067,7 +6067,7 @@ TEST_CASE_FIXTURE(Fixture, "overlapping_property_and_method_names")
         R"(
 class Hello
     public helloagain
-    function helloagain() end
+    function helloagain(self) end
 end
         )",
         "Duplicate class member 'helloagain': only a 'static' member can share a name with an object field"
@@ -7412,9 +7412,62 @@ TEST_CASE_FIXTURE(Fixture, "static_members_may_share_an_object_fields_name")
 
     // and the class value would read both of these
     matchParseError("class C static count = 0 static count = 1 end", "Duplicate class member 'count'");
-    matchParseError("class C static count = 0 function count(self) end end", "Duplicate class member 'count'");
-    matchParseError("class C static count = 0 shared count = 1 end", "Duplicate class member 'count'");
+    matchParseError(
+        "class C static count = 0 function count(self) end end",
+        "Duplicate class member 'count': 'C.count' would read both members. A method is shared with the class value unless it's written "
+        "'inherit(objects) function count(self)'"
+    );
+    matchParseError(
+        "class C static count = 0 shared count = 1 end",
+        "Duplicate class member 'count': 'C.count' would read both members. Write 'inherit(objects)' in place of 'shared' to put the "
+        "shared one on objects only"
+    );
     matchParseError("class C count = 0 count = 1 end", "Duplicate class member 'count'");
+    matchParseError("class C function count(Self) end function count() end end", "Duplicate class member 'count'");
+}
+
+// Luwu Traits (rfcs/classes/traits.md): members may share a name when no reader reads both: one only the class value reads
+// and one only objects read
+TEST_CASE_FIXTURE(Fixture, "members_only_objects_read_share_names_with_class_only_members")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    AstStatBlock* block = parse(R"(
+        class Cat
+            inherit(objects) function meow(self) end
+            function meow(Self) end
+            count = 5
+            function count(Self) end
+            size = 2
+            function size() end
+        end
+        trait Speaker
+            inherit(objects) function speak(self) end
+            function speak(Self) end
+        end
+    )");
+    REQUIRE(block);
+    REQUIRE(block->body.size == 2);
+    AstStatClass* cat = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(cat);
+    CHECK_EQ(cat->members.size, 6);
+
+    // a method is shared, so the class value reads it too
+    matchParseError(
+        "class Cat function meow(self) end function meow(Self) end end",
+        "Duplicate class member 'meow': 'Cat.meow' would read both members. A method is shared with the class value unless it's "
+        "written 'inherit(objects) function meow(self)'"
+    );
+    matchParseError(
+        "trait Speaker function speak(Self) end function speak(self) end end",
+        "Duplicate trait member 'speak': 'Speaker.speak' would read both members. A method is shared with the trait value unless "
+        "it's written 'inherit(objects) function speak(self)'"
+    );
+
+    // objects read both of these
+    matchParseError("class Cat inherit(objects) function meow(self) end meow = 1 end", "Duplicate class member 'meow'");
+    matchParseError("class Cat(meow) inherit(objects) function meow(self) end end", "Duplicate class member 'meow'");
+    CHECK_EQ(parse("class Cat(meow) function meow(Self) end end")->body.size, 1);
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a trait scopes a field with `scoped`, and a class gives it a value qualified with the
@@ -7513,7 +7566,11 @@ TEST_CASE_FIXTURE(Fixture, "ok_is_the_only_field_starting_with_underscores")
     matchParseError("class C __okay = 1 end", "Class fields cannot start with '__'");
     matchParseError("class C static __ok_ = 1 end", "Class fields cannot start with '__'");
     matchParseError("trait T __oks = 1 end", "Trait fields cannot start with '__'");
-    matchParseError("class C private shared __ok = 1 private static __ok = 2 end", "Duplicate class member '__ok'");
+    matchParseError(
+        "class C private shared __ok = 1 private static __ok = 2 end",
+        "Duplicate class member '__ok': 'C.__ok' would read both members. Write 'inherit(objects)' in place of 'shared' to put the "
+        "shared one on objects only"
+    );
 }
 
 // Luwu Classes (rfcs/classes): a name the language gives a meaning takes only the access specifier its registry entry allows.
