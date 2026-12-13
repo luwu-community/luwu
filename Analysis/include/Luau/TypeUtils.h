@@ -128,6 +128,10 @@ std::vector<TypeId> reduceUnion(const std::vector<TypeId>& types);
  */
 TypeId stripNil(NotNull<BuiltinTypes> builtinTypes, TypeArena& arena, TypeId ty);
 
+// Luwu Traits (rfcs/classes/traits.md): through the trait, an optional expected function (`expect function f?(self)`)
+// reads as `F?`, since an implementing class may leave it out. This is its `F`, and `ty` itself for any other member.
+TypeId expectedTraitFunction(TypeId ty);
+
 // Luwu: `v:m(...)` where `v` is a union whose members each have their own `m`: one function that takes any of their
 // `self`s, arguments every `m` accepts (each parameter after `self` is the intersection of theirs), and returns any of
 // their results. Sound only for a method call, where each member's `m` only ever gets that member as `self`; `local f =
@@ -488,6 +492,18 @@ bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleNam
 const char* luwuNominalKind(TypeId ty);
 
 /**
+ * Luwu Classes (rfcs/classes): `ty` described for an error message: "an object of class 'Cat'", "an object implementing
+ * 'Named'" (a value typed by a trait), "class 'Cat'", "trait 'Named'", or the quoted type for anything else.
+ */
+std::string describeLuwuNominalValue(TypeId ty);
+
+/**
+ * Luwu Classes (rfcs/classes): the check to use instead of comparing with a class or trait (`obj == Cat`,
+ * `typeof(obj) == "Cat"`): `class.isinstance(value, Cat)`, or `class.implements(value, Named)` for a trait.
+ */
+std::string luwuNominalCheckSuggestion(const std::string& declarationName, bool isTrait);
+
+/**
  * Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): marks `prop` deprecated when the
  * field it was declared from carries `@deprecated`, with the attribute's `use` as its suggestion. Leaves `prop`
  * alone otherwise.
@@ -499,5 +515,81 @@ void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attribut
  * `class<List>`, or nothing when `argument` is anything else.
  */
 std::optional<TypeId> genericClassValueType(const Scope& scope, const AstType* argument);
+
+/**
+ * Luwu Classes (rfcs/classes): the value of the class or trait that declares the object type `objectType`, from its `Klass`
+ * relation. Nothing for any other type. A trait's object type gives the trait's value, where classValueOfObjectType gives
+ * `class<Trait>`.
+ */
+std::optional<TypeId> declaringValueOf(TypeId objectType);
+const ExternType* declaringValueOf(const ExternType* objectType);
+ExternType* declaringValueOf(ExternType* objectType);
+
+/**
+ * Luwu Classes (rfcs/classes): the class value that makes objects of type `objectType`. `class<T>` reduces a single type
+ * to it. `never` gives `never`, `object` gives `class`, an object typed as a trait gives `class<Trait>`, and an
+ * object of a class gives the class's value. Nothing for any other type, a union included.
+ */
+std::optional<TypeId> classValueOfObjectType(NotNull<BuiltinTypes> builtinTypes, TypeId objectType);
+
+/**
+ * Luwu Classes (rfcs/classes): what calling the class or trait value `ty` calls -- the class's constructor, or a trait's
+ * `__create` -- as its `__call` metamethod, taking the value itself first. Nothing for any other type.
+ */
+std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, TypeId ty);
+std::optional<TypeId> classValueCallType(NotNull<BuiltinTypes> builtinTypes, const ExternType* etv);
+
+/**
+ * Luwu Classes (rfcs/classes): the constructor `(class, ...) -> returns` that a class or trait value's `__call` has for
+ * the function `signature`, with the signature's parameter names. When `replacesObject` is set, the signature takes the
+ * object first (as `__init` does) and the class value takes its place. Otherwise the class value comes before the
+ * signature's parameters (as for `__create`).
+ */
+TypeId constructorFromSignature(
+    TypeArena& arena,
+    NotNull<BuiltinTypes> builtinTypes,
+    const FunctionType& signature,
+    bool replacesObject,
+    TypePackId returns,
+    std::vector<TypeId> generics,
+    std::vector<TypePackId> genericPacks
+);
+
+/**
+ * Luwu Classes (rfcs/classes): the function type `fnTy` without its first parameter (a method's `self`, or the class value
+ * a constructor's `__call` takes), or `fnTy` itself when it isn't a function taking one.
+ */
+TypeId withoutFirstParameter(TypeArena& arena, TypeId fnTy);
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): whether an error type appears anywhere in `ty`, e.g. from a generic type named
+ * without its arguments in an annotation, whose error was already reported where it is written.
+ */
+bool containsErrorType(TypeId ty);
+
+// Luwu (helpful subtyping errors): gives a member a value for the lifetime of the guard and restores the one it
+// had on every exit, including a `TimeLimitError` or `UserCancelError` thrown through it.
+template<typename T>
+struct ScopedMemberValue
+{
+    ScopedMemberValue(T& target, T value)
+        : member(target)
+        , previous(std::move(target))
+    {
+        member = std::move(value);
+    }
+
+    ~ScopedMemberValue()
+    {
+        member = std::move(previous);
+    }
+
+    ScopedMemberValue(const ScopedMemberValue&) = delete;
+    ScopedMemberValue& operator=(const ScopedMemberValue&) = delete;
+
+private:
+    T& member;
+    T previous;
+};
 
 } // namespace Luau
