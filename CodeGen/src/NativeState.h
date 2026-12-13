@@ -90,6 +90,7 @@ struct NativeContext
 
     // Helper functions
     bool (*forgLoopTableIter)(lua_State* L, LuaTable* h, int index, TValue* ra) = nullptr;
+    void (*barrierSymbol)(lua_State* L, uint64_t value, int extra, int tag) = nullptr;
     bool (*forgLoopNodeIter)(lua_State* L, LuaTable* h, int index, TValue* ra) = nullptr;
     int (*forgLoopNonTableFallback)(lua_State* L, int insnA, int aux) = nullptr;
     bool (*forgLoopNonTableFallback_DEPRECATED)(lua_State* L, int insnA, int aux) = nullptr;
