@@ -1375,10 +1375,10 @@ void ConstraintGenerator::prototypeNestedClasses(
         if (binding == scope->bindings.end())
             continue;
 
-        Property prop = Property::readonly(binding->second.typeId);
+        Property prop = nested.isConst ? Property::readonly(binding->second.typeId) : Property::rw(binding->second.typeId);
         prop.location = inner->name->location;
         prop.isPrivate = nested.visibility == AstClassMemberVisibility::Private;
-        prop.isConst = true;
+        prop.isConst = nested.isConst;
 
         // placed like a const field with a value (prototypeClass)
         const char* name = inner->declaredName();
