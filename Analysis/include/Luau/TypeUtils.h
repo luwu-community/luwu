@@ -66,6 +66,32 @@ std::optional<TypeId> findMetatableEntry(
     const std::string& entry,
     Location location
 );
+
+// Luwu Classes (rfcs/classes): whether `ty` is the type of an object of a class or trait
+bool isObjectType(TypeId ty);
+
+// Luwu Classes (rfcs/classes): the reflected operator of `metamethod` (`__rmul` for `__mul`), or nullopt when it has none
+std::optional<std::string> reflectedOperatorName(const std::string& metamethod);
+
+// The function a binary operator calls, and whether it takes the operands as `(rhs, lhs)`
+struct BinaryOperatorFunction
+{
+    TypeId fn;
+    bool swapped;
+};
+
+// The function `lhs <op> rhs` calls, looked up in the VM's order: the left operand's `metamethod`, then the reflected
+// operator (`__rmul` for `__mul`) of an object on the right, then the right operand's `metamethod`
+std::optional<BinaryOperatorFunction> findBinaryOperatorFunction(
+    NotNull<BuiltinTypes> builtinTypes,
+    ErrorVec& errors,
+    TypeId lhsTy,
+    TypeId rhsTy,
+    const std::string& metamethod,
+    Location lhsLocation,
+    Location rhsLocation
+);
+
 std::optional<TypeId> findTablePropertyRespectingMeta(
     NotNull<BuiltinTypes> builtinTypes,
     ErrorVec& errors,
