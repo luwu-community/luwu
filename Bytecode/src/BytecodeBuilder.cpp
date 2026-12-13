@@ -2143,6 +2143,7 @@ void BytecodeBuilder::validateInstructions() const
             {
                 LUAU_ASSERT(
                     LUAU_INSN_B(insn) == 0 || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_FIELD || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED ||
+                    LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS ||
                     LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD || LBC_NEWCLASSMEMBER_ISVALUEMETAMETHOD(LUAU_INSN_B(insn))
                 );
                 VREG(LUAU_INSN_C(insn));
@@ -3019,7 +3020,7 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
         else if (LBC_NEWCLASSMEMBER_ISTRAITCOPY(LUAU_INSN_B(insn)) || LBC_NEWCLASSMEMBER_ISQUALIFIED(LUAU_INSN_B(insn)))
         {
             const char* form = "QUALIFIED";
-            if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_TRAITCOPY)
+            if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_TRAITCOPY || LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY)
                 form = "TRAITCOPY";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
                 form = "SCOPEDTRAITCOPY";
@@ -3052,6 +3053,8 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
             const char* form = "FIELD";
             if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPED)
                 form = "SCOPED";
+            else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_OBJECTS)
+                form = "OBJECTS";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_SCOPEDFIELD)
                 form = "SCOPEDFIELD";
             else if (LUAU_INSN_B(insn) == LBC_NEWCLASSMEMBER_VALUEMETAMETHOD)

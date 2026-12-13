@@ -339,18 +339,37 @@ inline const TValue* luaR_membermapget(LuaTable* map, TString* key)
 }
 
 /**
+ * Luwu Traits (rfcs/classes/traits.md): whether only objects read `classdef`'s member at `offset`: an object field, or a
+ * static member without `own` or `classes` (`inherit(objects) function f(self)`). A member only the class value reads
+ * may share its name (LuauClass::staticshadows).
+ */
+inline bool luaR_isobjectsonlyat(const LuauClass* classdef, uint32_t offset)
+{
+    return offset < classdef->numberofinstancemembers || (classdef->memberflags[offset] & LBC_CLASSMEMBER_ONVALUE) == 0;
+}
+
+/**
+ * Luwu Traits (rfcs/classes/traits.md): whether a read through the class value can't take the cached `slot`: an object
+ * read at the same call site cached a member only objects read, and a static of the same name shadows it. Such a class
+ * always has hasprivatemembers set (luaR_noteaccessflags), so other classes pay one byte load.
+ */
+inline bool luaR_readsshadowedslot(const LuauClass* classdef, uint32_t slot)
+{
+    return LUAU_UNLIKELY(classdef->hasprivatemembers) && classdef->staticshadows != NULL && luaR_isobjectsonlyat(classdef, slot);
+}
+
+/**
  * Luwu Traits (rfcs/classes/traits.md): the offset of `classdef`'s member `key` as a read through the class value finds
- * it, or nil. A static member may share its name with an object field: `memberstooffset` then has the field and
- * `staticshadows` the static. The second lookup only happens where the first found an object field, which can't be read
- * through the class value.
+ * it, or nil. A static member may share its name with a member only objects read: `memberstooffset` then has the
+ * objects' member and `staticshadows` the static. The second lookup only happens where the first found a member the
+ * class value can't read.
  */
 template<typename Key>
 LUAU_FORCEINLINE const TValue* luaR_classvalueoffset(const LuauClass* classdef, Key key)
 {
     const TValue* offset = luaR_membermapget(classdef->memberstooffset, key);
-    bool objectfield = !ttisnil(offset) && uint32_t(nvalue(offset)) < classdef->numberofinstancemembers;
 
-    if (LUAU_UNLIKELY(objectfield && classdef->staticshadows))
+    if (LUAU_UNLIKELY(classdef->staticshadows != NULL) && !ttisnil(offset) && luaR_isobjectsonlyat(classdef, uint32_t(nvalue(offset))))
     {
         const TValue* shadow = luaR_membermapget(classdef->staticshadows, key);
         if (!ttisnil(shadow))
@@ -380,7 +399,7 @@ LUAU_FORCEINLINE const TValue* luaR_qualifiedoffset(const LuauClass* trait, Key 
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): maps the member `name` to `offset` in `map`, a members-to-offset table being
- * filled, with `flags` the members' flags. A static member whose name an object field already has goes in
+ * filled, with `flags` the members' flags. A static member whose name a member only objects read already has goes in
  * `*staticshadows` instead (LuauClass::staticshadows), and a trait's scoped member goes in `*scopedtooffset`
  * (LuauClass::scopedtooffset). Each is created when it's first needed.
  */
@@ -395,11 +414,33 @@ LUAI_FUNC void luaR_mapmembername(
     uint32_t numberofinstancemembers
 );
 
+// Luwu Traits (rfcs/classes/traits.md): which member of a name LOP_NEWCLASSMEMBER gives a value, when several share it
+enum LuauNewMemberLookup
+{
+    // the one the class value reads (luaR_classvalueoffset)
+    LUAR_NEWMEMBER_CLASSVALUE,
+    // the one only objects read (LBC_NEWCLASSMEMBER_OBJECTS)
+    LUAR_NEWMEMBER_OBJECTS,
+    // a trait's scoped one (LBC_NEWCLASSMEMBER_SCOPED)
+    LUAR_NEWMEMBER_SCOPED,
+};
+
+// Luwu Traits (rfcs/classes/traits.md): the LuauNewMemberLookup of operand B of LOP_NEWCLASSMEMBER, for a function or a
+// compiled trait copy
+inline LuauNewMemberLookup luaR_newmemberlookup(int form)
+{
+    if (form == LBC_NEWCLASSMEMBER_SCOPED || form == LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY)
+        return LUAR_NEWMEMBER_SCOPED;
+    if (form == LBC_NEWCLASSMEMBER_OBJECTS || form == LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY)
+        return LUAR_NEWMEMBER_OBJECTS;
+    return LUAR_NEWMEMBER_CLASSVALUE;
+}
+
 /**
  * Add a new class member to `classdef` named `name` and with value `method`. As the naming implies
- * we only support methods today. `scoped` says it's a trait's scoped function (LBC_NEWCLASSMEMBER_SCOPED).
+ * we only support methods today. `lookup` says which member of that name it is.
  */
-LUAI_FUNC void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* method, bool scoped);
+LUAI_FUNC void luaR_addclassmember(lua_State* L, LuauClass* classdef, TString* name, TValue* method, LuauNewMemberLookup lookup);
 
 // Luwu Traits (rfcs/classes/traits.md): gives the field `name` on the class value (LBC_CLASSMEMBER_FIELD) its value, as
 // the class statement runs (LBC_NEWCLASSMEMBER_FIELD). `scoped` says it's a trait's scoped field
@@ -792,8 +833,8 @@ LUAI_FUNC void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId lis
 
 /**
  * Luwu Traits (rfcs/classes/traits.md): records `copy` as `classdef`'s copy of `trait`'s function `name`
- * (LBC_NEWCLASSMEMBER_TRAITCOPY), or of its scoped function `name` when `scoped` is set
- * (LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY). The compiler made it from the trait's source, which is in the same file, so
+ * (LBC_NEWCLASSMEMBER_TRAITCOPY). `lookup` says which of the trait's functions of that name it copies: a scoped one
+ * (LBC_NEWCLASSMEMBER_SCOPEDTRAITCOPY) or one only objects read (LBC_NEWCLASSMEMBER_OBJECTSTRAITCOPY). The compiler made it from the trait's source, which is in the same file, so
  * luaR_implementtraits uses it instead of copying the trait's function at runtime. Ignored once the class has
  * implemented its traits.
  */
@@ -803,7 +844,7 @@ LUAI_FUNC void luaR_addcompiledtraitcopy(
     const LuauClass* trait,
     TString* name,
     const TValue* copy,
-    bool scoped
+    LuauNewMemberLookup lookup
 );
 
 /**
