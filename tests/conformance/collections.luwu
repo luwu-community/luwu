@@ -1057,7 +1057,12 @@ do
     assert(collections.Vec({}).type == types.table)
     assert(collections.VecDeque(true).type == types.boolean)
     assert(collections.Vec(buffer.create(1)).type == types.buffer)
-    assert(types.string ~= types.number and type(types.string) == "userdata")
+    assert(types.string ~= types.number and type(types.string) == "symbol")
+    -- a type prints as the name `types` gives it, and a container can't be made for nil
+    assert(tostring(types.string) == "types.string" and tostring(types.option) == "types.option")
+    raises(function()
+        collections.Vec.of(types["nil"])
+    end, "Vec.of: a Vec can't hold nil")
     raises(function()
         const v = collections.Vec(1)
         v.type = types.string
