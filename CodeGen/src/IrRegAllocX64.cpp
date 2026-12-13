@@ -38,50 +38,55 @@ IrRegAllocX64::IrRegAllocX64(LogBuilder* logger, AssemblyBuilderX64& build, IrFu
     xmmInstUsers.fill(kInvalidInstIdx);
 }
 
-RegisterX64 IrRegAllocX64::allocReg(SizeX64 size, uint32_t instIdx)
+RegisterX64 IrRegAllocX64::findFreeReg(SizeX64 size) const
 {
-    allocActionCount++;
-
     if (size == SizeX64::xmmword)
     {
         for (size_t i = 0; i < usableXmmRegCount; ++i)
         {
             if (freeXmmMap[i])
-            {
-                freeXmmMap[i] = false;
-                xmmInstUsers[i] = instIdx;
                 return RegisterX64{size, uint8_t(i)};
-            }
         }
+        return noreg;
     }
-    else
-    {
-        if (FFlag::DebugCodegenLimitRegs)
-        {
-            for (size_t i = 0; i < kLimitedGprRegCount; ++i)
-            {
-                RegisterX64 reg = kGprAllocOrder[i];
 
-                if (freeGprMap[reg.index])
-                {
-                    freeGprMap[reg.index] = false;
-                    gprInstUsers[reg.index] = instIdx;
-                    return RegisterX64{size, reg.index};
-                }
-            }
+    size_t gprCount = FFlag::DebugCodegenLimitRegs ? kLimitedGprRegCount : std::size(kGprAllocOrder);
+    for (size_t i = 0; i < gprCount; ++i)
+    {
+        RegisterX64 reg = kGprAllocOrder[i];
+
+        if (freeGprMap[reg.index])
+            return RegisterX64{size, reg.index};
+    }
+    return noreg;
+}
+
+bool IrRegAllocX64::canAllocReg(SizeX64 size) const
+{
+    if (findFreeReg(size) != noreg)
+        return true;
+
+    const std::array<uint32_t, 16>& regInstUsers = size == SizeX64::xmmword ? xmmInstUsers : gprInstUsers;
+    return findInstructionWithFurthestNextUse(regInstUsers) != kInvalidInstIdx;
+}
+
+RegisterX64 IrRegAllocX64::allocReg(SizeX64 size, uint32_t instIdx)
+{
+    allocActionCount++;
+
+    if (RegisterX64 reg = findFreeReg(size); reg != noreg)
+    {
+        if (size == SizeX64::xmmword)
+        {
+            freeXmmMap[reg.index] = false;
+            xmmInstUsers[reg.index] = instIdx;
         }
         else
         {
-            for (RegisterX64 reg : kGprAllocOrder)
-            {
-                if (freeGprMap[reg.index])
-                {
-                    freeGprMap[reg.index] = false;
-                    gprInstUsers[reg.index] = instIdx;
-                    return RegisterX64{size, reg.index};
-                }
-            }
+            freeGprMap[reg.index] = false;
+            gprInstUsers[reg.index] = instIdx;
         }
+        return reg;
     }
 
     // Out of registers, spill the value with the furthest next use
@@ -294,7 +299,8 @@ void IrRegAllocX64::setupExitSyncEntry(uint32_t blockIdx)
     if (const uint32_t* guardInstIdx = function.blockToVmExitMap.find(blockIdx))
         syncInfo = function.vmExitInfo.find(*guardInstIdx);
 
-    SmallVector<uint32_t, 8> argumentsToRestore;
+    // the arguments to restore, each with the size of the register it needs
+    SmallVector<std::pair<uint32_t, SizeX64>, 8> argumentsToRestore;
 
     for (const ExitSyncArgX64& arg : *args)
     {
@@ -350,12 +356,22 @@ void IrRegAllocX64::setupExitSyncEntry(uint32_t blockIdx)
             spills.push_back(spill);
 
             if (syncInfo && arg.restoreLocation.op.kind == IrOpKind::VmReg && exitStoreClobbers(*syncInfo, vmRegOp(arg.restoreLocation.op), arg.instIdx))
-                argumentsToRestore.push_back(arg.instIdx);
+                argumentsToRestore.push_back({arg.instIdx, SizeX64(spill.originalLoc.size)});
         }
     }
 
-    for (uint32_t instIdx : argumentsToRestore)
+    for (const auto& [instIdx, size] : argumentsToRestore)
+    {
+        // Each restored argument holds a register until the exit, so an exit with many of them can use up every register.
+        // Lowering then fails and the function runs in the interpreter, as it does when allocReg runs out.
+        if (!canAllocReg(size))
+        {
+            error = true;
+            return;
+        }
+
         restore(function.instructions[instIdx], /*intoOriginalLocation*/ false);
+    }
 }
 
 void IrRegAllocX64::preserve(IrInst& inst)
