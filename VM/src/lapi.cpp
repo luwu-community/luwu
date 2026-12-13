@@ -2364,7 +2364,7 @@ static void newnativeclass(
     LuauClass* classdef = luaR_newnativewith(L, name, ordered, numordered, istrait, L->base + firstcopy);
 
     if (initfunction >= 0)
-        luaR_addclassmember(L, classdef, luaS_newliteral(L, "__init"), L->base + initfunction, /* scoped= */ false);
+        luaR_addclassmember(L, classdef, luaS_newliteral(L, "__init"), L->base + initfunction, LUAR_NEWMEMBER_CLASSVALUE);
 
     // A collection step may have run since the class was made, so these writes need barriers
     classdef->nativenamespace = luaS_new(L, namespacename);
