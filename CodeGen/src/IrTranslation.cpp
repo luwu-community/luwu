@@ -13,6 +13,8 @@
 #include "lstate.h"
 #include "ltm.h"
 
+#include <iterator>
+
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauCallFeedback)
@@ -392,6 +394,73 @@ void translateInstResultGet(IrBuilder& build, const Instruction* pc, int pcpos)
 
     build.beginBlock(holdsNot);
     build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TSYMNONE));
+    build.inst(IrCmd::JUMP, next);
+
+    // Fallthrough in original bytecode is implicit, so we start next internal block here
+    if (build.isInternalBlock(next))
+        build.beginBlock(next);
+}
+
+// Luwu ok operators: OKTEST. nil and none aren't ok. Only an object, a class value, a userdata or a table with a
+// metatable can have an `__ok`, so every other value is ok without a call.
+void translateInstOkTest(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+    int rb = LUAU_INSN_B(*pc);
+
+    IrOp ok = build.block(IrBlockKind::Internal);
+    IrOp notOk = build.block(IrBlockKind::Internal);
+    IrOp hook = build.block(IrBlockKind::Internal);
+    IrOp next = build.blockAtInst(pcpos + 1);
+
+    IrOp tag = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+
+    const uint8_t notOkTags[] = {LUA_TNIL, LUA_TSYMNONE};
+    const uint8_t hookTags[] = {LUA_TOBJECT, LUA_TCLASS, LUA_TUSERDATA};
+
+    for (uint8_t notOkTag : notOkTags)
+    {
+        IrOp other = build.block(IrBlockKind::Internal);
+        build.inst(IrCmd::JUMP_EQ_TAG, tag, build.constTag(notOkTag), notOk, other);
+        build.beginBlock(other);
+    }
+
+    // a table without a metatable is ok
+    IrOp table = build.block(IrBlockKind::Internal);
+    IrOp notTable = build.block(IrBlockKind::Internal);
+    build.inst(IrCmd::JUMP_EQ_TAG, tag, build.constTag(LUA_TTABLE), table, notTable);
+
+    build.beginBlock(table);
+    IrOp tablePointer = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
+    build.inst(IrCmd::CHECK_NO_METATABLE, tablePointer, hook);
+    build.inst(IrCmd::JUMP, ok);
+
+    build.beginBlock(notTable);
+
+    for (size_t i = 0; i < std::size(hookTags); ++i)
+    {
+        bool last = i + 1 == std::size(hookTags);
+        IrOp other = last ? ok : build.block(IrBlockKind::Internal);
+        build.inst(IrCmd::JUMP_EQ_TAG, tag, build.constTag(hookTags[i]), hook, other);
+        if (!last)
+            build.beginBlock(other);
+    }
+
+    build.beginBlock(ok);
+    build.inst(IrCmd::STORE_INT, build.vmReg(ra), build.constInt(1));
+    build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TBOOLEAN));
+    build.inst(IrCmd::JUMP, next);
+
+    build.beginBlock(notOk);
+    build.inst(IrCmd::STORE_INT, build.vmReg(ra), build.constInt(0));
+    build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TBOOLEAN));
+    build.inst(IrCmd::JUMP, next);
+
+    build.beginBlock(hook);
+    build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + 1));
+    IrOp result = build.inst(IrCmd::OK_TEST, build.vmReg(rb));
+    build.inst(IrCmd::STORE_INT, build.vmReg(ra), result);
+    build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TBOOLEAN));
     build.inst(IrCmd::JUMP, next);
 
     // Fallthrough in original bytecode is implicit, so we start next internal block here
