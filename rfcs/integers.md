@@ -348,11 +348,22 @@ assert(integer.dynamic.min < -(2int ^ 200int) and 2int ^ 200int < integer.dynami
 print(integer.dynamic.max, integer.dynamic.min) -- inf -inf
 ```
 
-The limits can only be compared. They print as `inf` and `-inf`, `string.format`'s `%q` writes them as
-`integer.dynamic.max` and `integer.dynamic.min`, and `integer.tonumber` converts them to `math.huge` and `-math.huge`.
-Casting a limit to a sized mode raises `Error.Overflow` or `Error.Underflow`. Arithmetic on a limit raises an error, and
-so does passing one to a library function other than `cast`, `tonumber`, `mode`, `isbig`, `min`, `max`, `clamp`, `abs` and
-`signum`. `integer.isbig` returns `false` for both, and `integer.abs(integer.dynamic.min)` is `integer.dynamic.max`.
+The limits print as `inf` and `-inf`, `string.format`'s `%q` writes them as `integer.dynamic.max` and
+`integer.dynamic.min`, and `integer.tonumber` converts them to `math.huge` and `-math.huge`. Casting a limit to a sized
+mode raises `Error.Overflow` or `Error.Underflow`. Passing one to a library function other than `cast`, `tonumber`,
+`mode`, `isbig`, `min`, `max`, `clamp`, `abs` and `signum` raises an error. `integer.isbig` returns `false` for both, and
+`integer.abs(integer.dynamic.min)` is `integer.dynamic.max`.
+
+Arithmetic on a limit gives what the same arithmetic on `math.huge` gives, with a limit in place of an infinity and 0 in
+place of a zero. An `int` has no NaN, so arithmetic that gives NaN for `math.huge` raises an error: `max - max`,
+`max * 0int`, `max / max` and every `%` with a limit. Division by `0int` raises like it does for every `int`. A limit
+only mixes with an `int`, except as the exponent of `^`, where `2u8 ^ integer.dynamic.max` raises and `1u8` and `0u8`
+to any power stay `1u8` and `0u8`.
+
+```luwu
+assert(integer.dynamic.max + 1int == integer.dynamic.max and -integer.dynamic.max == integer.dynamic.min)
+assert(5int // integer.dynamic.max == 0int and 2int ^ integer.dynamic.max == integer.dynamic.max)
+```
 
 Although field access is fast, we further optimize field access on `Mode` through the `integer` library to be constant loads in safeenv
 (sandboxed mode) when the `integer` library isn't shadowed.
