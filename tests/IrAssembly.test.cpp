@@ -761,4 +761,60 @@ bb_0:
 }
 
 
+// Luwu Symbols (rfcs/symbols.md): a barrier on a value that may be a symbol calls barrierSymbol on a path of its own, and
+// the spill there writes lazy restore locations on that path alone. The location has to stay lazy, so the CHECK_GC after
+// the barrier writes it again.
+TEST_CASE_FIXTURE(IrAssemblyFixture, "LazyHintNotMaterializedOnSymbolBarrierPathA64")
+{
+    ScopedFastFlag luauCodegenDseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
+
+    options.target = AssemblyOptions::A64;
+    options.includeRegSpills = true;
+
+    IrOp entry = build.block(IrBlockKind::Internal);
+    build.beginBlock(entry);
+
+    IrOp d = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(1));
+    IrOp i = build.inst(IrCmd::NUM_TO_INT, d);
+
+    // Kill R1 as a potential non-lazy restore location for 'd'
+    IrOp doubled = build.inst(IrCmd::ADD_NUM, d, d);
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(1), doubled);
+    build.inst(IrCmd::STORE_TAG, build.vmReg(1), build.constTag(tnumber));
+
+    // Dead store to R4 to create a lazy restore location
+    IrOp roundtrip = build.inst(IrCmd::INT_TO_NUM, i);
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(4), roundtrip);
+    build.inst(IrCmd::STORE_TAG, build.vmReg(4), build.constTag(tnumber));
+
+    // an undefined tag may be a symbol's
+    IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(0));
+    build.inst(IrCmd::BARRIER_OBJ, object, build.vmReg(5), build.undef());
+
+    build.inst(IrCmd::CHECK_GC);
+
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(2), roundtrip);
+    build.inst(IrCmd::STORE_TAG, build.vmReg(2), build.constTag(tnumber));
+
+    build.inst(IrCmd::RETURN, build.vmReg(1), build.constInt(2));
+    updateUseCounts(build.function);
+
+    std::string text = lower();
+    INFO(text);
+
+    size_t barrier = text.find("BARRIER_OBJ");
+    REQUIRE(barrier != std::string::npos);
+    size_t gc = text.find("CHECK_GC", barrier);
+    REQUIRE(gc != std::string::npos);
+    size_t end = text.find("STORE_DOUBLE R2", gc);
+    REQUIRE(end != std::string::npos);
+
+    // the barrier's two spills both evict into R4 lazily, and so does CHECK_GC's
+    std::string barrierText = text.substr(barrier, gc - barrier);
+    std::string gcText = text.substr(gc, end - gc);
+    const std::regex lazyEvict(R"(evict %\d+ \(double[^)]*\) into R4 \[lazy\])");
+    CHECK(std::distance(std::sregex_iterator(barrierText.begin(), barrierText.end(), lazyEvict), std::sregex_iterator()) == 2);
+    CHECK(std::regex_search(gcText, lazyEvict));
+}
+
 TEST_SUITE_END();
