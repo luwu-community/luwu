@@ -71,6 +71,7 @@ inline bool isNonTerminatingJump(IrCmd cmd)
     case IrCmd::CHECK_SYMBOL_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
+    case IrCmd::TEXT_PUSH:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:
@@ -147,11 +148,6 @@ inline bool isPseudo(IrCmd cmd)
 inline bool hasSideEffects(IrCmd cmd)
 {
     if (cmd == IrCmd::INVOKE_FASTCALL || cmd == IrCmd::INVOKE_FAST_METHOD)
-        return true;
-
-    // Luwu: from upstream's LuauCodegenCmpAnySideEffecting (0.745). A comparison can call `__eq` or `__lt`, or raise for
-    // values that can't be compared, so it runs even when nothing uses its result.
-    if (cmd == IrCmd::CMP_ANY)
         return true;
 
     // Luwu: from upstream's LuauCodegenCmpAnySideEffecting (0.745). A comparison can call `__eq` or `__lt`, or raise for
@@ -321,9 +317,6 @@ void propagateTagsFromPredecessors(
 // If optional part is not ignored, types like 'number?' will fail to convert
 std::optional<uint8_t> tryGetLuauTagForBcType(uint8_t bcType, bool ignoreOptionalPart);
 
-// Luwu: from upstream's LuauCodegenExitSyncUpdate (0.742). Whether a VM exit's stores write register `reg` with a value other than
-// instruction `instIdx`, which would overwrite that instruction's value if it is restored from `reg`
-bool exitStoreClobbers(const VmExitSyncInfo& sync, uint8_t reg, uint32_t instIdx);
 
 } // namespace CodeGen
 } // namespace Luau
