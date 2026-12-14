@@ -6158,8 +6158,9 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     REQUIRE(traitValue);
     CHECK(isValueMetamethod(*traitValue));
 
+    // every metamethod but `__call` can be the class value's (value_metamethods_and_call)
     matchParseError(
-        "class C function __add(Self) end end", "'__add' is a metamethod of objects: its first parameter is 'self', not 'Self'"
+        "class C function __call(Self) end end", "'__call' can't take 'Self': calling a class value constructs an object; write '__init' instead"
     );
     matchParseError(
         "trait T function __tostring(Self) end end",
@@ -6450,6 +6451,37 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
     const AstClassProperty* namedStatic = cat->members.data[6].get_if<AstClassProperty>();
     REQUIRE(namedStatic);
     CHECK_EQ(std::string(namedStatic->name.value), "static");
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a class or trait value can have every metamethod but `__call`, since calling a
+// class value constructs and calling a trait value runs `__create`
+TEST_CASE_FIXTURE(Fixture, "value_metamethods_and_call")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult ok = tryParse(R"(
+class Registry
+    static function __iter(Self) return next, {} end
+    static function __add(Self, other) return other end
+    function __eq(Self, other) return true end
+end
+trait Things
+    own function __len(trait) return 1 end
+end
+    )");
+    CHECK(ok.errors.empty());
+
+    matchParseError(
+        "class C static function __call(Self) end end",
+        "'__call' can't be 'static': calling a class value constructs an object; write '__init' instead"
+    );
+    matchParseError(
+        "class C function __call(Self) end end", "'__call' can't take 'Self': calling a class value constructs an object; write '__init' instead"
+    );
+    matchParseError(
+        "trait T own function __call(trait) end end", "'__call' can't be 'own': calling a trait value runs '__create'; write '__create' instead"
+    );
+
 }
 
 TEST_CASE_FIXTURE(Fixture, "member_modifiers_go_in_one_order")

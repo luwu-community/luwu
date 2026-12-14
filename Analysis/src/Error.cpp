@@ -869,7 +869,7 @@ static std::optional<std::string> missingReflectedOperator(TypeId lhsTy, TypeId 
     rhsTy = follow(rhsTy);
 
     bool lhsIsPrimitive = get<PrimitiveType>(lhsTy) || get<SingletonType>(lhsTy);
-    if (!isObjectType(rhsTy) || !lhsIsPrimitive)
+    if (!isLuwuNominalValue(rhsTy) || !lhsIsPrimitive)
         return std::nullopt;
 
     std::optional<std::string> reflected = reflectedOperatorName("__" + function);
