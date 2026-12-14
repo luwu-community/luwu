@@ -9,6 +9,7 @@
 #include "ldo.h"
 #include "lbytecode.h"
 #include "lvm.h"
+#include "lclass.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -232,7 +233,14 @@ int lua_getinfo(lua_State* L, int level, const char* what, lua_Debug* ar)
         if (Closure* fcl = auxgetinfo(L, what, ar, f, ci))
         {
             luaC_threadbarrier(L);
-            setclvalue(L, L->top, fcl);
+
+            // Luwu Classes (rfcs/classes): a function only the VM calls is never handed out; its frame still counts as
+            // a level, and the option gives nil in its place
+            if (luaR_isvminternalfunction(L, fcl))
+                setnilvalue(L->top);
+            else
+                setclvalue(L, L->top, fcl);
+
             incr_top(L);
         }
     }
@@ -327,6 +335,10 @@ l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2
 
     const char* key = getstr(tsvalue(p2));
 
+    // Luwu Traits (rfcs/classes/traits.md): a trait has no objects of its own to point at
+    if (ttisclass(p1) && classvalue(p1)->istrait)
+        luaG_runerrorL(L, "trait '%s' does not have a member named '%s'", getstr(classvalue(p1)->name), key);
+
     if (ttisclass(p1))
         luaG_runerrorL(
             L,
@@ -336,7 +348,22 @@ l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2
         );
 
     if (ttisobject(p1))
-        luaG_runerrorL(L, "objects of class '%s' do not have a field named '%s'", getstr(objectvalue(p1)->lclass->name), key);
+    {
+        const LuauClass* classdef = objectvalue(p1)->lclass;
+
+        // Luwu Traits (rfcs/classes/traits.md): the class has the member, but only for reads through the class value
+        const char* kind = luaR_staticmemberkind(classdef, tsvalue(p2));
+        if (kind)
+            luaG_runerrorL(
+                L,
+                "objects of class '%s' can't reach its static %s '%s'; use it through the class, or declare it 'shared'",
+                getstr(classdef->name),
+                kind,
+                key
+            );
+
+        luaG_runerrorL(L, "objects of class '%s' do not have a field or function named '%s'", getstr(classdef->name), key);
+    }
 
     luaG_runerrorL(L, "this %s does not have a field named '%s'", luaT_objtypename(L, p1), key);
 }
@@ -347,6 +374,15 @@ l_noret luaG_missingmembererror(lua_State* L, const TValue* p1, const TValue* p2
 l_noret luaG_instancefieldonclasserror(lua_State* L, const TValue* p1, const TValue* p2)
 {
     const char* className = getstr(classvalue(p1)->name);
+
+    // Luwu Traits (rfcs/classes/traits.md): a trait's fields only exist in the objects of implementing classes
+    if (classvalue(p1)->istrait)
+        luaG_runerrorL(
+            L,
+            "cannot read field '%s' of trait '%s': fields exist only on objects",
+            getstr(tsvalue(p2)),
+            className
+        );
 
     luaG_runerrorL(
         L,
@@ -421,6 +457,27 @@ l_noret luaG_privateconstructorerror(lua_State* L, const TString* className)
 // `function push(list: List, v) list:push(v) end`: O0/O1 dispatch to `VecDeque:push`, but O2 inlined
 // `List:push`. Erroring rather than falling back to a dynamic call keeps inline sites small, and tells the
 // user their call site or annotation is wrong and isn't getting the O2 optimization they asked for.
+l_noret luaG_classmethoderror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName)
+{
+    const char* expectedName = getstr(expected->name);
+    const char* method = getstr(methodName);
+
+    if (ttisclass(self))
+        luaG_runerrorL(
+            L, "attempt to call class method '%s.%s' with 'Self' of class '%s'", expectedName, method, getstr(classvalue(self)->name)
+        );
+
+    luaG_runerrorL(
+        L,
+        "attempt to call class method '%s.%s' with 'Self' of type '%s'; call it on the class: '%s:%s()'",
+        expectedName,
+        method,
+        luaT_objtypename(L, self),
+        expectedName,
+        method
+    );
+}
+
 l_noret luaG_selfclasserror(lua_State* L, const TValue* self, const LuauClass* expected, const TString* methodName, bool selfCall)
 {
     const char* expectedName = getstr(expected->name);
