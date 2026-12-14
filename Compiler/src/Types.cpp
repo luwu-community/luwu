@@ -533,11 +533,15 @@ struct TypeMapVisitor : AstVisitor
         return !variable || variable->written;
     }
 
+    // The function `name` that reads through the class value find: one with `own` or `classes` in its placement, since a
+    // function only objects read may share its name
     static const AstClassMethod* findClassMethod(const AstStatClass* decl, AstName name)
     {
         for (const AstClassMember& member : decl->members)
         {
-            if (const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member); method && method->functionName == name)
+            const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member);
+            bool onValue = method && (classPlacementBits(*method) & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
+            if (onValue && method->functionName == name && !method->qualifiedTrait && !method->scopedLocation)
                 return method;
         }
 
@@ -917,6 +921,7 @@ struct TypeMapVisitor : AstVisitor
             case LBF_BUFFER_WRITEF32:
             case LBF_BUFFER_WRITEF64:
             case LBF_BUFFER_WRITEINTEGER:
+            case LBF_CLASS_OF:
                 break;
             case LBF_MATH_ABS:
             case LBF_MATH_ACOS:
@@ -1086,7 +1091,7 @@ struct TypeMapVisitor : AstVisitor
                 // return type names a class returns an object. Nothing checks that declared type. If it is
                 // wrong, codegen's guard on the hint fails and the rest of each calling function runs
                 // interpreted. So the result is only typed when annotations are trusted.
-                AstExprGlobal* classGlobal = indexName->expr->as<AstExprGlobal>();
+                AstExprGlobal* classGlobal = indexName->qualifiedTrait ? nullptr : indexName->expr->as<AstExprGlobal>();
 
                 if (classGlobal && trustsTypeAnnotations)
                 {
