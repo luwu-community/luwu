@@ -304,7 +304,7 @@ struct lua_State
 
     int cachedslot;    // when table operations or INDEX/NEWINDEX is invoked from Luau, what is the expected slot for lookup?
 
-    int callboundary; // index of the highest CallInfo hidden from level walks (luaG_levelci); 0 hides only base_ci
+    int sandboxboundary; // index of the highest CallInfo hidden from level walks (luaG_levelci); 0 hides only base_ci
 
     LuaTable* gt;           // table of globals
     UpVal* openupval;       // list of open upvalues in this stack

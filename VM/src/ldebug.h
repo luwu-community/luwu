@@ -38,14 +38,14 @@ LUAI_FUNC bool luaG_onbreak(lua_State* L);
 
 LUAI_FUNC int luaG_getline(Proto* p, int pc);
 
-// The number of stack levels that level walks can see: the frames above the call boundary
+// The number of stack levels that level walks can see: the frames above the sandbox boundary
 inline int luaG_visiblelevels(lua_State* L)
 {
-    int visible = int(L->ci - L->base_ci) - L->callboundary;
+    int visible = int(L->ci - L->base_ci) - L->sandboxboundary;
     return visible > 0 ? visible : 0;
 }
 
-// The frame at `level`, or NULL past the call boundary. Every API that takes a stack level finds its frame here.
+// The frame at `level`, or NULL past the sandbox boundary. Every API that takes a stack level finds its frame here.
 inline CallInfo* luaG_levelci(lua_State* L, int level)
 {
     if (unsigned(level) >= unsigned(luaG_visiblelevels(L)))

@@ -404,7 +404,7 @@ l_noret luaG_privateconstructorerror(lua_State* L, const TString* className)
     char result[LUA_BUFFERSIZE];
     snprintf(result, sizeof(result), "the constructor of '%s' is private; '%s' can only be constructed inside %s's class scope", t1, t1, t1);
 
-    // the position is the nearest Lua frame above the call boundary; C frames have none
+    // the position is the nearest Lua frame above the sandbox boundary; C frames have none
     int level = 0;
     CallInfo* ci = luaG_levelci(L, level);
     while (ci && !isLua(ci))
