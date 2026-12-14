@@ -557,6 +557,9 @@ bool isMadeByClassRoot(NotNull<BuiltinTypes> builtinTypes, TypeId root);
  */
 TypeId anyMadeByClassType(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena);
 
+// Luwu Traits (rfcs/classes/traits.md): whether `ty` is an object, class or trait value, whose own metamethods the VM finds
+bool isLuwuNominalValue(TypeId ty);
+
 /**
  * Luwu Classes (rfcs/classes): `ty` described for an error message: "an object of class 'Cat'", "an object implementing
  * 'Named'" (a value typed by a trait), "symbol 'Wins'", "class 'Cat'", "trait 'Named'", "a vector", or the quoted type
