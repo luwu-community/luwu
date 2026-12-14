@@ -3094,6 +3094,67 @@ end
     CHECK(pattern->inPattern);
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are its
+// primary constructor's parameters unless it says otherwise, and a refined object keeps them
+TEST_CASE_FIXTURE(ClassesFixture, "declared_positions_type_reads_and_writes")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+    CheckResult result = check(R"(
+class FileNotFound(position(none) context: { value: string }, position(2) reason: string?)
+    position(1) path: string = context.value
+end
+class Pos
+    public position(1) name: string
+    public position(2) age: number
+    public function __init(self, name: string, age: number)
+        self.name = name
+        self.age = age
+    end
+end
+const err = FileNotFound({ value = "/a" }, "gone")
+const .(path, reason) = err
+const pos = Pos("Taz", 12)
+const name = pos.1
+if pos.1 == "Taz" then pos.1 = "Nanuk" end
+const age = pos.2
+pos.2 = 13
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("path")), "string");
+    CHECK_EQ(toString(requireType("reason")), "string?");
+    CHECK_EQ(toString(requireType("name")), "string");
+    CHECK_EQ(toString(requireType("age")), "number");
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class implementing a trait
+// has each field the trait expects at a position at that position
+TEST_CASE_FIXTURE(ClassesFixture, "trait_expected_positions_are_checked")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}, {FFlag::LuwuTraits, true}};
+    CheckResult result = check(R"(
+trait Row
+    expect position(1) id: string
+end
+class CsvRow implements Row
+    id: string
+end
+class Good(id: string) implements Row end
+    )");
+
+    // one on the trait in the `implements` list, one on the field
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 4);
+    CHECK_EQ(result.errors[1].location.begin.line, 5);
+    for (const TypeError& error : result.errors)
+    {
+        const GenericError* generic = get<GenericError>(error);
+        REQUIRE(generic);
+        CHECK(generic->message.find("'id'") != std::string::npos);
+        CHECK(generic->message.find("position 1") != std::string::npos);
+    }
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): a position read is refined like a property, until a field of the object is
 // written: the position reads one of its fields
 TEST_CASE_FIXTURE(ClassesFixture, "position_tests_refine_until_a_field_write")
@@ -6164,6 +6225,30 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_self_fields_are_the_implementing_class"
     CHECK_EQ("Node?", toString(requireType("next")));
     CHECK_EQ("{Node}", toString(requireType("kids")));
     CHECK_EQ("Linked?", toString(requireType("traitNext")));
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait field passing `Self` to a generic alias resolves in a scope the module owns,
+// so the solver can still look the alias up (a freed scope crashed under ASan)
+TEST_CASE_FIXTURE(ClassesFixture, "trait_self_fields_through_generic_aliases")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        type Alias<T> = { T }
+        type Pair<A, B> = { a: A, b: B }
+        trait Listed
+            public all: Alias<Self> = {}
+            public pair: Pair<Self, number>? = nil
+        end
+
+        class Item() implements Listed
+        end
+
+        local all = Item().all
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Alias<Item>", toString(requireType("all")));
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a trait function returning only `self` or `class.of(self)(...)` returns `Self`, and an

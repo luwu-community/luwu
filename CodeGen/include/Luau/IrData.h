@@ -1112,6 +1112,13 @@ enum class IrCmd : uint8_t
     // D: Rn (trait)
     FALLBACK_SETQUALIFIED,
 
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): LOP_SETPOSITIONAL, through
+    // the interpreter's implementation. Runs no Luau code, but raises when the position can't be written.
+    // A: unsigned int (bytecode instruction index)
+    // B: Rn (value)
+    // C: Rn (object)
+    FALLBACK_SETPOSITIONAL,
+
     // Instruction that passes value through, it is produced by constant folding and users substitute it with the value
     // A: operand of any type
     SUBSTITUTE,

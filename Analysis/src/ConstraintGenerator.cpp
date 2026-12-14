@@ -1359,6 +1359,14 @@ void ConstraintGenerator::prototypeNestedClasses(
     const std::vector<GenericTypePackDefinition>& typePackParams
 )
 {
+    // each level of nesting recurses through prototypeClass
+    RecursionCounter counter{&recursionCount};
+    if (recursionCount >= DFInt::LuauConstraintGeneratorRecursionLimit)
+    {
+        reportCodeTooComplex(classDecl->location);
+        return;
+    }
+
     ExternType* objectType = getMutable<ExternType>(classInstanceTy);
     LUAU_ASSERT(objectType);
     std::optional<ExternType::TraitInfo>& traitInfo = objectType->traitInfo;
@@ -2054,12 +2062,16 @@ void ConstraintGenerator::prototypeClass(
     auto classFieldUserData = std::make_shared<ClassFieldUserData>();
     classFieldUserData->fieldNames = std::move(instanceFieldNames);
 
-    // Luwu Traits (rfcs/classes/traits.md): only a class is destructured by position (see compileClassDeclaration)
-    if (classDecl->primaryConstructor && !classDecl->isTrait)
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are
+    // its primary constructor's parameters unless it says otherwise. A trait's are the ones it expects of its classes,
+    // which may skip; a trait's parameters have none.
+    AstClassPositions positions(*classDecl);
+    bool hasPositions = !positions.objects.empty() || (classDecl->primaryConstructor && !classDecl->isTrait);
+    if (hasPositions)
     {
         std::vector<Name> positionalFields;
-        for (AstLocal* param : classDecl->primaryConstructor->args)
-            positionalFields.emplace_back(param->name.value);
+        for (const AstClassPosition& position : positions.objects)
+            positionalFields.emplace_back(position.name.value ? position.name.value : "");
         classFieldUserData->positionalFields = std::move(positionalFields);
     }
 
@@ -2805,8 +2817,9 @@ void ConstraintGenerator::resolveSelfFieldTemplate(const ScopePtr& traitScope, C
     if (!info.selfMarker)
         info.selfMarker = arena->addType(GenericType{traitScope.get(), "Self", Polarity::Mixed});
 
-    // Resolved before the field's own type, which then has the last word on what the annotation resolved to
-    ScopePtr templateScope = std::make_shared<Scope>(traitScope);
+    // Resolved before the field's own type, which then has the last word on what the annotation resolved to. The
+    // module owns the scope: constraints made while resolving an alias point at it until the solver runs.
+    ScopePtr templateScope = childScope(field.ty->location, traitScope);
     templateScope->privateTypeBindings["Self"] = TypeFun{*info.selfMarker};
     info.selfFieldTemplates[field.name.value] = resolveType(templateScope, field.ty, /* inTypeArguments */ false);
 }

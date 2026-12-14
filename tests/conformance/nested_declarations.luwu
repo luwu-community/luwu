@@ -293,4 +293,21 @@ assert(Dad.Child == "foo")
 assert(not pcall(function() Dad.Pinned = 1 end))
 assert(not pcall(function() Dad.Default = 1 end))
 
+-- a nested class only objects read and a function only the class value reads share a name, and each gets its own slot
+class Shelf
+    inherit(objects) class Book(title) end
+    function Book(Self) return "function" end
+end
+
+assert(Shelf.Book == Shelf.Book and Shelf:Book() == "function" and Shelf.Book(Shelf) == "function")
+assert(class.parent(Shelf().Book) == Shelf and Shelf().Book("Dune").title == "Dune")
+
+trait Library
+    inherit(objects) class Book(title) end
+    function Book(Self) return "trait function" end
+end
+
+class Branch implements Library end
+assert(Branch:Book() == "trait function")
+
 return "OK"

@@ -5,6 +5,7 @@
 #include "Luau/DenseHash.h"
 #include "Luau/StringUtils.h"
 
+#include <optional>
 #include <string>
 
 namespace Luau
@@ -70,6 +71,9 @@ public:
         // Luwu Traits (rfcs/classes/traits.md): the trait's expected members that name who may provide them
         // (LBC_CLASSSHAPE_EXPECTTARGETS), as a member index (properties, then methods) and a LuauClassExpectTarget
         std::vector<std::pair<uint32_t, uint8_t>> expectTargets;
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class with a primary
+        // constructor (LBC_CLASSSHAPE_PARAMETERS) lists the property index of the field each parameter fills
+        std::optional<std::vector<uint32_t>> parameterFields;
     };
 
     BytecodeBuilder(BytecodeEncoder* encoder = 0);

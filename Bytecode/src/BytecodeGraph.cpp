@@ -211,6 +211,14 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
                 }
             }
 
+            if (shapeFlags & LBC_CLASSSHAPE_PARAMETERS)
+            {
+                shape.parameterFields.emplace();
+                uint32_t parameterCount = readVarInt(data, offset);
+                for (uint32_t j = 0; j < parameterCount; ++j)
+                    shape.parameterFields->push_back(readVarInt(data, offset));
+            }
+
             fn.classShapes.push_back(std::move(shape));
             break;
         }

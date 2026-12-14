@@ -3420,6 +3420,12 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
     case IrCmd::FALLBACK_SETQUALIFIED:
         emitFallback(regs, build, offsetof(NativeContext, executeSETQUALIFIED), uintOp(OP_A(inst)));
         break;
+    case IrCmd::FALLBACK_SETPOSITIONAL:
+        CODEGEN_ASSERT(OP_B(inst).kind == IrOpKind::VmReg);
+        CODEGEN_ASSERT(OP_C(inst).kind == IrOpKind::VmReg);
+
+        emitFallback(regs, build, offsetof(NativeContext, executeSETPOSITIONAL), uintOp(OP_A(inst)));
+        break;
     case IrCmd::FALLBACK_INITTRAITS:
         emitFallback(regs, build, offsetof(NativeContext, executeINITTRAITS), uintOp(OP_A(inst)));
         break;

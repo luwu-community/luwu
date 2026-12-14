@@ -2172,14 +2172,65 @@ static const LuauClass* positionalclass(lua_State* L, int idx)
 int lua_getpositionalcount(lua_State* L, int idx)
 {
     const LuauClass* classdef = positionalclass(L, idx);
-    return classdef ? classdef->numberofpositional : -1;
+    if (!classdef)
+        return -1;
+    return classdef->numberofpositional > 0 ? classdef->numberofpositional : 0;
 }
 
-int lua_getpositionalslot(lua_State* L, int idx, int position)
+// The offset of the member at `position` (from 1), or UINT32_MAX
+static uint32_t positionaloffset(const LuauClass* classdef, int position)
+{
+    bool inrange = classdef && position >= 1 && position <= classdef->numberofpositional;
+    return inrange ? classdef->positionalmembers[position - 1] : UINT32_MAX;
+}
+
+int lua_getpositionalname(lua_State* L, int idx, int position)
 {
     const LuauClass* classdef = positionalclass(L, idx);
-    bool inrange = classdef && position >= 1 && position <= classdef->numberofpositional;
-    return inrange ? int(classdef->positionalmembers[position - 1]) + 1 : 0;
+    uint32_t offset = positionaloffset(classdef, position);
+    if (offset == UINT32_MAX)
+        return 0;
+
+    luaC_threadbarrier(L);
+    setsvalue(L, L->top, classdef->offsettomember[offset]);
+    api_incr_top(L);
+    return 1;
+}
+
+int lua_getposition(lua_State* L, int idx, int position)
+{
+    const TValue* o = index2addr(L, idx);
+    if (!ttisobject(o))
+        return LUA_TNONE;
+
+    LuauObject* object = objectvalue(o);
+    uint32_t offset = positionaloffset(object->lclass, position);
+    if (offset == UINT32_MAX)
+        return LUA_TNONE;
+
+    luaC_threadbarrier(L);
+    setobj2s(L, L->top, luaR_lookupmemberatoffset(object, offset));
+    api_incr_top(L);
+    return ttype(L->top - 1);
+}
+
+int lua_getconstructorcount(lua_State* L, int idx)
+{
+    const LuauClass* classdef = positionalclass(L, idx);
+    return classdef ? classdef->numberofparameters : -1;
+}
+
+int lua_getconstructorname(lua_State* L, int idx, int param)
+{
+    const LuauClass* classdef = positionalclass(L, idx);
+    bool inrange = classdef && param >= 1 && param <= classdef->numberofparameters;
+    if (!inrange)
+        return 0;
+
+    luaC_threadbarrier(L);
+    setsvalue(L, L->top, classdef->offsettomember[classdef->parametermembers[param - 1]]);
+    api_incr_top(L);
+    return 1;
 }
 
 int lua_classis(lua_State* L, int idx, int classidx)

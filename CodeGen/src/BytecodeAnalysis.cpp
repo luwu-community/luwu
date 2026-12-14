@@ -1617,6 +1617,7 @@ static void analyzeBytecodeTypesPass(
             case LOP_SETOBJECTMEMBER:
             case LOP_SETTABLEBUNDLE:
             case LOP_SETQUALIFIED:
+            case LOP_SETPOSITIONAL:
                 break;
             case LOP_GETQUALIFIED:
             case LOP_INITTRAITS:

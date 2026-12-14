@@ -234,6 +234,31 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
     );
 }
 
+void luaV_setpositional(lua_State* L, const TValue* t, int position, StkId val)
+{
+    if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisobject(t)))
+    {
+        LuauClass* lco = objectvalue(t)->lclass;
+
+        if (position >= lco->numberofpositional)
+            luaG_positionalerror(L, lco, position);
+
+        // a write by name checks constness and privacy; the class holds the name, so it stays alive
+        TValue key;
+        setsvalue(L, &key, lco->offsettomember[lco->positionalmembers[position]]);
+        luaV_settable(L, t, &key, val);
+        return;
+    }
+
+    luaG_runerror(
+        L,
+        "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
+        luaT_objtypename(L, t),
+        position + 1,
+        position + 1
+    );
+}
+
 // Luwu bundles: whether `.(...)` can build a bundle; when it can't, building one raises
 static bool bundlesopen(lua_State* L)
 {

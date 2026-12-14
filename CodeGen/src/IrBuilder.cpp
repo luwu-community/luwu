@@ -836,6 +836,10 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
         translateInstGetPositional(*this, pc, i);
         break;
 
+    case LOP_SETPOSITIONAL:
+        inst(IrCmd::FALLBACK_SETPOSITIONAL, constUint(i), vmReg(LUAU_INSN_A(*pc)), vmReg(LUAU_INSN_B(*pc)));
+        break;
+
     case LOP_CHECKSELFCLASS:
         translateInstCheckSelfClass(*this, pc, i);
         break;
