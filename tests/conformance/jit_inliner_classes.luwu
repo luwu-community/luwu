@@ -1,0 +1,91 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing the JIT inliner with class methods")
+
+-- Each call site runs more often than the inliner's hit threshold. A class method's prologue reads its class from its
+-- proto, so inlining across a method would lose it.
+
+class Box(public key: string)
+    public function visit(self, f)
+        local r = f(self)
+        return r
+    end
+
+    public function size(self)
+        return #self.key
+    end
+end
+
+class Other(public key: string)
+    public function size(self)
+        return 100
+    end
+end
+
+class Secret(private key: string)
+    public function visit(self, f)
+        local r = f(self)
+        return r
+    end
+end
+
+local function one(_)
+    return 1
+end
+
+-- a plain function called from a method
+do
+    local box = Box("k")
+    local n = 0
+    for _ = 1, 500 do
+        n += box:visit(one)
+    end
+    assert(n == 500)
+end
+
+-- a method called from a plain function
+do
+    local function measure(b)
+        local r = b.size(b)
+        return r
+    end
+
+    local box = Box("four")
+    local n = 0
+    for _ = 1, 500 do
+        n += measure(box)
+    end
+    assert(n == 2000)
+end
+
+-- a method of one class called with an object of another still raises
+do
+    local box = Box("k")
+    local other = Other("k")
+    local function measure(b)
+        local r = Box.size(b)
+        return r
+    end
+
+    for _ = 1, 500 do
+        assert(measure(box) == 1)
+    end
+
+    local ok, err = pcall(measure, other)
+    assert(not ok and string.find(tostring(err), "Box", 1, true), tostring(err))
+end
+
+-- a plain function inlined into a method still can't read the class's private fields
+do
+    local secret = Secret("hunter2")
+    local function steal(s)
+        local r = s.key
+        return r
+    end
+
+    for _ = 1, 500 do
+        local ok, err = pcall(secret.visit, secret, steal)
+        assert(not ok and string.find(tostring(err), "private", 1, true), tostring(err))
+    end
+end
+
+return "OK"
