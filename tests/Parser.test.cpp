@@ -11410,7 +11410,10 @@ TEST_CASE_FIXTURE(Fixture, "positional_fields_parse_errors")
         std::vector<std::string>{"This class skips positions 3 to 9", "This field '10' skips positions 3 to 9"}
     );
     CHECK(
-        errorsOf("class P(position(none) a, b) end") == std::vector<std::string>{"This class skips position 1", "This field 'b' skips position 1"}
+        errorsOf("class P(position(none) a, b) end") ==
+        std::vector<std::string>{
+            "Add 'position(n)' or 'position(none)' to 'b': when one parameter has a position modifier, every parameter needs one"
+        }
     );
     CHECK(
         errorsOf("trait Animal own 1 = 'Cat' 2 = 'Walrus' own 3 = 'Dog' end") ==
@@ -11474,6 +11477,8 @@ TEST_CASE_FIXTURE(Fixture, "positional_fields_typewriting")
     checkTypewriting(*this, "class Cat\n    ", "public position(1) name: string", "\nend\n");
     checkTypewriting(*this, "class Edge\n    ", "1: string", "\nend\n");
     checkTypewriting(*this, "class FileNotFound(", "position(none) context: string", ")\nend\n");
+    // the second parameter's modifier is reported missing until it's typed, as the only error
+    checkTypewriting(*this, "class FileNotFound(position(none) context: string, ", "position(1) path: string", ")\nend\n");
 }
 
 TEST_CASE_FIXTURE(Fixture, "destructuring_pattern_ends_at_a_stray_closing_bracket")

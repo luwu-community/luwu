@@ -781,7 +781,6 @@ static int loadsafe(
                 size_t peekOffset = offset;
                 bool hasConstDefaults = false;
                 bool hasPrimaryInit = false;
-                int numPositional = 0;
 
                 for (uint32_t idx = 0; idx < numMembers; idx++)
                 {
@@ -799,13 +798,9 @@ static int loadsafe(
                         hasConstDefaults = true;
                     }
 
-                    // so is a field's position. A trait's positions may skip, so the count is one past the last.
+                    // so is a field's position
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_POSITIONAL))
-                    {
-                        uint32_t position = readVarInt(data, size, peekOffset);
-                        if (int(position) >= numPositional)
-                            numPositional = int(position) + 1;
-                    }
+                        readVarInt(data, size, peekOffset);
                 }
 
                 // A class without a custom `__init` still has an `__init` member, which only exists to
@@ -818,10 +813,6 @@ static int loadsafe(
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
 
-                // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class with
-                // positions or a primary constructor can be destructured positionally
-                if (hasPrimaryInit || numPositional > 0)
-                    luaR_newpositionalmembers(L, lco, numPositional);
 
                 // A reserved `__init` goes before the members only the class value can read (luaR_isclassonly),
                 // which the compiler writes last, so those stay at the end.
@@ -875,8 +866,8 @@ static int loadsafe(
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_POSITIONAL))
                     {
                         uint32_t position = readVarInt(data, size, offset);
-                        LUAU_ASSERT(int(position) < lco->numberofpositional);
-                        lco->positionalmembers[position] = memberOffset;
+                        LUAU_ASSERT(position < 255);
+                        luaR_setmemberposition(L, lco, memberOffset, int(position) + 1);
                     }
 
                     // Luwu Traits (rfcs/classes/traits.md): a static member may share an object field's name, and a scoped
@@ -931,6 +922,23 @@ static int loadsafe(
                         lco->parametermembers[i] = idx >= reservedInitIdx ? idx + 1 : idx;
                     }
                 }
+
+                // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the positions of
+                // the members in static slots
+                if (shapeFlags & LBC_CLASSSHAPE_STATICPOSITIONS)
+                {
+                    uint32_t numPositions = readVarInt(data, size, offset);
+                    for (uint32_t i = 0; i < numPositions; i++)
+                    {
+                        uint32_t idx = readVarInt(data, size, offset);
+                        uint32_t position = readVarInt(data, size, offset);
+                        uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
+                        LUAU_ASSERT(memberOff < lco->numberofallmembers && position < 255);
+                        luaR_setmemberposition(L, lco, memberOff, int(position) + 1);
+                    }
+                }
+
+                luaR_buildpositions(L, lco, hasPrimaryInit && !lco->istrait);
 
                 luaR_sealclassshape(L, lco);
                 setclassvalue(L, &p->k[j], lco);

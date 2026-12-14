@@ -1025,6 +1025,42 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
                 );
         }
 
+        // The positions of the fields the trait gives the class go where their placement puts them: its objects, its class
+        // value or both
+        auto givePositions = [&](const std::vector<Name>& traitList, ClassFieldUserData* target)
+        {
+            for (size_t i = 0; target && i < traitList.size(); ++i)
+            {
+                const Name& name = traitList[i];
+                bool given = !name.empty() && !info.expectations.count(name) && !own.count(name) && !belongsToTraitAlone(info, name);
+                if (!given)
+                    continue;
+
+                std::vector<Name>& list = target->positionalFields ? *target->positionalFields : target->positionalFields.emplace();
+                if (list.size() <= i)
+                    list.resize(i + 1);
+
+                if (list[i].empty() || list[i] == name)
+                    list[i] = name;
+                else
+                    constraints->reportError(
+                        location,
+                        GenericError{format(
+                            "field '%s' can't have position %d in class '%s': field '%s' already has it",
+                            name.c_str(),
+                            int(i + 1),
+                            className.c_str(),
+                            list[i].c_str()
+                        )}
+                    );
+            }
+        };
+
+        if (traitPositions && traitPositions->positionalFields)
+            givePositions(*traitPositions->positionalFields, dynamic_cast<ClassFieldUserData*>(classType->userData.get()));
+        if (traitPositions && classValueType)
+            givePositions(traitPositions->classValuePositionalFields, dynamic_cast<ClassFieldUserData*>(classValueType->userData.get()));
+
         // Whether the trait's member `name` is added to the class, reporting a clash when it can't be
         auto provide = [&](const Name& name, const Property& traitProp)
         {

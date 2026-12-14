@@ -8808,6 +8808,27 @@ TEST_CASE("PositionsFromC")
     CHECK(lua_getconstructorcount(L, -1) == -1);
     CHECK(lua_getposition(L, -1, 1) == LUA_TNONE);
 
+    // a native class's fields take positions where their placement puts them
+    const lua_ClassMember members[] = {
+        {"x", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_POSITIONAL, 2},
+        {"y", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_POSITIONAL, 1},
+        {"kind", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_POSITIONAL, 1},
+    };
+    lua_newclass(L, "@test/positions", "Native", members, 3, 0);
+    int native = lua_gettop(L);
+    lua_pushliteral(L, "native");
+    lua_setmemberdefault(L, native, "kind");
+    lua_pushvalue(L, native);
+    lua_newobject(L, -1);
+    REQUIRE(lua_getpositionalcount(L, -1) == 2);
+    REQUIRE(lua_getpositionalname(L, -1, 1) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "y");
+    lua_pop(L, 2);
+    REQUIRE(lua_getpositionalcount(L, native) == 1);
+    REQUIRE(lua_getposition(L, native, 1) == LUA_TSTRING);
+    CHECK(std::string(lua_tostring(L, -1)) == "native");
+    lua_pop(L, 2);
+
     // a builtin class's layout is the VM's: a bundle's positions aren't read from C this way
     lua_pushnumber(L, 1);
     lua_pushnumber(L, 2);

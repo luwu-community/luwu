@@ -1932,6 +1932,14 @@ private:
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the position a numerical
 // field's name spells (`1: string`), or nullopt for any other name
 std::optional<unsigned> classNumericalFieldPosition(AstName name);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): whether any primary
+// constructor parameter has a `position(n)` or `position(none)` modifier. Then every one needs one, and a parameter
+// without one has no position.
+bool classParametersWritePositions(const AstClassPrimaryConstructor& ctor);
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the position a body field
+// writes, with `position(n)` or its numerical name; nullopt for none or `position(none)`
+std::optional<unsigned> classFieldWrittenPosition(const AstClassProperty& prop);
 
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the member at a position
 struct AstClassPosition
@@ -1961,6 +1969,9 @@ struct AstClassPositions
     std::vector<AstClassPosition> objects;
     // the positions the class or trait value reads (`static`, `own`, `shared`), position 1 first
     std::vector<AstClassPosition> values;
+    // a trait's: the positions it gives or expects on the class values of its classes (`static`, `shared`,
+    // `inherit(classes)`, `expect own`)
+    std::vector<AstClassPosition> classValues;
     std::vector<Overlap> overlaps;
 
     explicit AstClassPositions(const AstStatClass& cls);

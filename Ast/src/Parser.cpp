@@ -4007,6 +4007,13 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
                 size_t errorsBefore = parseErrors.size();
                 qualifiers.positionModifier = parseClassPositionModifier();
 
+                // its classes have their own constructors and positions
+                if (isTrait)
+                {
+                    report(qualifiers.positionModifier->location, "Remove 'position(n)': a trait's parameters have no positions");
+                    qualifiers.positionModifier = std::nullopt;
+                }
+
                 // the parameter may not be typed yet
                 bool paramFollows = lexer.current().type == Lexeme::Name || numericalFieldNameFollows(lexer.current());
                 if (!paramFollows && parseErrors.size() == errorsBefore)
@@ -4117,6 +4124,23 @@ LUAU_NOINLINE AstClassPrimaryConstructor* Parser::parseClassPrimaryConstructor(
     primaryConstructor->args = copy(vars);
     primaryConstructor->argsDefaults = copy(varsDefaults);
     primaryConstructor->argsQualifiers = copy(argQualifiers);
+
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): positions in a parameter
+    // list are all written or all implicit, so no reader has to work out what a parameter after `position(none)` gets
+    if (classParametersWritePositions(*primaryConstructor))
+    {
+        for (size_t i = 0; i < primaryConstructor->args.size; ++i)
+        {
+            AstLocal* param = primaryConstructor->args.data[i];
+            bool written = primaryConstructor->argsQualifiers.data[i].positionModifier || classNumericalFieldPosition(param->name);
+            if (!written)
+                report(
+                    param->location,
+                    "Add 'position(n)' or 'position(none)' to '%s': when one parameter has a position modifier, every parameter needs one",
+                    param->name.value
+                );
+        }
+    }
     primaryConstructor->argLocation = Location(start, end);
 
     return primaryConstructor;
@@ -4559,6 +4583,11 @@ void Parser::reportClassPositions(const AstStatClass& cls)
                 report(after.location, "This field '%s' skips %s", after.name.value, skipped.c_str());
         }
     };
+
+    // The traits a class implements may fill its gaps; the VM checks the class once it has their members
+    // (luaR_implementtraits)
+    if (cls.implements.size > 0)
+        return;
 
     if (!cls.isTrait)
         reportSkips(positions.objects, /* own= */ false);
