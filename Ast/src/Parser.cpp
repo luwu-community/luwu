@@ -606,6 +606,21 @@ void ParseError::setNote(const Location& noteLocation, std::string noteMessage)
     note = Note{noteLocation, std::move(noteMessage)};
 }
 
+bool ParseError::Fix::operator==(const Fix& rhs) const
+{
+    return title == rhs.title && range == rhs.range && replacement == rhs.replacement;
+}
+
+const std::vector<ParseError::Fix>& ParseError::getFixes() const
+{
+    return fixes;
+}
+
+void ParseError::addFix(Fix fix)
+{
+    fixes.push_back(std::move(fix));
+}
+
 // LUAU_NOINLINE is used to limit the stack cost of this function due to std::string object / exception plumbing
 LUAU_NOINLINE void ParseError::raise(const Location& location, const char* format, ...)
 {
@@ -9887,6 +9902,8 @@ AstExpr* Parser::parsePatternWithoutValue()
         pattern.c_str(),
         keyword.name
     );
+    Location insertion(keyword.location.begin, keyword.location.begin);
+    addFixToReported(keyword.location, {"Add a left operand", insertion, "foo "});
     return parseMatchPatternExpr(missing, /* subject= */ nullptr, keyword.location);
 }
 
@@ -12774,6 +12791,14 @@ void Parser::report(const Location& location, const char* format, ...)
     va_start(args, format);
     report(location, format, args);
     va_end(args);
+}
+
+// Luwu: attaches `fix` to the error just reported at `location`. An error at the same location as the one before it isn't
+// reported (see report), and then the fix belongs to nothing.
+void Parser::addFixToReported(const Location& location, ParseError::Fix fix)
+{
+    if (!parseErrors.empty() && parseErrors.back().getLocation() == location)
+        parseErrors.back().addFix(std::move(fix));
 }
 
 void Parser::reportWithNote(const Location& location, const Location& noteLocation, const std::string& noteMessage, const char* format, ...)

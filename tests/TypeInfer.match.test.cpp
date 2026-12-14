@@ -965,4 +965,19 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_case_bindings")
     );
 }
 
+// Luwu: a parse error's suggested edit reaches the module's SyntaxError, where luwu-lsp offers it as a quick fix
+TEST_CASE_FIXTURE(BuiltinsFixture, "syntax_errors_carry_their_quick_fixes")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuMatchExpressions, true};
+
+    CheckResult result = check("local expr = (is true)");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    const SyntaxError* error = get<SyntaxError>(result.errors[0]);
+    REQUIRE(error);
+    REQUIRE_EQ(error->fixes.size(), 1);
+    CHECK_EQ(error->fixes[0].title, "Add a left operand");
+    CHECK_EQ(error->fixes[0].replacement, "foo ");
+}
+
 TEST_SUITE_END();

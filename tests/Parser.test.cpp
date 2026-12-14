@@ -10154,7 +10154,11 @@ TEST_CASE_FIXTURE(Fixture, "pattern_without_a_value_is_reported")
     );
 
     ParseResult result = tryParse("local expr = Ok(is true)\nlocal after = 2");
-    CHECK_EQ(result.errors.size(), 1);
+    REQUIRE_EQ(result.errors.size(), 1);
+    // the quick fix inserts the operand the message names
+    REQUIRE_EQ(result.errors[0].getFixes().size(), 1);
+    CHECK_EQ(result.errors[0].getFixes()[0].replacement, "foo ");
+    CHECK_EQ(result.errors[0].getFixes()[0].range, Location{{0, 16}, {0, 16}});
 
     CHECK_EQ(parse("local is = function(s) return s end\nprint(is \"s\", is - 1)")->body.size, 2);
 

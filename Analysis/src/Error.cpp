@@ -2624,7 +2624,7 @@ bool IncorrectGenericParameterCount::operator==(const IncorrectGenericParameterC
 
 bool SyntaxError::operator==(const SyntaxError& rhs) const
 {
-    return message == rhs.message;
+    return message == rhs.message && fixes == rhs.fixes;
 }
 
 bool CodeTooComplex::operator==(const CodeTooComplex&) const
