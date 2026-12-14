@@ -5945,6 +5945,30 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_self_fields_are_the_implementing_class"
     CHECK_EQ("Linked?", toString(requireType("traitNext")));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a trait field passing `Self` to a generic alias resolves in a scope the module owns,
+// so the solver can still look the alias up (a freed scope crashed under ASan)
+TEST_CASE_FIXTURE(ClassesFixture, "trait_self_fields_through_generic_aliases")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        type Alias<T> = { T }
+        type Pair<A, B> = { a: A, b: B }
+        trait Listed
+            public all: Alias<Self> = {}
+            public pair: Pair<Self, number>? = nil
+        end
+
+        class Item() implements Listed
+        end
+
+        local all = Item().all
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Alias<Item>", toString(requireType("all")));
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a trait function returning only `self` or `class.of(self)(...)` returns `Self`, and an
 // implementing class's copy has the class for `Self`
 TEST_CASE_FIXTURE(ClassesFixture, "trait_self_returns_infer_self")
