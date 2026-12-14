@@ -69,6 +69,7 @@ void luaC_validate(lua_State* L);
 #define lua_pushvector3(L, x, y, z) lua_pushvector(L, x, y, z)
 #endif
 
+LUAU_FASTFLAG(LuauCodegenDseRestoreHints)
 LUAU_FASTFLAG(DebugLuauAbortingChecks)
 LUAU_FASTFLAG(LuauBytecodeFold)
 LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
@@ -4526,6 +4527,9 @@ TEST_CASE("Native")
     if (!codegen || !luau_codegen_supported())
         return;
 
+    // the CLI and embedders run with dead store elimination's restore hints, which exitRestoresTag needs
+    ScopedFastFlag dseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
+
     luwu_CompileOptions copts = defaultOptions();
 
     SUBCASE("Checked")
@@ -4984,6 +4988,15 @@ static void runClassesFixesConformance(const char* name)
         copts.optimizationLevel = level;
         runConformance(name, nullptr, nullptr, nullptr, &copts);
     }
+}
+
+// Luwu Classes (rfcs/classes): the JIT inliner leaves class methods alone
+TEST_CASE("JitInlinerClassMethods")
+{
+    bool wasJitInliner = jitInliner;
+    jitInliner = true;
+    runClassesFixesConformance("jit_inliner_classes.luwu");
+    jitInliner = wasJitInliner;
 }
 
 TEST_CASE("ClassesFixesVm")
