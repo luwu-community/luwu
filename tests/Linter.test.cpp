@@ -11,7 +11,6 @@ LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuNonePrimitive)
-LUAU_FASTFLAG(LuauDeprecatedAttributeOnAnonymousFunctions)
 LUAU_FASTFLAG(LuauFunctionUnusedRecursiveLinting)
 LUAU_FASTFLAG(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuTableDiscard)
@@ -2101,8 +2100,6 @@ end
 
     // @deprecated works on anonymous functions assigned to locals
     {
-        ScopedFastFlag sflag{FFlag::LuauDeprecatedAttributeOnAnonymousFunctions, true};
-
         LintResult result = lint(R"(
 local foo = @deprecated function()
 end
