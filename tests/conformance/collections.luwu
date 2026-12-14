@@ -108,6 +108,14 @@ do
         bundle.unpack({ 1, 2 })
     end, "bundle expected, got table")
 
+    -- a missing bundle argument is a type error, through the library and not a builtin call
+    const library = bundle
+    for _, name in { "unpack", "sub", "with" } do
+        raises(function()
+            library[name]()
+        end, `missing argument #1 to '{name}' (bundle expected)`)
+    end
+
     -- `sub` and `with` make new bundles, of the class for their size; `concat` joins several
     assert(record:sub(3, 4) == bundle.pack(3, true) and record:sub(6) == bundle.pack("f", "g") and #record:sub(8) == 0)
     assert(class.name(record:sub(2)) == "Bundle6" and class.name(record:sub(3, 4)) == "Bundle2")
