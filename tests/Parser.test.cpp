@@ -8082,7 +8082,7 @@ local after = 2
     // destructuring outside a pattern keeps its own message
     matchParseError("local t = ...\nlocal .(1) = t", "Expected a name or a pattern in the positional pattern, got '1'");
 
-    checkTypewriting(*this, "local cats = ...\n", "local ok = cats is .(is Ok(c), is Ok(t))", "\nreturn ok\n");
+    checkTypewriting(*this, "local cats = ...\n", "local ok = cats is .(is Ok(c), is Ok(t))", "\nreturn cats\n");
 }
 
 TEST_CASE_FIXTURE(Fixture, "patterns_hold_only_what_was_written")
