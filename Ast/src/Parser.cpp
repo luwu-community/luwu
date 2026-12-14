@@ -3857,9 +3857,10 @@ static std::string patternLiteralText(const Lexeme& lexeme, const Lexeme& next)
 
 static const char* primitiveTagNamed(const char* name);
 
-// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a binding in a pattern named like something it meant to
-// test: a primitive tag (`Some(string)`), `none`, a keyword, or `is` with the pattern after it left out (`Box(is)`)
-void Parser::reportPatternBindingName(const Name& binding)
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reports a binding in a pattern named like something it
+// meant to test: a primitive tag (`Some(string)`), `none`, a keyword, or `is` with the pattern after it left out
+// (`Box(is)`). Returns whether it reported one.
+bool Parser::reportPatternBindingName(const Name& binding)
 {
     const char* name = binding.name.value;
     if (const char* tag = primitiveTagNamed(name))
@@ -3876,22 +3877,31 @@ void Parser::reportPatternBindingName(const Name& binding)
             tag,
             tag[0]
         );
+        return true;
     }
-    else if (binding.name == "is")
+
+    if (binding.name == "is")
     {
         report(
             binding.location,
             "Did you forget the type or value to test against? Binding a variable named 'is' within a pattern is likely a mistake"
         );
+        return true;
     }
-    else if (binding.name == "none")
+
+    if (binding.name == "none")
     {
         report(binding.location, "Did you mean 'is none'? Prefix with 'is' to check if this value is none; 'none' can't name a variable");
+        return true;
     }
-    else if (binding.name == "continue" || binding.name == "give" || binding.name == "const")
+
+    if (binding.name == "continue" || binding.name == "give" || binding.name == "const")
     {
         report(binding.location, "'%s' is a keyword and can't name a variable in a pattern", name);
+        return true;
     }
+
+    return false;
 }
 
 // `( elementlist )` of a positional pattern or `[ elementlist ]` of an array pattern, after its `.`. Each element is a
@@ -4048,8 +4058,14 @@ void Parser::parseDestructureTarget(DestructureTarget& target)
     if (lexer.current().type == Lexeme::Name && !testsWithoutName)
     {
         target.name = parseName("variable name");
-        if (parsingPattern && (lexer.current().type == ',' || isClosingBracket(lexer.current().type)))
-            reportPatternBindingName(*target.name);
+
+        // a reported name binds nothing, so the pattern doesn't also report a binding where none is allowed
+        bool elementEnds = lexer.current().type == ',' || isClosingBracket(lexer.current().type);
+        if (parsingPattern && elementEnds && reportPatternBindingName(*target.name))
+        {
+            target.placeholder = target.name->location;
+            target.name.reset();
+        }
     }
 
     if (lexer.current().type == '.')
