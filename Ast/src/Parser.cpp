@@ -4742,7 +4742,23 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // restate the one a name already has (`own function __create`)
             bool placedSpecialName =
                 placementLocation && specialName && !scopedLocation && !allowsPlacement(*special, toClassMemberNamePlacement(placement));
-            if (placedSpecialName)
+
+            // Luwu Traits (rfcs/classes/traits.md): calling a class value constructs an object, and calling a trait value runs
+            // its `__create`, so neither value can have its own `__call` (user, 2026-12-14)
+            bool callOnValue = name.name == "__call" && !scopedOrQualified &&
+                               (placement == AstClassMemberPlacement::Static || placement == AstClassMemberPlacement::TraitOnly ||
+                                (body->args.size > 0 && body->args.data[0]->name == nameSelfClass));
+            if (callOnValue)
+            {
+                // `static`, `own`, or a first parameter `Self`, whichever the member wrote
+                std::string written = placementLocation ? "be '" + placementText() + "'" : "take 'Self'";
+                Location at = placementLocation ? *placementLocation : body->args.data[0]->location;
+                if (isTrait)
+                    report(at, "'__call' can't %s: calling a trait value runs '__create'; write '__create' instead", written.c_str());
+                else
+                    report(at, "'__call' can't %s: calling a class value constructs an object; write '__init' instead", written.c_str());
+            }
+            else if (placedSpecialName)
                 report(*placementLocation, "'%s' can't be '%s': Luwu always looks it up in the same place", name.name.value, placementText().c_str());
 
             // Luwu Traits (rfcs/classes/traits.md): a function's first parameter places it by default: `self` makes a shared
@@ -4795,11 +4811,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             bool placedOnValue = placement == AstClassMemberPlacement::Static || placement == AstClassMemberPlacement::TraitOnly;
             bool valueForm = metamethod && (takesClass || placedOnValue);
             bool valueMetamethod = valueForm && special->onValues;
-            if (valueForm && !special->onValues && !placedSpecialName)
-            {
-                report(body->args.data[0]->location, "'%s' is a metamethod of objects: its first parameter is 'self', not 'Self'", name.name.value);
-            }
-            else if (valueMetamethod && isTrait && placement != AstClassMemberPlacement::TraitOnly)
+            // every metamethod but `__call` can be a value's, which reports above (callOnValue)
+            if (valueMetamethod && isTrait && placement != AstClassMemberPlacement::TraitOnly)
             {
                 report(
                     name.location,
