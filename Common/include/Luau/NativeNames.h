@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 
-// Luwu Native Classes (rfcs/native-classes.md): the names an embedder's class or trait takes, which the VM checks when it
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the names an embedder's class or trait takes, which the VM checks when it
 // builds one and the checker checks in a declaration's `__type`. `typeof` of its objects is its namespace, `.` and its
 // name. The VM builds as C++11, so this header takes pointers and lengths.
 
