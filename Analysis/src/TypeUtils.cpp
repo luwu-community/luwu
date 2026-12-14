@@ -1650,4 +1650,18 @@ const ClassFieldUserData* getClassFieldUserData(TypeId ty)
     return nullptr;
 }
 
+TypeId positionalObjectType(TypeId ty)
+{
+    ty = follow(ty);
+    const IntersectionType* intersection = get<IntersectionType>(ty);
+    if (!intersection)
+        return ty;
+
+    for (TypeId part : intersection->parts)
+        if (getClassFieldUserData(part))
+            return follow(part);
+
+    return ty;
+}
+
 } // namespace Luau

@@ -582,12 +582,24 @@ LUA_API int lua_classof(lua_State* L, int idx);
 // Luwu Classes (rfcs/classes): `class.is` for embedders. Returns 1 if the value at `idx` is an object of exactly the class
 // at `classidx`, 0 otherwise. Raises if the value at `classidx` isn't a class.
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
-// Luwu Destructuring (rfcs/destructuring.md): the number of positions of the class or object at `idx`, its primary
-// constructor's parameters, which `.(a, b)` destructures; -1 for a class without a primary constructor or any other value
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the number of positions of
+// the class or object at `idx`, which `.(a, b)` destructures: 0 for a class without positions, -1 for any other value
 LUA_API int lua_getpositionalcount(lua_State* L, int idx);
-// Luwu Destructuring (rfcs/destructuring.md): the member slot, counted from 1, of position `position` (from 1) of the class
-// or object at `idx`; 0 when it has no such position
-LUA_API int lua_getpositionalslot(lua_State* L, int idx, int position);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the name of the field
+// at position `position` (from 1) of the class or object at `idx` ("1" for a numerical field) and returns 1, or pushes
+// nothing and returns 0 when it has no such position
+LUA_API int lua_getpositionalname(lua_State* L, int idx, int position);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the value at position
+// `position` (from 1) of the object at `idx`, like `obj.1`, and returns its type, or pushes nothing and returns LUA_TNONE
+// when it has no such position. Like every C read, it ignores `private`.
+LUA_API int lua_getposition(lua_State* L, int idx, int position);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the number of parameters of
+// the primary constructor of the class or object at `idx`; -1 without a primary constructor or for any other value
+LUA_API int lua_getconstructorcount(lua_State* L, int idx);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the name of the field
+// that parameter `param` (from 1) of the primary constructor fills and returns 1, or pushes nothing and returns 0 when
+// there's no such parameter
+LUA_API int lua_getconstructorname(lua_State* L, int idx, int param);
 // Luwu opaque values: marks the class at `idx`, or the class of the object at `idx`, opaque. Its objects then never
 // appear in error records, `class.fields` raises on it, and reading a private member from outside raises the error a
 // missing member gives. A mark can't be removed. Raises if the value isn't a class or object.

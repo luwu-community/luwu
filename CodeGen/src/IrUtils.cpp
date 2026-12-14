@@ -410,6 +410,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::FALLBACK_GETPOSITIONAL:
     case IrCmd::FALLBACK_TABLEBUNDLE:
     case IrCmd::FALLBACK_SETQUALIFIED:
+    case IrCmd::FALLBACK_SETPOSITIONAL:
         return IrValueKind::None;
     case IrCmd::SUBSTITUTE:
         return IrValueKind::Unknown;

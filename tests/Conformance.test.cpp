@@ -93,6 +93,7 @@ LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
@@ -8611,9 +8612,22 @@ TEST_CASE("Destructuring")
     runConformance("destructuring.luwu");
 }
 
-// Luwu Destructuring (rfcs/destructuring.md): C code reads a class's positions, its primary constructor's parameters, in
-// their order, which isn't the order of the class's member slots
-TEST_CASE("PositionalSlotsFromC")
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md)
+TEST_CASE("PositionalFields")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+    };
+
+    runConformance("positional_fields.luwu");
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): C code reads a class's
+// positions and its primary constructor's parameters by name, and they needn't agree
+TEST_CASE("PositionsFromC")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuDestructuring, true},
@@ -8628,28 +8642,53 @@ TEST_CASE("PositionalSlotsFromC")
         class Point(public const x: number, private y: number)
             public label = "p"
         end
+        class FileNotFound(public position(none) context, public position(2) reason)
+            public position(1) path = context.value
+        end
         class Plain
             public z = 1
         end
-        return Point(1, 2), Plain
+        return Point(1, 2), FileNotFound({ value = "/a" }, "gone"), Plain
     )";
     size_t bytecodeSize = 0;
     char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
-    int loadResult = luau_load(L, "=PositionalSlotsFromC", bytecode, bytecodeSize, 0);
+    int loadResult = luau_load(L, "=PositionsFromC", bytecode, bytecodeSize, 0);
     free(bytecode);
     REQUIRE(loadResult == 0);
-    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+    REQUIRE(lua_pcall(L, 0, 3, 0) == LUA_OK);
 
-    // the body's field takes the first slot, and the parameters' fields follow it
-    REQUIRE(lua_getpositionalcount(L, -2) == 2);
-    CHECK(lua_getpositionalslot(L, -2, 1) == 2);
-    CHECK(lua_getpositionalslot(L, -2, 2) == 3);
-    CHECK(lua_getpositionalslot(L, -2, 3) == 0);
-    CHECK(lua_getpositionalslot(L, -2, 0) == 0);
+    // a primary constructor gives its parameters their positions, even when the body's field comes first
+    REQUIRE(lua_getpositionalcount(L, -3) == 2);
+    REQUIRE(lua_getpositionalname(L, -3, 2) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "y");
+    lua_pop(L, 1);
+    CHECK(lua_getpositionalname(L, -3, 3) == 0);
+    CHECK(lua_getpositionalname(L, -3, 0) == 0);
+    // a private field is read from C too
+    REQUIRE(lua_getposition(L, -3, 2) == LUA_TNUMBER);
+    CHECK(lua_tonumber(L, -1) == 2);
+    lua_pop(L, 1);
+    CHECK(lua_getposition(L, -3, 3) == LUA_TNONE);
 
-    CHECK(lua_getpositionalcount(L, -1) == -1);
+    // construction and positions differ
+    REQUIRE(lua_getconstructorcount(L, -2) == 2);
+    REQUIRE(lua_getconstructorname(L, -2, 1) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "context");
+    lua_pop(L, 1);
+    REQUIRE(lua_getpositionalname(L, -2, 1) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "path");
+    lua_pop(L, 1);
+    REQUIRE(lua_getposition(L, -2, 1) == LUA_TSTRING);
+    CHECK(std::string(lua_tostring(L, -1)) == "/a");
+    lua_pop(L, 1);
+    CHECK(lua_getconstructorname(L, -2, 3) == 0);
+
+    CHECK(lua_getpositionalcount(L, -1) == 0);
+    CHECK(lua_getconstructorcount(L, -1) == -1);
     lua_pushnumber(L, 1);
     CHECK(lua_getpositionalcount(L, -1) == -1);
+    CHECK(lua_getconstructorcount(L, -1) == -1);
+    CHECK(lua_getposition(L, -1, 1) == LUA_TNONE);
 }
 
 TEST_CASE("None")

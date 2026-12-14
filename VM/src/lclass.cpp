@@ -124,6 +124,8 @@ LuauClass* luaR_newclass(
     classdef->reflection = NULL;
     classdef->positionalmembers = NULL;
     classdef->numberofpositional = -1;
+    classdef->parametermembers = NULL;
+    classdef->numberofparameters = -1;
     classdef->typeofname = NULL;
     classdef->nativesize = 0;
     classdef->nativedtor = NULL;
@@ -261,8 +263,11 @@ void luaR_sealclassshape(lua_State* L, LuauClass* classdef)
         classdef->hasprivatemembers = true;
     }
 
+    // a trait's positions may skip; a class's can't
     for (int i = 0; i < classdef->numberofpositional; i++)
-        LUAU_ASSERT(classdef->positionalmembers[i] < classdef->numberofinstancemembers);
+        LUAU_ASSERT(
+            classdef->positionalmembers[i] < classdef->numberofinstancemembers || (classdef->istrait && classdef->positionalmembers[i] == UINT32_MAX)
+        );
 
     classdef->memberstooffset->readonly = true;
     if (classdef->staticshadows)
@@ -346,6 +351,7 @@ size_t luaR_classsize(const LuauClass* classdef)
            (classdef->numoverriddenconsts * sizeof(uint32_t)) +
            // ... plus the offsets of its positional members ...
            (classdef->positionalmembers ? classdef->numberofpositional * sizeof(uint32_t) : 0) +
+           (classdef->parametermembers ? classdef->numberofparameters * sizeof(uint32_t) : 0) +
            // ... plus a builtin class's fast methods.
            (classdef->fastmethods ? classdef->numberofallmembers * sizeof(luaR_FastMethod) : 0);
 }
@@ -1067,6 +1073,29 @@ static void luaR_checknotfinal(lua_State* L, const LuauClass* classdef, uint32_t
         );
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the value a POD constructor's
+// table gives the field at `idx` by its position: an array item or a number key (`[2]`), or a string key spelling the
+// position (`["2"]`)
+static const TValue* luaR_positionalargument(lua_State* L, const LuauClass* classdef, LuaTable* arg, uint32_t idx)
+{
+    for (int i = 0; i < classdef->numberofpositional; i++)
+    {
+        if (classdef->positionalmembers[i] != idx)
+            continue;
+
+        const TValue* value = luaH_getnum(arg, i + 1);
+        if (!ttisnil(value))
+            return value;
+
+        // no allocation here runs the collector, so the key only has to live until the lookup
+        char digits[16];
+        snprintf(digits, sizeof(digits), "%d", i + 1);
+        return luaH_getstr(arg, luaS_new(L, digits));
+    }
+
+    return luaO_nilobject;
+}
+
 void luaR_applyobjectfields(lua_State* L, LuauClass* classdef, LuauObject* object, LuaTable* arg)
 {
     for (uint32_t idx = 0; idx < classdef->numberofinstancemembers; idx++)
@@ -1078,6 +1107,9 @@ void luaR_applyobjectfields(lua_State* L, LuauClass* classdef, LuauObject* objec
         // by going over the expected instance members instead of the passed table we ensure
         // that users can't add arbitrary properties to the object
         const TValue* value = luaH_getstr(arg, classdef->offsettomember[idx]);
+
+        if (ttisnil(value) && classdef->numberofpositional > 0)
+            value = luaR_positionalargument(L, classdef, arg, idx);
 
         // A field absent from the table (or explicitly nil) keeps whatever's already in
         // luaR_members(object)[idx] -- nil, or that field's default.
@@ -1520,6 +1552,8 @@ void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
         luaM_freearray(L, classdef->fastmethods, classdef->numberofallmembers, luaR_FastMethod, classdef->memcat);
     if (classdef->positionalmembers)
         luaM_freearray(L, classdef->positionalmembers, classdef->numberofpositional, uint32_t, classdef->memcat);
+    if (classdef->parametermembers)
+        luaM_freearray(L, classdef->parametermembers, classdef->numberofparameters, uint32_t, classdef->memcat);
     if (classdef->expecttargets)
         luaM_freearray(L, classdef->expecttargets, classdef->numberofallmembers, uint8_t, classdef->memcat);
     luaM_freegco(L, classdef, sizeof(LuauClass), classdef->memcat, page);
@@ -2668,6 +2702,17 @@ static void luaR_checkforwardedexpectations(
     }
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the position (from 0) of the
+// member at `offset`, or -1
+static int luaR_positionof(const LuauClass* c, uint32_t offset)
+{
+    for (int i = 0; i < c->numberofpositional; i++)
+        if (c->positionalmembers[i] == offset)
+            return i;
+
+    return -1;
+}
+
 static void luaR_checktraitexpectations(lua_State* L, LuauClass* classdef, StkId traits, int numtraits, LuaTable* const* added)
 {
     for (int i = 0; i < numtraits; i++)
@@ -2779,6 +2824,13 @@ static void luaR_checktraitexpectations(lua_State* L, LuauClass* classdef, StkId
 
             if (isfield && ((flags ^ expected) & LBC_CLASSMEMBER_CONST))
                 luaR_traitrequirementerror(L, name, (expected & LBC_CLASSMEMBER_CONST) ? "const" : "non-const", classdef, trait);
+
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a field the trait
+            // expects at a position has it in the class
+            int position = isfield ? luaR_positionof(trait, off) : -1;
+            bool misplaced = position >= 0 && foundclass == classdef && luaR_positionof(classdef, foundoff) != position;
+            if (misplaced)
+                luaG_runerror(L, "field '%s' must be at position %d to implement %s", getstr(name), position + 1, getstr(trait->name));
         }
     }
 }

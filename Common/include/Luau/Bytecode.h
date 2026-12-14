@@ -656,6 +656,14 @@ enum LuauOpcode
     // AUX: the field's name as a constant string
     LOP_SETQUALIFIED,
 
+    // SETPOSITIONAL: Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `x.1 = value`
+    // writes the member at position C + 1 of an object's class (LuauClass::positionalmembers), like a write of its name:
+    // a const or private member raises. Any other value raises.
+    // A: source register
+    // B: register holding the object
+    // C: position - 1 (0..254)
+    LOP_SETPOSITIONAL,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
@@ -948,6 +956,10 @@ enum LuauClassExpectTarget
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)
 #define LBC_CLASSSHAPE_IMPLEMENTS (1 << 1)
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the class has a primary
+// constructor. After the expected members' targets, a count of its parameters, then the property index of the field each
+// one fills, in parameter order.
+#define LBC_CLASSSHAPE_PARAMETERS (1 << 3)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.

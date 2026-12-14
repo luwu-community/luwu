@@ -114,6 +114,7 @@ void initFunctions(NativeContext& context)
     context.executeGETPOSITIONAL = executeGETPOSITIONAL;
     context.executeTABLEBUNDLE = executeTABLEBUNDLE;
     context.executeSETQUALIFIED = executeSETQUALIFIED;
+    context.executeSETPOSITIONAL = executeSETPOSITIONAL;
     context.executeGETVARARGSMultRet = executeGETVARARGSMultRet;
     context.executeGETVARARGSConst = executeGETVARARGSConst;
     context.executeDUPCLOSURE = executeDUPCLOSURE;

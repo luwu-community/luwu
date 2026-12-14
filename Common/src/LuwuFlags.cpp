@@ -38,3 +38,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuEncourageInline)
 // bodies, type entries in table types and dotted type declarations. In progress, so a Debug flag; while it is on, the
 // compiler emits WIP bytecode (version 200) for nested classes.
 LUAU_FASTFLAGVARIABLE(DebugLuwuNestedDeclarations)
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): fields named by their position
+// (`1: string`, `public const 2: Node`). In progress, so a Debug flag. It only changes what the parser accepts.
+LUAU_FASTFLAGVARIABLE(DebugLuwuNamelessFields)

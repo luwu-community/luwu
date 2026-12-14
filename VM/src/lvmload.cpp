@@ -799,11 +799,12 @@ static int loadsafe(
                         hasConstDefaults = true;
                     }
 
-                    // so is a primary constructor parameter's position
+                    // so is a field's position. A trait's positions may skip, so the count is one past the last.
                     if (idx < numProperties && (flags & LBC_CLASSMEMBER_POSITIONAL))
                     {
-                        readVarInt(data, size, peekOffset);
-                        numPositional++;
+                        uint32_t position = readVarInt(data, size, peekOffset);
+                        if (int(position) >= numPositional)
+                            numPositional = int(position) + 1;
                     }
                 }
 
@@ -817,9 +818,9 @@ static int loadsafe(
                 lco->istrait = (shapeFlags & LBC_CLASSSHAPE_TRAIT) != 0;
                 lco->traitspending = (shapeFlags & LBC_CLASSSHAPE_IMPLEMENTS) != 0;
 
-                // Luwu Destructuring (rfcs/destructuring.md): only a primary constructor's parameters have positions
-                LUAU_ASSERT(hasPrimaryInit || numPositional == 0);
-                if (hasPrimaryInit)
+                // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class with
+                // positions or a primary constructor can be destructured positionally
+                if (hasPrimaryInit || numPositional > 0)
                     luaR_newpositionalmembers(L, lco, numPositional);
 
                 // A reserved `__init` goes before the members only the class value can read (luaR_isclassonly),
@@ -911,6 +912,23 @@ static int loadsafe(
                         uint32_t memberOff = idx >= reservedInitIdx ? idx + 1 : idx;
                         LUAU_ASSERT(memberOff < lco->numberofallmembers);
                         lco->expecttargets[memberOff] = target;
+                    }
+                }
+
+                // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the field each
+                // primary constructor parameter fills
+                if (shapeFlags & LBC_CLASSSHAPE_PARAMETERS)
+                {
+                    int numParameters = int(readVarInt(data, size, offset));
+                    lco->numberofparameters = numParameters;
+                    if (numParameters > 0)
+                        lco->parametermembers = luaM_newarray(L, numParameters, uint32_t, lco->memcat);
+
+                    for (int i = 0; i < numParameters; i++)
+                    {
+                        uint32_t idx = readVarInt(data, size, offset);
+                        LUAU_ASSERT(idx < numProperties);
+                        lco->parametermembers[i] = idx >= reservedInitIdx ? idx + 1 : idx;
                     }
                 }
 

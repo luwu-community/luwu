@@ -611,7 +611,8 @@ struct ClassFieldUserData final : ClassUserData
 {
     std::set<Name> fieldNames;
     // Luwu Destructuring (rfcs/destructuring.md): the fields a positional pattern `.(a, b)` reads, the primary
-    // constructor's parameters in order. Unset when the class has no primary constructor.
+    // constructor's parameters in order unless the class gives positions
+    // (rfcs/classes/positional-fields-pattern-matching-destructuring.md). Unset when the class has neither.
     std::optional<std::vector<Name>> positionalFields;
 };
 

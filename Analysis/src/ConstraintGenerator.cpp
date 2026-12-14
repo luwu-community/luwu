@@ -2062,12 +2062,16 @@ void ConstraintGenerator::prototypeClass(
     auto classFieldUserData = std::make_shared<ClassFieldUserData>();
     classFieldUserData->fieldNames = std::move(instanceFieldNames);
 
-    // Luwu Traits (rfcs/classes/traits.md): only a class is destructured by position (see compileClassDeclaration)
-    if (classDecl->primaryConstructor && !classDecl->isTrait)
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are
+    // its primary constructor's parameters unless it says otherwise. A trait's are the ones it expects of its classes,
+    // which may skip; a trait's parameters have none.
+    AstClassPositions positions(*classDecl);
+    bool hasPositions = !positions.objects.empty() || (classDecl->primaryConstructor && !classDecl->isTrait);
+    if (hasPositions)
     {
         std::vector<Name> positionalFields;
-        for (AstLocal* param : classDecl->primaryConstructor->args)
-            positionalFields.emplace_back(param->name.value);
+        for (const AstClassPosition& position : positions.objects)
+            positionalFields.emplace_back(position.name.value ? position.name.value : "");
         classFieldUserData->positionalFields = std::move(positionalFields);
     }
 

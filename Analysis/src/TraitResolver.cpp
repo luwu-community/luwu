@@ -1006,6 +1006,25 @@ std::map<Name, TypeId> TraitResolver::implementTraits(
             return traitFields && traitFields->count(name) > 0;
         };
 
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a field the trait
+        // expects at a position has it in the class
+        const ClassFieldUserData* traitPositions = getClassFieldUserData(trait);
+        const ClassFieldUserData* classPositions = dynamic_cast<const ClassFieldUserData*>(classType->userData.get());
+        for (size_t i = 0; traitPositions && traitPositions->positionalFields && i < traitPositions->positionalFields->size(); ++i)
+        {
+            const Name& name = (*traitPositions->positionalFields)[i];
+            bool checked = !name.empty() && info.expectations.count(name) && own.count(name);
+            if (!checked)
+                continue;
+
+            bool atPosition = classPositions && classPositions->positionalFields && i < classPositions->positionalFields->size() &&
+                              (*classPositions->positionalFields)[i] == name;
+            if (!atPosition)
+                reportOnMember(
+                    name, location, format("field '%s' must be at position %d to implement %s", name.c_str(), int(i + 1), traitType->name.c_str())
+                );
+        }
+
         // Whether the trait's member `name` is added to the class, reporting a clash when it can't be
         auto provide = [&](const Name& name, const Property& traitProp)
         {

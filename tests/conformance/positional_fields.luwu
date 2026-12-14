@@ -1,0 +1,233 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing positional fields")
+
+-- a primary constructor gives each parameter the position of its index
+class Cat(name: string, age: number) end
+
+do
+    local taz = Cat("Taz", 14)
+    const .(name, age) = taz
+    assert(taz.1 == taz.name and taz.2 == taz.age)
+    assert(name == "Taz" and age == 14)
+end
+
+-- `position(none)` takes a parameter's position away, and a body field takes over the position
+class FileNotFound(
+    position(none) context: unknown,
+    position(2) reason: string?
+)
+    position(1) path = if type(context) == "table" then context.value else context
+end
+
+do
+    const .(path, reason) = FileNotFound({ value = "/missing" }, "file is missing")
+    assert(path == "/missing" and reason == "file is missing")
+
+    local plain = FileNotFound("/plain", nil)
+    assert(plain.1 == "/plain" and plain.2 == nil)
+    assert(plain.context == "/plain")
+end
+
+-- a body field that claims a parameter's position takes it, and the parameter keeps no position
+class NextNumber(previous: number)
+    1 = previous + 1
+end
+
+do
+    local n = NextNumber(120)
+    assert(n.1 == 121 and n.previous == 120)
+    const .(next) = n
+    assert(next == 121)
+end
+
+-- a class without a primary constructor can have positions
+class InitCat
+    public position(1) name: string
+    public position(2) age: number
+    public function __init(self, name, age)
+        self.name = name
+        self.age = age
+    end
+end
+
+do
+    const .(name, age) = InitCat("Taz", 12)
+    assert(name == "Taz" and age == 12)
+end
+
+-- numerical fields: a field named by its position
+class Edge
+    1: string
+    2: number
+end
+
+do
+    local edgy = Edge { "a", 3 }
+    assert(edgy.1 == "a" and edgy.2 == 3)
+    local edgier = Edge { ["1"] = "b", ["2"] = 4 }
+    assert(edgier.1 == "b" and edgier.2 == 4)
+    const .(first, second) = edgy
+    assert(first == "a" and second == 3)
+end
+
+-- named, numerical and `position(n)` fields mix; a table gives them by name, number key or string key
+class Name
+    position(1) first
+    2
+    position(3) middle
+end
+
+do
+    local name = Name { first = "John", [2] = "T", ["3"] = "Smith" }
+    assert(name.1 == "John" and name.2 == "T" and name.3 == "Smith" and name.middle == "Smith")
+    local byPosition = Name { [1] = "Jane" }
+    assert(byPosition.first == "Jane")
+end
+
+-- a numerical field in a primary constructor needs its access specifier
+class Row(
+    public 1: unknown,
+    public 2: number
+)
+end
+
+do
+    local row = Row("Taz", 12)
+    assert(row.1 == "Taz" and row.2 == 12)
+end
+
+-- a primary constructor's class can add a numerical field that doesn't skip a position
+class OrangeCat(name, age)
+    3 = "orange"
+end
+
+do
+    const .(name, age, color) = OrangeCat("Taz", 14)
+    assert(name == "Taz" and age == 14 and color == "orange")
+end
+
+class Ugly 1 2 3 4 5 6: string 7 8 9 10: number end
+
+do
+    local ugly = Ugly { 1, 2, 3, 4, 5, "six", 7, 8, 9, 10 }
+    assert(ugly.6 == "six" and ugly.10 == 10)
+end
+
+-- positional writes
+class Person(name, age, city) end
+class Frozen(const name) end
+
+do
+    local r = Person("dev", 26, "somewhere")
+    r.1 = "foo"
+    assert(r.name == "foo")
+    r.2 += 1
+    assert(r.age == 27)
+
+    -- through a value whose class the compiler can't see
+    local function rename(value, to)
+        value.1 = to
+    end
+    rename(r, "bar")
+    assert(r.name == "bar")
+
+    local ok, err = pcall(function()
+        local frozen: any = Frozen("ice")
+        frozen.1 = "water"
+        return frozen
+    end)
+    assert(not ok and string.find(tostring(err), "const"))
+
+    ok, err = pcall(function()
+        local t: any = {}
+        t.1 = 2
+        return t
+    end)
+    assert(not ok and string.find(tostring(err), "does not have a constant positional member at offset 1", 1, true))
+end
+
+-- `self.1` in a method writes and reads the field
+class Counter(count: number)
+    function bump(self)
+        self.1 += 1
+        return self.1
+    end
+end
+
+do
+    local c = Counter(1)
+    assert(c:bump() == 2 and c.count == 2)
+end
+
+-- a trait expects a field at a position; a class's primary constructor gives it, and may fill a trait's skipped ones
+trait IdRow
+    expect position(1) id: string
+end
+
+trait PartialRow
+    expect position(1) id: string
+    expect position(4) company: string
+end
+
+class VendorRow(id: string, name: string, role: string, company: string) implements IdRow, PartialRow end
+
+do
+    local vendor = VendorRow("1", "dev", "engineer", "luwu")
+    assert(vendor.4 == "luwu")
+
+    local fn = loadstring("trait IdRow expect position(1) id: string end class CsvRow implements IdRow id: string other: string end")
+    assert(fn)
+    local ok, err = pcall(fn)
+    assert(not ok and string.find(tostring(err), "field 'id' must be at position 1 to implement IdRow", 1, true))
+end
+
+-- a static member next to a parameter of the same name is a member of its own
+class StaticCat(name: string)
+    static position(1) name = "Cat"
+end
+
+do
+    assert(StaticCat.name == "Cat")
+    assert(StaticCat("Taz").name == "Taz" and StaticCat("Taz").1 == "Taz")
+end
+
+-- the parser reports skips, overlaps and misplaced positions
+local function parseError(source: string): string
+    local fn, err = loadstring(source)
+    assert(fn == nil, "expected a parse error for " .. source)
+    return tostring(err)
+end
+
+local function reports(source: string, message: string)
+    local err = parseError(source)
+    assert(string.find(err, message, 1, true), err)
+end
+
+reports("class Skipper position(1) first: string position(3) last: number end", "This class skips position 2")
+reports("class SkippingMore 1: string 2 = 'hi' 10: number end", "This class skips positions 3 to 9")
+reports("class P(position(none) a, b) end", "This class skips position 1")
+reports("class C position(1) a position(1) b end", "Field 'b' can't have position 1: field 'a' already has it")
+reports("class Cat shared position(1) class_name: string position(1) cat_name: string end", "Field 'cat_name' can't have position 1")
+reports(
+    "class MissingEdge position(1): string end",
+    "Did you forget this field's name? To define a nameless field, use '1: string' syntax instead"
+)
+reports(
+    "class M position(1) 1: string end",
+    "Remove this 'position' modifier, the name of a positional-only field is just its position '1'"
+)
+reports(
+    "class Confused position(3) 1: string end",
+    "A numerical field's name is its position and may not be overridden by the 'position' modifier"
+)
+reports(
+    "class Tasks 1_laundry: boolean end",
+    "Expected identifier or valid numerical position when parsing class field name, got '1_laundry'"
+)
+reports("class C position(1) function f(self) end end", "functions can't have positions")
+reports("class C position(0) a end", "Position 0 is a symbol's field")
+reports("class Row(1: unknown) end", "Give the numerical field '1' an access specifier")
+reports("trait Animal own 1 = 'Cat' 2 = 'Walrus' own 3 = 'Dog' end", "This trait skips its own position 2")
+reports("const 1 = 2", "Expected identifier")
+
+return "OK"
