@@ -363,7 +363,7 @@ typedef struct global_State
     struct lua_State* mainthread;
     UpVal uvhead; // head of double-linked list of all open upvalues
     struct LuaTable* mt[LUA_T_COUNT]; // metatables for basic types
-    TString* ttname[LUA_T_COUNT]; // names for basic types, as returned by tostring()/error messages (LUA_TSYMNONE reports as "none")
+    TString* ttname[LUA_T_COUNT]; // names for basic types, as returned by tostring()/error messages
     TString* ttypename[LUA_T_COUNT]; // names for basic types, as returned by type() (matches luaT_typenames verbatim)
     TString* traittypename;          // Luwu Traits (rfcs/classes/traits.md): "trait", which type() and typeof() give for a trait
     TString* integermodename[IntegerMode_U64 + 1]; // Luwu Integers (rfcs/integers.md): "int", "u8", ..., which typeof() gives
@@ -373,6 +373,14 @@ typedef struct global_State
     // Luwu Integers (rfcs/integers.md): the `integer.Mode` object of each mode once the integer library has built them,
     // NULL until then. A GC root, like builtinclasses.
     struct LuauObject* integermodes[IntegerMode_U64 + 1];
+    // Luwu Symbols (rfcs/symbols.md): the symbol declarations, indexed by the id in a symbol's `extra`. A symbol value
+    // doesn't reference its declaration, so the GC marks an id when it reaches a value, class or constant of it
+    // (luaC_marksymbol), and the atomic phase frees the ids it didn't reach.
+    struct LuwuSymbolInfo* symbols;
+    uint32_t* symbolmarks; // one bit per id, set once this cycle's marking reached it
+    int symbolcount;
+    int symbolcapacity;
+    int symbolfree; // the first freed id, or -1
     LuwuErrorRecord errorrecord; // Luwu structured runtime errors: the error in flight, see LuwuErrorRecord
     LuaTable* opaqueplaceholder; // Luwu opaque values: what an error record holds in place of an opaque value
     TString* tmname[TM_N]; // array with tag-method names
