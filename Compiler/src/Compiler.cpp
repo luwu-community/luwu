@@ -6747,7 +6747,8 @@ struct Compiler
         // otherwise. A trait's object positions are what it expects of the classes implementing it, so they may skip.
         // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the field each
         // parameter fills, for embedders that construct a class from its parameters (lua_getconstructorname)
-        if (decl->primaryConstructor && !decl->isTrait)
+        // Luwu Symbols (rfcs/symbols.md): a symbol's field isn't at an offset
+        if (decl->primaryConstructor && !decl->isTrait && decl->symbolKind == AstSymbolKind::None)
         {
             shape.parameterFields.emplace();
 
