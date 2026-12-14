@@ -736,6 +736,8 @@ private:
     bool matchExpressionsAvailable();
     bool patternFollows();
     bool inheritsPatternFollows();
+    bool patternWithoutValueFollows();
+    AstExpr* parsePatternWithoutValue();
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start, const std::string& written);
     Pattern parsePattern(const std::string& subject);
     PatternAlternative parsePatternAlternative(const std::optional<std::string>& subject);

@@ -3834,6 +3834,27 @@ void Parser::parseDestructurePattern(DestructureTarget& target)
     recursionCounter = oldRecursionCount;
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a literal pattern as written, for messages. `next` is the
+// number after a `-`.
+static std::string patternLiteralText(const Lexeme& lexeme, const Lexeme& next)
+{
+    if (lexeme.type == '-')
+        return "-" + std::string(next.data, next.getLength());
+
+    switch (lexeme.type)
+    {
+    case Lexeme::Number:
+        return std::string(lexeme.data, lexeme.getLength());
+    case Lexeme::QuotedString:
+    case Lexeme::RawString:
+        return "\"" + std::string(lexeme.data, lexeme.getLength()) + "\"";
+    default:
+        // `true`, `false` and `nil`, quoted by toString
+        std::string text = lexeme.toString();
+        return text.substr(1, text.size() - 2);
+    }
+}
+
 // `( elementlist )` of a positional pattern or `[ elementlist ]` of an array pattern, after its `.`. Each element is a
 // binding of its own, read by position or by index.
 void Parser::parseDestructureElements(DestructureTarget& target)
@@ -3880,6 +3901,18 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             report(lexer.current().location, "Destructuring has no rest pattern; bind the value with a name to keep the rest: %s", example);
             skipDestructureField();
         }
+        else if (parsingPattern && (literalPatternFollows() || lexer.current().type == Lexeme::ReservedNil))
+        {
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.(true)` means `.(is true)`
+            std::string literal = patternLiteralText(lexer.current(), lexer.lookahead());
+            report(
+                lexer.current().location,
+                "Write 'is %s' to test this element against %s; a name here binds the element instead",
+                literal.c_str(),
+                literal.c_str()
+            );
+            skipDestructureField();
+        }
         else
         {
             report(lexer.current().location, "Expected a name or a pattern in the %s pattern, got %s", kind, lexer.current().toString().c_str());
@@ -3915,6 +3948,20 @@ void Parser::parseDestructureElements(DestructureTarget& target)
                 Location(equals, lexer.previousLocation()),
                 "Destructured elements can't have default values: a missing element is nil, or whatever the value's '__index' gives"
             );
+        }
+        else if (parsingPattern && lexer.current().type == '(' && !target.fields.empty() && target.fields.back().target.name)
+        {
+            // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.(Ok(c))` means `.(is Ok(c))`. The name
+            // isn't kept as a binding, so it doesn't shadow the class it names.
+            AstName className = target.fields.back().target.name->name;
+            target.fields.pop_back();
+            report(
+                lexer.current().location,
+                "Write 'is %s(...)' to test this element against the class '%s'; a name here binds the element instead",
+                className.value,
+                className.value
+            );
+            skipDestructureField();
         }
         else
         {
@@ -11105,6 +11152,10 @@ AstExpr* Parser::parsePrefixExpr()
 
         return exprGroup;
     }
+    else if (patternWithoutValueFollows())
+    {
+        return parsePatternWithoutValue();
+    }
     else
     {
         return parseNameExpr("expression");
@@ -13133,6 +13184,39 @@ bool Parser::patternFollows()
     bool typingInteger = next.type == Lexeme::ReservedIn && next.location.begin.line == lexer.current().location.begin.line;
     return literal || bundlePattern || typingInteger || next.type == Lexeme::Name || next.type == Lexeme::ReservedNot ||
            next.type == Lexeme::ReservedFunction || next.type == Lexeme::ReservedNil;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` or `implements` and a pattern where a value goes,
+// like `Ok(is true)`. A string or `-` after it is still a call or arithmetic on a variable named `is`.
+bool Parser::patternWithoutValueFollows()
+{
+    if (!patternFollows())
+        return false;
+
+    Lexeme::Type next = lexer.lookahead().type;
+    return next != Lexeme::QuotedString && next != Lexeme::RawString && next != '-';
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reports a pattern with no value on its left, then parses
+// it as a test of an error expression so the rest of the expression still parses
+AstExpr* Parser::parsePatternWithoutValue()
+{
+    Lexeme keyword = lexer.current();
+    const Lexeme& next = lexer.lookahead();
+    std::string pattern =
+        next.type == Lexeme::Name     ? std::string(next.name)
+        : next.type == Lexeme::Number ? std::string(next.data, next.getLength())
+                                      : next.toString().substr(1, next.toString().size() - 2);
+
+    AstExpr* missing = reportExprError(
+        keyword.location,
+        {},
+        "'%s' needs the value it tests on its left, like 'value %s %s'",
+        keyword.name,
+        keyword.name,
+        pattern.c_str()
+    );
+    return parseMatchPatternExpr(missing, /* subject= */ nullptr, keyword.location, "");
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x inherits Animal`, written for `x is Animal` or

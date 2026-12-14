@@ -8050,6 +8050,41 @@ if r is Box(Foo) then print(Foo) end
     CHECK_FALSE(element(4).test);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a class or a literal written in a position without
+// `is` gets one error per element naming the `is` it needs, and the rest of the statement still parses
+TEST_CASE_FIXTURE(Fixture, "patterns_in_positions_without_is_name_the_fix")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    matchParseError(
+        "local x = ...\nlocal ok = x is .(Ok(c))",
+        "Write 'is Ok(...)' to test this element against the class 'Ok'; a name here binds the element instead"
+    );
+    matchParseError("local x = ...\nlocal ok = x is .(true)", "Write 'is true' to test this element against true; a name here binds the element instead");
+    matchParseError("local x, Box = ...\nlocal ok = x is Box(5)", "Write 'is 5' to test this element against 5; a name here binds the element instead");
+    matchParseError("local x = ...\nlocal ok = x is .(-1)", "Write 'is -1' to test this element against -1; a name here binds the element instead");
+
+    ParseResult result = tryParse(R"(
+local cats = ...
+if cats is .(Ok(c is string), Ok(t is string)) then
+    print(c, t)
+end
+local after = 2
+)");
+    CHECK_EQ(result.errors.size(), 2);
+
+    // destructuring outside a pattern keeps its own message
+    matchParseError("local t = ...\nlocal .(1) = t", "Expected a name or a pattern in the positional pattern, got '1'");
+
+    checkTypewriting(*this, "local cats = ...\n", "local ok = cats is .(is Ok(c), is Ok(t))", "\nreturn ok\n");
+}
+
 TEST_CASE_FIXTURE(Fixture, "patterns_hold_only_what_was_written")
 {
     ScopedFastFlag sffs[] = {
@@ -11246,6 +11281,25 @@ TEST_CASE_FIXTURE(Fixture, "inherits_suggests_a_pattern")
     CHECK_EQ(result.errors.size(), 1);
 
     CHECK_EQ(parse("local inherit = 2\nprint(inherit + 1)")->body.size, 2);
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern where a value goes, like `Ok(is true)`, is
+// reported once as missing its value. A variable named `is` still calls and does arithmetic.
+TEST_CASE_FIXTURE(Fixture, "pattern_without_a_value_is_reported")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuMatchExpressions, true};
+
+    matchParseError("local expr = Ok(is true)", "'is' needs the value it tests on its left, like 'value is true'");
+    matchParseError("local ok = (is Animal)", "'is' needs the value it tests on its left, like 'value is Animal'");
+    matchParseError("local ok = implements Walker", "'implements' needs the value it tests on its left, like 'value implements Walker'");
+
+    ParseResult result = tryParse("local expr = Ok(is true)\nlocal after = 2");
+    CHECK_EQ(result.errors.size(), 1);
+
+    CHECK_EQ(parse("local is = function(s) return s end\nprint(is \"s\", is - 1)")->body.size, 2);
+
+    // typing a test of a wrapped value never passes through a state that reports the missing value
+    checkTypewriting(*this, "local result = true\n", "local ok = result is true", "\nreturn result\n");
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is None` compares with the global `None` like `x is
