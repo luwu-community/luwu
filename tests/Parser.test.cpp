@@ -8097,6 +8097,34 @@ TEST_CASE_FIXTURE(Fixture, "patterns_in_positions_without_is_name_the_fix")
     // outside a pattern, these are ordinary names
     CHECK(tryParse("local t = ...\nlocal .(string, none) = t").errors.empty());
 
+    // each "Did you mean" carries the edit it suggests, for luwu-lsp's quick fixes
+    auto fixesOf = [&](const char* source) -> std::vector<ParseError::Fix>
+    {
+        ParseResult parsed = tryParse(source);
+        REQUIRE_EQ(parsed.errors.size(), 1);
+        return parsed.errors[0].getFixes();
+    };
+
+    std::vector<ParseError::Fix> wrapper = fixesOf("local x = ...\nlocal ok = x is .(Ok(c))");
+    REQUIRE_EQ(wrapper.size(), 1);
+    CHECK_EQ(wrapper[0].replacement, "is ");
+    CHECK_EQ(wrapper[0].range, Location{{1, 18}, {1, 18}});
+
+    std::vector<ParseError::Fix> generic = fixesOf("local x, Some, Cat = ...\nlocal ok = x is Some(Cat(name))");
+    REQUIRE_EQ(generic.size(), 2);
+    CHECK_EQ(generic[0].range, Location{{1, 21}, {1, 21}});
+    CHECK_EQ(generic[1].title, "Remove '(...)' to bind 'Cat'");
+    CHECK_EQ(generic[1].range, Location{{1, 24}, {1, 30}});
+    CHECK_EQ(generic[1].replacement, "");
+
+    std::vector<ParseError::Fix> tag = fixesOf("local foo, Some = ...\nlocal ok = foo is Some(string)");
+    REQUIRE_EQ(tag.size(), 1);
+    CHECK_EQ(tag[0].replacement, "s is string");
+    CHECK_EQ(tag[0].range, Location{{1, 23}, {1, 29}});
+
+    CHECK_EQ(fixesOf("local x = ...\nlocal ok = x is .(none)")[0].replacement, "is ");
+    CHECK_EQ(fixesOf("local x = ...\nlocal ok = x is .(true)")[0].range, Location{{1, 18}, {1, 18}});
+
     ParseResult result = tryParse(R"(
 local cats = ...
 if cats is .(Ok(c is string), Ok(t is string)) then
@@ -11343,7 +11371,11 @@ TEST_CASE_FIXTURE(Fixture, "pattern_without_a_value_is_reported")
     );
 
     ParseResult result = tryParse("local expr = Ok(is true)\nlocal after = 2");
-    CHECK_EQ(result.errors.size(), 1);
+    REQUIRE_EQ(result.errors.size(), 1);
+    // the quick fix inserts the operand the message names
+    REQUIRE_EQ(result.errors[0].getFixes().size(), 1);
+    CHECK_EQ(result.errors[0].getFixes()[0].replacement, "foo ");
+    CHECK_EQ(result.errors[0].getFixes()[0].range, Location{{0, 16}, {0, 16}});
 
     CHECK_EQ(parse("local is = function(s) return s end\nprint(is \"s\", is - 1)")->body.size, 2);
 

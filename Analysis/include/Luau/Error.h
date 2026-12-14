@@ -7,6 +7,7 @@
 #include "Luau/Location.h"
 #include "Luau/NotNull.h"
 #include "Luau/ParseOptions.h"
+#include "Luau/ParseResult.h"
 #include "Luau/Type.h"
 #include "Luau/TypeFunctionError.h"
 #include "Luau/TypeIds.h"
@@ -342,6 +343,8 @@ struct IncorrectGenericParameterCount
 struct SyntaxError
 {
     std::string message;
+    // Luwu: the edits the message's "Did you mean" suggests, for tools to offer as quick fixes
+    std::vector<ParseError::Fix> fixes;
 
     bool operator==(const SyntaxError& rhs) const;
 };

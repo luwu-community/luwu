@@ -653,6 +653,21 @@ void ParseError::setNote(const Location& noteLocation, std::string noteMessage)
     note = Note{noteLocation, std::move(noteMessage)};
 }
 
+bool ParseError::Fix::operator==(const Fix& rhs) const
+{
+    return title == rhs.title && range == rhs.range && replacement == rhs.replacement;
+}
+
+const std::vector<ParseError::Fix>& ParseError::getFixes() const
+{
+    return fixes;
+}
+
+void ParseError::addFix(Fix fix)
+{
+    fixes.push_back(std::move(fix));
+}
+
 // LUAU_NOINLINE is used to limit the stack cost of this function due to std::string object / exception plumbing
 LUAU_NOINLINE void ParseError::raise(const Location& location, const char* format, ...)
 {
@@ -3866,6 +3881,7 @@ bool Parser::reportPatternBindingName(const Name& binding)
     if (const char* tag = primitiveTagNamed(name))
     {
         bool vowel = strchr("aeiou", tag[0]) != nullptr;
+        std::string rewrite = format("%c is %s", tag[0], tag);
         report(
             binding.location,
             "Did you mean '%c is %s'? Prefix with '%c is' to check if this value is a%s %s and if so, bind it into a new variable "
@@ -3877,6 +3893,7 @@ bool Parser::reportPatternBindingName(const Name& binding)
             tag,
             tag[0]
         );
+        addFixToReported(binding.location, {format("Prefix with '%c is'", tag[0]), binding.location, rewrite});
         return true;
     }
 
@@ -3892,6 +3909,7 @@ bool Parser::reportPatternBindingName(const Name& binding)
     if (binding.name == "none")
     {
         report(binding.location, "Did you mean 'is none'? Prefix with 'is' to check if this value is none; 'none' can't name a variable");
+        addFixToReported(binding.location, {"Prefix with 'is'", Location(binding.location.begin, binding.location.begin), "is "});
         return true;
     }
 
@@ -3954,12 +3972,9 @@ void Parser::parseDestructureElements(DestructureTarget& target)
         {
             // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.(true)` means `.(is true)`
             std::string literal = patternLiteralText(lexer.current(), lexer.lookahead());
-            report(
-                lexer.current().location,
-                "Did you mean 'is %s'? Prefix with 'is' to check if this value is %s",
-                literal.c_str(),
-                literal.c_str()
-            );
+            Location literalLocation = lexer.current().location;
+            report(literalLocation, "Did you mean 'is %s'? Prefix with 'is' to check if this value is %s", literal.c_str(), literal.c_str());
+            addFixToReported(literalLocation, {"Prefix with 'is'", Location(literalLocation.begin, literalLocation.begin), "is "});
             skipDestructureField();
         }
         else
@@ -4026,6 +4041,10 @@ void Parser::parseDestructureElements(DestructureTarget& target)
                     name,
                     name
                 );
+
+            addFixToReported(written, {"Prefix with 'is'", Location(written.begin, written.begin), "is "});
+            if (!knownWrapper)
+                addFixToReported(written, {format("Remove '(...)' to bind '%s'", name), Location(className.location.end, written.end), ""});
         }
         else
         {
@@ -13290,6 +13309,8 @@ AstExpr* Parser::parsePatternWithoutValue()
         pattern.c_str(),
         keyword.name
     );
+    Location insertion(keyword.location.begin, keyword.location.begin);
+    addFixToReported(keyword.location, {"Add a left operand", insertion, "foo "});
     return parseMatchPatternExpr(missing, /* subject= */ nullptr, keyword.location, "");
 }
 
@@ -17488,6 +17509,14 @@ void Parser::report(const Location& location, const char* format, ...)
     va_start(args, format);
     report(location, format, args);
     va_end(args);
+}
+
+// Luwu: attaches `fix` to the error just reported at `location`. An error at the same location as the one before it isn't
+// reported (see report), and then the fix belongs to nothing.
+void Parser::addFixToReported(const Location& location, ParseError::Fix fix)
+{
+    if (!parseErrors.empty() && parseErrors.back().getLocation() == location)
+        parseErrors.back().addFix(std::move(fix));
 }
 
 void Parser::reportWithNote(const Location& location, const Location& noteLocation, const std::string& noteMessage, const char* format, ...)
