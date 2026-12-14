@@ -120,6 +120,32 @@ A builtin class can look like a primitive wherever user code asks what kind of v
 - `is` tags include builtin `typeof` names, so `x is bundle` and `x is vec` work in any module, even one that never imported `Vec`.
 - Equality, hashing and ordering come from the class, so a builtin class decides whether it compares by identity (`Vec`) or by value (bundles).
 
+Everywhere else, a builtin object looks like any other object to user code. `is` patterns destructure it, `class.of`, `class.member`,
+`class.members` and `class.fields` reflect over it, and a trait can describe it, all through the paths user classes already take:
+
+```luwu
+const .{ Vec } = collections
+
+const function describe(value: unknown): string
+    if value is Ok(inner) then
+        return `ok: {describe(inner)}`
+    elseif value is .(x, y) then
+        return `a pair of {x} and {y}`
+    elseif value is Vec then
+        return `a Vec of {#value}`
+    end
+    return tostring(value)
+end
+
+for _, member in class.members(Vec) do
+    print(member.name)
+end
+```
+
+A primitive gets none of this until each feature adds a case for it. `is` needs a pattern form for every primitive, reflection needs a branch that
+makes up members for it, and destructuring needs a rule for which parts it has. Every later feature that works on objects has to remember the
+primitive too, while a builtin class picks the feature up the day it lands for user classes.
+
 When a value really needs to fit in a TValue, symbols cover it. A symbol class with at most one const field stores that field in the TValue and
 never allocates, so `Some(x)` and `Ok(x)` keep their class, methods and `is` patterns while costing what a primitive costs: 100,000 `Ok` values
 allocate 0 KB as symbols against 3.9 MB as objects.
