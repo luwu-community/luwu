@@ -1571,6 +1571,9 @@ private:
     // The names of the values of `types` and the integer modes of `integer`, by address, found the first time a value
     // might be one
     std::unordered_map<const void*, std::string> typeNames;
+    // Luwu Symbols (rfcs/symbols.md): the names of the values of `types` that are symbols, which have no address, by
+    // declaration id
+    std::unordered_map<int, std::string> symbolTypeNames;
     bool typeNamesFound = false;
 
     void findTypeNames()
@@ -1588,13 +1591,16 @@ private:
             {
                 int type = lua_type(L, -1);
                 // `integer.suffixes` is a bundle, not a mode
-                bool typeValue = type == LUA_TLIGHTUSERDATA || (type == LUA_TOBJECT && !lua_isbundle(L, -1));
+                bool typeValue = type == LUA_TLIGHTUSERDATA || lua_issymbol(L, -1) || (type == LUA_TOBJECT && !lua_isbundle(L, -1));
                 // the globals are the script's to replace, so a key is written only when it reads back as a name
                 size_t length = 0;
                 const char* key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : nullptr;
                 bool named = typeValue && key && isLuwonName(std::string_view(key, length));
-                if (named)
-                    typeNames.emplace(lua_topointer(L, -1), std::string(library) + "." + std::string(key, length));
+                std::string name = named ? std::string(library) + "." + std::string(key, length) : std::string();
+                if (named && lua_issymbol(L, -1))
+                    symbolTypeNames.emplace(lua_symbolid(L, -1), std::move(name));
+                else if (named)
+                    typeNames.emplace(lua_topointer(L, -1), std::move(name));
                 lua_settop(L, table);
             }
             lua_pop(L, 1);
@@ -1622,26 +1628,32 @@ private:
             return written;
         }
 
-        if (type != LUA_TLIGHTUSERDATA && type != LUA_TOBJECT)
-            return std::nullopt;
-        if (!typeNamesFound)
-            findTypeNames();
-        auto found = typeNames.find(lua_topointer(L, idx));
-        if (found == typeNames.end())
+        std::string_view name = typeNameOf(idx);
+        if (name.empty())
             return std::nullopt;
         if (luwon)
         {
-            out += found->second;
+            out += name;
             return true;
         }
-        return writeString(found->second.data(), found->second.size());
+        return writeString(name.data(), name.size());
     }
 
     // The name of the type at `idx` in `types` or `integer`, like "integer.u8", or "" for any other value
     std::string_view typeNameOf(int idx)
     {
+        int type = lua_type(L, idx);
+        bool symbol = lua_issymbol(L, idx);
+        if (type != LUA_TLIGHTUSERDATA && type != LUA_TOBJECT && !symbol)
+            return std::string_view();
         if (!typeNamesFound)
             findTypeNames();
+
+        if (symbol)
+        {
+            auto found = symbolTypeNames.find(lua_symbolid(L, idx));
+            return found == symbolTypeNames.end() ? std::string_view() : std::string_view(found->second);
+        }
         auto found = typeNames.find(lua_topointer(L, idx));
         return found == typeNames.end() ? std::string_view() : std::string_view(found->second);
     }
