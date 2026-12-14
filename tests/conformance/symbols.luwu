@@ -331,4 +331,33 @@ const deep_keys = { [deep_a] = true }
 assert(deep_keys[deep_b])
 assert(not pcall(tostring, deep_a))
 
+-- a symbol class's value takes its own metamethods, like any class value's
+symbol Tally(count: number)
+    static function __len(Self)
+        return 3
+    end
+
+    static function __iter(Self)
+        local i = 0
+        return function()
+            i += 1
+            return if i <= 3 then Self(i) else nil
+        end
+    end
+
+    static function __add(Self, other)
+        return Self(other)
+    end
+end
+
+do
+    assert(#Tally == 3)
+    local total = 0
+    for tally in Tally do
+        total += tally.count
+    end
+    assert(total == 6)
+    assert(Tally + 5 == Tally(5))
+end
+
 return "OK"
