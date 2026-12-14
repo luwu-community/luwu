@@ -1,7 +1,8 @@
 # Nested Declarations
 
-> **Preliminary, written by an agent.** Claude (an AI agent) wrote this RFC from the design notes while implementing the
-> `nested-declarations` branch. The user hasn't reviewed it yet. Where it and the user's decisions disagree, the decisions win.
+> **WIP: agent-written draft.** While the Luwu community grows, `integration` temporarily accepts agent-written RFCs as specifications for
+> experimental features ([AI policy](https://luwu.org/development/ai-policy.html)). This RFC must be redesigned and rewritten primarily by humans
+> before it's accepted.
 
 Status: Implemented (Flagged)
 
