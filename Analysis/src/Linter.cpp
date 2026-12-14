@@ -38,6 +38,7 @@ LUAU_FASTFLAGVARIABLE(LuwuTableRemoveFootgunLint)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuStringExtensions)
+LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 // Defined by the VM, which introduces `none`; without it there is nothing to mix up with `nil`.
 LUAU_FASTFLAG(LuwuNonePrimitive)
@@ -2292,6 +2293,9 @@ private:
         if (FFlag::LuwuClasses && (name == "class" || name == "object"))
             return Kind_Primitive;
         if (FFlag::LuwuClasses && FFlag::LuwuTraits && name == "trait")
+            return Kind_Primitive;
+        // Luwu Symbols (rfcs/symbols.md): `type` and `typeof` answer "symbol" for a symbol
+        if (FFlag::LuwuClasses && FFlag::DebugLuwuSymbols && name == "symbol")
             return Kind_Primitive;
 
         // Luwu builtin classes: `typeof` names an object of one after what it is ("bundle", "vec"), as it does userdata
@@ -7923,8 +7927,7 @@ private:
 
                 std::optional<TypeId> fieldType = context->getType(calls.field);
                 const ExternType* object = fieldType ? get<ExternType>(follow(*fieldType)) : nullptr;
-                const char* kind = fieldType ? luwuNominalKind(*fieldType) : nullptr;
-                bool isObject = kind && std::string_view(kind) == "object";
+                bool isObject = fieldType && isMadeByClass(*fieldType);
                 bool isLocalClassObject = object && isObject && classes.count(object->name) > 0;
                 if (!isLocalClassObject)
                     continue;
@@ -10709,6 +10712,62 @@ private:
             std::string message = luaIntegerUseMessage(context->module->language, *name);
             emitWarning(*context, LintWarning::Code_LuaIntegerUse, node->location, "%s", message.c_str());
         }
+        return true;
+    }
+};
+
+// Luwu Symbols (rfcs/symbols.md): a class member indented under a bodyless symbol declared in the class body, which reads
+// as the symbol's own when only a symbol class (`symbol Name() ... end`) has a body
+class LintMisleadingIndentation : AstVisitor
+{
+public:
+    LUAU_NOINLINE static void process(LintContext& context)
+    {
+        LintMisleadingIndentation pass;
+        pass.context = &context;
+
+        context.root->visit(&pass);
+    }
+
+private:
+    LintContext* context;
+
+    bool visit(AstStatClass* node) override
+    {
+        // every member's start, in source order
+        std::vector<Position> starts;
+        for (const AstClassMember& member : node->members)
+        {
+            // a member starts at its access specifier, when it has one
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>())
+                starts.push_back(prop->qualifierLocation ? prop->qualifierLocation->begin : prop->nameLocation.begin);
+            else if (const AstClassMethod* method = member.get_if<AstClassMethod>())
+                starts.push_back(method->qualifierLocation ? method->qualifierLocation->begin : method->keywordLocation.begin);
+        }
+        for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
+            starts.push_back(nested.location().begin);
+
+        std::sort(starts.begin(), starts.end());
+
+        for (const AstClassNestedDeclaration& nested : node->nestedDeclarations)
+        {
+            const AstStatClass* symbol = nested.classDecl;
+            if (!symbol || symbol->symbolKind != AstSymbolKind::Bodyless)
+                continue;
+
+            auto next = std::upper_bound(starts.begin(), starts.end(), symbol->location.end);
+            bool indentedUnder = next != starts.end() && next->line > symbol->location.end.line &&
+                                 next->column > symbol->keywordLocation.begin.column;
+            if (indentedUnder)
+                emitWarning(
+                    *context,
+                    LintWarning::Code_MisleadingIndentation,
+                    symbol->name->location,
+                    "Did you mean to make '%s' a symbol class?",
+                    symbol->declaredName()
+                );
+        }
+
         return true;
     }
 };
@@ -13658,6 +13717,9 @@ std::vector<LintWarning> lint(
 
     if (context.warningEnabled(LintWarning::Code_StringOperations))
         LintStringOperations::process(context);
+
+    if (context.warningEnabled(LintWarning::Code_MisleadingIndentation))
+        LintMisleadingIndentation::process(context);
 
     if (context.warningEnabled(LintWarning::Code_LuaIntegerUse))
         LintLuaIntegerUse::process(context);
