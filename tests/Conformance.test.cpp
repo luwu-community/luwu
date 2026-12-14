@@ -5146,6 +5146,7 @@ TEST_CASE("Integers")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},

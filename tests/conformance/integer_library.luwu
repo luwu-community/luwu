@@ -259,6 +259,23 @@ class BoundedInteger(private inner: integer)
     end
 end
 
+-- a class or trait value converts itself with its own `__tointeger`
+class Seven
+    static function __tointeger(Self, mode: integer.Mode): integer
+        return 7int
+    end
+end
+
+trait Eight
+    own function __tointeger(trait, mode: integer.Mode): integer
+        return 8int
+    end
+end
+
+do
+    assert(integer.cast(Seven) == 7int and integer.u8(Eight) == 8u8)
+end
+
 do
     assert(integer.cast(BoundedInteger(50u8), integer.u64) == 50u64 and integer.u8(BoundedInteger(50u8)) == 50u8)
     assert(raisesvariant(function()
