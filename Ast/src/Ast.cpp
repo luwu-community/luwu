@@ -955,6 +955,59 @@ void AstExprTry::visit(AstVisitor* visitor)
         expr->visit(visitor);
 }
 
+AstExprOkStep::AstExprOkStep(const Location& location, AstExpr* expr)
+    : AstExpr(ClassIndex(), location)
+    , expr(expr)
+{
+}
+
+void AstExprOkStep::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+        expr->visit(visitor);
+}
+
+AstExprOkTest::AstExprOkTest(const Location& location, AstExpr* expr)
+    : AstExpr(ClassIndex(), location)
+    , expr(expr)
+{
+}
+
+void AstExprOkTest::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+        expr->visit(visitor);
+}
+
+AstExprOkChain::AstExprOkChain(const Location& location, AstExpr* expr)
+    : AstExpr(ClassIndex(), location)
+    , expr(expr)
+{
+}
+
+void AstExprOkChain::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+        expr->visit(visitor);
+}
+
+AstExprOkCoalesce::AstExprOkCoalesce(const Location& location, AstExpr* left, AstExpr* right, const Position& opPosition)
+    : AstExpr(ClassIndex(), location)
+    , left(left)
+    , right(right)
+    , opPosition(opPosition)
+{
+}
+
+void AstExprOkCoalesce::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+    {
+        left->visit(visitor);
+        right->visit(visitor);
+    }
+}
+
 AstExprInstantiate::AstExprInstantiate(const Location& location, AstExpr* expr, AstArray<AstTypeOrPack> types)
     : AstExpr(ClassIndex(), location)
     , expr(expr)
@@ -1349,6 +1402,24 @@ void AstStatPush::visit(AstVisitor* visitor)
 
         for (AstExpr* value : values)
             value->visit(visitor);
+    }
+}
+
+AstStatOkAssign::AstStatOkAssign(const Location& location, AstExpr* var, AstExpr* read, AstExpr* value, const Position& opPosition)
+    : AstStat(ClassIndex(), location)
+    , var(var)
+    , read(read)
+    , value(value)
+    , opPosition(opPosition)
+{
+}
+
+void AstStatOkAssign::visit(AstVisitor* visitor)
+{
+    if (visitor->visit(this))
+    {
+        var->visit(visitor);
+        value->visit(visitor);
     }
 }
 
