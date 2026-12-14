@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 194 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 195 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -36,7 +36,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (63)
+## Luwu's flags (64)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
