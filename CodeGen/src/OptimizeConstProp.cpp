@@ -2001,6 +2001,13 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (activeLoadValue != kInvalidInstIdx)
                 state.valueMap[state.versionedVmRegLoad(activeLoadCmd, source)] = activeLoadValue;
         }
+        else if (IrInst* target = function.asInstOp(OP_A(inst)))
+        {
+            // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a pop clears the table slot it read, like a
+            // STORE_TVALUE there
+            uint8_t tag = OP_B(inst).kind == IrOpKind::Constant ? function.tagOp(OP_B(inst)) : kUnknownTag;
+            state.invalidateTableStoreLocation(*target, IrOp{}, tag);
+        }
         break;
     case IrCmd::STORE_EXTRA:
         break;
@@ -3570,6 +3577,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         state.invalidateUserCall();
         break;
     case IrCmd::FALLBACK_SETTABLEKS:
+    case IrCmd::FALLBACK_PUSH:
+        state.invalidateUserCall();
+        break;
+    case IrCmd::FALLBACK_POP:
+        state.invalidate(OP_B(inst));
         state.invalidateUserCall();
         break;
     case IrCmd::FALLBACK_NAMECALL:
