@@ -125,7 +125,7 @@ l_noret luaZ_limiterror(lua_State* L, const TValue* o, const char* what)
 {
     bool smallest = ((const HeapInteger*)o->value.gc)->isNegative;
     const char* name = smallest ? "min" : "max";
-    luaG_runerror(L, "attempt to %s integer.dynamic.%s, which can only be compared: an int has no %s value", what, name, smallest ? "smallest" : "largest");
+    luaG_runerror(L, "attempt to %s integer.dynamic.%s: an int has no %s value", what, name, smallest ? "smallest" : "largest");
 }
 
 void luaZ_setint(TValue* res, int64_t value, IntegerMode mode)
@@ -416,12 +416,122 @@ void luaZ_pow(lua_State* L, StkId ra, const TValue* base, uint64_t exponent)
     L->top -= 2;
 }
 
+// Writes `integer.dynamic.max` to `ra` for a positive `sign` and `integer.dynamic.min` for a negative one
+static void setlimit(lua_State* L, StkId ra, int sign)
+{
+    setobj2s(L, ra, luaZ_limit(L, sign < 0));
+}
+
+// Raises an error about arithmetic on the limit `o` that gives NaN for `math.huge`, like `max - max` or `max * 0int`
+static l_noret limitnan(lua_State* L, const TValue* o)
+{
+    const char* name = luaZ_sign(o) < 0 ? "min" : "max";
+    luaG_runerror(L, "attempt to perform arithmetic on integer.dynamic.%s with no integer result (NaN for math.huge)", name);
+}
+
+// `base ^ exponent` when either is a limit. A negative exponent raises like it does for every integer.
+static void limitpow(lua_State* L, StkId ra, const TValue* base, const TValue* exponent)
+{
+    if (luaZ_sign(exponent) < 0)
+        luaG_runerror(L, "attempt to raise an integer to a negative power");
+
+    if (luaZ_islimit(base))
+    {
+        if (luaZ_sign(exponent) == 0)
+        {
+            luaZ_setint(ra, 1, IntegerMode_Dynamic);
+            return;
+        }
+
+        // `(-inf) ^ n` is negative for an odd `n`. `luaZ_count` keeps a bigint exponent's parity.
+        bool odd = !luaZ_islimit(exponent) && (luaZ_count(exponent) & 1) != 0;
+        setlimit(L, ra, luaZ_sign(base) < 0 && odd ? -1 : 1);
+        return;
+    }
+
+    // `0 ^ inf` is 0, and `1 ^ inf` and `(-1) ^ inf` are 1 in the base's mode
+    Integer b = unpack(base);
+    bool signedMode = !isUnsignedIntegerMode(b.mode);
+    bool unit = !b.heap && (b.value == 1 || (signedMode && b.value == -1));
+    if (!b.heap && (b.value == 0 || unit))
+    {
+        luaZ_setint(ra, unit ? 1 : 0, b.mode);
+        return;
+    }
+
+    // every other base grows past every int, and past every sized integer
+    if (b.mode != IntegerMode_Dynamic)
+        limitnan(L, exponent);
+    setlimit(L, ra, 1);
+}
+
+// `rb op rc` when either is a limit, with the result `math.huge` gives. A NaN result has no integer and raises.
+static void limitarith(lua_State* L, StkId ra, const TValue* rb, const TValue* rc, TMS op)
+{
+    if (op == TM_POW)
+    {
+        limitpow(L, ra, rb, rc);
+        return;
+    }
+
+    if (op == TM_UNM)
+    {
+        setlimit(L, ra, -luaZ_sign(rb));
+        return;
+    }
+
+    if (integermode(rb) != integermode(rc))
+        luaG_aritherror(L, rb, rc, op);
+
+    const TValue* limit = luaZ_islimit(rb) ? rb : rc;
+    bool bothLimits = luaZ_islimit(rb) && luaZ_islimit(rc);
+    int a = luaZ_sign(rb);
+    int b = luaZ_sign(rc);
+
+    switch (op)
+    {
+    case TM_ADD:
+    case TM_SUB:
+    {
+        int added = op == TM_SUB ? -b : b;
+        if (bothLimits && a != added)
+            limitnan(L, limit);
+        setlimit(L, ra, luaZ_islimit(rb) ? a : added);
+        return;
+    }
+    case TM_MUL:
+        if (a == 0 || b == 0)
+            limitnan(L, limit);
+        setlimit(L, ra, a * b);
+        return;
+    case TM_DIV:
+    case TM_IDIV:
+        if (b == 0)
+            luaG_runerror(L, "attempt to divide by zero");
+        if (bothLimits)
+            limitnan(L, limit);
+        if (luaZ_islimit(rc))
+            luaZ_setint(ra, 0, IntegerMode_Dynamic);
+        else
+            setlimit(L, ra, a * b);
+        return;
+    case TM_MOD:
+        if (b == 0)
+            luaG_runerror(L, "attempt to divide by zero");
+        limitnan(L, limit);
+    default:
+        LUAU_ASSERT(!"unexpected integer arithmetic");
+        luaG_aritherror(L, rb, rc, op);
+    }
+}
+
 void luaZ_arith(lua_State* L, StkId ra, const TValue* rb, const TValue* rc, TMS op)
 {
-    if (luaZ_islimit(rb))
-        luaZ_limiterror(L, rb, "perform arithmetic on");
-    if (op != TM_UNM && luaZ_islimit(rc))
-        luaZ_limiterror(L, rc, "perform arithmetic on");
+    if (luaZ_islimit(rb) || (op != TM_UNM && luaZ_islimit(rc)))
+    {
+        limitarith(L, ra, rb, rc, op);
+        return;
+    }
 
     // `^` works like integer.pow: the exponent can have any mode, and the result has the base's mode
     if (op == TM_POW)

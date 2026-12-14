@@ -149,16 +149,38 @@ do
         integer.cast(min, integer.u8)
     end, Error.Underflow))
 
-    -- they only compare: arithmetic and the library's other functions raise
+    -- arithmetic on them gives what math.huge gives
+    assert(id(max) + 1int == max and huge - id(max) == min and -id(min) == max and -id(max) == min)
+    assert(id(max) + id(max) == max and id(min) - id(max) == min and id(max) * -huge == min and min * min == max)
+    assert(id(max) / 3int == max and id(max) // -3int == min and -5int // id(max) == 0int and huge / id(min) == 0int)
+    assert(id(max) ^ 0int == 1int and id(min) ^ 3int == min and id(min) ^ 2u8 == max and id(max) ^ huge == max)
+    assert(2int ^ id(max) == max and 1int ^ id(max) == 1int and (-1i8) ^ id(max) == 1i8 and 0u8 ^ id(max) == 0u8)
+    assert(huge < id(max) - huge and not (id(max) + 1int < max))
+
+    -- NaN for math.huge has no integer, and a limit only mixes with an int
+    for _, nan in {
+        function() return id(max) - id(max) end,
+        function() return id(min) + id(max) end,
+        function() return id(max) * 0int end,
+        function() return id(max) / id(min) end,
+        function() return id(max) % 3int end,
+        function() return 5int % id(max) end,
+        function() return 2u8 ^ id(max) end,
+    } do
+        local ok, message = pcall(nan)
+        assert(not ok and string.find(message, "no integer result", 1, true))
+    end
     assert(not pcall(function()
-        return id(max) + 1int
+        return id(max) + 1u8
     end))
     assert(not pcall(function()
-        return -id(min)
+        return id(max) // 0int
     end))
     assert(not pcall(function()
-        return 2int ^ id(max)
+        return 2int ^ id(min)
     end))
+
+    -- the library's functions that only make sense for a finite integer raise
     assert(raisesvariant(function()
         integer.band(max, 1int)
     end, Error.InvalidArgument))
