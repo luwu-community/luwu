@@ -1229,7 +1229,9 @@ static std::string notIterableMessage(TypeId iteratorTy, const char* kind)
     if (std::string_view(kind) == "object")
         return "Cannot iterate over " + describeLuwuNominalValue(iteratorTy) + ": its class doesn't define '__iter'";
 
-    return "Cannot iterate over " + describeLuwuNominalValue(iteratorTy) + " itself; only objects can be iterated, when their class defines '__iter'";
+    // Luwu Traits (rfcs/classes/traits.md): a class or trait value iterates with its own `__iter`
+    const char* placement = std::string_view(kind) == "trait" ? "an own" : "a static";
+    return "Cannot iterate over " + describeLuwuNominalValue(iteratorTy) + " itself: it doesn't define " + placement + " '__iter'";
 }
 
 void TypeChecker2::visit(AstStatForIn* forInStatement)

@@ -939,7 +939,8 @@ const Instruction* executeFORGPREP(lua_State* L, const Instruction* pc, StkId ba
         // Luwu Classes (rfcs/classes): an object's __iter lives on its class's instance metatable. Native code
         // runs every generic for loop's prep through here, so this has to match VM_CASE(LOP_FORGPREP) in
         // lvmexecute.cpp.
-        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && ttisobject(ra)))
+        // Luwu Traits (rfcs/classes/traits.md): so is a class or trait value's, in the value's metatable
+        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
         {
             fn = luaT_gettmbyobj(L, ra, TM_ITER);
             // if the metamethod is not present, error.
