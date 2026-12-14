@@ -2522,13 +2522,28 @@ void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name)
     api_incr_top(L);
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the class of the class or object at `idx`, or NULL
+// Luwu Native Classes (rfcs/native-classes.md): a builtin class's layout is the VM's (unboxed elements, an element-mode
+// slot, length fields), so a slot write from C would corrupt its objects
+static void checknotbuiltin(lua_State* L, const LuauClass* classdef)
+{
+    if (classdef->isbuiltin)
+        luaG_runerror(L, "'%s' is a builtin class: its fields aren't accessible by slot from C", getstr(classdef->name));
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the class of the class or object at `idx`, or NULL. Raises for a builtin
+// class.
 static const LuauClass* fieldsclass(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
+    const LuauClass* classdef = NULL;
     if (ttisobject(o))
-        return objectvalue(o)->lclass;
-    return ttisclass(o) ? classvalue(o) : NULL;
+        classdef = objectvalue(o)->lclass;
+    else if (ttisclass(o))
+        classdef = classvalue(o);
+
+    if (classdef)
+        checknotbuiltin(L, classdef);
+    return classdef;
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): the member of the object at `idx` in field slot `slot`, raising for any
@@ -2540,9 +2555,8 @@ static TValue* objectfieldslot(lua_State* L, int idx, int slot)
         luaG_runerror(L, "expected an object, got %s", luaT_objtypename(L, o));
 
     LuauObject* object = objectvalue(o);
-    // a builtin container's first member points at its storage, which no field reaches
-    bool storage = (object->storagekind & LUAR_STORAGE_CONTAINER) && slot - 1 == LUAR_STORAGE_MEMBER;
-    if (slot < 1 || uint32_t(slot) > object->lclass->numberofinstancemembers || storage)
+    checknotbuiltin(L, object->lclass);
+    if (slot < 1 || uint32_t(slot) > object->lclass->numberofinstancemembers)
         luaG_runerror(L, "class '%s' has no field slot %d", getstr(object->lclass->name), slot);
 
     return &luaR_members(object)[slot - 1];

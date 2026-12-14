@@ -6954,6 +6954,25 @@ static int readFirstFieldSlot(lua_State* L)
     return 1;
 }
 
+static int writeFirstFieldSlot(lua_State* L)
+{
+    lua_pushnumber(L, 1);
+    lua_setfieldslot(L, 1, 1);
+    return 0;
+}
+
+static int countFieldSlots(lua_State* L)
+{
+    lua_pushnumber(L, lua_getfieldcount(L, 1));
+    return 1;
+}
+
+static int readFirstFieldInfo(lua_State* L)
+{
+    lua_pushnumber(L, lua_getfieldinfo(L, 1, 1));
+    return 1;
+}
+
 // Luwu Native Classes (rfcs/native-classes.md): lua_newclass raises for a method value that isn't a function
 static int newClassWithNumberMethod(lua_State* L)
 {
@@ -7044,6 +7063,7 @@ TEST_CASE("ClassFieldSlotsFromC")
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBundles, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
@@ -7109,10 +7129,34 @@ TEST_CASE("ClassFieldSlotsFromC")
     CHECK(!lua_isopaque(L, point));
     CHECK(lua_isopaque(L, sealed));
 
-    // a container's storage isn't a field
-    lua_pushcfunction(L, readFirstFieldSlot, "readFirstFieldSlot");
-    lua_pushvalue(L, vec);
-    CHECK(lua_pcall(L, 1, 1, 0) != LUA_OK);
+    // a builtin class's layout is the VM's, so no slot of a Vec or a bundle is reachable from C
+    lua_pushnumber(L, 1);
+    lua_pushnumber(L, 2);
+    lua_packbundle(L, 2);
+    int bundle = lua_gettop(L);
+    const lua_CFunction refused[] = {readFirstFieldSlot, writeFirstFieldSlot, countFieldSlots, readFirstFieldInfo};
+    for (int builtin : {vec, bundle})
+    {
+        for (lua_CFunction fn : refused)
+        {
+            lua_pushcfunction(L, fn, "slotAccess");
+            lua_pushvalue(L, builtin);
+            REQUIRE(lua_pcall(L, 1, 1, 0) != LUA_OK);
+            CHECK(strstr(lua_tostring(L, -1), "is a builtin class: its fields aren't accessible by slot from C") != nullptr);
+            lua_pop(L, 1);
+        }
+    }
+
+    // a native class's fields are reachable by slot
+    const lua_ClassMember members[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+    lua_newclass(L, "@test/slots", "Native", members, 1, 0);
+    lua_newobject(L, -1);
+    int native = lua_gettop(L);
+    REQUIRE(lua_getfieldcount(L, native) == 1);
+    lua_pushnumber(L, 7);
+    lua_setfieldslot(L, native, 1);
+    CHECK(lua_getfieldslot(L, native, 1) == LUA_TNUMBER);
+    CHECK(lua_tonumber(L, -1) == 7);
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): the table of registered ids is made by the first lua_newclass, which can run
