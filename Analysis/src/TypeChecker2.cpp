@@ -1468,6 +1468,61 @@ static TypeError tooManyLoopVariablesError(AstStatForIn* forIn, size_t produced,
     return TypeError{extraVars, GenericError{message}};
 }
 
+// Luwu: the element type of an array-like table `{T}`, which iteration gives after each index
+static std::optional<TypeId> arrayElementType(TypeId ty)
+{
+    const TableType* ttv = get<TableType>(follow(ty));
+    if (!ttv || !ttv->indexer || !isNumber(follow(ttv->indexer->indexType)))
+        return std::nullopt;
+    return follow(ttv->indexer->indexResultType);
+}
+
+// Luwu: the name a value of `ty` is usually given, from its type's name: `animal` for an `Animal`
+static std::optional<std::string> elementTypeName(TypeId ty)
+{
+    if (const TableType* ttv = get<TableType>(ty))
+        return ttv->name ? ttv->name : ttv->syntheticName;
+    if (const ExternType* etv = get<ExternType>(ty))
+        return etv->name;
+    return std::nullopt;
+}
+
+// Luwu: whether `name` reads as one element of a collection called `collection` (the last part of `zoo.animals`):
+// `animal` for `animals`, `box` for `boxes`, `entry` for `entries`
+static bool namedLikeElementOf(const std::string& name, std::string collection)
+{
+    size_t dot = collection.find_last_of(".:");
+    if (dot != std::string::npos)
+        collection = collection.substr(dot + 1);
+
+    std::string lower = lowercase(name);
+    std::string plural = lowercase(collection);
+    if (plural == lower + "s" || plural == lower + "es")
+        return true;
+    return endsWith(lower, "y") && plural == lower.substr(0, lower.size() - 1) + "ies";
+}
+
+// Luwu: `for animal in animals` binds each index, not each animal: a habit from languages whose for-each gives
+// values. Without this, the mistake shows up as unrelated errors wherever the index is used as an element.
+static std::optional<TypeError> forgottenIndexError(AstStatForIn* forIn, AstExpr* collection, TypeId element)
+{
+    AstLocal* var = forIn->vars.data[0];
+    std::string name(var->name.value);
+    if (isNumber(element) || namedLikeIndex(name))
+        return std::nullopt;
+
+    std::optional<std::string> collectionName = bindingName(collection);
+    std::optional<std::string> typeName = elementTypeName(element);
+    bool namedLikeElement = (collectionName && namedLikeElementOf(name, *collectionName)) || (typeName && lowercase(name) == lowercase(*typeName));
+    std::optional<std::string> quote = quotedIteratees(forIn->values);
+    if (!namedLikeElement || !quote)
+        return std::nullopt;
+
+    std::string message = "Did you mean 'for _, " + name + " in " + *quote + "'? Iterating over '" + *quote + "' produces each index before its value, so '" +
+                          name + "' is a number";
+    return TypeError{var->location, GenericError{message}};
+}
+
 void TypeChecker2::visit(AstStatForIn* forInStatement)
 {
     for (AstLocal* local : forInStatement->vars)
@@ -1478,6 +1533,25 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
 
     for (AstExpr* expr : forInStatement->values)
         visit(expr, ValueContext::RValue);
+
+    // Luwu: one variable over an array or `ipairs`/`pairs` of one, named like its elements
+    if (forInStatement->vars.size == 1 && forInStatement->values.size == 1)
+    {
+        AstExpr* collection = forInStatement->values.data[0];
+        AstExprCall* call = collection->as<AstExprCall>();
+        AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
+        if (callee && (callee->name == "ipairs" || callee->name == "pairs") && call->args.size == 1)
+            collection = call->args.data[0];
+
+        if (std::optional<TypeId> element = arrayElementType(lookupType(collection)))
+        {
+            if (std::optional<TypeError> error = forgottenIndexError(forInStatement, collection, *element))
+            {
+                reportError(*error);
+                forgottenIndexLocals.insert(forInStatement->vars.data[0]);
+            }
+        }
+    }
 
     visit(forInStatement->body);
 
@@ -1497,6 +1571,7 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
     }
 
     AstExpr* firstValue = forInStatement->values.data[0];
+
 
     // we need to build up a typepack for the iterators/values portion of the for-in statement.
     std::vector<TypeId> valueTypes;
@@ -3310,6 +3385,10 @@ void TypeChecker2::visitExprName(
 
 void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
 {
+    // Luwu: `animal.name` after `for animal in animals` already has the loop's error
+    if (AstExprLocal* local = indexName->expr->as<AstExprLocal>(); local && forgottenIndexLocals.contains(local->local))
+        return;
+
     // If we're indexing like _.foo - foo could either be a prop or a string.
     visitExprName(indexName->expr, indexName->location, indexName->index.value, context, builtinTypes->stringType, indexName->op);
 }

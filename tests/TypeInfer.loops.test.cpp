@@ -1867,6 +1867,77 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_through_iter_metame
     CHECK(contains(message, "only produces one value"));
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_forgotten_index_suggests_a_placeholder")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        type Animal = { name: string }
+        local function speak(animals: { Animal })
+            for animal in animals do
+                print(animal.name)
+            end
+        end
+    )");
+
+    // the loop's error replaces the field errors the index would get as an element
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "Did you mean 'for _, animal in animals'?"));
+    CHECK(contains(message, "'animal' is a number"));
+    CHECK_EQ(result.errors[0].location, Location{{3, 16}, {3, 22}});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_forgotten_index_through_ipairs_a_field_or_the_type_name")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        type Animal = { name: string }
+        type Zoo = { entries: { Animal }, boxes: { Animal } }
+        local function speak(zoo: Zoo, herd: { Animal })
+            for entry in zoo.entries do
+                print(entry.name)
+            end
+            for box in zoo.boxes do
+                print(box.name)
+            end
+            for animal in herd do
+                print(animal.name)
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(3, result);
+    CHECK(contains(toString(result.errors[0]), "Did you mean 'for _, entry in zoo.entries'?"));
+    CHECK(contains(toString(result.errors[1]), "Did you mean 'for _, box in zoo.boxes'?"));
+    CHECK(contains(toString(result.errors[2]), "Did you mean 'for _, animal in herd'?"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_index_only_loops_are_fine")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        type Animal = { name: string }
+        local function speak(animals: { Animal }, pets: { Animal }, ids: { number })
+            for i in animals do
+                print(animals[i].name)
+            end
+            for slot in pets do
+                print(pets[slot].name)
+            end
+            for id in ids do
+                print(id)
+            end
+        end
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_from_unquotable_iteratee")
 {
     if (FFlag::DebugLuauForceOldSolver)
