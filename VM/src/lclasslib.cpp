@@ -312,15 +312,11 @@ static const luaR_NativeMember kClassMemberMembers[] = {
     {"__tostring", classmember_tostring, 0, nullptr},
 };
 
-// The position of the member at `offset` of `cls` among its primary constructor's parameters, from 1, or 0 when it isn't
-// one of them
+// The position of the member at `offset` of `cls`, from 1, or 0 when it has none. Luwu Positional Fields
+// (rfcs/classes/positional-fields-pattern-matching-destructuring.md): its placement says which values read it.
 static int positionof(const LuauClass* cls, uint32_t offset)
 {
-    for (int i = 0; i < cls->numberofpositional; i++)
-        if (cls->positionalmembers[i] == offset)
-            return i + 1;
-
-    return 0;
+    return cls->memberpositions ? cls->memberpositions[offset] : 0;
 }
 
 // The number of positions class reflection lists for `cls`, read through `object` when it's set, or -1 when `cls` isn't
@@ -616,8 +612,12 @@ static void pushfieldlist(lua_State* L, LuauClass* cls, const LuauObject* object
         lua_rawseti(L, list, ++count);
     };
 
+    // the object fields with positions first, in order; a `shared` one isn't in each object, and a trait's gaps are empty
     for (int i = 0; i < cls->numberofpositional; i++)
-        add(cls->positionalmembers[i]);
+    {
+        if (cls->positionalmembers[i] < cls->numberofinstancemembers)
+            add(cls->positionalmembers[i]);
+    }
 
     for (uint32_t offset = 0; offset < cls->numberofinstancemembers; offset++)
     {
