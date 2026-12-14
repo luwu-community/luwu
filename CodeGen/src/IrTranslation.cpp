@@ -2956,8 +2956,8 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     int callpc = pcpos + getOpLength(LuauOpcode(LOP_NAMECALL));
     Instruction call = pc[getOpLength(LuauOpcode(LOP_NAMECALL))];
     StorageMethodInfo storageMethod;
-    // A FASTCALL's fallback needs the CALL it translates
     bool invokesFastMethod = false;
+    // A FASTCALL's fallback needs the CALL it translates
     if (objectSpeculation && !build.activeFastcallFallback)
     {
         CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
