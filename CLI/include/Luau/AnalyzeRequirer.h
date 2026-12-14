@@ -9,7 +9,7 @@ struct FileNavigationContext : Luau::Require::NavigationContext
     using NavigateResult = Luau::Require::NavigationContext::NavigateResult;
     using ConfigStatus = Luau::Require::NavigationContext::ConfigStatus;
 
-    FileNavigationContext(std::string requirerPath);
+    FileNavigationContext(std::string requirerPath, const VfsFiles& files = VfsFiles::disk());
 
     // Navigation interface
     NavigateResult resetToRequirer() override;
@@ -29,5 +29,6 @@ struct FileNavigationContext : Luau::Require::NavigationContext
 
 private:
     std::string requirerPath;
+    const VfsFiles& files;
     VfsNavigator vfs;
 };
