@@ -411,6 +411,31 @@ void translateInstJumpxEqNil(IrBuilder& build, const Instruction* pc, int pcpos)
         build.beginBlock(next);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): INITTRAITS. The fallback puts the trait initializer runner in A, or nil when the
+// object's class has no trait initializers, and the jump skips the CALL in that case.
+void translateInstInitTraits(IrBuilder& build, const Instruction* pc, int pcpos)
+{
+    int ra = LUAU_INSN_A(*pc);
+
+    // the CALL after it runs each initializer from the frame it names (see LOP_INITTRAITS)
+    Instruction call = pc[1];
+    CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALL);
+    int frame = LUAU_INSN_A(call);
+    int nargs = LUAU_INSN_B(call) - 2;
+
+    IrOp target = build.blockAtInst(pcpos + 1 + LUAU_INSN_D(*pc));
+    IrOp next = build.blockAtInst(pcpos + 1);
+
+    build.inst(IrCmd::FALLBACK_INITTRAITS, build.constUint(pcpos), build.vmReg(ra), build.vmReg(frame), build.constInt(nargs));
+
+    IrOp tag = build.inst(IrCmd::LOAD_TAG, build.vmReg(frame));
+    build.inst(IrCmd::JUMP_EQ_TAG, tag, build.constTag(LUA_TNIL), target, next);
+
+    // Fallthrough in original bytecode is implicit, so we start next internal block here
+    if (build.isInternalBlock(next))
+        build.beginBlock(next);
+}
+
 void translateInstJumpxEqNilShortcut(IrBuilder& build, const Instruction* pc, int pcpos)
 {
     int rr = LUAU_INSN_A(pc[2]);
@@ -1934,9 +1959,11 @@ void translateInstGetObjectMember(IrBuilder& build, const Instruction* pc, int p
 // constructed with every field) is lowered natively: allocate uninitialized, then copy each argument
 // register into its member. The copies are ordinary IR stores, so const prop can forward a value that is
 // still unboxed (the `self.x + o.x` computed just before) straight into the member.
+// Luwu Traits (rfcs/classes/traits.md): the ALLOC form is lowered natively too, as an allocation that copies the
+// constant defaults; the instructions after it initialize the rest.
 // In valid bytecode, B holds a class with the shape the compiler picked (VM_CASE(LOP_NEWOBJECT) asserts
 // this), so only the runtime conditions need a guard. Every other case -- the INIT form, the table form,
-// a class with constant defaults, a private constructor used from outside its class -- runs
+// a FIELDS class with constant defaults, a private constructor used from outside its class -- runs
 // executeNEWOBJECT as a fallback.
 // Nothing can collect between the allocation and the last store, and a freshly allocated object is white,
 // so no barrier is needed.
@@ -1952,7 +1979,9 @@ void translateInstNewObject(IrBuilder& build, const Instruction* pc, int pcpos)
         build.inst(IrCmd::FALLBACK_NEWOBJECT, build.constUint(pcpos), build.vmReg(ra), build.vmReg(rb), build.constInt(form), build.constInt(int(aux)));
     };
 
-    if (form != LBC_NEWOBJECT_FIELDS)
+    bool allocForm = form == LBC_NEWOBJECT_ALLOC;
+
+    if (form != LBC_NEWOBJECT_FIELDS && !allocForm)
     {
         emitFallback();
         return;
@@ -1962,10 +1991,13 @@ void translateInstNewObject(IrBuilder& build, const Instruction* pc, int pcpos)
     IrOp next = build.blockAtInst(pcpos + getOpLength(LuauOpcode(LOP_NEWOBJECT)));
 
     IrOp classPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
-    build.inst(IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE, classPtr, fallback);
+    build.inst(allocForm ? IrCmd::CHECK_CLASS_ALLOCATABLE : IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE, classPtr, fallback);
 
     build.inst(IrCmd::SET_SAVEDPC, build.constUint(pcpos + getOpLength(LuauOpcode(LOP_NEWOBJECT))));
-    IrOp object = build.inst(IrCmd::NEW_OBJECT, classPtr);
+
+    // Luwu Traits (rfcs/classes/traits.md): ALLOC only allocates, with the constant defaults, and leaves the rest to the
+    // instructions after it (see LBC_NEWOBJECT_ALLOC)
+    IrOp object = build.inst(allocForm ? IrCmd::NEW_OBJECT_DEFAULTS : IrCmd::NEW_OBJECT, classPtr);
 
     for (uint32_t idx = 0; idx < aux; idx++)
     {
@@ -1984,7 +2016,8 @@ void translateInstNewObject(IrBuilder& build, const Instruction* pc, int pcpos)
     build.inst(IrCmd::JUMP, next);
 }
 
-// The write counterpart; never emitted for a `const` member, so there is no authorization here either.
+// The write counterpart. It writes a `const` member only to initialize an object the code just allocated (see
+// LOP_SETOBJECTMEMBER), so there is no authorization here either.
 void translateInstSetObjectMember(IrBuilder& build, const Instruction* pc, int pcpos)
 {
     int ra = LUAU_INSN_A(*pc);
@@ -2478,12 +2511,15 @@ void translateInstCheckSelfClass(IrBuilder& build, const Instruction* pc, int pc
     // the success path as straight-line code with no basic blocks at all.
     IrOp fail = build.vmExit(pcpos);
 
+    // Luwu Traits (rfcs/classes/traits.md): a class method's `Self` is the class itself
+    bool classMethod = LUAU_INSN_C(*pc) == LBC_SELFCLASS_CLASSMETHOD;
+
     // note the LOAD_TAG: CHECK_TAG's operand has to be an SSA value, not a raw VmReg. Liveness
     // (visitVmRegDefsUses) has no case for CHECK_TAG, so a register operand reaches its default
     // branch and trips CODEGEN_ASSERT(op.kind != IrOpKind::VmReg); the register use is meant to be
     // recorded by the LOAD_TAG feeding it. This is exactly what IrBuilder::loadAndCheckTag does.
     IrOp selfTag = build.inst(IrCmd::LOAD_TAG, build.vmReg(selfReg));
-    build.inst(IrCmd::CHECK_TAG, selfTag, build.constTag(LUA_TOBJECT), fail);
+    build.inst(IrCmd::CHECK_TAG, selfTag, build.constTag(classMethod ? LUA_TCLASS : LUA_TOBJECT), fail);
 
     IrOp selfPtr = build.inst(IrCmd::LOAD_POINTER, build.vmReg(selfReg));
 
@@ -2492,6 +2528,20 @@ void translateInstCheckSelfClass(IrBuilder& build, const Instruction* pc, int pc
     // passes a register.
     IrOp classPtr = classReg == LBC_SELFCLASS_OWNER ? build.inst(IrCmd::LOAD_OWNER_CLASS)
                                                     : build.inst(IrCmd::LOAD_POINTER, build.vmReg(classReg));
+
+    // the comparison branches, so a mismatch goes through a block that leaves for the interpreter
+    if (classMethod)
+    {
+        IrOp next = build.block(IrBlockKind::Internal);
+        IrOp mismatch = build.fallbackBlock(pcpos);
+        build.inst(IrCmd::JUMP_EQ_POINTER, selfPtr, classPtr, next, mismatch);
+
+        build.beginBlock(mismatch);
+        build.inst(IrCmd::JUMP, fail);
+
+        build.beginBlock(next);
+        return;
+    }
 
     build.inst(IrCmd::CHECK_OBJECT_CLASS, selfPtr, classPtr, fail);
 }
