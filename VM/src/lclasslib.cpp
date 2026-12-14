@@ -804,11 +804,12 @@ int luaopen_class(lua_State* L)
 {
     luaL_register(L, LUA_CLASSLIBNAME, classlib);
 
-    // Luwu class reflection (rfcs/classes): a class.Member's modifiers are a bundle and its value an option
+    // Luwu class reflection (rfcs/classes): a class.Member's modifiers are a bundle and its value an option. The class
+    // is named ClassMember and exposed as class.Member, so the library's name doesn't stutter.
     if (FFlag::DebugLuwuBundles && FFlag::DebugLuwuTryExpressions && FFlag::LuwuNonePrimitive)
     {
         LuauClass* classmember =
-            luaR_newnativeclass(L, "class.Member", kClassMemberMembers, int(sizeof(kClassMemberMembers) / sizeof(kClassMemberMembers[0])), classmember_init);
+            luaR_newnativeclass(L, "ClassMember", kClassMemberMembers, int(sizeof(kClassMemberMembers) / sizeof(kClassMemberMembers[0])), classmember_init);
         classmember->memberflags[classmember->initoffset] |= LBC_CLASSMEMBER_PRIVATE;
         classmember->hasprivatemembers = true;
         L->global->builtinclasses[LUWU_BUILTIN_CLASSMEMBER] = classmember;
