@@ -904,10 +904,11 @@ TEST_CASE_FIXTURE(TypesLibraryFixture, "types_definitions_and_configs_register_t
 TEST_CASE_FIXTURE(TypesLibraryFixture, "debug_fflags_lists_the_fast_flags")
 {
     CHECK(run(R"(
-        local all = debug.fflags()
+        local all = debug.fflags("all")
         local enabled = debug.fflags("enabled")
         local disabled = debug.fflags("disabled")
         assert(#all == #enabled + #disabled)
+        assert(#debug.fflags() == #enabled)
         assert(table.find(enabled, "DebugLuwuRuntimeAnalysis"))
         for i = 2, #all do
             assert(all[i - 1] < all[i])

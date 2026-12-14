@@ -482,7 +482,7 @@ export type Registration = Module | Config | Definitions
 export type AnalyzeOptions = {
     --- The longest one module's check may take, in seconds
     moduletimelimit: number?,
-    --- Fast flags to check with, by name (`debug.fflags()` lists them). They're set only while the analysis runs.
+    --- Fast flags to check with, by name (`debug.fflags("all")` lists them). They're set only while the analysis runs.
     fflags: { [string]: boolean }?,
     --- The preset whose flags the analysis turns on, `"recommended"` when left out. Flags the runtime has on stay on.
     fflagpreset: ("fixes" | "recommended" | "new" | "workinprogress")?,
