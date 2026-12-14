@@ -24,11 +24,7 @@ LUAU_FASTFLAGVARIABLE(LuauDirectFieldGet)
 LUAU_FLAGVERSION(LuauDirectFieldGet, 3)
 
 LUAU_FASTFLAGVARIABLE(LuauCIProto)
-LUAU_FASTFLAGVARIABLE(LuauCallFeedback)
-LUAU_FASTFLAGVARIABLE(LuauYieldIter2)
 LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
-LUAU_FASTFLAGVARIABLE(LuauBackedgeHeapCheck)
-LUAU_FLAGVERSION(LuauBackedgeHeapCheck, 2)
 
 // Disable c99-designator to avoid the warning in computed goto dispatch table
 #ifdef __clang__
@@ -675,7 +671,7 @@ reentry:
                         if (LUAU_LIKELY(slot < inst->lclass->numberofallmembers && tsvalue(kv) == inst->lclass->offsettomember[slot]))
                         {
                             if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers))
-                                luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot);
+                                luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot, pc);
                             setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
                             VM_NEXT();
                         }
@@ -684,9 +680,12 @@ reentry:
                         {
                             const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
                             if (ttisnil(offset))
+                            {
+                                VM_PROTECT_PC();
                                 luaG_missingmembererror(L, rb, kv);
+                            }
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
-                            luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
+                            luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum, pc);
                             setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
                             VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
                             VM_NEXT();
@@ -703,7 +702,7 @@ reentry:
                             ))
                         {
                             if (LUAU_UNLIKELY(lco->hasprivatemembers))
-                                luaR_checkprivateaccessfast(L, kv, lco, cl, slot);
+                                luaR_checkprivateaccessfast(L, kv, lco, cl, slot, pc);
                             setobj2s(L, ra, &lco->staticmembers[slot - lco->numberofinstancemembers]);
                             VM_NEXT();
                         }
@@ -712,12 +711,18 @@ reentry:
                         {
                             const TValue* offset = luaH_getstr(lco->memberstooffset, tsvalue(kv));
                             if (ttisnil(offset))
+                            {
+                                VM_PROTECT_PC();
                                 luaG_missingmembererror(L, rb, kv);
+                            }
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
                             // accessing an instance member (field) through the class object itself is an error
                             if (offsetnum < lco->numberofinstancemembers)
+                            {
+                                VM_PROTECT_PC();
                                 luaG_instancefieldonclasserror(L, rb, kv);
-                            luaR_checkprivateaccessfast(L, kv, lco, cl, offsetnum);
+                            }
+                            luaR_checkprivateaccessfast(L, kv, lco, cl, offsetnum, pc);
                             setobj2s(L, ra, &lco->staticmembers[offsetnum - lco->numberofinstancemembers]);
                             VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
                             VM_NEXT();
@@ -811,9 +816,9 @@ reentry:
                             if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers))
                             {
                                 if (inst->lclass->hasprivatemembers)
-                                    luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot);
+                                    luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot, pc);
                                 if (inst->lclass->hasconstmembers)
-                                    luaR_checkconstassignfast(L, kv, inst, cl, slot);
+                                    luaR_checkconstassignfast(L, kv, inst, cl, slot, pc);
                             }
                             setobj2class(L, &inst->members[slot], ra);
                             luaC_barrier(L, inst, ra);
@@ -824,16 +829,22 @@ reentry:
                         {
                             const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
                             if (ttisnil(offset))
+                            {
+                                VM_PROTECT_PC();
                                 luaG_missingmembererror(L, rb, kv);
+                            }
                             const uint32_t offsetnum = uint32_t(nvalue(offset));
                             if (offsetnum >= inst->lclass->numberofinstancemembers)
+                            {
+                                VM_PROTECT_PC();
                                 luaG_indexerror(L, rb, kv);
+                            }
                             if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers || inst->lclass->hasconstmembers))
                             {
                                 if (inst->lclass->hasprivatemembers)
-                                    luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
+                                    luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum, pc);
                                 if (inst->lclass->hasconstmembers)
-                                    luaR_checkconstassignfast(L, kv, inst, cl, offsetnum);
+                                    luaR_checkconstassignfast(L, kv, inst, cl, offsetnum, pc);
                             }
                             setobj2class(L, &inst->members[offsetnum], ra);
                             luaC_barrier(L, inst, ra);
@@ -1083,7 +1094,7 @@ reentry:
                     if (slot < inst->lclass->numberofallmembers && tsvalue(kv) == inst->lclass->offsettomember[slot])
                     {
                         if (LUAU_UNLIKELY(inst->lclass->hasprivatemembers))
-                            luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot);
+                            luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, slot, pc);
                         // note: order of copies allows rb to alias ra+1 or ra
                         setobj2s(L, ra + 1, rb);
                         setobj2s(L, ra, luaR_lookupmemberatoffset(inst, slot));
@@ -1093,9 +1104,12 @@ reentry:
                     {
                         const TValue* offset = luaH_getstr(inst->lclass->memberstooffset, tsvalue(kv));
                         if (ttisnil(offset))
+                        {
+                            VM_PROTECT_PC();
                             luaG_missingmembererror(L, rb, kv);
+                        }
                         const uint32_t offsetnum = uint32_t(nvalue(offset));
-                        luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum);
+                        luaR_checkprivateaccessfast(L, kv, inst->lclass, cl, offsetnum, pc);
                         setobj2s(L, ra + 1, rb);
                         setobj2s(L, ra, luaR_lookupmemberatoffset(inst, offsetnum));
                         VM_PATCH_MEMBER_SLOT(pc - 2, offsetnum);
@@ -1154,15 +1168,7 @@ reentry:
                     }
                 }
 
-                if (LUAU_UNLIKELY(FFlag::LuauCallFeedback))
-                {
-                    VM_NEXT();
-                }
-                else
-                {
-                    // intentional fallthrough to CALL
-                    LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL);
-                }
+                VM_NEXT();
             }
 
             VM_CASE(LOP_CALL)
@@ -2662,8 +2668,7 @@ reentry:
             VM_CASE(LOP_FORNLOOP)
             {
                 VM_INTERRUPT();
-                if (FFlag::LuauBackedgeHeapCheck)
-                    VM_CHECK_GC(L);
+                VM_CHECK_GC(L);
                 VM_CASE_INSTRUCTION insn = *pc++;
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(insn));
                 LUAU_ASSERT(ttisnumber(ra + 0) && ttisnumber(ra + 1) && ttisnumber(ra + 2));
@@ -2813,8 +2818,7 @@ reentry:
             VM_CASE(LOP_FORGLOOP)
             {
                 VM_INTERRUPT();
-                if (FFlag::LuauBackedgeHeapCheck)
-                    VM_CHECK_GC(L);
+                VM_CHECK_GC(L);
                 VM_CASE_INSTRUCTION insn = *pc++;
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(insn));
                 uint32_t aux = *pc;
@@ -2896,18 +2900,11 @@ reentry:
                     L->top = ra + 3 + 3; // func + 2 args (state and index)
                     LUAU_ASSERT(L->top <= L->stack_last);
 
-                    if (FFlag::LuauYieldIter2)
-                    {
-                        bool yielded;
-                        VM_PROTECT(yielded = luaD_performcally(L, ra + 3, uint8_t(aux)));
+                    bool yielded;
+                    VM_PROTECT(yielded = luaD_performcally(L, ra + 3, uint8_t(aux)));
 
-                        if (yielded)
-                            goto exit;
-                    }
-                    else
-                    {
-                        VM_PROTECT(luaD_call(L, ra + 3, uint8_t(aux)));
-                    }
+                    if (yielded)
+                        goto exit;
 
                     L->top = L->ci->top;
 
@@ -3109,8 +3106,7 @@ reentry:
             VM_CASE(LOP_JUMPBACK)
             {
                 VM_INTERRUPT();
-                if (FFlag::LuauBackedgeHeapCheck)
-                    VM_CHECK_GC(L);
+                VM_CHECK_GC(L);
                 VM_CASE_INSTRUCTION insn = *pc++;
 
                 pc += LUAU_INSN_D(insn);
@@ -3132,8 +3128,7 @@ reentry:
             VM_CASE(LOP_JUMPX)
             {
                 VM_INTERRUPT();
-                if (FFlag::LuauBackedgeHeapCheck)
-                    VM_CHECK_GC(L);
+                VM_CHECK_GC(L);
                 VM_CASE_INSTRUCTION insn = *pc++;
 
                 pc += LUAU_INSN_E(insn);
@@ -3709,7 +3704,7 @@ reentry:
 
                         LUAU_ASSERT(LUAU_INSN_OP(*pc) == LOP_CALL || LUAU_INSN_OP(*pc) == LOP_CALLFB);
                         insn = *pc++;
-                        if (FFlag::LuauCallFeedback && LUAU_INSN_OP(insn) == LOP_CALLFB)
+                        if (LUAU_INSN_OP(insn) == LOP_CALLFB)
                             pc++;
 
                         StkId callRa = VM_REG(LUAU_INSN_A(insn));
