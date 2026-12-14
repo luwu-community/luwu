@@ -4905,6 +4905,22 @@ static void runClassesFixesConformance(const char* name)
     }
 }
 
+LUAU_FASTFLAG(LuauCallFeedback)
+
+// Luwu Classes (rfcs/classes): the JIT inliner leaves class methods alone
+TEST_CASE("JitInlinerClassMethods")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuauEmitCallFeedback, true},
+        {FFlag::LuauCallFeedback, true},
+    };
+
+    bool wasJitInliner = jitInliner;
+    jitInliner = true;
+    runClassesFixesConformance("jit_inliner_classes.luwu");
+    jitInliner = wasJitInliner;
+}
+
 TEST_CASE("ClassesFixesVm")
 {
     runClassesFixesConformance("classes_fixes_vm.luwu");
