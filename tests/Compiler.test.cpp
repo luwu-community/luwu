@@ -40,6 +40,7 @@ LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
+LUAU_FASTFLAG(LuwuMathExtensions)
 
 using namespace Luau;
 
@@ -10554,6 +10555,39 @@ TEST_CASE("BuiltinFoldMathK")
 
         CHECK_EQ(compileFunction(sourceCodeWithAssignment.c_str(), 0, 2), expectedBytecodeWithAssignment);
     }
+}
+
+TEST_CASE("BuiltinFoldMathExtensionConstants")
+{
+    ScopedFastFlag mathExtensions{FFlag::LuwuMathExtensions, true};
+
+    const char* source = R"(
+function test()
+    return math.inf, math.epsilon, math.exactlimit
+end
+)";
+
+    CHECK_EQ(
+        "\n" + compileFunction(source, 0, 2),
+        R"(
+LOADK R0 K0 [inf]
+LOADK R1 K1 [2.2204460492503131e-16]
+LOADK R2 K2 [9007199254740991]
+RETURN R0 3
+)"
+    );
+
+    // Off, the names are ordinary library lookups
+    ScopedFastFlag mathExtensionsOff{FFlag::LuwuMathExtensions, false};
+    CHECK_EQ(
+        "\n" + compileFunction(source, 0, 2),
+        R"(
+GETIMPORT R0 2 [math.inf]
+GETIMPORT R1 4 [math.epsilon]
+GETIMPORT R2 6 [math.exactlimit]
+RETURN R0 3
+)"
+    );
 }
 
 TEST_CASE("NoBuiltinFoldFenv")

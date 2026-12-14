@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 260 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 261 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -36,7 +36,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (62)
+## Luwu's flags (63)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -91,6 +91,7 @@ upstream hasn't taken.
 | `LuwuInLuwuDocs` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-10 | New | `doc-refs` | Parses references and bindings in doc comments, such as `[fs.file.read]`, and type checks them like code. |
 | `LuwuLiteralTypes` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-07 | New | `type-function-validators` | Enables `literal<T>` in parameter and local annotations, `literal` generics and `V<literal<T>>` validators (in progress). |
 | `LuwuManagedReferences2` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Enables `lua_refpool`, `lua_getrefpool` and `lua_unrefpool`, which store references in a VM-managed array that is faster than registry refs. |
+| `LuwuMathExtensions` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-13 | New | `math-extensions` | Adds `math.inf`, `math.epsilon`, `math.exactlimit`, `math.isclose`, `math.ulp` and `vector.ulp`, with their type definitions, and folds the three constants in the compiler. |
 | `LuwuNoinlineAttribute` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-09-28 | New | `allow-attributes-above-identifiers` | Enables the `@noinline` attribute, which stops the compiler from inlining a function and leaves it unmarked for native inliners. |
 | `LuwuNonePrimitive` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Adds the `none` primitive value (a symbol distinct from `nil`) and the APIs and library code that produce it, such as class reflection and Luwon. |
 | `LuwuOctalLiterals` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-23 | New | `octal-literals` | Enables `0o755` octal number literals in Luwu modules instead of a "Malformed number" error. |

@@ -8,6 +8,7 @@ LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuauUdtfTypeIsSubtypeOf)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(LuwuTableDiscard)
+LUAU_FASTFLAG(LuwuMathExtensions)
 
 namespace Luau
 {
@@ -88,7 +89,7 @@ declare bit32: {
 
 )BUILTIN_SRC";
 
-static constexpr const char* kBuiltinDefinitionMathSrc = R"BUILTIN_SRC(
+static constexpr const char* kBuiltinDefinitionMathSrcCore = R"BUILTIN_SRC(
 
 declare math: {
     frexp: @checked (n: number) -> (number, number),
@@ -144,6 +145,18 @@ declare math: {
     isnan: @checked (x: number) -> boolean,
     isinf: @checked (x: number) -> boolean,
     isfinite: @checked (x: number) -> boolean,
+)BUILTIN_SRC";
+
+// Luwu Math Extensions (rfcs/math-extensions.md)
+static constexpr const char* kBuiltinDefinitionMathSrcExtensions = R"BUILTIN_SRC(
+    inf: number,
+    epsilon: number,
+    exactlimit: number,
+    isclose: @checked (a: number, b: number, rel: number?, abs: number?) -> boolean,
+    ulp: @checked (x: number) -> number,
+)BUILTIN_SRC";
+
+static constexpr const char* kBuiltinDefinitionMathSrcClose = R"BUILTIN_SRC(
 }
 
 )BUILTIN_SRC";
@@ -289,7 +302,7 @@ static constexpr const char* kBuiltinDefinitionBufferSrcClose = R"BUILTIN_SRC(
 
 )BUILTIN_SRC";
 
-static const char* const kBuiltinDefinitionVectorSrc = R"BUILTIN_SRC(
+static const char* const kBuiltinDefinitionVectorSrcCore = R"BUILTIN_SRC(
 
 -- `vector` is a language primitive that reuses the ExternType representation; its type (a nominal
 -- root with read x/y/z fields + operator metatable) is created in C++ as `builtinTypes->vectorType`
@@ -314,6 +327,14 @@ declare vector: {
 
     zero: vector,
     one: vector,
+)BUILTIN_SRC";
+
+// Luwu Math Extensions (rfcs/math-extensions.md)
+static const char* const kBuiltinDefinitionVectorSrcExtensions = R"BUILTIN_SRC(
+    ulp: @checked (vec: vector) -> vector,
+)BUILTIN_SRC";
+
+static const char* const kBuiltinDefinitionVectorSrcClose = R"BUILTIN_SRC(
 }
 
 )BUILTIN_SRC";
@@ -380,7 +401,10 @@ std::string getBuiltinDefinitionSource()
     std::string result = kBuiltinDefinitionBaseSrc;
 
     result += kBuiltinDefinitionBit32Src;
-    result += kBuiltinDefinitionMathSrc;
+    result += kBuiltinDefinitionMathSrcCore;
+    if (FFlag::LuwuMathExtensions)
+        result += kBuiltinDefinitionMathSrcExtensions;
+    result += kBuiltinDefinitionMathSrcClose;
     result += kBuiltinDefinitionOsSrc;
     result += kBuiltinDefinitionCoroutineSrc;
 
@@ -403,7 +427,10 @@ std::string getBuiltinDefinitionSource()
         result += kBuiltinDefinitionBufferSrcIsFrozen;
     result += kBuiltinDefinitionBufferSrcClose;
 
-    result += kBuiltinDefinitionVectorSrc;
+    result += kBuiltinDefinitionVectorSrcCore;
+    if (FFlag::LuwuMathExtensions)
+        result += kBuiltinDefinitionVectorSrcExtensions;
+    result += kBuiltinDefinitionVectorSrcClose;
 
     if (FFlag::LuauIntegerType2 && FFlag::LuauIntegerLibrary)
     {

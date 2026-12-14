@@ -8,6 +8,8 @@
 #include <limits>
 #include <math.h>
 
+LUAU_FASTFLAG(LuwuMathExtensions)
+
 namespace Luau
 {
 namespace Compile
@@ -20,6 +22,9 @@ const double kE = 2.71828182845904523536;
 const double kPhi = 1.61803398874989484820;
 const double kSqrt2 = 1.41421356237309504880;
 const double kTau = 6.28318530717958647692;
+// Luwu Math Extensions (rfcs/math-extensions.md): 2^-52 and 2^53 - 1
+const double kEpsilon = std::numeric_limits<double>::epsilon();
+const double kExactLimit = 9007199254740991.0;
 
 constexpr size_t kStringCharFoldLimit = 128;
 
@@ -684,6 +689,18 @@ Constant foldBuiltinMath(AstName index)
 
     if (index == "tau")
         return cnum(kTau);
+
+    if (FFlag::LuwuMathExtensions)
+    {
+        if (index == "inf")
+            return cnum(HUGE_VAL);
+
+        if (index == "epsilon")
+            return cnum(kEpsilon);
+
+        if (index == "exactlimit")
+            return cnum(kExactLimit);
+    }
 
     return cvar();
 }

@@ -6,7 +6,7 @@
 
 Status: Proposed
 
-FFlag: LuwuMathExtensions (not implemented yet)
+FFlag: LuwuMathExtensions
 
 ## Summary
 
