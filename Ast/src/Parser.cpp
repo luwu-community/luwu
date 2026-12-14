@@ -3855,6 +3855,38 @@ static std::string patternLiteralText(const Lexeme& lexeme, const Lexeme& next)
     }
 }
 
+static const char* primitiveTagNamed(const char* name);
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a binding in a pattern named like something it meant to
+// test: a primitive tag (`Some(string)`), `none` or a keyword
+void Parser::reportPatternBindingName(const Name& binding)
+{
+    const char* name = binding.name.value;
+    if (const char* tag = primitiveTagNamed(name))
+    {
+        bool vowel = strchr("aeiou", tag[0]) != nullptr;
+        report(
+            binding.location,
+            "Did you mean '%c is %s'? Prefix with '%c is' to check if this value is a%s %s and if so, bind it into a new variable "
+            "named '%c'",
+            tag[0],
+            tag,
+            tag[0],
+            vowel ? "n" : "",
+            tag,
+            tag[0]
+        );
+    }
+    else if (binding.name == "none")
+    {
+        report(binding.location, "Did you mean 'is none'? Prefix with 'is' to check if this value is none; 'none' can't name a variable");
+    }
+    else if (binding.name == "continue" || binding.name == "give" || binding.name == "const")
+    {
+        report(binding.location, "'%s' is a keyword and can't name a variable in a pattern", name);
+    }
+}
+
 // `( elementlist )` of a positional pattern or `[ elementlist ]` of an array pattern, after its `.`. Each element is a
 // binding of its own, read by position or by index.
 void Parser::parseDestructureElements(DestructureTarget& target)
@@ -3907,7 +3939,7 @@ void Parser::parseDestructureElements(DestructureTarget& target)
             std::string literal = patternLiteralText(lexer.current(), lexer.lookahead());
             report(
                 lexer.current().location,
-                "Write 'is %s' to test this element against %s; a name here binds the element instead",
+                "Did you mean 'is %s'? Prefix with 'is' to check if this value is %s",
                 literal.c_str(),
                 literal.c_str()
             );
@@ -3953,15 +3985,30 @@ void Parser::parseDestructureElements(DestructureTarget& target)
         {
             // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `.(Ok(c))` means `.(is Ok(c))`. The name
             // isn't kept as a binding, so it doesn't shadow the class it names.
-            AstName className = target.fields.back().target.name->name;
+            Name className = *target.fields.back().target.name;
             target.fields.pop_back();
-            report(
-                lexer.current().location,
-                "Write 'is %s(...)' to test this element against the class '%s'; a name here binds the element instead",
-                className.value,
-                className.value
-            );
             skipDestructureField();
+
+            Location written(className.location, lexer.previousLocation());
+            const char* name = className.name.value;
+            bool knownWrapper = className.name == "Ok" || className.name == "Err" || className.name == "Some";
+            if (knownWrapper)
+                report(
+                    written,
+                    "Did you mean 'is %s(...)'? Prefix with 'is' to check if this value is '%s' and destructure it, otherwise it tries "
+                    "to bind a new variable named '%s'",
+                    name,
+                    name,
+                    name
+                );
+            else
+                report(
+                    written,
+                    "Did you mean 'is %s(...)'? Prefix this with 'is' to test & destructure the value at this position or remove the "
+                    "'(...)' to bind a new variable named '%s'",
+                    name,
+                    name
+                );
         }
         else
         {
@@ -3992,7 +4039,11 @@ void Parser::parseDestructureTarget(DestructureTarget& target)
 {
     bool testsWithoutName = parsingPattern && patternFollows();
     if (lexer.current().type == Lexeme::Name && !testsWithoutName)
+    {
         target.name = parseName("variable name");
+        if (parsingPattern && lexer.current().type != '(')
+            reportPatternBindingName(*target.name);
+    }
 
     if (lexer.current().type == '.')
         parseDestructurePattern(target);
@@ -13211,10 +13262,10 @@ AstExpr* Parser::parsePatternWithoutValue()
     AstExpr* missing = reportExprError(
         keyword.location,
         {},
-        "'%s' needs the value it tests on its left, like 'value %s %s'",
+        "Did you mean 'foo %s %s'? The first '%s' operator in a pattern matching chain needs a left operand",
         keyword.name,
-        keyword.name,
-        pattern.c_str()
+        pattern.c_str(),
+        keyword.name
     );
     return parseMatchPatternExpr(missing, /* subject= */ nullptr, keyword.location, "");
 }

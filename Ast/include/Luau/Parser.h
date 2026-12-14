@@ -737,6 +737,7 @@ private:
     bool patternFollows();
     bool inheritsPatternFollows();
     bool patternWithoutValueFollows();
+    void reportPatternBindingName(const Name& binding);
     AstExpr* parsePatternWithoutValue();
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start, const std::string& written);
     Pattern parsePattern(const std::string& subject);

@@ -8064,11 +8064,37 @@ TEST_CASE_FIXTURE(Fixture, "patterns_in_positions_without_is_name_the_fix")
 
     matchParseError(
         "local x = ...\nlocal ok = x is .(Ok(c))",
-        "Write 'is Ok(...)' to test this element against the class 'Ok'; a name here binds the element instead"
+        "Did you mean 'is Ok(...)'? Prefix with 'is' to check if this value is 'Ok' and destructure it, otherwise it tries to bind a new "
+        "variable named 'Ok'",
+        Location{{1, 18}, {1, 23}}
     );
-    matchParseError("local x = ...\nlocal ok = x is .(true)", "Write 'is true' to test this element against true; a name here binds the element instead");
-    matchParseError("local x, Box = ...\nlocal ok = x is Box(5)", "Write 'is 5' to test this element against 5; a name here binds the element instead");
-    matchParseError("local x = ...\nlocal ok = x is .(-1)", "Write 'is -1' to test this element against -1; a name here binds the element instead");
+    matchParseError(
+        "local x, Some, Cat = ...\nlocal ok = x is Some(Cat(name))",
+        "Did you mean 'is Cat(...)'? Prefix this with 'is' to test & destructure the value at this position or remove the '(...)' to "
+        "bind a new variable named 'Cat'",
+        Location{{1, 21}, {1, 30}}
+    );
+    matchParseError(
+        "local foo, Some = ...\nlocal ok = foo is Some(string)",
+        "Did you mean 's is string'? Prefix with 's is' to check if this value is a string and if so, bind it into a new variable "
+        "named 's'"
+    );
+    matchParseError(
+        "local foo = ...\nlocal ok = foo is .(integer)",
+        "Did you mean 'i is integer'? Prefix with 'i is' to check if this value is an integer and if so, bind it into a new "
+        "variable named 'i'"
+    );
+    matchParseError(
+        "local x = ...\nlocal ok = x is .(none)",
+        "Did you mean 'is none'? Prefix with 'is' to check if this value is none; 'none' can't name a variable"
+    );
+    matchParseError("local x = ...\nlocal ok = x is .(give)", "'give' is a keyword and can't name a variable in a pattern");
+    matchParseError("local x = ...\nlocal ok = x is .(true)", "Did you mean 'is true'? Prefix with 'is' to check if this value is true");
+    matchParseError("local x, Box = ...\nlocal ok = x is Box(5)", "Did you mean 'is 5'? Prefix with 'is' to check if this value is 5");
+    matchParseError("local x = ...\nlocal ok = x is .(-1)", "Did you mean 'is -1'? Prefix with 'is' to check if this value is -1");
+
+    // outside a pattern, these are ordinary names
+    CHECK_EQ(parse("local t = ...\nlocal .(string, none) = t")->body.size, 2);
 
     ParseResult result = tryParse(R"(
 local cats = ...
@@ -11302,9 +11328,18 @@ TEST_CASE_FIXTURE(Fixture, "pattern_without_a_value_is_reported")
 {
     ScopedFastFlag sff{FFlag::DebugLuwuMatchExpressions, true};
 
-    matchParseError("local expr = Ok(is true)", "'is' needs the value it tests on its left, like 'value is true'");
-    matchParseError("local ok = (is Animal)", "'is' needs the value it tests on its left, like 'value is Animal'");
-    matchParseError("local ok = implements Walker", "'implements' needs the value it tests on its left, like 'value implements Walker'");
+    matchParseError(
+        "local expr = Ok(is true)",
+        "Did you mean 'foo is true'? The first 'is' operator in a pattern matching chain needs a left operand"
+    );
+    matchParseError(
+        "local ok = (is Animal)",
+        "Did you mean 'foo is Animal'? The first 'is' operator in a pattern matching chain needs a left operand"
+    );
+    matchParseError(
+        "local ok = implements Walker",
+        "Did you mean 'foo implements Walker'? The first 'implements' operator in a pattern matching chain needs a left operand"
+    );
 
     ParseResult result = tryParse("local expr = Ok(is true)\nlocal after = 2");
     CHECK_EQ(result.errors.size(), 1);
