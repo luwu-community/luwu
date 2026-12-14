@@ -278,11 +278,6 @@ assert(nested(Box(nil)) == "empty")
 if Box(1) is Box(is string) then
     error("1 isn't a string")
 end
-if Box(Box(true)) is Box(is Box(is)) then
-    assert(is == true)
-else
-    error("a lone 'is' in a position binds")
-end
 
 -- a pattern whose positions bind nothing is a plain test, wherever a value goes
 local function tests(x: unknown): string

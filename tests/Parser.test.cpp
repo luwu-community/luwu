@@ -7988,7 +7988,7 @@ TEST_CASE_FIXTURE(Fixture, "type_group_with_cst")
 // local is written where it's read, and every name a pattern or a `case` binds is declared where it's written, so tools
 // that look things up by position (references, rename, hover) find what's there.
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is <pattern>` in a position tests the value there and
-// binds nothing, like `_ is <pattern>`. A name in a position always binds, `is` alone included.
+// binds nothing, like `_ is <pattern>`. A name in a position always binds.
 TEST_CASE_FIXTURE(Fixture, "is_patterns_in_positions_bind_nothing")
 {
     ScopedFastFlag sffs[] = {
@@ -8004,7 +8004,6 @@ local Box, Foo, r = ...
 if r is Box(is Box(inner is string)) then print(inner) end
 if r is Box(_ is string) then end
 if r is Box(is not nil) then end
-if r is Box(is) then print(is) end
 if r is Box(Foo) then print(Foo) end
 )");
     REQUIRE(result.errors.empty());
@@ -8022,7 +8021,7 @@ if r is Box(Foo) then print(Foo) end
     };
     Patterns patterns;
     result.root->visit(&patterns);
-    REQUIRE_EQ(patterns.found.size(), 5);
+    REQUIRE_EQ(patterns.found.size(), 4);
 
     auto element = [&](size_t i) -> const AstDestructurePattern&
     {
@@ -8044,10 +8043,8 @@ if r is Box(Foo) then print(Foo) end
     CHECK_EQ(*placeholder.placeholder, Location(Position(3, 12), Position(3, 13)));
 
     CHECK(element(2).test);
-    CHECK_EQ(element(3).local->name, "is");
+    CHECK_EQ(element(3).local->name, "Foo");
     CHECK_FALSE(element(3).test);
-    CHECK_EQ(element(4).local->name, "Foo");
-    CHECK_FALSE(element(4).test);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a class or a literal written in a position without
@@ -8089,6 +8086,10 @@ TEST_CASE_FIXTURE(Fixture, "patterns_in_positions_without_is_name_the_fix")
         "Did you mean 'is none'? Prefix with 'is' to check if this value is none; 'none' can't name a variable"
     );
     matchParseError("local x = ...\nlocal ok = x is .(give)", "'give' is a keyword and can't name a variable in a pattern");
+    matchParseError(
+        "local r, Box = ...\nlocal ok = r is Box(is)",
+        "Did you forget the type or value to test against? Binding a variable named 'is' within a pattern is likely a mistake"
+    );
     matchParseError("local x = ...\nlocal ok = x is .(true)", "Did you mean 'is true'? Prefix with 'is' to check if this value is true");
     matchParseError("local x, Box = ...\nlocal ok = x is Box(5)", "Did you mean 'is 5'? Prefix with 'is' to check if this value is 5");
     matchParseError("local x = ...\nlocal ok = x is .(-1)", "Did you mean 'is -1'? Prefix with 'is' to check if this value is -1");

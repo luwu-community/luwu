@@ -3858,7 +3858,7 @@ static std::string patternLiteralText(const Lexeme& lexeme, const Lexeme& next)
 static const char* primitiveTagNamed(const char* name);
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a binding in a pattern named like something it meant to
-// test: a primitive tag (`Some(string)`), `none` or a keyword
+// test: a primitive tag (`Some(string)`), `none`, a keyword, or `is` with the pattern after it left out (`Box(is)`)
 void Parser::reportPatternBindingName(const Name& binding)
 {
     const char* name = binding.name.value;
@@ -3875,6 +3875,13 @@ void Parser::reportPatternBindingName(const Name& binding)
             vowel ? "n" : "",
             tag,
             tag[0]
+        );
+    }
+    else if (binding.name == "is")
+    {
+        report(
+            binding.location,
+            "Did you forget the type or value to test against? Binding a variable named 'is' within a pattern is likely a mistake"
         );
     }
     else if (binding.name == "none")
@@ -4034,7 +4041,7 @@ void Parser::parseDestructureElements(DestructureTarget& target)
 // target ::= Name [pattern] [`:' Type] | pattern [`:' Type]
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): in a pattern after `is`, a target can also be
 // `is <pattern>` with no name (`Err(is NotFound)`), which tests the value and binds nothing as `_ is <pattern>` does. A
-// lone `is` (`Err(is)`) is still a name.
+// lone `is` (`Err(is)`) is reported by reportPatternBindingName.
 void Parser::parseDestructureTarget(DestructureTarget& target)
 {
     bool testsWithoutName = parsingPattern && patternFollows();
