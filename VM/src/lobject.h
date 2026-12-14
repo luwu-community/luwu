@@ -835,7 +835,7 @@ typedef struct LuauClass
     // trait without one implements it as a value too (luaR_valueimplements).
     bool notontraits;
 
-    // Luwu Native Classes (rfcs/native-classes.md): the traits a native trait needs, in order, from lua_traitneeds. Read
+    // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the traits a native trait needs, in order, from lua_traitneeds. Read
     // in place of a `__needs` function, which a trait statement compiles its `needs` list to. NULL for every other trait.
     struct LuaTable* listedneeds;
 
@@ -862,12 +862,12 @@ typedef struct LuauClass
     // "object". Marked in traverseclass.
     TString* typeofname;
 
-    // Luwu Native Classes (rfcs/native-classes.md): the number of bytes of native data each new object gets after its
+    // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the number of bytes of native data each new object gets after its
     // members, zeroed, and the destructor each new object copies. 0 bytes for a class without native data.
     uint32_t nativesize;
     lua_Destructor nativedtor;
 
-    // Luwu Native Classes (rfcs/native-classes.md): the namespace of a class an embedder built (lua_newclass), or NULL for
+    // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the namespace of a class an embedder built (lua_newclass), or NULL for
     // a builtin class and a class written in Luwu. Marked in traverseclass.
     TString* nativenamespace;
 
@@ -924,7 +924,7 @@ enum LuwuStorageKind
     // Luwu bundles: no storage block. The values are the object's members, and a LuauBundleKey follows them in the same
     // allocation (luaR_bundlekey).
     LUAR_STORAGE_BUNDLE = 4,
-    // Luwu Native Classes (rfcs/native-classes.md): no storage block. A LuauNativeData header follows the members in the
+    // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): no storage block. A LuauNativeData header follows the members in the
     // same allocation, and the embedder's bytes follow it (luaR_objectdata).
     LUAR_STORAGE_NATIVE = 8,
 };
@@ -942,7 +942,7 @@ typedef struct LuauBundleKey
     uint32_t weight;
 } LuauBundleKey;
 
-// Luwu Native Classes (rfcs/native-classes.md): the header of an object's native data. The object stores the size and
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the header of an object's native data. The object stores the size and
 // the destructor itself because a sweep can free the class first.
 typedef struct LuauNativeData
 {

@@ -2074,13 +2074,13 @@ int lua_getpayload(lua_State* L, int idx)
 
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): whether `name` is an identifier that isn't a reserved word
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): whether `name` is an identifier that isn't a reserved word
 static bool isvalidclassname(const char* name)
 {
     return Luau::isValidNativeClassName(name, strlen(name));
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): whether `ns` is a require-by-string path, which a declaration's `__type`
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): whether `ns` is a require-by-string path, which a declaration's `__type`
 // is checked against too
 static bool isvalidnamespace(const char* ns)
 {
@@ -2140,7 +2140,7 @@ static bool maysharename(const lua_ClassMember& a, const lua_ClassMember& b)
     return !ascoped && ((isobjectfield(a) && isclassonlymember(b)) || (isobjectfield(b) && isclassonlymember(a)));
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): raises unless `member` follows the rules a class or trait body holds a
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): raises unless `member` follows the rules a class or trait body holds a
 // member to: its name, its flags, and the rules of a name the language gives a meaning (Luau/ClassMemberNames.h)
 static void checkclassmember(lua_State* L, const char* classname, const lua_ClassMember& member, bool istrait)
 {
@@ -2212,7 +2212,7 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
         luaG_runerror(L, "'%s' of %s '%s' must be private", name, kind, classname);
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the LBC_CLASSMEMBER_* bits for a member's LUA_CLASSMEMBER_* flags
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the LBC_CLASSMEMBER_* bits for a member's LUA_CLASSMEMBER_* flags
 static uint16_t nativememberflags(const lua_ClassMember& member)
 {
     int flags = member.flags;
@@ -2245,7 +2245,7 @@ static uint16_t nativememberflags(const lua_ClassMember& member)
     return bits;
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): where a member goes in the class's layout, which luaR_newnativewith
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): where a member goes in the class's layout, which luaR_newnativewith
 // takes in order: the object fields, then the members objects can read, then the ones only the class value reads
 static int nativememberrank(const lua_ClassMember& member)
 {
@@ -2254,7 +2254,7 @@ static int nativememberrank(const lua_ClassMember& member)
     return isclassonlymember(member) ? 2 : 1;
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): lua_newclass and lua_newtrait
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): lua_newclass and lua_newtrait
 static void newnativeclass(
     lua_State* L,
     const char* namespacename,
@@ -2407,7 +2407,7 @@ void lua_newtrait(
     newnativeclass(L, namespacename, name, members, count, /* nativesize= */ 0, /* istrait= */ true);
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the class or trait lua_newclass or lua_newtrait built at `idx`, raising for
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the class or trait lua_newclass or lua_newtrait built at `idx`, raising for
 // any other value
 static LuauClass* checknativeclass(lua_State* L, int idx)
 {
@@ -2460,7 +2460,7 @@ void lua_setmemberdefault(lua_State* L, int idx, const char* name)
     L->top--;
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the native class at `idx`, raising unless it can still be given traits
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the native class at `idx`, raising unless it can still be given traits
 static LuauClass* checknotimplemented(lua_State* L, int idx)
 {
     LuauClass* classdef = checknativeclass(L, idx);
@@ -2520,7 +2520,7 @@ void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name)
     api_incr_top(L);
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): a builtin class's layout is the VM's (unboxed elements, an element-mode
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a builtin class's layout is the VM's (unboxed elements, an element-mode
 // slot, length fields), so a slot write from C would corrupt its objects
 static void checknotbuiltin(lua_State* L, const LuauClass* classdef)
 {
@@ -2528,7 +2528,7 @@ static void checknotbuiltin(lua_State* L, const LuauClass* classdef)
         luaG_runerror(L, "'%s' is a builtin class: its fields aren't accessible by slot from C", getstr(classdef->name));
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the class of the class or object at `idx`, or NULL. Raises for a builtin
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the class of the class or object at `idx`, or NULL. Raises for a builtin
 // class.
 static const LuauClass* fieldsclass(lua_State* L, int idx)
 {
@@ -2544,7 +2544,7 @@ static const LuauClass* fieldsclass(lua_State* L, int idx)
     return classdef;
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the member of the object at `idx` in field slot `slot`, raising for any
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the member of the object at `idx` in field slot `slot`, raising for any
 // other value or slot
 static TValue* objectfieldslot(lua_State* L, int idx, int slot)
 {
