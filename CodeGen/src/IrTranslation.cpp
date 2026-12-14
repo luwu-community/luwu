@@ -13,11 +13,8 @@
 #include "lstate.h"
 #include "ltm.h"
 
-LUAU_FASTFLAGVARIABLE(LuauCodegenBuilinDeadRange)
-LUAU_FASTFLAG(LuauBackedgeHeapCheck)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuIntegers)
-LUAU_FASTFLAG(LuauCallFeedback)
 
 namespace Luau
 {
@@ -158,8 +155,7 @@ void translateInstJumpBack(IrBuilder& build, const Instruction* pc, int pcpos)
 {
     build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
 
-    if (FFlag::LuauBackedgeHeapCheck)
-        build.inst(IrCmd::CHECK_GC);
+    build.inst(IrCmd::CHECK_GC);
 
     build.inst(IrCmd::JUMP, build.blockAtInst(pcpos + 1 + LUAU_INSN_D(*pc)));
 }
@@ -349,8 +345,7 @@ void translateInstJumpX(IrBuilder& build, const Instruction* pc, int pcpos)
 {
     build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
 
-    if (FFlag::LuauBackedgeHeapCheck)
-        build.inst(IrCmd::CHECK_GC);
+    build.inst(IrCmd::CHECK_GC);
 
     build.inst(IrCmd::JUMP, build.blockAtInst(pcpos + 1 + LUAU_INSN_E(*pc)));
 }
@@ -1306,7 +1301,7 @@ IrOp translateFastCallN(IrBuilder& build, const Instruction* pc, int pcpos, bool
         if (nresults == LUA_MULTRET)
             build.inst(IrCmd::ADJUST_STACK_TO_REG, build.vmReg(ra), build.constInt(br.actualResultCount));
         else
-            build.inst(IrCmd::MARK_DEAD, build.vmReg(ra + (FFlag::LuauCodegenBuilinDeadRange ? br.actualResultCount : 1)), build.constInt(-1));
+            build.inst(IrCmd::MARK_DEAD, build.vmReg(ra + br.actualResultCount), build.constInt(-1));
 
         if (br.type != BuiltinImplType::UsesFallback)
         {
@@ -1449,8 +1444,7 @@ void translateInstForNLoop(IrBuilder& build, const Instruction* pc, int pcpos)
     if (repeatJumpTarget != loopInfo.startpc)
         build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
 
-    if (FFlag::LuauBackedgeHeapCheck)
-        build.inst(IrCmd::CHECK_GC);
+    build.inst(IrCmd::CHECK_GC);
 
     IrOp stepK = loopInfo.step;
 
@@ -1591,8 +1585,7 @@ void translateInstForGLoopIpairs(IrBuilder& build, const Instruction* pc, int pc
 
     build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
 
-    if (FFlag::LuauBackedgeHeapCheck)
-        build.inst(IrCmd::CHECK_GC);
+    build.inst(IrCmd::CHECK_GC);
 
     // fast-path: builtin table iteration
     IrOp tagA = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra));
@@ -1695,8 +1688,7 @@ void translateInstForGLoop(IrBuilder& build, const Instruction* pc, int pcpos)
 
     build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
 
-    if (FFlag::LuauBackedgeHeapCheck)
-        build.inst(IrCmd::CHECK_GC);
+    build.inst(IrCmd::CHECK_GC);
 
     if (!FFlag::LuwuClasses)
     {
@@ -2964,11 +2956,9 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     int callpc = pcpos + getOpLength(LuauOpcode(LOP_NAMECALL));
     Instruction call = pc[getOpLength(LuauOpcode(LOP_NAMECALL))];
     StorageMethodInfo storageMethod;
-    // The builder skips a CALLFB's second word only with call feedback on, and a FASTCALL's fallback needs the CALL it
-    // translates
-    bool callIsSkippable = LUAU_INSN_OP(call) == LOP_CALL || FFlag::LuauCallFeedback;
+    // A FASTCALL's fallback needs the CALL it translates
     bool invokesFastMethod = false;
-    if (objectSpeculation && callIsSkippable && !build.activeFastcallFallback)
+    if (objectSpeculation && !build.activeFastcallFallback)
     {
         CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
         const TString* name = tsvalue(&build.function.proto->k[aux]);
@@ -3095,7 +3085,7 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
     // The CALL as the builder translates it, which every path but the inline method reaches
     build.function.blockOp(next).startpc = uint32_t(callpc);
     build.inst(IrCmd::INTERRUPT, build.constUint(callpc));
-    build.inst(IrCmd::SET_SAVEDPC, build.constUint(callpc + (FFlag::LuauCallFeedback ? getOpLength(LuauOpcode(LUAU_INSN_OP(call))) : 1)));
+    build.inst(IrCmd::SET_SAVEDPC, build.constUint(callpc + getOpLength(LuauOpcode(LUAU_INSN_OP(call)))));
     build.inst(IrCmd::CALL, build.vmReg(LUAU_INSN_A(call)), build.constInt(LUAU_INSN_B(call) - 1), build.constInt(LUAU_INSN_C(call) - 1));
     build.inst(IrCmd::JUMP, afterCall);
 

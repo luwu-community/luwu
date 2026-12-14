@@ -12,7 +12,6 @@
 
 #include <string.h>
 
-LUAU_FASTFLAG(LuauCallFeedback)
 LUAU_FASTFLAG(DebugLuwuSymbols)
 
 namespace Luau
@@ -446,10 +445,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
     case LOP_CALL:
     case LOP_CALLFB:
         inst(IrCmd::INTERRUPT, constUint(i));
-        if (FFlag::LuauCallFeedback)
-            inst(IrCmd::SET_SAVEDPC, constUint(i + getOpLength(op)));
-        else
-            inst(IrCmd::SET_SAVEDPC, constUint(i + 1));
+        inst(IrCmd::SET_SAVEDPC, constUint(i + getOpLength(op)));
 
         inst(IrCmd::CALL, vmReg(LUAU_INSN_A(*pc)), constInt(LUAU_INSN_B(*pc) - 1), constInt(LUAU_INSN_C(*pc) - 1));
 
@@ -739,16 +735,11 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
     case LOP_NAMECALLUDATA:
         if (translateInstNamecall(*this, pc, i))
         {
-            if (FFlag::LuauCallFeedback)
-            {
-                static const int namecall = getOpLength(static_cast<LuauOpcode>(LOP_NAMECALL));
-                int callOp = LUAU_INSN_OP(*(pc + namecall));
-                LUAU_ASSERT(callOp == LOP_CALL || callOp == LOP_CALLFB);
-                int call = getOpLength(static_cast<LuauOpcode>(callOp));
-                cmdSkipTarget = i + namecall + call;
-            }
-            else
-                cmdSkipTarget = i + 3;
+            static const int namecall = getOpLength(static_cast<LuauOpcode>(LOP_NAMECALL));
+            int callOp = LUAU_INSN_OP(*(pc + namecall));
+            LUAU_ASSERT(callOp == LOP_CALL || callOp == LOP_CALLFB);
+            int call = getOpLength(static_cast<LuauOpcode>(callOp));
+            cmdSkipTarget = i + namecall + call;
         }
         break;
     case LOP_PREPVARARGS:
@@ -969,7 +960,10 @@ void IrBuilder::clone(std::vector<uint32_t> sourceIdxs, bool removeCurrentTermin
             IrInst clone = function.instructions[index];
 
             // Skip pseudo instructions to make clone more compact, but validate that they have no users
-            if (isPseudo(clone.cmd))
+            // Luwu: from upstream's LuauCodegenMarkUsed (0.745), MARK_DEAD and MARK_USED are kept: they mark register liveness.
+            // MARK_TRY_READS does too: a try handler reads those registers.
+            bool marksLiveness = clone.cmd == IrCmd::MARK_DEAD || clone.cmd == IrCmd::MARK_USED || clone.cmd == IrCmd::MARK_TRY_READS;
+            if (isPseudo(clone.cmd) && !marksLiveness)
             {
                 CODEGEN_ASSERT(clone.useCount == 0);
                 continue;
