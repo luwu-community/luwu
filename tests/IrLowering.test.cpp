@@ -8630,16 +8630,21 @@ bb_fallback_13:
   JUMP bb_4
 bb_fallback_8:
   %90 = LOAD_POINTER R0
-  %91 = INVOKE_FAST_METHOD %90, 1u, R2, 1i, 0i
-  CHECK_CMP_INT %91, 0i, ge, bb_fallback_7
+  CHECK_STORAGE %90, 16i, bb_fallback_14
+  TEXT_PUSH %90, R4, 1i, bb_fallback_14
+  JUMP bb_4
+bb_fallback_14:
+  %94 = LOAD_POINTER R0
+  %95 = INVOKE_FAST_METHOD %94, 1u, R2, 1i, 0i
+  CHECK_CMP_INT %95, 0i, ge, bb_fallback_7
   JUMP bb_4
 bb_fallback_7:
-  %94 = LOAD_POINTER R0
-  %95 = TRY_OBJECT_NAMECALL_ADDR %94, 1u, K0 ('push'), bb_fallback_2
-  STORE_POINTER R3, %94
+  %98 = LOAD_POINTER R0
+  %99 = TRY_OBJECT_NAMECALL_ADDR %98, 1u, K0 ('push'), bb_fallback_2
+  STORE_POINTER R3, %98
   STORE_TAG R3, tobject
-  %98 = LOAD_TVALUE %95
-  STORE_TVALUE R2, %98
+  %102 = LOAD_TVALUE %99
+  STORE_TVALUE R2, %102
   JUMP bb_1
 bb_fallback_2:
   FALLBACK_NAMECALL 1u, R2, R0, K0 ('push')
@@ -9619,8 +9624,8 @@ TEST_CASE("TruthinessChecksRestoreTheValueBeforeTheirTagBranch")
     }
 }
 
-// Luwu: NOT_ANY and CHECK_DIV_INT64 take a scratch register. With every register holding a live value, taking it
-// evicts one, and that eviction has to happen before the first branch.
+// Luwu: NOT_ANY, CHECK_DIV_INT64 and MUL_INT64_CHECKED take a scratch register. With every register holding a live
+// value, taking it evicts one, and that eviction has to happen before the first branch.
 TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
 {
     using namespace Luau::CodeGen;
@@ -9632,7 +9637,7 @@ TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
 
     for (AssemblyOptions::Target target : {AssemblyOptions::A64, AssemblyOptions::X64_SystemV})
     {
-        for (IrCmd cmd : {IrCmd::NOT_ANY, IrCmd::CHECK_DIV_INT64})
+        for (IrCmd cmd : {IrCmd::NOT_ANY, IrCmd::CHECK_DIV_INT64, IrCmd::MUL_INT64_CHECKED})
         {
             CAPTURE(int(target));
             CAPTURE(int(cmd));
@@ -9657,11 +9662,17 @@ TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
                 IrOp value = build.inst(IrCmd::LOAD_INT, build.vmReg(0));
                 build.inst(IrCmd::STORE_INT, build.vmReg(3), build.inst(IrCmd::NOT_ANY, tag, value));
             }
-            else
+            else if (cmd == IrCmd::CHECK_DIV_INT64)
             {
                 IrOp dividend = build.inst(IrCmd::LOAD_INT64, build.vmReg(0));
                 IrOp divisor = build.inst(IrCmd::LOAD_INT64, build.vmReg(2));
                 build.inst(IrCmd::CHECK_DIV_INT64, dividend, divisor, fallback);
+            }
+            else
+            {
+                IrOp lhs = build.inst(IrCmd::LOAD_INT64, build.vmReg(0));
+                IrOp rhs = build.inst(IrCmd::LOAD_INT64, build.vmReg(2));
+                build.inst(IrCmd::STORE_INT64, build.vmReg(3), build.inst(IrCmd::MUL_INT64_CHECKED, lhs, rhs, fallback));
             }
 
             for (int i = 0; i < kLiveValues; i++)
@@ -9683,8 +9694,8 @@ TEST_CASE("BranchingLoweringsTakeScratchRegistersBeforeTheirFirstBranch")
             FirstBranchScan scan = scanMovesAroundFirstBranch(text, cmd, "STORE_INT");
             CHECK(scan.branched);
 
-            // x64's NOT_ANY takes no scratch register, so nothing is evicted
-            bool takesScratch = target == AssemblyOptions::A64 || cmd != IrCmd::NOT_ANY;
+            // x64's NOT_ANY and MUL_INT64_CHECKED take no scratch register, so nothing is evicted
+            bool takesScratch = target == AssemblyOptions::A64 || cmd == IrCmd::CHECK_DIV_INT64;
             if (takesScratch)
                 CHECK(scan.movesBefore >= 1);
         }
