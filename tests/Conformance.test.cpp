@@ -6802,6 +6802,15 @@ static void runClassesFixesConformance(const char* name)
     }
 }
 
+// Luwu Classes (rfcs/classes): the JIT inliner leaves class methods alone
+TEST_CASE("JitInlinerClassMethods")
+{
+    bool wasJitInliner = jitInliner;
+    jitInliner = true;
+    runClassesFixesConformance("jit_inliner_classes.luwu");
+    jitInliner = wasJitInliner;
+}
+
 TEST_CASE("ClassesFixesVm")
 {
     runClassesFixesConformance("classes_fixes_vm.luwu");

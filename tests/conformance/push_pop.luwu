@@ -341,4 +341,19 @@ do
     assert(nums[2] == 2)
 end
 
+-- a pop clears the slot it read, so native code reads nil there afterwards instead of the element it loaded before
+do
+    local function popthird(t)
+        local before = t[3]
+        local popped = <-t
+        local after = t[3]
+        return before, popped, after
+    end
+
+    for _ = 1, 3 do
+        local before, popped, after = popthird({ 1, 2, 3 })
+        assert(before == 3 and popped == 3 and after == nil)
+    end
+end
+
 return "OK"
