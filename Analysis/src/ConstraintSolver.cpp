@@ -3058,26 +3058,28 @@ bool ConstraintSolver::tryDispatchPositional(
     if (const UnionType* union_ = get<UnionType>(subjectType))
     {
         for (TypeId option : union_)
-            options.push_back(positionalObjectType(option));
+            options.push_back(option);
     }
     else
     {
-        options.push_back(positionalObjectType(subjectType));
+        options.push_back(subjectType);
     }
 
     std::vector<TypeId> results;
     for (TypeId option : options)
     {
-        if (get<AnyType>(option))
-        {
-            results.push_back(builtinTypes->anyType);
-            continue;
-        }
-
-        // Luwu bundles: a bundle's positions are its class's type arguments, and an intersection reads its bundles'
+        // Luwu bundles: a bundle's positions are its class's type arguments, and an intersection reads its bundles'. It
+        // reads the whole intersection, before positionalObjectType keeps only its first class.
         if (std::optional<TypeId> read = readBundlePosition(builtinTypes, NotNull{arena}, option, position))
         {
             results.push_back(*read);
+            continue;
+        }
+
+        option = positionalObjectType(option);
+        if (get<AnyType>(option))
+        {
+            results.push_back(builtinTypes->anyType);
             continue;
         }
 
