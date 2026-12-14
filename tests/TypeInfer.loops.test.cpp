@@ -17,6 +17,7 @@ using namespace Luau;
 
 
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
+LUAU_FASTFLAG(LuwuDestructuring)
 
 TEST_SUITE_BEGIN("TypeInferLoops");
 
@@ -2075,6 +2076,80 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_through_iter_metame
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "Did you mean 'for item in bag' without the placeholder?"));
     CHECK(contains(message, "only produces one value"));
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): the suggestion quotes a pattern as written, not its hidden local
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_quotes_a_pattern_as_written")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+
+    CheckResult unnamed = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for _, .{ a }, c in t do
+        end
+    )");
+    CHECK(contains(loopVariablesMessage(unnamed), "Did you mean 'for .{ a }, c in t' without the placeholder?"));
+    checkLoopVariablesFix(unnamed.errors[0], "Remove the placeholder", Location{{2, 12}, {2, 15}}, "");
+
+    CheckResult named = check(R"(
+        local t: { [string]: { a: number, b: number } } = {}
+        for _, row.{a, b as total}, c in t do
+        end
+    )");
+    CHECK(contains(loopVariablesMessage(named), "Did you mean 'for row.{a, b as total}, c in t' without the placeholder?"));
+    checkLoopVariablesFix(named.errors[0], "Remove the placeholder", Location{{2, 12}, {2, 15}}, "");
+
+    // a pattern over several lines doesn't fit in the message, so the error names the extra variable instead
+    CheckResult multiline = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for _, .{
+            a
+        }, c in t do
+        end
+    )");
+    CHECK(contains(loopVariablesMessage(multiline), "Did you intend to bind loop variable #3 'c'?"));
+    checkLoopVariablesFix(multiline.errors[0], "Remove 'c'", Location{{4, 9}, {4, 12}}, "");
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): a fix that removes a pattern removes all of it
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_variable_fixes_cover_whole_patterns")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+
+    // The pattern's hidden local also gets a "has no type" error.
+    CheckResult extra = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for k, v, .{ a } in t do
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, extra);
+    CHECK(contains(toString(extra.errors[1]), "Did you intend to bind loop variable #3 '.{ a }'?"));
+    checkLoopVariablesFix(extra.errors[1], "Remove '.{ a }'", Location{{2, 16}, {2, 24}}, "");
+
+    CheckResult between = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for _, .{ a }, _, c in next, t do
+        end
+    )");
+    CHECK(contains(loopVariablesMessage(between), "Did you mean 'for .{ a }, c in next, t' without the placeholders?"));
+    checkLoopVariablesFix(between.errors[0], "Remove the placeholders", Location{{2, 12}, {2, 24}}, ".{ a }");
+
+    CheckResult multiline = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for k, v, .{
+            a
+        } in t do
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, multiline);
+    CHECK(contains(toString(multiline.errors[1]), "Did you intend to bind loop variable #3?"));
+    checkLoopVariablesFix(multiline.errors[1], "Remove loop variable #3", Location{{2, 16}, {4, 9}}, "");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_forgotten_index_suggests_a_placeholder")
