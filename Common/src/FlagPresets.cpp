@@ -77,6 +77,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuGenericNominals", FlagPreset::New},
     {"LuwuNoinlineAttribute", FlagPreset::New},
     {"LuwuTraits", FlagPreset::New},
+    {"LuwuInLuwuDocs", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
     {"DebugLuwuEncourageInline", FlagPreset::WorkInProgress},
