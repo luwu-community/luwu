@@ -772,7 +772,8 @@ LUA_API void lua_setqualified(lua_State* L, int idx, int traitidx, const char* n
 LUA_API void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name);
 // Luwu Native Classes (rfcs/native-classes.md): the number of field slots of the class or object at `idx`, private fields
 // and the fields its traits give it included, or 0 for any other value. Slots are numbered from 1 in the class's layout,
-// its own fields first in the order it declares them.
+// its own fields first in the order it declares them. This function and the three after it work on classes written in
+// Luwu and native classes, and raise for builtin classes (bundles, collections, `Some`, ...), whose layout is the VM's.
 LUA_API int lua_getfieldcount(lua_State* L, int idx);
 // Luwu Native Classes (rfcs/native-classes.md): pushes the name of field slot `slot` of the class or object at `idx` and
 // returns its LUA_CLASSMEMBER_* flags (CONST, PRIVATE, FINAL). Returns -1 and pushes nothing for a slot without a name
