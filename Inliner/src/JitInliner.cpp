@@ -273,6 +273,11 @@ Proto* onInlineFunction(lua_State* L, Closure* caller, Closure* target, uint32_t
 
     LUAU_ASSERT(target->nupvalues == 0);
 
+    // Luwu Classes (rfcs/classes): the new proto has no ownerclass, which a method's prologue (LBC_SELFCLASS_OWNER) and
+    // private access read. Giving it the caller's class would check an inlined method of another class against it.
+    if (callerProto->ownerclass || targetProto->ownerclass)
+        return nullptr;
+
     // recursive inlining is not supported yet.
     if (targetProto->funid == callerProto->funid)
         return nullptr;
