@@ -59,6 +59,10 @@ struct Scope
     std::unordered_map<Name, std::unordered_map<Name, TypeFun>> importedTypeBindings;
     // Luwu: locals bound to a `require` whose module couldn't be found or checked, so they have no importedTypeBindings
     std::unordered_set<Name> unresolvedRequires;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the qualified names of the `private` member types and nested
+    // classes declared in this scope's classes (`Player.Gold`), which only resolve inside their class. Kept for the error
+    // that names them.
+    std::unordered_set<Name> privateMemberTypes;
 
     DenseHashSet<Name> builtinTypeNames{""};
     void addBuiltinTypeBinding(const Name& name, const TypeFun& tyFun);
