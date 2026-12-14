@@ -2248,7 +2248,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
                 RegisterA64 temp = regs.allocTemp(KindA64::x);
 
                 uint32_t vec[4] = {asU32, asU32, asU32, 0};
-                build.adr(temp, vec, sizeof(vec));
+                build.adr(temp, vec, sizeof(vec), 4);
                 build.ldr(inst.regA64, temp);
             }
         }
@@ -2439,7 +2439,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         {
             TValue n = {};
             setnvalue(&n, uintOp(OP_C(inst)));
-            build.adr(x2, &n, sizeof(n));
+            build.adr(x2, &n, sizeof(n), 8);
         }
         else
             CODEGEN_ASSERT(!"Unsupported instruction form");
@@ -2461,7 +2461,7 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         {
             TValue n = {};
             setnvalue(&n, uintOp(OP_C(inst)));
-            build.adr(x2, &n, sizeof(n));
+            build.adr(x2, &n, sizeof(n), 8);
         }
         else
             CODEGEN_ASSERT(!"Unsupported instruction form");
@@ -4496,7 +4496,13 @@ void IrLoweringA64::startBlock(const IrBlock& curr)
         );
 
     if (curr.kind == IrBlockKind::ExitSync)
-        regs.setupExitSyncEntry(function.getBlockIndex(curr));
+    {
+        uint32_t blockIdx = function.getBlockIndex(curr);
+        regs.setupExitSyncEntry(blockIdx);
+
+        // With register state restored, we can restore value location tracking
+        valueTracker.setupExitSyncEntry(blockIdx);
+    }
 }
 
 void IrLoweringA64::finishBlock(const IrBlock& curr, const IrBlock& next)
