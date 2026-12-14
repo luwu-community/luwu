@@ -255,6 +255,8 @@ static void errorToString(std::ostream& stream, const T& err)
         stream << "DocSyntaxError { " << err.message << " }";
     else if constexpr (std::is_same_v<T, PositionalDestructuring>)
         stream << "PositionalDestructuring { className = " << err.className << ", position = " << err.position << " }";
+    else if constexpr (std::is_same_v<T, LoopVariableMistake>)
+        stream << "LoopVariableMistake { " << err.message << " }";
     else if constexpr (std::is_same_v<T, UninstantiableClass>)
         stream << "UninstantiableClass { classTy = " << toString(err.classTy) << " }";
     else if constexpr (std::is_same_v<T, CheckedFunctionIncorrectArgs>)
