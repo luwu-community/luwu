@@ -19,6 +19,8 @@ LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
+LUAU_FASTFLAG(LuauExportValueSyntax)
+LUAU_FASTFLAG(LuauExportValueTypecheck)
 
 namespace
 {
@@ -138,6 +140,9 @@ print(nope, entry)
 
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "a_module_exports_member_types_by_their_qualified_names")
 {
+    // `export class` exports the class value, so the module needs no `return`
+    ScopedFastFlag exportValues[2]{{FFlag::LuauExportValueSyntax, true}, {FFlag::LuauExportValueTypecheck, true}};
+
     fileResolver.source["game/A"] = R"(
 export type Response = { export type Animal = { name: string }, content: { Animal } }
 export type Response.Failure = { err: string }
@@ -149,7 +154,6 @@ export class Player
         public type Id = string
     end
 end
-return {}
     )";
 
     fileResolver.source["game/B"] = R"(
