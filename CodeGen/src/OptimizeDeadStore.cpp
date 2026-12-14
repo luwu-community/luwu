@@ -41,7 +41,7 @@ static bool isUnsafeToSink(IrCmd cmd)
     case IrCmd::BUFFER_READI16:
     case IrCmd::BUFFER_READU16:
     case IrCmd::BUFFER_READI32:
-    case IrCmd::BUFFER_READI64:
+
     case IrCmd::BUFFER_READF32:
     case IrCmd::BUFFER_READF64:
 
@@ -1276,6 +1276,11 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
     case IrCmd::CHECK_CMP_INT64:
         state.checkLiveIns(OP_D(inst), index, true);
         break;
+    case IrCmd::ADD_INT64_CHECKED:
+    case IrCmd::SUB_INT64_CHECKED:
+    case IrCmd::MUL_INT64_CHECKED:
+        state.checkLiveIns(OP_C(inst), index, true);
+        break;
 
     case IrCmd::JUMP_IF_TRUTHY:
     case IrCmd::JUMP_IF_FALSY:
@@ -1520,7 +1525,7 @@ static void markDeadStoresInBlockChain(
                 case IrCmd::BUFFER_WRITEI8:
                 case IrCmd::BUFFER_WRITEI16:
                 case IrCmd::BUFFER_WRITEI32:
-                case IrCmd::BUFFER_WRITEI64:
+
                 case IrCmd::BUFFER_WRITEF32:
                 case IrCmd::BUFFER_WRITEF64:
                     state.remainingUses[OP_A(inst).index]--;
@@ -1550,7 +1555,7 @@ static void markDeadStoresInBlockChain(
                     case IrCmd::BUFFER_WRITEI8:
                     case IrCmd::BUFFER_WRITEI16:
                     case IrCmd::BUFFER_WRITEI32:
-                    case IrCmd::BUFFER_WRITEI64:
+    
                     case IrCmd::BUFFER_WRITEF32:
                     case IrCmd::BUFFER_WRITEF64:
                         if (state.remainingUses[OP_A(inst).index] == 0)
