@@ -731,6 +731,12 @@ enum LuauOpcode
     // B: register holding the value
     LOP_OKTEST,
 
+    // TAILCALL: perform tail call, reusing current stack frame
+    // A: register where the function object lives, followed by arguments
+    // B: argument count + 1, or 0 to preserve all arguments up to top (MULTRET)
+    // C: unused (0)
+    LOP_TAILCALL,
+
     // SETPOSITIONAL: Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `x.1 = value`
     // writes the member at position C + 1 of an object's class (LuauClass::positionalmembers), like a write of its name:
     // a const or private member raises. Any other value raises.
