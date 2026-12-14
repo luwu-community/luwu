@@ -1404,6 +1404,19 @@ const Instruction* executeWRAPRESULT(lua_State* L, const Instruction* pc, StkId 
     return pc;
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): LOP_SETPOSITIONAL for native
+// code (see FALLBACK_SETPOSITIONAL)
+const Instruction* executeSETPOSITIONAL(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    StkId ra = VM_REG(LUAU_INSN_A(insn));
+    StkId rb = VM_REG(LUAU_INSN_B(insn));
+
+    VM_PROTECT(luaV_setpositional(L, rb, LUAU_INSN_C(insn), ra));
+    return pc;
+}
+
 void executeGETVARARGSMultRet(lua_State* L, const Instruction* pc, StkId base, int rai)
 {
     [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
