@@ -929,6 +929,10 @@ typedef struct LuauClass
     // a builtin class and a class written in Luwu. Marked in traverseclass.
     TString* nativenamespace;
 
+    // Luwu builtin classes: the VM built the class or trait in C++ (luaR_newnativeclass, luaR_newnativetrait): bundles,
+    // collections and every other builtin. Their objects' layout is the VM's, so C code can't reach their fields by slot.
+    bool isbuiltin;
+
     // Luwu opaque values: the class and its objects are opaque (luaR_isopaque). `class.fields` raises on them, and a
     // private member read from outside raises the error a missing member gives.
     bool isopaque;
