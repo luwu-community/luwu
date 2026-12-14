@@ -250,7 +250,9 @@ int lua_unpackbundle(lua_State* L, int idx);
 void lua_setclassopaque(lua_State* L, int idx);
 ```
 
-Embedders build classes of their own with the native class API. *See [Native Classes](native-classes-and-traits.md).*
+Builtin traits and an embedder's traits go through the same API as an embedder's classes. `lua_newtrait` builds a trait,
+`lua_traitneeds` lists the traits it needs, `lua_implementtraits` makes a class implement traits (builtin ones included), and
+`lua_classimplements` tests whether a class implements a trait. *See [Native Classes](native-classes-and-traits.md).*
 
 ## Compatibility
 
