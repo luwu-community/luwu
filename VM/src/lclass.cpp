@@ -126,6 +126,7 @@ LuauClass* luaR_newclass(
     classdef->nativesize = 0;
     classdef->nativedtor = NULL;
     classdef->nativenamespace = NULL;
+    classdef->isbuiltin = false;
     classdef->isopaque = false;
     classdef->outerclass = NULL;
 
@@ -4489,12 +4490,16 @@ static LuauClass* luaR_newnative(
 
 LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init)
 {
-    return luaR_newnative(L, name, members, count, init, /* istrait= */ false, /* functions= */ NULL);
+    LuauClass* classdef = luaR_newnative(L, name, members, count, init, /* istrait= */ false, /* functions= */ NULL);
+    classdef->isbuiltin = true;
+    return classdef;
 }
 
 LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count)
 {
-    return luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true, /* functions= */ NULL);
+    LuauClass* trait = luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true, /* functions= */ NULL);
+    trait->isbuiltin = true;
+    return trait;
 }
 
 LuauClass* luaR_newnativewith(
