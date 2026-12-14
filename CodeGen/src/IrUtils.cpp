@@ -416,6 +416,7 @@ IrValueKind getCmdValueKind(IrCmd cmd)
     case IrCmd::FALLBACK_POP:
     case IrCmd::FALLBACK_WRAPRESULT:
     case IrCmd::FALLBACK_GETQUALIFIED:
+    case IrCmd::FALLBACK_SETPOSITIONAL:
         return IrValueKind::None;
     case IrCmd::SUBSTITUTE:
         return IrValueKind::Unknown;
