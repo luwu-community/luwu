@@ -167,6 +167,10 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         // While ADJUST_STACK_TO_REG would semantically define the result range, we need to define it immediately
         visitor.defRange(vmRegOp(OP_B(inst)), function.intOp(OP_G(inst)));
         break;
+    case IrCmd::TEXT_PUSH:
+        // Luwu Text: the pieces are read
+        visitor.useRange(vmRegOp(OP_B(inst)), function.intOp(OP_C(inst)));
+        break;
     case IrCmd::INVOKE_FAST_METHOD:
         // Luwu collections: the arguments are read. So are the two registers before them, which may hold the receiver:
         // when the method bails, nothing is written and the generic path after it reads them.
@@ -352,30 +356,6 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
         break;
     case IrCmd::MARK_TRY_READS:
         // Luwu try expressions: only dead store elimination reads it (see IrData.h)
-        break;
-
-        // Luwu: from upstream's LuauCodegenX64ConflictCheck (0.746). These read a VmReg only after optimizeMemoryOperandsX64 folds a
-        // load into them.
-    case IrCmd::CHECK_TAG:
-    case IrCmd::FLOOR_NUM:
-    case IrCmd::CEIL_NUM:
-    case IrCmd::ROUND_NUM:
-    case IrCmd::SQRT_NUM:
-    case IrCmd::ABS_NUM:
-        visitor.maybeUse(OP_A(inst));
-        break;
-    case IrCmd::CHECK_TRUTHY:
-    case IrCmd::ADD_NUM:
-    case IrCmd::SUB_NUM:
-    case IrCmd::MUL_NUM:
-    case IrCmd::DIV_NUM:
-    case IrCmd::IDIV_NUM:
-    case IrCmd::MOD_NUM:
-    case IrCmd::MIN_NUM:
-    case IrCmd::MAX_NUM:
-    case IrCmd::JUMP_CMP_NUM:
-        visitor.maybeUse(OP_A(inst));
-        visitor.maybeUse(OP_B(inst));
         break;
 
         // Luwu: from upstream's LuauCodegenX64ConflictCheck (0.746). These read a VmReg only after optimizeMemoryOperandsX64 folds a
