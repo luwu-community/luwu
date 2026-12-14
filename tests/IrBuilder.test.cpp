@@ -8,6 +8,8 @@
 #include "Luau/OptimizeFinalX64.h"
 #include "ScopedFlags.h"
 
+#include "Luau/BytecodeUtils.h"
+
 #include "doctest.h"
 
 #include <limits.h>
@@ -8226,6 +8228,21 @@ TEST_CASE_FIXTURE(IrBuilderFixture, "kill_large_instruction_chain")
     CHECK(build.function.blocks[0].finish == uint32_t(ret.index));
 }
 
+
+TEST_SUITE_END();
+
+TEST_SUITE_BEGIN("OpLength");
+
+// Luwu: CodeGen keeps its own table of instruction lengths. One that disagrees with the bytecode's reads an AUX word as an
+// instruction: GETQUALIFIED's constant index once read as a LOADB and gave its call a boolean `self`.
+TEST_CASE("CodeGenInstructionLengthsMatchTheBytecode")
+{
+    for (int op = 0; op < LOP__COUNT; op++)
+    {
+        INFO(op);
+        CHECK_EQ(Luau::CodeGen::getOpLength(LuauOpcode(op)), Luau::getOpLength(LuauOpcode(op)));
+    }
+}
 
 TEST_SUITE_END();
 
