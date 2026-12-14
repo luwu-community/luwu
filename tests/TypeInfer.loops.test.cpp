@@ -1688,6 +1688,7 @@ static std::string loopVariablesMessage(const CheckResult& result)
     REQUIRE(result.errors.size() == 1);
     const GenericError* error = get<GenericError>(result.errors[0]);
     REQUIRE(error);
+    CHECK(error->message.back() != '.');
     return error->message;
 }
 
@@ -1710,12 +1711,12 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_names_the_iterator_call")
     )");
 
     std::string message = loopVariablesMessage(result);
-    CHECK(contains(message, "binds an extra value"));
-    CHECK(contains(message, "'stream:messages()' produces only 2 values but you bound 3"));
+    CHECK(contains(message, "Did you intend to bind loop variable #3 'value'?"));
+    CHECK(contains(message, "'stream:messages()' only produces 2 values"));
     CHECK_EQ(result.errors[0].location, Location{{3, 28}, {3, 33}});
 }
 
-TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_values_counts_them")
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_values_name_each_variable")
 {
     if (FFlag::DebugLuauForceOldSolver)
         return;
@@ -1729,8 +1730,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_values_counts_them")
     )");
 
     std::string message = loopVariablesMessage(result);
-    CHECK(contains(message, "binds 2 extra values"));
-    CHECK(contains(message, "'each(\"log.txt\")' produces only 1 value but you bound 3"));
+    CHECK(contains(message, "loop variables #2 'b' and #3 'c'?"));
+    CHECK(contains(message, "'each(\"log.txt\")' only produces one value"));
     CHECK_EQ(result.errors[0].location, Location{{4, 15}, {4, 19}});
 }
 
@@ -1749,8 +1750,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_suggests_dropping_i
 
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "Did you mean 'for line in stdout:lines()' without the placeholder?"));
-    CHECK(contains(message, "'stdout:lines()' only produces 1 value but you bound 2"));
-    CHECK_EQ(result.errors[0].location, Location{{3, 12}, {3, 41}});
+    CHECK(contains(message, "'stdout:lines()' only produces one value"));
+    CHECK_EQ(result.errors[0].location, Location{{3, 16}, {3, 17}});
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholders_keep_the_named_variables")
@@ -1766,7 +1767,68 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholders_keep_the_named_var
 
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "Did you mean 'for k, v in next, t' without the placeholders?"));
-    CHECK(contains(message, "'next, t' only produces 2 values but you bound 4"));
+    CHECK(contains(message, "'next, t' only produces 2 values"));
+    CHECK_EQ(result.errors[0].location, Location{{2, 12}, {2, 16}});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_index_suggests_dropping_it")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    for (const char* index : {"i", "j", "idx", "index", "Index", "Jndex", "line_index", "lineIdx"})
+    {
+        CAPTURE(index);
+        CheckResult result = check(R"(
+            type Pipe = { lines: (Pipe) -> () -> string? }
+            local function go(stdout: Pipe)
+                for )" + std::string(index) + R"(, line in stdout:lines() do
+                end
+            end
+        )");
+
+        std::string message = loopVariablesMessage(result);
+        // `index` itself is quoted on its own, not as "the index 'index'"
+        std::string named = std::string(index) == "index" || std::string(index) == "Index" ? "'" : "index '";
+        CHECK(contains(message, "Did you mean 'for line in stdout:lines()' without the " + named + std::string(index) + "'?"));
+        CHECK(contains(message, "'stdout:lines()' doesn't produce an index"));
+        CHECK_EQ(result.errors[0].location.begin, Position{3, 20});
+    }
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_key_suggests_dropping_it")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        type Pipe = { lines: (Pipe) -> () -> string? }
+        local function go(stdout: Pipe)
+            for key, binding in stdout:lines() do
+            end
+        end
+    )");
+
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "Did you mean 'for binding in stdout:lines()' without the key?"));
+    CHECK(contains(message, "'stdout:lines()' only produces one value"));
+    CHECK_EQ(result.errors[0].location, Location{{3, 16}, {3, 19}});
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_after_a_key_names_the_extra_variable")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local counts: { [string]: number } = {}
+        for key, count, extra in counts do
+        end
+    )");
+
+    std::string message = loopVariablesMessage(result);
+    CHECK(contains(message, "Did you intend to bind loop variable #3 'extra'?"));
+    CHECK_EQ(result.errors[0].location, Location{{2, 24}, {2, 29}});
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_over_a_table_with_an_indexer")
@@ -1782,8 +1844,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_over_a_table_with_an_inde
     )");
 
     std::string message = loopVariablesMessage(result);
-    CHECK(contains(message, "binds an extra value"));
-    CHECK(contains(message, "table 'Scores' produces only 2 values but you bound 3"));
+    CHECK(contains(message, "loop variable #3 'rank'?"));
+    CHECK(contains(message, "table 'Scores' only produces 2 values"));
     CHECK_EQ(result.errors[0].location, Location{{3, 25}, {3, 29}});
 }
 
@@ -1802,7 +1864,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_through_iter_metame
 
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "Did you mean 'for item in bag' without the placeholder?"));
-    CHECK(contains(message, "only produces 1 value but you bound 2"));
+    CHECK(contains(message, "only produces one value"));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_from_unquotable_iteratee")
@@ -1816,7 +1878,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_from_unquotable_iteratee"
     )");
 
     std::string message = loopVariablesMessage(result);
-    CHECK(contains(message, "binds an extra value. Its iterator produces only 1 value but you bound 2."));
+    CHECK(contains(message, "loop variable #2 'b'? Its iterator only produces one value"));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_over_a_self_referential_metatable")
