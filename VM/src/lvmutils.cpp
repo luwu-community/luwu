@@ -460,7 +460,8 @@ static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId re
     // Lua and upstream Luau call the right operand's `__mul(p1, p2)` instead. A method with `self` can't take that call.
     // It still comes next for an object without a reflected operator.
     TMS reflectedEvent = reflectedTM(event);
-    bool rightMayReflect = ttisnil(tm) && ttisobject(p2) && reflectedEvent != TM_N;
+    // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own reflected operator too (`static function __rmul(Self, n)`)
+    bool rightMayReflect = ttisnil(tm) && (ttisobject(p2) || ttisclass(p2)) && reflectedEvent != TM_N;
     if (rightMayReflect)
     {
         const TValue* reflected = luaT_gettmbyobj(L, p2, reflectedEvent);

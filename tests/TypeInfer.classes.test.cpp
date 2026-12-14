@@ -5891,6 +5891,26 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "class_and_trait_values_use_their_metamethods
     CHECK(toString(result.errors[0]).find("an own '__iter'") != std::string::npos);
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a class value on the right of an operator takes its own reflected operator
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_values_use_their_reflected_operators")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        class Scale
+            static function __rmul(Self, other: number): number
+                return other * 10
+            end
+        end
+        local scaled = 3 * Scale
+        local wrong = 3 + Scale
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(toString(requireType("scaled")), "number");
+    CHECK(toString(result.errors[0]).find("'__radd'") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_an_object_without_iter_names_the_missing_metamethod")
 {
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
