@@ -974,6 +974,13 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
 {
     const TValue* offset = scoped ? luaR_qualifiedoffset(classdef, name) : luaR_classvalueoffset(classdef, name);
     LUAU_ASSERT(!ttisnil(offset));
+
+    // Luwu Traits (rfcs/classes/traits.md): the class value can read a function of the same name (staticshadows), and then
+    // the field is the member only objects read: a nested class placed `inherit(objects)`
+    const bool readsfield = (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FIELD) != 0;
+    if (!scoped && !readsfield)
+        offset = luaH_getstr(classdef->memberstooffset, name);
+
     uint32_t offsetint = uint32_t(nvalue(offset));
     LUAU_ASSERT(offsetint >= classdef->numberofinstancemembers && (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_FIELD));
 
