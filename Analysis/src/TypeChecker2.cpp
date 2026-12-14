@@ -1353,6 +1353,60 @@ static std::optional<std::string> keptLoopVariables(AstStatForIn* forIn, const s
     return kept;
 }
 
+// Luwu: where loop variable `i` is written, its annotation included
+static Location loopVariableSpan(AstStatForIn* forIn, size_t i)
+{
+    AstLocal* var = forIn->vars.data[i];
+    Location span = var->location;
+    if (var->annotation)
+        span.end = var->annotation->location.end;
+    return span;
+}
+
+// Luwu: the fix that removes loop variables `first` through `last` and the comma joining them to the rest. None when
+// they are all of the loop's variables.
+static std::optional<LoopVariableMistake::Fix> removeLoopVariables(AstStatForIn* forIn, size_t first, size_t last, std::string title)
+{
+    Location range;
+    if (last + 1 < forIn->vars.size)
+        range = Location{loopVariableSpan(forIn, first).begin, loopVariableSpan(forIn, last + 1).begin};
+    else if (first > 0)
+        range = Location{loopVariableSpan(forIn, first - 1).end, loopVariableSpan(forIn, last).end};
+    else
+        return std::nullopt;
+
+    return LoopVariableMistake::Fix{std::move(title), range, ""};
+}
+
+// Luwu: the fix that removes the placeholders `dropped` marks, from the one at `first` to the one at `last`. Named
+// variables between them are written back by name, so the fix is left out when one of those has an annotation.
+static std::optional<LoopVariableMistake::Fix> removePlaceholders(
+    AstStatForIn* forIn,
+    const std::vector<bool>& dropped,
+    size_t first,
+    size_t last,
+    std::string title
+)
+{
+    std::string between;
+    for (size_t i = first; i <= last; i++)
+    {
+        if (dropped[i])
+            continue;
+
+        std::optional<std::string> var = loopVariableSource(forIn, i);
+        if (!var || forIn->vars.data[i]->annotation)
+            return std::nullopt;
+        between += (between.empty() ? "" : ", ") + *var;
+    }
+
+    if (between.empty())
+        return removeLoopVariables(forIn, first, last, std::move(title));
+
+    Location range{loopVariableSpan(forIn, first).begin, loopVariableSpan(forIn, last).end};
+    return LoopVariableMistake::Fix{std::move(title), range, between};
+}
+
 static bool endsWith(std::string_view text, std::string_view suffix)
 {
     return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
@@ -1419,7 +1473,9 @@ static TypeError tooManyLoopVariablesError(AstStatForIn* forIn, size_t produced,
 
     if (quote && placeholders == extra)
     {
-        if (std::optional<std::string> kept = keptLoopVariables(forIn, dropped))
+        // an iterator that produces nothing leaves no variable to suggest
+        std::optional<std::string> kept = keptLoopVariables(forIn, dropped);
+        if (kept && !kept->empty())
         {
             size_t first = 0;
             size_t last = 0;
@@ -1434,7 +1490,8 @@ static TypeError tooManyLoopVariablesError(AstStatForIn* forIn, size_t produced,
             std::string placeholder = extra == 1 ? "placeholder" : "placeholders";
             std::string message = "Did you mean 'for " + *kept + " in " + *quote + "' without the " + placeholder + "? " + subject + produces;
             Location span{vars.data[first - 1]->location.begin, vars.data[last - 1]->location.end};
-            return TypeError{span, GenericError{message}};
+            std::optional<LoopVariableMistake::Fix> fix = removePlaceholders(forIn, dropped, first - 1, last - 1, "Remove the " + placeholder);
+            return TypeError{span, LoopVariableMistake{message, fix}};
         }
     }
 
@@ -1452,21 +1509,34 @@ static TypeError tooManyLoopVariablesError(AstStatForIn* forIn, size_t produced,
             std::string named = lowercase(first) == "index" ? "'" + std::string(first) + "'" : "index '" + std::string(first) + "'";
             std::string message = index ? suggestion + " without the " + named + "? " + subject + " doesn't produce an index"
                                         : suggestion + " without the key? " + subject + produces;
-            return TypeError{vars.data[0]->location, GenericError{message}};
+            std::optional<LoopVariableMistake::Fix> fix = removeLoopVariables(forIn, 0, 0, index ? "Remove the " + named : "Remove the key");
+            return TypeError{vars.data[0]->location, LoopVariableMistake{message, fix}};
         }
     }
 
+    // The fix's title names the variables it removes ("'b' and 'c'"), or numbers them when one can't be quoted.
     std::string variables = extra == 1 ? "loop variable " : "loop variables ";
+    std::string names;
+    bool quotable = true;
     for (size_t i = produced; i < vars.size; i++)
     {
         if (i > produced)
-            variables += i + 1 == vars.size ? " and " : ", ";
+        {
+            std::string separator = i + 1 == vars.size ? " and " : ", ";
+            variables += separator;
+            names += separator;
+        }
         variables += numberedLoopVariable(forIn, i);
+
+        std::optional<std::string> var = loopVariableSource(forIn, i);
+        quotable = quotable && var;
+        names += "'" + var.value_or("") + "'";
     }
 
     std::string message = "Did you intend to bind " + variables + "? " + subject + produces;
     Location extraVars{vars.data[produced]->location.begin, vars.data[vars.size - 1]->location.end};
-    return TypeError{extraVars, GenericError{message}};
+    std::optional<LoopVariableMistake::Fix> fix = removeLoopVariables(forIn, produced, vars.size - 1, "Remove " + (quotable ? names : variables));
+    return TypeError{extraVars, LoopVariableMistake{message, fix}};
 }
 
 // Luwu: what iterating a table gives first and second: an array's indices and elements, or a map's keys and values
@@ -1532,7 +1602,9 @@ static std::optional<TypeError> forgottenIndexError(AstStatForIn* forIn, AstExpr
     std::string variable = table.array ? "index variable like elements" : "key variable like values";
     std::string message = "Did you mean 'for _, " + name + " in " + *quote + "'? Iterating over '" + *array + "' produces " + first +
                           " in front of each '" + name + "' (you seem to have accidentally named this " + variable + " of this " + kind + ")";
-    return TypeError{var->location, GenericError{message}};
+    std::string title = table.array ? "Add a placeholder for the index" : "Add a placeholder for the key";
+    LoopVariableMistake::Fix fix{title, Location{var->location.begin, var->location.begin}, "_, "};
+    return TypeError{var->location, LoopVariableMistake{message, fix}};
 }
 
 void TypeChecker2::visit(AstStatForIn* forInStatement)
