@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 193 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 196 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
