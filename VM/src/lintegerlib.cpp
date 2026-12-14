@@ -28,6 +28,13 @@ enum ModeField
     ModeField_Name,
 };
 
+const TValue* luaZ_limit(lua_State* L, bool negative)
+{
+    LuauObject* object = L->global->integermodes[IntegerMode_Dynamic];
+    LUAU_ASSERT(object);
+    return &luaR_members(object)[negative ? ModeField_Min : ModeField_Max];
+}
+
 void luaZ_pushmode(lua_State* L, IntegerMode mode)
 {
     LuauObject* object = L->global->integermodes[mode];
@@ -82,8 +89,8 @@ static const TValue* checkinteger(lua_State* L, int idx)
     if (luaZ_islimit(o))
     {
         bool smallest = luaZ_sign(o) < 0;
-        const char* message = smallest ? "integer.dynamic.min can only be compared: an int has no smallest value"
-                                       : "integer.dynamic.max can only be compared: an int has no largest value";
+        const char* message = smallest ? "integer.dynamic.min isn't accepted here: an int has no smallest value"
+                                       : "integer.dynamic.max isn't accepted here: an int has no largest value";
         invalidargument(L, idx, idx, message);
     }
     return o;
@@ -511,7 +518,7 @@ static int integer_abs(lua_State* L)
     // the absolute value of integer.dynamic.min is integer.dynamic.max
     if (luaZ_islimit(i))
     {
-        pushinteger(L, &luaR_members(L->global->integermodes[IntegerMode_Dynamic])[ModeField_Max]);
+        pushinteger(L, luaZ_limit(L, false));
         return 1;
     }
 

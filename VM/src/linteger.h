@@ -21,7 +21,7 @@ inline bool luaZ_islimit(const TValue* o)
 
 // A new `integer.dynamic.min` (`negative`) or `integer.dynamic.max`. The integer library makes one of each per state.
 LUAI_FUNC HeapInteger* luaZ_newlimit(lua_State* L, bool negative);
-// Raises an error about using the limit `o` for anything but comparing it, as `what` ("perform arithmetic on")
+// Raises an error about passing the limit `o` where only a finite integer works, as `what` ("write the digits of")
 LUAI_FUNC l_noret luaZ_limiterror(lua_State* L, const TValue* o, const char* what);
 
 // The most bits a shift, field or power of a dynamically-sized integer may reach, so a typo can't ask for gigabytes
@@ -146,6 +146,8 @@ LUAI_FUNC void luaZ_pow(lua_State* L, StkId ra, const TValue* base, uint64_t exp
 
 // Pushes the `integer.Mode` object of `mode`; the integer library has to be open
 LUAI_FUNC void luaZ_pushmode(lua_State* L, IntegerMode mode);
+// `integer.dynamic.min` (`negative`) or `integer.dynamic.max`; the integer library has to be open
+LUAI_FUNC const TValue* luaZ_limit(lua_State* L, bool negative);
 // The mode of `o` when it's an `integer.Mode` object, or -1; the integer library has to be open for any to match
 LUAI_FUNC int luaZ_modeof(lua_State* L, const TValue* o);
 // The mode of the `integer.Mode` object at stack `idx`, or -1 when it isn't one
