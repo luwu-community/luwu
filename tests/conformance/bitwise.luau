@@ -258,4 +258,53 @@ assert(bit32.countrz("42") == 1)
 assert(bit32.extract("42", 1, 3) == 5)
 assert(bit32.byteswap("0xa1b2c3d4") == 0xd4c3b2a1)
 
+-- Luwu: NaN and shift counts outside int's range give the same results in constant folding, fastcalls and the library
+-- functions. They used to be cast to int, which is undefined behavior.
+do
+    local function lib(f, ...)
+        return select(2, pcall(f, ...))
+    end
+
+    for _, s in { 2^40, -2^40, 0/0, 1e300, -2^31 - 1, 2^31 } do
+        assert(bit32.lshift(5, s) == 0 and lib(bit32.lshift, 5, s) == 0)
+        assert(bit32.rshift(0x80000005, s) == 0 and lib(bit32.rshift, 0x80000005, s) == 0)
+        assert(bit32.arshift(0x80000005, s) == 0 and lib(bit32.arshift, 0x80000005, s) == 0)
+        assert(bit32.lrotate(5, s) == 5 and lib(bit32.lrotate, 5, s) == 5)
+        assert(bit32.rrotate(5, s) == 5 and lib(bit32.rrotate, 5, s) == 5)
+        assert(math.ldexp(1, s) == 0 and lib(math.ldexp, 1, s) == 0)
+        assert(not pcall(bit32.extract, 0xffff, s))
+        assert(not pcall(bit32.extract, 0xffff, 1, s))
+    end
+
+    -- the same calls with constant arguments, which the compiler folds or leaves to the runtime
+    assert(bit32.lshift(5, 2^40) == 0 and bit32.rshift(0x80000005, 0/0) == 0 and bit32.arshift(0x80000005, -2^40) == 0)
+    assert(bit32.lrotate(5, 2^40) == 5 and bit32.rrotate(5, 1e300) == 5 and math.ldexp(1, 2^40) == 0)
+    assert(bit32.band(1e300) == 0 and bit32.bor(0/0) == 0 and bit32.bnot(-1e300) == 0xffffffff)
+    assert(not pcall(function() return bit32.extract(0xffff, 2^40, 2) end))
+end
+
+-- Luwu: a field that starts or ends past bit 31 is out of range in every path. Computing f + w overflowed for starts and
+-- widths near 2^31, which made the fast paths accept them.
+do
+    local function extract(f, w)
+        return bit32.extract(0xffffffff, f, w)
+    end
+
+    local function replace(f, w)
+        return bit32.replace(0, 1, f, w)
+    end
+
+    for _, field in { { 2^31 - 1, 2 }, { 1, 2^31 - 1 }, { 2^31 - 16, 2^31 - 16 } } do
+        local f, w = field[1], field[2]
+        assert(not pcall(extract, f, w))
+        assert(not pcall(replace, f, w))
+        assert(not pcall(bit32.extract, 0xffffffff, f, w))
+        assert(not pcall(bit32.replace, 0, 1, f, w))
+    end
+
+    assert(not pcall(function() return bit32.extract(0xffffffff, 2^31 - 1, 2) end))
+    assert(not pcall(function() return bit32.replace(0, 1, 1, 2^31 - 1) end))
+    assert(extract(30, 2) == 3 and replace(30, 2) == 2^30)
+end
+
 return('OK')
