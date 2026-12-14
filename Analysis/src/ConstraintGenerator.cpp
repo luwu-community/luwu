@@ -1329,7 +1329,7 @@ TypeId ConstraintGenerator::intersectPropertyTests(const ScopePtr& scope, Locati
  * of ConstraintGenerator handles the second pass.
  */
 // Luwu Declare Statements (rfcs/declare-statements.md): a declaration's `__type` follows the rules an embedder's class
-// is held to (rfcs/native-classes.md): a string of a require-by-string namespace, `.` and the class's name
+// is held to (rfcs/classes/native-classes-and-traits.md): a string of a require-by-string namespace, `.` and the class's name
 void ConstraintGenerator::checkDeclaredTypeName(const AstClassProperty& property, const Name& className)
 {
     const AstTypeSingletonString* text = property.ty ? property.ty->as<AstTypeSingletonString>() : nullptr;
