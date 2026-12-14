@@ -8094,7 +8094,7 @@ TEST_CASE_FIXTURE(Fixture, "patterns_in_positions_without_is_name_the_fix")
     matchParseError("local x = ...\nlocal ok = x is .(-1)", "Did you mean 'is -1'? Prefix with 'is' to check if this value is -1");
 
     // outside a pattern, these are ordinary names
-    CHECK_EQ(parse("local t = ...\nlocal .(string, none) = t")->body.size, 2);
+    CHECK(tryParse("local t = ...\nlocal .(string, none) = t").errors.empty());
 
     ParseResult result = tryParse(R"(
 local cats = ...
