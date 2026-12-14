@@ -575,7 +575,7 @@ LUA_API int lua_ismemberconst(lua_State* L, int idx, const char* membername);
 // if the member doesn't exist. Raises if the value at `idx` isn't a trait, class or object.
 LUA_API int lua_ismemberfinal(lua_State* L, int idx, const char* membername);
 LUA_API const char* lua_getclassname(lua_State* L, int idx);
-// Luwu Native Classes (rfcs/native-classes.md): what `typeof` gives for objects of the class at `idx`, or of the object
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): what `typeof` gives for objects of the class at `idx`, or of the object
 // at `idx`, when it isn't the class's name: a builtin class's (`vec`) or a native class's (`seal.FileSize`). NULL for
 // a class written in Luwu, whose objects' `typeof` is `object`, and for any other value.
 LUA_API const char* lua_getclasstypeof(lua_State* L, int idx);
@@ -644,7 +644,7 @@ LUA_API void lua_setveccount(lua_State* L, int idx, int count);
 LUA_API int lua_vecview(lua_State* L, int idx, int kind, lua_VecView* view);
 LUA_API void lua_releasevecview(lua_State* L, lua_VecView* view);
 
-// Luwu Native Classes (rfcs/native-classes.md): a member of a class or trait an embedder builds. A member with
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a member of a class or trait an embedder builds. A member with
 // LUA_CLASSMEMBER_METHOD, LUA_CLASSMEMBER_FUNCTION or LUA_CLASSMEMBER_CLASSMETHOD is a function, and any other member is
 // a field.
 typedef struct lua_ClassMember
@@ -690,7 +690,7 @@ typedef struct lua_ClassMember
 #define LUA_CLASSMEMBER_SHARED (LUA_CLASSMEMBER_OWN | LUA_CLASSMEMBER_CLASSES | LUA_CLASSMEMBER_OBJECTS)
 
 /**
- * Luwu Native Classes (rfcs/native-classes.md): builds a class and pushes it. The functions of its function members are
+ * Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): builds a class and pushes it. The functions of its function members are
  * on the stack in member order, one for each member that isn't expected, and are popped. `__init`, a METHOD, is the
  * constructor; without one, the class constructs like a class without `__init`. Each object gets `nativesize` bytes of
  * zeroed native data (lua_tonativeobject). `typeof` of its objects is `namespacename .. "." .. name`, which a VM
@@ -705,7 +705,7 @@ LUA_API void lua_newclass(
     int count,
     size_t nativesize
 );
-// Luwu Native Classes (rfcs/native-classes.md): lua_newclass for a trait, which classes written in Luwu or C implement.
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): lua_newclass for a trait, which classes written in Luwu or C implement.
 // The members' placements say which values get them, as in a trait body. `__implemented`, an OWN FUNCTION, is called with
 // each implementing class once it's built. lua_traitneeds says which traits it needs.
 LUA_API void lua_newtrait(
@@ -715,50 +715,50 @@ LUA_API void lua_newtrait(
     const lua_ClassMember* members,
     int count
 );
-// Luwu Native Classes (rfcs/native-classes.md): pops `n` traits, written in Luwu or C, and makes the trait at `idx`, which
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits, written in Luwu or C, and makes the trait at `idx`, which
 // lua_newtrait built, need them, as a trait's `needs` list does. Call it once, before anything implements or needs the
 // trait.
 LUA_API void lua_traitneeds(lua_State* L, int idx, int n);
-// Luwu Native Classes (rfcs/native-classes.md): pops a value into the field `name` of the class or trait at `idx`. A field
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a value into the field `name` of the class or trait at `idx`. A field
 // each object holds gets it as its default, copied into each object as it's constructed. A field with OWN or CLASSES gets
 // it as its one value. Call it before anything constructs or implements the class or trait.
 LUA_API void lua_setmemberdefault(lua_State* L, int idx, const char* name);
-// Luwu Native Classes (rfcs/native-classes.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops `n` traits and makes the class at `idx`, which lua_newclass built,
 // implement them, as a class statement's `implements` list does. Call it once, before constructing any object. Raises
 // for a trait that takes parameters or computes a field's value.
 LUA_API void lua_implementtraits(lua_State* L, int idx, int n);
-// Luwu Native Classes (rfcs/native-classes.md): pops a function and makes it the class at `idx`'s implementation of the
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a function and makes it the class at `idx`'s implementation of the
 // function `name` of the trait at `traitidx`, like `function Trait.name` in a class body. Call it before
 // lua_implementtraits, which the class then needs before it constructs anything.
 LUA_API void lua_setqualified(lua_State* L, int idx, int traitidx, const char* name);
 // Luwu Traits (rfcs/classes/traits.md): pushes the object or class at `idx`'s version of the member `name` of the trait at
 // `traitidx`, which `obj:Trait:name()` calls. Raises when it doesn't implement the trait, or the trait has no such member.
 LUA_API void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name);
-// Luwu Native Classes (rfcs/native-classes.md): the number of field slots of the class or object at `idx`, private fields
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the number of field slots of the class or object at `idx`, private fields
 // and the fields its traits give it included, or 0 for any other value. Slots are numbered from 1 in the class's layout,
 // its own fields first in the order it declares them. This function and the three after it work on classes written in
 // Luwu and native classes, and raise for builtin classes (bundles, collections, `Some`, ...), whose layout is the VM's.
 LUA_API int lua_getfieldcount(lua_State* L, int idx);
-// Luwu Native Classes (rfcs/native-classes.md): pushes the name of field slot `slot` of the class or object at `idx` and
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pushes the name of field slot `slot` of the class or object at `idx` and
 // returns its LUA_CLASSMEMBER_* flags (CONST, PRIVATE, FINAL). Returns -1 and pushes nothing for a slot without a name
 // (where a class keeps a trait's scoped field) or out of range.
 LUA_API int lua_getfieldinfo(lua_State* L, int idx, int slot);
-// Luwu Native Classes (rfcs/native-classes.md): pushes the value in field slot `slot` of the object at `idx` and returns
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pushes the value in field slot `slot` of the object at `idx` and returns
 // its type. Like every C read, it ignores `private`.
 LUA_API int lua_getfieldslot(lua_State* L, int idx, int slot);
-// Luwu Native Classes (rfcs/native-classes.md): pops a value into field slot `slot` of the object at `idx`. Like every C
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops a value into field slot `slot` of the object at `idx`. Like every C
 // write, it ignores `private` and `const`.
 LUA_API void lua_setfieldslot(lua_State* L, int idx, int slot);
 // Luwu opaque values: whether the value at `idx` is opaque (`class.Opaque`, lua_setclassopaque, or a metatable's
 // `__opaque`), which formats and other reflection refuse
 LUA_API int lua_isopaque(lua_State* L, int idx);
-// Luwu Native Classes (rfcs/native-classes.md): the destructor of the objects of the class at `idx` constructed from now
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the destructor of the objects of the class at `idx` constructed from now
 // on, called with their native data once, when each is freed. Like a userdata destructor, it must not call back into Luwu.
 LUA_API void lua_setnativeobjectdtor(lua_State* L, int idx, lua_Destructor dtor);
-// Luwu Native Classes (rfcs/native-classes.md): the native data of the object at `idx`, or NULL for any other value. An
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the native data of the object at `idx`, or NULL for any other value. An
 // object of a builtin class or of a class written in Luwu has none.
 LUA_API void* lua_tonativeobject(lua_State* L, int idx);
-// Luwu Native Classes (rfcs/native-classes.md): whether the value at `idx` is an object of a class lua_newclass built,
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): whether the value at `idx` is an object of a class lua_newclass built,
 // and, for each one that isn't NULL, of that namespace and that class name
 LUA_API int lua_isnativeobject(lua_State* L, int idx, const char* namespacename, const char* name);
 
