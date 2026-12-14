@@ -396,7 +396,7 @@ typedef struct global_State
     lua_UserdataMark udatamark[LUA_UTAG_LIMIT]; // gc callbacks allowing the embedder to mark underlying native objects for the given userdata
     LuaTable* udatamt[LUA_UTAG_LIMIT]; // metatables for tagged userdata
 
-    // Luwu Native Classes (rfcs/native-classes.md): every native class's `typeof` id, which a VM registers once
+    // Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): every native class's `typeof` id, which a VM registers once
     // (lua_newclass). NULL until the first native class.
     LuaTable* nativeclassids;
 

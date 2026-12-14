@@ -4558,7 +4558,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             const ClassMemberName* special = findClassMemberName(propName->name.value);
             bool fieldName = special && special->kind == ClassMemberNameKind::Field;
             // Luwu Declare Statements (rfcs/declare-statements.md): a declaration may say what `typeof` gives for its objects
-            // with `__type = "namespace.Name"`, as an embedder's class reports it (rfcs/native-classes.md). A class or trait
+            // with `__type = "namespace.Name"`, as an embedder's class reports it (rfcs/classes/native-classes-and-traits.md). A class or trait
             // with a body can't set it.
             bool typeName = declared && propName->name == "__type";
             // Luwu opaque values: a declaration describes the builtin trait itself, and other code implements it
