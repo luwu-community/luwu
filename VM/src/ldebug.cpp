@@ -52,8 +52,8 @@ static bool findcallframe(lua_State* L, int level, CallInfo** out_ci, Proto** ou
         return false;
 
     int cur = 0;
-    // Luwu sandboxed calls: the walk stops at the call boundary
-    for (CallInfo* ci = L->ci; ci > L->base_ci + L->callboundary; --ci)
+    // Luwu sandboxed calls: the walk stops at the sandbox boundary
+    for (CallInfo* ci = L->ci; ci > L->base_ci + L->sandboxboundary; --ci)
     {
         if (cur == level)
         {
@@ -317,8 +317,8 @@ void lua_callhook(lua_State* L, lua_Hook hook, void* userdata)
 int lua_stackdepth(lua_State* L)
 {
     int depth = 0;
-    // Luwu sandboxed calls: the walk stops at the call boundary
-    for (CallInfo* ci = L->ci; ci > L->base_ci + L->callboundary; --ci)
+    // Luwu sandboxed calls: the walk stops at the sandbox boundary
+    for (CallInfo* ci = L->ci; ci > L->base_ci + L->sandboxboundary; --ci)
     {
         depth++;
         if ((ci->flags & LUA_CALLINFO_TAIL) && ci->tailp)
@@ -532,7 +532,7 @@ static l_noret throwerrorrecord(lua_State* L)
 // The nearest frame of Luwu code, which a C function raises on behalf of
 static CallInfo* nearestluaframe(lua_State* L)
 {
-    // a frame below the call boundary gives no position; C frames have none
+    // a frame below the sandbox boundary gives no position; C frames have none
     int level = 0;
     CallInfo* ci = luaG_levelci(L, level);
     while (ci && !isLua(ci))

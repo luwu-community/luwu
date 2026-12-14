@@ -1110,7 +1110,7 @@ int luaD_pcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t e
 {
     unsigned short oldnCcalls = L->nCcalls;
     unsigned short oldbaseCcalls = L->baseCcalls;
-    int oldcallboundary = L->callboundary;
+    int oldsandboxboundary = L->sandboxboundary;
     ptrdiff_t old_ci = saveci(L, L->ci);
     bool oldactive = L->isactive;
     int status = luaD_rawrunprotected(L, func, u);
@@ -1147,7 +1147,7 @@ int luaD_pcall(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdiff_t e
         // restore nCcalls and baseCcalls before calling the debugprotectederror callback which may rely on the proper value to have been restored.
         L->nCcalls = oldnCcalls;
         L->baseCcalls = oldbaseCcalls;
-        L->callboundary = oldcallboundary;
+        L->sandboxboundary = oldsandboxboundary;
 
         // an error occurred, check if we have a protected error callback
         if (yieldable && L->global->cb.debugprotectederror)
@@ -1174,7 +1174,7 @@ int luaD_pcall_multi(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdi
     LUAU_ASSERT(FFlag::LuwuPcallMulti);
     unsigned short oldnCcalls = L->nCcalls;
     unsigned short oldbaseCcalls = L->baseCcalls;
-    int oldcallboundary = L->callboundary;
+    int oldsandboxboundary = L->sandboxboundary;
     ptrdiff_t old_ci = saveci(L, L->ci);
     bool oldactive = L->isactive;
     int status = luaD_rawrunprotected(L, func, u);
@@ -1219,7 +1219,7 @@ int luaD_pcall_multi(lua_State* L, Pfunc func, void* u, ptrdiff_t old_top, ptrdi
         // restore nCcalls and baseCcalls before calling the debugprotectederror callback which may rely on the proper value to have been restored.
         L->nCcalls = oldnCcalls;
         L->baseCcalls = oldbaseCcalls;
-        L->callboundary = oldcallboundary;
+        L->sandboxboundary = oldsandboxboundary;
 
         // an error occurred, check if we have a protected error callback
         if (yieldable && L->global->cb.debugprotectederror)
