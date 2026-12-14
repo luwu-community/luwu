@@ -87,5 +87,21 @@ LUAI_FUNC int luaG_getline(Proto* p, int pc);
 // Luwu try expressions: the trace lua_debugtrace writes, for the top `levels` frames only
 LUAI_FUNC TString* luaG_traceback(lua_State* L, int levels);
 
+// The number of stack levels that level walks can see: the frames above the call boundary
+inline int luaG_visiblelevels(lua_State* L)
+{
+    int visible = int(L->ci - L->base_ci) - L->callboundary;
+    return visible > 0 ? visible : 0;
+}
+
+// The frame at `level`, or NULL past the call boundary. Every API that takes a stack level finds its frame here.
+inline CallInfo* luaG_levelci(lua_State* L, int level)
+{
+    if (unsigned(level) >= unsigned(luaG_visiblelevels(L)))
+        return NULL;
+
+    return L->ci - level;
+}
+
 LUAI_FUNC int luaG_isnative(lua_State* L, int level);
 LUAI_FUNC int luaG_hasnative(lua_State* L, int level);
