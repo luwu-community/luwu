@@ -146,12 +146,12 @@ static int db_traceback(lua_State* L)
     return 1;
 }
 
-// Luwu: `debug.fflags(which)`, the sorted names of the boolean fast flags that are "enabled",
+// Luwu: `debug.fflags(which)`, the sorted names of the boolean fast flags that are "enabled" (the default),
 // "disabled", or "all" of them, for `types.analyze`'s `fflags` option
 static int db_fflags(lua_State* L)
 {
     static const char* const options[] = {"all", "enabled", "disabled", NULL};
-    int which = luaL_checkoption(L, 1, "all", options);
+    int which = luaL_checkoption(L, 1, "enabled", options);
 
     std::vector<const char*> names;
     for (Luau::FValue<bool>* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
