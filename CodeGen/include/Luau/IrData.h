@@ -1653,10 +1653,11 @@ struct BytecodeTypeInfo
 
 struct ValueRestoreLocation
 {
-    IrOp op;             // Operand representing the location (Rn/Kn)
-    IrValueKind kind;    // The kind of value at the restore location
-    IrCmd conversionCmd; // Type conversion instruction that was used to store the value at the restore location
-    bool lazy;           // This location comes from a DSE hint and is emitted on demand (see StoreLocationHint)
+    IrOp op;                                  // Operand representing the location (Rn/Kn)
+    IrValueKind kind;                         // The kind of value at the restore location
+    IrCmd conversionCmd;                      // Type conversion instruction that was used to store the value at the restore location
+    bool lazy;                                // This location comes from a DSE hint and is emitted on demand (see StoreLocationHint)
+    uint32_t sourceInstIdx = kInvalidInstIdx; // Instruction that is the source of the conversion
 };
 
 struct StoreLocationHint
@@ -1675,6 +1676,8 @@ struct VmExitStoreRecord
 struct VmExitStoreInfo
 {
     uint8_t reg = 0;
+    // The register's tag when only its value is stored: the tag store was removed because the tag was already known
+    uint8_t expectedTag = kUnknownTag;
     SmallVector<VmExitStoreRecord, 2> stores;
 };
 
