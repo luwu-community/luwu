@@ -12242,6 +12242,7 @@ AstExpr* Parser::parseTableConstructor()
 
     while (lexer.current().type != '}')
     {
+
         if (lexer.current().type == Lexeme::ReservedFor)
         {
             report(lexer.current().location, "A table comprehension must be the only item in its table");
@@ -12249,11 +12250,13 @@ AstExpr* Parser::parseTableConstructor()
             items.push_back({AstExprTable::Item::Kind::List, nullptr, comprehension});
             break;
         }
+
         AstArray<AstAttr*> attributes{nullptr, 0};
         TempVector<CstAttrList*> cstAttrLists(scratchCstAttrList);
         if (FFlag::LuwuAttributesEverywhere && attributesFollow())
         {
             attributes = parseAttributes(AstAttr::Context::TableEntry, FFlag::LuauCstAttr ? &cstAttrLists : nullptr);
+
             // In a list entry, attributes directly in front of `function` belong to the function, as
             // they do wherever else a function expression is written.
             if (lexer.current().type == Lexeme::ReservedFunction)
@@ -12265,6 +12268,7 @@ AstExpr* Parser::parseTableConstructor()
             else
                 validateAttributeContexts(attributes, AstAttr::Context::TableField);
         }
+
         if (lexer.current().type == '[')
         {
             Position indexerOpenPosition = lexer.current().location.begin;

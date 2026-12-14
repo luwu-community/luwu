@@ -338,7 +338,6 @@ void IrRegAllocX64::setupExitSyncEntry(uint32_t blockIdx)
             spill.originalLoc = arg.originalReg;
 
             spills.push_back(spill);
-
         }
     }
 }

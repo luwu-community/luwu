@@ -252,7 +252,6 @@ struct BidirectionalTypePusher
                 return exprType;
         }
 
-
         if (expr->is<AstExprConstantString>() || expr->is<AstExprConstantNumber>() || expr->is<AstExprConstantBool>() ||
             expr->is<AstExprConstantNil>())
         {

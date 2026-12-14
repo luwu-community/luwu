@@ -49,9 +49,8 @@ LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(LuwuExternTypeGenericMethods)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
-LUAU_FASTFLAG(LuwuDecimalsNeedLeadingZero)
-
 LUAU_FASTFLAG(LuwuOctalLiterals)
+LUAU_FASTFLAG(LuwuDecimalsNeedLeadingZero)
 
 // Clip with DebugLuauReportReturnTypeVariadicWithTypeSuffix
 extern bool luau_telemetry_parsed_return_type_variadic_with_type_suffix;

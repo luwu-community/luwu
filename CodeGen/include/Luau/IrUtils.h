@@ -317,6 +317,5 @@ void propagateTagsFromPredecessors(
 // If optional part is not ignored, types like 'number?' will fail to convert
 std::optional<uint8_t> tryGetLuauTagForBcType(uint8_t bcType, bool ignoreOptionalPart);
 
-
 } // namespace CodeGen
 } // namespace Luau

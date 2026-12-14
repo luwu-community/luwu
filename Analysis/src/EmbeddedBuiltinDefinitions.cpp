@@ -4,8 +4,6 @@
 
 #include <algorithm>
 
-#include <algorithm>
-
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
@@ -1139,7 +1137,6 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     bool classes = FFlag::LuwuClasses && FFlag::LuauAllowGlobalDeclarationToBeCalledClass;
     if (classes && !classReflectionEnabled())
     {
-        // with traits, the library is a builtin module (getClassDefinitionSource)
         if (!classLibraryModule)
         {
             result += FFlag::LuwuTraits ? classTraitsEntries() : std::string(kBuiltinDefinitionClassSrc);

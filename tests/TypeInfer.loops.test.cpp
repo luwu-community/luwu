@@ -1805,10 +1805,21 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_function_in_a_for_in_header_returns_its_ow
 static std::string loopVariablesMessage(const CheckResult& result)
 {
     REQUIRE(result.errors.size() == 1);
-    const GenericError* error = get<GenericError>(result.errors[0]);
+    const LoopVariableMistake* error = get<LoopVariableMistake>(result.errors[0]);
     REQUIRE(error);
     CHECK(error->message.back() != '.');
     return error->message;
+}
+
+// Luwu: the quick fix on a loop variable error replaces `range` with `replacement`
+static void checkLoopVariablesFix(const TypeError& error, const std::string& title, const Location& range, const std::string& replacement)
+{
+    const LoopVariableMistake* mistake = get<LoopVariableMistake>(error);
+    REQUIRE(mistake);
+    REQUIRE(mistake->fix);
+    CHECK_EQ(mistake->fix->title, title);
+    CHECK_EQ(mistake->fix->range, range);
+    CHECK_EQ(mistake->fix->replacement, replacement);
 }
 
 static bool contains(const std::string& message, const std::string& part)
@@ -1833,6 +1844,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_names_the_iterator_call")
     CHECK(contains(message, "Did you intend to bind loop variable #3 'value'?"));
     CHECK(contains(message, "'stream:messages()' only produces 2 values"));
     CHECK_EQ(result.errors[0].location, Location{{3, 28}, {3, 33}});
+    checkLoopVariablesFix(result.errors[0], "Remove 'value'", Location{{3, 26}, {3, 33}}, "");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_values_name_each_variable")
@@ -1852,6 +1864,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_values_name_each_variable")
     CHECK(contains(message, "loop variables #2 'b' and #3 'c'?"));
     CHECK(contains(message, "'each(\"log.txt\")' only produces one value"));
     CHECK_EQ(result.errors[0].location, Location{{4, 15}, {4, 19}});
+    checkLoopVariablesFix(result.errors[0], "Remove 'b' and 'c'", Location{{4, 13}, {4, 19}}, "");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_suggests_dropping_it")
@@ -1871,6 +1884,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_suggests_dropping_i
     CHECK(contains(message, "Did you mean 'for line in stdout:lines()' without the placeholder?"));
     CHECK(contains(message, "'stdout:lines()' only produces one value"));
     CHECK_EQ(result.errors[0].location, Location{{3, 16}, {3, 17}});
+    checkLoopVariablesFix(result.errors[0], "Remove the placeholder", Location{{3, 16}, {3, 19}}, "");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholders_keep_the_named_variables")
@@ -1888,6 +1902,57 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholders_keep_the_named_var
     CHECK(contains(message, "Did you mean 'for k, v in next, t' without the placeholders?"));
     CHECK(contains(message, "'next, t' only produces 2 values"));
     CHECK_EQ(result.errors[0].location, Location{{2, 12}, {2, 16}});
+    checkLoopVariablesFix(result.errors[0], "Remove the placeholders", Location{{2, 12}, {2, 18}}, "");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholders_apart_keep_the_variable_between")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local t: { [string]: number } = {}
+        for _, k, _, v in next, t do
+        end
+    )");
+
+    CHECK(contains(loopVariablesMessage(result), "Did you mean 'for k, v in next, t' without the placeholders?"));
+    checkLoopVariablesFix(result.errors[0], "Remove the placeholders", Location{{2, 12}, {2, 19}}, "k");
+
+    // the variable between is written back by name, which would drop its annotation
+    CheckResult annotated = check(R"(
+        local t: { [string]: number } = {}
+        for _, k: string, _, v in next, t do
+        end
+    )");
+
+    CHECK(contains(loopVariablesMessage(annotated), "Did you mean 'for k, v in next, t' without the placeholders?"));
+    const LoopVariableMistake* mistake = get<LoopVariableMistake>(annotated.errors[0]);
+    REQUIRE(mistake);
+    CHECK_FALSE(mistake->fix);
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_fix_removes_its_annotation")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult first = check(R"(
+        local t: { [string]: number } = {}
+        for _: string, k: string, v: number in next, t do
+        end
+    )");
+    checkLoopVariablesFix(first.errors[0], "Remove the placeholder", Location{{2, 12}, {2, 23}}, "");
+
+    CheckResult last = check(R"(
+        type Pipe = { lines: (Pipe) -> () -> string? }
+        local function go(stdout: Pipe)
+            for line: string, _: number in stdout:lines() do
+            end
+        end
+    )");
+    REQUIRE(last.errors.size() == 1);
+    checkLoopVariablesFix(last.errors[0], "Remove the placeholder", Location{{3, 28}, {3, 39}}, "");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_index_suggests_dropping_it")
@@ -1912,6 +1977,8 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_index_suggests_dropping_it")
         CHECK(contains(message, "Did you mean 'for line in stdout:lines()' without the " + named + std::string(index) + "'?"));
         CHECK(contains(message, "'stdout:lines()' doesn't produce an index"));
         CHECK_EQ(result.errors[0].location.begin, Position{3, 20});
+        unsigned int lineStart = 22 + unsigned(strlen(index));
+        checkLoopVariablesFix(result.errors[0], "Remove the " + named + std::string(index) + "'", Location{{3, 20}, {3, lineStart}}, "");
     }
 }
 
@@ -1932,6 +1999,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_key_suggests_dropping_it")
     CHECK(contains(message, "Did you mean 'for binding in stdout:lines()' without the key?"));
     CHECK(contains(message, "'stdout:lines()' only produces one value"));
     CHECK_EQ(result.errors[0].location, Location{{3, 16}, {3, 19}});
+    checkLoopVariablesFix(result.errors[0], "Remove the key", Location{{3, 16}, {3, 21}}, "");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_after_a_key_names_the_extra_variable")
@@ -1948,6 +2016,29 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_after_a_key_names_the_ext
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "Did you intend to bind loop variable #3 'extra'?"));
     CHECK_EQ(result.errors[0].location, Location{{2, 24}, {2, 29}});
+    checkLoopVariablesFix(result.errors[0], "Remove 'extra'", Location{{2, 22}, {2, 29}}, "");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_values_name_the_kind_of_table")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local function kinds(animals: { string }, counts: { [string]: number }, mixed: { name: string, [number]: string })
+            for i, animal, extra in animals do end
+            for key, count, extra in counts do end
+            for i, v, extra in mixed do end
+            local config = setmetatable({ name = "x" }, { __iter = function(self): () -> string? return nil :: any end })
+            for _, value in config do end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK(contains(toString(result.errors[0]), "Iterating over array 'animals'"));
+    CHECK(contains(toString(result.errors[1]), "Iterating over map 'counts'"));
+    CHECK(contains(toString(result.errors[2]), "Iterating over table 'mixed'"));
+    CHECK(contains(toString(result.errors[3]), "Iterating over record 'config'"));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_over_a_table_with_an_indexer")
@@ -1964,8 +2055,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_over_a_table_with_an_inde
 
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "loop variable #3 'rank'?"));
-    CHECK(contains(message, "table 'Scores' only produces 2 values"));
+    CHECK(contains(message, "map 'scores' only produces 2 values"));
     CHECK_EQ(result.errors[0].location, Location{{3, 25}, {3, 29}});
+    checkLoopVariablesFix(result.errors[0], "Remove 'rank'", Location{{3, 23}, {3, 29}}, "");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_through_iter_metamethod")
@@ -2000,6 +2092,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_quotes_a_pattern_as
         end
     )");
     CHECK(contains(loopVariablesMessage(unnamed), "Did you mean 'for .{ a }, c in t' without the placeholder?"));
+    checkLoopVariablesFix(unnamed.errors[0], "Remove the placeholder", Location{{2, 12}, {2, 15}}, "");
 
     CheckResult named = check(R"(
         local t: { [string]: { a: number, b: number } } = {}
@@ -2007,6 +2100,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_quotes_a_pattern_as
         end
     )");
     CHECK(contains(loopVariablesMessage(named), "Did you mean 'for row.{a, b as total}, c in t' without the placeholder?"));
+    checkLoopVariablesFix(named.errors[0], "Remove the placeholder", Location{{2, 12}, {2, 15}}, "");
 
     // a pattern over several lines doesn't fit in the message, so the error names the extra variable instead
     CheckResult multiline = check(R"(
@@ -2017,6 +2111,45 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_placeholder_quotes_a_pattern_as
         end
     )");
     CHECK(contains(loopVariablesMessage(multiline), "Did you intend to bind loop variable #3 'c'?"));
+    checkLoopVariablesFix(multiline.errors[0], "Remove 'c'", Location{{4, 9}, {4, 12}}, "");
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): a fix that removes a pattern removes all of it
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_variable_fixes_cover_whole_patterns")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    ScopedFastFlag destructuring{FFlag::LuwuDestructuring, true};
+
+    // The pattern's hidden local also gets a "has no type" error.
+    CheckResult extra = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for k, v, .{ a } in t do
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, extra);
+    CHECK(contains(toString(extra.errors[1]), "Did you intend to bind loop variable #3 '.{ a }'?"));
+    checkLoopVariablesFix(extra.errors[1], "Remove '.{ a }'", Location{{2, 16}, {2, 24}}, "");
+
+    CheckResult between = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for _, .{ a }, _, c in next, t do
+        end
+    )");
+    CHECK(contains(loopVariablesMessage(between), "Did you mean 'for .{ a }, c in next, t' without the placeholders?"));
+    checkLoopVariablesFix(between.errors[0], "Remove the placeholders", Location{{2, 12}, {2, 24}}, ".{ a }");
+
+    CheckResult multiline = check(R"(
+        local t: { [string]: { a: number } } = {}
+        for k, v, .{
+            a
+        } in t do
+        end
+    )");
+    LUAU_REQUIRE_ERROR_COUNT(2, multiline);
+    CHECK(contains(toString(multiline.errors[1]), "Did you intend to bind loop variable #3?"));
+    checkLoopVariablesFix(multiline.errors[1], "Remove loop variable #3", Location{{2, 16}, {4, 9}}, "");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_forgotten_index_suggests_a_placeholder")
@@ -2036,8 +2169,9 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_forgotten_index_suggests_a_placeholde
     // the loop's error replaces the field errors the index would get as an element
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "Did you mean 'for _, animal in animals'?"));
-    CHECK(contains(message, "'animal' is a number"));
+    CHECK(contains(message, "Iterating over 'animals' produces an index in front of each 'animal'"));
     CHECK_EQ(result.errors[0].location, Location{{3, 16}, {3, 22}});
+    checkLoopVariablesFix(result.errors[0], "Add a placeholder for the index", Location{{3, 16}, {3, 16}}, "_, ");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_forgotten_index_through_ipairs_a_field_or_the_type_name")
@@ -2065,6 +2199,35 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_forgotten_index_through_ipairs_a_fiel
     CHECK(contains(toString(result.errors[0]), "Did you mean 'for _, entry in zoo.entries'?"));
     CHECK(contains(toString(result.errors[1]), "Did you mean 'for _, box in zoo.boxes'?"));
     CHECK(contains(toString(result.errors[2]), "Did you mean 'for _, animal in herd'?"));
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_forgotten_key_over_a_map_suggests_a_placeholder")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        type Player = { name: string }
+        local function greet(players: { [number]: Player }, scores: { [string]: number }, names: { [string]: string })
+            for player in pairs(players) do
+                print(player.name)
+            end
+            for score in scores do
+                print(score)
+            end
+            for name in names do
+                print(name)
+            end
+        end
+    )");
+
+    // `players` has number keys, so it reads as an array; `scores` binds a string key named like its values
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(contains(toString(result.errors[0]), "Iterating over 'players' produces an index in front of each 'player'"));
+    CHECK(contains(toString(result.errors[1]), "Did you mean 'for _, score in scores'?"));
+    CHECK(contains(toString(result.errors[1]), "Iterating over 'scores' produces a key in front of each 'score'"));
+    CHECK(contains(toString(result.errors[1]), "named this key variable like values of this map"));
+    checkLoopVariablesFix(result.errors[1], "Add a placeholder for the key", Location{{6, 16}, {6, 16}}, "_, ");
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_index_only_loops_are_fine")
@@ -2102,6 +2265,27 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_from_unquotable_iteratee"
 
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "loop variable #2 'b'? Its iterator only produces one value"));
+    checkLoopVariablesFix(result.errors[0], "Remove 'b'", Location{{1, 13}, {1, 16}}, "");
+}
+
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_over_an_iterator_that_produces_nothing")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local function f(): () -> ()
+            return nil :: any
+        end
+        for _ in f() do
+        end
+    )");
+
+    // dropping the placeholder would leave no variables, so neither the message nor a fix suggests it
+    CHECK(contains(loopVariablesMessage(result), "Did you intend to bind loop variable #1 '_'? Iterating over 'f()' doesn't produce any values"));
+    const LoopVariableMistake* mistake = get<LoopVariableMistake>(result.errors[0]);
+    REQUIRE(mistake);
+    CHECK_FALSE(mistake->fix);
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_loop_over_a_self_referential_metatable")

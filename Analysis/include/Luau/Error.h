@@ -769,6 +769,30 @@ struct NoTypeUse
     bool operator==(const NoTypeUse& rhs) const;
 };
 
+// Luwu: a for-in loop whose variables don't fit what it iterates over: more variables than the iteratee produces, or
+// one variable over an array or map named like its elements. Upstream reports the first as "next() does not return
+// enough values" and says nothing about the second.
+struct LoopVariableMistake
+{
+    // The edit the message suggests, for tools to offer as a quick fix
+    struct Fix
+    {
+        // What the fix does, leading with the action: "Remove the placeholder"
+        std::string title;
+        // The code the fix replaces: empty for an insertion
+        Location range;
+        std::string replacement;
+
+        bool operator==(const Fix& rhs) const;
+    };
+
+    std::string message;
+    // Unset when no single edit fits: removing every variable, or rewriting one with an annotation
+    std::optional<Fix> fix;
+
+    bool operator==(const LoopVariableMistake& rhs) const;
+};
+
 // Luwu: a remark on code that an error elsewhere explains. It isn't an error (it changes no error count), so it is kept
 // in `Module::notes`; editors show it less prominently.
 struct DiagnosticNote
@@ -1129,7 +1153,8 @@ using TypeErrorData = Variant<
     DocSyntaxError,
     InconsistentReturn,
     PositionalDestructuring,
-    LuaIntegerUse>;
+    LuaIntegerUse,
+    LoopVariableMistake>;
 
 struct TypeErrorSummary
 {
