@@ -595,6 +595,8 @@ private:
     bool matchExpressionsAvailable();
     bool patternFollows();
     bool inheritsPatternFollows();
+    bool patternWithoutValueFollows();
+    AstExpr* parsePatternWithoutValue();
     AstExpr* parseMatchPatternExpr(AstExpr* value, AstLocal* subject, const Location& start);
     Pattern parsePattern();
     PatternAlternative parsePatternAlternative();

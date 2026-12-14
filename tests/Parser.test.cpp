@@ -10134,6 +10134,25 @@ TEST_CASE_FIXTURE(Fixture, "inherits_suggests_a_pattern")
     CHECK_EQ(parse("local inherit = 2\nprint(inherit + 1)")->body.size, 2);
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern where a value goes, like `Ok(is true)`, is
+// reported once as missing its value. A variable named `is` still calls and does arithmetic.
+TEST_CASE_FIXTURE(Fixture, "pattern_without_a_value_is_reported")
+{
+    ScopedFastFlag sff{FFlag::DebugLuwuMatchExpressions, true};
+
+    matchParseError("local expr = Ok(is true)", "'is' needs the value it tests on its left, like 'value is true'");
+    matchParseError("local ok = (is Animal)", "'is' needs the value it tests on its left, like 'value is Animal'");
+    matchParseError("local ok = implements Walker", "'implements' needs the value it tests on its left, like 'value implements Walker'");
+
+    ParseResult result = tryParse("local expr = Ok(is true)\nlocal after = 2");
+    CHECK_EQ(result.errors.size(), 1);
+
+    CHECK_EQ(parse("local is = function(s) return s end\nprint(is \"s\", is - 1)")->body.size, 2);
+
+    // typing a test of a wrapped value never passes through a state that reports the missing value
+    checkTypewriting(*this, "local result = true\n", "local ok = result is true", "\nreturn result\n");
+}
+
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x is None` compares with the global `None` like `x is
 // none`, but a local named `None` (a user's class) is tested against like any other class
 TEST_CASE_FIXTURE(Fixture, "is_None_compares_unless_a_local_shadows_it")

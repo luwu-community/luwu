@@ -8588,6 +8588,10 @@ AstExpr* Parser::parsePrefixExpr()
 
         return exprGroup;
     }
+    else if (patternWithoutValueFollows())
+    {
+        return parsePatternWithoutValue();
+    }
     else
     {
         return parseNameExpr("expression");
@@ -9851,6 +9855,39 @@ bool Parser::patternFollows()
                    next.type == Lexeme::ReservedTrue || next.type == Lexeme::ReservedFalse || next.type == '-';
     return literal || next.type == Lexeme::Name || next.type == Lexeme::ReservedNot || next.type == Lexeme::ReservedFunction ||
            next.type == Lexeme::ReservedNil;
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `is` or `implements` and a pattern where a value goes,
+// like `Ok(is true)`. A string or `-` after it is still a call or arithmetic on a variable named `is`.
+bool Parser::patternWithoutValueFollows()
+{
+    if (!patternFollows())
+        return false;
+
+    Lexeme::Type next = lexer.lookahead().type;
+    return next != Lexeme::QuotedString && next != Lexeme::RawString && next != '-';
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): reports a pattern with no value on its left, then parses
+// it as a test of an error expression so the rest of the expression still parses
+AstExpr* Parser::parsePatternWithoutValue()
+{
+    Lexeme keyword = lexer.current();
+    const Lexeme& next = lexer.lookahead();
+    std::string pattern =
+        next.type == Lexeme::Name     ? std::string(next.name)
+        : next.type == Lexeme::Number ? std::string(next.data, next.getLength())
+                                      : next.toString().substr(1, next.toString().size() - 2);
+
+    AstExpr* missing = reportExprError(
+        keyword.location,
+        {},
+        "'%s' needs the value it tests on its left, like 'value %s %s'",
+        keyword.name,
+        keyword.name,
+        pattern.c_str()
+    );
+    return parseMatchPatternExpr(missing, /* subject= */ nullptr, keyword.location);
 }
 
 // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `x inherits Animal`, written for `x is Animal` or
