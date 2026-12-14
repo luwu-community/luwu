@@ -28,6 +28,7 @@
 #include "Luau/Normalize.h"
 #include "Luau/BuiltinTypeFunctions.h"
 #include "Luau/OverloadResolver.h"
+#include "Luau/PrettyPrinter.h"
 #include "Luau/Subtyping.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
@@ -810,7 +811,7 @@ const AstStat* TypeChecker2::getFallthrough(const AstStat* node)
 
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md)
     if (node->is<AstStatMatch>())
-        return Luau::getFallthrough(node);
+        return Luau::getFallthrough(node, &module->neverReturningCalls, &module->exhaustiveStatements);
 
     if (node->is<AstStatReturn>())
         return nullptr;
@@ -1695,6 +1696,9 @@ static std::string describeIteratee(TypeId iteratee, const AstArray<AstExpr*>& v
     std::optional<std::string> quote = quotedIteratees(values);
     if (throughTable)
     {
+        // Luwu Classes (rfcs/classes): an object, class or trait value is named by its declaration.
+        if (luwuNominalKindOf(iteratee))
+            return describeLuwuNominalValue(iteratee);
         const char* kind = tableKind(iteratee);
         std::optional<std::string> name = quote ? quote : iterateeTableName(iteratee);
         if (kind && name)
@@ -1713,10 +1717,18 @@ static std::string countOfValues(size_t count)
     return std::to_string(count) + " values";
 }
 
-// Luwu: loop variable `i` as written, for quoting in a suggestion. None when it can't be quoted.
+// Luwu: loop variable `i` as written, for quoting in a suggestion: its pattern when it has one (Luwu Destructuring,
+// rfcs/destructuring.md). None for a pattern written over several lines, which doesn't fit in a message.
 static std::optional<std::string> loopVariableSource(AstStatForIn* forIn, size_t i)
 {
-    return std::string(forIn->vars.data[i]->name.value);
+    if (i >= forIn->destructure.size || !forIn->destructure.data[i])
+        return std::string(forIn->vars.data[i]->name.value);
+
+    const AstDestructurePattern& pattern = *forIn->destructure.data[i];
+    bool oneLine = !pattern.location || pattern.local->location.begin.line == pattern.location->end.line;
+    if (!oneLine)
+        return std::nullopt;
+    return toString(pattern);
 }
 
 // Luwu: the loop's variables as written, without the ones `dropped` marks. None when one of them can't be quoted.
@@ -1736,11 +1748,18 @@ static std::optional<std::string> keptLoopVariables(AstStatForIn* forIn, const s
     return kept;
 }
 
-// Luwu: where loop variable `i` is written, its annotation included
+// Luwu: where loop variable `i` is written, its annotation included. A pattern (Luwu Destructuring,
+// rfcs/destructuring.md) starts at its name, or at its `.` when it has none.
 static Location loopVariableSpan(AstStatForIn* forIn, size_t i)
 {
     AstLocal* var = forIn->vars.data[i];
     Location span = var->location;
+    const AstDestructurePattern* pattern = i < forIn->destructure.size ? forIn->destructure.data[i] : nullptr;
+    if (pattern && pattern->location)
+    {
+        bool named = var->name != kDestructuredLocalName;
+        span = Location{named ? var->location.begin : pattern->location->begin, pattern->location->end};
+    }
     if (var->annotation)
         span.end = var->annotation->location.end;
     return span;
@@ -5448,10 +5467,11 @@ static std::optional<std::string> readPathName(const AstExpr* expr)
 bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
 {
     const AstExprConstantNumber* number = indexExpr->index->as<AstExprConstantNumber>();
-    if (!number || number->value < 1)
+    if (!number || number->value < 0)
         return false;
 
-    size_t position = size_t(number->value) - 1;
+    // Luwu Symbols (rfcs/symbols.md): `.0` reads a symbol's field, its first position
+    size_t position = number->value >= 1 ? size_t(number->value) - 1 : 0;
 
     std::vector<TypeId> options;
     TypeId exprType = follow(lookupType(indexExpr->expr));
@@ -5483,6 +5503,18 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
 
     for (TypeId option : options)
     {
+        // Luwu bundles: a bundle has a position for each of its values, and any past them when it has a rest
+        if (std::optional<BundleShape> shape = bundleShapeOf(option))
+        {
+            if (!shape->at(builtinTypes, position))
+            {
+                PositionalDestructuring error{toString(option), position, std::nullopt, /* notObject */ false, inPattern};
+                error.bundleSize = shape->head.size();
+                reportError(std::move(error), indexExpr->location);
+            }
+            continue;
+        }
+
         const ExternType* cls = get<ExternType>(option);
         const ClassFieldUserData* data = getClassFieldUserData(option);
         if (!data)
@@ -5499,6 +5531,19 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
             continue;
         }
         LUAU_ASSERT(cls);
+
+        // Luwu Symbols (rfcs/symbols.md): a symbol's field is `.0`, and an object's positions start at `.1`. A pattern's
+        // first element reads either.
+        bool readsZero = number->value == 0;
+        bool onSymbol = luwuNominalKindOf(option) == LuwuNominalKind::Symbol;
+        if (!inPattern && readsZero != onSymbol && data->positionalFields)
+        {
+            PositionalDestructuring error{cls->name, position, data->positionalFields};
+            error.zeroOnObject = readsZero;
+            error.positionOnSymbol = onSymbol;
+            reportError(std::move(error), indexExpr->location);
+            continue;
+        }
 
         bool hasPosition = data->positionalFields && position < data->positionalFields->size();
         if (hasPosition)
@@ -5997,13 +6042,15 @@ void TypeChecker2::visitExprName(
 }
 
 // Luwu: with class compat, the `class` library's definitions have both languages' names (EmbeddedBuiltinDefinitions), and
-// each module sees only its own: upstream's `classof` in a Luau module, Luwu's `of`, `name` and `fields` in a Luwu module.
+// each module sees only its own: upstream's `classof` in a Luau module, and Luwu's `of`, `name`, `fields`, `implements`,
+// `member`, `Member` and `Opaque` in a Luwu module.
 static bool isOtherLanguagesClassMember(Language language, std::string_view member)
 {
     if (language == Language::Luwu)
         return member == "classof";
 
-    return member == "of" || member == "name" || member == "fields";
+    return member == "of" || member == "name" || member == "fields" || member == "implements" || member == "member" || member == "Member" ||
+           member == "Opaque";
 }
 
 void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
@@ -9645,6 +9692,12 @@ bool TypeChecker2::testPotentialLiteralIsSubtype(AstExpr* expr, TypeId expectedT
         return passes;
     }
     // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): each arm's value, like an if-else expression's branches
+    // Luwu ok operators: an ok value skips the arms of `x ? case ...` and is the match's value, so the whole type is
+    // checked
+    else if (auto match = expr->as<AstExprMatch>(); match && match->okPosition)
+    {
+        return testIsSubtype(exprType, expectedType, expr->location);
+    }
     else if (auto match = expr->as<AstExprMatch>())
     {
         bool passes = true;
