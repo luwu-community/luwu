@@ -23,12 +23,6 @@
 LUAU_FASTFLAG(LuauIntegerFastcalls)
 LUAU_FASTFLAG(LuauCodegenInteger3)
 LUAU_FASTFLAG(LuauIntegerType2)
-LUAU_FASTFLAG(LuauCodegenVmExitSyncMultiUse)
-LUAU_FASTFLAG(LuauEmitCallFeedback)
-LUAU_FASTFLAG(LuauCallFeedback)
-LUAU_FASTFLAG(LuauCodegenA64ExitUseCheck)
-LUAU_FASTFLAG(LuauBackedgeHeapCheck)
-LUAU_FASTFLAG(LuauCodegenConstVectorBufferRead)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 
@@ -1260,8 +1254,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "VectorNamecall")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1369,8 +1361,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecall")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1412,8 +1402,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecall2")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1503,8 +1491,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecallChain")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1566,8 +1552,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "VectorCustomNamecallChain2")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -1619,7 +1603,6 @@ bb_4:
   STORE_TVALUE R5, %44
   JUMP bb_6
 bb_6:
-  CHECK_TAG R3, tvector, exit(9)
   CHECK_TAG R5, tvector, exit(9)
   %53 = LOAD_FLOAT R3, 0i
   %54 = LOAD_FLOAT R5, 0i
@@ -1958,8 +1941,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "UserDataNamecall")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -2503,14 +2484,14 @@ bb_linear_23:
   %229 = LOAD_DOUBLE R4
   %230 = ADD_NUM %229, %224
   STORE_SPLIT_TVALUE %219, tnumber, %230
-  %254 = LOAD_TVALUE %18
-  STORE_TVALUE R4, %254
-  %267 = LOAD_TVALUE %219
-  STORE_TVALUE R5, %267
+  %252 = LOAD_TVALUE %18
+  STORE_TVALUE R4, %252
+  %265 = LOAD_TVALUE %219
+  STORE_TVALUE R5, %265
   CHECK_TAG R4, tnumber, bb_fallback_19
-  %274 = LOAD_DOUBLE R4
-  %276 = SUB_NUM %274, %230
-  STORE_SPLIT_TVALUE %18, tnumber, %276
+  %272 = LOAD_DOUBLE R4
+  %274 = SUB_NUM %272, %230
+  STORE_SPLIT_TVALUE %18, tnumber, %274
   INTERRUPT 13u
   RETURN R0, 0i
 )"
@@ -2917,43 +2898,43 @@ bb_linear_34:
   %261 = NUM_TO_FLOAT %259
   STORE_VECTOR R2, %260, %261, 0
   STORE_TAG R2, tvector
-  %267 = LOAD_TVALUE R1, 0i, tvector
-  %268 = LOAD_TVALUE R2, 0i, tvector
-  %269 = MUL_VEC %267, %268
-  %272 = LOAD_TVALUE K5 (0.5, 0.5, 0), 0i, tvector
-  %274 = SUB_VEC %269, %272
-  %277 = FLOOR_VEC %274
-  %281 = CEIL_VEC %274
-  %285 = SUB_VEC %274, %277
-  %286 = TAG_VECTOR %285
-  STORE_TVALUE R4, %286
-  %288 = EXTRACT_VEC %277, 0i
-  %289 = FLOAT_TO_NUM %288
+  %265 = LOAD_TVALUE R1, 0i, tvector
+  %266 = LOAD_TVALUE R2, 0i, tvector
+  %267 = MUL_VEC %265, %266
+  %270 = LOAD_TVALUE K5 (0.5, 0.5, 0), 0i, tvector
+  %272 = SUB_VEC %267, %270
+  %275 = FLOOR_VEC %272
+  %279 = CEIL_VEC %272
+  %283 = SUB_VEC %272, %275
+  %284 = TAG_VECTOR %283
+  STORE_TVALUE R4, %284
+  %286 = EXTRACT_VEC %275, 0i
+  %287 = FLOAT_TO_NUM %286
   STORE_TVALUE R7, %11
-  %304 = MOD_NUM %289, %258
-  STORE_DOUBLE R5, %304
+  %300 = MOD_NUM %287, %258
+  STORE_DOUBLE R5, %300
   STORE_TAG R5, tnumber
-  %310 = EXTRACT_VEC %281, 0i
-  %311 = FLOAT_TO_NUM %310
-  STORE_DOUBLE R7, %311
+  %304 = EXTRACT_VEC %279, 0i
+  %305 = FLOAT_TO_NUM %304
+  STORE_DOUBLE R7, %305
   STORE_TVALUE R8, %11
-  %326 = MOD_NUM %311, %258
-  STORE_SPLIT_TVALUE R6, tnumber, %326
-  %332 = EXTRACT_VEC %277, 1i
-  %333 = FLOAT_TO_NUM %332
+  %318 = MOD_NUM %305, %258
+  STORE_SPLIT_TVALUE R6, tnumber, %318
+  %322 = EXTRACT_VEC %275, 1i
+  %323 = FLOAT_TO_NUM %322
   STORE_TVALUE R10, %250
-  %348 = MOD_NUM %333, %259
-  STORE_DOUBLE R8, %348
+  %336 = MOD_NUM %323, %259
+  STORE_DOUBLE R8, %336
   STORE_TVALUE R9, %11
-  %364 = MUL_NUM %348, %258
-  STORE_DOUBLE R7, %364
-  %370 = EXTRACT_VEC %281, 1i
-  %371 = FLOAT_TO_NUM %370
-  STORE_DOUBLE R10, %371
-  %386 = MOD_NUM %371, %259
-  STORE_DOUBLE R9, %386
-  %402 = MUL_NUM %386, %258
-  STORE_DOUBLE R8, %402
+  %352 = MUL_NUM %336, %258
+  STORE_DOUBLE R7, %352
+  %356 = EXTRACT_VEC %279, 1i
+  %357 = FLOAT_TO_NUM %356
+  STORE_DOUBLE R10, %357
+  %370 = MOD_NUM %357, %259
+  STORE_DOUBLE R9, %370
+  %386 = MUL_NUM %370, %258
+  STORE_DOUBLE R8, %386
   INTERRUPT 49u
   RETURN R4, 5i
 )"
@@ -3475,7 +3456,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "LoadAndMoveTypePropagation")
 {
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(
@@ -3941,9 +3921,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "ForInManualAnnotation")
 {
     ensureVectorFloat();
 
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(
@@ -4040,8 +4017,6 @@ bb_9:
 
 TEST_CASE_FIXTURE(LoweringFixture, "ForInAutoAnnotationIpairs")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenHeader(R"(
@@ -4070,8 +4045,6 @@ end
 
 TEST_CASE_FIXTURE(LoweringFixture, "ForInAutoAnnotationPairs")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenHeader(R"(
@@ -4495,8 +4468,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "CustomUserdataMapping")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     // This test requires runtime component to be present
     if (!Luau::CodeGen::isSupported())
@@ -5420,9 +5391,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "BufferRelatedIndicesPositiveLoopRangeBase")
 {
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
 
     // TODO: opportunity 1 - buffer.len is not a fastcall, but under safe env we can treat it like one and read buffer len field
     // TODO: opportunity 2 - range of 'i' is known, we can check it in loop header
@@ -5466,7 +5434,6 @@ bb_6:
   STORE_DOUBLE R4, 12
   STORE_TAG R4, tnumber
   CHECK_TAG R3, tnumber, exit(9)
-  CHECK_TAG R5, tnumber, exit(9)
   %33 = LOAD_DOUBLE R3
   JUMP_CMP_NUM R5, %33, not_le, bb_bytecode_3, bb_bytecode_2
 bb_bytecode_2:
@@ -5660,14 +5627,10 @@ local function foo(zero: number, b1: buffer, b2: buffer)
 end
 )";
 
-    // With LuauCodegenVmExitSyncMultiUse, the dead store optimizer recognizes that the
-    // redundant `zero + 0` (%11) can be dropped in favor of reusing %10 directly at every
-    // exit sync site, instead of keeping the extra ADD_NUM alive.
-    if (FFlag::LuauCodegenVmExitSyncMultiUse)
-    {
-        CHECK_EQ(
-            "\n" + getCodegenAssembly(source),
-            R"(
+    // The dead store optimizer drops the redundant `zero + 0` (%11) and reuses %10 directly at every exit sync site.
+    CHECK_EQ(
+        "\n" + getCodegenAssembly(source),
+        R"(
 ; function foo($arg0, $arg1, $arg2) line 2
 bb_0:
   CHECK_TAG R0, tnumber, exit(entry)
@@ -5712,60 +5675,7 @@ bb_bytecode_1:
   INTERRUPT 112u
   RETURN R0, 0i
 )"
-        );
-    }
-    else
-    {
-        CHECK_EQ(
-            "\n" + getCodegenAssembly(source),
-            R"(
-; function foo($arg0, $arg1, $arg2) line 2
-bb_0:
-  CHECK_TAG R0, tnumber, exit(entry)
-  CHECK_TAG R1, tbuffer, exit(entry)
-  CHECK_TAG R2, tbuffer, exit(entry)
-  JUMP bb_2
-bb_2:
-  JUMP bb_bytecode_1
-bb_bytecode_1:
-  implicit CHECK_SAFE_ENV exit(0)
-  %10 = LOAD_DOUBLE R0
-  %11 = ADD_NUM %10, 0
-  %25 = LOAD_POINTER R1
-  %27 = NUM_TO_INT %10
-  CHECK_BUFFER_LEN %25, %27, 0i, 1i, undef, bb_exit_19
-   ; exit sync: R8, R5, {%11}
-  %29 = LOAD_BUFFER_DATA %25
-  %30 = BUFFER_READI8 %29, %27, tbuffer
-  CHECK_BUFFER_MUTABLE %25, bb_exit_20
-   ; exit sync: R6, R5, {%11, %30}
-  BUFFER_WRITEI8 %29, %27, %30, tbuffer
-  %74 = BUFFER_READU8 %29, %27, tbuffer
-  BUFFER_WRITEI8 %29, %27, %74, tbuffer
-  %113 = LOAD_POINTER R2
-  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %10, bb_exit_21
-   ; exit sync: R8, R5, {%11}
-  %117 = LOAD_BUFFER_DATA %113
-  %118 = BUFFER_READI8 %117, %27, tbuffer
-  CHECK_BUFFER_MUTABLE %113, bb_exit_22
-   ; exit sync: R6, R5, {%11, %118}
-  BUFFER_WRITEI8 %117, %27, %118, tbuffer
-  %162 = BUFFER_READU8 %117, %27, tbuffer
-  BUFFER_WRITEI8 %117, %27, %162, tbuffer
-  %203 = ADD_INT %27, 1i
-  %206 = BUFFER_READI8 %117, %203, tbuffer
-  BUFFER_WRITEI8 %117, %203, %206, tbuffer
-  %250 = BUFFER_READU8 %117, %203, tbuffer
-  BUFFER_WRITEI8 %117, %203, %250, tbuffer
-  %294 = BUFFER_READI16 %117, %27, tbuffer
-  BUFFER_WRITEI16 %117, %27, %294, tbuffer
-  %338 = BUFFER_READU16 %117, %27, tbuffer
-  BUFFER_WRITEI16 %117, %27, %338, tbuffer
-  INTERRUPT 112u
-  RETURN R0, 0i
-)"
-        );
-    }
+    );
 }
 
 TEST_CASE_FIXTURE(LoweringFixture, "BufferSanityNegative")
@@ -6092,8 +6002,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "BufferVmExitSyncMultiUseSink")
 {
-    ScopedFastFlag luauCodegenVmExitSyncMultiUse{FFlag::LuauCodegenVmExitSyncMultiUse, true};
-
     // This test captures that 'a * b' is only needed for the VM exit to display the 'expected' value of 's' if buffer read throws an exception
     // If the compiler output makes this test outdated, it can be removed as we have IR builder tests covering this as well
     CHECK_EQ(
@@ -7155,7 +7063,6 @@ TEST_CASE_FIXTURE(LoweringFixture, "FuzzTest26")
     ScopedFastFlag luauIntegerFastcalls{FFlag::LuauIntegerFastcalls, true};
     ScopedFastFlag LuauCodegenInteger3{FFlag::LuauCodegenInteger3, true};
     ScopedFastFlag luauIntegerType{FFlag::LuauIntegerType2, true};
-    ScopedFastFlag luauCodegenA64ExitUseCheck{FFlag::LuauCodegenA64ExitUseCheck, true};
 
     CHECK(
         getCodegenAssembly(
@@ -7299,7 +7206,6 @@ bb_bytecode_0:
 
 TEST_CASE_FIXTURE(LoweringFixture, "UpvalueAccessLoadStore4")
 {
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(R"(
@@ -7336,8 +7242,6 @@ bb_bytecode_1:
 bb_6:
   STORE_DOUBLE R2, 1
   STORE_TAG R2, tnumber
-  CHECK_TAG R1, tnumber, exit(4)
-  CHECK_TAG R3, tnumber, exit(4)
   %26 = LOAD_DOUBLE R1
   JUMP_CMP_NUM R3, %26, not_le, bb_bytecode_3, bb_bytecode_2
 bb_bytecode_2:
@@ -7346,7 +7250,6 @@ bb_bytecode_2:
   STORE_TVALUE R4, %30
   STORE_TVALUE R7, %30
   CHECK_TAG R7, ttable, exit(7)
-  CHECK_TAG R3, tnumber, exit(7)
   %38 = LOAD_POINTER R7
   %39 = LOAD_DOUBLE R3
   %40 = TRY_NUM_TO_INDEX %39, bb_fallback_7
@@ -7360,23 +7263,22 @@ bb_bytecode_2:
 bb_linear_17:
   STORE_TVALUE R8, %45
   CHECK_TAG R8, tnumber, bb_fallback_11
-  %142 = LOAD_DOUBLE R8
-  %144 = MUL_NUM %142, R0
-  %154 = ADD_NUM %142, %144
-  STORE_DOUBLE R5, %154
+  %140 = LOAD_DOUBLE R8
+  %142 = MUL_NUM %140, R0
+  %152 = ADD_NUM %140, %142
+  STORE_DOUBLE R5, %152
   STORE_TAG R5, tnumber
   CHECK_READONLY %38, bb_fallback_15
-  STORE_SPLIT_TVALUE %44, tnumber, %154
+  STORE_SPLIT_TVALUE %44, tnumber, %152
   CHECK_GC
-  %175 = LOAD_DOUBLE R1
-  %177 = ADD_NUM %39, 1
-  STORE_DOUBLE R3, %177
-  JUMP_CMP_NUM %177, %175, le, bb_bytecode_2, bb_bytecode_3
+  %171 = LOAD_DOUBLE R1
+  %173 = ADD_NUM %39, 1
+  STORE_DOUBLE R3, %173
+  JUMP_CMP_NUM %173, %171, le, bb_bytecode_2, bb_bytecode_3
 bb_8:
   %51 = GET_UPVALUE U0
   STORE_TVALUE R9, %51
   CHECK_TAG R9, ttable, exit(9)
-  CHECK_TAG R3, tnumber, exit(9)
   %57 = LOAD_POINTER R9
   %58 = LOAD_DOUBLE R3
   %59 = TRY_NUM_TO_INDEX %58, bb_fallback_9
@@ -7404,7 +7306,6 @@ bb_12:
   JUMP bb_14
 bb_14:
   CHECK_TAG R4, ttable, exit(12)
-  CHECK_TAG R3, tnumber, exit(12)
   %100 = LOAD_POINTER R4
   %101 = LOAD_DOUBLE R3
   %102 = TRY_NUM_TO_INDEX %101, bb_fallback_15
@@ -7736,7 +7637,6 @@ bb_bytecode_1:
 
 TEST_CASE_FIXTURE(LoweringFixture, "LoopStepDetection1")
 {
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
 
     assemblyOptions.includeRegFlowInfo = Luau::CodeGen::IncludeRegFlowInfo::Yes;
 
@@ -7801,7 +7701,6 @@ bb_bytecode_3:
 
 TEST_CASE_FIXTURE(LoweringFixture, "LoopStepDetection2")
 {
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(
@@ -7838,8 +7737,6 @@ bb_bytecode_1:
 bb_6:
   STORE_DOUBLE R4, 1
   STORE_TAG R4, tnumber
-  CHECK_TAG R3, tnumber, exit(4)
-  CHECK_TAG R5, tnumber, exit(4)
   %28 = LOAD_DOUBLE R3
   JUMP_CMP_NUM R5, %28, not_le, bb_bytecode_3, bb_bytecode_2
 bb_bytecode_2:
@@ -8134,8 +8031,6 @@ bb_linear_9:
 TEST_CASE_FIXTURE(LoweringFixture, "TableOperationTagSuggestion2")
 {
     numberBlocksWithoutClasses();
-    ScopedFastFlag callFb{FFlag::LuauCallFeedback, true};
-    ScopedFastFlag emitCallFb{FFlag::LuauEmitCallFeedback, true};
 
     CHECK_EQ(
         "\n" + getCodegenAssembly(
@@ -8990,7 +8885,6 @@ bb_bytecode_1:
   JUMP bb_4
 bb_4:
   CHECK_TAG R3, tnumber, bb_fallback_5
-  CHECK_TAG R2, tnumber, exit(7)
   %37 = LOAD_DOUBLE R3
   %39 = ADD_NUM %37, R2
   STORE_DOUBLE R4, %39
@@ -9747,8 +9641,6 @@ TEST_SUITE_END();
 
 TEST_CASE_FIXTURE(LoweringFixture, "GenericForOverPlainTableSetsUpIterationInline")
 {
-    ScopedFastFlag luauBackedgeHeapCheck{FFlag::LuauBackedgeHeapCheck, true};
-
     // Luwu: `for k, v in t` over a table without a metatable sets up builtin iteration with stores. Only a value that
     // isn't such a table reaches FALLBACK_FORGPREP, from the fallback block.
     CHECK_EQ(

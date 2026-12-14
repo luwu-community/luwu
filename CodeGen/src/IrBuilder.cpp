@@ -12,8 +12,6 @@
 
 #include <string.h>
 
-LUAU_FASTFLAG(LuauCallFeedback)
-LUAU_FASTFLAG(LuauBackedgeHeapCheck)
 
 namespace Luau
 {
@@ -338,10 +336,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
     case LOP_CALL:
     case LOP_CALLFB:
         inst(IrCmd::INTERRUPT, constUint(i));
-        if (FFlag::LuauCallFeedback)
-            inst(IrCmd::SET_SAVEDPC, constUint(i + getOpLength(op)));
-        else
-            inst(IrCmd::SET_SAVEDPC, constUint(i + 1));
+        inst(IrCmd::SET_SAVEDPC, constUint(i + getOpLength(op)));
 
         inst(IrCmd::CALL, vmReg(LUAU_INSN_A(*pc)), constInt(LUAU_INSN_B(*pc) - 1), constInt(LUAU_INSN_C(*pc) - 1));
 
@@ -601,8 +596,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
 
             inst(IrCmd::INTERRUPT, constUint(i));
 
-            if (FFlag::LuauBackedgeHeapCheck)
-                inst(IrCmd::CHECK_GC);
+            inst(IrCmd::CHECK_GC);
 
             loadAndCheckTag(vmReg(ra), LUA_TNIL, fallback);
 
@@ -650,16 +644,11 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
     case LOP_NAMECALLUDATA:
         if (translateInstNamecall(*this, pc, i))
         {
-            if (FFlag::LuauCallFeedback)
-            {
-                static const int namecall = getOpLength(static_cast<LuauOpcode>(LOP_NAMECALL));
-                int callOp = LUAU_INSN_OP(*(pc + namecall));
-                LUAU_ASSERT(callOp == LOP_CALL || callOp == LOP_CALLFB);
-                int call = getOpLength(static_cast<LuauOpcode>(callOp));
-                cmdSkipTarget = i + namecall + call;
-            }
-            else
-                cmdSkipTarget = i + 3;
+            static const int namecall = getOpLength(static_cast<LuauOpcode>(LOP_NAMECALL));
+            int callOp = LUAU_INSN_OP(*(pc + namecall));
+            LUAU_ASSERT(callOp == LOP_CALL || callOp == LOP_CALLFB);
+            int call = getOpLength(static_cast<LuauOpcode>(callOp));
+            cmdSkipTarget = i + namecall + call;
         }
         break;
     case LOP_PREPVARARGS:

@@ -51,6 +51,9 @@ static void normalizeStateOffsets(std::string& text)
 
         std::string line = text.substr(pos, eol - pos);
 
+        // Luwu: r13 holds the NativeContext, whose layout differs between branches that add helpers to it
+        line = std::regex_replace(line, std::regex(R"(\[r13\+[^\]]+\])"), "[r13+<offset>]");
+
         std::smatch match;
         if (std::regex_search(line, match, std::regex(R"((\w+),.*\[r15\+[^\]]+\])")))
         {
@@ -510,7 +513,6 @@ bb_0:
 TEST_CASE_FIXTURE(IrAssemblyFixture, "IntStackSpillIgnoresConvertedRestoreLocation")
 {
     ScopedFastFlag luauCodegenDseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
-    ScopedFastFlag luauCodegenSharedLog{FFlag::LuauCodegenSharedLog, true};
 
     options.includeRegSpills = true;
 
@@ -593,7 +595,6 @@ bb_2:
 TEST_CASE_FIXTURE(IrAssemblyFixture, "ExitSyncRestoreConflictedRegisters")
 {
     ScopedFastFlag luauCodegenDseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
-    ScopedFastFlag luauCodegenSharedLog{FFlag::LuauCodegenSharedLog, true};
 
     options.includeOutlinedCode = true;
     options.includeRegSpills = true;
@@ -668,7 +669,6 @@ bb_exit_1:
 TEST_CASE_FIXTURE(IrAssemblyFixture, "LazyHintNotMaterializedInsideScopedSpills")
 {
     ScopedFastFlag luauCodegenDseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
-    ScopedFastFlag luauCodegenSharedLog{FFlag::LuauCodegenSharedLog, true};
 
     options.includeRegSpills = true;
 
