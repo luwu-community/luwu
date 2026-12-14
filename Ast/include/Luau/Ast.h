@@ -1835,6 +1835,16 @@ ClassMemberNamePlacement toClassMemberNamePlacement(AstClassMemberPlacement plac
 template<>
 std::optional<AstClassMemberVisibility> fromString<AstClassMemberVisibility>(std::string_view s);
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `position(n)` or
+// `position(none)` written on a field or a primary constructor parameter
+struct AstClassPositionModifier
+{
+    // the whole modifier, `position(...)`
+    Location location;
+    // n, or nullopt for `position(none)`
+    std::optional<unsigned> position;
+};
+
 struct AstClassProperty
 {
     std::optional<Location> qualifierLocation = std::nullopt;
@@ -1877,6 +1887,8 @@ struct AstClassProperty
     // Luwu Traits (rfcs/classes/traits.md): the trait in a class's `Animal.species = value`, which gives that trait's scoped
     // field `species` its value for the class. nullptr otherwise.
     AstExpr* qualifiedTrait = nullptr;
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the field's `position(n)`
+    std::optional<AstClassPositionModifier> positionModifier = std::nullopt;
 };
 
 struct AstClassMethod
@@ -1968,6 +1980,9 @@ struct AstClassPrimaryConstructorParamQualifiers
     // Luwu Declare Statements (rfcs/declare-statements.md): the `=` of `name = T` in a declared class's primary
     // constructor, where the parameter's type is its annotation and it has a default.
     std::optional<Location> declaredDefaultLocation = std::nullopt;
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the parameter's
+    // `position(n)`, which replaces the position of its index
+    std::optional<AstClassPositionModifier> positionModifier = std::nullopt;
 };
 
 // Luwu Classes (rfcs/classes): the primary constructor of a class, `class Cat(name: string, age = 0)`.
@@ -2146,6 +2161,54 @@ public:
 private:
     const AstClassPrimaryConstructor* primaryConstructor;
     std::unordered_map<std::string_view, Entry> entries;
+};
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the position a numerical
+// field's name spells (`1: string`), or nullopt for any other name
+std::optional<unsigned> classNumericalFieldPosition(AstName name);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): whether any primary
+// constructor parameter has a `position(n)` or `position(none)` modifier. Then every one needs one, and a parameter
+// without one has no position.
+bool classParametersWritePositions(const AstClassPrimaryConstructor& ctor);
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the position a body field
+// writes, with `position(n)` or its numerical name; nullopt for none or `position(none)`
+std::optional<unsigned> classFieldWrittenPosition(const AstClassProperty& prop);
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the member at a position
+struct AstClassPosition
+{
+    // the field's name; empty for a position nothing has
+    AstName name;
+    // where the position comes from: the `position(n)` modifier, a numerical name, or the parameter
+    Location location;
+    // whether a `position(n)` modifier gives the position
+    bool fromModifier = false;
+};
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the positions of a class or
+// trait. A primary constructor parameter has the position of its index unless it's written `position(n)` or
+// `position(none)`, and a body field that claims a position takes it from the parameter that had it implicitly.
+struct AstClassPositions
+{
+    // two members that claim one position, which only the parser reports
+    struct Overlap
+    {
+        AstClassPosition first;
+        AstClassPosition second;
+        unsigned position = 0;
+    };
+
+    // the positions objects read, position 1 first. Entries with an empty name are skipped positions.
+    std::vector<AstClassPosition> objects;
+    // the positions the class or trait value reads (`static`, `own`, `shared`), position 1 first
+    std::vector<AstClassPosition> values;
+    // a trait's: the positions it gives or expects on the class values of its classes (`static`, `shared`,
+    // `inherit(classes)`, `expect own`)
+    std::vector<AstClassPosition> classValues;
+    std::vector<Overlap> overlaps;
+
+    explicit AstClassPositions(const AstStatClass& cls);
 };
 
 // Luwu Declare Statements (rfcs/declare-statements.md): `[export] declare class`, a class that exists at runtime but
