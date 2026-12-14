@@ -3055,7 +3055,7 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             }
 
             // Luwu Declare Statements (rfcs/declare-statements.md): a declaration may say what `typeof` gives for its objects
-            // with `__type = "namespace.Name"`, as an embedder's class reports it (rfcs/native-classes.md). A class or trait
+            // with `__type = "namespace.Name"`, as an embedder's class reports it (rfcs/classes/native-classes-and-traits.md). A class or trait
             // with a body can't set it.
             bool typeName = declared && propName->name == "__type";
             if (strncmp(propName->name.value, "__", 2) == 0 && !typeName)
