@@ -1601,12 +1601,15 @@ reentry:
                         // slow path after switch()
                         break;
 
-                    // Class objects are only ever physically equal, so check
-                    // for pointer equality.
+                    // Luwu Traits (rfcs/classes/traits.md): a class value equals itself; two different ones compare
+                    // with an `__eq` they share, like tables, on the slow path
                     case LUA_TCLASS:
-                        pc += classvalue(ra) == classvalue(rb) ? LUAU_INSN_D(insn) : 1;
-                        VM_ASSERT_PC(pc);
-                        VM_NEXT();
+                        if (classvalue(ra) == classvalue(rb))
+                        {
+                            pc += LUAU_INSN_D(insn);
+                            VM_ASSERT_PC(pc);
+                            VM_NEXT();
+                        }
                         break;
 
                     case LUA_TOBJECT:
@@ -1735,12 +1738,14 @@ reentry:
                         // slow path after switch()
                         break;
 
-                    // Class objects are only ever physically equal, so check
-                    // for pointer inequality.
+                    // Luwu Traits (rfcs/classes/traits.md): a class value equals itself; two different ones compare
+                    // with an `__eq` they share, like tables, on the slow path
                     case LUA_TCLASS:
-                        pc += classvalue(ra) != classvalue(rb) ? LUAU_INSN_D(insn) : 1;
-                        VM_ASSERT_PC(pc);
-                        VM_NEXT();
+                        if (classvalue(ra) == classvalue(rb))
+                        {
+                            pc += 1;
+                            VM_NEXT();
+                        }
                         break;
 
                     case LUA_TOBJECT:
@@ -2747,11 +2752,13 @@ reentry:
                         // Luwu collections: a builtin container's loop needs no `__iter` (luaR_collectionprep)
                         bool collection = false;
 
-                        if (LUAU_UNLIKELY(fn == NULL && ttisobject(ra)))
+                        // Luwu Traits (rfcs/classes/traits.md): a class or trait value's `__iter` is its own (`static
+                        // function __iter(Self)`), in the value's metatable
+                        if (LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
                         {
                             // a `v:groups(n)` loop raises when its container doesn't split into whole groups
                             VM_PROTECT_PC();
-                            collection = luaR_collectionprep(L, ra);
+                            collection = ttisobject(ra) && luaR_collectionprep(L, ra);
                             fn = collection ? NULL : luaT_gettmbyobj(L, ra, TM_ITER);
                             // if the metamethod is not present, error.
                             if (!collection && ttisnil(fn))
