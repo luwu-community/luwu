@@ -5770,6 +5770,52 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "getmetatable_of_an_object_or_class_is_nil")
     CHECK_EQ("(Cat) -> (nil, nil)", toString(requireType("f")));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a class or trait value iterates and takes operators with its own metamethods
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_and_trait_values_use_their_metamethods")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        class Registry
+            static names = { "a", "b" }
+            static function __iter(Self)
+                local i = 0
+                return function()
+                    i += 1
+                    return Self.names[i]
+                end
+            end
+            static function __len(Self): number
+                return #Self.names
+            end
+            static function __add(Self, other: number): string
+                return "added"
+            end
+        end
+        trait Things
+            own function __len(trait): number
+                return 2
+            end
+        end
+        trait Silent
+        end
+        for name in Registry do
+            local _s: string = name
+        end
+        local count = #Registry
+        local added = Registry + 1
+        local things = #Things
+        for _ in Silent do end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(toString(requireType("count")), "number");
+    CHECK_EQ(toString(requireType("added")), "string");
+    CHECK_EQ(toString(requireType("things")), "number");
+    CHECK_EQ(result.errors[0].location.begin.line, 30);
+    CHECK(toString(result.errors[0]).find("an own '__iter'") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_an_object_without_iter_names_the_missing_metamethod")
 {
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
@@ -5790,7 +5836,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_an_object_without_iter_names_the_m
     LUAU_REQUIRE_ERROR_COUNT(3, result);
     CHECK_EQ("Cannot iterate over an object of class 'Bag': its class doesn't define '__iter'", toString(result.errors[0]));
     CHECK_EQ("Cannot iterate over an object of class 'Box<number>': its class doesn't define '__iter'", toString(result.errors[1]));
-    CHECK_EQ("Cannot iterate over class 'Bag' itself; only objects can be iterated, when their class defines '__iter'", toString(result.errors[2]));
+    CHECK_EQ("Cannot iterate over class 'Bag' itself: it doesn't define a static '__iter'", toString(result.errors[2]));
 }
 
 // Luwu Traits (rfcs/classes/traits.md): `Self` in a trait method is the class it is called on

@@ -4803,6 +4803,17 @@ TEST_CASE("Traits")
     runConformance("traits.luwu");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): every metamethod but `__call` works on class and trait values like on objects
+TEST_CASE("ValueMetamethods")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    runConformance("value_metamethods.luwu");
+}
+
 TEST_CASE("TraitsClassValues")
 {
     ScopedFastFlag sffs[] = {
