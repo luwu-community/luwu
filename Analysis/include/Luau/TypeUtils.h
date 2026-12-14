@@ -517,6 +517,9 @@ bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleNam
  */
 const char* luwuNominalKind(TypeId ty);
 
+// Luwu Traits (rfcs/classes/traits.md): whether `ty` is an object, class or trait value, whose own metamethods the VM finds
+bool isLuwuNominalValue(TypeId ty);
+
 /**
  * Luwu Classes (rfcs/classes): `ty` described for an error message: "an object of class 'Cat'", "an object implementing
  * 'Named'" (a value typed by a trait), "class 'Cat'", "trait 'Named'", or the quoted type for anything else.
