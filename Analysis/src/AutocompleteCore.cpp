@@ -32,16 +32,8 @@ LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAGVARIABLE(DebugLuauMagicVariableNames)
-LUAU_FASTFLAGVARIABLE(LuauAutocompleteConst)
 LUAU_FASTFLAGVARIABLE(LuauAutocompleteExport)
 LUAU_FASTFLAG(LuauExportValueSyntax)
-LUAU_FASTFLAGVARIABLE(LuauAutocompleteFunctionArglistSuggestion)
-LUAU_FASTFLAGVARIABLE(LuauAutocompleteMetatableInheritance)
-LUAU_FASTFLAGVARIABLE(LuauAutocompleteSkipErrorTypeInUnion)
-LUAU_FASTFLAGVARIABLE(LuauCheckTypeForDeprecated)
-
-static constexpr std::array<std::string_view, 12> kStatementStartingKeywords_DEPRECATED =
-    {"while", "if", "local", "repeat", "function", "do", "for", "return", "break", "continue", "type", "export"};
 
 static constexpr std::array<std::string_view, 13> kStatementStartingKeywords_CONST =
     {"while", "if", "local", "repeat", "function", "do", "for", "return", "break", "continue", "type", "export", "const"};
@@ -616,7 +608,6 @@ static TypeCorrectKind checkTypeCorrectKind(
 
 static bool isTypeDeprecated(TypeId ty)
 {
-    LUAU_ASSERT(FFlag::LuauCheckTypeForDeprecated);
     ty = follow(ty);
 
     if (const auto ftv = get<FunctionType>(ty); ftv && ftv->isDeprecatedFunction)
@@ -810,7 +801,7 @@ static void autocompleteProps(
                 result[name] = AutocompleteEntry{
                     AutocompleteEntryKind::Property,
                     type,
-                    prop.deprecated || (FFlag::LuauCheckTypeForDeprecated && isTypeDeprecated(type)),
+                    prop.deprecated || isTypeDeprecated(type),
                     isWrongIndexer(type),
                     typeCorrect,
                     containingExternType,
@@ -875,8 +866,7 @@ static void autocompleteProps(
     {
         autocompleteProps(module, typeArena, builtinTypes, rootTy, mt->table, indexType, nodes, result, seen);
 
-        const TableType* mtable =
-            FFlag::LuauAutocompleteMetatableInheritance ? getTableType(follow(mt->metatable)) : get<TableType>(follow(mt->metatable));
+        const TableType* mtable = getTableType(follow(mt->metatable));
         if (mtable)
             fillMetatableProps(mtable);
     }
@@ -900,21 +890,8 @@ static void autocompleteProps(
         auto iter = begin(u);
         auto endIter = end(u);
 
-        if (FFlag::LuauAutocompleteSkipErrorTypeInUnion)
-        {
-            while (iter != endIter && isSkippableTypeInUnion(*iter, builtinTypes))
-                ++iter;
-        }
-        else
-        {
-            while (iter != endIter)
-            {
-                if (isNil(*iter) || isWeakUnknown(*iter, builtinTypes))
-                    ++iter;
-                else
-                    break;
-            }
-        }
+        while (iter != endIter && isSkippableTypeInUnion(*iter, builtinTypes))
+            ++iter;
 
         if (iter == endIter)
             return;
@@ -940,21 +917,10 @@ static void autocompleteProps(
                     innerSeen.insert(ty);
             }
 
-            if (FFlag::LuauAutocompleteSkipErrorTypeInUnion)
+            if (isSkippableTypeInUnion(*iter, builtinTypes))
             {
-                if (isSkippableTypeInUnion(*iter, builtinTypes))
-                {
-                    ++iter;
-                    continue;
-                }
-            }
-            else
-            {
-                if (isNil(*iter) || isWeakUnknown(*iter, builtinTypes))
-                {
-                    ++iter;
-                    continue;
-                }
+                ++iter;
+                continue;
             }
 
             autocompleteProps(module, typeArena, builtinTypes, rootTy, *iter, indexType, nodes, inner, innerSeen);
@@ -1796,7 +1762,7 @@ static AutocompleteEntryMap autocompleteStatement(
                 result[n] = {
                     AutocompleteEntryKind::Binding,
                     binding.typeId,
-                    binding.deprecated || (FFlag::LuauCheckTypeForDeprecated && isTypeDeprecated(binding.typeId)),
+                    binding.deprecated || isTypeDeprecated(binding.typeId),
                     false,
                     TypeCorrectKind::None,
                     std::nullopt,
@@ -1821,17 +1787,9 @@ static AutocompleteEntryMap autocompleteStatement(
                 result.emplace(kw, AutocompleteEntry{AutocompleteEntryKind::Keyword});
         }
     }
-    else if (FFlag::LuauAutocompleteConst)
-    {
-        for (const std::string_view kw : kStatementStartingKeywords_CONST)
-        {
-            if ((kw != "break" && kw != "continue") || shouldIncludeBreakAndContinue)
-                result.emplace(kw, AutocompleteEntry{AutocompleteEntryKind::Keyword});
-        }
-    }
     else
     {
-        for (const std::string_view kw : kStatementStartingKeywords_DEPRECATED)
+        for (const std::string_view kw : kStatementStartingKeywords_CONST)
         {
             if ((kw != "break" && kw != "continue") || shouldIncludeBreakAndContinue)
                 result.emplace(kw, AutocompleteEntry{AutocompleteEntryKind::Keyword});
@@ -2008,7 +1966,7 @@ static AutocompleteContext autocompleteExpression(
                     result[n] = {
                         AutocompleteEntryKind::Binding,
                         binding.typeId,
-                        binding.deprecated || (FFlag::LuauCheckTypeForDeprecated && isTypeDeprecated(binding.typeId)),
+                        binding.deprecated || isTypeDeprecated(binding.typeId),
                         false,
                         typeCorrect,
                         std::nullopt,
@@ -2558,53 +2516,7 @@ static std::string makeAnonymous(const ScopePtr& scope, const FunctionType& func
 {
     std::string result = "function(";
 
-    if (FFlag::LuauAutocompleteFunctionArglistSuggestion)
-    {
-        result += makeAnonymousArgList(scope, funcTy);
-    }
-    else
-    {
-        auto [args, tail] = Luau::flatten(funcTy.argTypes);
-
-        bool first = true;
-        // Skip the implicit 'self' argument if call is indexed with ':'
-        for (size_t argIdx = 0; argIdx < args.size(); ++argIdx)
-        {
-            if (!first)
-                result += ", ";
-            else
-                first = false;
-
-            std::string name;
-            if (argIdx < funcTy.argNames.size() && funcTy.argNames[argIdx])
-                name = funcTy.argNames[argIdx]->name;
-            else
-                name = "a" + std::to_string(argIdx);
-
-            if (std::optional<Name> type = tryGetTypeNameInScope(scope, args[argIdx], true))
-                result += name + ": " + *type;
-            else
-                result += name;
-        }
-
-        if (tail && (Luau::isVariadic(*tail) || Luau::get<Luau::FreeTypePack>(Luau::follow(*tail))))
-        {
-            if (!first)
-                result += ", ";
-
-            std::optional<std::string> varArgType;
-            if (const VariadicTypePack* pack = get<VariadicTypePack>(follow(*tail)))
-            {
-                if (std::optional<std::string> res = tryGetTypeNameInScope(scope, pack->ty, true))
-                    varArgType = std::move(res);
-            }
-
-            if (varArgType)
-                result += "...: " + *varArgType;
-            else
-                result += "...";
-        }
-    }
+    result += makeAnonymousArgList(scope, funcTy);
 
     result += ")";
 
@@ -2700,7 +2612,7 @@ static std::optional<AutocompleteEntry> makeAnonymousAutofilled(
     // If argLocation is absent the user has typed the "function" keyword but not yet the "(", so
     // the full expression is still the correct completion.
     const AstExprFunction* exprFunc = node->as<AstExprFunction>();
-    if (FFlag::LuauAutocompleteFunctionArglistSuggestion && exprFunc && exprFunc->argLocation.has_value())
+    if (exprFunc && exprFunc->argLocation.has_value())
         entry.insertText = makeAnonymousArgList(scope, *type);
     else
         entry.insertText = makeAnonymous(scope, *type);
