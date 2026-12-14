@@ -109,3 +109,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeAnalysis)
 // Luwu: `debug.fflags`, which lists the boolean fast flags and whether each is on. In progress, so a Debug flag; off,
 // `debug` has no `fflags` as in upstream Luau.
 LUAU_FASTFLAGVARIABLE(DebugLuwuFFlagsReflection)
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): fields named by their position
+// (`1: string`, `public const 2: Node`). In progress, so a Debug flag. It only changes what the parser accepts.
+LUAU_FASTFLAGVARIABLE(DebugLuwuNamelessFields)
