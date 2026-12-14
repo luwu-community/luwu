@@ -2162,12 +2162,23 @@ int lua_classof(lua_State* L, int idx)
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): the class of the class or object at `idx`, or NULL
+static void checknotbuiltin(lua_State* L, const LuauClass* classdef);
+
+// The class of the class or object at `idx`, or NULL. Luwu Positional Fields
+// (rfcs/classes/positional-fields-pattern-matching-destructuring.md): raises for a builtin class, like the field slot
+// functions.
 static const LuauClass* positionalclass(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
+    const LuauClass* classdef = NULL;
     if (ttisobject(o))
-        return objectvalue(o)->lclass;
-    return ttisclass(o) ? classvalue(o) : NULL;
+        classdef = objectvalue(o)->lclass;
+    else if (ttisclass(o))
+        classdef = classvalue(o);
+
+    if (classdef)
+        checknotbuiltin(L, classdef);
+    return classdef;
 }
 
 int lua_getpositionalcount(lua_State* L, int idx)
@@ -2205,6 +2216,7 @@ int lua_getposition(lua_State* L, int idx, int position)
         return LUA_TNONE;
 
     LuauObject* object = objectvalue(o);
+    checknotbuiltin(L, object->lclass);
     uint32_t offset = positionaloffset(object->lclass, position);
     if (offset == UINT32_MAX)
         return LUA_TNONE;

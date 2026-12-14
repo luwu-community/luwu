@@ -8749,6 +8749,7 @@ TEST_CASE("PositionsFromC")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBundles, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
@@ -8806,6 +8807,23 @@ TEST_CASE("PositionsFromC")
     CHECK(lua_getpositionalcount(L, -1) == -1);
     CHECK(lua_getconstructorcount(L, -1) == -1);
     CHECK(lua_getposition(L, -1, 1) == LUA_TNONE);
+
+    // a builtin class's layout is the VM's: a bundle's positions aren't read from C this way
+    lua_pushnumber(L, 1);
+    lua_pushnumber(L, 2);
+    lua_packbundle(L, 2);
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, lua_getpositionalcount(L, 1));
+            return 1;
+        },
+        "positionalCount"
+    );
+    lua_insert(L, -2);
+    REQUIRE(lua_pcall(L, 1, 1, 0) != LUA_OK);
+    CHECK(strstr(lua_tostring(L, -1), "is a builtin class") != nullptr);
 }
 
 TEST_CASE("None")
