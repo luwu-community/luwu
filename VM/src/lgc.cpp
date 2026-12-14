@@ -504,6 +504,11 @@ static void traversestack(global_State* g, lua_State* l)
         stringmark(l->namecall);
     for (StkId o = l->stack; o < l->top; o++)
         markvalue(g, o);
+    for (CallInfo* ci = l->ci; ci > l->base_ci; --ci)
+    {
+        if ((ci->flags & LUA_CALLINFO_TAIL) && ci->tailp)
+            markobject(g, ci->tailp);
+    }
     for (UpVal* uv = l->openupval; uv; uv = uv->u.open.threadnext)
     {
         LUAU_ASSERT(upisopen(uv));
