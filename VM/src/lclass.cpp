@@ -1183,14 +1183,16 @@ void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, c
     if (!clvalue(fn)->isC)
         luaR_stampownerclass(L, clvalue(fn)->l.p, classdef);
 
-    // `__tostring` is the only name allowed on values
+    // operators are public, so only `__tostring` can be private
     if (isprivate)
         classdef->hasprivatevaluetostring = true;
 
-    // luaH_setstr ignores `readonly`, which keeps the metatable locked for everything else
+    // luaH_setstr ignores `readonly`, which keeps the metatable locked for everything else. The metatable's cache of absent
+    // metamethods may have recorded this one's absence.
     TValue* dest = luaH_setstr(L, classdef->metatable, name);
     setobj2t(L, dest, fn);
     luaC_barriert(L, classdef->metatable, fn);
+    invalidateTMcache(classdef->metatable);
 }
 
 void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, bool scoped)

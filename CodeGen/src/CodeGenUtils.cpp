@@ -986,11 +986,12 @@ const Instruction* executeFORGPREP(lua_State* L, const Instruction* pc, StkId ba
         // lvmexecute.cpp.
         // Luwu collections: a builtin container's loop needs no `__iter` (luaR_collectionprep)
         bool collection = false;
-        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && ttisobject(ra)))
+        // Luwu Traits (rfcs/classes/traits.md): a class or trait value's `__iter` is in the value's metatable
+        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
         {
             // a `v:groups(n)` loop raises when its container doesn't split into whole groups
             VM_PROTECT_PC();
-            collection = luaR_collectionprep(L, ra);
+            collection = ttisobject(ra) && luaR_collectionprep(L, ra);
             fn = collection ? NULL : luaT_gettmbyobj(L, ra, TM_ITER);
             // if the metamethod is not present, error.
             if (!collection && ttisnil(fn))
