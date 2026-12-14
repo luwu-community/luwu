@@ -4048,7 +4048,7 @@ void Parser::parseDestructureTarget(DestructureTarget& target)
     if (lexer.current().type == Lexeme::Name && !testsWithoutName)
     {
         target.name = parseName("variable name");
-        if (parsingPattern && lexer.current().type != '(')
+        if (parsingPattern && (lexer.current().type == ',' || isClosingBracket(lexer.current().type)))
             reportPatternBindingName(*target.name);
     }
 
