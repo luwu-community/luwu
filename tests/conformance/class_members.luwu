@@ -88,9 +88,9 @@ end)
 expectfail("private field of a member", "'owner' is a private member", function()
     return x.owner
 end)
--- its class is `class.Member`, which nothing outside the VM constructs
+-- its class is `class.Member`, named ClassMember, which nothing outside the VM constructs
 assert(class.Member == class.of(x))
-assert(class.isinstance(x, class.Member) and class.name(x) == "class.Member")
+assert(class.isinstance(x, class.Member) and class.name(x) == "ClassMember")
 expectfail("construction", "private", class.Member)
 
 -- a reference value can be changed through the member, but not replaced
