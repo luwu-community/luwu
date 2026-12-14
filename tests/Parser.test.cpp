@@ -8081,8 +8081,21 @@ local after = 2
 
     // destructuring outside a pattern keeps its own message
     matchParseError("local t = ...\nlocal .(1) = t", "Expected a name or a pattern in the positional pattern, got '1'");
+}
 
-    checkTypewriting(*this, "local cats = ...\n", "local ok = cats is .(is Ok(c), is Ok(t))", "\nreturn cats\n");
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): typing a positional pattern with `is` in each position
+// never passes through a state that reports these errors
+TEST_CASE_FIXTURE(BuiltinsFixture, "patterns_in_positions_typewriting")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    checkTypewriting(*this, "local pair = ...\n", "local ok = pair is .(is \"a\", is 1)", "\nreturn pair\n");
 }
 
 TEST_CASE_FIXTURE(Fixture, "patterns_hold_only_what_was_written")
