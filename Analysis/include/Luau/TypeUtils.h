@@ -544,6 +544,9 @@ bool isMadeByClassRoot(NotNull<BuiltinTypes> builtinTypes, TypeId root);
  */
 TypeId anyMadeByClassType(NotNull<BuiltinTypes> builtinTypes, NotNull<TypeArena> arena);
 
+// Luwu Traits (rfcs/classes/traits.md): whether `ty` is an object, class or trait value, whose own metamethods the VM finds
+bool isLuwuNominalValue(TypeId ty);
+
 /**
  * Luwu Classes (rfcs/classes): `ty` described for an error message: "an object of class 'Cat'", "an object implementing
  * 'Named'" (a value typed by a trait), "symbol 'Wins'", "class 'Cat'", "trait 'Named'", "a vector", or the quoted type
@@ -661,5 +664,8 @@ private:
  * objects. Null for any other type, extern types included.
  */
 const ClassFieldUserData* getClassFieldUserData(TypeId ty);
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the class type in `ty`, an
+// object's type that a refinement intersected with a table (`Cat & { read name: "Taz" }`), or `ty` itself
+TypeId positionalObjectType(TypeId ty);
 
 } // namespace Luau

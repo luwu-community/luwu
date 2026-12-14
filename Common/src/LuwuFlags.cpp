@@ -126,6 +126,11 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuNestedDeclarations)
 // emits WIP bytecode (version 200), which a VM without the builtin can't run.
 LUAU_FASTFLAGVARIABLE(LuwuStringFormatFastcall)
 
+// Luwu Math Extensions (rfcs/math-extensions.md): `math.inf`, `math.epsilon`, `math.exactlimit`, `math.isclose`,
+// `math.ulp` and `vector.ulp`. The compiler folds the three constants. Turning it off
+// leaves `math` and `vector` with upstream's members only.
+LUAU_FASTFLAGVARIABLE(LuwuMathExtensions)
+
 // Luwu runtime types library: opens the `types` global at runtime with the values `v.type` gives for primitive types.
 // In progress, so a Debug flag. Off, `types` is nil at runtime as it is in upstream Luau.
 LUAU_FASTFLAGVARIABLE(DebugLuwuRuntimeTypesLibrary)
@@ -143,3 +148,7 @@ LUAU_FASTFLAGVARIABLE(DebugLuwuFFlagsReflection)
 // A prototype whose API can still change. Needs LuwuClasses, LuwuTraits, DebugLuwuBuiltinClasses for its NodeList and
 // DebugLuwuTryExpressions for the Ok and Err its parse functions give.
 LUAU_FASTFLAGVARIABLE(DebugLuwuAstLibrary)
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): fields named by their position
+// (`1: string`, `public const 2: Node`). In progress, so a Debug flag. It only changes what the parser accepts.
+LUAU_FASTFLAGVARIABLE(DebugLuwuNamelessFields)

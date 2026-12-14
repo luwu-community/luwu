@@ -618,6 +618,9 @@ struct BytecodeGraphSerializer
         case LOP_GETPOSITIONAL:
             bcb.emitABC(LOP_GETPOSITIONAL, getRegister(insnOp), getRegInput(insn, 0), getImmInt(insn, 1));
             break;
+        case LOP_SETPOSITIONAL:
+            bcb.emitABC(LOP_SETPOSITIONAL, getRegInput(insn, 0), getRegInput(insn, 1), getImmInt(insn, 2));
+            break;
 
         case LOP_APPENDTABLE:
             bcb.emitABC(LOP_APPENDTABLE, getRegInput(insn, 0), getRegInput(insn, 1), getRegister(insnOp));

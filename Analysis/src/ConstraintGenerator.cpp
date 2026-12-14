@@ -1689,6 +1689,14 @@ void ConstraintGenerator::prototypeNestedClasses(
     const std::vector<GenericTypePackDefinition>& typePackParams
 )
 {
+    // each level of nesting recurses through prototypeClass
+    RecursionCounter counter{&recursionCount};
+    if (recursionCount >= DFInt::LuauConstraintGeneratorRecursionLimit)
+    {
+        reportCodeTooComplex(classDecl->location);
+        return;
+    }
+
     ExternType* objectType = getMutable<ExternType>(classInstanceTy);
     LUAU_ASSERT(objectType);
     std::optional<ExternType::TraitInfo>& traitInfo = objectType->traitInfo;
@@ -2384,14 +2392,27 @@ void ConstraintGenerator::prototypeClass(
     auto classFieldUserData = std::make_shared<ClassFieldUserData>();
     classFieldUserData->fieldNames = std::move(instanceFieldNames);
 
-    // Luwu Traits (rfcs/classes/traits.md): only a class is destructured by position (see compileClassDeclaration)
-    if (classDecl->primaryConstructor && !classDecl->isTrait)
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are
+    // its primary constructor's parameters unless it says otherwise. A trait's are the ones it expects of its classes,
+    // which may skip; a trait's parameters have none.
+    AstClassPositions positions(*classDecl);
+    auto positionNames = [](const std::vector<AstClassPosition>& list)
     {
-        std::vector<Name> positionalFields;
-        for (AstLocal* param : classDecl->primaryConstructor->args)
-            positionalFields.emplace_back(param->name.value);
-        classFieldUserData->positionalFields = std::move(positionalFields);
-    }
+        std::vector<Name> names;
+        for (const AstClassPosition& position : list)
+            names.emplace_back(position.name.value ? position.name.value : "");
+        return names;
+    };
+
+    bool hasPositions = !positions.objects.empty() || (classDecl->primaryConstructor && !classDecl->isTrait);
+    if (hasPositions)
+        classFieldUserData->positionalFields = positionNames(positions.objects);
+    classFieldUserData->classValuePositionalFields = positionNames(positions.classValues);
+
+    // the positions the class or trait value reads, like its objects'
+    auto valueUserData = std::make_shared<ClassFieldUserData>();
+    if (!positions.values.empty())
+        valueUserData->positionalFields = positionNames(positions.values);
 
     // Luwu Symbols (rfcs/symbols.md): a symbol class's values, and a bodyless symbol, are symbols
     bool isSymbol = classDecl->symbolKind != AstSymbolKind::None;
@@ -2555,6 +2576,37 @@ void ConstraintGenerator::prototypeClass(
     // list, so neither it nor the constructor is the POD table constructor below.
     bool hasCustomInit = memberIndex.hasConstructor;
 
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the POD constructor's table
+    // may give a field with a position by name, as an array item or with a number key (`Edge { "a", 3 }`,
+    // `Name { [2] = "T" }`), so each such field is optional by name and the items have the union of their types
+    if (!hasCustomInit && !classDecl->primaryConstructor && !classDecl->isTrait)
+    {
+        std::vector<TypeId> positionTypes;
+        for (const AstClassPosition& position : AstClassPositions(*classDecl).objects)
+        {
+            auto prop = position.name.value ? ctorArgTable->props.find(position.name.value) : ctorArgTable->props.end();
+            if (prop == ctorArgTable->props.end() || !prop->second.readTy)
+                continue;
+
+            positionTypes.push_back(*prop->second.readTy);
+            prop->second = Property::readonly(makeOption(builtinTypes, *arena, *prop->second.readTy));
+        }
+
+        if (!positionTypes.empty())
+        {
+            TypeId items = positionTypes.size() == 1 ? positionTypes[0] : arena->addType(UnionType{positionTypes});
+            ctorArgTable->indexer = TableIndexer{builtinTypes->numberType, items};
+            anyRequiredCtorArg = std::any_of(
+                ctorArgTable->props.begin(),
+                ctorArgTable->props.end(),
+                [](const auto& entry)
+                {
+                    return entry.second.readTy && !isOptional(*entry.second.readTy);
+                }
+            );
+        }
+    }
+
     // Blocked alongside ctorTy, and filled in with it once the parameters resolve.
     TypeId primaryInitTy = nullptr;
 
@@ -2619,8 +2671,9 @@ void ConstraintGenerator::prototypeClass(
 
     // Luwu Traits (rfcs/classes/traits.md): a trait's value is a `trait`, not a `class`
     TypeId valueRoot = classDecl->isTrait ? builtinTypes->traitType : builtinTypes->classType;
-    TypeId externTy =
-        arena->addType(ExternType{declName, staticProps, valueRoot, metatableTy, Tags{}, nullptr, module->name, classDecl->location});
+    TypeId externTy = arena->addType(
+        ExternType{declName, staticProps, valueRoot, metatableTy, Tags{}, std::move(valueUserData), module->name, classDecl->location}
+    );
 
     // Setup a bidirectional relationship between classes and objects
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});
@@ -3142,8 +3195,9 @@ void ConstraintGenerator::resolveSelfFieldTemplate(const ScopePtr& traitScope, C
     if (!info.selfMarker)
         info.selfMarker = arena->addType(GenericType{traitScope.get(), "Self", Polarity::Mixed});
 
-    // Resolved before the field's own type, which then has the last word on what the annotation resolved to
-    ScopePtr templateScope = std::make_shared<Scope>(traitScope);
+    // Resolved before the field's own type, which then has the last word on what the annotation resolved to. The
+    // module owns the scope: constraints made while resolving an alias point at it until the solver runs.
+    ScopePtr templateScope = childScope(field.ty->location, traitScope);
     templateScope->privateTypeBindings["Self"] = TypeFun{*info.selfMarker};
     info.selfFieldTemplates[field.name.value] = resolveType(templateScope, field.ty, /* inTypeArguments */ false);
 }

@@ -2585,7 +2585,8 @@ void translateInstConcat(IrBuilder& build, const Instruction* pc, int pcpos)
     // Guards jump to the generic path. As a fallback block it starts with the tags known where the guard failed, while
     // an internal block would start with the tags known after the inline append.
     IrOp generic = build.fallbackBlock(pcpos);
-    IrOp done = build.block(IrBlockKind::Internal);
+    // the next instruction's block: when that instruction is a jump target, the builder begins the same block there
+    IrOp done = build.blockAtInst(pcpos + 1);
     build.loadAndCheckTag(build.vmReg(rb), LUA_TOBJECT, generic);
     IrOp object = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
     build.inst(IrCmd::CHECK_STORAGE, object, build.constInt(LUAR_STORAGE_TEXT), generic);

@@ -701,4 +701,72 @@ expectfail(
     { classes = { EmptiesInput } }
 )
 
+-- Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): objects are built from their
+-- primary constructor's parameters, and positions are only for destructuring
+class Located(
+    public position(none) context: string,
+    public position(2) reason: string?
+) implements serialization.Luwon
+    public position(1) path: string = "/" .. context
+end
+
+local located = Located("a", "gone")
+assert(located.1 == "/a" and located.2 == "gone")
+local locatedText = Luwon.encode(located)
+assert(locatedText == 'return Located { context = "a", reason = "gone", path = "/a" }\n', locatedText)
+local locatedBack = Luwon.decode(locatedText, { classes = { Located } })
+assert(class.isinstance(locatedBack, Located) and locatedBack.context == "a" and locatedBack.path == "/a" and locatedBack.reason == "gone")
+const .(backPath, backReason) = locatedBack
+assert(backPath == "/a" and backReason == "gone")
+-- a call's arguments are the constructor's, not the positions
+local called = Luwon.decode('return Located("b", "moved")', { classes = { Located } })
+assert(called.context == "b" and called.path == "/b" and called.1 == "/b")
+
+-- a primary constructor whose positions follow its parameters still writes a call
+class Pair(public first: number, public second: number) implements serialization.Luwon
+end
+
+local pairText = Luwon.encode(Pair(1, 2))
+assert(pairText == "return Pair(1, 2)\n", pairText)
+local pairBack = Luwon.decode(pairText, { classes = { Pair } })
+assert(pairBack.1 == 1 and pairBack.2 == 2)
+
+-- an `__init` class with positions is written as a table of its fields, and reading one needs its own `deserialize`,
+-- since the default can't call `__init`
+class Pet implements serialization.Luwon
+    public position(1) name: string
+    public position(2) age: number
+    public function __init(self, name: string, age: number)
+        self.name = name
+        self.age = age
+    end
+end
+
+local petText = Luwon.encode(Pet("Taz", 14))
+assert(petText == 'return Pet { name = "Taz", age = 14 }\n', petText)
+expectfail("__init with positions", "Implement Luwon.deserialize of 'Pet'", Luwon.decode, petText, { classes = { Pet } })
+
+-- numerical fields round-trip by name
+class Edge implements serialization.Luwon
+    public 1: string
+    public 2: number
+end
+
+local edgeText = Luwon.encode(Edge { "a", 3 })
+local edgeBack = Luwon.decode(edgeText, { classes = { Edge } })
+assert(class.isinstance(edgeBack, Edge) and edgeBack.1 == "a" and edgeBack.2 == 3, edgeText)
+
+-- Json reads and writes the same fields
+local Json = serialization.Json
+class JsonLocated(
+    public position(none) context: string,
+    public position(2) reason: string?
+) implements serialization.Json
+    public position(1) path: string = "/" .. context
+end
+
+local jsonText = Json.encode(JsonLocated("c", "x"))
+local jsonBack = JsonLocated:Json:decode(jsonText)
+assert(jsonBack.context == "c" and jsonBack.path == "/c" and jsonBack.1 == "/c" and jsonBack.reason == "x", jsonText)
+
 return "OK"

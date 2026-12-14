@@ -738,6 +738,14 @@ enum LuauOpcode
     // C: unused (0)
     LOP_TAILCALL,
 
+    // SETPOSITIONAL: Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `x.1 = value`
+    // writes the member at position C + 1 of an object's class (LuauClass::positionalmembers), like a write of its name:
+    // a const or private member raises. Any other value raises.
+    // A: source register
+    // B: register holding the object
+    // C: position - 1 (0..254)
+    LOP_SETPOSITIONAL,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT
 };
@@ -1047,8 +1055,16 @@ enum LuauClassExpectTarget
 #define LBC_CLASSSHAPE_TRAIT (1 << 0)
 #define LBC_CLASSSHAPE_IMPLEMENTS (1 << 1)
 #define LBC_CLASSSHAPE_EXPECTTARGETS (1 << 2)
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the class has a primary
+// constructor. After the expected members' targets, a count of its parameters, then the property index of the field each
+// one fills, in parameter order.
+#define LBC_CLASSSHAPE_PARAMETERS (1 << 3)
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): members in static slots have
+// positions. After the parameters, a count, then a member index (counting properties, then methods) and its position - 1
+// for each. Which values read a member's position follows its placement.
+#define LBC_CLASSSHAPE_STATICPOSITIONS (1 << 4)
 // Luwu Symbols (rfcs/symbols.md): the class is a symbol class, whose values are symbols. The loader registers it.
-#define LBC_CLASSSHAPE_SYMBOL (1 << 3)
+#define LBC_CLASSSHAPE_SYMBOL (1 << 5)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.

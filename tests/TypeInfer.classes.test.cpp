@@ -33,6 +33,7 @@ LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuHelpfulSubtypingErrors)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTINT(LuauSolverConstraintLimit)
 LUAU_FASTINT(LuauTarjanChildLimit)
 LUAU_FASTFLAG(DebugLuwuUserDefinedRefinements)
@@ -3027,6 +3028,111 @@ end
     CHECK(pattern->inPattern);
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are its
+// primary constructor's parameters unless it says otherwise, and a refined object keeps them
+TEST_CASE_FIXTURE(ClassesFixture, "declared_positions_type_reads_and_writes")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+    CheckResult result = check(R"(
+class FileNotFound(position(none) context: { value: string }, position(2) reason: string?)
+    position(1) path: string = context.value
+end
+class Pos
+    public position(1) name: string
+    public position(2) age: number
+    public function __init(self, name: string, age: number)
+        self.name = name
+        self.age = age
+    end
+end
+const err = FileNotFound({ value = "/a" }, "gone")
+const .(path, reason) = err
+const pos = Pos("Taz", 12)
+const name = pos.1
+if pos.1 == "Taz" then pos.1 = "Nanuk" end
+const age = pos.2
+pos.2 = 13
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("path")), "string");
+    CHECK_EQ(toString(requireType("reason")), "string?");
+    CHECK_EQ(toString(requireType("name")), "string");
+    CHECK_EQ(toString(requireType("age")), "number");
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class value's positions
+// are its `static` fields', the positions a trait gives go where their placement puts them, and a POD constructor's table
+// may give positions as array items
+TEST_CASE_FIXTURE(ClassesFixture, "positions_on_class_values_traits_and_pod_tables")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+    };
+    CheckResult result = check(R"(
+class Feline(name: string)
+    static position(1) kind = "Feline"
+    static position(2) legs = 4
+end
+const kind = Feline.1
+const .(k, legs) = Feline
+trait Furry
+    final position(3) meow = true
+    inherit(classes) position(1) family = "felid"
+end
+class Kitten implements Furry
+    position(1) name: string
+    position(2) color: string
+end
+const meow = Kitten { name = "Taz", color = "orange" }.3
+const family = Kitten.1
+class Edge
+    1: string
+    2: number
+end
+const edge = Edge { "a", 3 }
+const first = edge.1
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("kind")), "string");
+    CHECK_EQ(toString(requireType("legs")), "number");
+    CHECK_EQ(toString(requireType("meow")), "boolean");
+    CHECK_EQ(toString(requireType("family")), "string");
+    CHECK_EQ(toString(requireType("first")), "string");
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class implementing a trait
+// has each field the trait expects at a position at that position
+TEST_CASE_FIXTURE(ClassesFixture, "trait_expected_positions_are_checked")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}, {FFlag::LuwuTraits, true}};
+    CheckResult result = check(R"(
+trait Row
+    expect position(1) id: string
+end
+class CsvRow implements Row
+    id: string
+end
+class Good(id: string) implements Row end
+    )");
+
+    // one on the trait in the `implements` list, one on the field
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK_EQ(result.errors[0].location.begin.line, 4);
+    CHECK_EQ(result.errors[1].location.begin.line, 5);
+    for (const TypeError& error : result.errors)
+    {
+        const GenericError* generic = get<GenericError>(error);
+        REQUIRE(generic);
+        CHECK(generic->message.find("'id'") != std::string::npos);
+        CHECK(generic->message.find("position 1") != std::string::npos);
+    }
+}
+
 // Luwu Destructuring (rfcs/destructuring.md): a position read is refined like a property, until a field of the object is
 // written: the position reads one of its fields
 TEST_CASE_FIXTURE(ClassesFixture, "position_tests_refine_until_a_field_write")
@@ -6002,6 +6108,72 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "getmetatable_of_an_object_or_class_is_nil")
     CHECK_EQ("(Cat) -> (nil, nil)", toString(requireType("f")));
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a class or trait value iterates and takes operators with its own metamethods
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_and_trait_values_use_their_metamethods")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        class Registry
+            static names = { "a", "b" }
+            static function __iter(Self)
+                local i = 0
+                return function()
+                    i += 1
+                    return Self.names[i]
+                end
+            end
+            static function __len(Self): number
+                return #Self.names
+            end
+            static function __add(Self, other: number): string
+                return "added"
+            end
+        end
+        trait Things
+            own function __len(trait): number
+                return 2
+            end
+        end
+        trait Silent
+        end
+        for name in Registry do
+            local _s: string = name
+        end
+        local count = #Registry
+        local added = Registry + 1
+        local things = #Things
+        for _ in Silent do end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(toString(requireType("count")), "number");
+    CHECK_EQ(toString(requireType("added")), "string");
+    CHECK_EQ(toString(requireType("things")), "number");
+    CHECK_EQ(result.errors[0].location.begin.line, 30);
+    CHECK(toString(result.errors[0]).find("an own '__iter'") != std::string::npos);
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a class value on the right of an operator takes its own reflected operator
+TEST_CASE_FIXTURE(BuiltinsFixture, "class_values_use_their_reflected_operators")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    CheckResult result = check(R"(
+        class Scale
+            static function __rmul(Self, other: number): number
+                return other * 10
+            end
+        end
+        local scaled = 3 * Scale
+        local wrong = 3 + Scale
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK_EQ(toString(requireType("scaled")), "number");
+    CHECK(toString(result.errors[0]).find("'__radd'") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_an_object_without_iter_names_the_missing_metamethod")
 {
     ScopedFastFlag classes{FFlag::LuwuClasses, true};
@@ -6022,7 +6194,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "iterating_an_object_without_iter_names_the_m
     LUAU_REQUIRE_ERROR_COUNT(3, result);
     CHECK_EQ("Cannot iterate over an object of class 'Bag': its class doesn't define '__iter'", toString(result.errors[0]));
     CHECK_EQ("Cannot iterate over an object of class 'Box<number>': its class doesn't define '__iter'", toString(result.errors[1]));
-    CHECK_EQ("Cannot iterate over class 'Bag' itself; only objects can be iterated, when their class defines '__iter'", toString(result.errors[2]));
+    CHECK_EQ("Cannot iterate over class 'Bag' itself: it doesn't define a static '__iter'", toString(result.errors[2]));
 }
 
 TEST_CASE_FIXTURE(BuiltinsFixture, "binding_too_many_loop_variables_over_an_object_names_its_class")
@@ -6044,7 +6216,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "binding_too_many_loop_variables_over_an_obje
 
     LUAU_REQUIRE_ERROR_COUNT(1, result);
     CHECK_EQ(
-        "Did you mean 'for line in lines' without the placeholder? Iterating over an object of class 'Lines' only produces 1 value but you bound 2.",
+        "Did you mean 'for line in lines' without the placeholder? Iterating over an object of class 'Lines' only produces one value",
         toString(result.errors[0])
     );
 }
@@ -6121,6 +6293,30 @@ TEST_CASE_FIXTURE(ClassesFixture, "trait_self_fields_are_the_implementing_class"
     CHECK_EQ("Node?", toString(requireType("next")));
     CHECK_EQ("{Node}", toString(requireType("kids")));
     CHECK_EQ("Linked?", toString(requireType("traitNext")));
+}
+
+// Luwu Traits (rfcs/classes/traits.md): a trait field passing `Self` to a generic alias resolves in a scope the module owns,
+// so the solver can still look the alias up (a freed scope crashed under ASan)
+TEST_CASE_FIXTURE(ClassesFixture, "trait_self_fields_through_generic_aliases")
+{
+    ScopedFastFlag flags[2]{{FFlag::LuwuTraits, true}, {FFlag::LuwuGenericNominals, true}};
+
+    CheckResult result = check(R"(
+        type Alias<T> = { T }
+        type Pair<A, B> = { a: A, b: B }
+        trait Listed
+            public all: Alias<Self> = {}
+            public pair: Pair<Self, number>? = nil
+        end
+
+        class Item() implements Listed
+        end
+
+        local all = Item().all
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ("Alias<Item>", toString(requireType("all")));
 }
 
 // Luwu Traits (rfcs/classes/traits.md): a trait function returning only `self` or `class.of(self)(...)` returns `Self`, and an

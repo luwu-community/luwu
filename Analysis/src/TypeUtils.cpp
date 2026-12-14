@@ -121,9 +121,10 @@ std::optional<BinaryOperatorFunction> findBinaryOperatorFunction(
     if (std::optional<TypeId> fn = findMetatableEntry(builtinTypes, errors, lhsTy, metamethod, lhsLocation))
         return BinaryOperatorFunction{*fn, false};
 
-    // Luwu Classes (rfcs/classes): the VM calls `rhs:__rmul(lhs)` for an object on the right
+    // Luwu Classes (rfcs/classes): the VM calls `rhs:__rmul(lhs)` for an object on the right. Luwu Traits
+    // (rfcs/classes/traits.md): and for a class or trait value with its own reflected operator.
     bool rhsIsObject = isObjectType(rhsTy);
-    std::optional<std::string> reflected = rhsIsObject ? reflectedOperatorName(metamethod) : std::nullopt;
+    std::optional<std::string> reflected = isLuwuNominalValue(rhsTy) ? reflectedOperatorName(metamethod) : std::nullopt;
     if (reflected)
     {
         if (std::optional<TypeId> fn = findMetatableEntry(builtinTypes, errors, rhsTy, *reflected, rhsLocation))
@@ -1378,6 +1379,12 @@ static std::optional<LuwuNominalKind> luwuNominalKindOfExternType(const ExternTy
     return std::nullopt;
 }
 
+bool isLuwuNominalValue(TypeId ty)
+{
+    const ExternType* etv = get<ExternType>(follow(ty));
+    return etv && luwuNominalKindOfExternType(etv);
+}
+
 std::optional<LuwuNominalKind> luwuNominalKindOf(TypeId ty)
 {
     ty = follow(ty);
@@ -1709,6 +1716,20 @@ std::optional<TypeId> undecidedLiteral(TypeId ty)
         return std::nullopt;
 
     return ft->lowerBound;
+}
+
+TypeId positionalObjectType(TypeId ty)
+{
+    ty = follow(ty);
+    const IntersectionType* intersection = get<IntersectionType>(ty);
+    if (!intersection)
+        return ty;
+
+    for (TypeId part : intersection->parts)
+        if (getClassFieldUserData(part))
+            return follow(part);
+
+    return ty;
 }
 
 } // namespace Luau

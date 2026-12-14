@@ -1,6 +1,6 @@
 # Fast flags
 
-Luwu has 193 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
+Luwu has 194 fast flags. This page lists every one of them with where it came from, what it does, and whether upstream
 Luau still has it. Most are upstream's, inherited when Luwu last merged upstream at 0.731 or ported since. The rest are
 Luwu's own.
 
@@ -36,7 +36,7 @@ type solver flags, or the features still under heavy work: integers, builtin cla
 buffer comparison, batched buffer reads and writes, and luwon. Each branch puts the flags it defines in their preset, so
 a build of `integration` has every preset flag of every branch.
 
-## Luwu's flags (66)
+## Luwu's flags (67)
 
 Flags upstream Luau never had. A few have `Luau` names because they started as upstream pull requests or fixes that
 upstream hasn't taken.
@@ -56,6 +56,7 @@ upstream hasn't taken.
 | `DebugLuwuLiteralTypes` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-07 | WorkInProgress | `type-function-validators` | Enables `literal<T>` in parameter and local annotations, `literal` generics and `V<literal<T>>` validators (in progress). |
 | `DebugLuwuLuauClassCompat` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-12 |  | `luau-class-compat` | Lets `.luau` modules use upstream Luau's class syntax and `class.classof`, with Luwu classes running underneath. |
 | `DebugLuwuMatchExpressions` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-16 | WorkInProgress | `expressive-control-flow` | Enables `match` expressions and the `is`, `is not` and `implements` patterns, and emits WIP bytecode for their jumps (in progress). |
+| `DebugLuwuNamelessFields` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-12-13 |  | `positional-fields` | Lets a class or trait name a field by its position (`1: string`, `public const 2: Node`), like a bundle's fields (in progress). |
 | `DebugLuwuNestedDeclarations` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-12-08 |  | `nested-declarations` | Enables classes, traits and member types declared in class and trait bodies (`List.Node`), type entries in table types and dotted type declarations (`type Response.Success`), and adds `class.parent` and `class.children` (in progress). |
 | `DebugLuwuOkOperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-26 | WorkInProgress | `ok-operators` | Enables `a ? b`, `x ?= v`, the `?.`, `?:` and `?[` chain steps and the `x?` test, which read a value's `__ok`, using the WIP bytecode `OKTEST`. |
 | `DebugLuwuPoperators` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-10 | WorkInProgress | `push-pop-operators` | Enables the push operator `target <+ values` and the pop operator `<-container`, with `__push` and `__pop` metamethods (in progress). |
@@ -98,6 +99,7 @@ upstream hasn't taken.
 | `LuwuIfLocal` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-10-06 | New | `expressive-control-flow` | Enables `if local` and `if const` bindings with `when` chains in `if`, `elseif`, `while` and `for` headers, plus the `BindingSwallowsCondition` lint. |
 | `LuwuInLuwuDocs` | FFlag | Analysis | Feature | Dev Chrysalis Dalal | 2026-10-10 | New | `doc-refs` | Parses references and bindings in doc comments, such as `[fs.file.read]`, and type checks them like code. |
 | `LuwuManagedReferences2` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Enables `lua_refpool`, `lua_getrefpool` and `lua_unrefpool`, which store references in a VM-managed array that is faster than registry refs. |
+| `LuwuMathExtensions` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-12-13 | New | `math-extensions` | Adds `math.inf`, `math.epsilon`, `math.exactlimit`, `math.isclose`, `math.ulp` and `vector.ulp`, with their type definitions, and folds the three constants in the compiler. |
 | `LuwuNoinlineAttribute` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-09-28 | New | `allow-attributes-above-identifiers` | Enables the `@noinline` attribute, which stops the compiler from inlining a function and leaves it unmarked for native inliners. |
 | `LuwuNonePrimitive` | FFlag | VM | Feature | Dev Chrysalis Dalal | 2026-09-13 | Recommended | master | Adds the `none` primitive value (a symbol distinct from `nil`) and the APIs and library code that produce it, such as class reflection and Luwon. |
 | `LuwuOctalLiterals` | FFlag | Parser | Feature | Dev Chrysalis Dalal | 2026-11-23 | New | `octal-literals` | Enables `0o755` octal number literals in Luwu modules instead of a "Malformed number" error. |

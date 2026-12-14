@@ -216,6 +216,22 @@ void luaV_gettablefor(lua_State* L, const TValue* t, TValue* key, StkId val, con
 
 void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
 {
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class or trait value's
+    // positions are read like its members, by name
+    if (LUAU_UNLIKELY(FFlag::LuwuClasses && ttisclass(t)))
+    {
+        LuauClass* lco = classvalue(t);
+        // a gap the class's traits fill once it implements them
+        bool missing = position >= lco->numberofvaluepositional || lco->valuepositionalmembers[position] == UINT32_MAX;
+        if (missing)
+            luaG_positionalerror(L, lco, position, /* onvalue= */ true);
+
+        TValue key;
+        setsvalue(L, &key, lco->offsettomember[lco->valuepositionalmembers[position]]);
+        luaV_gettable(L, t, &key, val);
+        return;
+    }
+
     // Luwu Symbols (rfcs/symbols.md): `.0` and the first position read a symbol's field, privacy included
     if (ttissymbol(t))
     {
@@ -253,11 +269,13 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
             return;
         }
 
-        // a class without a primary constructor has -1 positions
+        // a class without a primary constructor or positions has -1
         if (position >= lco->numberofpositional)
-            luaG_positionalerror(L, lco, position);
+            luaG_positionalerror(L, lco, position, /* onvalue= */ false);
 
+        // every object's class has implemented its traits, which fill the gaps a class's positions can have before then
         uint32_t offset = lco->positionalmembers[position];
+        LUAU_ASSERT(offset != UINT32_MAX);
         TValue key;
         setsvalue(L, &key, lco->offsettomember[offset]);
         luaR_checkprivateaccessfast(L, &key, lco, isLua(L->ci) ? clvalue(L->ci->func) : nullptr, offset);
@@ -266,6 +284,33 @@ void luaV_getpositional(lua_State* L, const TValue* t, int position, StkId val)
     }
 
     // only objects have positions: a table's numbers are keys
+    luaG_runerror(
+        L,
+        "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
+        luaT_objtypename(L, t),
+        position + 1,
+        position + 1
+    );
+}
+
+void luaV_setpositional(lua_State* L, const TValue* t, int position, StkId val)
+{
+    bool onvalue = ttisclass(t);
+    if (LUAU_UNLIKELY(FFlag::LuwuClasses && (onvalue || ttisobject(t))))
+    {
+        LuauClass* lco = onvalue ? classvalue(t) : objectvalue(t)->lclass;
+        int count = onvalue ? lco->numberofvaluepositional : lco->numberofpositional;
+        uint32_t offset = position < count ? (onvalue ? lco->valuepositionalmembers[position] : lco->positionalmembers[position]) : UINT32_MAX;
+        if (offset == UINT32_MAX)
+            luaG_positionalerror(L, lco, position, onvalue);
+
+        // a write by name checks constness and privacy; the class holds the name, so it stays alive
+        TValue key;
+        setsvalue(L, &key, lco->offsettomember[offset]);
+        luaV_settable(L, t, &key, val);
+        return;
+    }
+
     luaG_runerror(
         L,
         "value of type %s does not have a constant positional member at offset %d; did you mean to use runtime indexing syntax [%d] instead?",
@@ -535,7 +580,8 @@ static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId re
     // Lua and upstream Luau call the right operand's `__mul(p1, p2)` instead. A method with `self` can't take that call.
     // It still comes next for an object without a reflected operator.
     TMS reflectedEvent = reflectedTM(event);
-    bool rightMayReflect = ttisnil(tm) && ttisobject(p2) && reflectedEvent != TM_N;
+    // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own reflected operator too (`static function __rmul(Self, n)`)
+    bool rightMayReflect = ttisnil(tm) && (ttisobject(p2) || ttisclass(p2)) && reflectedEvent != TM_N;
     if (rightMayReflect)
     {
         const TValue* reflected = luaT_gettmbyobj(L, p2, reflectedEvent);
@@ -696,7 +742,16 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
         break; // will try TM
     }
     case LUA_TCLASS:
-        return classvalue(t1) == classvalue(t2);
+    {
+        // Luwu Traits (rfcs/classes/traits.md): two class or trait values compare with an `__eq` both share
+        // (`static function __eq(Self, other)`), like two tables
+        if (classvalue(t1) == classvalue(t2))
+            return 1;
+        tm = get_compTM(L, classvalue(t1)->metatable, classvalue(t2)->metatable, TM_EQ);
+        if (!tm)
+            return 0;
+        break; // will try TM
+    }
     case LUA_TOBJECT:
     {
         // We follow roughly the same rules as metatables, except we require

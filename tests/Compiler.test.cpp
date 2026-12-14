@@ -53,6 +53,7 @@ LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuStringExtensions)
 LUAU_FASTFLAG(LuwuNoFenv)
 LUAU_FASTFLAG(DebugLuwuProperTailCalls)
+LUAU_FASTFLAG(LuwuMathExtensions)
 
 using namespace Luau;
 
@@ -11366,6 +11367,39 @@ TEST_CASE("BuiltinFoldMathK")
     }
 }
 
+TEST_CASE("BuiltinFoldMathExtensionConstants")
+{
+    ScopedFastFlag mathExtensions{FFlag::LuwuMathExtensions, true};
+
+    const char* source = R"(
+function test()
+    return math.inf, math.epsilon, math.exactlimit
+end
+)";
+
+    CHECK_EQ(
+        "\n" + compileFunction(source, 0, 2),
+        R"(
+LOADK R0 K0 [inf]
+LOADK R1 K1 [2.2204460492503131e-16]
+LOADK R2 K2 [9007199254740991]
+RETURN R0 3
+)"
+    );
+
+    // Off, the names are ordinary library lookups
+    ScopedFastFlag mathExtensionsOff{FFlag::LuwuMathExtensions, false};
+    CHECK_EQ(
+        "\n" + compileFunction(source, 0, 2),
+        R"(
+GETIMPORT R0 2 [math.inf]
+GETIMPORT R1 4 [math.epsilon]
+GETIMPORT R2 6 [math.exactlimit]
+RETURN R0 3
+)"
+    );
+}
+
 TEST_CASE("NoBuiltinFoldFenv")
 {
     ScopedFastFlag sff{FFlag::LuwuNoFenv, false};
@@ -13243,6 +13277,46 @@ JUMPXISA R0 R6 L0 NOT
 GETOBJECTMEMBER R6 R0 0
 RETURN R6 1
 L0: RETURN R2 4
+)"
+    );
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `x.1 = v` is SETPOSITIONAL,
+// and a write through a proven receiver is a field write at a constant offset
+TEST_CASE("PositionalWritesCompileLikeFieldWrites")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuClasses, true}, {FFlag::LuwuDestructuring, true}};
+
+    const char* source = R"(
+class Cat(name: string, age: number)
+    function rename(self, to)
+        self.1 = to
+    end
+end
+local function f(x)
+    x.2 = 3
+    x.1 += 1
+end
+return f
+)";
+
+    CHECK_EQ(
+        "\n" + compileFunction(source, 0, 1),
+        R"(
+CHECKSELFCLASS R0 OWNER K0 ['rename']
+SETOBJECTMEMBER R1 R0 0
+RETURN R0 0
+)"
+    );
+    CHECK_EQ(
+        "\n" + compileFunction(source, 1, 1),
+        R"(
+LOADN R1 3
+SETPOSITIONAL R1 R0 1 [2]
+GETPOSITIONAL R1 R0 0 [1]
+ADDK R1 R1 K0 [1]
+SETPOSITIONAL R1 R0 0 [1]
+RETURN R0 0
 )"
     );
 }

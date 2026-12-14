@@ -1212,6 +1212,10 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         shapeFlags |= LBC_CLASSSHAPE_IMPLEMENTS;
     if (!cs.expectTargets.empty())
         shapeFlags |= LBC_CLASSSHAPE_EXPECTTARGETS;
+    if (cs.parameterFields)
+        shapeFlags |= LBC_CLASSSHAPE_PARAMETERS;
+    if (!cs.staticPositions.empty())
+        shapeFlags |= LBC_CLASSSHAPE_STATICPOSITIONS;
     if (cs.isSymbol)
         shapeFlags |= LBC_CLASSSHAPE_SYMBOL;
     writeVarInt(ss, shapeFlags);
@@ -1243,6 +1247,23 @@ void BytecodeBuilder::writeClassShape(std::string& ss, const ClassShape& cs) con
         {
             writeVarInt(ss, member);
             writeByte(ss, target);
+        }
+    }
+
+    if (cs.parameterFields)
+    {
+        writeVarInt(ss, uint32_t(cs.parameterFields->size()));
+        for (uint32_t field : *cs.parameterFields)
+            writeVarInt(ss, field);
+    }
+
+    if (!cs.staticPositions.empty())
+    {
+        writeVarInt(ss, uint32_t(cs.staticPositions.size()));
+        for (const auto& [member, position] : cs.staticPositions)
+        {
+            writeVarInt(ss, member);
+            writeVarInt(ss, position);
         }
     }
 }
@@ -1657,7 +1678,7 @@ uint8_t BytecodeBuilder::getVersion()
     if (FFlag::LuwuClasses || FFlag::DebugLuwuTryExpressions || FFlag::DebugLuwuIntegers || FFlag::LuwuStringFormatFastcall)
         return LWBC_VERSION_WIP;
 
-    // Luwu Destructuring (rfcs/destructuring.md): LOP_GETPOSITIONAL is WIP bytecode too
+    // Luwu Destructuring (rfcs/destructuring.md): LOP_GETPOSITIONAL and LOP_SETPOSITIONAL are WIP bytecode too
     if (FFlag::LuwuDestructuring)
         return LWBC_VERSION_WIP;
 
@@ -2203,6 +2224,7 @@ void BytecodeBuilder::validateInstructions() const
             break;
 
         case LOP_GETPOSITIONAL:
+        case LOP_SETPOSITIONAL:
             VREG(LUAU_INSN_A(insn));
             VREG(LUAU_INSN_B(insn));
             break;
@@ -3214,6 +3236,10 @@ void BytecodeBuilder::dumpInstruction(const uint32_t* code, std::string& result,
 
     case LOP_GETPOSITIONAL:
         formatAppend(result, "GETPOSITIONAL R%d R%d %d [%d]\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn), LUAU_INSN_C(insn) + 1);
+        break;
+
+    case LOP_SETPOSITIONAL:
+        formatAppend(result, "SETPOSITIONAL R%d R%d %d [%d]\n", LUAU_INSN_A(insn), LUAU_INSN_B(insn), LUAU_INSN_C(insn), LUAU_INSN_C(insn) + 1);
         break;
 
     case LOP_NEWOBJECT:

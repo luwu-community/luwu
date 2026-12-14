@@ -32,6 +32,7 @@ LUAU_FASTFLAG(LuwuIfLocal)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
+LUAU_FASTFLAG(LuwuMathExtensions)
 LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuauSolverV2)
@@ -6902,6 +6903,33 @@ return buffer.equals(buffer.create(1), buffer.create(1))
 
     REQUIRE_EQ(found.size(), 1);
     CHECK_EQ(found[0].text, "'buffer.equals' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+}
+
+// Luwu Math Extensions (rfcs/math-extensions.md)
+TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsMathExtensionsInLuauFiles")
+{
+    ScopedFastFlag mathExtensions{FFlag::LuwuMathExtensions, true};
+
+    fileResolver.source["game/a"] = R"(
+local limits = { math.inf, math.epsilon, math.exactlimit }
+local close = math.isclose(0.1 + 0.2, 0.3)
+local gap = math.ulp(1)
+local gaps = vector.ulp(vector.one)
+math.ulp(2)
+return limits, close, gap, gaps, math.huge
+)";
+    configResolver.configFiles["game/a"].language = Language::Luau;
+
+    LintResult result = lintModule("game/a");
+    std::vector<LintWarning> found = warningsWithCode(result, LintWarning::Code_LuwuOnlyApi);
+    REQUIRE_EQ(found.size(), 7);
+    CHECK_EQ(found[0].text, "'math.inf' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+    CHECK_EQ(found[6].text, "'math.ulp' only exists in Luwu, but this is a Luau file; rename it to '.luwu' if it's Luwu code");
+
+    // `math.ulp` only computes a result
+    std::vector<LintWarning> discarded = warningsWithCode(result, LintWarning::Code_DiscardedResult);
+    REQUIRE_EQ(discarded.size(), 1);
+    CHECK_EQ(discarded[0].location.begin.line, 5);
 }
 
 

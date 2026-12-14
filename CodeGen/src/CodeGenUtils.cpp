@@ -1109,11 +1109,12 @@ const Instruction* executeFORGPREP(lua_State* L, const Instruction* pc, StkId ba
         // lvmexecute.cpp.
         // Luwu collections: a builtin container's loop needs no `__iter` (luaR_collectionprep)
         bool collection = false;
-        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && ttisobject(ra)))
+        // Luwu Traits (rfcs/classes/traits.md): a class or trait value's `__iter` is in the value's metatable
+        if (FFlag::LuwuClasses && LUAU_UNLIKELY(fn == NULL && (ttisobject(ra) || ttisclass(ra))))
         {
             // a `v:groups(n)` loop raises when its container doesn't split into whole groups
             VM_PROTECT_PC();
-            collection = luaR_collectionprep(L, ra);
+            collection = ttisobject(ra) && luaR_collectionprep(L, ra);
             fn = collection ? NULL : luaT_gettmbyobj(L, ra, TM_ITER);
             // if the metamethod is not present, error.
             if (!collection && ttisnil(fn))
@@ -1538,6 +1539,19 @@ const Instruction* executeWRAPRESULT(lua_State* L, const Instruction* pc, StkId 
     VM_PROTECT_PC(); // raises when the result library isn't open, and allocates
     luaR_wrapresult(L, ra, LUAU_INSN_B(insn) == LBC_WRAPRESULT_ERR);
     VM_PROTECT(luaC_checkGC(L));
+    return pc;
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): LOP_SETPOSITIONAL for native
+// code (see FALLBACK_SETPOSITIONAL)
+const Instruction* executeSETPOSITIONAL(lua_State* L, const Instruction* pc, StkId base, TValue* k)
+{
+    [[maybe_unused]] Closure* cl = clvalue(L->ci->func);
+    Instruction insn = *pc++;
+    StkId ra = VM_REG(LUAU_INSN_A(insn));
+    StkId rb = VM_REG(LUAU_INSN_B(insn));
+
+    VM_PROTECT(luaV_setpositional(L, rb, LUAU_INSN_C(insn), ra));
     return pc;
 }
 

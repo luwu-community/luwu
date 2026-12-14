@@ -5,6 +5,7 @@
 #include "Luau/DenseHash.h"
 #include "Luau/StringUtils.h"
 
+#include <optional>
 #include <string>
 
 namespace Luau
@@ -71,6 +72,12 @@ public:
         // Luwu Destructuring (rfcs/destructuring.md): parallel to propertyNames: for a member flagged
         // LBC_CLASSMEMBER_POSITIONAL, its position among the primary constructor's parameters; -1 for every other member.
         std::vector<int32_t> propertyPositions;
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class with a primary
+        // constructor (LBC_CLASSSHAPE_PARAMETERS) lists the property index of the field each parameter fills
+        std::optional<std::vector<uint32_t>> parameterFields;
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the members in static
+        // slots with positions (LBC_CLASSSHAPE_STATICPOSITIONS), as a member index and position - 1
+        std::vector<std::pair<uint32_t, uint32_t>> staticPositions;
     };
 
     BytecodeBuilder(BytecodeEncoder* encoder = 0);

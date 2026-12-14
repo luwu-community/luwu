@@ -2679,11 +2679,11 @@ private:
         bool tagged = options.lossless && lua_rawgetfield(L, plan, "tag") == LUA_TSTRING;
         if (tagged && !writeTag(-1))
             return false;
-        lua_rawgetfield(L, plan, "positions");
-        int positions = int(lua_tonumber(L, -1));
+        lua_rawgetfield(L, plan, "parameters");
+        int parameters = int(lua_tonumber(L, -1));
         lua_settop(L, top);
 
-        bool positional = tagged && positions == entries && lua_getpositionalcount(L, idx) == entries;
+        bool positional = tagged && parameters == entries && lua_getconstructorcount(L, idx) == entries;
         if (positional && entries == 1)
         {
             lua_rawgeti(L, plan, 1);

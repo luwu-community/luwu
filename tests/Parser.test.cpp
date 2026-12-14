@@ -42,6 +42,7 @@ LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
+LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
@@ -6876,8 +6877,9 @@ TEST_CASE_FIXTURE(Fixture, "value_metamethods_parse")
     REQUIRE(traitValue);
     CHECK(isValueMetamethod(*traitValue));
 
+    // every metamethod but `__call` can be the class value's (value_metamethods_and_call)
     matchParseError(
-        "class C function __add(Self) end end", "'__add' is a metamethod of objects: its first parameter is 'self', not 'Self'"
+        "class C function __call(Self) end end", "'__call' can't take 'Self': calling a class value constructs an object; write '__init' instead"
     );
     matchParseError(
         "trait T function __tostring(Self) end end",
@@ -7170,13 +7172,44 @@ TEST_CASE_FIXTURE(Fixture, "member_placement_modifiers_parse")
     CHECK_EQ(std::string(namedStatic->name.value), "static");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): a class or trait value can have every metamethod but `__call`, since calling a
+// class value constructs and calling a trait value runs `__create`
+TEST_CASE_FIXTURE(Fixture, "value_metamethods_and_call")
+{
+    ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
+
+    ParseResult ok = tryParse(R"(
+class Registry
+    static function __iter(Self) return next, {} end
+    static function __add(Self, other) return other end
+    function __eq(Self, other) return true end
+end
+trait Things
+    own function __len(trait) return 1 end
+end
+    )");
+    CHECK(ok.errors.empty());
+
+    matchParseError(
+        "class C static function __call(Self) end end",
+        "'__call' can't be 'static': calling a class value constructs an object; write '__init' instead"
+    );
+    matchParseError(
+        "class C function __call(Self) end end", "'__call' can't take 'Self': calling a class value constructs an object; write '__init' instead"
+    );
+    matchParseError(
+        "trait T own function __call(trait) end end", "'__call' can't be 'own': calling a trait value runs '__create'; write '__create' instead"
+    );
+
+}
+
 TEST_CASE_FIXTURE(Fixture, "member_modifiers_go_in_one_order")
 {
     ScopedFastFlag _[2]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}};
 
     const std::string order =
         "modifiers go in the order expect, 'class to implement' or 'trait to implement', public or private, scoped, shared, static or "
-        "own, final, const";
+        "own, final, const, position(n)";
 
     matchParseError("trait T public expect x: number end", "Write 'expect public' instead: " + order);
     matchParseError("trait T shared expect x: number end", "Write 'expect shared' instead: " + order);
@@ -14038,6 +14071,163 @@ TEST_CASE_FIXTURE(Fixture, "destructuring_parse_errors")
     matchOnlyDestructuringError(*this, "@deprecated local .{x} = t", "Attributes can't be applied to a destructuring declaration");
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md)
+TEST_CASE_FIXTURE(Fixture, "positional_fields_give_each_field_its_position")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+    };
+
+    AstStatBlock* stat = parse(R"(
+class FileNotFound(position(none) context, position(2) reason)
+    position(1) path = context
+end
+class NextNumber(previous: number)
+    1 = previous + 1
+end
+class Name
+    position(1) first
+    2
+    const position(3) middle
+end
+class Row(public 1: unknown, public 2: number) end
+class Cat(name: string)
+    static position(1) name = "Cat"
+end
+x.1 = 2
+)");
+    REQUIRE(stat);
+    REQUIRE(stat->body.size == 6);
+
+    auto positionsOf = [&](size_t i)
+    {
+        AstStatClass* cls = stat->body.data[i]->as<AstStatClass>();
+        REQUIRE(cls);
+        std::vector<std::string> names;
+        for (const AstClassPosition& position : AstClassPositions(*cls).objects)
+            names.push_back(position.name.value ? position.name.value : "");
+        return names;
+    };
+
+    CHECK(positionsOf(0) == std::vector<std::string>{"path", "reason"});
+    CHECK(positionsOf(1) == std::vector<std::string>{"1"});
+    CHECK(positionsOf(2) == std::vector<std::string>{"first", "2", "middle"});
+    CHECK(positionsOf(3) == std::vector<std::string>{"1", "2"});
+    // the static member is separate from the parameter's object field
+    CHECK(positionsOf(4) == std::vector<std::string>{"name"});
+    CHECK(AstClassPositions(*stat->body.data[4]->as<AstStatClass>()).values.size() == 1);
+
+    AstStatClass* fileNotFound = stat->body.data[0]->as<AstStatClass>();
+    REQUIRE(fileNotFound->primaryConstructor);
+    const AstClassPrimaryConstructorParamQualifiers& context = fileNotFound->primaryConstructor->argsQualifiers.data[0];
+    REQUIRE(context.positionModifier);
+    CHECK(!context.positionModifier->position);
+
+    // a position is written like a field
+    CHECK(stat->body.data[5]->is<AstStatAssign>());
+}
+
+TEST_CASE_FIXTURE(Fixture, "positional_fields_parse_errors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+    };
+
+    auto errorsOf = [&](const std::string& source)
+    {
+        ParseResult result = tryParse(source);
+        std::vector<std::string> messages;
+        for (const ParseError& error : result.errors)
+            messages.push_back(error.getMessage());
+        return messages;
+    };
+
+    CHECK(
+        errorsOf("class Skipper position(1) first: string position(3) last: number end") ==
+        std::vector<std::string>{"This class skips position 2", "This field 'last' with 'position(3)' skips position 2"}
+    );
+    CHECK(
+        errorsOf("class SkippingMore 1: string 2 = 'hi' 10: number end") ==
+        std::vector<std::string>{"This class skips positions 3 to 9", "This field '10' skips positions 3 to 9"}
+    );
+    CHECK(
+        errorsOf("class P(position(none) a, b) end") ==
+        std::vector<std::string>{
+            "Add 'position(n)' or 'position(none)' to 'b': when one parameter has a position modifier, every parameter needs one"
+        }
+    );
+    CHECK(
+        errorsOf("trait Animal own 1 = 'Cat' 2 = 'Walrus' own 3 = 'Dog' end") ==
+        std::vector<std::string>{"This trait skips its own position 2", "This field '3' skips position 2"}
+    );
+    CHECK(errorsOf("class C position(1) a position(1) b end") == std::vector<std::string>{"Field 'b' can't have position 1: field 'a' already has it"});
+    CHECK(
+        errorsOf("class Cat shared position(1) class_name: string position(1) cat_name: string end") ==
+        std::vector<std::string>{"Field 'cat_name' can't have position 1: field 'class_name' already has it"}
+    );
+    CHECK(
+        errorsOf("class MissingEdge position(1): string end") ==
+        std::vector<std::string>{"Did you forget this field's name? To define a nameless field, use '1: string' syntax instead"}
+    );
+    CHECK(
+        errorsOf("class M position(1) 1: string end") ==
+        std::vector<std::string>{"Remove this 'position' modifier, the name of a positional-only field is just its position '1'"}
+    );
+    CHECK(
+        errorsOf("class Confused position(3) 1: string end") ==
+        std::vector<std::string>{"A numerical field's name is its position and may not be overridden by the 'position' modifier"}
+    );
+    CHECK(
+        errorsOf("class Tasks 1_laundry: boolean end") ==
+        std::vector<std::string>{"Expected identifier or valid numerical position when parsing class field name, got '1_laundry'"}
+    );
+    CHECK(errorsOf("class C position(1) function f(self) end end") == std::vector<std::string>{"Remove 'position(n)': functions can't have positions"});
+    CHECK(
+        errorsOf("class C position(0) a end") ==
+        std::vector<std::string>{"Position 0 is a symbol's field; positions in a class or trait start at 1"}
+    );
+    CHECK(
+        errorsOf("class Row(1: unknown) end") ==
+        std::vector<std::string>{"Give the numerical field '1' an access specifier, 'public 1' or 'private 1', to make it a parameter"}
+    );
+    CHECK(errorsOf("const 1 = 2").size() > 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "numerical_fields_need_their_flag")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuNamelessFields, false},
+    };
+
+    // without the flag a number is no field name, as before
+    ParseResult result = tryParse("class Edge 1: string end");
+    REQUIRE(result.errors.size() >= 1);
+    CHECK(result.errors[0].getMessage() == "Expected identifier when parsing class field name, got '1'");
+}
+
+TEST_CASE_FIXTURE(Fixture, "positional_fields_typewriting")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+    };
+
+    checkTypewriting(*this, "class Cat\n    ", "public position(1) name: string", "\nend\n");
+    checkTypewriting(*this, "class Edge\n    ", "1: string", "\nend\n");
+    checkTypewriting(*this, "class FileNotFound(", "position(none) context: string", ")\nend\n");
+    // the second parameter's modifier is reported missing until it's typed, as the only error
+    checkTypewriting(*this, "class FileNotFound(position(none) context: string, ", "position(1) path: string", ")\nend\n");
+}
+
 TEST_CASE_FIXTURE(Fixture, "destructuring_pattern_ends_at_a_stray_closing_bracket")
 {
     ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
@@ -14112,7 +14302,6 @@ TEST_CASE_FIXTURE(Fixture, "destructuring_mistakes_get_one_error_that_names_the_
     matchOnlyDestructuringError(
         *this, "local v = x.300", "Positions past 255 can't be written this way; read a larger one from a bundle with '[300]'"
     );
-    matchOnlyDestructuringError(*this, "x.1 = 2", "A position can only be read; assign the field by its name");
 
     // A path instead of a nested pattern
     matchOnlyDestructuringError(

@@ -2140,12 +2140,13 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 
     *hasmethods = classhasmethods(classdef);
 
-    // Luwu Destructuring (rfcs/destructuring.md): a primary constructor's parameters are the class's positional members,
-    // which a data file writes in parameter order (LuauClass::positionalmembers)
+    // A data file writes a primary constructor's arguments in parameter order (LuauClass::parametermembers). Luwu
+    // Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are for
+    // destructuring and needn't follow its parameters.
     int shape = LUA_CLASSDATA_TABLE;
-    if (classdef->numberofpositional >= 0)
+    if (classdef->numberofparameters >= 0)
     {
-        bool coversfields = uint32_t(classdef->numberofpositional) == namedobjectfields(classdef);
+        bool coversfields = uint32_t(classdef->numberofparameters) == namedobjectfields(classdef);
         shape = coversfields ? LUA_CLASSDATA_POSITIONAL : LUA_CLASSDATA_NONE;
     }
     else if (classdef->hascustominit)
@@ -2154,12 +2155,12 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
     if (shape == LUA_CLASSDATA_NONE)
         return shape;
 
-    uint32_t slots = shape == LUA_CLASSDATA_POSITIONAL ? uint32_t(classdef->numberofpositional) : classdef->numberofinstancemembers;
+    uint32_t slots = shape == LUA_CLASSDATA_POSITIONAL ? uint32_t(classdef->numberofparameters) : classdef->numberofinstancemembers;
     lua_createtable(L, int(slots), 0);
     int count = 0;
     for (uint32_t i = 0; i < slots; i++)
     {
-        uint32_t offset = shape == LUA_CLASSDATA_POSITIONAL ? classdef->positionalmembers[i] : i;
+        uint32_t offset = shape == LUA_CLASSDATA_POSITIONAL ? classdef->parametermembers[i] : i;
 
         TString* name = classdef->offsettomember[offset];
         if (!name)
@@ -2195,25 +2196,107 @@ int lua_classof(lua_State* L, int idx)
 }
 
 // Luwu Destructuring (rfcs/destructuring.md): the class of the class or object at `idx`, or NULL
+static void checknotbuiltin(lua_State* L, const LuauClass* classdef);
+
+// The class of the class or object at `idx`, or NULL. Raises for a builtin class, like the field slot functions.
 static const LuauClass* positionalclass(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
+    const LuauClass* classdef = NULL;
     if (ttisobject(o))
-        return objectvalue(o)->lclass;
-    return ttisclass(o) ? classvalue(o) : NULL;
+        classdef = objectvalue(o)->lclass;
+    else if (ttisclass(o))
+        classdef = classvalue(o);
+
+    if (classdef)
+        checknotbuiltin(L, classdef);
+    return classdef;
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the positions of the value at
+// `idx`, an object's or a class or trait value's, as the offsets of their members
+struct PositionList
+{
+    const LuauClass* classdef = NULL;
+    const uint32_t* members = NULL;
+    int count = -1;
+
+    // the offset of the member at `position` (from 1), or UINT32_MAX for none
+    uint32_t offset(int position) const
+    {
+        return position >= 1 && position <= count ? members[position - 1] : UINT32_MAX;
+    }
+};
+
+static PositionList positionsof(lua_State* L, int idx)
+{
+    PositionList list;
+    list.classdef = positionalclass(L, idx);
+    if (!list.classdef)
+        return list;
+
+    bool onvalue = ttisclass(index2addr(L, idx));
+    list.members = onvalue ? list.classdef->valuepositionalmembers : list.classdef->positionalmembers;
+    list.count = onvalue ? list.classdef->numberofvaluepositional : list.classdef->numberofpositional;
+    return list;
 }
 
 int lua_getpositionalcount(lua_State* L, int idx)
 {
-    const LuauClass* classdef = positionalclass(L, idx);
-    return classdef ? classdef->numberofpositional : -1;
+    PositionList list = positionsof(L, idx);
+    if (!list.classdef)
+        return -1;
+    return list.count > 0 ? list.count : 0;
 }
 
-int lua_getpositionalslot(lua_State* L, int idx, int position)
+int lua_getpositionalname(lua_State* L, int idx, int position)
+{
+    PositionList list = positionsof(L, idx);
+    uint32_t offset = list.offset(position);
+    if (offset == UINT32_MAX)
+        return 0;
+
+    luaC_threadbarrier(L);
+    setsvalue(L, L->top, list.classdef->offsettomember[offset]);
+    api_incr_top(L);
+    return 1;
+}
+
+int lua_getposition(lua_State* L, int idx, int position)
+{
+    PositionList list = positionsof(L, idx);
+    uint32_t offset = list.offset(position);
+    if (offset == UINT32_MAX)
+        return LUA_TNONE;
+
+    const TValue* o = index2addr(L, idx);
+    const LuauClass* classdef = list.classdef;
+    const TValue* value = ttisobject(o) ? luaR_lookupmemberatoffset(objectvalue(o), offset)
+                                        : &classdef->staticmembers[offset - classdef->numberofinstancemembers];
+
+    luaC_threadbarrier(L);
+    setobj2s(L, L->top, value);
+    api_incr_top(L);
+    return ttype(L->top - 1);
+}
+
+int lua_getconstructorcount(lua_State* L, int idx)
 {
     const LuauClass* classdef = positionalclass(L, idx);
-    bool inrange = classdef && position >= 1 && position <= classdef->numberofpositional;
-    return inrange ? int(classdef->positionalmembers[position - 1]) + 1 : 0;
+    return classdef ? classdef->numberofparameters : -1;
+}
+
+int lua_getconstructorname(lua_State* L, int idx, int param)
+{
+    const LuauClass* classdef = positionalclass(L, idx);
+    bool inrange = classdef && param >= 1 && param <= classdef->numberofparameters;
+    if (!inrange)
+        return 0;
+
+    luaC_threadbarrier(L);
+    setsvalue(L, L->top, classdef->offsettomember[classdef->parametermembers[param - 1]]);
+    api_incr_top(L);
+    return 1;
 }
 
 int lua_classis(lua_State* L, int idx, int classidx)
@@ -2455,6 +2538,13 @@ static void checkclassmember(lua_State* L, const char* classname, const lua_Clas
     if (isfunction && (flags & LUA_CLASSMEMBER_CONST))
         luaG_runerror(L, "function '%s' of %s '%s' can't be const", name, kind, classname);
 
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md)
+    if (isfunction && (flags & LUA_CLASSMEMBER_POSITIONAL))
+        luaG_runerror(L, "function '%s' of %s '%s' can't have a position: only fields can", name, kind, classname);
+    bool positionfits = member.position >= 1 && member.position <= 254;
+    if ((flags & LUA_CLASSMEMBER_POSITIONAL) && !positionfits)
+        luaG_runerror(L, "field '%s' of %s '%s' has position %d: positions go from 1 to 254", name, kind, classname, member.position);
+
     if ((flags & LUA_CLASSMEMBER_SCOPED) && !isfunction)
         luaG_runerror(L, "field '%s' of trait '%s' can't be scoped from C yet: only functions can", name, classname);
     if ((flags & LUA_CLASSMEMBER_SCOPED) && placement == LUA_CLASSMEMBER_OWN)
@@ -2645,6 +2735,22 @@ static void newnativeclass(
 
     LuauClass* classdef = luaR_newnativewith(L, name, ordered, numordered, istrait, L->base + firstcopy);
 
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a field's position goes
+    // where its placement puts it
+    for (int i = 0; i < count; i++)
+    {
+        if (!(members[i].flags & LUA_CLASSMEMBER_POSITIONAL))
+            continue;
+
+        TString* membername = luaS_new(L, members[i].name);
+        bool onobjects = (memberplacement(members[i]) & LUA_CLASSMEMBER_OBJECTS) != 0;
+        const TValue* offset = onobjects ? luaH_getstr(classdef->memberstooffset, membername) : luaR_classvalueoffset(classdef, membername);
+        LUAU_ASSERT(ttisnumber(offset));
+        luaR_setmemberposition(L, classdef, uint32_t(nvalue(offset)), members[i].position);
+    }
+    luaR_checkclasspositions(L, classdef);
+    luaR_buildpositions(L, classdef, /* hasprimaryconstructor= */ false);
+
     if (initfunction >= 0)
         luaR_addclassmember(L, classdef, luaS_newliteral(L, "__init"), L->base + initfunction, LUAR_NEWMEMBER_CLASSVALUE);
 
@@ -2804,13 +2910,28 @@ void lua_getqualified(lua_State* L, int idx, int traitidx, const char* name)
     api_incr_top(L);
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the class of the class or object at `idx`, or NULL
+// Luwu Native Classes (rfcs/native-classes.md): a builtin class's layout is the VM's (unboxed elements, an element-mode
+// slot, length fields), so a slot write from C would corrupt its objects
+static void checknotbuiltin(lua_State* L, const LuauClass* classdef)
+{
+    if (classdef->isbuiltin)
+        luaG_runerror(L, "'%s' is a builtin class: its fields aren't accessible by slot from C", getstr(classdef->name));
+}
+
+// Luwu Native Classes (rfcs/native-classes.md): the class of the class or object at `idx`, or NULL. Raises for a builtin
+// class.
 static const LuauClass* fieldsclass(lua_State* L, int idx)
 {
     const TValue* o = index2addr(L, idx);
+    const LuauClass* classdef = NULL;
     if (ttisobject(o))
-        return objectvalue(o)->lclass;
-    return ttisclass(o) ? classvalue(o) : NULL;
+        classdef = objectvalue(o)->lclass;
+    else if (ttisclass(o))
+        classdef = classvalue(o);
+
+    if (classdef)
+        checknotbuiltin(L, classdef);
+    return classdef;
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): the member of the object at `idx` in field slot `slot`, raising for any
@@ -2822,9 +2943,8 @@ static TValue* objectfieldslot(lua_State* L, int idx, int slot)
         luaG_runerror(L, "expected an object, got %s", luaT_objtypename(L, o));
 
     LuauObject* object = objectvalue(o);
-    // a builtin container's first member points at its storage, which no field reaches
-    bool storage = (object->storagekind & LUAR_STORAGE_BLOCK) && slot - 1 == LUAR_STORAGE_MEMBER;
-    if (slot < 1 || uint32_t(slot) > object->lclass->numberofinstancemembers || storage)
+    checknotbuiltin(L, object->lclass);
+    if (slot < 1 || uint32_t(slot) > object->lclass->numberofinstancemembers)
         luaG_runerror(L, "class '%s' has no field slot %d", getstr(object->lclass->name), slot);
 
     return &luaR_members(object)[slot - 1];

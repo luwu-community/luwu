@@ -53,8 +53,10 @@ void pushCursorClass(lua_State* L);
 
 // Luwu Serialization (rfcs/serialization.md): the plans of a format's classes, which encoding and decoding share. A
 // class's plan is a table: its array part holds the field slots the format writes, each followed by the key it's written
-// under. Its `tag` field holds the tag `Fmt.config()` gave, and its `positions` field how many of the slots are primary
-// constructor parameters, which come first.
+// under. Its `tag` field holds the tag `Fmt.config()` gave, and its `parameters` field how many of the slots are primary
+// constructor parameters' fields, which come first in parameter order. A class's positions are for destructuring and
+// needn't follow its parameters (rfcs/classes/positional-fields-pattern-matching-destructuring.md), so formats build
+// objects from the parameters.
 class FieldPlans
 {
 public:
@@ -121,16 +123,17 @@ public:
         lua_newtable(L);
         int plan = lua_gettop(L);
         int entries = 0;
-        int writtenPositions = 0;
+        int writtenParameters = 0;
         // -1 without a primary constructor
-        int positions = std::max(lua_getpositionalcount(L, cls), 0);
+        int parameters = std::max(lua_getconstructorcount(L, cls), 0);
+        std::vector<int> parameterSlots = constructorSlots(cls, parameters);
         int count = lua_getfieldcount(L, cls);
-        for (int i = 1; i <= positions + count; i++)
+        for (int i = 1; i <= parameters + count; i++)
         {
-            // the positions first, then every slot that isn't one
-            int slot = i <= positions ? lua_getpositionalslot(L, cls, i) : i - positions;
-            bool positional = i > positions && isPositionalSlot(cls, slot, positions);
-            if (slot <= 0 || positional || lua_getfieldinfo(L, cls, slot) < 0)
+            // the parameters' fields first, then every slot that isn't one
+            int slot = i <= parameters ? parameterSlots[i - 1] : i - parameters;
+            bool parameterField = i > parameters && std::find(parameterSlots.begin(), parameterSlots.end(), slot) != parameterSlots.end();
+            if (slot <= 0 || parameterField || lua_getfieldinfo(L, cls, slot) < 0)
                 continue;
 
             int name = lua_gettop(L);
@@ -140,8 +143,8 @@ public:
                 continue;
             }
 
-            if (i <= positions)
-                writtenPositions++;
+            if (i <= parameters)
+                writtenParameters++;
             lua_pushnumber(L, slot);
             lua_rawseti(L, plan, ++entries);
             if (!lua_isnil(L, rename))
@@ -161,8 +164,8 @@ public:
         if (!pushTag(cls))
             return false;
         lua_setfield(L, plan, "tag");
-        lua_pushnumber(L, writtenPositions);
-        lua_setfield(L, plan, "positions");
+        lua_pushnumber(L, writtenParameters);
+        lua_setfield(L, plan, "parameters");
 
         lua_pushvalue(L, cls);
         lua_pushvalue(L, plan);
@@ -202,14 +205,30 @@ public:
         return true;
     }
 
-    bool isPositionalSlot(int cls, int slot, int positions)
+    // The field slot each of the class at `cls`'s `parameters` primary constructor parameters fills, in parameter order
+    std::vector<int> constructorSlots(int cls, int parameters)
     {
-        for (int position = 1; position <= positions; position++)
+        std::vector<int> slots;
+        int count = lua_getfieldcount(L, cls);
+        for (int param = 1; param <= parameters; param++)
         {
-            if (lua_getpositionalslot(L, cls, position) == slot)
-                return true;
+            int found = 0;
+            if (lua_getconstructorname(L, cls, param))
+            {
+                int name = lua_gettop(L);
+                for (int slot = 1; slot <= count && !found; slot++)
+                {
+                    if (lua_getfieldinfo(L, cls, slot) < 0)
+                        continue;
+                    if (lua_rawequal(L, -1, name))
+                        found = slot;
+                    lua_pop(L, 1);
+                }
+                lua_pop(L, 1);
+            }
+            slots.push_back(found);
         }
-        return false;
+        return slots;
     }
 
     // Whether the list at `list` holds the string at `value`
@@ -360,7 +379,8 @@ struct DecodeCandidate
     bool hasDeserialize = false;
     std::vector<std::string> keys;
     std::vector<int> slots;
-    std::vector<std::string> positionalKeys;
+    // the key of each primary constructor parameter's field, in parameter order; empty for one the format doesn't write
+    std::vector<std::string> parameterKeys;
 };
 
 // Whether the class at `cls` has its own version of the format trait at `trait`'s scoped member `name`, rather than the
@@ -399,13 +419,28 @@ inline DecodeCandidate makeCandidate(lua_State* L, int cls, int plan, int trait)
         lua_pop(L, 2);
     }
 
-    int positions = lua_getpositionalcount(L, cls);
-    for (int position = 1; position <= positions; position++)
+    int parameters = lua_getconstructorcount(L, cls);
+    for (int param = 1; param <= parameters; param++)
     {
-        int slot = lua_getpositionalslot(L, cls, position);
-        auto found = std::find(candidate.slots.begin(), candidate.slots.end(), slot);
-        bool written = found != candidate.slots.end();
-        candidate.positionalKeys.push_back(written ? candidate.keys[found - candidate.slots.begin()] : std::string());
+        std::string name;
+        if (lua_getconstructorname(L, cls, param))
+        {
+            name = lua_tostring(L, -1);
+            lua_pop(L, 1);
+        }
+
+        // the key the plan writes the parameter's field under, renamed or not
+        std::string key;
+        for (size_t i = 0; i < candidate.slots.size() && key.empty(); i++)
+        {
+            if (lua_getfieldinfo(L, cls, candidate.slots[i]) < 0)
+                continue;
+            bool same = name == lua_tostring(L, -1);
+            lua_pop(L, 1);
+            if (same)
+                key = candidate.keys[i];
+        }
+        candidate.parameterKeys.push_back(key);
     }
 
     return candidate;
@@ -421,7 +456,7 @@ inline void releaseCandidate(lua_State* L, const DecodeCandidate& candidate)
 // its own and that has no primary constructor takes arguments the default can't know.
 inline std::string defaultDeserializeProblem(lua_State* L, int cls, const FieldPlans& plans)
 {
-    if (lua_getpositionalcount(L, cls) >= 0)
+    if (lua_getconstructorcount(L, cls) >= 0)
         return std::string();
 
     int hasmethods = 0;
@@ -455,9 +490,9 @@ inline void buildObject(lua_State* L, const DecodeCandidate& candidate, int map)
     lua_getref(L, candidate.classRef);
     int cls = lua_gettop(L);
 
-    if (lua_getpositionalcount(L, cls) >= 0)
+    if (lua_getconstructorcount(L, cls) >= 0)
     {
-        for (const std::string& key : candidate.positionalKeys)
+        for (const std::string& key : candidate.parameterKeys)
         {
             if (key.empty())
                 lua_pushnil(L);
@@ -469,9 +504,9 @@ inline void buildObject(lua_State* L, const DecodeCandidate& candidate, int map)
         // the fields that aren't the constructor's parameters
         for (size_t i = 0; i < candidate.keys.size(); i++)
         {
-            bool positional = std::find(candidate.positionalKeys.begin(), candidate.positionalKeys.end(), candidate.keys[i]) !=
-                              candidate.positionalKeys.end();
-            if (positional)
+            bool parameterField = std::find(candidate.parameterKeys.begin(), candidate.parameterKeys.end(), candidate.keys[i]) !=
+                                  candidate.parameterKeys.end();
+            if (parameterField)
                 continue;
             if (lua_rawgetfield(L, map, candidate.keys[i].c_str()) == LUA_TNIL)
             {
@@ -777,12 +812,12 @@ public:
 
         lua_getref(L, candidate.classRef);
         int cls = lua_gettop(L);
-        int positions = lua_getpositionalcount(L, cls);
+        int parameters = lua_getconstructorcount(L, cls);
         std::string name = lua_getclassname(L, cls);
-        if (positions < 0)
+        if (parameters < 0)
             return fail("Write " + name + " { ... } here: '" + name + "' has no primary constructor, so it takes a table of its fields");
-        if (positions != count)
-            return fail("'" + name + "' takes " + std::to_string(positions) + " values, but got " + std::to_string(count));
+        if (parameters != count)
+            return fail("'" + name + "' takes " + std::to_string(parameters) + " values, but got " + std::to_string(count));
 
         lua_insert(L, base + 1);
         lua_newobject(L, base + 1);
@@ -894,7 +929,7 @@ private:
             any = true;
         }
 
-        for (const std::string& key : candidate.positionalKeys)
+        for (const std::string& key : candidate.parameterKeys)
         {
             if (key.empty())
                 continue;

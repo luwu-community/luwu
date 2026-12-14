@@ -106,6 +106,7 @@ LUAU_FASTFLAG(LuauAllowGlobalDeclarationToBeCalledClass)
 LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(LuwuDestructuring)
 LUAU_FASTFLAG(LuwuStringFormatFastcall)
+LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
@@ -126,6 +127,7 @@ LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuBufferIsFrozen)
 LUAU_FASTFLAG(DebugLuwuBufferComparison)
 LUAU_FASTFLAG(DebugLuwuBufferBatched)
+LUAU_FASTFLAG(LuwuMathExtensions)
 LUAU_FASTFLAG(LuauDirectFieldGet)
 LUAU_FASTFLAG(LuwuPcallMulti)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
@@ -1377,6 +1379,28 @@ TEST_CASE("BufferBatchedFlagDisabled")
 TEST_CASE("Math")
 {
     runConformance("math.luau");
+}
+
+TEST_CASE("MathExtensions")
+{
+    ScopedFastFlag mathExtensions{FFlag::LuwuMathExtensions, true};
+
+    luwu_CompileOptions copts = defaultOptions();
+
+    SUBCASE("O0")
+    {
+        copts.optimizationLevel = 0;
+    }
+    SUBCASE("O1")
+    {
+        copts.optimizationLevel = 1;
+    }
+    SUBCASE("O2")
+    {
+        copts.optimizationLevel = 2;
+    }
+
+    runConformance("math_extensions.luau", nullptr, nullptr, nullptr, &copts);
 }
 
 TEST_CASE("Tables")
@@ -5837,6 +5861,17 @@ TEST_CASE("NestedDeclarations")
     runConformance("nested_declarations.luwu");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): every metamethod but `__call` works on class and trait values like on objects
+TEST_CASE("ValueMetamethods")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+    };
+
+    runConformance("value_metamethods.luwu");
+}
+
 TEST_CASE("TraitsClassValues")
 {
     ScopedFastFlag sffs[] = {
@@ -6228,6 +6263,7 @@ TEST_CASE("SerializationLuwon")
         {FFlag::DebugLuwuBundles, true},
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuNamelessFields, true},
     };
 
     runConformance(
@@ -6289,6 +6325,7 @@ TEST_CASE("Integers")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
@@ -8362,6 +8399,25 @@ static int readFirstFieldSlot(lua_State* L)
     return 1;
 }
 
+static int writeFirstFieldSlot(lua_State* L)
+{
+    lua_pushnumber(L, 1);
+    lua_setfieldslot(L, 1, 1);
+    return 0;
+}
+
+static int countFieldSlots(lua_State* L)
+{
+    lua_pushnumber(L, lua_getfieldcount(L, 1));
+    return 1;
+}
+
+static int readFirstFieldInfo(lua_State* L)
+{
+    lua_pushnumber(L, lua_getfieldinfo(L, 1, 1));
+    return 1;
+}
+
 // Luwu Native Classes (rfcs/native-classes.md): lua_newclass raises for a method value that isn't a function
 static int newClassWithNumberMethod(lua_State* L)
 {
@@ -8452,6 +8508,7 @@ TEST_CASE("ClassFieldSlotsFromC")
         {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::LuwuNonePrimitive, true},
+        {FFlag::DebugLuwuBundles, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
@@ -8517,10 +8574,34 @@ TEST_CASE("ClassFieldSlotsFromC")
     CHECK(!lua_isopaque(L, point));
     CHECK(lua_isopaque(L, sealed));
 
-    // a container's storage isn't a field
-    lua_pushcfunction(L, readFirstFieldSlot, "readFirstFieldSlot");
-    lua_pushvalue(L, vec);
-    CHECK(lua_pcall(L, 1, 1, 0) != LUA_OK);
+    // a builtin class's layout is the VM's, so no slot of a Vec or a bundle is reachable from C
+    lua_pushnumber(L, 1);
+    lua_pushnumber(L, 2);
+    lua_packbundle(L, 2);
+    int bundle = lua_gettop(L);
+    const lua_CFunction refused[] = {readFirstFieldSlot, writeFirstFieldSlot, countFieldSlots, readFirstFieldInfo};
+    for (int builtin : {vec, bundle})
+    {
+        for (lua_CFunction fn : refused)
+        {
+            lua_pushcfunction(L, fn, "slotAccess");
+            lua_pushvalue(L, builtin);
+            REQUIRE(lua_pcall(L, 1, 1, 0) != LUA_OK);
+            CHECK(strstr(lua_tostring(L, -1), "is a builtin class: its fields aren't accessible by slot from C") != nullptr);
+            lua_pop(L, 1);
+        }
+    }
+
+    // a native class's fields are reachable by slot
+    const lua_ClassMember members[] = {{"x", LUA_CLASSMEMBER_FIELD}};
+    lua_newclass(L, "@test/slots", "Native", members, 1, 0);
+    lua_newobject(L, -1);
+    int native = lua_gettop(L);
+    REQUIRE(lua_getfieldcount(L, native) == 1);
+    lua_pushnumber(L, 7);
+    lua_setfieldslot(L, native, 1);
+    CHECK(lua_getfieldslot(L, native, 1) == LUA_TNUMBER);
+    CHECK(lua_tonumber(L, -1) == 7);
 }
 
 // Luwu Native Classes (rfcs/native-classes.md): the table of registered ids is made by the first lua_newclass, which can run
@@ -10019,13 +10100,27 @@ TEST_CASE("Destructuring")
     runConformance("destructuring.luwu");
 }
 
-// Luwu Destructuring (rfcs/destructuring.md): C code reads a class's positions, its primary constructor's parameters, in
-// their order, which isn't the order of the class's member slots
-TEST_CASE("PositionalSlotsFromC")
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md)
+TEST_CASE("PositionalFields")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuDestructuring, true},
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+    };
+
+    runConformance("positional_fields.luwu");
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): C code reads a class's
+// positions and its primary constructor's parameters by name, and they needn't agree
+TEST_CASE("PositionsFromC")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::DebugLuwuBundles, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
@@ -10036,28 +10131,91 @@ TEST_CASE("PositionalSlotsFromC")
         class Point(public const x: number, private y: number)
             public label = "p"
         end
+        class FileNotFound(public position(none) context, public position(2) reason)
+            public position(1) path = context.value
+        end
         class Plain
             public z = 1
         end
-        return Point(1, 2), Plain
+        return Point(1, 2), FileNotFound({ value = "/a" }, "gone"), Plain
     )";
     size_t bytecodeSize = 0;
     char* bytecode = luwu_compile(source, strlen(source), nullptr, &bytecodeSize);
-    int loadResult = luau_load(L, "=PositionalSlotsFromC", bytecode, bytecodeSize, 0);
+    int loadResult = luau_load(L, "=PositionsFromC", bytecode, bytecodeSize, 0);
     free(bytecode);
     REQUIRE(loadResult == 0);
-    REQUIRE(lua_pcall(L, 0, 2, 0) == LUA_OK);
+    REQUIRE(lua_pcall(L, 0, 3, 0) == LUA_OK);
 
-    // the body's field takes the first slot, and the parameters' fields follow it
-    REQUIRE(lua_getpositionalcount(L, -2) == 2);
-    CHECK(lua_getpositionalslot(L, -2, 1) == 2);
-    CHECK(lua_getpositionalslot(L, -2, 2) == 3);
-    CHECK(lua_getpositionalslot(L, -2, 3) == 0);
-    CHECK(lua_getpositionalslot(L, -2, 0) == 0);
+    // a primary constructor gives its parameters their positions, even when the body's field comes first
+    REQUIRE(lua_getpositionalcount(L, -3) == 2);
+    REQUIRE(lua_getpositionalname(L, -3, 2) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "y");
+    lua_pop(L, 1);
+    CHECK(lua_getpositionalname(L, -3, 3) == 0);
+    CHECK(lua_getpositionalname(L, -3, 0) == 0);
+    // a private field is read from C too
+    REQUIRE(lua_getposition(L, -3, 2) == LUA_TNUMBER);
+    CHECK(lua_tonumber(L, -1) == 2);
+    lua_pop(L, 1);
+    CHECK(lua_getposition(L, -3, 3) == LUA_TNONE);
 
-    CHECK(lua_getpositionalcount(L, -1) == -1);
+    // construction and positions differ
+    REQUIRE(lua_getconstructorcount(L, -2) == 2);
+    REQUIRE(lua_getconstructorname(L, -2, 1) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "context");
+    lua_pop(L, 1);
+    REQUIRE(lua_getpositionalname(L, -2, 1) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "path");
+    lua_pop(L, 1);
+    REQUIRE(lua_getposition(L, -2, 1) == LUA_TSTRING);
+    CHECK(std::string(lua_tostring(L, -1)) == "/a");
+    lua_pop(L, 1);
+    CHECK(lua_getconstructorname(L, -2, 3) == 0);
+
+    CHECK(lua_getpositionalcount(L, -1) == 0);
+    CHECK(lua_getconstructorcount(L, -1) == -1);
     lua_pushnumber(L, 1);
     CHECK(lua_getpositionalcount(L, -1) == -1);
+    CHECK(lua_getconstructorcount(L, -1) == -1);
+    CHECK(lua_getposition(L, -1, 1) == LUA_TNONE);
+
+    // a native class's fields take positions where their placement puts them
+    const lua_ClassMember members[] = {
+        {"x", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_POSITIONAL, 2},
+        {"y", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_POSITIONAL, 1},
+        {"kind", LUA_CLASSMEMBER_FIELD | LUA_CLASSMEMBER_STATIC | LUA_CLASSMEMBER_POSITIONAL, 1},
+    };
+    lua_newclass(L, "@test/positions", "Native", members, 3, 0);
+    int native = lua_gettop(L);
+    lua_pushliteral(L, "native");
+    lua_setmemberdefault(L, native, "kind");
+    lua_pushvalue(L, native);
+    lua_newobject(L, -1);
+    REQUIRE(lua_getpositionalcount(L, -1) == 2);
+    REQUIRE(lua_getpositionalname(L, -1, 1) == 1);
+    CHECK(std::string(lua_tostring(L, -1)) == "y");
+    lua_pop(L, 2);
+    REQUIRE(lua_getpositionalcount(L, native) == 1);
+    REQUIRE(lua_getposition(L, native, 1) == LUA_TSTRING);
+    CHECK(std::string(lua_tostring(L, -1)) == "native");
+    lua_pop(L, 2);
+
+    // a builtin class's layout is the VM's: a bundle's positions aren't read from C this way
+    lua_pushnumber(L, 1);
+    lua_pushnumber(L, 2);
+    lua_packbundle(L, 2);
+    lua_pushcfunction(
+        L,
+        [](lua_State* L)
+        {
+            lua_pushnumber(L, lua_getpositionalcount(L, 1));
+            return 1;
+        },
+        "positionalCount"
+    );
+    lua_insert(L, -2);
+    REQUIRE(lua_pcall(L, 1, 1, 0) != LUA_OK);
+    CHECK(strstr(lua_tostring(L, -1), "is a builtin class") != nullptr);
 }
 
 TEST_CASE("CollectionsUnfolding")

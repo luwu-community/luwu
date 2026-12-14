@@ -127,11 +127,17 @@ LuauClass* luaR_newclass(
     classdef->reflection = NULL;
     classdef->positionalmembers = NULL;
     classdef->numberofpositional = -1;
+    classdef->parametermembers = NULL;
+    classdef->numberofparameters = -1;
+    classdef->memberpositions = NULL;
+    classdef->valuepositionalmembers = NULL;
+    classdef->numberofvaluepositional = -1;
     classdef->typeofname = NULL;
     classdef->fill = NULL;
     classdef->nativesize = 0;
     classdef->nativedtor = NULL;
     classdef->nativenamespace = NULL;
+    classdef->isbuiltin = false;
     classdef->isopaque = false;
     classdef->outerclass = NULL;
 
@@ -265,8 +271,12 @@ void luaR_sealclassshape(lua_State* L, LuauClass* classdef)
         classdef->hasprivatemembers = true;
     }
 
+    // a trait's object positions may skip until its classes fill them, and so may a class's until it implements its traits
     for (int i = 0; i < classdef->numberofpositional; i++)
-        LUAU_ASSERT(classdef->positionalmembers[i] < classdef->numberofinstancemembers);
+        LUAU_ASSERT(
+            classdef->positionalmembers[i] < classdef->numberofallmembers ||
+            ((classdef->istrait || classdef->traitspending) && classdef->positionalmembers[i] == UINT32_MAX)
+        );
 
     classdef->memberstooffset->readonly = true;
     if (classdef->staticshadows)
@@ -317,18 +327,204 @@ void luaR_mapmembername(
     luaR_mapshadow(L, staticshadows, name, offset);
 }
 
-void luaR_newpositionalmembers(lua_State* L, LuauClass* classdef, int count)
+void luaR_setmemberposition(lua_State* L, LuauClass* classdef, uint32_t offset, int position)
 {
-    LUAU_ASSERT(classdef->numberofpositional == -1 && count >= 0);
+    LUAU_ASSERT(offset < classdef->numberofallmembers && position >= 1 && position <= 255);
 
-    if (count > 0)
+    if (!classdef->memberpositions)
     {
-        classdef->positionalmembers = luaM_newarray(L, count, uint32_t, classdef->memcat);
-        for (int i = 0; i < count; i++)
-            classdef->positionalmembers[i] = UINT32_MAX;
+        classdef->memberpositions = luaM_newarray(L, classdef->numberofallmembers, uint8_t, classdef->memcat);
+        memset(classdef->memberpositions, 0, classdef->numberofallmembers);
     }
 
-    classdef->numberofpositional = count;
+    classdef->memberpositions[offset] = uint8_t(position);
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's or trait's members,
+// as installed or about to be (luaR_implementtraits)
+struct luaR_PositionLayout
+{
+    TString* const* names;
+    const uint16_t* flags;
+    const uint8_t* positions;
+    uint32_t ninst;
+    uint32_t nall;
+    bool istrait;
+};
+
+static luaR_PositionLayout luaR_layoutof(const LuauClass* classdef)
+{
+    return {
+        classdef->offsettomember,
+        classdef->memberflags,
+        classdef->memberpositions,
+        classdef->numberofinstancemembers,
+        classdef->numberofallmembers,
+        classdef->istrait,
+    };
+}
+
+// Whether objects read the position of the member at `offset`
+static bool luaR_positiononobjects(const luaR_PositionLayout& layout, uint32_t offset)
+{
+    return offset < layout.ninst || (layout.flags[offset] & LBC_CLASSMEMBER_OBJECTS) != 0;
+}
+
+// Whether the class or trait value reads the position of the member at `offset`. A trait's value reads its own members;
+// the ones it gives classes (`classes`) or expects of them are theirs.
+static bool luaR_positiononvalue(const luaR_PositionLayout& layout, uint32_t offset)
+{
+    uint16_t flags = layout.flags[offset];
+    if (offset < layout.ninst)
+        return false;
+    if (layout.istrait)
+        return (flags & LBC_CLASSMEMBER_OWN) && !(flags & LBC_CLASSMEMBER_EXPECTED);
+    return (flags & LBC_CLASSMEMBER_ONVALUE) != 0;
+}
+
+typedef bool (*luaR_PositionReader)(const luaR_PositionLayout& layout, uint32_t offset);
+
+// The largest position the members `reads` takes have
+static int luaR_largestposition(const luaR_PositionLayout& layout, luaR_PositionReader reads)
+{
+    int largest = 0;
+    for (uint32_t off = 0; layout.positions && off < layout.nall; off++)
+    {
+        if (layout.positions[off] > largest && reads(layout, off))
+            largest = layout.positions[off];
+    }
+    return largest;
+}
+
+// Raises when two members one value reads take one position, or a position before the last has no member. Positions
+// are 1 to 255, so it needs no allocation, and raising from it leaks nothing.
+class luaR_PositionChecker
+{
+public:
+    luaR_PositionChecker(lua_State* L, const char* classname)
+        : L(L)
+        , classname(classname)
+    {
+        for (int i = 0; i < 256; i++)
+            objects[i] = values[i] = NULL;
+    }
+
+    void claim(TString* name, int position, bool onobjects, bool onvalue)
+    {
+        if (onobjects)
+            claimin(objects, objectslargest, name, position);
+        if (onvalue)
+            claimin(values, valueslargest, name, position);
+    }
+
+    void finish()
+    {
+        finishin(objects, objectslargest);
+        finishin(values, valueslargest);
+    }
+
+private:
+    lua_State* L;
+    const char* classname;
+    TString* objects[256];
+    TString* values[256];
+    int objectslargest = 0;
+    int valueslargest = 0;
+
+    void claimin(TString** taken, int& largest, TString* name, int position)
+    {
+        if (taken[position])
+            luaG_runerror(
+                L,
+                "field '%s' can't have position %d in class '%s': field '%s' already has it",
+                getstr(name),
+                position,
+                classname,
+                getstr(taken[position])
+            );
+        taken[position] = name;
+        if (position > largest)
+            largest = position;
+    }
+
+    void finishin(TString** taken, int largest)
+    {
+        for (int position = 1; position < largest; position++)
+        {
+            if (taken[position])
+                continue;
+
+            int next = position + 1;
+            while (!taken[next])
+                next++;
+
+            luaG_runerror(
+                L,
+                "class '%s' skips position %d: '%s' is at position %d, so every position before it needs a field",
+                classname,
+                position,
+                getstr(taken[next]),
+                next
+            );
+        }
+    }
+};
+
+// Claims the positions of `classdef`'s members in `checker`
+static void luaR_claimpositions(luaR_PositionChecker& checker, const LuauClass* classdef)
+{
+    luaR_PositionLayout layout = luaR_layoutof(classdef);
+    for (uint32_t off = 0; layout.positions && off < layout.nall; off++)
+    {
+        if (layout.positions[off])
+            checker.claim(layout.names[off], layout.positions[off], luaR_positiononobjects(layout, off), luaR_positiononvalue(layout, off));
+    }
+}
+
+void luaR_checkclasspositions(lua_State* L, const LuauClass* classdef)
+{
+    if (classdef->istrait)
+        return;
+
+    luaR_PositionChecker checker(L, getstr(classdef->name));
+    luaR_claimpositions(checker, classdef);
+    checker.finish();
+}
+
+// The offsets of the members `reads` takes, at their positions, into `*members` and `*count`. `count` stays -1 when no
+// member has a position, unless `always`.
+static void luaR_fillpositions(lua_State* L, LuauClass* classdef, uint32_t** members, int* count, bool always, luaR_PositionReader reads)
+{
+    luaR_PositionLayout layout = luaR_layoutof(classdef);
+    int largest = luaR_largestposition(layout, reads);
+
+    if (*members)
+        luaM_freearray(L, *members, *count, uint32_t, classdef->memcat);
+    *members = NULL;
+    *count = largest > 0 || always ? largest : -1;
+    if (largest == 0)
+        return;
+
+    *members = luaM_newarray(L, largest, uint32_t, classdef->memcat);
+    for (int i = 0; i < largest; i++)
+        (*members)[i] = UINT32_MAX;
+
+    for (uint32_t off = 0; off < classdef->numberofallmembers; off++)
+    {
+        int position = classdef->memberpositions[off];
+        if (position && reads(layout, off) && (*members)[position - 1] == UINT32_MAX)
+            (*members)[position - 1] = off;
+    }
+}
+
+void luaR_buildpositions(lua_State* L, LuauClass* classdef, bool hasprimaryconstructor)
+{
+    luaR_fillpositions(
+        L, classdef, &classdef->positionalmembers, &classdef->numberofpositional, hasprimaryconstructor, luaR_positiononobjects
+    );
+    luaR_fillpositions(
+        L, classdef, &classdef->valuepositionalmembers, &classdef->numberofvaluepositional, /* always= */ false, luaR_positiononvalue
+    );
 }
 
 size_t luaR_classsize(const LuauClass* classdef)
@@ -350,6 +546,9 @@ size_t luaR_classsize(const LuauClass* classdef)
            (classdef->numoverriddenconsts * sizeof(uint32_t)) +
            // ... plus the offsets of its positional members ...
            (classdef->positionalmembers ? classdef->numberofpositional * sizeof(uint32_t) : 0) +
+           (classdef->parametermembers ? classdef->numberofparameters * sizeof(uint32_t) : 0) +
+           (classdef->memberpositions ? classdef->numberofallmembers * sizeof(uint8_t) : 0) +
+           (classdef->valuepositionalmembers ? classdef->numberofvaluepositional * sizeof(uint32_t) : 0) +
            // ... plus a builtin class's fast methods.
            (classdef->fastmethods ? classdef->numberofallmembers * sizeof(luaR_FastMethod) : 0);
 }
@@ -1007,20 +1206,29 @@ void luaR_addvaluemetamethod(lua_State* L, LuauClass* classdef, TString* name, c
     if (!clvalue(fn)->isC)
         luaR_stampownerclass(L, clvalue(fn)->l.p, classdef);
 
-    // `__tostring` is the only name allowed on values
+    // operators are public, so only `__tostring` can be private
     if (isprivate)
         classdef->hasprivatevaluetostring = true;
 
-    // luaH_setstr ignores `readonly`, which keeps the metatable locked for everything else
+    // luaH_setstr ignores `readonly`, which keeps the metatable locked for everything else. The metatable's cache of absent
+    // metamethods may have recorded this one's absence.
     TValue* dest = luaH_setstr(L, classdef->metatable, name);
     setobj2t(L, dest, fn);
     luaC_barriert(L, classdef->metatable, fn);
+    invalidateTMcache(classdef->metatable);
 }
 
 void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const TValue* value, bool scoped)
 {
     const TValue* offset = scoped ? luaR_qualifiedoffset(classdef, name) : luaR_classvalueoffset(classdef, name);
     LUAU_ASSERT(!ttisnil(offset));
+
+    // Luwu Traits (rfcs/classes/traits.md): the class value can read a function of the same name (staticshadows), and then
+    // the field is the member only objects read: a nested class placed `inherit(objects)`
+    const bool readsfield = (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FIELD) != 0;
+    if (!scoped && !readsfield)
+        offset = luaH_getstr(classdef->memberstooffset, name);
+
     uint32_t offsetint = uint32_t(nvalue(offset));
     LUAU_ASSERT(offsetint >= classdef->numberofinstancemembers && (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_FIELD));
 
@@ -1083,6 +1291,29 @@ static void luaR_checknotfinal(lua_State* L, const LuauClass* classdef, uint32_t
         );
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the value a POD constructor's
+// table gives the field at `idx` by its position: an array item or a number key (`[2]`), or a string key spelling the
+// position (`["2"]`)
+static const TValue* luaR_positionalargument(lua_State* L, const LuauClass* classdef, LuaTable* arg, uint32_t idx)
+{
+    for (int i = 0; i < classdef->numberofpositional; i++)
+    {
+        if (classdef->positionalmembers[i] != idx)
+            continue;
+
+        const TValue* value = luaH_getnum(arg, i + 1);
+        if (!ttisnil(value))
+            return value;
+
+        // no allocation here runs the collector, so the key only has to live until the lookup
+        char digits[16];
+        snprintf(digits, sizeof(digits), "%d", i + 1);
+        return luaH_getstr(arg, luaS_new(L, digits));
+    }
+
+    return luaO_nilobject;
+}
+
 void luaR_applyobjectfields(lua_State* L, LuauClass* classdef, LuauObject* object, LuaTable* arg)
 {
     for (uint32_t idx = 0; idx < classdef->numberofinstancemembers; idx++)
@@ -1094,6 +1325,9 @@ void luaR_applyobjectfields(lua_State* L, LuauClass* classdef, LuauObject* objec
         // by going over the expected instance members instead of the passed table we ensure
         // that users can't add arbitrary properties to the object
         const TValue* value = luaH_getstr(arg, classdef->offsettomember[idx]);
+
+        if (ttisnil(value) && classdef->numberofpositional > 0)
+            value = luaR_positionalargument(L, classdef, arg, idx);
 
         // A field absent from the table (or explicitly nil) keeps whatever's already in
         // luaR_members(object)[idx] -- nil, or that field's default.
@@ -1534,10 +1768,16 @@ void luaR_freeclass(lua_State* L, LuauClass* classdef, lua_Page* page)
         luaM_freearray(L, classdef->memberdefaults, classdef->numberofinstancemembers, TValue, classdef->memcat);
     if (classdef->fastmethods)
         luaM_freearray(L, classdef->fastmethods, classdef->numberofallmembers, luaR_FastMethod, classdef->memcat);
-    if (classdef->expecttargets)
-        luaM_freearray(L, classdef->expecttargets, classdef->numberofallmembers, uint8_t, classdef->memcat);
     if (classdef->positionalmembers)
         luaM_freearray(L, classdef->positionalmembers, classdef->numberofpositional, uint32_t, classdef->memcat);
+    if (classdef->parametermembers)
+        luaM_freearray(L, classdef->parametermembers, classdef->numberofparameters, uint32_t, classdef->memcat);
+    if (classdef->memberpositions)
+        luaM_freearray(L, classdef->memberpositions, classdef->numberofallmembers, uint8_t, classdef->memcat);
+    if (classdef->valuepositionalmembers)
+        luaM_freearray(L, classdef->valuepositionalmembers, classdef->numberofvaluepositional, uint32_t, classdef->memcat);
+    if (classdef->expecttargets)
+        luaM_freearray(L, classdef->expecttargets, classdef->numberofallmembers, uint8_t, classdef->memcat);
     luaM_freegco(L, classdef, sizeof(LuauClass), classdef->memcat, page);
 }
 
@@ -2684,6 +2924,14 @@ static void luaR_checkforwardedexpectations(
     }
 }
 
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the position (from 1) of the
+// member at `offset`, or 0
+static int luaR_positionof(const LuauClass* c, uint32_t offset)
+{
+    return c->memberpositions ? c->memberpositions[offset] : 0;
+}
+
+
 static void luaR_checktraitexpectations(lua_State* L, LuauClass* classdef, StkId traits, int numtraits, LuaTable* const* added)
 {
     for (int i = 0; i < numtraits; i++)
@@ -2795,6 +3043,13 @@ static void luaR_checktraitexpectations(lua_State* L, LuauClass* classdef, StkId
 
             if (isfield && ((flags ^ expected) & LBC_CLASSMEMBER_CONST))
                 luaR_traitrequirementerror(L, name, (expected & LBC_CLASSMEMBER_CONST) ? "const" : "non-const", classdef, trait);
+
+            // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a field the trait
+            // expects at a position has it in the class
+            int position = isfield ? luaR_positionof(trait, off) : 0;
+            bool misplaced = position > 0 && foundclass && luaR_positionof(foundclass, foundoff) != position;
+            if (misplaced)
+                luaG_runerror(L, "field '%s' must be at position %d to implement %s", getstr(name), position, getstr(trait->name));
         }
     }
 }
@@ -3577,6 +3832,40 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     uint32_t newnstatic = ownnstatic + newstatics;
     uint32_t newall = newninst + newnstatic;
 
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the positions the traits'
+    // members bring go where their placement puts them, and may clash with the class's or leave a gap. That raises here,
+    // while the class is still as it was.
+    {
+        luaR_PositionChecker checker(L, getstr(classdef->name));
+        luaR_claimpositions(checker, classdef);
+
+        for (int i = 0; i < numtraits; i++)
+        {
+            LuauClass* trait = traitat(i);
+
+            for (uint32_t off = 0; trait->memberpositions && off < trait->numberofallmembers; off++)
+            {
+                TString* name = trait->offsettomember[off];
+                uint16_t flags = trait->memberflags[off];
+                bool positioned = name && trait->memberpositions[off] && !(flags & LBC_CLASSMEMBER_EXPECTED) && !luaR_isscoped(trait, off);
+                if (!positioned)
+                    continue;
+
+                const TValue* provider = luaH_getstr(added[luaR_isstaticat(trait, off)], name);
+                if (!ttisclass(provider) || classvalue(provider) != trait)
+                    continue;
+
+                bool isfield = off < trait->numberofinstancemembers;
+                uint16_t placement = luaR_classcopyplacement(flags);
+                bool onobjects = isfield || (placement & LBC_CLASSMEMBER_OBJECTS);
+                bool onvalue = !isfield && (placement & LBC_CLASSMEMBER_ONVALUE);
+                checker.claim(name, trait->memberpositions[off], onobjects, onvalue);
+            }
+        }
+
+        checker.finish();
+    }
+
     // The member map and `__init`'s name are made before the arrays: until the arrays are installed, nothing frees them
     // if an allocation raises
     luaD_checkstack(L, 1);
@@ -3608,6 +3897,16 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
 
     memset(newflags, 0, newall * sizeof(uint16_t));
 
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the class's positions and
+    // the ones its traits' members bring, which go wherever the member's placement puts it
+    bool anypositions = classdef->memberpositions != NULL;
+    for (int i = 0; i < numtraits && !anypositions; i++)
+        anypositions = traitat(i)->memberpositions != NULL;
+
+    uint8_t* newpositions = anypositions ? luaM_newarray(L, newall, uint8_t, classdef->memcat) : NULL;
+    if (newpositions)
+        memset(newpositions, 0, newall);
+
     for (uint32_t i = 0; i < newall; i++)
         newnames[i] = NULL;
 
@@ -3625,6 +3924,8 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     {
         newnames[off] = classdef->offsettomember[off];
         newflags[off] = classdef->memberflags[off];
+        if (classdef->memberpositions)
+            newpositions[off] = classdef->memberpositions[off];
     }
 
     for (uint32_t s = 0; s < ownnstatic; s++)
@@ -3632,6 +3933,8 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
         uint32_t news = s < ownnvisible ? s : newnvisible + (s - ownnvisible);
         newnames[newninst + news] = classdef->offsettomember[ownninst + s];
         newflags[newninst + news] = classdef->memberflags[ownninst + s];
+        if (classdef->memberpositions)
+            newpositions[newninst + news] = classdef->memberpositions[ownninst + s];
         setobj(L, &newstaticmembers[news], &classdef->staticmembers[s]);
     }
 
@@ -3691,6 +3994,8 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
             bool anyfield = isfield || (flags & LBC_CLASSMEMBER_FIELD);
             uint16_t carried = LBC_CLASSMEMBER_PRIVATE | LBC_CLASSMEMBER_CONST | LBC_CLASSMEMBER_FIELD | (anyfield ? LBC_CLASSMEMBER_FINAL : 0);
             newflags[target] = (flags & carried) | luaR_classcopyplacement(flags);
+            if (trait->memberpositions)
+                newpositions[target] = trait->memberpositions[off];
             luaC_objbarrier(L, classdef, name);
 
             if (isfield && (flags & LBC_CLASSMEMBER_CONSTDEFAULT))
@@ -3730,6 +4035,7 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     }
 
     LUAU_ASSERT(nextfield == newninst && nextstatic == newninst + newnvisible && nextclassonly == newall);
+
 
     // The overridden fields whose value is a constant default (see LuauClass::overriddenconsts)
     auto isoverriddenconst = [&](uint32_t off)
@@ -3784,6 +4090,9 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
     luaM_freearray(L, classdef->staticmembers, ownnstatic, TValue, classdef->memcat);
     if (classdef->memberdefaults)
         luaM_freearray(L, classdef->memberdefaults, ownninst, TValue, classdef->memcat);
+    if (classdef->memberpositions)
+        luaM_freearray(L, classdef->memberpositions, classdef->numberofallmembers, uint8_t, classdef->memcat);
+    classdef->memberpositions = newpositions;
 
     classdef->offsettomember = newnames;
     classdef->memberflags = newflags;
@@ -3806,6 +4115,8 @@ void luaR_implementtraits(lua_State* L, LuauClass* classdef, StkId listed, uint3
 
     if (classdef->haspodimplementsfn)
         classdef->podimplementsoffset += staticshift;
+
+    luaR_buildpositions(L, classdef, classdef->numberofparameters >= 0);
 
     // A default becomes the class's own method: a copy stamped with the class, so its `self` check, private access and
     // slot caches all belong to this class (luaR_addclassmember).
@@ -4600,12 +4911,16 @@ static LuauClass* luaR_newnative(
 
 LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const luaR_NativeMember* members, int count, lua_CFunction init)
 {
-    return luaR_newnative(L, name, members, count, init, /* istrait= */ false, /* functions= */ NULL);
+    LuauClass* classdef = luaR_newnative(L, name, members, count, init, /* istrait= */ false, /* functions= */ NULL);
+    classdef->isbuiltin = true;
+    return classdef;
 }
 
 LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count)
 {
-    return luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true, /* functions= */ NULL);
+    LuauClass* trait = luaR_newnative(L, name, members, count, /* init= */ NULL, /* istrait= */ true, /* functions= */ NULL);
+    trait->isbuiltin = true;
+    return trait;
 }
 
 LuauClass* luaR_newnativewith(

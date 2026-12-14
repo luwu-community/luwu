@@ -46,6 +46,7 @@
 #include "Luau/VisitType.h"
 
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -1568,7 +1569,9 @@ static std::string notIterableMessage(TypeId iteratorTy, LuwuNominalKind kind)
     if (isMadeByClass(kind))
         return "Cannot iterate over " + describeLuwuNominalValue(iteratorTy) + ": its class doesn't define '__iter'";
 
-    return "Cannot iterate over " + describeLuwuNominalValue(iteratorTy) + " itself; only objects can be iterated, when their class defines '__iter'";
+    // Luwu Traits (rfcs/classes/traits.md): a class or trait value iterates with its own `__iter`
+    const char* placement = kind == LuwuNominalKind::Trait ? "an own" : "a static";
+    return "Cannot iterate over " + describeLuwuNominalValue(iteratorTy) + " itself: it doesn't define " + placement + " '__iter'";
 }
 
 static std::optional<std::string> bindingName(AstExpr* expr);
@@ -1684,8 +1687,15 @@ static std::string describeIteratee(TypeId iteratee, const AstArray<AstExpr*>& v
     return "";
 }
 
-// Luwu Destructuring (rfcs/destructuring.md): loop variable `i` as written, which is its pattern when it has one. None
-// for a pattern written over several lines, which doesn't fit in a message.
+static std::string countOfValues(size_t count)
+{
+    if (count == 1)
+        return "one value";
+    return std::to_string(count) + " values";
+}
+
+// Luwu: loop variable `i` as written, for quoting in a suggestion: its pattern when it has one (Luwu Destructuring,
+// rfcs/destructuring.md). None for a pattern written over several lines, which doesn't fit in a message.
 static std::optional<std::string> loopVariableSource(AstStatForIn* forIn, size_t i)
 {
     if (i >= forIn->destructure.size || !forIn->destructure.data[i])
@@ -1698,18 +1708,14 @@ static std::optional<std::string> loopVariableSource(AstStatForIn* forIn, size_t
     return toString(pattern);
 }
 
-// The loop's variables as written, without its first `extra` placeholders. None when one of them can't be quoted.
-static std::optional<std::string> keptLoopVariables(AstStatForIn* forIn, size_t extra)
+// Luwu: the loop's variables as written, without the ones `dropped` marks. None when one of them can't be quoted.
+static std::optional<std::string> keptLoopVariables(AstStatForIn* forIn, const std::vector<bool>& dropped)
 {
     std::string kept;
-    size_t dropped = 0;
     for (size_t i = 0; i < forIn->vars.size; i++)
     {
-        if (forIn->vars.data[i]->name == "_" && dropped < extra)
-        {
-            ++dropped;
+        if (dropped[i])
             continue;
-        }
 
         std::optional<std::string> var = loopVariableSource(forIn, i);
         if (!var)
@@ -1719,48 +1725,118 @@ static std::optional<std::string> keptLoopVariables(AstStatForIn* forIn, size_t 
     return kept;
 }
 
-static std::string countOfValues(size_t count)
+static bool endsWith(std::string_view text, std::string_view suffix)
 {
-    if (count == 1)
-        return "1 value";
-    return std::to_string(count) + " values";
+    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+}
+
+static std::string lowercase(std::string_view text)
+{
+    std::string lower(text);
+    for (char& c : lower)
+        c = char(tolower((unsigned char)c));
+    return lower;
+}
+
+// Luwu: whether a loop variable is named like an array index: `i`, `j`, `idx`, `index`, `Jndex`, `line_index`, `lineIdx`
+static bool namedLikeIndex(std::string_view name)
+{
+    std::string lower = lowercase(name);
+    if (lower == "i" || lower == "j" || lower == "idx" || lower == "index")
+        return true;
+    if (lower.size() == 5 && lower.substr(1) == "ndex")
+        return true;
+    return endsWith(name, "_index") || endsWith(name, "Index") || endsWith(name, "_idx") || endsWith(name, "Idx");
+}
+
+// Luwu: whether a loop variable is named like a table key: `k`, `key`, `map_key`, `nameKey`
+static bool namedLikeKey(std::string_view name)
+{
+    std::string lower = lowercase(name);
+    return lower == "k" || lower == "key" || endsWith(name, "_key") || endsWith(name, "Key");
+}
+
+// Luwu: "#3 'extra'", or "#3" when the variable can't be quoted
+static std::string numberedLoopVariable(AstStatForIn* forIn, size_t i)
+{
+    std::string numbered = "#" + std::to_string(i + 1);
+    if (std::optional<std::string> var = loopVariableSource(forIn, i))
+        numbered += " '" + *var + "'";
+    return numbered;
 }
 
 // Luwu: upstream says "next() does not return enough values" (or "__iter metamethod's next() function ...") when a
 // for-in loop binds more variables than its iteratee produces. That blames a `next` the user usually never wrote and
-// hides the fix, which is most often dropping a `_` placeholder written out of `for _, v in t` habit.
+// hides the fix, which is most often dropping a `_` placeholder, index or key written out of `for i, v in t` habit.
 static TypeError tooManyLoopVariablesError(AstStatForIn* forIn, size_t produced, const std::string& iteratee)
 {
     const AstArray<AstLocal*>& vars = forIn->vars;
     size_t extra = vars.size - produced;
 
     std::string subject = iteratee.empty() ? "Its iterator" : "Iterating over " + iteratee;
-    std::string counts = " but you bound " + std::to_string(vars.size) + ".";
-
-    size_t placeholders = 0;
-    for (AstLocal* var : vars)
-    {
-        if (var->name == "_")
-            ++placeholders;
-    }
+    std::string produces = produced == 0 ? " doesn't produce any values" : " only produces " + countOfValues(produced);
+    std::optional<std::string> quote = quotedIteratees(forIn->values);
 
     // Dropping the first `extra` placeholders keeps every named variable, so it's the fix to suggest.
-    std::optional<std::string> quote = quotedIteratees(forIn->values);
-    std::optional<std::string> kept;
-    if (placeholders >= extra && quote)
-        kept = keptLoopVariables(forIn, extra);
-
-    if (kept)
+    std::vector<bool> dropped(vars.size, false);
+    size_t placeholders = 0;
+    for (size_t i = 0; i < vars.size && placeholders < extra; i++)
     {
-        std::string message = "Did you mean 'for " + *kept + " in " + *quote + "' without the placeholder" + (extra == 1 ? "" : "s") + "? " +
-                              subject + " only produces " + countOfValues(produced) + counts;
-        Location header{forIn->location.begin, forIn->values.data[forIn->values.size - 1]->location.end};
-        return TypeError{header, GenericError{message}};
+        if (vars.data[i]->name == "_")
+        {
+            dropped[i] = true;
+            ++placeholders;
+        }
     }
 
-    std::string extraValues = extra == 1 ? "an extra value" : std::to_string(extra) + " extra values";
-    std::string produces = produced == 0 ? " produces no values" : " produces only " + countOfValues(produced);
-    std::string message = "This loop unexpectedly binds " + extraValues + ". " + subject + produces + counts;
+    if (quote && placeholders == extra)
+    {
+        if (std::optional<std::string> kept = keptLoopVariables(forIn, dropped))
+        {
+            size_t first = 0;
+            size_t last = 0;
+            for (size_t i = 0; i < vars.size; i++)
+            {
+                if (!dropped[i])
+                    continue;
+                first = first ? first : i + 1;
+                last = i + 1;
+            }
+
+            std::string placeholder = extra == 1 ? "placeholder" : "placeholders";
+            std::string message = "Did you mean 'for " + *kept + " in " + *quote + "' without the " + placeholder + "? " + subject + produces;
+            Location span{vars.data[first - 1]->location.begin, vars.data[last - 1]->location.end};
+            return TypeError{span, GenericError{message}};
+        }
+    }
+
+    // A loop over one value written as `for i, v` or `for k, v`: suggest dropping the first variable.
+    std::string_view first(vars.data[0]->name.value);
+    bool index = namedLikeIndex(first);
+    if (quote && vars.size == 2 && produced == 1 && (index || namedLikeKey(first)))
+    {
+        std::vector<bool> withoutFirst(vars.size, false);
+        withoutFirst[0] = true;
+        if (std::optional<std::string> kept = keptLoopVariables(forIn, withoutFirst))
+        {
+            std::string suggestion = "Did you mean 'for " + *kept + " in " + *quote + "'";
+            // a variable named `index` is quoted on its own: "without the 'index'", not "without the index 'index'"
+            std::string named = lowercase(first) == "index" ? "'" + std::string(first) + "'" : "index '" + std::string(first) + "'";
+            std::string message = index ? suggestion + " without the " + named + "? " + subject + " doesn't produce an index"
+                                        : suggestion + " without the key? " + subject + produces;
+            return TypeError{vars.data[0]->location, GenericError{message}};
+        }
+    }
+
+    std::string variables = extra == 1 ? "loop variable " : "loop variables ";
+    for (size_t i = produced; i < vars.size; i++)
+    {
+        if (i > produced)
+            variables += i + 1 == vars.size ? " and " : ", ";
+        variables += numberedLoopVariable(forIn, i);
+    }
+
+    std::string message = "Did you intend to bind " + variables + "? " + subject + produces;
     Location extraVars{vars.data[produced]->location.begin, vars.data[vars.size - 1]->location.end};
     return TypeError{extraVars, GenericError{message}};
 }
@@ -5214,11 +5290,11 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
     if (const UnionType* union_ = get<UnionType>(exprType))
     {
         for (TypeId option : union_)
-            options.push_back(follow(option));
+            options.push_back(positionalObjectType(option));
     }
     else
     {
-        options.push_back(exprType);
+        options.push_back(positionalObjectType(exprType));
     }
 
     visit(indexExpr->expr, ValueContext::RValue);

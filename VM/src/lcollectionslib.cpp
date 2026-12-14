@@ -715,9 +715,11 @@ static LuauClass* bundleclass(lua_State* L, int size)
 // The bundle at stack `idx`; raises unless it's one
 static LuauObject* checkbundlearg(lua_State* L, int idx)
 {
-    if (luaR_bundlesize(luaA_toobject(L, idx)) < 0)
+    // luaA_toobject gives NULL for a missing argument
+    const TValue* value = luaA_toobject(L, idx);
+    if (!value || luaR_bundlesize(value) < 0)
         luaL_typeerror(L, idx, "bundle");
-    return objectvalue(luaA_toobject(L, idx));
+    return objectvalue(value);
 }
 
 // A new bundle of `size` values, pushed on the stack. Its values are unset: the caller fills all of them before anything

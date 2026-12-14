@@ -50,6 +50,11 @@ inline bool isLuwuOnlyMember(std::string_view library, std::string_view member)
                member == "Member" || member == "Opaque" || member == "parent" || member == "children";
     if (library == "table")
         return member == "discard";
+    // Luwu Math Extensions (rfcs/math-extensions.md)
+    if (library == "math")
+        return member == "inf" || member == "epsilon" || member == "exactlimit" || member == "isclose" || member == "ulp";
+    if (library == "vector")
+        return member == "ulp";
     if (library == "buffer" && isBatchedBufferMember(member))
         return true;
     if (library == "buffer")

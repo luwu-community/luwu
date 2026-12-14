@@ -3058,11 +3058,11 @@ bool ConstraintSolver::tryDispatchPositional(
     if (const UnionType* union_ = get<UnionType>(subjectType))
     {
         for (TypeId option : union_)
-            options.push_back(follow(option));
+            options.push_back(positionalObjectType(option));
     }
     else
     {
-        options.push_back(subjectType);
+        options.push_back(positionalObjectType(subjectType));
     }
 
     std::vector<TypeId> results;
