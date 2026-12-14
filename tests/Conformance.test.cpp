@@ -77,6 +77,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauCodegenBufferInteger)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
@@ -4739,6 +4740,8 @@ TEST_CASE("Classes")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        // class fields and primary constructor parameters carry attributes
+        {FFlag::LuwuAttributesEverywhere, true},
         // a primary constructor's parameter defaults are function parameter defaults
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuNonePrimitive, true},
