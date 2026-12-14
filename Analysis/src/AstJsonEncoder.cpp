@@ -8,7 +8,6 @@
 
 #include <math.h>
 
-LUAU_FASTFLAG(LuauTrackPrefixLocal)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 
 namespace Luau
@@ -1173,7 +1172,7 @@ struct AstJsonEncoder : public AstVisitor
                     PROP(prefix);
                 if (node->prefixLocation)
                     write("prefixLocation", *node->prefixLocation);
-                if (FFlag::LuauTrackPrefixLocal && node->prefixLocal)
+                if (node->prefixLocal)
                     write("prefixLocal", node->prefixLocal);
                 PROP(name);
                 PROP(nameLocation);
