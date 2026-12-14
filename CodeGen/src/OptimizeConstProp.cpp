@@ -3703,6 +3703,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
         state.invalidateUserCall();
         break;
     case IrCmd::FALLBACK_SETQUALIFIED:
+    case IrCmd::FALLBACK_SETPOSITIONAL:
         // writes an object's or a class's memory, like FALLBACK_SETTABLEKS
         state.invalidateUserCall();
         break;
