@@ -9882,10 +9882,10 @@ AstExpr* Parser::parsePatternWithoutValue()
     AstExpr* missing = reportExprError(
         keyword.location,
         {},
-        "'%s' needs the value it tests on its left, like 'value %s %s'",
+        "Did you mean 'foo %s %s'? The first '%s' operator in a pattern matching chain needs a left operand",
         keyword.name,
-        keyword.name,
-        pattern.c_str()
+        pattern.c_str(),
+        keyword.name
     );
     return parseMatchPatternExpr(missing, /* subject= */ nullptr, keyword.location);
 }

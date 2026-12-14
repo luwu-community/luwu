@@ -10140,9 +10140,18 @@ TEST_CASE_FIXTURE(Fixture, "pattern_without_a_value_is_reported")
 {
     ScopedFastFlag sff{FFlag::DebugLuwuMatchExpressions, true};
 
-    matchParseError("local expr = Ok(is true)", "'is' needs the value it tests on its left, like 'value is true'");
-    matchParseError("local ok = (is Animal)", "'is' needs the value it tests on its left, like 'value is Animal'");
-    matchParseError("local ok = implements Walker", "'implements' needs the value it tests on its left, like 'value implements Walker'");
+    matchParseError(
+        "local expr = Ok(is true)",
+        "Did you mean 'foo is true'? The first 'is' operator in a pattern matching chain needs a left operand"
+    );
+    matchParseError(
+        "local ok = (is Animal)",
+        "Did you mean 'foo is Animal'? The first 'is' operator in a pattern matching chain needs a left operand"
+    );
+    matchParseError(
+        "local ok = implements Walker",
+        "Did you mean 'foo implements Walker'? The first 'implements' operator in a pattern matching chain needs a left operand"
+    );
 
     ParseResult result = tryParse("local expr = Ok(is true)\nlocal after = 2");
     CHECK_EQ(result.errors.size(), 1);
