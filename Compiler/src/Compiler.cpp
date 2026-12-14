@@ -5948,6 +5948,17 @@ struct Compiler
 
         std::vector<ExpectTargetAt> expectTargets;
 
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the static slots with
+        // positions, by the list they went in, like expectTargets
+        struct StaticPositionAt
+        {
+            ShapeList list;
+            size_t index;
+            unsigned position;
+        };
+
+        std::vector<StaticPositionAt> staticPositions;
+
         // The fields on the class value whose values are computed once the class is complete, in declaration order.
         // A value like `static empty = Box(0)` constructs the class, so it needs `__init`, the constructor and the
         // implemented traits. `trait` is set for a class's value of a trait's scoped field (`static Animal.kind = v`).
@@ -5960,7 +5971,7 @@ struct Compiler
 
         std::vector<StaticFieldValue> staticFieldValues;
 
-        auto addStaticSlot = [&](int32_t nameCid, uint16_t flags, uint8_t expectTarget)
+        auto addStaticSlot = [&](int32_t nameCid, uint16_t flags, uint8_t expectTarget, std::optional<unsigned> position = std::nullopt)
         {
             bool classOnly = LBC_CLASSMEMBER_ISCLASSONLY(flags);
             std::vector<int32_t>& names = classOnly ? staticOnlyNames : shape.methodNames;
@@ -5968,6 +5979,8 @@ struct Compiler
 
             if (expectTarget != 0)
                 expectTargets.push_back({classOnly ? ShapeList::StaticOnly : ShapeList::Methods, names.size(), expectTarget});
+            if (position)
+                staticPositions.push_back({classOnly ? ShapeList::StaticOnly : ShapeList::Methods, names.size(), *position});
 
             names.push_back(nameCid);
             flagList.push_back(flags);
@@ -5993,7 +6006,12 @@ struct Compiler
                         // object starts with when that's a constant, and `__traitinit` computes the others.
                         if (!isObjectField(prop))
                         {
-                            addStaticSlot(propNameCid, classFieldFlags(decl, prop), prop.expectLocation ? expectTargetOf(prop.expectTarget) : 0);
+                            addStaticSlot(
+                                propNameCid,
+                                classFieldFlags(decl, prop),
+                                prop.expectLocation ? expectTargetOf(prop.expectTarget) : 0,
+                                classFieldWrittenPosition(prop)
+                            );
 
                             if (prop.defaultValue && !prop.expectLocation && !isComputedScopedObjectField(prop))
                             {
@@ -6224,8 +6242,11 @@ struct Compiler
                 if (!name.value)
                     continue;
 
+                // a `shared` field is in a static slot, which staticPositions gives its position
                 int offset = classInstanceMemberOffset(decl, name, /* forWrite= */ false);
-                LUAU_ASSERT(offset >= 0 && size_t(offset) < shape.propertyNames.size());
+                if (offset < 0)
+                    continue;
+                LUAU_ASSERT(size_t(offset) < shape.propertyNames.size());
                 shape.propertyFlags[offset] |= LBC_CLASSMEMBER_POSITIONAL;
                 shape.propertyPositions[offset] = int32_t(i);
             }
@@ -6508,6 +6529,15 @@ struct Compiler
                 index += shape.methodNames.size();
 
             shape.expectTargets.emplace_back(uint32_t(index), at.target);
+        }
+
+        for (const StaticPositionAt& at : staticPositions)
+        {
+            size_t index = at.index + shape.propertyNames.size();
+            if (at.list == ShapeList::StaticOnly)
+                index += shape.methodNames.size();
+
+            shape.staticPositions.emplace_back(uint32_t(index), at.position - 1);
         }
 
         shape.methodNames.insert(shape.methodNames.end(), staticOnlyNames.begin(), staticOnlyNames.end());

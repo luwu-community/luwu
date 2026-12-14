@@ -860,6 +860,18 @@ typedef struct LuauClass
     uint32_t* positionalmembers;
     int numberofpositional;
 
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the position (from 1) of
+    // the member at each offset, 0 for none; NULL when no member has one. Which values read a member's position follows
+    // its placement: objects read the positions of members with LBC_CLASSMEMBER_OBJECTS (and every object field), and the
+    // class or trait value the ones it reads (luaR_buildpositions). `positionalmembers` and `valuepositionalmembers` are
+    // built from it. Owned by this class object; freed in luaR_freeclass.
+    uint8_t* memberpositions;
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): what `Cls.1` and `.(a) = Cls`
+    // read from the class or trait value, like `positionalmembers` for objects: the offset of the member at each
+    // position. -1 without any, and NULL while 0 or less.
+    uint32_t* valuepositionalmembers;
+    int numberofvaluepositional;
+
     // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the offset of the field
     // each primary constructor parameter fills, in parameter order, which a class's positions needn't follow.
     // `numberofparameters` is -1 for a class without a primary constructor, and `parametermembers` is NULL while it's 0

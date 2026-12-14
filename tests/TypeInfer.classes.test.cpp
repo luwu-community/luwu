@@ -30,6 +30,7 @@ LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuHelpfulSubtypingErrors)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuTraits)
+LUAU_FASTFLAG(DebugLuwuNamelessFields)
 LUAU_FASTINT(LuauSolverConstraintLimit)
 LUAU_FASTINT(LuauTarjanChildLimit)
 LUAU_FASTFLAG(DebugLuwuUserDefinedRefinements)
@@ -3124,6 +3125,50 @@ pos.2 = 13
     CHECK_EQ(toString(requireType("reason")), "string?");
     CHECK_EQ(toString(requireType("name")), "string");
     CHECK_EQ(toString(requireType("age")), "number");
+}
+
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class value's positions
+// are its `static` fields', the positions a trait gives go where their placement puts them, and a POD constructor's table
+// may give positions as array items
+TEST_CASE_FIXTURE(ClassesFixture, "positions_on_class_values_traits_and_pod_tables")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNamelessFields, true},
+    };
+    CheckResult result = check(R"(
+class Feline(name: string)
+    static position(1) kind = "Feline"
+    static position(2) legs = 4
+end
+const kind = Feline.1
+const .(k, legs) = Feline
+trait Furry
+    final position(3) meow = true
+    inherit(classes) position(1) family = "felid"
+end
+class Kitten implements Furry
+    position(1) name: string
+    position(2) color: string
+end
+const meow = Kitten { name = "Taz", color = "orange" }.3
+const family = Kitten.1
+class Edge
+    1: string
+    2: number
+end
+const edge = Edge { "a", 3 }
+const first = edge.1
+    )");
+
+    LUAU_REQUIRE_NO_ERRORS(result);
+    CHECK_EQ(toString(requireType("kind")), "string");
+    CHECK_EQ(toString(requireType("legs")), "number");
+    CHECK_EQ(toString(requireType("meow")), "boolean");
+    CHECK_EQ(toString(requireType("family")), "string");
+    CHECK_EQ(toString(requireType("first")), "string");
 }
 
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class implementing a trait

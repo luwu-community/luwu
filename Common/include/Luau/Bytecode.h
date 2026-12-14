@@ -960,6 +960,10 @@ enum LuauClassExpectTarget
 // constructor. After the expected members' targets, a count of its parameters, then the property index of the field each
 // one fills, in parameter order.
 #define LBC_CLASSSHAPE_PARAMETERS (1 << 3)
+// Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): members in static slots have
+// positions. After the parameters, a count, then a member index (counting properties, then methods) and its position - 1
+// for each. Which values read a member's position follows its placement.
+#define LBC_CLASSSHAPE_STATICPOSITIONS (1 << 4)
 
 // Luwu Classes (rfcs/classes): operand B of LOP_CHECKSELFCLASS. Instead of naming a register
 // holding the class, take the class from the executing closure's `Proto::ownerclass`.

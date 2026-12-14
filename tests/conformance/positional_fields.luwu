@@ -191,6 +191,74 @@ do
     assert(StaticCat("Taz").name == "Taz" and StaticCat("Taz").1 == "Taz")
 end
 
+-- class and trait values have positions like objects: their `static`, `own` and `shared` fields'
+class Feline(name: string)
+    static position(1) kind = "Feline"
+    static position(2) legs = 4
+end
+
+do
+    assert(Feline.1 == "Feline" and Feline.2 == 4)
+    const .(kind, legs) = Feline
+    assert(kind == "Feline" and legs == 4)
+    Feline.2 = 3
+    assert(Feline.legs == 3)
+    assert(Feline("Taz").1 == "Taz")
+
+    local ok, err = pcall(function()
+        local value: any = Feline
+        return value.3
+    end)
+    assert(not ok and string.find(tostring(err), "can't destructure class 'Feline' at position 3: it has 2 positions", 1, true))
+end
+
+-- a shared field's position is read through objects and the class value alike
+class Tally
+    shared position(1) count = 0
+    position(2) label = "tally"
+end
+
+do
+    local t = Tally {}
+    assert(t.1 == 0 and t.2 == "tally" and Tally.1 == 0)
+    Tally.1 = 5
+    assert(t.1 == 5)
+end
+
+-- a trait's own positions are its value's; the ones it gives go where their placement puts them
+trait Furry
+    own position(1) typ = "Furry"
+    final position(3) meow = true
+    inherit(classes) position(1) family = "felid"
+end
+
+class Kitten implements Furry
+    position(1) name: string
+    position(2) color: string
+end
+
+do
+    assert(Furry.1 == "Furry")
+    local k = Kitten { name = "Taz", color = "orange" }
+    assert(k.1 == "Taz" and k.2 == "orange" and k.3 == true)
+    assert(Kitten.1 == "felid")
+    const .(name, color, meow) = k
+    assert(name == "Taz" and color == "orange" and meow == true)
+end
+
+-- a class implementing a trait whose positions leave a gap, or clash with its own, is refused
+do
+    local fn = loadstring("trait Late final position(3) meow = true end class Short implements Late position(1) a end return Short")
+    assert(fn)
+    local ok, err = pcall(fn)
+    assert(not ok and string.find(tostring(err), "class 'Short' skips position 2: 'meow' is at position 3", 1, true), tostring(err))
+
+    fn = loadstring("trait Early final position(1) meow = true end class Clash implements Early position(1) a end return Clash")
+    assert(fn)
+    ok, err = pcall(fn)
+    assert(not ok and string.find(tostring(err), "field 'meow' can't have position 1 in class 'Clash': field 'a' already has it", 1, true), tostring(err))
+end
+
 -- the parser reports skips, overlaps and misplaced positions
 local function parseError(source: string): string
     local fn, err = loadstring(source)
@@ -205,7 +273,8 @@ end
 
 reports("class Skipper position(1) first: string position(3) last: number end", "This class skips position 2")
 reports("class SkippingMore 1: string 2 = 'hi' 10: number end", "This class skips positions 3 to 9")
-reports("class P(position(none) a, b) end", "This class skips position 1")
+reports("class P(position(none) a, b) end", "Add 'position(n)' or 'position(none)' to 'b'")
+reports("class P(position(1) a, b) end", "Add 'position(n)' or 'position(none)' to 'b'")
 reports("class C position(1) a position(1) b end", "Field 'b' can't have position 1: field 'a' already has it")
 reports("class Cat shared position(1) class_name: string position(1) cat_name: string end", "Field 'cat_name' can't have position 1")
 reports(
@@ -228,6 +297,7 @@ reports("class C position(1) function f(self) end end", "functions can't have po
 reports("class C position(0) a end", "Position 0 is a symbol's field")
 reports("class Row(1: unknown) end", "Give the numerical field '1' an access specifier")
 reports("trait Animal own 1 = 'Cat' 2 = 'Walrus' own 3 = 'Dog' end", "This trait skips its own position 2")
+reports("trait T(position(1) a) end", "Remove 'position(n)': a trait's parameters have no positions")
 reports("const 1 = 2", "Expected identifier")
 
 return "OK"

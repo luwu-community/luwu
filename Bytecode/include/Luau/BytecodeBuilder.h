@@ -74,6 +74,9 @@ public:
         // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class with a primary
         // constructor (LBC_CLASSSHAPE_PARAMETERS) lists the property index of the field each parameter fills
         std::optional<std::vector<uint32_t>> parameterFields;
+        // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the members in static
+        // slots with positions (LBC_CLASSSHAPE_STATICPOSITIONS), as a member index and position - 1
+        std::vector<std::pair<uint32_t, uint32_t>> staticPositions;
     };
 
     BytecodeBuilder(BytecodeEncoder* encoder = 0);

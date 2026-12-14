@@ -219,6 +219,17 @@ std::optional<CompTimeBcFunction> fromFunctionBytecode(std::string bytecode, std
                     shape.parameterFields->push_back(readVarInt(data, offset));
             }
 
+            if (shapeFlags & LBC_CLASSSHAPE_STATICPOSITIONS)
+            {
+                uint32_t positionCount = readVarInt(data, offset);
+                for (uint32_t j = 0; j < positionCount; ++j)
+                {
+                    uint32_t member = readVarInt(data, offset);
+                    uint32_t position = readVarInt(data, offset);
+                    shape.staticPositions.emplace_back(member, position);
+                }
+            }
+
             fn.classShapes.push_back(std::move(shape));
             break;
         }
