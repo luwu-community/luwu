@@ -4845,7 +4845,8 @@ void IrLoweringA64::callBarrierSymbol(
     build.b(skip);
     build.setLabel(symbol);
 
-    size_t spills = regs.spill(index, live);
+    // the symbol path is one of two, so a lazy location it writes stays lazy for the other
+    size_t spills = regs.spill(index, live, /* keepLazyLocations */ true);
 
     if (raOp.kind == IrOpKind::Inst)
     {

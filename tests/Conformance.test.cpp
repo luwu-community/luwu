@@ -5539,7 +5539,6 @@ TEST_CASE("OptionAndResultSymbols")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
-        {FFlag::LuauYieldIter2, true},
         {FFlag::DebugLuwuSymbols, true},
     };
 
