@@ -1308,17 +1308,39 @@ static std::optional<std::string> iterateeTableName(TypeId iteratee)
     return ttv->syntheticName;
 }
 
-// Luwu: what a for-in loop iterates over, for the subject of an error: a named table type when the loop goes through
-// its indexer or `__iter`, else the code after `in` as written. Empty when neither has a short name.
+// Luwu: what kind of table `ty` is, for naming it in an error: "array" or "map" by its indexer's key, "record" for
+// named properties without an indexer, and "table" when it's both or neither. Null for anything that isn't a table.
+static const char* tableKind(TypeId ty)
+{
+    ty = follow(ty);
+    if (const MetatableType* mtv = get<MetatableType>(ty))
+        ty = follow(mtv->table);
+
+    const TableType* ttv = get<TableType>(ty);
+    if (!ttv)
+        return nullptr;
+    if (ttv->indexer && ttv->props.empty())
+        return isNumber(follow(ttv->indexer->indexType)) ? "array" : "map";
+    if (!ttv->indexer && !ttv->props.empty())
+        return "record";
+    return "table";
+}
+
+// Luwu: what a for-in loop iterates over, for the subject of an error. A table the loop goes through by its indexer or
+// `__iter` is named by its kind and the code after `in` (`map 'counts'`), or its type's name when the code can't be
+// quoted. Anything else is the code alone. Empty when nothing has a short name.
 static std::string describeIteratee(TypeId iteratee, const AstArray<AstExpr*>& values, bool throughTable)
 {
+    std::optional<std::string> quote = quotedIteratees(values);
     if (throughTable)
     {
-        if (std::optional<std::string> name = iterateeTableName(iteratee))
-            return "table '" + *name + "'";
+        const char* kind = tableKind(iteratee);
+        std::optional<std::string> name = quote ? quote : iterateeTableName(iteratee);
+        if (kind && name)
+            return std::string(kind) + " '" + *name + "'";
     }
 
-    if (std::optional<std::string> quote = quotedIteratees(values))
+    if (quote)
         return "'" + *quote + "'";
     return "";
 }

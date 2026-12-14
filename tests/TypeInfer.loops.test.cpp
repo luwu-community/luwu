@@ -1900,6 +1900,28 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_after_a_key_names_the_ext
     checkLoopVariablesFix(result.errors[0], "Remove 'extra'", Location{{2, 22}, {2, 29}}, "");
 }
 
+TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_values_name_the_kind_of_table")
+{
+    if (FFlag::DebugLuauForceOldSolver)
+        return;
+
+    CheckResult result = check(R"(
+        local function kinds(animals: { string }, counts: { [string]: number }, mixed: { name: string, [number]: string })
+            for i, animal, extra in animals do end
+            for key, count, extra in counts do end
+            for i, v, extra in mixed do end
+            local config = setmetatable({ name = "x" }, { __iter = function(self): () -> string? return nil :: any end })
+            for _, value in config do end
+        end
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(4, result);
+    CHECK(contains(toString(result.errors[0]), "Iterating over array 'animals'"));
+    CHECK(contains(toString(result.errors[1]), "Iterating over map 'counts'"));
+    CHECK(contains(toString(result.errors[2]), "Iterating over table 'mixed'"));
+    CHECK(contains(toString(result.errors[3]), "Iterating over record 'config'"));
+}
+
 TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_over_a_table_with_an_indexer")
 {
     if (FFlag::DebugLuauForceOldSolver)
@@ -1914,7 +1936,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "for_in_extra_value_over_a_table_with_an_inde
 
     std::string message = loopVariablesMessage(result);
     CHECK(contains(message, "loop variable #3 'rank'?"));
-    CHECK(contains(message, "table 'Scores' only produces 2 values"));
+    CHECK(contains(message, "map 'scores' only produces 2 values"));
     CHECK_EQ(result.errors[0].location, Location{{3, 25}, {3, 29}});
     checkLoopVariablesFix(result.errors[0], "Remove 'rank'", Location{{3, 23}, {3, 29}}, "");
 }
