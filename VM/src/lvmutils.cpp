@@ -461,7 +461,8 @@ static int call_binTM(lua_State* L, const TValue* p1, const TValue* p2, StkId re
     // Lua and upstream Luau call the right operand's `__mul(p1, p2)` instead. A method with `self` can't take that call.
     // It still comes next for an object without a reflected operator.
     TMS reflectedEvent = reflectedTM(event);
-    bool rightMayReflect = ttisnil(tm) && ttisobject(p2) && reflectedEvent != TM_N;
+    // Luwu Traits (rfcs/classes/traits.md): a class or trait value's own reflected operator too (`static function __rmul(Self, n)`)
+    bool rightMayReflect = ttisnil(tm) && (ttisobject(p2) || ttisclass(p2)) && reflectedEvent != TM_N;
     if (rightMayReflect)
     {
         const TValue* reflected = luaT_gettmbyobj(L, p2, reflectedEvent);
@@ -618,7 +619,16 @@ int luaV_equalval(lua_State* L, const TValue* t1, const TValue* t2)
         break; // will try TM
     }
     case LUA_TCLASS:
-        return classvalue(t1) == classvalue(t2);
+    {
+        // Luwu Traits (rfcs/classes/traits.md): two class or trait values compare with an `__eq` both share
+        // (`static function __eq(Self, other)`), like two tables
+        if (classvalue(t1) == classvalue(t2))
+            return 1;
+        tm = get_compTM(L, classvalue(t1)->metatable, classvalue(t2)->metatable, TM_EQ);
+        if (!tm)
+            return 0;
+        break; // will try TM
+    }
     case LUA_TOBJECT:
     {
         // We follow roughly the same rules as metatables, except we require
