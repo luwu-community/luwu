@@ -2381,8 +2381,9 @@ void ConstraintGenerator::resolveSelfFieldTemplate(const ScopePtr& traitScope, C
     if (!info.selfMarker)
         info.selfMarker = arena->addType(GenericType{traitScope.get(), "Self", Polarity::Mixed});
 
-    // Resolved before the field's own type, which then has the last word on what the annotation resolved to
-    ScopePtr templateScope = std::make_shared<Scope>(traitScope);
+    // Resolved before the field's own type, which then has the last word on what the annotation resolved to. The
+    // module owns the scope: constraints made while resolving an alias point at it until the solver runs.
+    ScopePtr templateScope = childScope(field.ty->location, traitScope);
     templateScope->privateTypeBindings["Self"] = TypeFun{*info.selfMarker};
     info.selfFieldTemplates[field.name.value] = resolveType(templateScope, field.ty, /* inTypeArguments */ false);
 }
