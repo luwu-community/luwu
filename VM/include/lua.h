@@ -583,7 +583,8 @@ LUA_API int lua_classof(lua_State* L, int idx);
 // at `classidx`, 0 otherwise. Raises if the value at `classidx` isn't a class.
 LUA_API int lua_classis(lua_State* L, int idx, int classidx);
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): the number of positions of
-// the class or object at `idx`, which `.(a, b)` destructures: 0 for a class without positions, -1 for any other value
+// the class or object at `idx`, which `.(a, b)` destructures: 0 for a class without positions, -1 for any other value.
+// This function and the four after it raise for builtin classes, like lua_getfieldcount.
 LUA_API int lua_getpositionalcount(lua_State* L, int idx);
 // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): pushes the name of the field
 // at position `position` (from 1) of the class or object at `idx` ("1" for a numerical field) and returns 1, or pushes
