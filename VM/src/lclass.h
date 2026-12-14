@@ -22,14 +22,14 @@ inline size_t luaR_bundleallocsize(uint32_t size)
     return luaR_objectsize(size) + sizeof(LuauBundleKey);
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the allocation of an object with native data, its members followed by
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the allocation of an object with native data, its members followed by
 // a LuauNativeData header and `nativesize` bytes
 inline size_t luaR_nativeallocsize(uint32_t nummembers, uint32_t nativesize)
 {
     return luaR_objectsize(nummembers) + sizeof(LuauNativeData) + nativesize;
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the header of the native data that follows `object`'s members, or NULL
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the header of the native data that follows `object`'s members, or NULL
 // when it has none
 inline LuauNativeData* luaR_nativedata(LuauObject* object)
 {
@@ -43,7 +43,7 @@ inline const LuauNativeData* luaR_nativedata(const LuauObject* object)
     return luaR_nativedata(const_cast<LuauObject*>(object));
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the embedder's bytes in `object`, or NULL when it has no native data
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the embedder's bytes in `object`, or NULL when it has no native data
 inline void* luaR_objectdata(LuauObject* object)
 {
     LuauNativeData* native = luaR_nativedata(object);
@@ -503,7 +503,7 @@ LUAI_FUNC LuauClass* luaR_newnativeclass(lua_State* L, const char* name, const l
 // Classes implement it like a trait written in Luwu.
 LUAI_FUNC LuauClass* luaR_newnativetrait(lua_State* L, const char* name, const luaR_NativeMember* members, int count);
 
-// Luwu Native Classes (rfcs/native-classes.md): luaR_newnativeclass or luaR_newnativetrait for lua_newclass and lua_newtrait.
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): luaR_newnativeclass or luaR_newnativetrait for lua_newclass and lua_newtrait.
 // Each function member without a `method` that isn't expected takes the next function on the stack from `functions` up.
 LUAI_FUNC LuauClass* luaR_newnativewith(
     lua_State* L,
@@ -523,7 +523,7 @@ LUAI_FUNC void luaR_setnativedefault(lua_State* L, LuauClass* classdef, const ch
 LUAI_FUNC int luaR_builtinclasstostring(lua_State* L);
 
 /**
- * Luwu Native Classes (rfcs/native-classes.md): gives every object of `classdef` constructed from now on `size` bytes of
+ * Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): gives every object of `classdef` constructed from now on `size` bytes of
  * native data, zeroed, and `dtor` as their destructor (or none). The destructor runs once, when the object is freed,
  * whether or not its construction finished.
  */
@@ -822,7 +822,7 @@ LUAI_FUNC bool luaR_implements(const LuauClass* classdef, const LuauClass* trait
 // the class value without taking `self`. A trait value does when the trait needs `trait` and every member `trait` and the
 // traits it needs give is copied onto needing traits' values (`inherit(traits)`), again without taking `self`. Resolves
 // the traits first (luaR_resolvetraitcopies), which can run their `__needs`.
-// Luwu Native Classes (rfcs/native-classes.md): pops the `n` traits on top of the stack and records them as the native
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): pops the `n` traits on top of the stack and records them as the native
 // trait `trait`'s needs, which resolving it reads in place of a `__needs` function. The caller checks they're traits.
 LUAI_FUNC void luaR_setneeds(lua_State* L, LuauClass* trait, int n);
 
