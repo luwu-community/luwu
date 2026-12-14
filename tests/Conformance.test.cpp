@@ -6758,7 +6758,7 @@ static int newManyMethodClass(lua_State* L)
     return 1;
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): a class an embedder builds through lua_newclass is a class like any other
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a class an embedder builds through lua_newclass is a class like any other
 TEST_CASE("NativeClassesCApi")
 {
     ScopedFastFlag sffs[] = {
@@ -6934,7 +6934,7 @@ static int readFirstFieldInfo(lua_State* L)
     return 1;
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): lua_newclass raises for a method value that isn't a function
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): lua_newclass raises for a method value that isn't a function
 static int newClassWithNumberMethod(lua_State* L)
 {
     const lua_ClassMember members[] = {
@@ -6960,7 +6960,7 @@ TEST_CASE("NativeClassMembersMustBeFunctions")
     CHECK(std::string(lua_tostring(L, -1)).find("member 'bump' of class 'Broken' needs a function, got number") != std::string::npos);
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): each of these pushes one value and grows the stack for it
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): each of these pushes one value and grows the stack for it
 TEST_CASE("ClassApiPushesGrowTheStack")
 {
     ScopedFastFlag sffs[] = {
@@ -7015,7 +7015,7 @@ TEST_CASE("ClassApiPushesGrowTheStack")
     CHECK(lua_isbundle(L, -1));
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): C code reads and writes an object's fields by slot, private and const ones
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): C code reads and writes an object's fields by slot, private and const ones
 // included, which is how a format serializes a class it doesn't know
 TEST_CASE("ClassFieldSlotsFromC")
 {
@@ -7120,7 +7120,7 @@ TEST_CASE("ClassFieldSlotsFromC")
     CHECK(lua_tonumber(L, -1) == 7);
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): the table of registered ids is made by the first lua_newclass, which can run
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): the table of registered ids is made by the first lua_newclass, which can run
 // while a collection is in progress. The collection must keep it.
 TEST_CASE("NativeClassIdsSurviveACollectionInProgress")
 {
@@ -7217,7 +7217,7 @@ static int nativeTraitNeeds(lua_State* L)
     return 1;
 }
 
-// Luwu Native Classes (rfcs/native-classes.md): a trait an embedder builds through lua_newtrait gives the classes that
+// Luwu Native Classes (rfcs/classes/native-classes-and-traits.md): a trait an embedder builds through lua_newtrait gives the classes that
 // implement it its C functions, whether they're written in Luwu or C
 static int newSharedNameTrait(lua_State* L)
 {
