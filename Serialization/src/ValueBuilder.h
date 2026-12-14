@@ -566,10 +566,8 @@ public:
             return takeRead(scalar, kind);
         }
 
-        int slot = lua_getpositionalslot(L, value, index);
-        if (slot == 0)
+        if (lua_getposition(L, value, index) == LUA_TNONE)
             return failAt(at, "'" + std::string(lua_getclassname(L, value)) + "' has no position " + std::to_string(position));
-        lua_getfieldslot(L, value, slot);
         lua_replace(L, value);
         return takeRead(scalar, kind);
     }

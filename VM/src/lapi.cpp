@@ -2106,12 +2106,13 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
 
     *hasmethods = classhasmethods(classdef);
 
-    // Luwu Destructuring (rfcs/destructuring.md): a primary constructor's parameters are the class's positional members,
-    // which a data file writes in parameter order (LuauClass::positionalmembers)
+    // A data file writes a primary constructor's arguments in parameter order (LuauClass::parametermembers). Luwu
+    // Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a class's positions are for
+    // destructuring and needn't follow its parameters.
     int shape = LUA_CLASSDATA_TABLE;
-    if (classdef->numberofpositional >= 0)
+    if (classdef->numberofparameters >= 0)
     {
-        bool coversfields = uint32_t(classdef->numberofpositional) == namedobjectfields(classdef);
+        bool coversfields = uint32_t(classdef->numberofparameters) == namedobjectfields(classdef);
         shape = coversfields ? LUA_CLASSDATA_POSITIONAL : LUA_CLASSDATA_NONE;
     }
     else if (classdef->hascustominit)
@@ -2120,12 +2121,12 @@ int lua_getclassdatashape(lua_State* L, int idx, int* hasmethods)
     if (shape == LUA_CLASSDATA_NONE)
         return shape;
 
-    uint32_t slots = shape == LUA_CLASSDATA_POSITIONAL ? uint32_t(classdef->numberofpositional) : classdef->numberofinstancemembers;
+    uint32_t slots = shape == LUA_CLASSDATA_POSITIONAL ? uint32_t(classdef->numberofparameters) : classdef->numberofinstancemembers;
     lua_createtable(L, int(slots), 0);
     int count = 0;
     for (uint32_t i = 0; i < slots; i++)
     {
-        uint32_t offset = shape == LUA_CLASSDATA_POSITIONAL ? classdef->positionalmembers[i] : i;
+        uint32_t offset = shape == LUA_CLASSDATA_POSITIONAL ? classdef->parametermembers[i] : i;
 
         TString* name = classdef->offsettomember[offset];
         if (!name)
