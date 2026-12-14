@@ -79,6 +79,7 @@ static TString* newlstr(lua_State* L, const char* str, size_t l, unsigned int h)
     TString* ts = luaM_newgco(L, TString, sizestring(l), L->activememcat);
     luaC_init(L, ts, LUA_TSTRING);
     ts->atom = ATOM_UNDEF;
+    ts->textstate = LUAU_TEXT_UNKNOWN;
     ts->hash = h;
     ts->len = unsigned(l);
     ts->is_external = 0;
@@ -106,6 +107,7 @@ TString* luaS_bufstart(lua_State* L, size_t size)
     TString* ts = luaM_newgco(L, TString, sizestring(size), L->activememcat);
     luaC_init(L, ts, LUA_TSTRING);
     ts->atom = ATOM_UNDEF;
+    ts->textstate = LUAU_TEXT_UNKNOWN;
     ts->hash = 0; // computed in luaS_buffinish
     ts->len = unsigned(size);
     ts->is_external = 0;
@@ -217,6 +219,7 @@ TString* luaS_newexternallstr(lua_State* L, const char* str, size_t l, void* use
     TString* ts = ctx.ts;
     luaC_init(L, ts, LUA_TSTRING);
     ts->atom = ATOM_UNDEF;
+    ts->textstate = LUAU_TEXT_UNKNOWN;
     ts->is_external = 1;
     ts->hash = h;
     ts->len = unsigned(l);
