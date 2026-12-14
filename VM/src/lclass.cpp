@@ -4844,21 +4844,16 @@ static LuauClass* luaR_newnative(
 
     // Luwu Destructuring (rfcs/destructuring.md): fields flagged LBC_CLASSMEMBER_POSITIONAL are read by `.(a, b)`, in
     // the order of their offsets
-    int numpositional = 0;
+    int position = 0;
     for (uint32_t idx = 0; idx < numfields; idx++)
-        numpositional += (members[idx].flags & LBC_CLASSMEMBER_POSITIONAL) != 0;
-
-    if (numpositional > 0)
     {
-        luaR_newpositionalmembers(L, classdef, numpositional);
-
-        int position = 0;
-        for (uint32_t idx = 0; idx < numfields; idx++)
-        {
-            if (members[idx].flags & LBC_CLASSMEMBER_POSITIONAL)
-                classdef->positionalmembers[position++] = idx;
-        }
+        if (members[idx].flags & LBC_CLASSMEMBER_POSITIONAL)
+            luaR_setmemberposition(L, classdef, idx, ++position);
     }
+
+    // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): a native class has no
+    // primary constructor, so only the flagged fields have positions
+    luaR_buildpositions(L, classdef, /* hasprimaryconstructor= */ false);
 
     // Luwu Traits (rfcs/classes/traits.md): read by luaR_sealclassshape, which blocks reads through a trait
     classdef->istrait = istrait;

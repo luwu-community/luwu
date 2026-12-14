@@ -5836,6 +5836,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 prop->isConst = true;
         }
 
+        reportClassPositions(*cls);
+
         // A declared class has no value, so its name is not a class name for assignment and lookup; a clash with a
         // class's type name is reported by the type checker.
         if (declared)
@@ -7542,8 +7544,6 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 fields[0].first.value
             );
     }
-
-    reportClassPositions(*cls);
 
     return finishClass(location, hasEnd);
 }
