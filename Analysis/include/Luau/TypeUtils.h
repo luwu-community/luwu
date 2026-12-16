@@ -480,8 +480,8 @@ const char* luwuNominalKind(TypeId ty);
 std::string describeLuwuNominalValue(TypeId ty);
 
 /**
- * Luwu Nested Declarations (rfcs/nested-declarations.md): how code refers to a class or trait: its name, after the path
- * of the classes it's nested in (`List.Node`).
+ * Luwu Nested Declarations (rfcs/nested-declarations.md): how code refers to a class or trait: its name, or its path when
+ * it's nested (`List.Node`).
  */
 std::string nominalPath(const ExternType& etv);
 

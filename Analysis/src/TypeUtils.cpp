@@ -1359,7 +1359,7 @@ std::string describeLuwuNominalValue(TypeId ty)
 
 std::string nominalPath(const ExternType& etv)
 {
-    return etv.outerPath.empty() ? etv.name : etv.outerPath + "." + etv.name;
+    return etv.path.empty() ? etv.name : etv.path;
 }
 
 std::string luwuNominalCheckSuggestion(const ExternType& declaration, bool isTrait)

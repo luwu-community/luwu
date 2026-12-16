@@ -1401,7 +1401,7 @@ void ConstraintGenerator::prototypeNestedClasses(
         prop.isConst = nested.isConst;
 
         // placed like a const field with a value (prototypeClass)
-        const char* name = inner->declaredName();
+        const char* name = inner->memberName();
         uint8_t bits = classPlacementBits(nested);
         if (onDeclaringValue(classDecl, bits))
             staticProps[name] = prop;
@@ -1565,7 +1565,7 @@ void ConstraintGenerator::prototypeClassMemberTypes(
                 continue;
 
             const ScopePtr& bindingScope = isPrivate ? *defnScope : scope;
-            bindingScope->importedTypeBindings[className][inner->declaredName()] = *innerFun;
+            bindingScope->importedTypeBindings[className][inner->memberName()] = *innerFun;
 
             // in the body, `Self.Node` takes only the nested class's generics: this class's are in scope already
             std::unique_ptr<ClassDeclRecord>* innerRecord = classDeclRecords.find(inner->name);
@@ -1575,7 +1575,7 @@ void ConstraintGenerator::prototypeClassMemberTypes(
                 selfFun.typeParams = (*innerRecord)->ownTypeParams();
                 selfFun.typePackParams = (*innerRecord)->ownTypePackParams();
             }
-            (*defnScope)->importedTypeBindings["Self"][inner->declaredName()] = selfFun;
+            (*defnScope)->importedTypeBindings["Self"][inner->memberName()] = selfFun;
 
             bool innerExported = exported && !isPrivate;
             if (innerExported)
@@ -1626,7 +1626,7 @@ void ConstraintGenerator::prototypeClassMemberTypes(
             if (AstStatClass* inner = nested.classDecl)
             {
                 fun = scope->lookupType(inner->name->name.value);
-                name = inner->declaredName();
+                name = inner->memberName();
             }
             else if (const MemberTypeDeclaration* member = memberTypeDeclarations.find(nested.typeAlias))
             {
@@ -1771,10 +1771,10 @@ void ConstraintGenerator::prototypeClass(
     LUAU_ASSERT(FFlag::LuwuClasses);
 
     Name declName = classDecl->name->name.value;
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's type prints its declared name alone
-    // (`Node`), and `outerPath` says where it's declared (`List`). `declName` keeps the path for lookups.
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's type prints the class's name alone (`Node`),
+    // and its path (`List.Node`) is how code reaches it
     Name typeName = classDecl->declaredName();
-    Name outerPath = typeName.size() < declName.size() ? declName.substr(0, declName.size() - typeName.size() - 1) : Name{};
+    Name path = classDecl->outerClass ? declName : Name{};
 
     if (Location* loc = typeNameLocations.find(declName))
     {
@@ -2299,8 +2299,8 @@ void ConstraintGenerator::prototypeClass(
     TypeId valueRoot = classDecl->isTrait ? builtinTypes->traitType : builtinTypes->classType;
     TypeId externTy =
         arena->addType(ExternType{typeName, staticProps, valueRoot, metatableTy, Tags{}, nullptr, module->name, classDecl->location});
-    getMutable<ExternType>(externTy)->outerPath = outerPath;
-    getMutable<ExternType>(classInstanceTy)->outerPath = outerPath;
+    getMutable<ExternType>(externTy)->path = path;
+    getMutable<ExternType>(classInstanceTy)->path = path;
 
     // Setup a bidirectional relationship between classes and objects
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});

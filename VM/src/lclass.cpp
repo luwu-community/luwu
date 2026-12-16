@@ -118,6 +118,7 @@ LuauClass* luaR_newclass(
     classdef->compiledtraitcopies = NULL;
     classdef->qualified = NULL;
     classdef->outerclass = NULL;
+    classdef->membername = NULL;
 
     classdef->offsettomember = luaM_newarray(L, classdef->numberofallmembers, TString*, classdef->memcat);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
@@ -951,6 +952,8 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
         LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
         nested->outerclass = classdef;
         luaC_objbarrier(L, nested, classdef);
+        nested->membername = name;
+        luaC_objbarrier(L, nested, name);
     }
 }
 
