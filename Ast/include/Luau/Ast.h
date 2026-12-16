@@ -1774,8 +1774,19 @@ public:
     // nested class's `name` is its qualified name, `List.Node`, which no expression can spell.
     AstStatClass* outerClass = nullptr;
 
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): the name as written after `class`, `Node` for `List.Node`
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): `own const Argument = class InvalidArgument ... end` declares
+    // a nested class under another member name. `name`'s path ends in the member name (`Error.Argument`), and the class's
+    // name is the one written after `class`. Both are nullopt without a member name.
+    std::optional<Location> memberNameLocation = std::nullopt;
+    std::optional<Location> equalsLocation = std::nullopt;
+    AstName writtenName;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class's name, as written after `class`: `Node` for
+    // `List.Node`, `InvalidArgument` for `own const Argument = class InvalidArgument`
     const char* declaredName() const;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of the outer class that holds a nested class:
+    // `Node` for `List.Node`, `Argument` for `own const Argument = class InvalidArgument`
+    const char* memberName() const;
 };
 
 // Luwu Traits (rfcs/classes/traits.md): a class's or trait's members by name, from one pass over its body, for the checks
