@@ -1412,12 +1412,18 @@ std::string describeLuwuNominalValue(TypeId ty)
     return "an object of class '" + toString(ty) + "'";
 }
 
-std::string luwuNominalCheckSuggestion(const std::string& declarationName, bool isTrait)
+std::string nominalPath(const ExternType& etv)
 {
-    if (isTrait)
-        return "to check whether a value implements '" + declarationName + "', use 'class.implements(value, " + declarationName + ")'";
+    return etv.path.empty() ? etv.name : etv.path;
+}
 
-    return "to check whether a value is an object of class '" + declarationName + "', use 'class.isinstance(value, " + declarationName + ")'";
+std::string luwuNominalCheckSuggestion(const ExternType& declaration, bool isTrait)
+{
+    const std::string path = nominalPath(declaration);
+    if (isTrait)
+        return "to check whether a value implements '" + declaration.name + "', use 'class.implements(value, " + path + ")'";
+
+    return "to check whether a value is an object of class '" + declaration.name + "', use 'class.isinstance(value, " + path + ")'";
 }
 
 void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes)
