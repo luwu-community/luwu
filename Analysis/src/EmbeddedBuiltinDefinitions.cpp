@@ -406,13 +406,32 @@ static std::string nestedDeclarationEntries()
         return "";
 
     return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n"
+           "    path: @checked (c: class | trait) -> Path,\n"
+           "    Path: class<Path>,\n";
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path`, which `class.path` gives (lclasslib.cpp). The VM
+// makes them, and its constructor is private. Empty without the feature.
+static std::string nestedDeclarationTypes()
+{
+    if (!FFlag::DebugLuwuNestedDeclarations)
+        return "";
+
+    return R"CLASS_SRC(
+class type Path(
+    public const classes: { class | trait },
+    public const names: { string }
+)
+    public function __tostring(self): string
+end
+)CLASS_SRC";
 }
 
 // The `class` library's entries with traits, without its closing brace
 static std::string classTraitsEntries()
 {
-    return kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
+    return nestedDeclarationTypes() + kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
 }
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
@@ -872,7 +891,8 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
 
     // Luwu class reflection (rfcs/classes): `Member` holds an `Option`, so it and the class library come after it
     if (classes && classReflectionEnabled() && !classLibraryModule)
-        result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + kBuiltinDefinitionClassTraitsEnd;
+        result += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc +
+                  nestedDeclarationEntries() + kBuiltinDefinitionClassTraitsEnd;
 
     return result;
 }
@@ -1059,7 +1079,7 @@ std::string getClassDefinitionSource()
 {
     std::string source = kBuiltinDefinitionOpaqueSrc;
     if (classReflectionEnabled())
-        source += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + nestedDeclarationEntries();
+        source += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc + nestedDeclarationEntries();
     else
         source += classTraitsEntries();
 

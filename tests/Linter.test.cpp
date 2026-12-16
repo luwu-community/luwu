@@ -4721,6 +4721,8 @@ return removed, frozen, shadowed, owner, check
     // Luwu Nested Declarations (rfcs/nested-declarations.md)
     CHECK(isLuwuOnlyMember("class", "parent"));
     CHECK(isLuwuOnlyMember("class", "children"));
+    CHECK(isLuwuOnlyMember("class", "path"));
+    CHECK(isLuwuOnlyMember("class", "Path"));
 
     // Luwu class reflection (rfcs/classes)
     CHECK(isLuwuOnlyMember("class", "member"));
