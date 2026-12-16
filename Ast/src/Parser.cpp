@@ -2998,6 +2998,17 @@ bool Parser::nestedClassDeclarationFollows()
     return word == "type" || word == "class" || (word == "trait" && traitsEnabled());
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `= class Name` or `= trait Name` in a class body, at the `=`
+bool Parser::nestedClassKeywordFollowsEquals()
+{
+    const Lexeme& next = lexer.lookahead();
+    if (lexer.current().type != '=' || next.type != Lexeme::Name)
+        return false;
+
+    AstName word(next.name);
+    return word == "class" || (word == "trait" && traitsEnabled());
+}
+
 bool Parser::classBodyLooksLikeStatement(const Location& classStart)
 {
     if (lexer.current().type == '(')
@@ -3304,7 +3315,8 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     const AstArray<AstAttr*>& classAttributes,
     bool declared,
     bool isTrait,
-    AstLocal* outerClassLocal
+    AstLocal* outerClassLocal,
+    const std::optional<Name>& memberName
 )
 {
     LUAU_ASSERT(FFlag::LuwuClasses);
@@ -3566,10 +3578,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     };
 
     // Not pushed as a local: this is what makes hoisted classes work.
-    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's local has its qualified name, `List.Node`
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's local has its qualified name, `List.Node`,
+    // which ends in the member name when the declaration gives one (`own const Argument = class InvalidArgument`)
     AstName localName = name->name;
     if (outerClassLocal)
-        localName = names.getOrAdd((std::string(outerClassLocal->name.value) + "." + name->name.value).c_str());
+    {
+        const Name& member = memberName ? *memberName : *name;
+        localName = names.getOrAdd((std::string(outerClassLocal->name.value) + "." + member.name.value).c_str());
+    }
 
     AstLocal* nameLocal =
         allocator.alloc<AstLocal>(localName, name->location, nullptr, functionStack.size() - 1, functionStack.back().loopDepth, nullptr, true);
@@ -4173,8 +4189,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             report(inheritPattern->location, "Remove 'traits': a class has no traits that need it, only a trait does");
 
         // Luwu Nested Declarations (rfcs/nested-declarations.md): `type X = T`, `class Node ... end` and `trait Shape ... end`
-        // declare a member type, class or trait
-        if (nestedClassDeclarationFollows())
+        // declare a member type, class or trait. `own const Argument = class InvalidArgument ... end` declares a class under
+        // another member name, given with the `=` after it.
+        auto parseNestedDeclaration = [&](const std::optional<Name>& renamedMember, std::optional<Location> equalsLocation)
         {
             AstName word(lexer.current().name);
             Location keywordLocation = lexer.current().location;
@@ -4199,6 +4216,15 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             nested.inheritPattern = inheritPattern;
             // a written placement replaces the default `own const`, so only a written `const` keeps the class const
             bool placementWritten = placementLocation || inheritPattern;
+            // `Argument = class ...` without a placement reads like a field in each object
+            if (renamedMember && !placementWritten)
+                report(
+                    renamedMember->location,
+                    "Write 'own const %s' here: without a placement, '%s = %s' reads like a field of each object",
+                    renamedMember->name.value,
+                    renamedMember->name.value,
+                    word.value
+                );
             nested.isConst = declaresType || !placementWritten || constLocation.has_value();
             nested.constLocation = declaresType ? std::nullopt : constLocation;
 
@@ -4238,27 +4264,30 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                         keywordLocation, "Exceeded allowed recursion depth; simplify your nested declarations to make the code compile"
                     );
 
-                AstStat* stat =
-                    parseClassStat(declarationStart, /* exported= */ false, keywordLocation, {nullptr, 0}, declared, word == "trait", nameLocal);
+                AstStat* stat = parseClassStat(
+                    declarationStart, /* exported= */ false, keywordLocation, {nullptr, 0}, declared, word == "trait", nameLocal, renamedMember
+                );
                 nestedDeclarationDepth--;
                 nested.classDecl = stat->as<AstStatClass>();
+                if (nested.classDecl)
+                    nested.classDecl->equalsLocation = equalsLocation;
 
                 // a duplicate name is reported and the class dropped (classesWithinModule)
                 if (!nested.classDecl)
-                    continue;
+                    return;
 
-                nameLocation = nested.classDecl->name->location;
-                // the interned name, which name sets compare by pointer
-                declaredName = names.getOrAdd(nested.classDecl->declaredName());
+                nameLocation = nested.classDecl->memberNameLocation.value_or(nested.classDecl->name->location);
+                // the interned member name, which name sets compare by pointer
+                declaredName = names.getOrAdd(nested.classDecl->memberName());
             }
 
             if (declaredName == nameError)
-                continue;
+                return;
 
             if (memberTypeNames.contains(declaredName))
             {
                 report(nameLocation, "Duplicate member type '%s' in %s '%s'", declaredName.value, kind, name->name.value);
-                continue;
+                return;
             }
             memberTypeNames.insert(declaredName);
 
@@ -4270,12 +4299,17 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
                 nested.placement == AstClassMemberPlacement::Shared && !nested.inheritPattern,
             };
             if (nested.classDecl && !claimMemberName(Name(declaredName, nameLocation), claim))
-                continue;
+                return;
 
             if (!qualifierLocation)
                 unqualifiedMemberLocations.push_back({nameLocation, declaresType ? "type" : word.value});
 
             nestedDeclarations.push_back(nested);
+        };
+
+        if (nestedClassDeclarationFollows())
+        {
+            parseNestedDeclaration(std::nullopt, std::nullopt);
             continue;
         }
 
@@ -4370,6 +4404,14 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
             // Luwu Traits (rfcs/classes/traits.md): `Animal.species = value` gives trait Animal's scoped field its value for
             // this class
             AstExpr* qualifiedTrait = parseMemberQualifier(*propName, "class field name");
+            // Luwu Nested Declarations (rfcs/nested-declarations.md): `own const Argument = class InvalidArgument ... end`
+            if (!qualifiedTrait && lexer.current().type == '=' && nestedClassKeywordFollowsEquals())
+            {
+                Location equalsLocation = lexer.current().location;
+                nextLexeme(); // `=`
+                parseNestedDeclaration(propName, equalsLocation);
+                continue;
+            }
             if (scopedInClass && !qualifiedTrait)
                 reportScopedInClass(*propName, /* isFunction= */ false);
 
@@ -5099,6 +5141,9 @@ LUAU_NOINLINE AstStat* Parser::parseClassStat(
     cls->extendsLocation = extendsLocation;
     cls->extendsBase = extendsBase;
     cls->nestedDeclarations = copy(nestedDeclarations);
+    cls->writtenName = name->name;
+    if (memberName && outerClassLocal)
+        cls->memberNameLocation = memberName->location;
     for (const AstClassNestedDeclaration& nested : cls->nestedDeclarations)
     {
         if (nested.classDecl)
