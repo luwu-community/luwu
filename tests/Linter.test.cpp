@@ -10,6 +10,7 @@
 #include "doctest.h"
 
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
@@ -4336,6 +4337,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsResultGlobalsInLuauFiles")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     fileResolver.source["game/a"] = R"(
@@ -4366,6 +4368,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsErrorGlobalsInLuauFiles")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     fileResolver.source["game/a"] = R"(
@@ -4396,6 +4399,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsPointAtUnreachableAndTodo")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     LintResult result = lint(R"(
@@ -4449,6 +4453,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsOnlyInLuwuModules")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     fileResolver.source["game/a"] = R"(
@@ -4468,6 +4473,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_unreachable_and_todo")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     const char* before = "local function check(ok: boolean)\n    if not ok then\n        ";
@@ -4484,6 +4490,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "TodoSilencesUnusedBindingsItCanSee")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     LintResult result = lint(R"(
@@ -4542,6 +4549,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "TodoListsEveryTodoWhenAskedFor")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     const char* source = R"(
@@ -4575,6 +4583,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_a_todo_stub")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     const char* before = "--!lint Todo\nlocal function report(xs: { number })\n    ";
@@ -5587,6 +5596,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "UncaughtErrors")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     LintResult result = lint(R"(

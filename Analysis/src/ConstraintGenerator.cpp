@@ -6368,7 +6368,7 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTry* tryExpr)
     const AstName result{"Result"};
     if (!globalScope->lookupType(result.value))
     {
-        const char* message = "'try' gives a Result, which needs the LuwuNonePrimitive, LuwuDeclareStatements and "
+        const char* message = "'try' gives a Result, which needs the LuwuNonePrimitive, LuwuDeclareStatements, DebugLuwuNestedDeclarations and "
                               "LuwuGenericNominals flags";
         reportError(tryExpr->tryLocation, GenericError{message});
         return Inference{builtinTypes->errorType};

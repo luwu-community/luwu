@@ -43,7 +43,7 @@ do
     assert(string.find(tostring(indexed.error), "attempt to index nil", 1, true))
 
     const fromc = try string.rep()
-    assert(class.isinstance(fromc.error, Error.UnexpectedType) and fromc.line == 45)
+    assert(class.isinstance(fromc.error, Error.InvalidType) and fromc.line == 45)
     assert(tostring(fromc.error) == "missing argument #1 to 'rep' (string expected)")
 end
 
