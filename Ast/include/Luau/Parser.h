@@ -363,7 +363,8 @@ private:
         const AstArray<AstAttr*>& classAttributes = {nullptr, 0},
         bool declared = false,
         bool isTrait = false,
-        AstLocal* outerClassLocal = nullptr
+        AstLocal* outerClassLocal = nullptr,
+        const std::optional<Name>& memberName = std::nullopt
     );
 
     // Luwu Traits (rfcs/classes/traits.md): the entries of an `implements` or `needs` list, after the keyword.
@@ -376,6 +377,7 @@ private:
     // Luwu Nested Declarations (rfcs/nested-declarations.md): whether a `type`, `class` or `trait` declaration starts here in a
     // class or trait body
     bool nestedClassDeclarationFollows();
+    bool nestedClassKeywordFollowsEquals();
 
     // Luwu Traits (rfcs/classes/traits.md): reports a member's modifiers written out of order or twice
     void reportClassModifierOrder(const std::vector<WrittenClassModifier>& written);

@@ -5016,6 +5016,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         {FFlag::DebugLuwuTryExpressions, true},
         {FFlag::LuwuTraits, true},
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     Luau::NullFileResolver fileResolver;
@@ -5026,8 +5027,16 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
     const Luau::TableType* library = Luau::get<Luau::TableType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "collections")));
     REQUIRE(library);
     const auto& bundleTypes = frontend.globals.globalScope->importedTypeBindings["bundle"];
-    const Luau::TableType* errors = Luau::get<Luau::TableType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "Error")));
+    // `Error` is a trait whose `own const` members are its variants and `Context`
+    const Luau::ExternType* errors = Luau::get<Luau::ExternType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "Error")));
     REQUIRE(errors);
+    auto declaredErrorMember = [&](const std::string& name) -> std::optional<Luau::TypeId>
+    {
+        auto member = errors->props().find(name);
+        if (member == errors->props().end() || !member->second.readTy)
+            return std::nullopt;
+        return member->second.readTy;
+    };
 
     StateRef state(luaL_newstate(), lua_close);
     luaL_openlibs(state.get());
@@ -5054,10 +5063,11 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
             continue;
         }
 
-        // Luwu class reflection (rfcs/classes): `class.Member` is the `class` module's export
-        if (kind == LUWU_BUILTIN_CLASSMEMBER)
+        // Luwu class reflection (rfcs/classes): `class.Member` and `class.Path` are the `class` module's exports
+        if (kind == LUWU_BUILTIN_CLASSMEMBER || kind == LUWU_BUILTIN_CLASSPATH)
         {
-            std::optional<Luau::TypeFun> declaredType = frontend.globals.globalScope->lookupImportedType("class", "Member");
+            const char* exported = kind == LUWU_BUILTIN_CLASSMEMBER ? "Member" : "Path";
+            std::optional<Luau::TypeFun> declaredType = frontend.globals.globalScope->lookupImportedType("class", exported);
             REQUIRE(declaredType);
             CHECK_EQ(declaredObjectMembers(declaredType->type), vmClassMembers(classdef));
             continue;
@@ -5070,7 +5080,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         if (isGlobal)
             declared = Luau::getGlobalBinding(frontend.globals, name.c_str());
         else if (inError)
-            declared = declaredClassValue(errors, name.substr(strlen("Error.")));
+            declared = declaredErrorMember(name);
         else
             declared = declaredClassValue(library, name);
         REQUIRE(declared);
@@ -5101,6 +5111,7 @@ TEST_CASE("TryExpressions")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         // an `Error.Context`'s argument can be a `.(name, position)` bundle
         {FFlag::DebugLuwuBundles, true},
     };
@@ -5128,6 +5139,7 @@ TEST_CASE("OptionAndResult")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     runConformance("option_result.luwu");
@@ -5587,6 +5599,7 @@ TEST_CASE("OptionAndResultCApi")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
