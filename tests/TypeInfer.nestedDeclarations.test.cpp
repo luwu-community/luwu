@@ -8,6 +8,7 @@
 #include "Typewriter.h"
 
 #include "Luau/Error.h"
+#include "Luau/TypeUtils.h"
 #include "ScopedFlags.h"
 #include "doctest.h"
 
@@ -303,9 +304,42 @@ print(value, cache, fromObject)
     // private means private: neither the nested class nor the outer one reads the other's private fields
     LUAU_REQUIRE_ERROR_COUNT(4, result);
     CHECK_EQ(toString(result.errors[0]), "Field 'count' of class 'List' is private; accessing it here will raise a runtime error");
-    CHECK_EQ(toString(result.errors[1]), "Field 'size' of class 'List.Cache' is private; accessing it here will raise a runtime error");
+    CHECK_EQ(toString(result.errors[1]), "Field 'size' of class 'Cache' is private; accessing it here will raise a runtime error");
     CHECK_EQ(toString(result.errors[2]), "Class 'Cache' of class 'List' is private; using it here will raise a runtime error");
     CHECK_EQ(result.errors[3].location.begin.line, 29);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's type prints its name without the path, and the
+// path is kept for code written for it
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_print_their_name_without_the_path")
+{
+    CheckResult result = check(R"(
+class List
+    class Node(public value: number)
+    end
+end
+
+local node = List.Node(5)
+local s: string = node
+local k: string = List.Node
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    for (const TypeError& error : result.errors)
+    {
+        CHECK(get<TypeMismatch>(error));
+        const std::string message = toString(error);
+        CHECK(message.find("Node") != std::string::npos);
+        CHECK(message.find("List.Node") == std::string::npos);
+    }
+
+    TypeId nodeType = requireType("node");
+    const ExternType* node = get<ExternType>(follow(nodeType));
+    REQUIRE(node);
+    CHECK_EQ(node->name, "Node");
+    CHECK_EQ(node->outerPath, "List");
+    CHECK_EQ(nominalPath(*node), "List.Node");
+    CHECK(luwuNominalCheckSuggestion(*node, /* isTrait= */ false).find("class.isinstance(value, List.Node)") != std::string::npos);
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class with a written placement and no `const` can be

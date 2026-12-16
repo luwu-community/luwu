@@ -716,6 +716,9 @@ struct ExternType
     // Luwu Nested Declarations (rfcs/nested-declarations.md): the declarations of the classes and traits nested in this
     // class or trait. Code in them isn't the class's code (isInsideClassDeclaration).
     std::vector<Location> nestedDefinitionLocations;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the path of the class or trait a nested class or trait is
+    // declared in (`List` for `List.Node`), empty at the top level. `name` is the declared name alone (`Node`).
+    Name outerPath;
 
     /*
         If this ExternType is a class, contains the location of the class's `__init` method

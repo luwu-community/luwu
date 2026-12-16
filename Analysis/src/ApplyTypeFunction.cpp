@@ -171,6 +171,7 @@ TypeId instantiateGenericNominal(
     instantiation.relation = templateEtv->relation;
     instantiation.initLocation = templateEtv->initLocation;
     instantiation.nestedDefinitionLocations = templateEtv->nestedDefinitionLocations;
+    instantiation.outerPath = templateEtv->outerPath;
     instantiation.implementedTraits = templateEtv->implementedTraits;
     instantiation.traitInfo = templateEtv->traitInfo;
     instantiation.traitIntersection = templateEtv->traitIntersection;
