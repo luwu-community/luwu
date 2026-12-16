@@ -220,6 +220,11 @@ static void persistCheckedTypes(ModulePtr checkedModule, GlobalTypes& globals, S
         generateDocumentationSymbols(globalTy.type, documentationSymbol);
         targetScope->exportedTypeBindings[name] = globalTy;
 
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a declared class's nested class `Error.NotFound` is found
+        // as the member type `NotFound` of `Error`
+        if (size_t dot = name.rfind('.'); dot != std::string::npos)
+            targetScope->importedTypeBindings[name.substr(0, dot)][name.substr(dot + 1)] = globalTy;
+
         typesToPersist.push_back(globalTy.type);
     }
 

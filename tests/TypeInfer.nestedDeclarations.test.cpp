@@ -14,6 +14,7 @@
 
 using namespace Luau;
 
+LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuGenericNominals)
@@ -508,6 +509,35 @@ print(parent, children)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a declared trait in a definition file holds nested classes, which
+// are its members and member types
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "declared_traits_hold_nested_classes")
+{
+    ScopedFastFlag declareStatements{FFlag::LuwuDeclareStatements, true};
+
+    LoadDefinitionFileResult loaded = loadDefinition(R"(
+declare trait Failure
+    class Context<T = unknown>
+        public const value: T?
+    end
+    class NotFound<T = unknown>(public const context = Failure.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+    end
+end
+    )");
+    REQUIRE(loaded.success);
+
+    CheckResult result = check(R"(
+local missing: Failure.NotFound<number> = Failure.NotFound(Failure.Context { value = 5 }, "gone")
+local value: number? = missing.context and missing.context.value
+local s: string = missing
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
 }
 
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_nested_declarations")
