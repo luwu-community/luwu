@@ -181,7 +181,7 @@ do
     local e = caught(function()
         string.rep()
     end)
-    assert(class.isinstance(e, Error.UnexpectedType) and e.expected == "string" and e.context.value == none)
+    assert(class.isinstance(e, Error.InvalidType) and e.expected == "string" and e.context.value == none)
     assert(class.isinstance(e.context, Error.Context))
     assert(e.context.argument == 1 and e.context.functionname == "rep")
     assert(tostring(e) == "missing argument #1 to 'rep' (string expected)")
@@ -212,7 +212,7 @@ do
     e = caught(function()
         local _ = string.format("%d", "x")
     end)
-    assert(class.isinstance(e, Error.UnexpectedType) and e.expected == "number" and e.context.value == "x")
+    assert(class.isinstance(e, Error.InvalidType) and e.expected == "number" and e.context.value == "x")
     assert(e.context.argument == 2)
 end
 
@@ -335,7 +335,7 @@ do
     assert(tostring(Error.Infinite(context("f", bundle.pack("x", 2), math.huge))) == "f: expected 'x' (argument #2) to be finite, but got an infinite number: inf")
     assert(tostring(Error.NaN(context("f", "x", 0 / 0))) == "f: expected 'x' to be a number, but got NaN")
     assert(tostring(Error.UnexpectedFloat(context(nil, "n", 1.5))) == "expected 'n' to be a whole number, but got a non-whole number: 1.5")
-    assert(tostring(Error.UnexpectedType(context("f", "name", 5), "string")) == "f: expected 'name' to be a string, but got a number")
+    assert(tostring(Error.InvalidType(context("f", "name", 5), "string")) == "f: expected 'name' to be a string, but got a number")
     assert(tostring(Error.OutOfRange(context(nil, "index", 10), 1, 3)) == "expected 'index' to be between 1 and 3, but got 10")
     assert(tostring(Error.OutOfRange(context(nil, nil, 0), 1)) == "expected the value to be at least 1, but got 0")
 
@@ -394,7 +394,7 @@ do
     assert(tostring(Error.Runtime()) == "runtime error")
     assert(tostring(Error.InvalidOperation()) == "invalid operation")
     assert(tostring(Error.MissingMember()) == "missing member")
-    assert(tostring(Error.UnexpectedType()) == "unexpected type")
+    assert(tostring(Error.InvalidType()) == "invalid type")
     assert(tostring(Error.CannotBeParsed()) == "couldn't parse")
     assert(tostring(Error.NaN()) == "expected the value to be a number, but got NaN")
     assert(tostring(Error.OutOfRange()) == "expected the value to be in range")

@@ -536,10 +536,12 @@ private:
     void resolveMemberType(AstStatTypeAlias* member);
     // the classes and traits declared in a class's body. Each is a const member that `staticProps`, the objects of
     // `classInstanceTy` and a trait's TraitInfo get by its placement (`own` when none is written).
+    std::optional<TypeId> nestedClassValue(const ScopePtr& scope, AstStatClass* inner, bool declared);
     void prototypeNestedClasses(
         const ScopePtr& scope,
         const ScopePtr& defnScope,
         AstStatClass* classDecl,
+        bool declared,
         DenseHashMap<Name, Location>& typeNameLocations,
         TableType::Props& staticProps,
         TypeId classInstanceTy,
