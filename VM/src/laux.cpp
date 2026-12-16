@@ -43,7 +43,7 @@ l_noret luaL_argerrorL(lua_State* L, int narg, const char* extramsg)
 
 l_noret luaL_typeerrorL(lua_State* L, int narg, const char* tname)
 {
-    luaG_unexpectedtypeerror(L, narg, currfuncname(L), tname);
+    luaG_invalidtypeerror(L, narg, currfuncname(L), tname);
 }
 
 static l_noret tag_error(lua_State* L, int narg, int tag)

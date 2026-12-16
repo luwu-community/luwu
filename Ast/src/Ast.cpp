@@ -1327,6 +1327,11 @@ void AstStatClass::visit(AstVisitor* visitor)
 
 const char* AstStatClass::declaredName() const
 {
+    return writtenName.value ? writtenName.value : memberName();
+}
+
+const char* AstStatClass::memberName() const
+{
     // only a nested class's name has a `.`, which no identifier can
     const char* dot = strrchr(name->name.value, '.');
     return dot ? dot + 1 : name->name.value;
