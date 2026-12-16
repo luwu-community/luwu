@@ -36,6 +36,7 @@ LUAU_FASTFLAG(DebugLuwuUserDefinedRefinements)
 LUAU_FASTFLAG(LuauCstAttr)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuBundles)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 
@@ -8799,6 +8800,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_hold_every_variant_of_a_builtin_
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
     };
@@ -8832,6 +8834,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_an_option")
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
     };
@@ -8859,6 +8862,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "option_and_result_types")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
     };
@@ -8897,6 +8901,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "unreachable_and_todo_return_never")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         // `Error.Context { value = ... }` leaves its optional fields out
@@ -8933,6 +8938,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_variants_are_generic_over_their_values
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         // `Error.Context { value = ... }` leaves its optional fields out
@@ -8973,6 +8979,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_expression_is_a_result")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -9000,6 +9007,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typeof_of_options_and_results")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
     };
@@ -9025,6 +9033,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_needs_the_result_types")
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuNonePrimitive, false},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -9043,6 +9052,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_try_expressions")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
     const char* before = "local function read(path: string): string\n    return path\nend\n";
     const char* after = "\nlocal unrelated = 1\nprint(unrelated + 1)\n";
@@ -9062,6 +9072,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "error_calls_are_checked_against_the_annotate
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuHelpfulSubtypingErrors, true},
     };
 
@@ -9120,6 +9131,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_types_its_error_from_the_callees_hint")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -9180,6 +9192,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "try_types_a_callable_objects_error_from_its_
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -9207,6 +9220,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "closed_error_hints_have_no_unknown_part")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -9255,6 +9269,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "raises_gives_a_functions_error_hints")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -9346,6 +9361,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "type_aliases_with_error_hints_are_return_typ
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     CheckResult result = check(R"(
@@ -9421,6 +9437,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "a_generic_error_hint_is_inferred_from_the_ar
 {
     ScopedFastFlag sffs[] = {
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuauHigherOrderGenericInference, true},
     };
 
@@ -9469,6 +9486,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_error_hints")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
     const char* before = "type NotFound = { kind: \"NotFound\" }\n";
     const char* after = "\nlocal unrelated = 1\nprint(unrelated + 1)\n";
@@ -9493,6 +9511,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "result_mismatch_says_to_wrap_the_value")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::LuwuHelpfulSubtypingErrors, true},
@@ -9536,6 +9555,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "err_has_optional_position_fields")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
     };
@@ -9565,6 +9585,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "indexing_none_by_an_unknown_key_is_an_error"
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
     };
@@ -10490,6 +10511,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "collections_type_is_typed_from_the_elements"
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuSymbols, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
@@ -10534,6 +10556,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_symbols")
         {FFlag::DebugLuwuSymbols, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
     };

@@ -1624,6 +1624,15 @@ struct Printer
                     writer.keyword("const");
                 }
 
+                // `own const Argument = class InvalidArgument`
+                if (nested.classDecl && nested.classDecl->memberNameLocation && nested.classDecl->equalsLocation)
+                {
+                    writer.advance(nested.classDecl->memberNameLocation->begin);
+                    writer.identifier(nested.classDecl->memberName());
+                    writer.advance(nested.classDecl->equalsLocation->begin);
+                    writer.symbol("=");
+                }
+
                 if (nested.typeAlias)
                     visualize(*nested.typeAlias);
                 else

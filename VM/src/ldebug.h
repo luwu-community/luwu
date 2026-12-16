@@ -52,7 +52,7 @@ LUAI_FUNC l_noret luaG_invalidkeyerror(lua_State* L, const TValue* indexed, cons
 LUAI_FUNC l_noret luaG_stackoverflowerror(lua_State* L, bool cstack);
 LUAI_FUNC l_noret luaG_notyieldableerror(lua_State* L);
 LUAI_FUNC l_noret luaG_argumenterror(lua_State* L, int narg, const char* fname, const char* extramsg);
-LUAI_FUNC l_noret luaG_unexpectedtypeerror(lua_State* L, int narg, const char* fname, const char* tname);
+LUAI_FUNC l_noret luaG_invalidtypeerror(lua_State* L, int narg, const char* fname, const char* tname);
 LUAI_FUNC l_noret luaG_assertionerror(lua_State* L, const TValue* message);
 LUAI_FUNC l_noret luaG_privateconstructorerror(lua_State* L, const TString* className);
 // Luwu Traits (rfcs/classes/traits.md): a class method (`function f(Self)`) called with something other than its class as `Self`

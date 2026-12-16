@@ -11344,6 +11344,50 @@ end
     CHECK(visitor->isTrait);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `own const Argument = class InvalidArgument` declares a nested class
+// under another member name
+TEST_CASE_FIXTURE(Fixture, "nested_class_declarations_take_another_member_name")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    AstStatBlock* block = parse(R"(
+trait Error
+    public own const Argument = class InvalidArgument<T>(public value: T)
+    end
+    public own const Group = trait Grouped
+    end
+end
+)");
+    REQUIRE(block);
+    REQUIRE_EQ(block->body.size, 1);
+
+    AstStatClass* error = block->body.data[0]->as<AstStatClass>();
+    REQUIRE(error);
+    REQUIRE_EQ(error->nestedDeclarations.size, 2);
+
+    AstStatClass* argument = error->nestedDeclarations.data[0].classDecl;
+    REQUIRE(argument);
+    CHECK_EQ(std::string(argument->name->name.value), "Error.Argument");
+    CHECK_EQ(std::string(argument->declaredName()), "InvalidArgument");
+    CHECK_EQ(std::string(argument->memberName()), "Argument");
+    CHECK(argument->equalsLocation);
+    CHECK_EQ(argument->generics.size, 1);
+
+    AstStatClass* group = error->nestedDeclarations.data[1].classDecl;
+    REQUIRE(group);
+    CHECK(group->isTrait);
+    CHECK_EQ(std::string(group->memberName()), "Group");
+
+    // without a placement, `Argument = class` would read like a field of each object
+    ParseResult unplaced = tryParse("trait Error\n    Argument = class InvalidArgument\n    end\nend");
+    REQUIRE_EQ(unplaced.errors.size(), 1);
+    CHECK_EQ(unplaced.errors[0].getLocation().begin.line, 1);
+
+    // fields named `as` and `dog` stay fields
+    ParseResult fields = tryParse("class Cat\n    class Inner\n        as\n        dog\n    end\nend");
+    CHECK(fields.errors.empty());
+}
+
 TEST_CASE_FIXTURE(Fixture, "nested_class_declarations_take_placements")
 {
     ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
