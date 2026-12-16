@@ -229,13 +229,13 @@ static l_noret raiseoutofrange(
     raisevariant(L, LUWU_BUILTIN_ERR_OUTOFRANGE, functionname, argument, &given, label, own, 2);
 }
 
-// Raises `Error.UnexpectedType`: `argument` is `value`, which isn't `expected`, a type's name ("string", "'Point'
+// Raises `Error.InvalidType`: `argument` is `value`, which isn't `expected`, a type's name ("string", "'Point'
 // object"). A container is named with what it holds.
-static l_noret raiseunexpectedtype(lua_State* L, const char* functionname, const char* argument, const TValue* value, const char* expected)
+static l_noret raiseinvalidtype(lua_State* L, const char* functionname, const char* argument, const TValue* value, const char* expected)
 {
     TValue own[1];
     setsvalue(L, &own[0], luaS_new(L, expected));
-    raisevariant(L, LUWU_BUILTIN_ERR_UNEXPECTEDTYPE, functionname, argument, value, NULL, own, 1);
+    raisevariant(L, LUWU_BUILTIN_ERR_INVALIDTYPE, functionname, argument, value, NULL, own, 1);
 }
 
 // Raises `Error.InvalidArgument`: `argument` isn't `expected` ("not nil"), for `reason` when there's one ("a nil key")
@@ -594,7 +594,7 @@ static void checkelementnamed(lua_State* L, const LuauStorage* storage, const TV
     luaL_buffinit(L, &b);
     addelementtype(&b, storage, false);
     luaL_pushresult(&b);
-    raiseunexpectedtype(L, functionname, argument, &given, lua_tostring(L, -1));
+    raiseinvalidtype(L, functionname, argument, &given, lua_tostring(L, -1));
 }
 
 // Checks `value` can go in `container`, whose block is `storage`
@@ -1247,7 +1247,7 @@ static void omsetbundle(lua_State* L, LuauObject* map, const TValue* entry, cons
     char argument[32];
     snprintf(argument, sizeof(argument), "%s %d", describe, n);
     if (!ttisobject(entry) || objectvalue(entry)->lclass != bundleclass(L, 2))
-        raiseunexpectedtype(L, "OrderedMap", argument, entry, "bundle of 2 values");
+        raiseinvalidtype(L, "OrderedMap", argument, entry, "bundle of 2 values");
 
     const TValue* fields = luaR_members(objectvalue(entry));
     if (const char* problem = omkeyproblem(&fields[0]))
@@ -1870,7 +1870,7 @@ static NewEntries listentries(lua_State* L, LuauObject* container, const char* m
     {
         char functionname[96];
         runningfunction(L, functionname, sizeof(functionname));
-        raiseunexpectedtype(L, functionname, "items", items, "list or container");
+        raiseinvalidtype(L, functionname, "items", items, "list or container");
     }
     return {idx, ENTRIES_LIST, lua_objlen(L, idx)};
 }
@@ -1885,7 +1885,7 @@ static NewEntries sameclassentries(lua_State* L, LuauObject* container, int idx)
     {
         char functionname[96];
         runningfunction(L, functionname, sizeof(functionname));
-        raiseunexpectedtype(L, functionname, "items", value, getstr(container->lclass->name));
+        raiseinvalidtype(L, functionname, "items", value, getstr(container->lclass->name));
     }
     return listentries(L, container, runningname(L), idx);
 }
@@ -2216,7 +2216,7 @@ static l_noret needselementtype(
     snprintf(expected, sizeof(expected), "%s of %s", getstr(container->lclass->name), wanted);
     TValue self;
     setobjectvalue(L, &self, container);
-    raiseunexpectedtype(L, functionname, "self", &self, expected);
+    raiseinvalidtype(L, functionname, "self", &self, expected);
 }
 
 // Raises unless `position`, the argument `argument`, is a whole number from 1 to `count`
@@ -2511,7 +2511,7 @@ static GivenType checkgiventype(lua_State* L, int idx, LuauClass* containerclass
 
     char functionname[96];
     snprintf(functionname, sizeof(functionname), "%s.%s", getstr(containerclass->name), method);
-    raiseunexpectedtype(L, functionname, "type", value, "type from 'types', an integer mode, a class or a trait");
+    raiseinvalidtype(L, functionname, "type", value, "type from 'types', an integer mode, a class or a trait");
 }
 
 // The block of an empty container with the element type `type` and room for `size` entries
@@ -2630,7 +2630,7 @@ static int containersub(lua_State* L, LuauObject* container)
     {
         char functionname[96];
         runningfunction(L, functionname, sizeof(functionname));
-        raiseunexpectedtype(L, functionname, "first", L->base + 1, "number");
+        raiseinvalidtype(L, functionname, "first", L->base + 1, "number");
     }
 
     LuauStorage* storage = luaR_storage(container);
@@ -2861,7 +2861,7 @@ static int containerabsorb(lua_State* L, LuauObject* container)
         runningfunction(L, functionname, sizeof(functionname));
         char expected[64];
         snprintf(expected, sizeof(expected), "table or %s", getstr(container->lclass->name));
-        raiseunexpectedtype(L, functionname, "items", items, expected);
+        raiseinvalidtype(L, functionname, "items", items, expected);
     }
     if (sameclass && objectvalue(items) == container)
     {

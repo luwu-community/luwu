@@ -1367,10 +1367,31 @@ std::vector<GenericTypePackDefinition> ClassDeclRecord::ownTypePackParams() cons
     return std::vector<GenericTypePackDefinition>(typePackParams.begin() + outerTypePackParamCount, typePackParams.end());
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): the value of a nested class prototypeClass has prototyped. A
+// declared class has no binding, so its value is the one its object type relates to.
+std::optional<TypeId> ConstraintGenerator::nestedClassValue(const ScopePtr& scope, AstStatClass* inner, bool declared)
+{
+    if (!declared)
+    {
+        auto binding = scope->bindings.find(inner->name->name);
+        if (binding == scope->bindings.end())
+            return std::nullopt;
+        return binding->second.typeId;
+    }
+
+    std::optional<TypeFun> fun = scope->lookupType(inner->name->name.value);
+    const ExternType* object = fun ? get<ExternType>(follow(fun->type)) : nullptr;
+    const Klass* klass = object && object->relation ? get_if<Klass>(&*object->relation) : nullptr;
+    if (!klass)
+        return std::nullopt;
+    return klass->ty;
+}
+
 void ConstraintGenerator::prototypeNestedClasses(
     const ScopePtr& scope,
     const ScopePtr& defnScope,
     AstStatClass* classDecl,
+    bool declared,
     DenseHashMap<Name, Location>& typeNameLocations,
     TableType::Props& staticProps,
     TypeId classInstanceTy,
@@ -1399,21 +1420,22 @@ void ConstraintGenerator::prototypeNestedClasses(
         // The nested class's scope is the block's, so it doesn't see this class's `Self` or member types, and it gets
         // this class's generics from `typeParams`. The type checker finds a scope by where it's written, though, so it's
         // found through this class's scope too.
-        prototypeClass(scope, inner, typeNameLocations, /* declared= */ false, typeParams, typePackParams);
+        // A declared class's nested classes are declared too
+        prototypeClass(scope, inner, typeNameLocations, declared, typeParams, typePackParams);
         if (ScopePtr* innerScope = astClassDefiningScopes.find(inner); innerScope && defnScope != scope)
             defnScope->children.emplace_back(innerScope->get());
 
-        auto binding = scope->bindings.find(inner->name->name);
-        if (binding == scope->bindings.end())
+        std::optional<TypeId> classValue = nestedClassValue(scope, inner, declared);
+        if (!classValue)
             continue;
 
-        Property prop = nested.isConst ? Property::readonly(binding->second.typeId) : Property::rw(binding->second.typeId);
+        Property prop = nested.isConst ? Property::readonly(*classValue) : Property::rw(*classValue);
         prop.location = inner->name->location;
         prop.isPrivate = nested.visibility == AstClassMemberVisibility::Private;
         prop.isConst = nested.isConst;
 
         // placed like a const field with a value (prototypeClass)
-        const char* name = inner->declaredName();
+        const char* name = inner->memberName();
         uint8_t bits = classPlacementBits(nested);
         if (onDeclaringValue(classDecl, bits))
             staticProps[name] = prop;
@@ -1477,10 +1499,19 @@ void ConstraintGenerator::prototypeMemberTypes(const ScopePtr& scope, AstArray<A
     DenseHashMap<AstName, AstStatClass*> classesByName{AstName()};
     std::vector<AstStatTypeAlias*> dotted;
 
+    // Luwu Declare Statements (rfcs/declare-statements.md): a declared class's nested classes are member types too
+    auto declaredShape = [](AstStat* stat) -> AstStatClass*
+    {
+        AstStatDeclareClass* declared = stat->as<AstStatDeclareClass>();
+        return declared ? declared->shape : nullptr;
+    };
+
     for (AstStat* stat : statements)
     {
         if (AstStatClass* classDecl = stat->as<AstStatClass>())
             classesByName[classDecl->name->name] = classDecl;
+        else if (AstStatClass* shape = declaredShape(stat))
+            classesByName[shape->name->name] = shape;
     }
 
     for (AstStat* stat : statements)
@@ -1488,6 +1519,13 @@ void ConstraintGenerator::prototypeMemberTypes(const ScopePtr& scope, AstArray<A
         if (AstStatClass* classDecl = stat->as<AstStatClass>())
         {
             prototypeClassMemberTypes(scope, classDecl, classDecl->exported, classesByName, parents);
+            continue;
+        }
+
+        // a declaration is global, and so are its member types
+        if (AstStatClass* shape = declaredShape(stat))
+        {
+            prototypeClassMemberTypes(scope, shape, /* exported= */ true, classesByName, parents);
             continue;
         }
 
@@ -1577,7 +1615,7 @@ void ConstraintGenerator::prototypeClassMemberTypes(
                 continue;
 
             const ScopePtr& bindingScope = isPrivate ? *defnScope : scope;
-            bindingScope->importedTypeBindings[className][inner->declaredName()] = *innerFun;
+            bindingScope->importedTypeBindings[className][inner->memberName()] = *innerFun;
 
             // in the body, `Self.Node` takes only the nested class's generics: this class's are in scope already
             std::unique_ptr<ClassDeclRecord>* innerRecord = classDeclRecords.find(inner->name);
@@ -1587,7 +1625,7 @@ void ConstraintGenerator::prototypeClassMemberTypes(
                 selfFun.typeParams = (*innerRecord)->ownTypeParams();
                 selfFun.typePackParams = (*innerRecord)->ownTypePackParams();
             }
-            (*defnScope)->importedTypeBindings["Self"][inner->declaredName()] = selfFun;
+            (*defnScope)->importedTypeBindings["Self"][inner->memberName()] = selfFun;
 
             bool innerExported = exported && !isPrivate;
             if (innerExported)
@@ -1638,7 +1676,7 @@ void ConstraintGenerator::prototypeClassMemberTypes(
             if (AstStatClass* inner = nested.classDecl)
             {
                 fun = scope->lookupType(inner->name->name.value);
-                name = inner->declaredName();
+                name = inner->memberName();
             }
             else if (const MemberTypeDeclaration* member = memberTypeDeclarations.find(nested.typeAlias))
             {
@@ -1783,6 +1821,10 @@ void ConstraintGenerator::prototypeClass(
     LUAU_ASSERT(FFlag::LuwuClasses);
 
     Name declName = classDecl->name->name.value;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's type prints the class's name alone (`Node`),
+    // and its path (`List.Node`) is how code reaches it
+    Name typeName = classDecl->declaredName();
+    Name path = classDecl->outerClass ? declName : Name{};
 
     if (Location* loc = typeNameLocations.find(declName))
     {
@@ -2083,7 +2125,7 @@ void ConstraintGenerator::prototypeClass(
 
     TypeId classInstanceTy = arena->addType(
         ExternType{
-            declName,
+            typeName,
             std::move(props),
             builtinTypes->objectType,
             instanceMetatable,
@@ -2227,8 +2269,7 @@ void ConstraintGenerator::prototypeClass(
         instantiateWithOwnGenerics(*getMutable<ExternType>(classInstanceTy), classTypeParams, classTypePackParams);
     }
 
-    if (!declared)
-        prototypeNestedClasses(scope, defnScope, classDecl, typeNameLocations, staticProps, classInstanceTy, classTypeParams, classTypePackParams);
+    prototypeNestedClasses(scope, defnScope, classDecl, declared, typeNameLocations, staticProps, classInstanceTy, classTypeParams, classTypePackParams);
 
     // Luwu Traits (rfcs/classes/traits.md): `Self` in a class is the class's own object type (`Box<T>` in `class Box<T>`).
     // In a trait it is whichever class implements it. The trait itself stands in for that class here, which is what a
@@ -2306,7 +2347,9 @@ void ConstraintGenerator::prototypeClass(
     // Luwu Traits (rfcs/classes/traits.md): a trait's value is a `trait`, not a `class`
     TypeId valueRoot = classDecl->isTrait ? builtinTypes->traitType : builtinTypes->classType;
     TypeId externTy =
-        arena->addType(ExternType{declName, staticProps, valueRoot, metatableTy, Tags{}, nullptr, module->name, classDecl->location});
+        arena->addType(ExternType{typeName, staticProps, valueRoot, metatableTy, Tags{}, nullptr, module->name, classDecl->location});
+    getMutable<ExternType>(externTy)->path = path;
+    getMutable<ExternType>(classInstanceTy)->path = path;
 
     // Setup a bidirectional relationship between classes and objects
     getMutable<ExternType>(externTy)->relation.emplace(Obj{classInstanceTy});
@@ -2364,7 +2407,7 @@ void ConstraintGenerator::prototypeClass(
 
         TypeId implementorTy = arena->addType(
             ExternType{
-                "class<" + declName + ">",
+                "class<" + typeName + ">",
                 std::move(implementorProps),
                 builtinTypes->classType,
                 implementorMetatable,
@@ -2381,7 +2424,7 @@ void ConstraintGenerator::prototypeClass(
         if (!traitInfo.forTraitsProps.empty())
         {
             TypeId implementorTrait = arena->addType(
-                ExternType{"trait<" + declName + ">", traitInfo.forTraitsProps, builtinTypes->traitType, std::nullopt, Tags{}, nullptr, module->name, classDecl->location}
+                ExternType{"trait<" + typeName + ">", traitInfo.forTraitsProps, builtinTypes->traitType, std::nullopt, Tags{}, nullptr, module->name, classDecl->location}
             );
             getMutable<ExternType>(classInstanceTy)->traitInfo->implementorTrait = implementorTrait;
         }
@@ -2641,7 +2684,7 @@ void ConstraintGenerator::checkQualifiedField(const ScopePtr& scope, AstStatClas
             traitName,
             name,
             requirement,
-            cls->name->name.value,
+            cls->declaredName(),
             traitName,
             modifier ? modifier : "",
             modifier ? " " : "",
@@ -6327,7 +6370,7 @@ Inference ConstraintGenerator::check(const ScopePtr& scope, AstExprTry* tryExpr)
     const AstName result{"Result"};
     if (!globalScope->lookupType(result.value))
     {
-        const char* message = "'try' gives a Result, which needs the LuwuNonePrimitive, LuwuDeclareStatements and "
+        const char* message = "'try' gives a Result, which needs the LuwuNonePrimitive, LuwuDeclareStatements, DebugLuwuNestedDeclarations and "
                               "LuwuGenericNominals flags";
         reportError(tryExpr->tryLocation, GenericError{message});
         return Inference{builtinTypes->errorType};

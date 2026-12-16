@@ -170,12 +170,12 @@ do
     end, "VecDeque:pushback: expected 'value' to be a bundle of 2 values, but got a 'Some' object")
 end
 
--- a container method that only takes some element types raises `Error.UnexpectedType` about `self`
+-- a container method that only takes some element types raises `Error.InvalidType` about `self`
 do
     const tables = collections.Vec({})
     const result = try tables:concat()
     const e = result.error
-    assert(class.isinstance(e, Error.UnexpectedType) and e.expected == "Vec of strings, numbers or integers")
+    assert(class.isinstance(e, Error.InvalidType) and e.expected == "Vec of strings, numbers or integers")
     assert(e.context.functionname == "Vec:concat" and e.context.argument == "self" and e.context.value == tables)
     assert(tostring(e) == "Vec:concat: expected 'self' to be a Vec of strings, numbers or integers, but got a Vec of tables")
 end
@@ -188,7 +188,7 @@ do
     assert(range.context.functionname == "Vec:at" and range.context.argument == "position")
 
     const mistyped = (try numbers:push("x")).error
-    assert(class.isinstance(mistyped, Error.UnexpectedType) and mistyped.expected == "number")
+    assert(class.isinstance(mistyped, Error.InvalidType) and mistyped.expected == "number")
 
     const map = collections.OrderedMap()
     const missing = (try map:move("k", 1)).error

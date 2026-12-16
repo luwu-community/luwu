@@ -14,6 +14,7 @@ LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
@@ -25,12 +26,13 @@ namespace
 // The flags the `integer` library needs, in Analysis as in the VM
 struct IntegersFixture : BuiltinsFixture
 {
-    ScopedFastFlag sffs[7] = {
+    ScopedFastFlag sffs[8] = {
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuauIntegerType2, true},
         {FFlag::DebugLuwuIntegers, true},
     };
