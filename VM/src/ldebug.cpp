@@ -1032,12 +1032,12 @@ l_noret luaG_argumenterror(lua_State* L, int narg, const char* fname, const char
     luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDARGUMENT, 0, LUWU_ERRORAT_CALLER, fields, LUWU_CONTEXT__COUNT + 1);
 }
 
-l_noret luaG_unexpectedtypeerror(lua_State* L, int narg, const char* fname, const char* tname)
+l_noret luaG_invalidtypeerror(lua_State* L, int narg, const char* fname, const char* tname)
 {
     TValue fields[LUWU_CONTEXT__COUNT + 1];
     setargumentcontext(L, fields, narg, fname);
     setsvalue(L, &fields[LUWU_CONTEXT__COUNT], luaS_new(L, tname));
-    luaG_raiseerror(L, LUWU_BUILTIN_ERR_UNEXPECTEDTYPE, 0, LUWU_ERRORAT_CALLER, fields, LUWU_CONTEXT__COUNT + 1);
+    luaG_raiseerror(L, LUWU_BUILTIN_ERR_INVALIDTYPE, 0, LUWU_ERRORAT_CALLER, fields, LUWU_CONTEXT__COUNT + 1);
 }
 
 l_noret luaG_assertionerror(lua_State* L, const TValue* message)

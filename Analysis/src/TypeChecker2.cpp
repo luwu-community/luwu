@@ -3519,7 +3519,7 @@ static std::optional<std::string> bindingName(AstExpr* expr)
 static bool namesItsOwnDeclaration(const std::string& name, TypeId ty)
 {
     const ExternType* etv = get<ExternType>(follow(ty));
-    return etv && nominalValueKind(*etv) && etv->name == name;
+    return etv && nominalValueKind(*etv) && nominalPath(*etv) == name;
 }
 
 // Luwu (helpful subtyping errors): how to refer to the function being called in a diagnostic: a name as
@@ -5421,7 +5421,7 @@ static std::optional<std::string> luwuNominalCheckHint(TypeId queriedTy)
 
     const char* declarationKind = luwuNominalKind(*declaration);
     bool isTrait = declarationKind && std::string_view(declarationKind) == "trait";
-    return luwuNominalCheckSuggestion(etv->name, isTrait);
+    return luwuNominalCheckSuggestion(*etv, isTrait);
 }
 
 static std::string luwuNominalTypeComparisonMessage(

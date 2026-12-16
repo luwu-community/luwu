@@ -1115,6 +1115,20 @@ static void registerBuiltinModule(
     if (name == "collections")
         exported.erase("Groups");
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a library that's a declared trait (`Error`) exports the trait
+    // and its nested classes, `Error.NotFound`, which code names as the library's types
+    if (exported.count(name))
+    {
+        std::unordered_map<Name, TypeFun> members;
+        const std::string prefix = name + ".";
+        for (const auto& [typeName, fun] : exported)
+        {
+            if (typeName.compare(0, prefix.size(), prefix) == 0)
+                members[typeName.substr(prefix.size())] = fun;
+        }
+        exported = std::move(members);
+    }
+
     globals.globalScope->importedTypeBindings[name] = std::move(exported);
     globals.globalScope->importedModules[name] = moduleName;
     for (const auto& [symbol, binding] : library->bindings)

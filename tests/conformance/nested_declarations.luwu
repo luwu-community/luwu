@@ -310,4 +310,19 @@ end
 class Branch implements Library end
 assert(Branch:Book() == "trait function")
 
+-- `own const Name = class GroupName` only names the member that holds a nested class: the class's name is the one written
+-- after `class`
+trait Group
+    own const Name = class GroupName(public value: number)
+    end
+    own const In = trait Inner
+        own const D = class Deep end
+    end
+end
+
+assert(class.name(Group.Name) == "GroupName" and Group.Name(5).value == 5)
+assert(class.parent(Group.Name) == Group and class.parent(Group.In.D) == Group.In)
+assert(not pcall(function() return Group.GroupName end))
+assert(class.name(Group.In.D) == "Deep")
+
 return "OK"
