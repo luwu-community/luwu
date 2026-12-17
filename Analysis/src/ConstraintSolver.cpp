@@ -756,7 +756,24 @@ bool ConstraintSolver::reduceRecursiveReturnsWithLowerBounds()
             if (!free || !inferredReturnSlots.contains(slot))
                 continue;
 
-            argument = free->lowerBound;
+            // A lower bound that leads back to this or another return slot gives the reduction nothing new. Taking it
+            // would count as progress on every pass and keep the solver from ever stopping.
+            TypeId bound = follow(free->lowerBound);
+            DenseHashSet<TypeId> visited{nullptr};
+            visited.insert(slot);
+            while (const FreeType* boundFree = get<FreeType>(bound))
+            {
+                if (!inferredReturnSlots.contains(bound) || visited.contains(bound))
+                    break;
+                visited.insert(bound);
+                bound = follow(boundFree->lowerBound);
+            }
+
+            const bool boundIsReturnSlot = get<FreeType>(bound) && inferredReturnSlots.contains(bound);
+            if (boundIsReturnSlot)
+                continue;
+
+            argument = bound;
             cgraph->removeDependencyOf(slot, c.get());
             unblocked = true;
         }
