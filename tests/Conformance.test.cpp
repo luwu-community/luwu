@@ -5065,10 +5065,11 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
             continue;
         }
 
-        // Luwu class reflection (rfcs/classes): `class.Member` is the `class` module's export
-        if (kind == LUWU_BUILTIN_CLASSMEMBER)
+        // Luwu class reflection (rfcs/classes): `class.Member` and `class.Path` are the `class` module's exports
+        if (kind == LUWU_BUILTIN_CLASSMEMBER || kind == LUWU_BUILTIN_CLASSPATH)
         {
-            std::optional<Luau::TypeFun> declaredType = frontend.globals.globalScope->lookupImportedType("class", "Member");
+            const char* exported = kind == LUWU_BUILTIN_CLASSMEMBER ? "Member" : "Path";
+            std::optional<Luau::TypeFun> declaredType = frontend.globals.globalScope->lookupImportedType("class", exported);
             REQUIRE(declaredType);
             CHECK_EQ(declaredObjectMembers(declaredType->type), vmClassMembers(classdef));
             continue;

@@ -215,6 +215,8 @@ enum LuwuBuiltinClass
     LUWU_BUILTIN_ERR,
     // Luwu class reflection: `class.Member`
     LUWU_BUILTIN_CLASSMEMBER,
+    // Luwu Nested Declarations: `class.Path`
+    LUWU_BUILTIN_CLASSPATH,
     // Luwu structured runtime errors: `Error.Context`, what an error is about, which isn't a variant
     LUWU_BUILTIN_ERRORCONTEXT,
     // Luwu structured runtime errors: the variants of the global `Error`, in the order of kErrorVariants in

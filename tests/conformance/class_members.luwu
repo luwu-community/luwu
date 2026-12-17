@@ -252,4 +252,22 @@ end
 assert(earlyerror and string.find(earlyerror, "can't read the members of class 'Early' before it implements its traits", 1, true), earlyerror)
 assert(class.member(Early, "f"):get(Early()) ~= "trait private field")
 
+-- class.path: the classes from the outermost to a nested one, and the names code reaches them by
+trait Outer
+    class List
+        class Node end
+        own const Argument = class InvalidArgument end
+    end
+end
+
+local path = class.path(Outer.List.Node)
+assert(tostring(path) == "Outer.List.Node" and `{path}` == "Outer.List.Node")
+assert(#path.classes == 3 and path.classes[1] == Outer and path.classes[2] == Outer.List and path.classes[3] == Outer.List.Node)
+assert(path.names[1] == "Outer" and path.names[3] == "Node")
+assert(tostring(class.path(Outer.List.Argument)) == "Outer.List.Argument")
+assert(tostring(class.path(Outer)) == "Outer")
+assert(class.name(Outer.List.Argument) == "InvalidArgument")
+assert(not pcall(function() return class.Path(path.classes, path.names) end))
+assert(not pcall(function() path.names[1] = "x" end))
+
 return "OK"
