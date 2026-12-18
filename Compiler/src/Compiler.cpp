@@ -10204,6 +10204,11 @@ struct Compiler
                         argDefault->visit(this);
             }
 
+            // Luwu Traits (rfcs/classes/traits.md): construction compiles the `implements` arguments too (compileTraitInit)
+            for (const AstClassTraitRef& ref : node->implements)
+                for (AstExpr* arg : ref.args)
+                    arg->visit(this);
+
             for (const AstClassMember& member : node->members)
                 if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->defaultValue)
                     prop->defaultValue->visit(this);
