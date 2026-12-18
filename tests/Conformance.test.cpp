@@ -6985,6 +6985,11 @@ TEST_CASE("TableComprehensions")
     };
 
     runConformance("table_comprehensions.luwu");
+
+    // only -O2 folds a comprehension into constants
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("table_comprehensions.luwu", nullptr, nullptr, nullptr, &copts);
 }
 
 TEST_CASE("MatchExpressions")

@@ -588,4 +588,11 @@ do
     assert(k.a == 5)
 end
 
+-- a comprehension whose fold fails at a later item leaves no constant from the items folded before it
+do
+    local y = tonumber("10")
+    local t = { for i = 1, 40 when i ~= 1 give (i ~= 1 and i or y) + (i == 40 and y or 0) }
+    assert(t[1] == 2 and t[2] == 3 and t[39] == 50 and #t == 39)
+end
+
 return "OK"

@@ -8217,7 +8217,8 @@ struct Compiler
             // the first item keeps `from` exactly: `-0 + 0 * step` would be +0
             locstants[var].valueNumber = iv == 0 ? from : from + iv * step;
 
-            // the first fold records what it changes, so the state before the comprehension can be restored
+            // every fold records what it changes, so the state before the comprehension can be restored: a later item can
+            // give a constant to a node the first one left unknown
             foldConstants(
                 constants,
                 variables,
@@ -8229,8 +8230,8 @@ struct Compiler
                 range,
                 names,
                 tableConstants,
-                iv == 0 ? &foldExprChanges : nullptr,
-                iv == 0 ? &foldLocalChanges : nullptr
+                &foldExprChanges,
+                &foldLocalChanges
             );
 
             bool skipped = false;
