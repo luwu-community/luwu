@@ -33,4 +33,15 @@ do
     assert(m.f() == "replaced")
 end
 
+-- `function r.value()` writes through a result kept in registers, so the Ok's const member rule applies
+do
+    local t = {}
+    local function write_value()
+        local r = try t
+        function r.value() return 1 end
+    end
+    assert(not pcall(write_value))
+    assert(t.value == nil)
+end
+
 return "OK"
