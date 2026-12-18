@@ -8227,6 +8227,199 @@ TEST_CASE_FIXTURE(IrBuilderFixture, "kill_large_instruction_chain")
 }
 
 
+TEST_CASE_FIXTURE(IrBuilderFixture, "DseVmExitSyncConstantStoreAcrossCall")
+{
+
+    IrOp block = build.block(IrBlockKind::Internal);
+
+    build.beginBlock(block);
+
+    build.inst(IrCmd::CHECK_TAG, build.inst(IrCmd::LOAD_TAG, build.vmReg(3)), build.constTag(tnumber), build.vmExit(0));
+    build.inst(IrCmd::STORE_SPLIT_TVALUE, build.vmReg(1), build.constTag(tnumber), build.constDouble(2.0));
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(3), build.constDouble(1.0));
+
+    build.inst(IrCmd::CALL, build.vmReg(2), build.constInt(0), build.constInt(1));
+
+    build.inst(IrCmd::CHECK_TAG, build.inst(IrCmd::LOAD_TAG, build.vmReg(2)), build.constTag(tnumber), build.vmExit(1));
+    build.inst(IrCmd::RETURN, build.vmReg(2), build.constInt(1));
+
+    updateUseCounts(build.function);
+    computeCfgInfo(build.function);
+    constPropInBlockChains(build);
+    markDeadStoresInBlockChains(build);
+
+    // R3 is invalicated by the call and should not be present inside the exit sync
+    CHECK("\n" + toString(build.function, IncludeUseInfo::No) == R"(
+bb_0:
+; in regs: R2, R3
+   %0 = LOAD_TAG R3
+   CHECK_TAG %0, tnumber, exit(0)
+   CALL R2, 0i, 1i
+   %5 = LOAD_TAG R2
+   CHECK_TAG %5, tnumber, bb_exit_1
+   ; exit sync: R1, {}
+   RETURN R2, 1i
+
+bb_exit_1:
+   STORE_SPLIT_TVALUE R1, tnumber, 2
+   JUMP exit(1)
+
+)");
+}
+
+TEST_CASE_FIXTURE(IrBuilderFixture, "DseVmExitSyncStringLenAcrossGc")
+{
+
+    build.beginBlock(build.block(IrBlockKind::Internal));
+
+    IrOp string = build.inst(IrCmd::LOAD_POINTER, build.vmReg(0));
+    IrOp length = build.inst(IrCmd::STRING_LEN, string);
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(1), build.inst(IrCmd::INT_TO_NUM, length));
+    build.inst(IrCmd::STORE_TAG, build.vmReg(1), build.constTag(tnumber));
+
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(0), build.constDouble(0.0));
+    build.inst(IrCmd::STORE_TAG, build.vmReg(0), build.constTag(tnumber));
+
+    build.inst(IrCmd::CHECK_GC);
+    build.inst(IrCmd::CHECK_TAG, build.inst(IrCmd::LOAD_TAG, build.vmReg(2)), build.constTag(tnumber), build.vmExit(1));
+    build.inst(IrCmd::RETURN, build.vmReg(0), build.constInt(1));
+
+    updateUseCounts(build.function);
+    computeCfgInfo(build.function);
+    constPropInBlockChains(build);
+    markDeadStoresInBlockChains(build);
+
+    // STRING_LEN cannot cross a CHECK_GC into the exit sync block
+    CHECK("\n" + toString(build.function, IncludeUseInfo::No) == R"(
+bb_0:
+; in regs: R0, R2
+   %0 = LOAD_POINTER R0
+   %1 = STRING_LEN %0
+   STORE_DOUBLE R0, 0
+   STORE_TAG R0, tnumber
+   CHECK_GC
+   %8 = LOAD_TAG R2
+   CHECK_TAG %8, tnumber, bb_exit_1
+   ; exit sync: R1, {%1}
+   RETURN R0, 1i
+
+bb_exit_1:
+   %11 = INT_TO_NUM %1
+   STORE_TAG R1, tnumber
+   STORE_DOUBLE R1, %11
+   JUMP exit(1)
+
+)");
+}
+
+TEST_CASE_FIXTURE(IrBuilderFixture, "DseVmExitSyncFastcallResultTags")
+{
+    ScopedFastFlag dseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
+
+
+    build.beginBlock(build.block(IrBlockKind::Internal));
+    build.inst(IrCmd::FASTCALL, build.constUint(LBF_MATH_MODF), build.vmReg(1), build.vmReg(4), build.constInt(1));
+    build.inst(IrCmd::FASTCALL, build.constUint(LBF_MATH_FREXP), build.vmReg(2), build.vmReg(4), build.constInt(2));
+
+    IrOp load = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(0));
+    IrOp add = build.inst(IrCmd::ADD_NUM, load, build.constDouble(1.0));
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(1), add);
+    build.inst(IrCmd::STORE_TAG, build.vmReg(1), build.constTag(tnumber));
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(2), add);
+    build.inst(IrCmd::STORE_TAG, build.vmReg(2), build.constTag(tnumber));
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(3), add);
+    build.inst(IrCmd::STORE_TAG, build.vmReg(3), build.constTag(tnumber));
+    build.inst(IrCmd::CHECK_SAFE_ENV, build.vmExit(1));
+
+    build.inst(IrCmd::STORE_TAG, build.vmReg(1), build.constTag(tboolean));
+    build.inst(IrCmd::STORE_INT, build.vmReg(1), build.constInt(1));
+    build.inst(IrCmd::STORE_TAG, build.vmReg(2), build.constTag(tboolean));
+    build.inst(IrCmd::STORE_INT, build.vmReg(2), build.constInt(1));
+    build.inst(IrCmd::STORE_TAG, build.vmReg(3), build.constTag(tboolean));
+    build.inst(IrCmd::STORE_INT, build.vmReg(3), build.constInt(1));
+    IrOp result = build.inst(IrCmd::UINT_TO_NUM, build.inst(IrCmd::NUM_TO_UINT, add));
+    build.inst(IrCmd::STORE_SPLIT_TVALUE, build.vmReg(0), build.constTag(tnumber), result);
+    build.inst(IrCmd::RETURN, build.vmReg(0), build.constInt(1));
+
+    updateUseCounts(build.function);
+    computeCfgInfo(build.function);
+    constPropInBlockChains(build);
+    markDeadStoresInBlockChains(build);
+
+    // Exit sync needs to write out tags of dead stores from certain fastcalls as lazy spills might have used those slots
+    CHECK("\n" + toString(build.function, IncludeUseInfo::No) == R"(
+bb_0:
+; in regs: R0, R4
+   FASTCALL 20u, R1, R4, 1i
+   FASTCALL 14u, R2, R4, 2i
+   %2 = LOAD_DOUBLE R0
+   %3 = ADD_NUM %2, 1
+   CHECK_SAFE_ENV bb_exit_1
+   ; exit sync: R3, R2, R1, {%3}
+   %17 = NUM_TO_UINT %3
+   %18 = UINT_TO_NUM %17
+   STORE_SPLIT_TVALUE R0, tnumber, %18
+   RETURN R0, 1i
+
+bb_exit_1:
+   STORE_TAG R3, tnumber
+   STORE_DOUBLE R3, %3
+   STORE_TAG R2, tnumber
+   STORE_DOUBLE R2, %3
+   STORE_TAG R1, tnumber
+   STORE_DOUBLE R1, %3
+   JUMP exit(1)
+
+)");
+}
+
+TEST_CASE_FIXTURE(IrBuilderFixture, "DseVmExitSyncLengthResultTag")
+{
+    ScopedFastFlag dseRestoreHints{FFlag::LuauCodegenDseRestoreHints, true};
+
+
+    build.beginBlock(build.block(IrBlockKind::Internal));
+    build.inst(IrCmd::DO_LEN, build.vmReg(1), build.vmReg(2));
+
+    IrOp load = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(0));
+    IrOp add = build.inst(IrCmd::ADD_NUM, load, build.constDouble(1.0));
+    build.inst(IrCmd::STORE_DOUBLE, build.vmReg(1), add);
+    build.inst(IrCmd::STORE_TAG, build.vmReg(1), build.constTag(tnumber));
+    build.inst(IrCmd::CHECK_SAFE_ENV, build.vmExit(1));
+
+    build.inst(IrCmd::STORE_TAG, build.vmReg(1), build.constTag(tboolean));
+    build.inst(IrCmd::STORE_INT, build.vmReg(1), build.constInt(1));
+    IrOp result = build.inst(IrCmd::UINT_TO_NUM, build.inst(IrCmd::NUM_TO_UINT, add));
+    build.inst(IrCmd::STORE_SPLIT_TVALUE, build.vmReg(0), build.constTag(tnumber), result);
+    build.inst(IrCmd::RETURN, build.vmReg(0), build.constInt(1));
+
+    updateUseCounts(build.function);
+    computeCfgInfo(build.function);
+    constPropInBlockChains(build);
+    markDeadStoresInBlockChains(build);
+
+    // Exit sync needs to write out tags of dead stores from DO_LEN as lazy spills might have used those slots
+    CHECK("\n" + toString(build.function, IncludeUseInfo::No) == R"(
+bb_0:
+; in regs: R0, R2
+   DO_LEN R1, R2
+   %1 = LOAD_DOUBLE R0
+   %2 = ADD_NUM %1, 1
+   CHECK_SAFE_ENV bb_exit_1
+   ; exit sync: R1, {%2}
+   %8 = NUM_TO_UINT %2
+   %9 = UINT_TO_NUM %8
+   STORE_SPLIT_TVALUE R0, tnumber, %9
+   RETURN R0, 1i
+
+bb_exit_1:
+   STORE_TAG R1, tnumber
+   STORE_DOUBLE R1, %2
+   JUMP exit(1)
+
+)");
+}
+
 TEST_SUITE_END();
 
 TEST_SUITE_BEGIN("Dump");
