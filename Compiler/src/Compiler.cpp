@@ -2273,6 +2273,13 @@ struct Compiler
         {
         }
 
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's clauses read fields of the subject
+        // (`x is B {secret}`), so the private-access checks in subclasses have to see them
+        bool visitsPatternClauses() const override
+        {
+            return true;
+        }
+
         virtual bool callsKnownMethod(AstExprCall* call)
         {
             return false;
