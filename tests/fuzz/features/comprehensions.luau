@@ -60,12 +60,24 @@ local function over_items(gen: Gen, depth: number): Expr
     end)
 end
 
---- `S({ for i = 1, n for j = 1, m give item })`, a numeric range with an optional second clause.
+--[=[
+    `S({ for i = 1, n when i ~= k for j = 1, m give item })`, a numeric range with an optional filter and second clause.
+
+    A long range (up to 70 items, past the compiler's limit of 64) whose filter skips an item makes -O2 try to fold the
+    comprehension into constants item by item, and give up part way when an item reads something that isn't constant.
+    A `picked` item skips the first index and adds the index to the generated item at one later index: the fold sees a
+    node that's unknown for the first item and constant for the next ones, then gives up at that later index.
+]=]
 local function over_range(gen: Gen, depth: number): Expr
     const outer = gen:fresh("r")
     const inner = gen:fresh("r")
-    const outer_last = gen.rng:int(0, 3)
-    const nested = gen.rng:chance(0.4)
+    const long = gen.rng:chance(0.3)
+    const outer_last = if long then gen.rng:int(4, 70) else gen.rng:int(0, 3)
+    const filtered = gen.rng:chance(0.4)
+    const picked = filtered and long and gen.rng:chance(0.6)
+    const skipped = if picked then 1 else gen.rng:int(1, 3)
+    const also = if picked then gen.rng:int(2, outer_last) else 0
+    const nested = not long and gen.rng:chance(0.4)
     const inner_last = gen.rng:int(0, 2)
 
     const saved = gen:scope()
@@ -76,20 +88,35 @@ local function over_range(gen: Gen, depth: number): Expr
     const item = item_expr(gen, depth)
     gen:restore(saved)
 
+    const filter = if filtered then ` when {outer} ~= {skipped}` else ""
     const second = if nested then ` for {inner} = 1, {inner_last}` else ""
-    const code = `S(\{ for {outer} = 1, {outer_last}{second} give {item.code} })`
+    const item_code =
+        if picked then
+            `(if {outer} == 1 then {item.code} else {outer}) + (if {outer} == {also} then {item.code} else 0)`
+        else
+            item.code
+    const code = `S(\{ for {outer} = 1, {outer_last}{filter}{second} give {item_code} })`
+    const item_value = function(env: Env, i: number): number
+        if picked then
+            return if i == also then core.wrap(i + item.eval(env)) else i
+        end
+        return item.eval(env)
+    end
 
     return core.expr_of(code, function(env)
         local sum = 0
         for i = 1, outer_last do
+            if filtered and i == skipped then
+                continue
+            end
             env.vars[outer] = i
             if nested then
                 for j = 1, inner_last do
                     env.vars[inner] = j
-                    sum = core.wrap(sum + item.eval(env))
+                    sum = core.wrap(sum + item_value(env, i))
                 end
             else
-                sum = core.wrap(sum + item.eval(env))
+                sum = core.wrap(sum + item_value(env, i))
             end
         end
         return sum
