@@ -603,6 +603,13 @@ static void foldInterpString(Constant& result, AstExprInterpString* expr, DenseH
 // Pass to detect which tables are mutated or 'escape'
 struct TableMutationTracker : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's clause can bind the subject (`case u then`),
+    // which aliases a table local the subject names
+    bool visitsPatternClauses() const override
+    {
+        return true;
+    }
+
     const DenseHashMap<AstLocal*, Variable>& variables;
 
     DenseHashSet<AstLocal*> escaped{nullptr};
