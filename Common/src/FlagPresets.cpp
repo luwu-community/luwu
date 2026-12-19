@@ -79,6 +79,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuGenericNominals", FlagPreset::New},
     {"LuwuIfLocal", FlagPreset::New},
     {"LuwuNoinlineAttribute", FlagPreset::New},
+    {"LuwuStringExtensions", FlagPreset::New},
     {"LuwuTableComprehensions", FlagPreset::New},
     {"LuwuTableFunctionFields", FlagPreset::New},
     {"LuwuTraits", FlagPreset::New},
