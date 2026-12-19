@@ -158,8 +158,8 @@ void assignPropDocumentationSymbols(TableType::Props& props, const std::string& 
 std::string getBuiltinDefinitionSource(bool classLibraryModule = false);
 
 // Luwu try expressions: whether Analysis has the `Ok`, `Err`, `Some` and `None` globals: the flags the VM opens them
-// with (luaL_openlibs), LuwuDeclareStatements, which parses their declarations, and LuwuGenericNominals, which types
-// their generic classes
+// with (luaL_openlibs), LuwuDeclareStatements, which parses their declarations, LuwuGenericNominals, which types
+// their generic classes, and LuwuTraits, since `Error` is a trait
 bool resultLibraryEnabled();
 // Luwu structured runtime errors: the declarations of `Error` and its variant classes, a builtin module of their own.
 // Analysis has them with the result library.
