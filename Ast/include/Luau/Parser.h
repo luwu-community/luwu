@@ -1038,6 +1038,11 @@ private:
     // splits into several statements on one line, and only the first is reported.
     std::optional<unsigned> incompleteStatementLine;
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a lexer at the bracket that closes each bracket a
+    // `match` probe scanned, by the offset after the opening bracket. Later probes jump over the span, so nested `match`
+    // subjects are scanned once.
+    std::unordered_map<unsigned int, Lexer> probedBracketCloses;
+
     DenseHashMap<AstName, Location> declaredExportBindings;
     // Luwu Export Values (rfcs/export-values.md): exports declared without a value, reported once the module is parsed
     struct ValuelessExport

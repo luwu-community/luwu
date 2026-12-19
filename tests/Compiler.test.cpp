@@ -16306,3 +16306,32 @@ TEST_CASE("CompileBudgetCountsFoldedComprehensionItems")
 
     CHECK_GE(workFor(40) - workFor(10), 30);
 }
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the probe for a `match` subject jumps over brackets an
+// outer probe already scanned, so nested subjects lex their tokens a bounded number of times
+TEST_CASE("CompileBudgetNestedMatchSubjectsLexOnce")
+{
+    ScopedFastFlag match{FFlag::DebugLuwuMatchExpressions, true};
+
+    auto workFor = [](int depth)
+    {
+        std::string source = "local function f(t) return 1 end\nreturn ";
+        for (int i = 0; i < depth; ++i)
+            source += "match f(";
+        source += "{";
+        for (int i = 0; i < 5000; ++i)
+            source += "1, ";
+        source += "}";
+        for (int i = 0; i < depth; ++i)
+            source += ") case is 1 then 1 else 0";
+
+        Luau::CompileBudget budget;
+        Luau::CompileOptions options;
+        options.budget = &budget;
+        std::string bytecode = Luau::compile(source, options);
+        REQUIRE_NE(bytecode[0], 0);
+        return budget.work;
+    };
+
+    CHECK_LT(workFor(100), 2 * workFor(1));
+}

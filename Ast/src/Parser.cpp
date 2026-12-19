@@ -10346,23 +10346,26 @@ bool Parser::matchExpressionFollows()
     if (afterMatch == '.' || afterMatch == ':' || afterMatch == '=')
         return false;
 
-    Lexer probe = lexer;
+    // Lexer can't be assigned, so jumping to a recorded bracket close constructs the probe again
+    std::optional<Lexer> probe(lexer);
     auto advance = [&probe]() -> const Lexeme&
     {
-        const Lexeme* next = &probe.next();
+        const Lexeme* next = &probe->next();
         while (next->type == Lexeme::Comment || next->type == Lexeme::BlockComment)
-            next = &probe.next();
+            next = &probe->next();
         return *next;
     };
 
     unsigned int previousLine = current.location.end.line;
     bool subjectStarted = false;
     unsigned int depth = 0;
+    // the offset after each open bracket, to record where it closes
+    std::vector<unsigned int> openOffsets;
     for (const Lexeme* token = &advance(); token->type != Lexeme::Eof; token = &advance())
     {
         bool isCase = token->type == Lexeme::Name && AstName(token->name) == "case";
         if (depth == 0 && subjectStarted && isCase)
-            return caseStartsArm(probe.lookahead());
+            return caseStartsArm(probe->lookahead());
 
         if (depth == 0 && subjectStarted && token->location.begin.line > previousLine)
         {
@@ -10382,9 +10385,25 @@ bool Parser::matchExpressionFollows()
         }
 
         if (token->type == '(' || token->type == '[' || token->type == '{')
-            depth++;
+        {
+            auto closed = probedBracketCloses.find(probe->getOffset());
+            if (closed != probedBracketCloses.end())
+            {
+                probe.emplace(closed->second);
+                token = &probe->current();
+            }
+            else
+            {
+                openOffsets.push_back(probe->getOffset());
+                depth++;
+            }
+        }
         else if ((token->type == ')' || token->type == ']' || token->type == '}') && depth > 0)
+        {
+            probedBracketCloses.emplace(openOffsets.back(), *probe);
+            openOffsets.pop_back();
             depth--;
+        }
 
         subjectStarted = true;
         previousLine = token->location.end.line;
