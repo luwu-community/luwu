@@ -821,6 +821,15 @@ typedef struct LuauClass
     uint32_t* positionalmembers;
     int numberofpositional;
 
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the class or trait this one is declared in, set when the
+    // outer class gets it as a member (LBC_CLASSMEMBER_NESTED), for `class.parent`. NULL for a class declared at the top
+    // level. Nesting gives no private access either way.
+    struct LuauClass* outerclass;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of `outerclass` that holds this class, for
+    // `class.path`. It differs from the class's name when `as` renames it (`class InvalidArgument as Argument`). NULL
+    // with `outerclass`.
+    TString* membername;
+
 } LuauClass;
 
 // Luwu Classes (rfcs/classes): the header is 24 bytes on 64-bit platforms, where upstream's is 40. Upstream also

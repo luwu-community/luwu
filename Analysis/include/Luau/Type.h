@@ -802,6 +802,12 @@ struct ExternType
     std::shared_ptr<ClassUserData> userData;
     ModuleName definitionModuleName;
     std::optional<Location> definitionLocation;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the declarations of the classes and traits nested in this
+    // class or trait. Code in them isn't the class's code (isInsideClassDeclaration).
+    std::vector<Location> nestedDefinitionLocations;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): how code reaches a nested class or trait (`List.Node`, or
+    // `Error.Argument` for `class InvalidArgument as Argument`), empty at the top level. `name` is the class's name alone.
+    Name path;
 
     /*
         If this ExternType is a class, contains the location of the class's `__init` method
