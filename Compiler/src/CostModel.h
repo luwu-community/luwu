@@ -4,6 +4,8 @@
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 
+#include "Facts.h"
+
 namespace Luau
 {
 namespace Compile
@@ -13,11 +15,12 @@ struct Constant;
 
 // cost model: 8 bytes, where first byte is the baseline cost, and the next 7 bytes are discounts for when variable #i is constant
 uint64_t modelCost(
+    const NodeIndex& index,
     AstNode* root,
     AstLocal* const* vars,
     size_t varCount,
     const DenseHashMap<AstExprCall*, int>& builtins,
-    const DenseHashMap<AstExpr*, Constant>& constants
+    const NodeMap<AstExpr, Constant>& constants
 );
 // when additional data is not available, used to test the cost model
 uint64_t modelCost(AstNode* root, AstLocal* const* vars, size_t varCount);

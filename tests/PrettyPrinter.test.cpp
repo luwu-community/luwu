@@ -2156,7 +2156,12 @@ end
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class under another member name
 TEST_CASE("nested_class_under_another_member_name")
 {
-    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true}
+    };
 
     std::string code = R"(
 trait Error
