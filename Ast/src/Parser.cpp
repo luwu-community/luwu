@@ -3806,6 +3806,13 @@ AstStat* Parser::parseTypeDestructuring(const Location& start, bool exported, co
         if (field.target.annotation)
             report(field.target.annotation->location, "A destructured type takes no annotation: 'type .{A, B} = module'");
 
+        // A position (`5`), a computed key (`[k]`) or an element of `.(A)` or `.[A]` names no type to read
+        if (!field.key.name.value)
+        {
+            report(field.key.location, "A type destructuring reads each type by its name: 'type .{A, B} = module'");
+            continue;
+        }
+
         // `key as .{...}` has no name of its own; the key names the type
         Name name = field.target.name ? *field.target.name : field.key;
         Location keyLocation = field.key.location;

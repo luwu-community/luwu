@@ -11902,6 +11902,8 @@ TEST_CASE_FIXTURE(Fixture, "type_destructuring_mistakes_get_one_error_that_names
         *this, "type .{inner.{A}} = fs", "A type destructuring can't nest; list the module's types directly: 'type .{A, B} = module'"
     );
     matchOnlyDestructuringError(*this, "type .{A: number} = fs", "A destructured type takes no annotation: 'type .{A, B} = module'");
+    matchOnlyDestructuringError(*this, "type .{5 as A} = fs", "A type destructuring reads each type by its name: 'type .{A, B} = module'");
+    matchOnlyDestructuringError(*this, "type .{[k] as A} = fs", "A type destructuring reads each type by its name: 'type .{A, B} = module'");
     matchOnlyDestructuringError(*this, "type .{A}", "Expected '=' and a module after the destructuring pattern: 'type .{A, B} = module'");
     matchOnlyDestructuringError(*this, "type .{} = fs", "A destructuring pattern needs at least one field");
 }
