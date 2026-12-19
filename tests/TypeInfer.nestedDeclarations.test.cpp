@@ -505,7 +505,10 @@ class List
 end
 local parent: (class | trait)? = class.parent(List.Node)
 local children: { class | trait } = class.children(List, true)
-print(parent, children)
+local path: class.Path = class.path(List.Node)
+local classes: { class | trait } = path.classes
+local names: { string } = path.names
+print(parent, children, tostring(path), classes, names)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
