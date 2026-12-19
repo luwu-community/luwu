@@ -3932,7 +3932,7 @@ struct Compiler
     // concatenation of proven strings and number constants, and a local holding one of those: initialized with one and never
     // written, or checked by `type(x) == "string"` around the code being compiled. Under `--!trust`, a `string` annotation
     // counts too.
-    bool isProvenString(AstExpr* expr, int depth = 0)
+    bool isProvenString(AstExpr* expr, int depth = 0, bool viaInit = false)
     {
         if (depth > kMaxStringProofDepth)
             return false;
@@ -3944,12 +3944,12 @@ struct Compiler
             return true;
 
         if (AstExprTypeAssertion* assertion = expr->as<AstExprTypeAssertion>())
-            return (trustsTypeAnnotations() && isStringAnnotation(assertion->annotation)) || isProvenString(assertion->expr, depth + 1);
+            return (trustsTypeAnnotations() && isStringAnnotation(assertion->annotation)) || isProvenString(assertion->expr, depth + 1, viaInit);
 
         if (AstExprBinary* binary = expr->as<AstExprBinary>(); binary && binary->op == AstExprBinary::Concat)
         {
-            bool leftIsString = isProvenString(binary->left, depth + 1) || isNumberConstant(binary->left);
-            bool rightIsString = isProvenString(binary->right, depth + 1) || isNumberConstant(binary->right);
+            bool leftIsString = isProvenString(binary->left, depth + 1, viaInit) || isNumberConstant(binary->left);
+            bool rightIsString = isProvenString(binary->right, depth + 1, viaInit) || isNumberConstant(binary->right);
             return leftIsString && rightIsString;
         }
 
@@ -3958,7 +3958,7 @@ struct Compiler
             if (call->self)
             {
                 AstExprIndexName* method = call->func->as<AstExprIndexName>();
-                return method && returnsString(method->index) && isProvenString(method->expr, depth + 1);
+                return method && returnsString(method->index) && isProvenString(method->expr, depth + 1, viaInit);
             }
 
             Builtin builtin = getBuiltin(call->func, globals, variables);
@@ -3969,14 +3969,15 @@ struct Compiler
 
         if (AstExprLocal* le = expr->as<AstExprLocal>())
         {
-            if (isFrameLocal(le) && isStringProvenLocal(le->local))
+            // a region proof holds where the use is, not where an initializer that mentions the local ran
+            if (!viaInit && isFrameLocal(le) && isStringProvenLocal(le->local))
                 return true;
 
             if (trustsTypeAnnotations() && isStringAnnotation(le->local->annotation))
                 return true;
 
             const Variable* v = variables.find(le->local);
-            return v && !v->written && v->init && isProvenString(v->init, depth + 1);
+            return v && !v->written && v->init && isProvenString(v->init, depth + 1, true);
         }
 
         return false;
@@ -5193,8 +5194,9 @@ struct Compiler
         if (!bfid || *bfid != LBF_ASSERT || call->args.size == 0)
             return nullptr;
 
+        // a write in the assert's later arguments ends the proof too
         AstLocal* local = matchTypeStringCheck(call->args.data[0]);
-        if (!local || bodyWritesLocal(body, index + 1, local))
+        if (!local || bodyWritesLocal(body, index, local))
             return nullptr;
 
         return local;

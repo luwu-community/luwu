@@ -198,4 +198,17 @@ local ok, message = pcall(function()
 end)
 assert(not ok and string.find(message, "fo", 1, true))
 
+-- a local copied from another before that one was reassigned and checked isn't a string
+local function copiedBeforeCheck(v)
+    local s = v
+    local u = s
+    s = "x"
+    if type(s) == "string" then
+        return u:upper()
+    end
+    return nil
+end
+ok, message = pcall(copiedBeforeCheck, 5)
+assert(not ok and string.find(message, "upper", 1, true))
+
 return "OK"
