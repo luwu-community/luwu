@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Builtins.h"
 
+#include "Facts.h"
+
 #include "Luau/Bytecode.h"
 #include "Luau/Compiler.h"
 #include "Luau/Lexer.h"
@@ -442,7 +444,8 @@ static int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& op
     return -1;
 }
 
-struct BuiltinVisitor : AstVisitor
+// Finds the calls to builtin functions the compiler can call directly
+struct BuiltinCalls
 {
     DenseHashMap<AstExprCall*, int>& result;
     std::array<bool, 256> builtinIsDisabled;
@@ -453,7 +456,7 @@ struct BuiltinVisitor : AstVisitor
     const CompileOptions& options;
     const AstNameTable& names;
 
-    BuiltinVisitor(
+    BuiltinCalls(
         DenseHashMap<AstExprCall*, int>& result,
         const DenseHashMap<AstName, Global>& globals,
         const DenseHashMap<AstLocal*, Variable>& variables,
@@ -499,11 +502,11 @@ struct BuiltinVisitor : AstVisitor
         }
     }
 
-    bool visit(AstExprCall* node) override
+    void record(AstExprCall* node)
     {
         Builtin builtin = node->self ? Builtin() : getBuiltin(node->func, globals, variables);
         if (builtin.empty())
-            return true;
+            return;
 
         int bfid = getBuiltinFunctionId(builtin, options);
 
@@ -516,8 +519,6 @@ struct BuiltinVisitor : AstVisitor
 
         if (bfid >= 0)
             result[node] = bfid;
-
-        return true; // propagate to nested calls
     }
 };
 
@@ -526,12 +527,19 @@ void analyzeBuiltins(
     const DenseHashMap<AstName, Global>& globals,
     const DenseHashMap<AstLocal*, Variable>& variables,
     const CompileOptions& options,
+    const NodeIndex& index,
     AstNode* root,
     const AstNameTable& names
 )
 {
-    BuiltinVisitor visitor{result, globals, variables, options, names};
-    root->visit(&visitor);
+    BuiltinCalls calls{result, globals, variables, options, names};
+    index.forEachIn<AstExprCall>(
+        root,
+        [&](AstExprCall* call)
+        {
+            calls.record(call);
+        }
+    );
 }
 
 BuiltinInfo getBuiltinInfo(int bfid)
