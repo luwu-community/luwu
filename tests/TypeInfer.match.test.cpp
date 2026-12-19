@@ -22,6 +22,7 @@ LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 LUAU_FASTFLAG(LuauSubtypingMissingPropertiesAsNil)
 LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(DebugLuwuBundles)
+LUAU_FASTFLAG(LuwuTableComprehensions)
 LUAU_FASTFLAG(LuwuTraits)
 
 using namespace Luau;
@@ -1319,6 +1320,7 @@ TEST_CASE_FIXTURE(Fixture, "patterns_bind_only_as_conditions_inside_guards_and_g
         {FFlag::LuwuIfLocal, true},
         {FFlag::LuwuDestructuring, true},
         {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuTableComprehensions, true},
     };
 
     const std::string prelude = "class P(public a: number) end\nlocal x = P(1)\n";
