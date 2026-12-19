@@ -104,6 +104,17 @@ static void visitAttributes(const AstArray<AstAttr*>& attributes, AstVisitor* vi
         attr->visit(visitor);
 }
 
+// Luwu unified AST walk: a declaration's generic parameters and their defaults. Upstream visits them only for type
+// aliases, but `visit` is the only child list, so every declaration with generics visits them.
+static void visitGenerics(const AstArray<AstGenericType*>& generics, const AstArray<AstGenericTypePack*>& genericPacks, AstVisitor* visitor)
+{
+    for (AstGenericType* generic : generics)
+        generic->visit(visitor);
+
+    for (AstGenericTypePack* generic : genericPacks)
+        generic->visit(visitor);
+}
+
 AstAttr::DeprecatedInfo AstAttr::deprecatedInfo() const
 {
     AstAttr::DeprecatedInfo info;
@@ -309,6 +320,15 @@ void AstExprCall::visit(AstVisitor* visitor)
     {
         func->visit(visitor);
 
+        // Luwu unified AST walk: `f<<T>>(x)`'s type arguments, which upstream doesn't visit
+        for (const AstTypeOrPack& argument : typeArguments)
+        {
+            if (argument.type)
+                argument.type->visit(visitor);
+            if (argument.typePack)
+                argument.typePack->visit(visitor);
+        }
+
         for (AstExpr* arg : args)
             arg->visit(visitor);
     }
@@ -402,6 +422,7 @@ void AstExprFunction::visit(AstVisitor* visitor)
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
+        visitGenerics(generics, genericPacks, visitor);
 
         for (AstLocal* arg : args)
             visitAttributes(arg->attributes, visitor);
@@ -1061,16 +1082,7 @@ void AstStatTypeAlias::visit(AstVisitor* visitor)
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
-
-        for (AstGenericType* el : generics)
-        {
-            el->visit(visitor);
-        }
-
-        for (AstGenericTypePack* el : genericPacks)
-        {
-            el->visit(visitor);
-        }
+        visitGenerics(generics, genericPacks, visitor);
 
         type->visit(visitor);
     }
@@ -1293,6 +1305,7 @@ void AstStatDeclareFunction::visit(AstVisitor* visitor)
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
+        visitGenerics(generics, genericPacks, visitor);
 
         visitTypeList(visitor, params);
         retTypes->visit(visitor);
@@ -1363,8 +1376,16 @@ void AstStatDeclareExternType::visit(AstVisitor* visitor)
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
+        visitGenerics(generics, genericPacks, visitor);
+
         for (const AstDeclaredExternTypeProperty& prop : props)
             prop.ty->visit(visitor);
+
+        if (indexer)
+        {
+            indexer->indexType->visit(visitor);
+            indexer->resultType->visit(visitor);
+        }
     }
 }
 
@@ -1558,6 +1579,7 @@ void AstTypeFunction::visit(AstVisitor* visitor)
     if (visitor->visit(this))
     {
         visitAttributes(attributes, visitor);
+        visitGenerics(generics, genericPacks, visitor);
 
         visitTypeList(visitor, argTypes);
         returnTypes->visit(visitor);
