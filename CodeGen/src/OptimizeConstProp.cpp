@@ -433,6 +433,8 @@ struct ConstPropState
     IrInst versionedVmRegLoad(IrCmd loadCmd, IrOp op)
     {
         CODEGEN_ASSERT(op.kind == IrOpKind::VmReg);
+        maxReg = vmRegOp(op) > maxReg ? vmRegOp(op) : maxReg;
+
         uint32_t version = regs[vmRegOp(op)].version;
         CODEGEN_ASSERT(version <= kRegisterVersionLimit);
         op.index = vmRegOp(op) | (version << 8);
@@ -754,6 +756,15 @@ struct ConstPropState
         int offset = 0;
     };
 
+    // For an 32-bit integer offset root, check that representation is exact in a double with selected scale and offset
+    bool isExactBufferOffset(const BufferAccessBase& base)
+    {
+        int64_t scale = base.scale < 0 ? -int64_t(base.scale) : base.scale;
+        int64_t offset = base.offset < 0 ? -int64_t(base.offset) : base.offset;
+
+        return scale * (int64_t(1) << 31) + offset + 4095 <= (int64_t(1) << 53);
+    }
+
     // Passing through a chain of +/-/*, find the root operand and the combined integer offset
     BufferAccessBase getOffsetBase(IrOp value)
     {
@@ -833,8 +844,22 @@ struct ConstPropState
     }
 
     // Update current offset computation to be based on previous CHECK_BUFFER_LEN base and update min/max range of that check
-    bool tryMergeAndKillBufferLengthCheck(IrBuilder& build, IrBlock& block, IrInst& currCheck, IrInst& prevCheck, int extraOffset)
+    bool tryMergeAndKillBufferLengthCheck(
+        IrBuilder& build,
+        IrBlock& block,
+        IrInst& currCheck,
+        IrInst& prevCheck,
+        int extraOffset,
+        IrOp integralSource
+    )
     {
+        // Integral guard should match if it's present
+        if (OP_E(prevCheck).kind != IrOpKind::Undef && OP_E(prevCheck) != integralSource)
+            return false;
+
+        if (OP_E(currCheck).kind != IrOpKind::Undef && OP_E(currCheck) != integralSource)
+            return false;
+
         int prevMinOffset = function.intOp(OP_C(prevCheck));
         int prevMaxOffset = function.intOp(OP_D(prevCheck));
 
@@ -857,6 +882,9 @@ struct ConstPropState
 
         if (newMaxOffset != prevMaxOffset)
             replace(function, OP_D(prevCheck), build.constInt(newMaxOffset));
+
+        if (OP_E(prevCheck) != integralSource)
+            replace(function, OP_E(prevCheck), integralSource);
 
         kill(function, currCheck);
         return true;
@@ -888,22 +916,24 @@ struct ConstPropState
                 // Difference between base offsets
                 int extraOffset = offsetBaseCurr.offset - offsetBasePrev.offset;
 
-                // We want to update our current integer source to be based on the original base plus an extra offset
-                if (extraOffset != 0)
-                {
-                    // But we can only update our source if it was defined after previous source
-                    if (OP_B(prev).index >= OP_B(inst).index)
-                        return false;
+                IrOp currIndexOp = OP_B(inst);
+                IrOp prevIndexOp = OP_B(prev);
 
-                    // We can replace the way we get our offset from double addition to integer addition
-                    replace(function, block, OP_B(inst).index, IrInst{IrCmd::ADD_INT, {OP_B(prev), build.constInt(extraOffset)}});
-                }
+                if (offsetBaseCurr.op.kind != IrOpKind::Inst || !isExactBufferOffset(offsetBaseCurr) || !isExactBufferOffset(offsetBasePrev))
+                    return false;
 
-                // If the way we got the index is from a regular int(d) conversion, we replace it with a checked conversion
-                if (OP_E(prev).kind == IrOpKind::Undef)
-                    replace(function, OP_E(prev), OP_A(prevIndex));
+                // We can only update our source if it was defined after previous guard in the current block
+                bool canRebase =
+                    currIndexOp.index >= block.start && currIndexOp.index <= block.finish && function.getInstIndex(prev) < currIndexOp.index;
 
-                return tryMergeAndKillBufferLengthCheck(build, block, inst, prev, extraOffset);
+                if (!tryMergeAndKillBufferLengthCheck(build, block, inst, prev, extraOffset, offsetBasePrev.op))
+                    return false;
+
+                // We can replace the way we get our offset from double addition to integer addition
+                if (extraOffset != 0 && canRebase && currIndex->cmd != IrCmd::NOP)
+                    replace(function, block, currIndexOp.index, IrInst{IrCmd::ADD_INT, {prevIndexOp, build.constInt(extraOffset)}});
+
+                return true;
             }
         }
         // Or maybe both are already integers from the same base
@@ -918,7 +948,7 @@ struct ConstPropState
                 // Difference between base offsets
                 int extraOffset = offsetBaseCurr.offset - offsetBasePrev.offset;
 
-                return tryMergeAndKillBufferLengthCheck(build, block, inst, prev, extraOffset);
+                return tryMergeAndKillBufferLengthCheck(build, block, inst, prev, extraOffset, OP_E(prev));
             }
         }
 
@@ -1669,7 +1699,7 @@ static void handleBuiltinEffects(ConstPropState& state, LuauBuiltinFunction bfid
         break;
     case LBF_TABLE_INSERT:
         state.invalidateHeap();
-        return; // table.insert does not modify result registers.
+        break;
     case LBF_RAWSET:
         state.invalidateHeap();
         break;
@@ -1821,12 +1851,12 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                 }
                 else if (value.cmd == IrCmd::LOAD_TVALUE && OP_A(value).kind == IrOpKind::VmReg)
                 {
-                    // We were able to match "LOAD_FLOAT Rx" to a previous "STORE_TVALUE Rx, %n" where "%n = LOAD_TVALUE Ry"
-                    // But we still have to check that %n represents the current version of Ry
-                    if (state.tryGetRegLink(IrOp{IrOpKind::Inst, prevIdx}) != nullptr)
+                    // We are able to match "LOAD_FLOAT Rx" to a previous "STORE_TVALUE Rx, %n" where "%n = LOAD_TVALUE Ry"
+                    // Store to a register alias can also be used, register link will point to the right register
+                    if (RegisterLink* link = state.tryGetRegLink(IrOp{IrOpKind::Inst, prevIdx}))
                     {
                         if (std::optional<IrOp> subst =
-                                state.findSubstituteComponentLoadFromStoreVector(build, OP_A(value), function.intOp(OP_B(inst))))
+                                state.findSubstituteComponentLoadFromStoreVector(build, build.vmReg(link->reg), function.intOp(OP_B(inst))))
                         {
                             substitute(function, inst, *subst);
                             break;
@@ -2171,15 +2201,18 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             uint32_t activeLoadValue = kInvalidInstIdx;
 
             // If we know the tag, we can try extracting the value from a register used by LOAD_TVALUE
-            // To do that, we have to ensure that the register link of the source value is still valid
-            if (tag != 0xff && value.kind == IrOpKind::None && state.tryGetRegLink(OP_B(inst)) != nullptr)
+            // Register link must exist and it will point to the right register to propagate from, which can also be an alias
+            if (tag != 0xff && value.kind == IrOpKind::None)
             {
                 if (IrInst* arg = function.asInstOp(OP_B(inst)); arg && arg->cmd == IrCmd::LOAD_TVALUE && OP_A(arg).kind == IrOpKind::VmReg)
                 {
-                    std::tie(activeLoadCmd, activeLoadValue) = state.getPreviousVersionedLoadForTag(tag, OP_A(arg));
+                    if (RegisterLink* link = state.tryGetRegLink(OP_B(inst)))
+                    {
+                        std::tie(activeLoadCmd, activeLoadValue) = state.getPreviousVersionedLoadForTag(tag, build.vmReg(link->reg));
 
-                    if (activeLoadValue != kInvalidInstIdx)
-                        value = IrOp{IrOpKind::Inst, activeLoadValue};
+                        if (activeLoadValue != kInvalidInstIdx)
+                            value = IrOp{IrOpKind::Inst, activeLoadValue};
+                    }
                 }
             }
 
@@ -2423,7 +2456,13 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             if (lhs.cmd == IrCmd::LOAD_TAG && OP_A(lhs).kind == IrOpKind::VmReg)
             {
                 if (uint32_t* prevIdx = state.getPreviousVersionedLoadIndex(IrCmd::LOAD_TVALUE, OP_A(lhs)))
+                {
+                    // Check that existing register link still refers to the same source register
+                    if (RegisterLink* link = state.tryGetRegLink(OP_A(inst)))
+                        CODEGEN_ASSERT(link->reg == vmRegOp(OP_A(lhs)));
+
                     state.instTag[*prevIdx] = b;
+                }
             }
 
             state.updateTag(OP_A(inst), b); // We can assume the tag value going forward
@@ -2524,6 +2563,9 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
             // Exactly the same access removes the instruction
             if (OP_A(prev) == OP_A(inst) && OP_B(prev) == OP_B(inst) && OP_C(prev) == OP_C(inst) && OP_D(prev) == OP_D(inst))
             {
+                if (OP_E(inst).kind != IrOpKind::Undef && OP_E(inst) != OP_E(prev))
+                    continue;
+
                 if (FFlag::DebugLuauAbortingChecks)
                     replace(function, OP_F(inst), build.undef());
                 else
@@ -2544,7 +2586,7 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                 // Rebase current check to the same base offset
                 int extraOffset = currBound - prevBound;
 
-                if (state.tryMergeAndKillBufferLengthCheck(build, block, inst, prev, extraOffset))
+                if (state.tryMergeAndKillBufferLengthCheck(build, block, inst, prev, extraOffset, OP_E(prev)))
                     return; // Break out from both the loop and the switch
 
                 continue;
@@ -3022,6 +3064,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                         }
                         else if (lhs.cmd == IrCmd::GET_TYPEOF)
                         {
+                            // Check that source is still valid
+                            uint32_t* prevIdx = state.getPreviousVersionedLoadIndex(lhs.cmd, OP_A(lhs));
+                            if (!prevIdx || *prevIdx != OP_C(inst).index)
+                                break;
+
                             replace(function, block, index, {IrCmd::CMP_TAG, {OP_A(lhs), build.constTag(tag), OP_E(inst)}});
                             foldConstants(build, function, block, index);
                         }
@@ -3056,6 +3103,11 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
                         }
                         else if (lhs.cmd == IrCmd::GET_TYPEOF)
                         {
+                            // Check that source is still valid
+                            uint32_t* prevIdx = state.getPreviousVersionedLoadIndex(lhs.cmd, OP_A(lhs));
+                            if (!prevIdx || *prevIdx != OP_A(inst).index)
+                                break;
+
                             replace(function, block, index, {IrCmd::JUMP_EQ_TAG, {OP_A(lhs), build.constTag(tag), OP_C(inst), OP_D(inst)}});
                             foldConstants(build, function, block, index);
                         }
@@ -3489,9 +3541,13 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
     case IrCmd::BITCOUNTRZ_UINT:
     case IrCmd::BYTESWAP_UINT:
     case IrCmd::GET_TYPE:
-    case IrCmd::GET_TYPEOF:
     case IrCmd::FINDUPVAL:
     case IrCmd::JUMP_CMP_PROTOID:
+        break;
+
+    case IrCmd::GET_TYPEOF:
+        // Record the source for register version tracking
+        state.valueMap[state.versionedVmRegLoad(inst.cmd, OP_A(inst))] = index;
         break;
 
     case IrCmd::DO_ARITH:
