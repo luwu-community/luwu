@@ -7456,8 +7456,9 @@ struct Compiler
         if (!bfid || *bfid != LBF_ASSERT || call->args.size == 0)
             return false;
 
+        // a write in the assert's later arguments has to keep the integer too
         local = matchIntegerTypeTest(call->args.data[0]);
-        return local && writesKeepInteger(body.data + index + 1, body.size - index - 1, local);
+        return local && writesKeepInteger(body.data + index, body.size - index, local);
     }
 
     size_t compileCompareJump(AstExprBinary* expr, bool not_ = false)
