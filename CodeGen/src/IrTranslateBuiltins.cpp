@@ -985,7 +985,9 @@ static BuiltinImplResult translateBuiltinBufferIsFrozen(IrBuilder& build, int np
 // class-pointer comparison instead of a call into the class library.
 static BuiltinImplResult translateBuiltinClassIsinstance(IrBuilder& build, int nparams, int ra, int arg, IrOp args, int nresults, int pcpos)
 {
-    if (nparams < 2 || nresults > 1)
+    // FASTCALL2K passes a number constant as an IR constant, which has no tag or pointer to load, and is never a class
+    bool loadable = args.kind == IrOpKind::VmReg || args.kind == IrOpKind::VmConst;
+    if (nparams < 2 || nresults > 1 || !loadable)
         return {BuiltinImplType::None, -1};
 
     // the second argument must be a class; deopt to the interpreter (which raises the argument error) otherwise
