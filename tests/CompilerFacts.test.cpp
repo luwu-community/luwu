@@ -223,6 +223,46 @@ TEST_CASE_FIXTURE(Fixture, "NodeIndexFindsKindsInRanges")
     CHECK(!index.contains(first, second));
 }
 
+TEST_CASE_FIXTURE(Fixture, "NodeIndexFindsNodesOfAKindInASubtree")
+{
+    AstStatBlock* block = parse("local a = 1 local b: typeof(a) = a + a print(b)");
+
+    NodeIndex index;
+    EveryNodeFact fact;
+    FactsWalk<EveryNodeFact> walk{index, fact};
+    walk.run(block);
+
+    REQUIRE(block->body.size == 3);
+    AstStatLocal* second = block->body.data[1]->as<AstStatLocal>();
+    REQUIRE(second);
+
+    // `a + a` reads `a` twice; the `a` in `typeof(a)` never runs
+    std::vector<AstExprLocal*> reads;
+    index.forEachIn<AstExprLocal>(
+        second,
+        [&](AstExprLocal* local)
+        {
+            reads.push_back(local);
+        }
+    );
+    CHECK(reads.size() == 2);
+
+    // A node the index doesn't have is walked on its own
+    Allocator allocator;
+    AstExprLocal* outside = allocator.alloc<AstExprLocal>(Location(), reads[0]->local, false);
+    AstExprGroup* group = allocator.alloc<AstExprGroup>(Location(), outside);
+    std::vector<AstExprLocal*> outsideReads;
+    index.forEachIn<AstExprLocal>(
+        group,
+        [&](AstExprLocal* local)
+        {
+            outsideReads.push_back(local);
+        }
+    );
+    REQUIRE(outsideReads.size() == 1);
+    CHECK(outsideReads[0] == outside);
+}
+
 TEST_CASE_FIXTURE(Fixture, "WalkContextKnowsWritesFunctionsAndParents")
 {
     AstStatBlock* block = parse(R"(

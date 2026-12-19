@@ -4,6 +4,7 @@
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 
+#include <algorithm>
 #include <memory>
 #include <stdint.h>
 #include <string>
@@ -246,6 +247,8 @@ struct WalkedNode
     uint32_t exit;
     // The number of the node's parent, or kNoNode for the root
     uint32_t parent;
+    // Whether the node is a type annotation or inside one: code there never runs
+    bool inType;
 };
 
 constexpr uint32_t kNoNode = ~0u;
@@ -274,8 +277,30 @@ public:
     // Whether `inner` is `outer` or inside its subtree
     bool contains(AstNode* outer, AstNode* inner) const;
 
+    // Calls `f` with each node of class `T` in `node`'s subtree, `node` included, in walk order, leaving out code in
+    // type annotations. A node this index doesn't have, like one the compiler synthesized, is walked on its own.
+    template<typename T, typename F>
+    void forEachIn(AstNode* node, F&& f) const
+    {
+        uint32_t number = numberOf(node);
+        if (number == kNoNode)
+        {
+            for (AstNode* found : unnumberedNodesOfKindIn(node, T::ClassIndex()))
+                f(static_cast<T*>(found));
+            return;
+        }
+
+        const std::vector<uint32_t>& numbersOfKind = byKind[T::ClassIndex()];
+        uint32_t exit = walked[number].exit;
+        for (auto it = std::lower_bound(numbersOfKind.begin(), numbersOfKind.end(), number); it != numbersOfKind.end() && *it < exit; ++it)
+        {
+            if (!walked[*it].inType)
+                f(static_cast<T*>(walked[*it].node));
+        }
+    }
+
     // Used by the walk
-    uint32_t add(AstNode* node, uint32_t parent);
+    uint32_t add(AstNode* node, uint32_t parent, bool inType);
     void close(uint32_t number);
     void clear();
 
@@ -283,6 +308,9 @@ private:
     std::vector<WalkedNode> walked;
     // Builds `numbers` and `byKind` the first time a query needs them, so a walk nobody queries only fills `walked`
     void buildLookups() const;
+
+    // forEachIn for a node outside the index: walks it into an index of its own
+    static std::vector<AstNode*> unnumberedNodesOfKindIn(AstNode* node, int classIndex);
 
     mutable bool lookupsBuilt = false;
     mutable DenseHashMap<AstNode*, uint32_t> numbers{nullptr};
@@ -653,7 +681,8 @@ public:
                 continue;
             }
 
-            uint32_t number = index.add(item.node, item.parent);
+            bool inType = context.typeDepth > 0 || typeKinds[item.node->classIndex];
+            uint32_t number = index.add(item.node, item.parent, inType);
             enter(item.node, number);
             pending.push_back({item.node, item.parent, number});
 

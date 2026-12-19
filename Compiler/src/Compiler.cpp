@@ -2360,34 +2360,25 @@ struct Compiler
         bytecode.emitAux(methodNameCid);
     }
 
-    struct FindRegisterUseByLocal : AstVisitor
+    // Whether code in `expr` reads the local held in `reg`
+    bool readsRegister(AstExpr* expr, uint8_t reg)
     {
-        FindRegisterUseByLocal(Compiler* self, uint8_t reg)
-            : self(self)
-            , reg(reg)
-        {
-        }
-
-        bool visit(AstExprLocal* node) override
-        {
-            if (self->getLocalReg(node->local) == reg)
-                used = true;
-
-            return !used;
-        }
-
-        Compiler* self = nullptr;
-        uint8_t reg = 0;
         bool used = false;
-    };
+        moduleIndex.forEachIn<AstExprLocal>(
+            expr,
+            [&](AstExprLocal* node)
+            {
+                used |= getLocalReg(node->local) == reg;
+            }
+        );
+        return used;
+    }
 
     // Luwu: ported from upstream 0.736's LuauCompileMoveElision with 0.742's LuauCompileMoveElisionFix. Whether a local
     // in `reg` is read by argument `startArg` (unless that argument is the local itself) or by any argument after it.
     // Luwu numbers the arguments as compileInlinedCall's argAt does, so an inlined method's receiver is argument 0.
     bool isRegisterUsedInCallArguments(AstExprCall* expr, AstExpr* selfExpr, AstExpr* arg, size_t startArg, uint8_t reg)
     {
-        FindRegisterUseByLocal visitor(this, reg);
-
         size_t selfCount = selfExpr ? 1 : 0;
         size_t providedArgs = expr->args.size + selfCount;
 
@@ -2399,13 +2390,16 @@ struct Compiler
         };
 
         // Allow direct use of the target register in the current argument
-        if (arg && getExprLocalReg(arg) != reg)
-            argAt(startArg)->visit(&visitor);
+        if (arg && getExprLocalReg(arg) != reg && readsRegister(argAt(startArg), reg))
+            return true;
 
-        for (size_t i = startArg + 1; i < providedArgs && !visitor.used; ++i)
-            argAt(i)->visit(&visitor);
+        for (size_t i = startArg + 1; i < providedArgs; ++i)
+        {
+            if (readsRegister(argAt(i), reg))
+                return true;
+        }
 
-        return visitor.used;
+        return false;
     }
 
     void compileInlinedCall(
@@ -3486,23 +3480,13 @@ struct Compiler
             if (!prop->defaultValue)
                 continue;
 
-            struct ParameterUseVisitor : AstVisitor
-            {
-                DenseHashSet<AstLocal*>& used;
-
-                explicit ParameterUseVisitor(DenseHashSet<AstLocal*>& used)
-                    : used(used)
+            moduleIndex.forEachIn<AstExprLocal>(
+                prop->defaultValue,
+                [&](AstExprLocal* node)
                 {
+                    parametersReadElsewhere.insert(node->local);
                 }
-
-                bool visit(AstExprLocal* node) override
-                {
-                    used.insert(node->local);
-                    return false;
-                }
-            } visitor{parametersReadElsewhere};
-
-            prop->defaultValue->visit(&visitor);
+            );
         }
 
         // ...and a parameter the class body restates has no field of its own to be evaluated into
@@ -7379,30 +7363,22 @@ struct Compiler
     // As such, we currently don't check if an assigned local is captured, which may mean it gets reassigned during a function call.
     void resolveAssignConflicts(AstStat* stat, std::vector<Assignment>& vars, const AstArray<AstExpr*>& values)
     {
-        struct Visitor : AstVisitor
+        std::bitset<256> conflict;
+        std::bitset<256> assigned;
+
+        auto markReads = [&](AstExpr* value)
         {
-            Compiler* self;
+            moduleIndex.forEachIn<AstExprLocal>(
+                value,
+                [&](AstExprLocal* node)
+                {
+                    int reg = getLocalReg(node->local);
 
-            std::bitset<256> conflict;
-            std::bitset<256> assigned;
-
-            Visitor(Compiler* self)
-                : self(self)
-            {
-            }
-
-            bool visit(AstExprLocal* node) override
-            {
-                int reg = self->getLocalReg(node->local);
-
-                if (reg >= 0 && assigned[reg])
-                    conflict[reg] = true;
-
-                return true;
-            }
+                    if (reg >= 0 && assigned[reg])
+                        conflict[reg] = true;
+                }
+            );
         };
-
-        Visitor visitor(this);
 
         // mark any registers that are used *after* assignment as conflicting
 
@@ -7414,9 +7390,9 @@ struct Compiler
             if (li.kind == LValue::Kind_Local)
             {
                 if (i < values.size)
-                    values.data[i]->visit(&visitor);
+                    markReads(values.data[i]);
 
-                visitor.assigned[li.reg] = true;
+                assigned[li.reg] = true;
             }
         }
 
@@ -7426,12 +7402,12 @@ struct Compiler
             const LValue& li = vars[i].lvalue;
 
             if (li.kind != LValue::Kind_Local && i < values.size)
-                values.data[i]->visit(&visitor);
+                markReads(values.data[i]);
         }
 
         // mark any registers used in trailing expressions as conflicting as well
         for (size_t i = vars.size(); i < values.size; ++i)
-            values.data[i]->visit(&visitor);
+            markReads(values.data[i]);
 
         // mark any registers used on left hand side that are also assigned anywhere as conflicting
         // this is order-independent because we evaluate all right hand side arguments into registers before doing table assignments
@@ -7440,11 +7416,11 @@ struct Compiler
             const LValue& li = var.lvalue;
 
             if ((li.kind == LValue::Kind_IndexName || li.kind == LValue::Kind_IndexNumber || li.kind == LValue::Kind_IndexExpr) &&
-                visitor.assigned[li.reg])
-                visitor.conflict[li.reg] = true;
+                assigned[li.reg])
+                conflict[li.reg] = true;
 
-            if (li.kind == LValue::Kind_IndexExpr && visitor.assigned[li.index])
-                visitor.conflict[li.index] = true;
+            if (li.kind == LValue::Kind_IndexExpr && assigned[li.index])
+                conflict[li.index] = true;
         }
 
         // for any conflicting var, we need to allocate a temporary register where the assignment is performed, so that we can move the value later
@@ -7452,7 +7428,7 @@ struct Compiler
         {
             const LValue& li = var.lvalue;
 
-            if (li.kind == LValue::Kind_Local && visitor.conflict[li.reg])
+            if (li.kind == LValue::Kind_Local && conflict[li.reg])
                 var.conflictReg = allocReg(stat, 1u);
         }
     }

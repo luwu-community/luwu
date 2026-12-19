@@ -105,12 +105,45 @@ bool NodeIndex::contains(AstNode* outer, AstNode* inner) const
     return outerNumber <= innerNumber && innerNumber < walked[outerNumber].exit;
 }
 
-uint32_t NodeIndex::add(AstNode* node, uint32_t parent)
+uint32_t NodeIndex::add(AstNode* node, uint32_t parent, bool inType)
 {
     uint32_t number = uint32_t(walked.size());
     LUAU_ASSERT(!lookupsBuilt);
-    walked.push_back({node, kNoNode, parent});
+    walked.push_back({node, kNoNode, parent, inType});
     return number;
+}
+
+namespace
+{
+
+// Numbers a subtree without recording anything else
+struct NumberingOnly
+{
+    static constexpr const char* kName = "NumberingOnly";
+    static constexpr bool kSeesTypes = true;
+
+    using Handles = NodeKinds<>;
+    using Ignores = AllNodeKinds;
+
+    void fallback(AstNode*, WalkContext&, bool) {}
+};
+
+} // namespace
+
+std::vector<AstNode*> NodeIndex::unnumberedNodesOfKindIn(AstNode* node, int classIndex)
+{
+    NodeIndex subtree;
+    NumberingOnly numbering;
+    FactsWalk<NumberingOnly> walk{subtree, numbering};
+    walk.run(node);
+
+    std::vector<AstNode*> result;
+    for (const WalkedNode& walked : subtree.walked)
+    {
+        if (walked.node->classIndex == classIndex && !walked.inType)
+            result.push_back(walked.node);
+    }
+    return result;
 }
 
 void NodeIndex::close(uint32_t number)
