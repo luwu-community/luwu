@@ -1,11 +1,14 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Fixture.h"
+#include "ScopedFlags.h"
 
 #include "../Compiler/src/Facts.h"
 
 #include "doctest.h"
 
 #include <set>
+
+LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 
 using namespace Luau;
 using namespace Luau::Compile;
@@ -514,6 +517,43 @@ TEST_CASE_FIXTURE(Fixture, "ForEachNodeInKnowsWriteTargetsAndSkipsChildren")
     REQUIRE(targets.size() == 1);
     CHECK(targets[0]->index == "x");
     CHECK(reads.empty());
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the clauses a pattern makes (`case u then` binds the
+// subject) are compiled like any other code, so the walk reaches them, as a visitor that opts in to them does
+TEST_CASE_FIXTURE(Fixture, "FactsWalkReachesPatternClauses")
+{
+    ScopedFastFlag matchExpressions{FFlag::DebugLuwuMatchExpressions, true};
+
+    AstStatBlock* block = parse(R"(
+        local v = {}
+        local r = match v
+            case u then u
+            else nil
+    )");
+
+    struct PatternClauseVisitor : EveryNodeVisitor
+    {
+        bool visitsPatternClauses() const override
+        {
+            return true;
+        }
+    };
+
+    PatternClauseVisitor withClauses;
+    block->visit(&withClauses);
+    EveryNodeVisitor withoutClauses;
+    block->visit(&withoutClauses);
+    REQUIRE(withClauses.nodes.size() > withoutClauses.nodes.size());
+
+    NodeIndex index;
+    EveryNodeFact fact;
+    FactsWalk<EveryNodeFact> walk{index, fact};
+    walk.run(block);
+
+    REQUIRE(index.nodes().size() == withClauses.nodes.size());
+    for (size_t i = 0; i < withClauses.nodes.size(); ++i)
+        CHECK(index.nodes()[i].node == withClauses.nodes[i]);
 }
 
 TEST_SUITE_END();
