@@ -154,12 +154,18 @@ struct NumberingOnly
 
 } // namespace
 
+void NodeIndex::numberSubtree(AstNode* root)
+{
+    LUAU_ASSERT(walked.empty());
+    NumberingOnly numbering;
+    FactsWalk<NumberingOnly> walk{*this, numbering};
+    walk.run(root);
+}
+
 std::vector<AstNode*> NodeIndex::unnumberedNodesOfKindIn(AstNode* node, int classIndex)
 {
     NodeIndex subtree;
-    NumberingOnly numbering;
-    FactsWalk<NumberingOnly> walk{subtree, numbering};
-    walk.run(node);
+    subtree.numberSubtree(node);
 
     std::vector<AstNode*> result;
     for (const WalkedNode& walked : subtree.walked)
@@ -184,20 +190,24 @@ void NodeIndex::clear()
     lookupsBuilt = false;
 }
 
-bool WalkContext::isWriteTarget() const
+bool isWriteTarget(AstNode* parent, AstNode* node)
 {
-    AstNode* parentNode = currentParent;
-    if (!parentNode)
+    if (!parent)
         return false;
 
-    if (AstStatAssign* assign = parentNode->as<AstStatAssign>())
-        return std::find(assign->vars.begin(), assign->vars.end(), current) != assign->vars.end();
-    if (AstStatCompoundAssign* compound = parentNode->as<AstStatCompoundAssign>())
-        return compound->var == current;
-    if (AstStatFunction* function = parentNode->as<AstStatFunction>())
-        return function->name == current;
+    if (AstStatAssign* assign = parent->as<AstStatAssign>())
+        return std::find(assign->vars.begin(), assign->vars.end(), node) != assign->vars.end();
+    if (AstStatCompoundAssign* compound = parent->as<AstStatCompoundAssign>())
+        return compound->var == node;
+    if (AstStatFunction* function = parent->as<AstStatFunction>())
+        return function->name == node;
 
     return false;
+}
+
+bool WalkContext::isWriteTarget() const
+{
+    return Compile::isWriteTarget(currentParent, current);
 }
 
 static std::vector<RegisteredFact>& factRegistry()

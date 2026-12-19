@@ -238,6 +238,9 @@ using Without = typename WithoutKinds<List, Removed...>::Type;
 // The name of a node's class, for messages about the walk
 const char* nodeKindName(int classIndex);
 
+// Whether `parent` writes its child `node`: a target of `a, b = ...` or `x += v`, or the name of `function x() end`
+bool isWriteTarget(AstNode* parent, AstNode* node);
+
 // One node in walk order. Nodes are numbered in pre-order, so a subtree is the range of numbers [number, exit).
 struct WalkedNode
 {
@@ -305,6 +308,39 @@ public:
                 f(static_cast<T*>(walked[*it].node));
         }
     }
+
+    // Calls `f(node, isWriteTarget)` for each node in `root`'s subtree in walk order, `root` included, leaving out code in
+    // type annotations. When `f` returns false, its node's children are skipped. `isWriteTarget` says whether the
+    // node's parent writes it, and is false for `root`. A node this index doesn't have is walked on its own.
+    template<typename F>
+    void forEachNodeIn(AstNode* root, F&& f) const
+    {
+        uint32_t number = numberOf(root);
+        if (number == kNoNode)
+        {
+            NodeIndex subtree;
+            subtree.numberSubtree(root);
+            subtree.forEachNodeIn(root, f);
+            return;
+        }
+
+        uint32_t end = walked[number].exit;
+        for (uint32_t i = number; i < end;)
+        {
+            const WalkedNode& current = walked[i];
+            if (current.inType)
+            {
+                i = current.exit;
+                continue;
+            }
+
+            bool target = i != number && isWriteTarget(walked[current.parent].node, current.node);
+            i = f(current.node, target) ? i + 1 : current.exit;
+        }
+    }
+
+    // Numbers `root`'s subtree into this empty index without running any fact
+    void numberSubtree(AstNode* root);
 
     // Used by the walk
     uint32_t add(AstNode* node, uint32_t parent, bool inType);

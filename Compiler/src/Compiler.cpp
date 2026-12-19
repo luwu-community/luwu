@@ -2010,22 +2010,23 @@ struct Compiler
     // primary constructor's initializers compiled at the construction site. That code gets the new frame's
     // private access instead. So it must not pass anything that might be an object to anything that might be a
     // POD construction. That means a POD class called directly, a POD class used as a value (`pcall(Pod, obj)`,
-    // an alias), or a callee the compiler can't identify. The visitor sets `mayConstructPod` when it finds one.
+    // an alias), or a callee the compiler can't identify. The check sets `mayConstructPod` when it finds one.
     //
     // Subclasses add what they know: which `x:name()` calls certainly reach a method, and which values a
-    // declaration says are not objects.
-    struct PodConstructionVisitor : AssignmentVisitor
+    // declaration says are not objects. They go through the code's nodes in walk order with
+    // NodeIndex::forEachNodeIn and hand calls and globals to `checkCall` and `checkGlobal`.
+    struct PodConstructionCheck
     {
-        using AssignmentVisitor::visit;
-
         Compiler* self;
         bool mayConstructPod = false;
         DenseHashSet<AstExpr*> podCallees{nullptr};
 
-        explicit PodConstructionVisitor(Compiler* self)
+        explicit PodConstructionCheck(Compiler* self)
             : self(self)
         {
         }
+
+        virtual ~PodConstructionCheck() = default;
 
         virtual bool callsKnownMethod(AstExprCall* call)
         {
@@ -2035,11 +2036,6 @@ struct Compiler
         virtual bool isDeclaredNonObject(AstExpr* expr)
         {
             return false;
-        }
-
-        void assign(AstExpr* var) override
-        {
-            var->visit(this);
         }
 
         static bool isComparison(AstExprBinary::Op op)
@@ -2115,14 +2111,15 @@ struct Compiler
             return self->getFunctionExpr(call->func) != nullptr;
         }
 
-        bool visit(AstExprCall* node) override
+        // Runs before the call's callee is checked, so a class named as the callee isn't also counted as a value
+        void checkCall(AstExprCall* node)
         {
             // a class named directly as the callee is covered here, by the call's arguments
             if (!node->self && self->classBindingOf(node->func))
                 podCallees.insert(node->func);
 
             if (callsKnownNonPodTarget(node))
-                return true;
+                return;
 
             if (node->self)
             {
@@ -2133,20 +2130,16 @@ struct Compiler
             for (AstExpr* arg : node->args)
                 if (!isKnownNonObject(arg))
                     mayConstructPod = true;
-
-            return true;
         }
 
         // a POD class used as a value can be constructed from anywhere, e.g. `pcall(Pod, obj)`
-        bool visit(AstExprGlobal* node) override
+        void checkGlobal(AstExprGlobal* node)
         {
             AstStatClass* decl = self->classBindingOf(node);
             bool podAsValue = decl && isPodClass(decl) && !podCallees.contains(node);
 
             if (podAsValue)
                 mayConstructPod = true;
-
-            return false;
         }
     };
 
@@ -2166,25 +2159,22 @@ struct Compiler
     //    proven `self`. So private methods and statics are refused even on `self`, and so is a write to a
     //    private `const` field, which stays runtime-checked.
     //  - constructing accessClass through a private constructor, because NEWOBJECT's check would see the caller.
-    //  - a possible POD construction of a possible object (PodConstructionVisitor).
+    //  - a possible POD construction of a possible object (PodConstructionCheck).
     //  - indexing with a runtime key (`x[k]`), unless `x` is known not to be an object, because `k` could name a
     //    private member. When checking `accessClass` = cls, "known" trusts declared table types
     //    (`inner: { T }`). A declaration that lies can then make the inlined body raise where the call wouldn't.
     //    It can never make the body succeed where the call would raise. That is why declarations are not trusted
     //    when checking the caller's class.
     //  - nested functions. tryCompileInlinedCall already refuses those across classes.
-    struct InlinedPrivateAccessVisitor : PodConstructionVisitor
+    struct InlinedPrivateAccessCheck : PodConstructionCheck
     {
-        using PodConstructionVisitor::visit;
-
         AstStatClass* cls;
         AstStatClass* accessClass;
         AstLocal* selfLocal;
         bool keeps = true;
-        DenseHashSet<AstExpr*> writeTargets{nullptr};
 
-        InlinedPrivateAccessVisitor(Compiler* self, AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method)
-            : PodConstructionVisitor(self)
+        InlinedPrivateAccessCheck(Compiler* self, AstStatClass* cls, AstStatClass* accessClass, AstExprFunction* method)
+            : PodConstructionCheck(self)
             , cls(cls)
             , accessClass(accessClass)
             , selfLocal(method->args.size > 0 && self->classMethodSelfChecks.contains(method) ? method->args.data[0] : nullptr)
@@ -2200,12 +2190,10 @@ struct Compiler
             return selfLocal && le && !le->upvalue && le->local == selfLocal;
         }
 
-        void checkNamedAccess(AstExpr* object, AstName name, AstExpr* node)
+        void checkNamedAccess(AstExpr* object, AstName name, bool isWrite)
         {
             if (!self->classMemberIsPrivate(accessClass, name))
                 return;
-
-            bool isWrite = writeTargets.contains(node);
 
             if (isProvenSelf(object) && self->classInstanceMemberOffset(cls, name, isWrite) >= 0)
                 return;
@@ -2262,43 +2250,41 @@ struct Compiler
             return name == accessClass->name->name && self->classConstructorIsPrivate(accessClass);
         }
 
-        void assign(AstExpr* var) override
+        // Returns whether to look at the node's children
+        bool check(AstNode* node, bool isWriteTarget)
         {
-            writeTargets.insert(var);
-            var->visit(this);
-        }
+            if (AstExprIndexName* idx = node->as<AstExprIndexName>())
+            {
+                checkNamedAccess(idx->expr, idx->index, isWriteTarget);
+            }
+            else if (AstExprIndexExpr* idx = node->as<AstExprIndexExpr>())
+            {
+                AstName key;
+                bool constantKey = self->getConstantStringKey(idx->index, key);
 
-        bool visit(AstExprIndexName* node) override
-        {
-            checkNamedAccess(node->expr, node->index, node);
-            return true;
-        }
+                if (constantKey)
+                    checkNamedAccess(idx->expr, key, isWriteTarget);
+                else if (!isKnownNonObject(idx->expr))
+                    keeps = false;
+            }
+            else if (AstExprCall* call = node->as<AstExprCall>())
+            {
+                if (!call->self && isPrivatelyConstructed(call))
+                    keeps = false;
 
-        bool visit(AstExprIndexExpr* node) override
-        {
-            AstName key;
-            bool constantKey = self->getConstantStringKey(node->index, key);
-
-            if (constantKey)
-                checkNamedAccess(node->expr, key, node);
-            else if (!isKnownNonObject(node->expr))
+                checkCall(call);
+            }
+            else if (AstExprGlobal* global = node->as<AstExprGlobal>())
+            {
+                checkGlobal(global);
+            }
+            else if (node->is<AstExprFunction>())
+            {
                 keeps = false;
+                return false;
+            }
 
             return true;
-        }
-
-        bool visit(AstExprCall* node) override
-        {
-            if (!node->self && isPrivatelyConstructed(node))
-                keeps = false;
-
-            return PodConstructionVisitor::visit(node);
-        }
-
-        bool visit(AstExprFunction* node) override
-        {
-            keeps = false;
-            return false;
         }
     };
 
@@ -2309,14 +2295,19 @@ struct Compiler
         if (bool* cached = classInlineKeepsPrivateAccess.find(key))
             return *cached;
 
-        InlinedPrivateAccessVisitor visitor(this, cls, accessClass, method);
-        method->body->visit(&visitor);
+        InlinedPrivateAccessCheck access(this, cls, accessClass, method);
+        auto check = [&](AstNode* node, bool isWriteTarget)
+        {
+            return access.check(node, isWriteTarget);
+        };
+
+        moduleIndex.forEachNodeIn(method->body, check);
 
         for (AstExpr* argDefault : method->argsDefaults)
             if (argDefault)
-                argDefault->visit(&visitor);
+                moduleIndex.forEachNodeIn(argDefault, check);
 
-        bool keeps = visitor.keeps && !visitor.mayConstructPod;
+        bool keeps = access.keeps && !access.mayConstructPod;
         classInlineKeepsPrivateAccess[key] = keeps;
         return keeps;
     }
@@ -3038,7 +3029,7 @@ struct Compiler
     // Luwu Classes (rfcs/classes): may `func`, a method or static function of `cls` that `call` calls by `name`, be
     // inlined here as far as private access goes? Code lexically inside `cls` (its methods and closures nested in
     // them) runs with its private access, so the body behaves the same inlined there. Anywhere else, only a body whose
-    // private access doesn't depend on the running closure can move (see InlinedPrivateAccessVisitor).
+    // private access doesn't depend on the running closure can move (see InlinedPrivateAccessCheck).
     bool classFunctionInlinesHere(AstExprCall* call, AstStatClass* cls, AstExprFunction* func, const char* name)
     {
         AstStatClass* callerClass = lexicalClassOf(currentFunction);
@@ -3240,19 +3231,17 @@ struct Compiler
     //      - name a member that is private to the class or to the site's class,
     //      - index with a runtime key, which could name such a member,
     //      - construct either class through a private constructor,
-    //      - construct a POD class from something that might be an object (PodConstructionVisitor).
-    struct PrimaryInitInlineVisitor : PodConstructionVisitor
+    //      - construct a POD class from something that might be an object (PodConstructionCheck).
+    struct PrimaryInitInlineCheck : PodConstructionCheck
     {
-        using PodConstructionVisitor::visit;
-
         const DenseHashSet<AstLocal*>& params;
         AstStatClass* decl;
         AstStatClass* siteClass;
         bool checksPrivacy;
         bool inlinable = true;
 
-        PrimaryInitInlineVisitor(Compiler* self, const DenseHashSet<AstLocal*>& params, AstStatClass* decl, AstStatClass* siteClass)
-            : PodConstructionVisitor(self)
+        PrimaryInitInlineCheck(Compiler* self, const DenseHashSet<AstLocal*>& params, AstStatClass* decl, AstStatClass* siteClass)
+            : PodConstructionCheck(self)
             , params(params)
             , decl(decl)
             , siteClass(siteClass)
@@ -3277,58 +3266,49 @@ struct Compiler
             return inlinable && !podReadChangesAccess;
         }
 
-        bool visit(AstExprLocal* node) override
+        // Returns whether to look at the node's children
+        bool check(AstNode* node)
         {
-            if (!params.contains(node->local))
+            if (AstExprLocal* local = node->as<AstExprLocal>())
+            {
+                if (!params.contains(local->local))
+                    inlinable = false;
+            }
+            else if (node->is<AstExprFunction>() || node->is<AstExprVarargs>())
+            {
                 inlinable = false;
+                return false;
+            }
+            else if (AstExprIndexName* idx = node->as<AstExprIndexName>())
+            {
+                if (checksPrivacy && isPrivateToEither(idx->index))
+                    inlinable = false;
+            }
+            else if (AstExprIndexExpr* idx = node->as<AstExprIndexExpr>())
+            {
+                AstName key;
+                bool privateKey = checksPrivacy && (!self->getConstantStringKey(idx->index, key) || isPrivateToEither(key));
 
-            return false;
-        }
+                if (privateKey)
+                    inlinable = false;
+            }
+            else if (AstExprCall* call = node->as<AstExprCall>())
+            {
+                AstStatClass* constructed = call->self ? nullptr : self->classBindingOf(call->func);
+                bool constructsGuardedClass = constructed && (constructed == decl || constructed == siteClass);
+                bool privatelyConstructed = constructsGuardedClass && self->classConstructorIsPrivate(constructed);
 
-        bool visit(AstExprFunction* node) override
-        {
-            inlinable = false;
-            return false;
-        }
+                if (checksPrivacy && privatelyConstructed)
+                    inlinable = false;
 
-        bool visit(AstExprVarargs* node) override
-        {
-            inlinable = false;
-            return false;
-        }
-
-        bool visit(AstExprIndexName* node) override
-        {
-            if (checksPrivacy && isPrivateToEither(node->index))
-                inlinable = false;
+                checkCall(call);
+            }
+            else if (AstExprGlobal* global = node->as<AstExprGlobal>())
+            {
+                checkGlobal(global);
+            }
 
             return true;
-        }
-
-        bool visit(AstExprIndexExpr* node) override
-        {
-            if (!checksPrivacy)
-                return true;
-
-            AstName key;
-            bool constantKey = self->getConstantStringKey(node->index, key);
-
-            if (!constantKey || isPrivateToEither(key))
-                inlinable = false;
-
-            return true;
-        }
-
-        bool visit(AstExprCall* node) override
-        {
-            AstStatClass* constructed = node->self ? nullptr : self->classBindingOf(node->func);
-            bool constructsGuardedClass = constructed && (constructed == decl || constructed == siteClass);
-            bool privatelyConstructed = constructsGuardedClass && self->classConstructorIsPrivate(constructed);
-
-            if (checksPrivacy && privatelyConstructed)
-                inlinable = false;
-
-            return PodConstructionVisitor::visit(node);
         }
     };
 
@@ -3346,7 +3326,7 @@ struct Compiler
     //
     // Reasons why this may need to fall back:
     //
-    //   - an initializer can't be compiled at the site with the same meaning (PrimaryInitInlineVisitor)
+    //   - an initializer can't be compiled at the site with the same meaning (PrimaryInitInlineCheck)
     //   - the constructor is private and the site is outside the class, so construction raises; the
     //     INIT form raises it before any default runs, as the call does
     //   - the site is already expanding this class's initializers, directly or through another class's
@@ -3427,9 +3407,15 @@ struct Compiler
 
         auto isInlinable = [&](AstExpr* initializer)
         {
-            PrimaryInitInlineVisitor visitor{this, parameters, decl, siteClass};
-            initializer->visit(&visitor);
-            return visitor.movable();
+            PrimaryInitInlineCheck check{this, parameters, decl, siteClass};
+            moduleIndex.forEachNodeIn(
+                initializer,
+                [&](AstNode* node, bool isWriteTarget)
+                {
+                    return check.check(node);
+                }
+            );
+            return check.movable();
         };
 
         for (const AstClassProperty* prop : properties)
