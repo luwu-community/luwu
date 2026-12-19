@@ -567,6 +567,11 @@ struct CostModel
                 cost += (alternative.operand ? model(index, children.take(alternative.operand)) : Cost()) + 1;
             return cost;
         }
+        else if (AstExprPop* expr = node->as<AstExprPop>())
+        {
+            // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): one instruction, which can call __pop
+            return model(expr->expr) + 1;
+        }
         else
         {
             // An expression kind this model doesn't know costs one for each node in it
