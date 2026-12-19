@@ -10331,24 +10331,17 @@ struct Compiler
     }
 
     // Luwu collections: whether `body` reads or writes `local`
-    static bool mentionsLocal(AstStat* body, AstLocal* local)
+    bool mentionsLocal(AstStat* body, AstLocal* local)
     {
-        struct Visitor : AstVisitor
-        {
-            AstLocal* local = nullptr;
-            bool found = false;
-
-            bool visit(AstExprLocal* node) override
+        bool found = false;
+        moduleIndex.forEachIn<AstExprLocal>(
+            body,
+            [&](AstExprLocal* node)
             {
                 found = found || node->local == local;
-                return !found;
             }
-        };
-
-        Visitor visitor;
-        visitor.local = local;
-        body->visit(&visitor);
-        return visitor.found;
+        );
+        return found;
     }
 
     // Luwu collections: `for i, v in bundle.Pair(a, b)`, and `for i, v in { a, b }` with up to four plain items,
@@ -11422,67 +11415,75 @@ struct Compiler
     // `r.module`, `r.line` or `r.traceback`, used as `r:ok()`, `r:err()` or `r:expect()` (tryResultMethodCall), or tested
     // with `class.isinstance(r, Ok)` (tryResultVariantTest). Such a result needs no object: its registers hold all of it.
     // Any other use of the local (passing it, a method call, writing through it, a closure capturing it) needs the object.
-    struct TryResultLocalsVisitor : AstVisitor
+    // It replays the module index, and a read that doesn't escape is a subtree it skips.
+    struct TryResultLocals
     {
         Compiler& compiler;
         DenseHashSet<AstLocal*> candidates{nullptr};
         DenseHashSet<AstLocal*> escaped{nullptr};
 
-        explicit TryResultLocalsVisitor(Compiler& compiler)
+        explicit TryResultLocals(Compiler& compiler)
             : compiler(compiler)
         {
         }
 
-        bool visit(AstStatLocal* node) override
+        ReplayStep enter(const NodeIndex& index, uint32_t number, AstNode* parent)
         {
-            bool plain = node->vars.size == 1 && node->values.size == 1 && !node->vars.data[0]->annotation;
-            if (plain && node->values.data[0]->is<AstExprTry>())
-                candidates.insert(node->vars.data[0]);
-            return true;
+            AstNode* node = index.nodeAt(number);
+            if (parent && skipsChild(parent, node))
+                return ReplayStep::Skip;
+
+            if (AstStatLocal* local = node->as<AstStatLocal>())
+            {
+                bool plain = local->vars.size == 1 && local->values.size == 1 && !local->vars.data[0]->annotation;
+                if (plain && local->values.data[0]->is<AstExprTry>())
+                    candidates.insert(local->vars.data[0]);
+            }
+            else if (AstExprIndexName* read = node->as<AstExprIndexName>())
+            {
+                // the local itself isn't entered, so it doesn't count as escaping
+                AstExprLocal* local = read->expr->as<AstExprLocal>();
+                bool fieldRead = local && !local->upvalue && read->op == '.' && tryResultField(read->index) >= 0;
+                if (fieldRead)
+                    return ReplayStep::Skip;
+            }
+            else if (AstExprCall* call = node->as<AstExprCall>())
+            {
+                // the class names a builtin, so it reads no local, and the tested local doesn't escape
+                AstExprLocal* local = nullptr;
+                if (compiler.tryResultVariantTest(call, local))
+                    return ReplayStep::Skip;
+            }
+            else if (AstExprLocal* local = node->as<AstExprLocal>())
+            {
+                escaped.insert(local->local);
+            }
+            else if (AstStatAssign* assign = node->as<AstStatAssign>())
+            {
+                for (AstExpr* var : assign->vars)
+                    escapeWrittenThrough(var);
+            }
+            else if (AstStatCompoundAssign* assign = node->as<AstStatCompoundAssign>())
+            {
+                escapeWrittenThrough(assign->var);
+            }
+            // `function r.value() end` writes through `r` like an assignment
+            else if (AstStatFunction* function = node->as<AstStatFunction>())
+            {
+                escapeWrittenThrough(function->name);
+            }
+
+            return ReplayStep::Descend;
         }
 
-        bool visit(AstExprIndexName* node) override
-        {
-            AstExprLocal* local = node->expr->as<AstExprLocal>();
-            bool fieldRead = local && !local->upvalue && node->op == '.' && tryResultField(node->index) >= 0;
+        void exit(const NodeIndex&, uint32_t, AstNode*) {}
 
-            // the local itself isn't visited, so it doesn't count as escaping
-            return !fieldRead;
-        }
-
-        bool visit(AstExprCall* node) override
+        // A method call on a result reads its arguments but not the local it's called on
+        bool skipsChild(AstNode* parent, AstNode* node)
         {
-            // the class names a builtin, so it reads no local, and the tested local doesn't escape
+            AstExprCall* call = parent->as<AstExprCall>();
             AstExprLocal* local = nullptr;
-            if (compiler.tryResultVariantTest(node, local))
-                return false;
-
-            if (!tryResultMethodCall(node, local))
-                return true;
-
-            // the local itself isn't visited, so it doesn't count as escaping
-            for (AstExpr* arg : node->args)
-                arg->visit(this);
-            return false;
-        }
-
-        bool visit(AstExprLocal* node) override
-        {
-            escaped.insert(node->local);
-            return false;
-        }
-
-        bool visit(AstStatAssign* node) override
-        {
-            for (AstExpr* var : node->vars)
-                escapeWrittenThrough(var);
-            return true;
-        }
-
-        bool visit(AstStatCompoundAssign* node) override
-        {
-            escapeWrittenThrough(node->var);
-            return true;
+            return call && node == call->func && tryResultMethodCall(call, local);
         }
 
         void escapeWrittenThrough(AstExpr* var)
@@ -11498,13 +11499,6 @@ struct Compiler
                 if (AstExprLocal* local = index->expr->as<AstExprLocal>())
                     escaped.insert(local->local);
             }
-        }
-
-        // `function r.value() end` writes through `r` like an assignment
-        bool visit(AstStatFunction* node) override
-        {
-            escapeWrittenThrough(node->name);
-            return true;
         }
     };
 
@@ -12557,7 +12551,7 @@ struct Compiler
     bool getfenvUsed = false;
     bool setfenvUsed = false;
 
-    // Luwu try expressions: locals whose `try` result is kept in registers (TryResultLocalsVisitor)
+    // Luwu try expressions: locals whose `try` result is kept in registers (TryResultLocals)
     DenseHashSet<AstLocal*> tryResultLocals{nullptr};
 
     std::vector<AstLocal*> localStack;
@@ -12909,13 +12903,13 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         // Luwu try expressions: needs `variables` and `builtins`
         if (FFlag::DebugLuwuTryExpressions)
         {
-            Compiler::TryResultLocalsVisitor visitor(compiler);
-            root->visit(&visitor);
-            for (AstLocal* local : visitor.candidates)
+            Compiler::TryResultLocals finder(compiler);
+            compiler.moduleIndex.replay(root, finder);
+            for (AstLocal* local : finder.candidates)
             {
                 const Variable* variable = compiler.variables.find(local);
                 bool written = variable && variable->written;
-                if (!written && !local->isExported && !visitor.escaped.contains(local))
+                if (!written && !local->isExported && !finder.escaped.contains(local))
                     compiler.tryResultLocals.insert(local);
             }
         }
