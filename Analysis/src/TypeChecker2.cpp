@@ -25,6 +25,7 @@
 #include "Luau/Subtyping.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
+#include "Luau/TypeNaming.h"
 #include "Luau/TxnLog.h"
 #include "Luau/Type.h"
 #include "Luau/TypeFunction.h"
@@ -38,6 +39,7 @@
 #include "Luau/VisitType.h"
 
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -1244,6 +1246,425 @@ static std::string notIterableMessage(TypeId iteratorTy, const char* kind)
     return "Cannot iterate over " + describeLuwuNominalValue(iteratorTy) + " itself: it doesn't define " + placement + " '__iter'";
 }
 
+static std::optional<std::string> bindingName(AstExpr* expr);
+
+// Luwu: a quote longer than this reads worse in a loop error than the message's generic wording.
+constexpr size_t kMaxQuotedIterateeLength = 60;
+
+// Luwu: an argument as the user wrote it, when it's a name or a short constant.
+static std::optional<std::string> quotedArgument(AstExpr* arg)
+{
+    if (std::optional<std::string> name = bindingName(arg))
+        return name;
+    if (arg->is<AstExprConstantNil>())
+        return "nil";
+    if (AstExprConstantBool* boolean = arg->as<AstExprConstantBool>())
+        return boolean->value ? "true" : "false";
+    if (AstExprConstantString* text = arg->as<AstExprConstantString>())
+        return "\"" + std::string(text->value.data, text->value.size) + "\"";
+    return std::nullopt;
+}
+
+// Luwu: the code a for-in loop iterates over as the user wrote it (`stream:messages()`, `io.lines(path)`), for
+// quoting in an error. Arguments that aren't names or simple constants print as `...`. Anything else has no quote.
+static std::optional<std::string> quotedIteratee(AstExpr* expr)
+{
+    if (AstExprGroup* group = expr->as<AstExprGroup>())
+        return quotedIteratee(group->expr);
+    if (std::optional<std::string> name = bindingName(expr))
+        return name;
+
+    AstExprCall* call = expr->as<AstExprCall>();
+    if (!call)
+        return std::nullopt;
+
+    // A method's receiver can be a call too: `io.popen(command):lines()`.
+    std::optional<std::string> callee = bindingName(call->func);
+    AstExprIndexName* method = call->self ? call->func->as<AstExprIndexName>() : nullptr;
+    if (method)
+    {
+        std::optional<std::string> receiver = quotedIteratee(method->expr);
+        if (receiver)
+            callee = *receiver + ":" + method->index.value;
+    }
+    if (!callee)
+        return std::nullopt;
+
+    std::string arguments;
+    for (AstExpr* arg : call->args)
+    {
+        std::optional<std::string> quoted = quotedArgument(arg);
+        if (!quoted)
+        {
+            arguments = "...";
+            break;
+        }
+        arguments += (arguments.empty() ? "" : ", ") + *quoted;
+    }
+
+    std::string quote = *callee + "(" + arguments + ")";
+    if (quote.size() > kMaxQuotedIterateeLength)
+        return std::nullopt;
+    return quote;
+}
+
+// Luwu: every value after `in` as the user wrote it (`next, t`), when each one can be quoted.
+static std::optional<std::string> quotedIteratees(const AstArray<AstExpr*>& values)
+{
+    std::string quote;
+    for (AstExpr* value : values)
+    {
+        std::optional<std::string> quoted = quotedIteratee(value);
+        if (!quoted)
+            return std::nullopt;
+        quote += (quote.empty() ? "" : ", ") + *quoted;
+    }
+    return quote;
+}
+
+// Luwu: the name of the iteratee's table type, when it has one: `Bag` for a `local bag: Bag`.
+static std::optional<std::string> iterateeTableName(TypeId iteratee)
+{
+    iteratee = follow(iteratee);
+    if (const MetatableType* mtv = get<MetatableType>(iteratee))
+    {
+        if (mtv->syntheticName)
+            return mtv->syntheticName;
+        iteratee = follow(mtv->table);
+    }
+
+    const TableType* ttv = get<TableType>(iteratee);
+    if (!ttv)
+        return std::nullopt;
+    if (ttv->name)
+        return ttv->name;
+    return ttv->syntheticName;
+}
+
+// Luwu: what kind of table `ty` is, for naming it in an error: "array" or "map" by its indexer's key, "record" for
+// named properties without an indexer, and "table" when it's both or neither. Null for anything that isn't a table.
+static const char* tableKind(TypeId ty)
+{
+    ty = follow(ty);
+    if (const MetatableType* mtv = get<MetatableType>(ty))
+        ty = follow(mtv->table);
+
+    const TableType* ttv = get<TableType>(ty);
+    if (!ttv)
+        return nullptr;
+    if (ttv->indexer && ttv->props.empty())
+        return isNumber(follow(ttv->indexer->indexType)) ? "array" : "map";
+    if (!ttv->indexer && !ttv->props.empty())
+        return "record";
+    return "table";
+}
+
+// Luwu: what a for-in loop iterates over, for the subject of an error. A table the loop goes through by its indexer or
+// `__iter` is named by its kind and the code after `in` (`map 'counts'`), or its type's name when the code can't be
+// quoted. Anything else is the code alone. Empty when nothing has a short name.
+static std::string describeIteratee(TypeId iteratee, const AstArray<AstExpr*>& values, bool throughTable)
+{
+    std::optional<std::string> quote = quotedIteratees(values);
+    if (throughTable)
+    {
+        // Luwu Classes (rfcs/classes): an object, class or trait value is named by its declaration.
+        if (luwuNominalKind(iteratee))
+            return describeLuwuNominalValue(iteratee);
+        const char* kind = tableKind(iteratee);
+        std::optional<std::string> name = quote ? quote : iterateeTableName(iteratee);
+        if (kind && name)
+            return std::string(kind) + " '" + *name + "'";
+    }
+
+    if (quote)
+        return "'" + *quote + "'";
+    return "";
+}
+
+static std::string countOfValues(size_t count)
+{
+    if (count == 1)
+        return "one value";
+    return std::to_string(count) + " values";
+}
+
+// Luwu: loop variable `i` as written, for quoting in a suggestion. None when it can't be quoted.
+static std::optional<std::string> loopVariableSource(AstStatForIn* forIn, size_t i)
+{
+    return std::string(forIn->vars.data[i]->name.value);
+}
+
+// Luwu: the loop's variables as written, without the ones `dropped` marks. None when one of them can't be quoted.
+static std::optional<std::string> keptLoopVariables(AstStatForIn* forIn, const std::vector<bool>& dropped)
+{
+    std::string kept;
+    for (size_t i = 0; i < forIn->vars.size; i++)
+    {
+        if (dropped[i])
+            continue;
+
+        std::optional<std::string> var = loopVariableSource(forIn, i);
+        if (!var)
+            return std::nullopt;
+        kept += (kept.empty() ? "" : ", ") + *var;
+    }
+    return kept;
+}
+
+// Luwu: where loop variable `i` is written, its annotation included
+static Location loopVariableSpan(AstStatForIn* forIn, size_t i)
+{
+    AstLocal* var = forIn->vars.data[i];
+    Location span = var->location;
+    if (var->annotation)
+        span.end = var->annotation->location.end;
+    return span;
+}
+
+// Luwu: the fix that removes loop variables `first` through `last` and the comma joining them to the rest. None when
+// they are all of the loop's variables.
+static std::optional<LoopVariableMistake::Fix> removeLoopVariables(AstStatForIn* forIn, size_t first, size_t last, std::string title)
+{
+    Location range;
+    if (last + 1 < forIn->vars.size)
+        range = Location{loopVariableSpan(forIn, first).begin, loopVariableSpan(forIn, last + 1).begin};
+    else if (first > 0)
+        range = Location{loopVariableSpan(forIn, first - 1).end, loopVariableSpan(forIn, last).end};
+    else
+        return std::nullopt;
+
+    return LoopVariableMistake::Fix{std::move(title), range, ""};
+}
+
+// Luwu: the fix that removes the placeholders `dropped` marks, from the one at `first` to the one at `last`. Named
+// variables between them are written back by name, so the fix is left out when one of those has an annotation.
+static std::optional<LoopVariableMistake::Fix> removePlaceholders(
+    AstStatForIn* forIn,
+    const std::vector<bool>& dropped,
+    size_t first,
+    size_t last,
+    std::string title
+)
+{
+    std::string between;
+    for (size_t i = first; i <= last; i++)
+    {
+        if (dropped[i])
+            continue;
+
+        std::optional<std::string> var = loopVariableSource(forIn, i);
+        if (!var || forIn->vars.data[i]->annotation)
+            return std::nullopt;
+        between += (between.empty() ? "" : ", ") + *var;
+    }
+
+    if (between.empty())
+        return removeLoopVariables(forIn, first, last, std::move(title));
+
+    Location range{loopVariableSpan(forIn, first).begin, loopVariableSpan(forIn, last).end};
+    return LoopVariableMistake::Fix{std::move(title), range, between};
+}
+
+static bool endsWith(std::string_view text, std::string_view suffix)
+{
+    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+}
+
+static std::string lowercase(std::string_view text)
+{
+    std::string lower(text);
+    for (char& c : lower)
+        c = char(tolower((unsigned char)c));
+    return lower;
+}
+
+// Luwu: whether a loop variable is named like an array index: `i`, `j`, `idx`, `index`, `Jndex`, `line_index`, `lineIdx`
+static bool namedLikeIndex(std::string_view name)
+{
+    std::string lower = lowercase(name);
+    if (lower == "i" || lower == "j" || lower == "idx" || lower == "index")
+        return true;
+    if (lower.size() == 5 && lower.substr(1) == "ndex")
+        return true;
+    return endsWith(name, "_index") || endsWith(name, "Index") || endsWith(name, "_idx") || endsWith(name, "Idx");
+}
+
+// Luwu: whether a loop variable is named like a table key: `k`, `key`, `map_key`, `nameKey`
+static bool namedLikeKey(std::string_view name)
+{
+    std::string lower = lowercase(name);
+    return lower == "k" || lower == "key" || endsWith(name, "_key") || endsWith(name, "Key");
+}
+
+// Luwu: "#3 'extra'", or "#3" when the variable can't be quoted
+static std::string numberedLoopVariable(AstStatForIn* forIn, size_t i)
+{
+    std::string numbered = "#" + std::to_string(i + 1);
+    if (std::optional<std::string> var = loopVariableSource(forIn, i))
+        numbered += " '" + *var + "'";
+    return numbered;
+}
+
+// Luwu: upstream says "next() does not return enough values" (or "__iter metamethod's next() function ...") when a
+// for-in loop binds more variables than its iteratee produces. That blames a `next` the user usually never wrote and
+// hides the fix, which is most often dropping a `_` placeholder, index or key written out of `for i, v in t` habit.
+static TypeError tooManyLoopVariablesError(AstStatForIn* forIn, size_t produced, const std::string& iteratee)
+{
+    const AstArray<AstLocal*>& vars = forIn->vars;
+    size_t extra = vars.size - produced;
+
+    std::string subject = iteratee.empty() ? "Its iterator" : "Iterating over " + iteratee;
+    std::string produces = produced == 0 ? " doesn't produce any values" : " only produces " + countOfValues(produced);
+    std::optional<std::string> quote = quotedIteratees(forIn->values);
+
+    // Dropping the first `extra` placeholders keeps every named variable, so it's the fix to suggest.
+    std::vector<bool> dropped(vars.size, false);
+    size_t placeholders = 0;
+    for (size_t i = 0; i < vars.size && placeholders < extra; i++)
+    {
+        if (vars.data[i]->name == "_")
+        {
+            dropped[i] = true;
+            ++placeholders;
+        }
+    }
+
+    if (quote && placeholders == extra)
+    {
+        // an iterator that produces nothing leaves no variable to suggest
+        std::optional<std::string> kept = keptLoopVariables(forIn, dropped);
+        if (kept && !kept->empty())
+        {
+            size_t first = 0;
+            size_t last = 0;
+            for (size_t i = 0; i < vars.size; i++)
+            {
+                if (!dropped[i])
+                    continue;
+                first = first ? first : i + 1;
+                last = i + 1;
+            }
+
+            std::string placeholder = extra == 1 ? "placeholder" : "placeholders";
+            std::string message = "Did you mean 'for " + *kept + " in " + *quote + "' without the " + placeholder + "? " + subject + produces;
+            Location span{vars.data[first - 1]->location.begin, vars.data[last - 1]->location.end};
+            std::optional<LoopVariableMistake::Fix> fix = removePlaceholders(forIn, dropped, first - 1, last - 1, "Remove the " + placeholder);
+            return TypeError{span, LoopVariableMistake{message, fix}};
+        }
+    }
+
+    // A loop over one value written as `for i, v` or `for k, v`: suggest dropping the first variable.
+    std::string_view first(vars.data[0]->name.value);
+    bool index = namedLikeIndex(first);
+    if (quote && vars.size == 2 && produced == 1 && (index || namedLikeKey(first)))
+    {
+        std::vector<bool> withoutFirst(vars.size, false);
+        withoutFirst[0] = true;
+        if (std::optional<std::string> kept = keptLoopVariables(forIn, withoutFirst))
+        {
+            std::string suggestion = "Did you mean 'for " + *kept + " in " + *quote + "'";
+            // a variable named `index` is quoted on its own: "without the 'index'", not "without the index 'index'"
+            std::string named = lowercase(first) == "index" ? "'" + std::string(first) + "'" : "index '" + std::string(first) + "'";
+            std::string message = index ? suggestion + " without the " + named + "? " + subject + " doesn't produce an index"
+                                        : suggestion + " without the key? " + subject + produces;
+            std::optional<LoopVariableMistake::Fix> fix = removeLoopVariables(forIn, 0, 0, index ? "Remove the " + named : "Remove the key");
+            return TypeError{vars.data[0]->location, LoopVariableMistake{message, fix}};
+        }
+    }
+
+    // The fix's title names the variables it removes ("'b' and 'c'"), or numbers them when one can't be quoted.
+    std::string variables = extra == 1 ? "loop variable " : "loop variables ";
+    std::string names;
+    bool quotable = true;
+    for (size_t i = produced; i < vars.size; i++)
+    {
+        if (i > produced)
+        {
+            std::string separator = i + 1 == vars.size ? " and " : ", ";
+            variables += separator;
+            names += separator;
+        }
+        variables += numberedLoopVariable(forIn, i);
+
+        std::optional<std::string> var = loopVariableSource(forIn, i);
+        quotable = quotable && var;
+        names += "'" + var.value_or("") + "'";
+    }
+
+    std::string message = "Did you intend to bind " + variables + "? " + subject + produces;
+    Location extraVars{vars.data[produced]->location.begin, vars.data[vars.size - 1]->location.end};
+    std::optional<LoopVariableMistake::Fix> fix = removeLoopVariables(forIn, produced, vars.size - 1, "Remove " + (quotable ? names : variables));
+    return TypeError{extraVars, LoopVariableMistake{message, fix}};
+}
+
+// Luwu: what iterating a table gives first and second: an array's indices and elements, or a map's keys and values
+struct IteratedTable
+{
+    bool array;
+    TypeId first;
+    TypeId second;
+};
+
+// Luwu: the table a for-in loop iterates through its indexer, when `ty` is one
+static std::optional<IteratedTable> iteratedTable(TypeId ty)
+{
+    const TableType* ttv = get<TableType>(follow(ty));
+    if (!ttv || !ttv->indexer)
+        return std::nullopt;
+
+    TypeId first = follow(ttv->indexer->indexType);
+    return IteratedTable{isNumber(first), first, follow(ttv->indexer->indexResultType)};
+}
+
+// Luwu: the name a value of `ty` is usually given, from its type's name: `animal` for an `Animal`
+static std::optional<std::string> elementTypeName(TypeId ty)
+{
+    if (const TableType* ttv = get<TableType>(ty))
+        return ttv->name ? ttv->name : ttv->syntheticName;
+    if (const ExternType* etv = get<ExternType>(ty))
+        return etv->name;
+    return std::nullopt;
+}
+
+// Luwu: whether `name` reads as one element of a collection called `collection` (`animal` for `zoo.animals`)
+static bool namedLikeElementOf(const std::string& name, std::string collection)
+{
+    size_t dot = collection.find_last_of(".:");
+    if (dot != std::string::npos)
+        collection = collection.substr(dot + 1);
+    return lowercase(singularOf(collection)) == lowercase(name) && lowercase(collection) != lowercase(name);
+}
+
+// Luwu: `for animal in animals` binds each index, not each animal, and `for player in players` over a map binds each
+// key: a habit from languages whose for-each gives values. Without this, the mistake shows up as unrelated errors
+// wherever the index or key is used as an element or value.
+static std::optional<TypeError> forgottenIndexError(AstStatForIn* forIn, AstExpr* collection, const IteratedTable& table)
+{
+    AstLocal* var = forIn->vars.data[0];
+    std::string name(var->name.value);
+    // a map whose keys and values have the same type can't tell a key loop from the mistake
+    bool ambiguous = table.array ? isNumber(table.second) : table.first == table.second;
+    if (ambiguous || namedLikeIndex(name) || namedLikeKey(name))
+        return std::nullopt;
+
+    std::optional<std::string> collectionName = bindingName(collection);
+    std::optional<std::string> typeName = elementTypeName(table.second);
+    bool namedLikeElement = (collectionName && namedLikeElementOf(name, *collectionName)) || (typeName && lowercase(name) == lowercase(*typeName));
+    std::optional<std::string> quote = quotedIteratees(forIn->values);
+    std::optional<std::string> array = quotedIteratee(collection);
+    if (!namedLikeElement || !quote || !array)
+        return std::nullopt;
+
+    std::string kind = table.array ? "array" : "map";
+    std::string first = table.array ? "an index" : "a key";
+    std::string variable = table.array ? "index variable like elements" : "key variable like values";
+    std::string message = "Did you mean 'for _, " + name + " in " + *quote + "'? Iterating over '" + *array + "' produces " + first +
+                          " in front of each '" + name + "' (you seem to have accidentally named this " + variable + " of this " + kind + ")";
+    std::string title = table.array ? "Add a placeholder for the index" : "Add a placeholder for the key";
+    LoopVariableMistake::Fix fix{title, Location{var->location.begin, var->location.begin}, "_, "};
+    return TypeError{var->location, LoopVariableMistake{message, fix}};
+}
+
 void TypeChecker2::visit(AstStatForIn* forInStatement)
 {
     for (AstLocal* local : forInStatement->vars)
@@ -1254,6 +1675,25 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
 
     for (AstExpr* expr : forInStatement->values)
         visit(expr, ValueContext::RValue);
+
+    // Luwu: one variable over an array or map, or `ipairs`/`pairs` of one, named like its elements or values
+    if (forInStatement->vars.size == 1 && forInStatement->values.size == 1)
+    {
+        AstExpr* collection = forInStatement->values.data[0];
+        AstExprCall* call = collection->as<AstExprCall>();
+        AstExprGlobal* callee = call ? call->func->as<AstExprGlobal>() : nullptr;
+        if (callee && (callee->name == "ipairs" || callee->name == "pairs") && call->args.size == 1)
+            collection = call->args.data[0];
+
+        if (std::optional<IteratedTable> table = iteratedTable(lookupType(collection)))
+        {
+            if (std::optional<TypeError> error = forgottenIndexError(forInStatement, collection, *table))
+            {
+                reportError(*error);
+                forgottenIndexLocals.insert(forInStatement->vars.data[0]);
+            }
+        }
+    }
 
     visit(forInStatement->body);
 
@@ -1273,6 +1713,7 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
     }
 
     AstExpr* firstValue = forInStatement->values.data[0];
+
 
     // we need to build up a typepack for the iterators/values portion of the for-in statement.
     std::vector<TypeId> valueTypes;
@@ -1324,7 +1765,7 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
     }
     TypeId iteratorTy = follow(iteratorTypes.head[0]);
 
-    auto checkFunction = [this, &arena, &forInStatement, &variableTypes](const FunctionType* iterFtv, std::vector<TypeId> iterTys, bool isMm)
+    auto checkFunction = [this, &arena, &forInStatement, &variableTypes, iteratorTy](const FunctionType* iterFtv, std::vector<TypeId> iterTys, bool isMm)
     {
         if (iterTys.size() < 1 || iterTys.size() > 3)
         {
@@ -1340,11 +1781,8 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
         TypePack expectedVariableTypes = extendTypePack(arena, builtinTypes, iterFtv->retTypes, variableTypes.size());
         if (expectedVariableTypes.head.size() < variableTypes.size())
         {
-            if (isMm)
-                reportError(GenericError{"__iter metamethod's next() function does not return enough values"}, getLocation(forInStatement->values));
-            else
-                reportError(GenericError{"next() does not return enough values"}, forInStatement->values.data[0]->location);
-
+            std::string iteratee = describeIteratee(iteratorTy, forInStatement->values, isMm);
+            reportError(tooManyLoopVariablesError(forInStatement, expectedVariableTypes.head.size(), iteratee));
             return;
         }
 
@@ -1446,6 +1884,12 @@ void TypeChecker2::visit(AstStatForIn* forInStatement)
             testIsSubtype(variableTypes[0], ttv->indexer->indexType, forInStatement->vars.data[0]->location);
             if (variableTypes.size() == 2)
                 testIsSubtype(variableTypes[1], ttv->indexer->indexResultType, forInStatement->vars.data[1]->location);
+        }
+        else if (ttv->indexer)
+        {
+            // Luwu: upstream reports "Cannot iterate over a table without indexer" here, though the table has one.
+            std::string iteratee = describeIteratee(iteratorTy, forInStatement->values, true);
+            reportError(tooManyLoopVariablesError(forInStatement, 2, iteratee));
         }
         else
             reportError(GenericError{"Cannot iterate over a table without indexer"}, forInStatement->values.data[0]->location);
@@ -4687,6 +5131,10 @@ void TypeChecker2::visit(AstExprIndexName* indexName, ValueContext context)
             checkScopedMemberAccess(indexName, trait, context);
         return;
     }
+
+    // Luwu: `animal.name` after `for animal in animals` (or over a map) already has the loop's error
+    if (AstExprLocal* local = indexName->expr->as<AstExprLocal>(); local && forgottenIndexLocals.contains(local->local))
+        return;
 
     // If we're indexing like _.foo - foo could either be a prop or a string.
     visitExprName(indexName->expr, indexName->location, indexName->index.value, context, builtinTypes->stringType, indexName->op);
