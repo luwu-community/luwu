@@ -1,0 +1,152 @@
+--[=[
+    Checks that every node class's `::visit` in `Ast/src/Ast.cpp` reaches each of its children. `visit` is the only
+    child list: the compiler's facts walk numbers what it reaches, so a child it skips is a node no analysis sees. A
+    field holds a child when its type names a node class, or a struct or `AstLocal` whose fields hold one. The field
+    counts as visited when its name appears in the class's `::visit` body, which covers helpers that take it as an
+    argument (`visitMatch(subject, arms, visitor)`), or in the body of a member function `::visit` calls with the
+    visitor (`visitCondition(visitor)`).
+]=]
+
+const clang = require("./clang")
+const host = require("./host")
+
+--- Children a `::visit` leaves out on purpose, by `Class::field`, with the reason
+const NOT_VISITED: { [string]: string? } = {
+    ["AstExprLocal::local"] = "a local's annotation belongs to its declaration, which visits it",
+    ["AstTypeReference::prefixLocal"] = "the local a type's prefix names, whose declaration visits it",
+    ["AstExprFunction::self"] = "the implicit `self` parameter has no annotation",
+    ["AstStatLocalFunction::name"] = "the function's local has no annotation",
+    ["AstStatClass::name"] = "the class's local has no annotation",
+    ["AstStatClass::initSelf"] = "the object a trait's field defaults initialize has no annotation",
+    ["AstStatClass::outerClass"] = "the class this one is declared in, which visits it",
+    ["AstExprTableComprehension::it"] = "the table being built has no annotation",
+    ["AstExprTableComprehension::item"] = "the item is the last statement of the innermost loop's body, which `loop` reaches",
+    ["AstStatComprehensionItem::givenItems"] = "the items of the `give`s in `value`, which those `give`s visit",
+    ["AstStatFor::whenGuard"] = "the guard is the only statement of `body`",
+    ["AstStatForIn::whenGuard"] = "the guard is a statement of `body`",
+    ["AstStatOkAssign::read"] = "a copy of `var` for Analysis that shares its children",
+    ["AstStatLocal::destructure"] = "the source form of a declaration whose desugared locals hold its nodes",
+    ["AstStatLocal::destructuredFrom"] = "the first local of the same declaration",
+    ["AstStatForIn::destructure"] = "the source form of bindings whose fields are locals at the start of `body`",
+    ["AstStatTypeAlias::destructure"] = "the source form of a declaration whose desugared aliases hold its nodes",
+    ["AstStatTypeAlias::destructuredFrom"] = "the first alias of the same declaration",
+}
+
+--- Node classes with no `::visit` of their own: they have no children, or a subclass visits them
+const ABSTRACT: { [string]: true? } = {
+    AstNode = true,
+    AstExpr = true,
+    AstStat = true,
+    AstType = true,
+    AstTypePack = true,
+}
+
+export class Miss(
+    public const cpp: string,
+    public const field: string?,
+    public const type: string?
+)
+    public function describe(self): string
+        const field = self.field or return `{self.cpp} has no ::visit in Ast/src/Ast.cpp`
+        return `{self.cpp}::{field} ({self.type}) holds a child that {self.cpp}::visit doesn't reach`
+    end
+end
+
+--- Whether a field of type `type_text` holds a node, directly or through the fields of a struct it names
+const function holds_node(tree: clang.CppTree, type_text: string, seen: { [string]: true? }): boolean
+    for name in type_text:gmatch("Ast[%w_:]*") do
+        return true if tree:derives(name, "AstNode")
+
+        const record = tree.records[name]
+        if record and not seen[name] then
+            seen[name] = true
+            for _, field in tree:fields_of(name) when holds_node(tree, field.type, seen) do
+                return true
+            end
+        end
+    end
+    return false
+end
+
+--- The body of the member function `cpp::name` taking the visitor in `source`, from its `{` to the matching `}`
+const function member_body(source: string, cpp: string, name: string): string?
+    const signature = `{cpp}::{name}(AstVisitor* visitor)`
+    const start = source:find(signature, 1, true) or return nil
+    const open = source:find("{", start, true) or return nil
+
+    local depth = 0
+    for index = open, #source do
+        const char = source:sub(index, index)
+        if char == "{" then
+            depth += 1
+        elseif char == "}" then
+            depth -= 1
+            return source:sub(open, index) if depth == 0
+        end
+    end
+    return nil
+end
+
+--- The body of the member function `name` of `cpp` or of one of its direct bases
+const function inherited_body(tree: clang.CppTree, source: string, cpp: string, name: string): string?
+    const record = tree.records[cpp]
+    const owners = { cpp }
+    for _, base in if record then record.bases else {} do
+        table.insert(owners, base)
+    end
+
+    for _, owner in owners when const body = member_body(source, owner, name) do
+        return body
+    end
+    return nil
+end
+
+--- The body of `cpp::visit` and of the member functions it calls with the visitor, joined
+const function visit_body(tree: clang.CppTree, source: string, cpp: string): string?
+    const body = member_body(source, cpp, "visit") or return nil
+
+    const parts = { body }
+    for
+        name in body:gmatch("%f[%w_]([%w_]+)%(visitor%)")
+        when const helper = inherited_body(tree, source, cpp, name)
+    do
+        table.insert(parts, helper)
+    end
+    return table.concat(parts, "\n")
+end
+
+--- Whether `body` mentions `name` as a whole identifier
+const function mentions(body: string, name: string): boolean
+    return body:find(`%f[%w_]{name}%f[^%w_]`) ~= nil
+end
+
+--- The children of the node class `cpp` that its `::visit` misses, or the class itself when it has no `::visit`
+const function class_misses(tree: clang.CppTree, source: string, cpp: string): { Miss }
+    const body = visit_body(tree, source, cpp) or return { Miss(cpp, nil, nil) }
+
+    return {
+        for _, field in tree:fields_of(cpp)
+        when not NOT_VISITED[`{cpp}::{field.name}`]
+        when holds_node(tree, field.type, {})
+        when not mentions(body, field.name)
+        give Miss(cpp, field.name, field.type)
+    }
+end
+
+--- The children each node class's `::visit` misses, read from the headers and `Ast.cpp` under `root`
+export function misses(tree: clang.CppTree, root: string): { Miss }
+    const source = host.read(`{root}/Ast/src/Ast.cpp`)
+    const names = {
+        for name in tree.records
+        when tree:derives(name, "AstNode")
+        when not ABSTRACT[name]
+        give name
+    }
+    table.sort(names)
+
+    return {
+        for _, cpp in names
+        for _, miss in class_misses(tree, source, cpp)
+        give miss
+    }
+end

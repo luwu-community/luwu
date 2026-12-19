@@ -5,6 +5,7 @@
     seal tools/astgen/main.luwu generate   # writes the generated C++ and type definitions
     seal tools/astgen/main.luwu check      # fails when the schema and the C++ headers disagree
     seal tools/astgen/main.luwu cpp [name] # lists the C++ syntax tree's classes, or one class's fields
+    seal tools/astgen/main.luwu visits     # fails when a node class's ::visit misses one of its children
     ```
 ]=]
 
@@ -15,13 +16,15 @@ const emit_cpp = require("./emit_cpp")
 const emit_types = require("./emit_types")
 const host = require("./host")
 const schema = require("./schema")
+const visits = require("./visits")
 
-type Command = "Generate" | "Check" | "Cpp"
+type Command = "Generate" | "Check" | "Cpp" | "Visits"
 
 const COMMAND_WORDS: { [string]: Command? } = {
     generate = "Generate",
     check = "Check",
     cpp = "Cpp",
+    visits = "Visits",
 }
 
 --- Prints the C++ classes, or the fields of the one named `name`
@@ -44,7 +47,7 @@ end
 const word = env.args[1] or "generate"
 const command = COMMAND_WORDS[word]
 if not command then
-    host.complain(`unknown command '{word}': expected generate, check or cpp`)
+    host.complain(`unknown command '{word}': expected generate, check, cpp or visits`)
     host.exit(1)
 end
 
@@ -52,6 +55,14 @@ const tree = clang.read(".")
 if command == "Cpp" then
     list_cpp(tree, env.args[2])
     host.exit(0)
+end
+
+if command == "Visits" then
+    const misses = visits.misses(tree, ".")
+    for _, miss in misses do
+        host.complain(miss:describe())
+    end
+    host.exit(if #misses > 0 then 1 else 0)
 end
 
 const model, problems = schema.load(tree)
