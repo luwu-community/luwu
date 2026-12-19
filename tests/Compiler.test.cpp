@@ -1,7 +1,9 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Compiler.h"
 #include "Luau/BytecodeBuilder.h"
+#include "Luau/Parser.h"
 #include "Luau/StringUtils.h"
+#include "luacode.h"
 
 #include "ScopedFlags.h"
 
@@ -12489,6 +12491,32 @@ end
     CHECK(compileFunction(source, 6, 2).find("NAMECALL") == std::string::npos);
 }
 
+TEST_CASE("ClassAnnotationResolutionSeesGenericsInNestedFunctionTypes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag trustAnnotations{FFlag::DebugLuwuCompilerTrustsTypeAnnotations, true};
+
+    // A generic parameter of a function type declares a type name wherever the function type is written, inside a
+    // table type included, so `Node` may be shadowed and the annotation doesn't name the class
+    const char* source = R"(--!trust
+class Node(public v: number)
+    public function get(self)
+        return self.v
+    end
+end
+
+type Holder = { make: <Node>(Node) -> number }
+
+function direct(x: Node)
+    local r = x:get()
+    return r
+end
+)";
+
+    // 0 is Node's `get`, 1 is direct
+    CHECK(compileFunction(source, 1, 2).find("NAMECALL") != std::string::npos);
+}
+
 TEST_CASE("ClassUnfusedAssertIsinstanceProvesNothing")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
@@ -15743,4 +15771,162 @@ TEST_CASE("InlineOnlyCallSiteSkipsClassFieldDefaults")
     // both constructions call `__init`
     std::string main = bcb.dumpFunction(bcb.getFunctionCount() - 1);
     CHECK_EQ(countCalls(main), 2);
+}
+
+// Luwu: CompileBudget's callback, set through luwu_CompileOptions::budget
+static int stopAfter2000Units(void* context, unsigned long long work)
+{
+    ++*static_cast<int*>(context);
+    return work >= 2000;
+}
+
+TEST_CASE("CompileBudgetStopsParsing")
+{
+    std::string source;
+    for (int i = 0; i < 1000; ++i)
+        source += "local x = 1 + 2\n";
+
+    int calls = 0;
+    luwu_CompileOptions options;
+    luwu_init_compile_options(&options);
+    options.budget = stopAfter2000Units;
+    options.budgetContext = &calls;
+
+    size_t size = 0;
+    char* bytecode = luwu_compile(source.data(), source.size(), &options, &size);
+    std::string result(bytecode, size);
+    free(bytecode);
+
+    CHECK_EQ(result[0], 0);
+    CHECK_NE(result.find("Parsing was stopped by the embedder"), std::string::npos);
+    CHECK_EQ(calls, 3);
+}
+
+TEST_CASE("CompileBudgetStopsCompiling")
+{
+    std::string source;
+    for (int i = 0; i < 3000; ++i)
+        source += "print(1)\n";
+
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    Luau::ParseResult parsed = Luau::Parser::parse(source.data(), source.size(), names, allocator);
+    REQUIRE(parsed.errors.empty());
+
+    int calls = 0;
+    Luau::CompileBudget budget;
+    budget.callback = stopAfter2000Units;
+    budget.context = &calls;
+    Luau::CompileOptions options;
+    options.budget = &budget;
+
+    Luau::BytecodeBuilder bcb;
+    CHECK_THROWS_WITH_AS(Luau::compileOrThrow(bcb, parsed, names, options), "Compiling was stopped by the embedder", Luau::CompileError);
+    CHECK(budget.stopped);
+    CHECK_EQ(calls, 3);
+}
+
+static int stopPastThreshold(void* context, unsigned long long work)
+{
+    return work > *static_cast<unsigned long long*>(context);
+}
+
+TEST_CASE("CompileBudgetStopDuringExtraEndRetryIsTheReportedError")
+{
+    // The `end` on line 5 closes `f` early, so the parse fails and is retried without that `end`
+    std::string source = R"(
+local function f()
+    if x then
+        print(1)
+    end
+    end
+    print(2)
+end
+)";
+
+    // Stop once the first parse has lexed every token, so the stop lands in the retry
+    Luau::Allocator lexAllocator;
+    Luau::AstNameTable lexNames(lexAllocator);
+    Luau::Lexer lexer(source.data(), source.size(), lexNames);
+    unsigned long long tokens = 0;
+    while (lexer.next().type != Luau::Lexeme::Eof)
+        tokens++;
+
+    unsigned long long threshold = tokens + 2;
+    Luau::CompileBudget budget;
+    budget.callback = stopPastThreshold;
+    budget.context = &threshold;
+    budget.interval = 1;
+
+    Luau::ParseOptions options;
+    options.budget = &budget;
+
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    Luau::ParseResult result = Luau::Parser::parse(source.data(), source.size(), names, allocator, options);
+
+    CHECK(budget.stopped);
+    REQUIRE(!result.errors.empty());
+    CHECK_EQ(result.errors.back().getMessage(), "Parsing was stopped by the embedder");
+}
+
+static int neverStop(void* context, unsigned long long work)
+{
+    *static_cast<unsigned long long*>(context) = work;
+    return 0;
+}
+
+TEST_CASE("CompileBudgetThatNeverStopsChangesNothing")
+{
+    const char* source = R"(
+local function add(a, b)
+    return a + b
+end
+local t = {}
+for i = 1, 4 do
+    t[i] = add(i, 1)
+end
+return t
+)";
+
+    unsigned long long lastWork = 0;
+    Luau::CompileBudget budget;
+    budget.callback = neverStop;
+    budget.context = &lastWork;
+    budget.interval = 1;
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    std::string unbudgeted = Luau::compile(source, options);
+    options.budget = &budget;
+    std::string budgeted = Luau::compile(source, options);
+
+    CHECK_EQ(budgeted, unbudgeted);
+    CHECK_EQ(lastWork, budget.work);
+    CHECK_GT(budget.work, 40);
+}
+
+TEST_CASE("CompileBudgetCountsEveryNodeTheFactsWalkReaches")
+{
+    // a single statement, so only the facts walk's nodes can spend 2000 units
+    std::string source = "local t = {";
+    for (int i = 0; i < 3000; ++i)
+        source += "1, ";
+    source += "}\n";
+
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    Luau::ParseResult parsed = Luau::Parser::parse(source.data(), source.size(), names, allocator);
+    REQUIRE(parsed.errors.empty());
+
+    int calls = 0;
+    Luau::CompileBudget budget;
+    budget.callback = stopAfter2000Units;
+    budget.context = &calls;
+    Luau::CompileOptions options;
+    options.budget = &budget;
+
+    Luau::BytecodeBuilder bcb;
+    CHECK_THROWS_WITH_AS(Luau::compileOrThrow(bcb, parsed, names, options), "Compiling was stopped by the embedder", Luau::CompileError);
+    CHECK_EQ(calls, 3);
 }
