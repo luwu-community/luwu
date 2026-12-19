@@ -7,9 +7,6 @@
 
 #include <string.h>
 
-LUAU_FASTFLAG(LuauCodegenSharedLog)
-LUAU_FASTFLAG(LuauCodegenRexWidth)
-
 using namespace Luau::CodeGen;
 using namespace Luau::CodeGen::X64;
 
@@ -28,7 +25,7 @@ class AssemblyBuilderX64Fixture
 public:
     bool check(void (*f)(AssemblyBuilderX64& build), std::vector<uint8_t> code, std::vector<uint8_t> data = {})
     {
-        AssemblyBuilderX64 build(/* logger= */ nullptr, false, /* features= */ 0);
+        AssemblyBuilderX64 build(/* logger= */ nullptr, /* features= */ 0);
 
         f(build);
 
@@ -196,8 +193,6 @@ TEST_CASE_FIXTURE(AssemblyBuilderX64Fixture, "BaseUnaryInstructionForms")
 
 TEST_CASE_FIXTURE(AssemblyBuilderX64Fixture, "FormsOfMov")
 {
-    ScopedFastFlag luauCodegenRexWidth{FFlag::LuauCodegenRexWidth, true};
-
     SINGLE_COMPARE(mov(rcx, 1), 0x48, 0xb9, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
     SINGLE_COMPARE(mov64(rcx, 0x1234567812345678ll), 0x48, 0xb9, 0x78, 0x56, 0x34, 0x12, 0x78, 0x56, 0x34, 0x12);
     SINGLE_COMPARE(mov(ecx, 2), 0xb9, 0x02, 0x00, 0x00, 0x00);
@@ -383,7 +378,7 @@ TEST_CASE_FIXTURE(AssemblyBuilderX64Fixture, "AlignmentOverflow")
 {
     // Test that alignment correctly resizes the code buffer
     {
-        AssemblyBuilderX64 build(/* logger */ nullptr, false, /* features= */ 0);
+        AssemblyBuilderX64 build(/* logger */ nullptr, /* features= */ 0);
 
         build.ret();
         build.align(8192, AlignmentDataX64::Nop);
@@ -391,7 +386,7 @@ TEST_CASE_FIXTURE(AssemblyBuilderX64Fixture, "AlignmentOverflow")
     }
 
     {
-        AssemblyBuilderX64 build(/* logger */ nullptr, false, /* features= */ 0);
+        AssemblyBuilderX64 build(/* logger */ nullptr, /* features= */ 0);
 
         build.ret();
         build.align(8192, AlignmentDataX64::Int3);
@@ -399,7 +394,7 @@ TEST_CASE_FIXTURE(AssemblyBuilderX64Fixture, "AlignmentOverflow")
     }
 
     {
-        AssemblyBuilderX64 build(/* logger */ nullptr, false, /* features= */ 0);
+        AssemblyBuilderX64 build(/* logger */ nullptr, /* features= */ 0);
 
         for (int i = 0; i < 8192; i++)
             build.int3();
@@ -407,7 +402,7 @@ TEST_CASE_FIXTURE(AssemblyBuilderX64Fixture, "AlignmentOverflow")
     }
 
     {
-        AssemblyBuilderX64 build(/* logger */ nullptr, false, /* features= */ 0);
+        AssemblyBuilderX64 build(/* logger */ nullptr, /* features= */ 0);
 
         build.ret();
         build.align(8192, AlignmentDataX64::Ud2);
@@ -654,7 +649,7 @@ TEST_CASE("LogTest")
 {
     AssemblyOptions options;
     LogBuilder logger(options);
-    AssemblyBuilderX64 build(/* logger= */ &logger, true, /* features= */ 0);
+    AssemblyBuilderX64 build(/* logger= */ &logger, /* features= */ 0);
 
     build.push(r12);
     build.align(8);
@@ -751,7 +746,7 @@ TEST_CASE("LogTest")
  nop         word ptr[rax+rax] ; 9-byte nop
 )";
 
-    CHECK("\n" + (FFlag::LuauCodegenSharedLog ? logger.text : build.text) == expected);
+    CHECK("\n" + logger.text == expected);
 }
 
 TEST_CASE_FIXTURE(AssemblyBuilderX64Fixture, "Constants")
@@ -798,7 +793,7 @@ TEST_CASE_FIXTURE(AssemblyBuilderX64Fixture, "Constants")
 
 TEST_CASE("ConstantStorage")
 {
-    AssemblyBuilderX64 build(/* logger= */ nullptr, false, /* features= */ 0);
+    AssemblyBuilderX64 build(/* logger= */ nullptr, /* features= */ 0);
 
     for (int i = 0; i <= 3000; i++)
         build.vaddss(xmm0, xmm0, build.i32(i));
@@ -818,7 +813,7 @@ TEST_CASE("ConstantStorage")
 
 TEST_CASE("ConstantStorageDedup")
 {
-    AssemblyBuilderX64 build(/* logger= */ nullptr, false, /* features= */ 0);
+    AssemblyBuilderX64 build(/* logger= */ nullptr, /* features= */ 0);
 
     for (int i = 0; i <= 3000; i++)
         build.vaddss(xmm0, xmm0, build.f32(1.0f));
@@ -835,7 +830,7 @@ TEST_CASE("ConstantStorageDedup")
 
 TEST_CASE("ConstantCaching")
 {
-    AssemblyBuilderX64 build(/* logger= */ nullptr, false, /* features= */ 0);
+    AssemblyBuilderX64 build(/* logger= */ nullptr, /* features= */ 0);
 
     OperandX64 two = build.f64(2);
 

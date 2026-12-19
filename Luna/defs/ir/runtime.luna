@@ -17,7 +17,7 @@
   (operands [ra :Rn] [rb :Rn])
   (class :effect)
   (heap-effects :invalidates-safe-env :may-gc :reenters-vm)
-  (facts (reads (vm-slot rb)) (writes (vm-slot ra)))
+  (facts (reads (vm-slot rb)) (writes (vm-slot ra)) (sets-tag (vm-slot ra) :LUA_TNUMBER))
   (lowering (lower-do-len ra rb)))
 
 ~ Lookup a value in TValue of any type using a key of any type

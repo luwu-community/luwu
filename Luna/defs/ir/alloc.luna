@@ -4,7 +4,7 @@
   (operands [table :pointer])
   (result :int)
   (class :value)
-  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Reads table array metadata: TABLE_SETNUM can grow the array and change the length
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Reads table array metadata: TABLE_SETNUM can grow the array and change the length; table can also get collected by a GC assist
   (lowering (lower-table-len table)))
 
 ~ Allocate new table

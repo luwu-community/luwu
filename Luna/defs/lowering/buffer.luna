@@ -1,5 +1,13 @@
 ;; Explicit target assembly. Register allocation and instruction order are authored here.
 
+;; True when the offset is NUM_TO_INT of the guard value, so the integer to check the guard value against is already in the
+;; offset's register (Luwu: from upstream 0.751; the guard value used to be assumed to be the offset's source)
+(define (offset-converts-guard-value? offset exact)
+  (let ([inst-of-offset (gen:method (gen:field cpp:lowering :function) :instOp offset)])
+    (gen:&& (gen:== (gen:field offset :kind) (gen:enum :IrOpKind :Inst))
+            (gen:== (gen:field inst-of-offset :cmd) (gen:enum :IrCmd :NUM_TO_INT))
+            (gen:== (gen:call :OP_A inst-of-offset) exact))))
+
 (define (lower-check-buffer-len buffer offset min max exact fail)
   (case (current-target)
     [:a64
@@ -19,16 +27,20 @@
             (gen:set! (gen:field cpp:lowering :exitSyncAllocToken) (gen:method cpp:regs :getAllocToken))
             (gen:let ([fresh-label (:type "Label")]
                       [target (:ref) (gen:method cpp:lowering :getTargetLabel fail cpp:index fresh-label)])
+              ;; check that the guard value E is an exact integer, as well as guarding the size
               (gen:if (gen:! (gen:== (gen:field exact :kind) (gen:enum :IrOpKind :Undef)))
                 (gen:block
-                  (gen:assert (gen:== (gen:call :getCmdValueKind (gen:field (gen:method (gen:field cpp:lowering :function) :instOp offset) :cmd)) (gen:enum :IrValueKind :Int)))
-                  (gen:assert (gen:! (gen:call :producesDirtyHighRegisterBits (gen:field (gen:method (gen:field cpp:lowering :function) :instOp offset) :cmd))))
                   (gen:if (gen:!= (gen:& (gen:field cpp:build :features) (gen:enum :FeaturesA64 :Feature_JSCVT)) 0)
                     (gen:block
                       (gen:build :fjcvtzs temp-w1 reg-e)
                       (gen:build :b (gen:enum :ConditionA64 :NotEqual) target))
                     (gen:block
-                      (gen:build :scvtf temp-d reg-b)
+                      (gen:if (offset-converts-guard-value? offset exact)
+                        (gen:block
+                          (gen:build :scvtf temp-d reg-b))
+                        (gen:block
+                          (gen:build :fcvtzs temp-w1 reg-e)
+                          (gen:build :scvtf temp-d temp-w1)))
                       (gen:build :fcmp reg-e temp-d)
                       (gen:build :b (gen:enum :ConditionA64 :NotEqual) target)))))
               (gen:build :ldr temp-w1 (a64:mem reg-a (gen:offsetof :Buffer.len)))
@@ -58,10 +70,14 @@
                           (gen:build :b (gen:enum :ConditionA64 :UnsignedGreater) target))))))
                 (gen:if (gen:== (gen:field offset :kind) (gen:enum :IrOpKind :Constant))
                   (gen:block
+                    ;; constant folding can take care of it, but for safety we avoid overflow/underflow cases here; a merged check's
+                    ;; access can start before the offset (min-offset < 0), and that start must not fall before the buffer (Luwu: from
+                    ;; upstream's LuauCodegenConstPropMinOffset, 0.741)
                     (gen:let ([const-offset (:type "int") (int-val offset)]
-                              [end-offset (:type "int") (gen:? (gen:name :FFlag::LuauCodegenFixBufferLenCheck) max-offset (gen:- max-offset min-offset))]
-                              [fail-cond (gen:? (gen:name :FFlag::LuauCodegenFixBufferLenCheck) (gen:enum :ConditionA64 :UnsignedLess) (gen:enum :ConditionA64 :UnsignedLessEqual))])
-                      (gen:if (gen:|| (gen:< const-offset 0) (gen:>= (gen:+ (gen:cast "unsigned" const-offset) (gen:cast "unsigned" end-offset)) (gen:cast "unsigned" (gen:name :INT_MAX))))
+                              [end-offset (:type "int") max-offset]
+                              [fail-cond (gen:enum :ConditionA64 :UnsignedLess)])
+                      (gen:if (gen:|| (gen:< const-offset 0) (gen:< (gen:+ const-offset min-offset) 0)
+                                      (gen:>= (gen:+ (gen:cast "unsigned" const-offset) (gen:cast "unsigned" end-offset)) (gen:cast "unsigned" (gen:name :INT_MAX))))
                         (gen:block
                           (gen:build :b target))
                         (gen:if (gen:<= (gen:+ const-offset end-offset) (gen:cast "int" (gen:name :AssemblyBuilderA64::kMaxImmediate)))
@@ -84,6 +100,9 @@
           (gen:let ([reg-a (gen:? (gen:== (gen:field buffer :kind) (gen:enum :IrOpKind :Inst)) (reg-op buffer) (x64:reg :noreg))]
                     [reg-b (gen:? (gen:== (gen:field offset :kind) (gen:enum :IrOpKind :Inst)) (reg-op offset) (x64:reg :noreg))]
                     [reg-e (gen:? (gen:! (gen:== (gen:field exact :kind) (gen:enum :IrOpKind :Undef))) (reg-op exact) (x64:reg :noreg))]
+                    ;; the guard value's integer is converted here unless the offset already holds it
+                    [needs-integer-conversion (:type "bool") (gen:&& (gen:! (gen:== (gen:field exact :kind) (gen:enum :IrOpKind :Undef)))
+                                                                     (gen:! (offset-converts-guard-value? offset exact)))]
                     [tmp-xmm (gen:call "ScopedRegX64" cpp:regs)]
                     [tmp1 (gen:call "ScopedRegX64" cpp:regs)]
                     [tmp2 (gen:call "ScopedRegX64" cpp:regs)])
@@ -93,16 +112,23 @@
             (gen:if (gen:&& (gen:== (gen:field offset :kind) (gen:enum :IrOpKind :Inst)) (gen:! (gen:&& (gen:== (gen:- max-offset min-offset) 1) (gen:== min-offset 0))))
               (gen:block
                 (gen:method tmp1 :alloc (gen:enum :SizeX64 :qword))
-                (gen:method tmp2 :alloc (gen:enum :SizeX64 :dword))))
+                (gen:method tmp2 :alloc (gen:enum :SizeX64 :dword)))
+              (gen:if needs-integer-conversion
+                (gen:block
+                  (gen:method tmp1 :alloc (gen:enum :SizeX64 :dword)))))
             (gen:let ([fresh-label (:type "Label")])
               (gen:if (gen:! (gen:== (gen:field exact :kind) (gen:enum :IrOpKind :Undef)))
+                ;; check that the guard value E is an exact integer, as well as guarding the size
                 (gen:block
-                  (gen:assert (gen:== (gen:call :getCmdValueKind (gen:field (gen:method (gen:field cpp:lowering :function) :instOp offset) :cmd)) (gen:enum :IrValueKind :Int)))
-                  (gen:assert (gen:! (gen:call :producesDirtyHighRegisterBits (gen:field (gen:method (gen:field cpp:lowering :function) :instOp offset) :cmd))))
-                  (gen:build :vcvtsi2sd (x64:scoped-reg tmp-xmm) (x64:scoped-reg tmp-xmm) reg-b)
-                  (gen:build :vucomisd (x64:scoped-reg tmp-xmm) reg-e)
-                  (gen:method cpp:lowering :jumpOrAbortOnUndefNoFinalize (gen:enum :ConditionX64 :NotZero) fail cpp:index cpp:next fresh-label)
-                  (gen:method cpp:lowering :jumpOrAbortOnUndefNoFinalize (gen:enum :ConditionX64 :Parity) fail cpp:index cpp:next fresh-label)))
+                  (gen:let ([integer (:type "RegisterX64") reg-b])
+                    (gen:if needs-integer-conversion
+                      (gen:block
+                        (gen:set! integer (gen:call :dwordReg (x64:scoped-reg tmp1)))
+                        (gen:build :vcvttsd2si integer reg-e)))
+                    (gen:build :vcvtsi2sd (x64:scoped-reg tmp-xmm) (x64:scoped-reg tmp-xmm) integer)
+                    (gen:build :vucomisd (x64:scoped-reg tmp-xmm) reg-e)
+                    (gen:method cpp:lowering :jumpOrAbortOnUndefNoFinalize (gen:enum :ConditionX64 :NotZero) fail cpp:index cpp:next fresh-label)
+                    (gen:method cpp:lowering :jumpOrAbortOnUndefNoFinalize (gen:enum :ConditionX64 :Parity) fail cpp:index cpp:next fresh-label))))
               (gen:if (gen:== (gen:field offset :kind) (gen:enum :IrOpKind :Inst))
                 (gen:block
                   (gen:assert (gen:! (gen:call :producesDirtyHighRegisterBits (gen:field (gen:method (gen:field cpp:lowering :function) :instOp offset) :cmd))))
@@ -122,9 +148,12 @@
                       (gen:method cpp:lowering :jumpOrAbortOnUndefNoFinalize (gen:enum :ConditionX64 :Below) fail cpp:index cpp:next fresh-label))))
                 (gen:if (gen:== (gen:field offset :kind) (gen:enum :IrOpKind :Constant))
                   (gen:block
+                    ;; a merged check's access can start before the offset (min-offset < 0), and that start must not fall before the
+                    ;; buffer (Luwu: from upstream's LuauCodegenConstPropMinOffset, 0.741)
                     (gen:let ([const-offset (:type "int") (int-val offset)]
-                              [end-offset (:type "int") (gen:? (gen:name :FFlag::LuauCodegenFixBufferLenCheck) max-offset (gen:- max-offset min-offset))])
-                      (gen:if (gen:|| (gen:< const-offset 0) (gen:>= (gen:+ (gen:cast "unsigned" const-offset) (gen:cast "unsigned" end-offset)) (gen:cast "unsigned" (gen:name :INT_MAX))))
+                              [end-offset (:type "int") max-offset])
+                      (gen:if (gen:|| (gen:< const-offset 0) (gen:< (gen:+ const-offset min-offset) 0)
+                                      (gen:>= (gen:+ (gen:cast "unsigned" const-offset) (gen:cast "unsigned" end-offset)) (gen:cast "unsigned" (gen:name :INT_MAX))))
                         (gen:block
                           (gen:method cpp:lowering :jumpOrAbortOnUndefNoFinalize (gen:enum :ConditionX64 :Count) fail cpp:index cpp:next fresh-label))
                         (gen:block

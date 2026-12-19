@@ -7,7 +7,15 @@
 (define-ircmd FASTCALL
   (operands [bfid :const-uint] [ra :Rn] [arg :Rn] [nresults :const-int])
   (class :effect)
-  (facts (reads (vm-slot arg)) (writes (vm-slots ra nresults)))
+  (facts
+    (reads (vm-slot arg))
+    (writes (vm-slots ra nresults))
+    ; results with a known tag (keep in sync with OptimizeConstProp)
+    (cond [(and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 2))
+           (sets-tag (vm-slot ra) :LUA_TNUMBER)
+           (sets-tag (vm-slot (+ ra 1)) :LUA_TNUMBER)]
+          [(and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 1))
+           (sets-tag (vm-slot ra) :LUA_TNUMBER)]))
   (lowering (lower-fastcall bfid ra arg nresults)))
 
 ~ Call the fastcall builtin function
@@ -37,7 +45,9 @@
           [(= nparams 2) (reads (vm-slot arg) (tvalue args))]
           [(= nparams 1) (reads (vm-slot arg))])
     ; ADJUST_STACK_TO_REG would semantically define the result range; this defines it immediately
-    (writes (vm-slots ra nresults)))
+    (writes (vm-slots ra nresults))
+    ; calling a function can invalidate stack entries past the range of ra..ra+nresults
+    (clobbers (vm-slots ra :to-top)))
   (lowering (lower-invoke-fastcall bfid ra arg args arg3 nparams nresults)))
 
 ~ Calls native libm function with 1 or 2 arguments

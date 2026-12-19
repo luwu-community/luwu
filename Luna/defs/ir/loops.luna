@@ -35,7 +35,9 @@
   (facts
     (reads (vm-slots ra 3))
     (writes (vm-slot (+ ra 2)) (vm-slots (+ ra 3) (low-byte nvars)))
-    (may-write (vm-slots (+ ra 2) :to-top)))
+    (may-write (vm-slots (+ ra 2) :to-top))
+    ; calling a function can invalidate stack entries past the range of ra..ra+nresults
+    (clobbers (vm-slots (+ ra 2) :to-top)))
   (dead-store :visit)
   (lowering (lower-forgloop-fallback ra nvars loop exit)))
 

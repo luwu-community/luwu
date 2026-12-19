@@ -1093,6 +1093,7 @@ inline bool hasSideEffects(IrCmd cmd)
     case IrCmd::BUFFER_WRITEI64:
     case IrCmd::JUMP_IF_TRUTHY:
     case IrCmd::JUMP_IF_FALSY:
+    case IrCmd::CMP_ANY:
     case IrCmd::JUMP_EQ_TAG:
     case IrCmd::JUMP_CMP_NUM:
     case IrCmd::JUMP_CMP_FLOAT:
@@ -1178,6 +1179,7 @@ inline bool isUnsafeToSink(IrCmd cmd)
 {
     switch (cmd)
     {
+    case IrCmd::STRING_LEN:
     case IrCmd::LOAD_TAG:
     case IrCmd::LOAD_POINTER:
     case IrCmd::LOAD_DOUBLE:
@@ -1197,6 +1199,9 @@ inline bool isUnsafeToSink(IrCmd cmd)
     case IrCmd::GET_TYPEOF:
     case IrCmd::TABLE_LEN:
     case IrCmd::TABLE_SETNUM:
+    case IrCmd::GET_ARR_ADDR:
+    case IrCmd::GET_SLOT_NODE_ADDR:
+    case IrCmd::GET_HASH_NODE_ADDR:
     case IrCmd::TRY_NUM_TO_INDEX:
     case IrCmd::TRY_CALL_FASTGETTM:
     case IrCmd::GET_UPVALUE:
@@ -1206,6 +1211,19 @@ inline bool isUnsafeToSink(IrCmd cmd)
         return true;
     default:
         return false;
+    }
+}
+
+// Instructions that are unsafe to sink into ExitSync blocks: isUnsafeToSink(IrCmd), plus the ones flagged
+// :deprecated/is-unsafe-to-sink-unless-undef whose first operand isn't undef
+inline bool isUnsafeToSink(IrInst& inst)
+{
+    switch (inst.cmd)
+    {
+    case IrCmd::GET_CLOSURE_UPVAL_ADDR:
+        return OP_A(inst).kind != IrOpKind::Undef;
+    default:
+        return isUnsafeToSink(inst.cmd);
     }
 }
 

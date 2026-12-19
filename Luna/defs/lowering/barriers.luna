@@ -15,7 +15,7 @@
                         [skip (:type "Label")]
                         [ratag (:type "int") (gen:? (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Undef)) (gen:- 1) (tag-val tag))])
                 (gen:method cpp:lowering :checkObjectBarrierConditions temp1 temp2 value val ratag skip)
-                (gen:let ([spills (:type "size_t") (gen:method cpp:regs :spill cpp:index (gen:init-list temp1 value))])
+                (gen:let ([spills (:type "size_t") (gen:method cpp:regs :spill cpp:index (gen:init-list temp1 value) #t)])
                   (gen:build :mov (a64:reg :x1) temp1)
                   (gen:build :mov (a64:reg :x0) (a64:reg :rState))
                   (gen:build :fmov (a64:reg :x2) (gen:call :castReg (gen:enum :KindA64 :d) value))
@@ -48,7 +48,7 @@
                   [ratag (:type "int") (gen:? (gen:== (gen:field tag :kind) (gen:enum :IrOpKind :Undef)) (gen:- 1) (tag-val tag))])
           (gen:method cpp:lowering :checkObjectBarrierConditions (reg-op obj) temp (a64:reg :noreg) ra ratag skip)
           (gen:let ([reg (reg-op obj)]
-                    [spills (:type "size_t") (gen:method cpp:regs :spill cpp:index (gen:init-list reg))])
+                    [spills (:type "size_t") (gen:method cpp:regs :spill cpp:index (gen:init-list reg) #t)])
             (gen:build :mov (a64:reg :x1) reg)
             (gen:build :mov (a64:reg :x0) (a64:reg :rState))
             (gen:build :ldr (a64:reg :x2) (a64:mem (a64:reg :rBase) (gen:+ (gen:* (gen:call :vmRegOp ra) (gen:sizeof "TValue")) (gen:offsetof :TValue.value))))
@@ -81,7 +81,7 @@
           (gen:build :ldrb temp (a64:mem (reg-op table) (gen:offsetof :GCheader.marked)))
           (gen:build :tbz temp (gen:name :BLACKBIT) skip)
           (gen:let ([reg (reg-op table)]
-                    [spills (:type "size_t") (gen:method cpp:regs :spill cpp:index (gen:init-list reg))])
+                    [spills (:type "size_t") (gen:method cpp:regs :spill cpp:index (gen:init-list reg) #t)])
             (gen:build :mov (a64:reg :x1) reg)
             (gen:build :mov (a64:reg :x0) (a64:reg :rState))
             (gen:build :add (a64:reg :x2) (a64:reg :x1) (gen:cast "uint16_t" (gen:offsetof :LuaTable.gclist)))
@@ -103,7 +103,7 @@
           (gen:method cpp:lowering :checkObjectBarrierConditions (reg-op table) temp (a64:reg :noreg) ra ratag skip)
           (gen:let ([reg (reg-op table)]
                     [addr (gen:method cpp:lowering :tempAddr ra (gen:offsetof :TValue.value))]
-                    [spills (:type "size_t") (gen:method cpp:regs :spill cpp:index (gen:init-list reg))])
+                    [spills (:type "size_t") (gen:method cpp:regs :spill cpp:index (gen:init-list reg) #t)])
             (gen:build :mov (a64:reg :x1) reg)
             (gen:build :mov (a64:reg :x0) (a64:reg :rState))
             (gen:build :ldr (a64:reg :x2) addr)

@@ -11,7 +11,6 @@
 
 #include "lobject.h"
 
-LUAU_FASTFLAGVARIABLE(LuauCodegenVmExitSyncMultiUse)
 LUAU_FASTFLAGVARIABLE(LuauCodegenDseRestoreHints)
 LUAU_FLAGVERSION(LuauCodegenDseRestoreHints, 2)
 
@@ -43,6 +42,8 @@ struct StoreRegInfo
 
     // Knowing the last stored tag can help safely remove additional unused partial stores
     uint8_t knownTag = kUnknownTag;
+    // Luwu: from upstream's LuauCodegenDseTrackTagInvalidation (0.744), the LOAD_TAG the known tag came from, or ~0u
+    uint32_t tagSourceInstIdx = ~0u;
 };
 
 struct RemoveDeadStoreState
@@ -174,6 +175,7 @@ struct RemoveDeadStoreState
 
         // Opaque register definition removes the knowledge of the actual tag value
         regInfo.knownTag = kUnknownTag;
+        regInfo.tagSourceInstIdx = ~0u;
 
         // New value defined, before MARK_DEAD is used again, it might be used in a VM exit
         regInfo.ignoreAtExit = false;
@@ -189,6 +191,17 @@ struct RemoveDeadStoreState
         regInfo.valueInstIdx = ~0u;
         regInfo.tvalueInstIdx = ~0u;
         regInfo.maybeGco = false;
+    }
+
+    void setKnownTag(uint8_t reg, uint8_t tag)
+    {
+        if (function.cfg.captured.regs.test(reg))
+            return;
+
+        StoreRegInfo& regInfo = info[reg];
+        regInfo.knownTag = tag;
+        regInfo.maybeGco = isGCO(tag);
+        hasGcoToClear |= regInfo.maybeGco;
     }
 
     // Marks pending stores as non-propagating to prevent moving their uses into VM exit blocks
@@ -323,6 +336,9 @@ struct RemoveDeadStoreState
 
                     storeInfo.reg = uint8_t(i);
 
+                    if (regInfo.tagInstIdx == kInvalidInstIdx)
+                        storeInfo.expectedTag = regInfo.knownTag;
+
                     auto recordStore = [&](uint32_t instIdx)
                     {
                         IrInst& store = function.instructions[instIdx];
@@ -448,6 +464,18 @@ struct RemoveDeadStoreState
             if (!function.cfg.captured.regs.test(i))
                 regInfo.ignoreAtExit = true;
         }
+    }
+
+    // Luwu: from upstream's LuauCodegenMarkUsed (0.745). MARK_USED undoes MARK_DEAD: the register's value is needed at a VM
+    // exit again.
+    void markUsedAtExit(int start, int count)
+    {
+        CODEGEN_ASSERT(count != 0);
+
+        int e = count == -1 ? maxReg : start + count - 1;
+
+        for (int i = start; i <= e; i++)
+            info[i].ignoreAtExit = false;
     }
 
     // Common instruction visitor handling
@@ -641,6 +669,7 @@ static bool tryReplaceTagWithFullStore(
         regInfo.tvalueInstIdx = instIndex;
         regInfo.maybeGco = isGCO(tag);
         regInfo.knownTag = tag;
+        regInfo.tagSourceInstIdx = ~0u;
         state.hasGcoToClear |= regInfo.maybeGco;
         return true;
     }
@@ -667,6 +696,7 @@ static bool tryReplaceTagWithFullStore(
             regInfo.tvalueInstIdx = instIndex;
             regInfo.maybeGco = isGCO(tag);
             regInfo.knownTag = tag;
+            regInfo.tagSourceInstIdx = ~0u;
             state.hasGcoToClear |= regInfo.maybeGco;
             return true;
         }
@@ -687,6 +717,7 @@ static bool tryReplaceTagWithFullStore(
             regInfo.tvalueInstIdx = instIndex;
             regInfo.maybeGco = isGCO(tag);
             regInfo.knownTag = tag;
+            regInfo.tagSourceInstIdx = ~0u;
             state.hasGcoToClear |= regInfo.maybeGco;
             return true;
         }
@@ -906,6 +937,14 @@ static void markDeadStoresEngine(
     {
     case IrDeadStoreEngine::None:
         break;
+    case IrDeadStoreEngine::LoadTag:
+        visitVmRegDefsUses(state, function, inst);
+
+        // Luwu: from upstream's LuauCodegenDseTrackTagInvalidation (0.744). This load is the register's tag source until the
+        // register changes. Earlier passes merge duplicate loads, so one source is active at a time.
+        if (OP_A(inst).kind == IrOpKind::VmReg && !function.cfg.captured.regs.test(vmRegOp(OP_A(inst))))
+            state.info[vmRegOp(OP_A(inst))].tagSourceInstIdx = index;
+        break;
     case IrDeadStoreEngine::StoreTag:
         if (OP_A(inst).kind == IrOpKind::VmReg)
         {
@@ -935,6 +974,7 @@ static void markDeadStoresEngine(
 
             regInfo.maybeGco = isGCO(tag);
             regInfo.knownTag = tag;
+            regInfo.tagSourceInstIdx = ~0u;
             state.hasGcoToClear |= regInfo.maybeGco;
         }
         break;
@@ -1062,6 +1102,7 @@ static void markDeadStoresEngine(
             regInfo.tvalueInstIdx = index;
 
             regInfo.knownTag = tryGetOperandTag(function, OP_B(inst)).value_or(kUnknownTag);
+            regInfo.tagSourceInstIdx = ~0u;
             regInfo.maybeGco = regInfo.knownTag == kUnknownTag || isGCO(regInfo.knownTag);
 
             state.hasGcoToClear |= regInfo.maybeGco;
@@ -1088,6 +1129,7 @@ static void markDeadStoresEngine(
             regInfo.tvalueInstIdx = index;
             regInfo.maybeGco = isGCO(function.tagOp(OP_B(inst)));
             regInfo.knownTag = function.tagOp(OP_B(inst));
+            regInfo.tagSourceInstIdx = ~0u;
             state.hasGcoToClear |= regInfo.maybeGco;
         }
         break;
@@ -1101,7 +1143,10 @@ static void markDeadStoresEngine(
 
             StoreRegInfo& regInfo = state.info[reg];
 
-            regInfo.knownTag = function.tagOp(OP_B(inst));
+            // Luwu: from upstream's LuauCodegenDseTrackTagInvalidation (0.744). The guard only tells the tag while its load is still
+            // the register's tag source: after a store, the register may hold another tag.
+            if (regInfo.tagSourceInstIdx == function.getInstIndex(*load))
+                regInfo.knownTag = function.tagOp(OP_B(inst));
         }
         break;
     }
@@ -1166,6 +1211,33 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         state.markUnusedAtExit(vmRegOp(getOp(inst, range.op)) + range.offset, count);
         break;
     }
+    case IrDeadStoreKind::UsedAtExit:
+    {
+        // (used-at-exit ...): MARK_USED undoes MARK_DEAD, the registers' values are needed at VM exits again
+        const IrVmEffect& range = effects.kills;
+        int count = range.kind == IrVmEffectKind::DefRange ? getVmEffectCount(function, inst, range.count) : 1;
+        state.markUsedAtExit(vmRegOp(getOp(inst, range.op)) + range.offset, count);
+        break;
+    }
+    }
+
+    // (clobbers ...): calling a function can invalidate stack entries past the range of Ra..Ra+nresults
+    if (effects.hasClobbers)
+    {
+        const IrVmEffect& range = effects.clobbers;
+        int start = vmRegOp(getOp(inst, range.op)) + range.offset;
+
+        if (range.kind == IrVmEffectKind::DefRange)
+            state.defRange(start, getVmEffectCount(function, inst, range.count));
+        else
+            state.defReg(uint8_t(start));
+    }
+
+    // (sets-tag ...): registers left with a known tag, e.g. DO_LEN's number (keep in sync with OptimizeConstProp)
+    for (int i = 0; i < effects.setTagCount; ++i)
+    {
+        const IrTagEffect& tag = effects.setTags[i];
+        state.setKnownTag(uint8_t(vmRegOp(getOp(inst, tag.op)) + tag.offset), tag.tag);
     }
 
     // Pending stores with SSA operands must not be deferred to ExitSync blocks past instructions that can invalidate operand physical
@@ -1205,6 +1277,7 @@ static void setupBlockEntryState(const IrFunction& function, const IrBlock& bloc
         [&](size_t i, uint8_t tag)
         {
             state.info[i].knownTag = tag;
+            state.info[i].tagSourceInstIdx = ~0u;
         }
     );
 }
@@ -1324,53 +1397,50 @@ static void generateVmExitBlocks(IrBuilder& build, const std::vector<uint32_t>& 
     // Values that are only used inside exit sync blocks store instructions or sunk operations
     DenseHashSet<uint32_t> exitSyncPrivateInst{~0u};
 
-    if (FFlag::LuauCodegenVmExitSyncMultiUse)
+    // Tracking the use count from exit blocks, if instruction exit use count equals overall use count, it's only used in the exit
+    DenseHashMap<uint32_t, uint32_t> exitInstUseCounts{~0u};
+    SmallVector<uint32_t, 8> worklist;
+
+    auto recordExitUse = [&](IrOp op)
     {
-        // Tracking the use count from exit blocks, if instruction exit use count equals overall use count, it's only used in the exit
-        DenseHashMap<uint32_t, uint32_t> exitInstUseCounts{~0u};
-        SmallVector<uint32_t, 8> worklist;
-
-        auto recordExitUse = [&](IrOp op)
+        if (op.kind == IrOpKind::Inst)
         {
-            if (op.kind == IrOpKind::Inst)
-            {
-                exitInstUseCounts[op.index]++;
+            exitInstUseCounts[op.index]++;
 
-                // Put the value into a worklist (duplicates are possible, but that's safe)
-                worklist.push_back(op.index);
-            }
-        };
-
-        // Recording use counts of the original inputs (exit store instruction arguments)
-        for (uint32_t vmExitSyncLocation : recordedVmExitSyncs)
-        {
-            VmExitSyncInfo& syncInfo = function.vmExitInfo[vmExitSyncLocation];
-
-            for (auto& regStore : syncInfo.regStores)
-            {
-                for (auto& record : regStore.stores)
-                    visitArguments(record.backup, recordExitUse);
-            }
+            // Put the value into a worklist (duplicates are possible, but that's safe)
+            worklist.push_back(op.index);
         }
+    };
 
-        // Looping though recorded inputs
-        // If the use count of the instruction all come from sync exits, the instruction can be marked private to exits and its inputs are checked
-        while (!worklist.empty())
+    // Recording use counts of the original inputs (exit store instruction arguments)
+    for (uint32_t vmExitSyncLocation : recordedVmExitSyncs)
+    {
+        VmExitSyncInfo& syncInfo = function.vmExitInfo[vmExitSyncLocation];
+
+        for (auto& regStore : syncInfo.regStores)
         {
-            uint32_t instIdx = worklist.back();
-            worklist.pop_back();
+            for (auto& record : regStore.stores)
+                visitArguments(record.backup, recordExitUse);
+        }
+    }
 
-            if (exitSyncPrivateInst.find(instIdx))
-                continue;
+    // Looping though recorded inputs
+    // If the use count of the instruction all come from sync exits, the instruction can be marked private to exits and its inputs are checked
+    while (!worklist.empty())
+    {
+        uint32_t instIdx = worklist.back();
+        worklist.pop_back();
 
-            IrInst& inst = function.instructions[instIdx];
-            uint32_t* exitInstUseCount = exitInstUseCounts.find(instIdx);
+        if (exitSyncPrivateInst.find(instIdx))
+            continue;
 
-            if (exitInstUseCount && inst.useCount == *exitInstUseCount && !hasSideEffects(inst.cmd) && !isUnsafeToSink(inst.cmd))
-            {
-                exitSyncPrivateInst.insert(instIdx);
-                visitArguments(inst, recordExitUse);
-            }
+        IrInst& inst = function.instructions[instIdx];
+        uint32_t* exitInstUseCount = exitInstUseCounts.find(instIdx);
+
+        if (exitInstUseCount && inst.useCount == *exitInstUseCount && !hasSideEffects(inst.cmd) && !isUnsafeToSink(inst))
+        {
+            exitSyncPrivateInst.insert(instIdx);
+            visitArguments(inst, recordExitUse);
         }
     }
 
@@ -1412,6 +1482,22 @@ static void generateVmExitBlocks(IrBuilder& build, const std::vector<uint32_t>& 
         // Start with the store instruction we got
         for (auto& regStore : syncInfo.regStores)
         {
+            if (regStore.expectedTag != kUnknownTag)
+            {
+                for (auto& record : regStore.stores)
+                {
+                    IrCmd cmd = record.backup.cmd;
+                    bool partialStore = cmd == IrCmd::STORE_DOUBLE || cmd == IrCmd::STORE_INT || cmd == IrCmd::STORE_POINTER;
+
+                    // If it's only a partial store and could be used for a spill, restore the tag from the constant
+                    if (partialStore && function.findStoreLocationHint(record.instIdx))
+                    {
+                        storeInstructions.push_back({IrCmd::STORE_TAG, {build.vmReg(regStore.reg), build.constTag(regStore.expectedTag)}});
+                        break;
+                    }
+                }
+            }
+
             for (auto& record : regStore.stores)
             {
                 storeInstructions.push_back(record.backup);
@@ -1425,16 +1511,14 @@ static void generateVmExitBlocks(IrBuilder& build, const std::vector<uint32_t>& 
         {
             IrInst& inst = function.instOp(inputs[i].first);
 
-            bool canSink = FFlag::LuauCodegenVmExitSyncMultiUse
-                               ? exitSyncPrivateInst.contains(inputs[i].first.index)
-                               : (inst.useCount == inputs[i].second && !hasSideEffects(inst.cmd) && !isUnsafeToSink(inst.cmd));
+            bool canSink = exitSyncPrivateInst.contains(inputs[i].first.index);
 
             if (canSink)
             {
                 uint32_t instIdx = function.getInstIndex(inst);
 
                 // Check if some other sunk instruction has already placed this input to the list before
-                if (FFlag::LuauCodegenVmExitSyncMultiUse && sunkInstructions.contains(instIdx))
+                if (sunkInstructions.contains(instIdx))
                 {
                     // Move the input to the back of the list so that it is cloned first
                     auto it = std::remove(argInstructions.begin(), argInstructions.end(), instIdx);
@@ -1445,9 +1529,7 @@ static void generateVmExitBlocks(IrBuilder& build, const std::vector<uint32_t>& 
                 else
                 {
                     argInstructions.push_back(instIdx);
-
-                    if (FFlag::LuauCodegenVmExitSyncMultiUse)
-                        sunkInstructions.insert(instIdx);
+                    sunkInstructions.insert(instIdx);
                 }
 
                 inputs.erase(inputs.begin() + i); // Delete this input

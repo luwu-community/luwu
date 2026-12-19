@@ -20,5 +20,7 @@
   (facts
     (reads (vm-slot ra) (vm-slots (+ ra 1) nparams))
     (writes (vm-slots ra nresults))
-    (may-write (vm-slots ra :to-top)))
+    (may-write (vm-slots ra :to-top))
+    ; calling a function can invalidate stack entries past the range of ra..ra+nresults
+    (clobbers (vm-slots ra :to-top)))
   (lowering (lower-call ra nparams nresults)))

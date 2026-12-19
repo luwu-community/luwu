@@ -6,6 +6,8 @@
 #include "Luau/Bytecode.h"
 #include "Luau/IrData.h"
 
+#include "lua.h" // (sets-tag ...) facts name lua_Type tags
+
 #include <stdint.h>
 
 namespace Luau
@@ -59,13 +61,15 @@ enum class IrDeadStoreKind : uint8_t
     Allocation,
     Engine,
     Kills,
+    UsedAtExit,
 };
 
-// Hand-written dead-store bookkeeping (OptimizeDeadStore.cpp): one per written TValue field, and CHECK_TAG's known tag
+// Hand-written dead-store bookkeeping (OptimizeDeadStore.cpp): one per written TValue field, tag loads, and CHECK_TAG's known tag
 enum class IrDeadStoreEngine : uint8_t
 {
     None,
     CheckTag,
+    LoadTag,
     StoreTag,
     StoreExtra,
     StorePointer,
@@ -102,7 +106,16 @@ struct IrLocationEffect
 }
 ;
 
+struct IrTagEffect
+{
+    uint8_t op = 0;
+    uint8_t offset = 0; // added to the operand's register
+    uint8_t tag = 0;
+}
+;
+
 inline constexpr int kMaxIrVmEffects = 4;
+inline constexpr int kMaxIrTagEffects = 2;
 
 struct IrCmdEffects
 {
@@ -120,7 +133,11 @@ struct IrCmdEffects
     IrDeadStoreKind deadStore = IrDeadStoreKind::Visit;
     uint8_t deadStoreTarget = 0; // LiveIns/LiveInsNoExitSync: the target operand
     IrDeadStoreEngine deadStoreEngine = IrDeadStoreEngine::None;
-    IrVmEffect kills;                // Kills: the registers whose contents are dead
+    IrVmEffect kills;                // Kills: the registers whose contents are dead; UsedAtExit: the ones needed at exits again
+    bool hasClobbers = false;
+    IrVmEffect clobbers;             // (clobbers ...): registers a call may overwrite past its results, defined after the visit
+    uint8_t setTagCount = 0;
+    IrTagEffect setTags[kMaxIrTagEffects] = {}; // (sets-tag ...): registers left with a known tag
     int8_t allocationWriteOp = -1; // writes into fresh allocations: the pointer operand
     int8_t storeHintDest = -1;     // stores of a value
     int8_t storeHintValue = -1;
@@ -185,6 +202,26 @@ struct IrCmdEffects
         e.kills = range;
         return e;
     }
+    constexpr IrCmdEffects usedAtExitIs(IrVmEffect range) const
+    {
+        IrCmdEffects e = *this;
+        e.deadStore = IrDeadStoreKind::UsedAtExit;
+        e.kills = range;
+        return e;
+    }
+    constexpr IrCmdEffects clobbersIs(IrVmEffect range) const
+    {
+        IrCmdEffects e = *this;
+        e.hasClobbers = true;
+        e.clobbers = range;
+        return e;
+    }
+    constexpr IrCmdEffects setsTag(uint8_t op, uint8_t offset, uint8_t tag) const
+    {
+        IrCmdEffects e = *this;
+        e.setTags[e.setTagCount++] = {op, offset, tag};
+        return e;
+    }
     constexpr IrCmdEffects writesAllocation(int8_t op) const
     {
         IrCmdEffects e = *this;
@@ -220,7 +257,7 @@ inline constexpr IrCmdEffects kIrCmdEffects[] = {
     // SUBSTITUTE
     IrCmdEffects{},
     // MARK_USED
-    IrCmdEffects{}.vm(IrVmEffectKind::UseRange, 0, 0, {IrEffectCountKind::IntOperand, 1}),
+    IrCmdEffects{}.vm(IrVmEffectKind::UseRange, 0, 0, {IrEffectCountKind::IntOperand, 1}).usedAtExitIs({IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::IntOperand, 1}}),
     // MARK_DEAD
     IrCmdEffects{}.vmNone().killsIs({IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::IntOperand, 1}}),
     // LOAD_BUFFER_DATA
@@ -368,7 +405,7 @@ inline constexpr IrCmdEffects kIrCmdEffects[] = {
     // CHECK_CMP_INT64
     IrCmdEffects{}.deadStoreIs(IrDeadStoreKind::LiveIns, 3),
     // LOAD_TAG
-    IrCmdEffects{}.vm(IrVmEffectKind::MaybeUse, 0).after({IrLocationEffectKind::RestoreFromLoad, 0, 0, 0, {}}),
+    IrCmdEffects{}.vm(IrVmEffectKind::MaybeUse, 0).after({IrLocationEffectKind::RestoreFromLoad, 0, 0, 0, {}}).deadStoreEngineIs(IrDeadStoreEngine::LoadTag),
     // LOAD_POINTER
     IrCmdEffects{}.vm(IrVmEffectKind::MaybeUse, 0).after({IrLocationEffectKind::RestoreFromLoad, 0, 0, 0, {}}),
     // LOAD_DOUBLE
@@ -572,7 +609,7 @@ inline constexpr IrCmdEffects kIrCmdEffects[] = {
     // FALLBACK_DUPCLOSURE
     IrCmdEffects{}.vm(IrVmEffectKind::Def, 1).before({IrLocationEffectKind::Invalidate, 1, 0, 0, {}}).mayGcIs().reentersVmIs(),
     // FALLBACK_FORGPREP
-    IrCmdEffects{}.vm(IrVmEffectKind::UseRange, 1, 0, {IrEffectCountKind::Literal, 3}).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::Literal, 3}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::Literal, 3}}).mayGcIs().reentersVmIs(),
+    IrCmdEffects{}.vm(IrVmEffectKind::UseRange, 1, 0, {IrEffectCountKind::Literal, 3}).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::Literal, 3}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::Literal, 3}}).clobbersIs({IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::Literal, -1}}).mayGcIs().reentersVmIs(),
     // FALLBACK_NEWOBJECT: depends on its operands, see kIrCmdEffectVariants
     IrCmdEffects{},
     // FALLBACK_NEWCLASSMEMBER
@@ -580,7 +617,7 @@ inline constexpr IrCmdEffects kIrCmdEffects[] = {
     // DO_ARITH
     IrCmdEffects{}.vm(IrVmEffectKind::MaybeUse, 1).vm(IrVmEffectKind::MaybeUse, 2).vm(IrVmEffectKind::Def, 0).before({IrLocationEffectKind::Invalidate, 0, 0, 0, {}}).mayGcIs().reentersVmIs(),
     // DO_LEN
-    IrCmdEffects{}.vm(IrVmEffectKind::Use, 1).vm(IrVmEffectKind::Def, 0).before({IrLocationEffectKind::Invalidate, 0, 0, 0, {}}).mayGcIs().reentersVmIs(),
+    IrCmdEffects{}.vm(IrVmEffectKind::Use, 1).vm(IrVmEffectKind::Def, 0).before({IrLocationEffectKind::Invalidate, 0, 0, 0, {}}).setsTag(0, 0, LUA_TNUMBER).mayGcIs().reentersVmIs(),
     // GET_TABLE
     IrCmdEffects{}.vm(IrVmEffectKind::Use, 1).vm(IrVmEffectKind::MaybeUse, 2).vm(IrVmEffectKind::Def, 0).before({IrLocationEffectKind::Invalidate, 0, 0, 0, {}}).mayGcIs().reentersVmIs(),
     // SET_TABLE
@@ -645,8 +682,8 @@ inline constexpr IrCmdEffects kIrCmdEffects[] = {
     IrCmdEffects{}.vm(IrVmEffectKind::Def, 0).before({IrLocationEffectKind::Invalidate, 0, 0, 0, {}}).mayGcIs().reentersVmIs(),
     // CHECK_SLOT_MATCH
     IrCmdEffects{}.deadStoreIs(IrDeadStoreKind::LiveIns, 2),
-    // FASTCALL
-    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 3}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 3}}),
+    // FASTCALL: depends on its operands, see kIrCmdEffectVariants
+    IrCmdEffects{},
     // INVOKE_FASTCALL: depends on its operands, see kIrCmdEffectVariants
     IrCmdEffects{},
     // INVOKE_LIBM
@@ -656,13 +693,13 @@ inline constexpr IrCmdEffects kIrCmdEffects[] = {
     // FORGLOOP
     IrCmdEffects{}.vm(IrVmEffectKind::Use, 0, 1).vm(IrVmEffectKind::Use, 0, 2).vm(IrVmEffectKind::Def, 0, 2).vm(IrVmEffectKind::DefRange, 0, 3, {IrEffectCountKind::IntOperand, 1}).before({IrLocationEffectKind::InvalidateRange, 0, 2, 0, {IrEffectCountKind::Literal, -1}}).reentersVmIs(),
     // FORGLOOP_FALLBACK
-    IrCmdEffects{}.vm(IrVmEffectKind::UseRange, 0, 0, {IrEffectCountKind::Literal, 3}).vm(IrVmEffectKind::Def, 0, 2).vm(IrVmEffectKind::DefRange, 0, 3, {IrEffectCountKind::LowByteOfIntOperand, 1}).before({IrLocationEffectKind::InvalidateRange, 0, 2, 0, {IrEffectCountKind::Literal, -1}}).mayGcIs().reentersVmIs(),
+    IrCmdEffects{}.vm(IrVmEffectKind::UseRange, 0, 0, {IrEffectCountKind::Literal, 3}).vm(IrVmEffectKind::Def, 0, 2).vm(IrVmEffectKind::DefRange, 0, 3, {IrEffectCountKind::LowByteOfIntOperand, 1}).before({IrLocationEffectKind::InvalidateRange, 0, 2, 0, {IrEffectCountKind::Literal, -1}}).clobbersIs({IrVmEffectKind::DefRange, 0, 2, {IrEffectCountKind::Literal, -1}}).mayGcIs().reentersVmIs(),
     // FORGPREP_XNEXT_FALLBACK
     IrCmdEffects{}.vm(IrVmEffectKind::Use, 1).locationsNone(),
     // GET_UPVALUE
     IrCmdEffects{}.vmNone().locationsNone(),
     // CALL
-    IrCmdEffects{}.vm(IrVmEffectKind::Use, 0).vm(IrVmEffectKind::UseRange, 0, 1, {IrEffectCountKind::IntOperand, 1}).vm(IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::IntOperand, 2}).before({IrLocationEffectKind::InvalidateRange, 0, 0, 0, {IrEffectCountKind::Literal, -1}}).mayGcIs().reentersVmIs(),
+    IrCmdEffects{}.vm(IrVmEffectKind::Use, 0).vm(IrVmEffectKind::UseRange, 0, 1, {IrEffectCountKind::IntOperand, 1}).vm(IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::IntOperand, 2}).before({IrLocationEffectKind::InvalidateRange, 0, 0, 0, {IrEffectCountKind::Literal, -1}}).clobbersIs({IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::Literal, -1}}).mayGcIs().reentersVmIs(),
     // CLASS_ISINSTANCE
     IrCmdEffects{},
     // TRY_OBJECT_MEMBER_ADDR
@@ -693,18 +730,24 @@ inline constexpr IrCmdEffects kIrCmdEffectVariants[] = {
     IrCmdEffects{}.vm(IrVmEffectKind::MaybeUse, 0).vm(IrVmEffectKind::Capture, 0).locationsNone(),
     // CAPTURE: (not (= kind :LCT_REF))
     IrCmdEffects{}.vm(IrVmEffectKind::MaybeUse, 0).locationsNone(),
+    // FASTCALL: (and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 2))
+    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 3}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 3}}).setsTag(1, 0, LUA_TNUMBER).setsTag(1, 1, LUA_TNUMBER),
+    // FASTCALL: (not (and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 2))), (and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 1))
+    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 3}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 3}}).setsTag(1, 0, LUA_TNUMBER),
+    // FASTCALL: (not (and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 2))), (not (and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 1)))
+    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 3}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 3}}),
     // INVOKE_FASTCALL: (= nparams -1)
-    IrCmdEffects{}.vm(IrVmEffectKind::UseVarargs, 2).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}),
+    IrCmdEffects{}.vm(IrVmEffectKind::UseVarargs, 2).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}).clobbersIs({IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::Literal, -1}}),
     // INVOKE_FASTCALL: (not (= nparams -1)), (and (>= nparams 3) (kind? arg3 :Undef))
-    IrCmdEffects{}.vm(IrVmEffectKind::UseRange, 2, 0, {IrEffectCountKind::IntOperand, 5}).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}),
+    IrCmdEffects{}.vm(IrVmEffectKind::UseRange, 2, 0, {IrEffectCountKind::IntOperand, 5}).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}).clobbersIs({IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::Literal, -1}}),
     // INVOKE_FASTCALL: (not (= nparams -1)), (not (and (>= nparams 3) (kind? arg3 :Undef))), (>= nparams 3)
-    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::MaybeUse, 3).vm(IrVmEffectKind::MaybeUse, 4).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}),
+    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::MaybeUse, 3).vm(IrVmEffectKind::MaybeUse, 4).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}).clobbersIs({IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::Literal, -1}}),
     // INVOKE_FASTCALL: (not (= nparams -1)), (not (and (>= nparams 3) (kind? arg3 :Undef))), (not (>= nparams 3)), (= nparams 2)
-    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::MaybeUse, 3).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}),
+    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::MaybeUse, 3).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}).clobbersIs({IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::Literal, -1}}),
     // INVOKE_FASTCALL: (not (= nparams -1)), (not (and (>= nparams 3) (kind? arg3 :Undef))), (not (>= nparams 3)), (not (= nparams 2)), (= nparams 1)
-    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}),
+    IrCmdEffects{}.vm(IrVmEffectKind::Use, 2).vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}).clobbersIs({IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::Literal, -1}}),
     // INVOKE_FASTCALL: (not (= nparams -1)), (not (and (>= nparams 3) (kind? arg3 :Undef))), (not (>= nparams 3)), (not (= nparams 2)), (not (= nparams 1))
-    IrCmdEffects{}.vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}),
+    IrCmdEffects{}.vm(IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::IntOperand, 6}).before({IrLocationEffectKind::InvalidateRange, 1, 0, 0, {IrEffectCountKind::IntOperand, 6}}).clobbersIs({IrVmEffectKind::DefRange, 1, 0, {IrEffectCountKind::Literal, -1}}),
 };
 
 // The effects of an instruction: for most commands a table entry, for some it depends on their constant operands
@@ -724,18 +767,24 @@ inline const IrCmdEffects& getInstEffects(IrFunction& function, IrInst& inst)
         if (function.uintOp(OP_B(inst)) == LCT_REF)
             return kIrCmdEffectVariants[4];
         return kIrCmdEffectVariants[5]; // (not (= kind :LCT_REF))
+    case IrCmd::FASTCALL:
+        if (((function.uintOp(OP_A(inst)) == LBF_MATH_MODF || function.uintOp(OP_A(inst)) == LBF_MATH_FREXP) && function.intOp(OP_D(inst)) >= 2))
+            return kIrCmdEffectVariants[6];
+        if (((function.uintOp(OP_A(inst)) == LBF_MATH_MODF || function.uintOp(OP_A(inst)) == LBF_MATH_FREXP) && function.intOp(OP_D(inst)) >= 1))
+            return kIrCmdEffectVariants[7];
+        return kIrCmdEffectVariants[8]; // (not (and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 2))), (not (and (or (= bfid :LBF_MATH_MODF) (= bfid :LBF_MATH_FREXP)) (>= nresults 1)))
     case IrCmd::INVOKE_FASTCALL:
         if (function.intOp(OP_F(inst)) == -1)
-            return kIrCmdEffectVariants[6];
-        if ((function.intOp(OP_F(inst)) >= 3 && OP_E(inst).kind == IrOpKind::Undef))
-            return kIrCmdEffectVariants[7];
-        if (function.intOp(OP_F(inst)) >= 3)
-            return kIrCmdEffectVariants[8];
-        if (function.intOp(OP_F(inst)) == 2)
             return kIrCmdEffectVariants[9];
-        if (function.intOp(OP_F(inst)) == 1)
+        if ((function.intOp(OP_F(inst)) >= 3 && OP_E(inst).kind == IrOpKind::Undef))
             return kIrCmdEffectVariants[10];
-        return kIrCmdEffectVariants[11]; // (not (= nparams -1)), (not (and (>= nparams 3) (kind? arg3 :Undef))), (not (>= nparams 3)), (not (= nparams 2)), (not (= nparams 1))
+        if (function.intOp(OP_F(inst)) >= 3)
+            return kIrCmdEffectVariants[11];
+        if (function.intOp(OP_F(inst)) == 2)
+            return kIrCmdEffectVariants[12];
+        if (function.intOp(OP_F(inst)) == 1)
+            return kIrCmdEffectVariants[13];
+        return kIrCmdEffectVariants[14]; // (not (= nparams -1)), (not (and (>= nparams 3) (kind? arg3 :Undef))), (not (>= nparams 3)), (not (= nparams 2)), (not (= nparams 1))
     default:
         return kIrCmdEffects[unsigned(inst.cmd)];
     }

@@ -14,7 +14,7 @@
 (define-ircmd MARK_USED
   (operands [a :Rn] [b :const-int])
   (class :pseudo)
-  (facts (reads (vm-slots a b))))
+  (facts (reads (vm-slots a b)) (used-at-exit (vm-slots a b))))
 
 ~ Pseudo instruction to mark VM registers as dead at the location
 ~ A: Rn (start)

@@ -74,9 +74,14 @@ static void visitVmRegDefsUses(T& visitor, IrFunction& function, IrInst& inst)
 
     if (!effects.declaresVmRegs)
     {
-        // All instructions which reference registers declare facts (or no-vm-effects)
+        // All instructions which reference registers declare facts (or no-vm-effects), so a VM register operand here comes
+        // from optimizeMemoryOperandsX64 folding a LOAD_TAG/LOAD_DOUBLE/LOAD_INT into its user, which then reads the register.
+        // Luwu: from upstream's LuauCodegenX64ConflictCheck (0.746), which visits these uses to check for conflicting writes.
         for (auto& op : inst.ops)
-            CODEGEN_ASSERT(op.kind != IrOpKind::VmReg);
+        {
+            if (op.kind == IrOpKind::VmReg)
+                visitor.maybeUse(op);
+        }
         return;
     }
 

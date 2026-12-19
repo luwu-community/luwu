@@ -59,7 +59,7 @@
   (cbnz (RegisterA64 Label))
   (tbz (RegisterA64 uint8_t Label))
   (tbnz (RegisterA64 uint8_t Label))
-  (adr :exact (RegisterA64 "const void*" size_t) (RegisterA64 uint64_t) (RegisterA64 float) (RegisterA64 double) (RegisterA64 Label))
+  (adr :exact (RegisterA64 "const void*" size_t size_t) (RegisterA64 uint64_t) (RegisterA64 float) (RegisterA64 double) (RegisterA64 Label))
   (fmov :exact (RegisterA64 RegisterA64) (RegisterA64 double) (RegisterA64 float))
   (fabs (RegisterA64 RegisterA64))
   (fadd (RegisterA64 RegisterA64 RegisterA64))

@@ -65,6 +65,47 @@ TEST_CASE_FIXTURE(IrCmdFixture, "commands_generate_the_enum_and_command_informat
           std::string::npos);
 }
 
+TEST_CASE_FIXTURE(IrCmdFixture, "dead_store_facts_and_conditional_sinking")
+{
+    compile("(define-ircmd NOP (class :pseudo))\n"
+            // A tag load is its register's tag source for dead-store elimination
+            "(define-ircmd LOADT (operands [a :Rn|:Kn]) (result :tag) (class :value) (facts (reads (tvalue a :tag))) (lowering 0))\n"
+            // MARK_USED's counterpart to (kills ...)
+            "(define-ircmd USED (operands [a :Rn] [n :const-int]) (class :pseudo) (facts (reads (vm-slots a n)) (used-at-exit (vm-slots a n))))\n"
+            // A call that clobbers the stack past its results and leaves a known tag in its first one
+            "(define-ircmd CALLX (operands [a :Rn] [n :const-int]) (class :effect)\n"
+            "  (facts (reads (vm-slot a)) (writes (vm-slots a n)) (clobbers (vm-slots a :to-top)) (sets-tag (vm-slot a) :LUA_TNUMBER))\n"
+            "  (lowering (gen:seq)))\n"
+            // Unsafe to sink unless its first operand is undef
+            "(define-ircmd UPADDR (operands [cl :pointer|:undef]) (result :pointer) (class :value) (flags :deprecated/is-unsafe-to-sink-unless-undef)\n"
+            "  (lowering 0))");
+    requireOk();
+
+    std::string effects = read("out/IrCmdEffects.h");
+    auto entry = [&](const std::string& cmd) {
+        size_t start = effects.find("    // " + cmd + "\n");
+        REQUIRE(start != std::string::npos);
+        start = effects.find('\n', start) + 1;
+        return effects.substr(start, effects.find('\n', start) - start);
+    };
+    CHECK(entry("LOADT") ==
+          "    IrCmdEffects{}.vm(IrVmEffectKind::MaybeUse, 0).after({IrLocationEffectKind::RestoreFromLoad, 0, 0, 0, {}}).deadStoreEngineIs(IrDeadStoreEngine::LoadTag),");
+    CHECK(entry("USED") ==
+          "    IrCmdEffects{}.vm(IrVmEffectKind::UseRange, 0, 0, {IrEffectCountKind::IntOperand, 1})"
+          ".usedAtExitIs({IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::IntOperand, 1}}),");
+    CHECK(entry("CALLX") ==
+          "    IrCmdEffects{}.vm(IrVmEffectKind::Use, 0).vm(IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::IntOperand, 1})"
+          ".before({IrLocationEffectKind::InvalidateRange, 0, 0, 0, {IrEffectCountKind::IntOperand, 1}})"
+          ".clobbersIs({IrVmEffectKind::DefRange, 0, 0, {IrEffectCountKind::Literal, -1}}).setsTag(0, 0, LUA_TNUMBER),");
+    // (sets-tag ...) names lua_Type tags
+    CHECK(effects.find("#include \"lua.h\"") != std::string::npos);
+    CHECK(effects.find("inline constexpr int kMaxIrTagEffects = 1;") != std::string::npos);
+
+    std::string info = read("out/IrCmdInfo.h");
+    CHECK(info.find("inline bool isUnsafeToSink(IrInst& inst)\n{\n    switch (inst.cmd)\n    {\n    case IrCmd::UPADDR:\n"
+                    "        return OP_A(inst).kind != IrOpKind::Undef;\n    default:\n        return isUnsafeToSink(inst.cmd);\n") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(IrCmdFixture, "command_errors")
 {
     struct Case
@@ -338,6 +379,8 @@ TEST_CASE_FIXTURE(IrCmdFixture, "fact_and_effect_errors")
         {"captures outside the block", cmd("[a :Rn]", "(captures (vm-slot a))"), "(captures ...) goes inside the (facts ...) block"},
         {"captures one register", cmd("[a :Rn]", "(facts (reads (vm-slot a)) (captures (vm-slots a 2)))"), "captures takes (vm-slot r)"},
         {"kills registers", cmd("[a :Rn]", "(facts (reads (vm-slot a)) (kills (tvalue a)))"), "kills takes (vm-slot r) or (vm-slots r count)"},
+        {"clobbers registers", cmd("[a :Rn]", "(facts (reads (vm-slot a)) (clobbers (tvalue a)))"), "clobbers takes (vm-slot r) or (vm-slots r count)"},
+        {"sets-tag names a lua_Type tag", cmd("[a :Rn]", "(facts (writes (vm-slot a)) (sets-tag (vm-slot a) :number))"), "(sets-tag (vm-slot r) :LUA_T<tag>)"},
         {"rematerialize needs a result", cmd("[a :double]", "(facts (rematerialize-from a :via C))"), "C has no result to rematerialize"},
         {"rematerialize names a command", "(define-ircmd C (operands [a :double]) (result :int) (class :value) (facts (rematerialize-from a :via NOPE)) (lowering 0))\n",
             "C: (rematerialize-from ... :via NOPE) names no define-ircmd"},

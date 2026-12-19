@@ -15,7 +15,10 @@
   (operands [a :Rn] [b :Rn] [cond :cond])
   (result :int)
   (class :value)
-  (flags :deprecated/is-unsafe-to-sink :dirty-high-bits) ; unsafe to sink: Can execute user metamethods via luaV_equalval/luaV_lessthan/luaV_lessequal
+  ;; side effects (Luwu: from upstream's LuauCodegenCmpAnySideEffecting, 0.745): a comparison can call `__eq` or `__lt`, or
+  ;; raise for values that can't be compared, so it runs even when nothing uses its result
+  ;; unsafe to sink: can execute user metamethods via luaV_equalval/luaV_lessthan/luaV_lessequal
+  (flags :deprecated/has-side-effects :deprecated/is-unsafe-to-sink :dirty-high-bits)
   (heap-effects :invalidates-safe-env :may-gc :reenters-vm)
   (facts (reads (vm-slot a) (vm-slot b)))
   (lowering (lower-cmp-any a b cond)))

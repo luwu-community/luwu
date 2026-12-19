@@ -20,6 +20,7 @@
   (operands [cl :pointer|:undef] [upval :UPn])
   (result :pointer)
   (class :value)
+  (flags :deprecated/is-unsafe-to-sink-unless-undef) ; unsafe to sink: Source closure that is not the current execution function can get collected by a GC assist
   (lowering (lower-get-closure-upval-addr cl upval)))
 
 ~ Luwu Classes (rfcs/classes): load the class the currently executing closure's proto belongs
@@ -290,6 +291,7 @@
   (operands [str :inst-pointer])
   (result :int)
   (class :value)
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Source string can get collected by a GC assist
   (lowering (lower-string-len str)))
 
 ~ Check if buffer is frozen

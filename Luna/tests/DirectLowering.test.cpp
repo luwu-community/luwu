@@ -81,12 +81,9 @@ TEST_CASE_FIXTURE(DirectLoweringFixture, "calls_run_before_stack_reloads")
         else
             CHECK(call.find("emitInstCall(") != std::string::npos);
         std::string fallback = lower("FORGLOOP_FALLBACK", target);
-        for (const char* helper : {"forgLoopNonTableFallback)", "forgLoopNonTableFallback_DEPRECATED)"})
-        {
-            size_t position = fallback.find(helper);
-            REQUIRE(position != std::string::npos);
-            CHECK(fallback.find("emitUpdateBase(build)", position) != std::string::npos);
-        }
+        size_t position = fallback.find("forgLoopNonTableFallback)");
+        REQUIRE(position != std::string::npos);
+        CHECK(fallback.find("emitUpdateBase(build)", position) != std::string::npos);
         // Builtins retain their handwritten native implementations (including modf's side effects).
         CHECK(lower("FASTCALL", target).find("emitBuiltin(") != std::string::npos);
     }

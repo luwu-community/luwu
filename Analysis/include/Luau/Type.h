@@ -774,7 +774,7 @@ struct PendingExpansionType
     std::vector<TypePackId> packArguments;
     size_t index;
 
-    static size_t nextIndex;
+    static std::atomic<size_t> nextIndex;
 };
 
 // Anything!  All static checking is off.
@@ -795,6 +795,9 @@ struct UnionType
     // Set when this union type is the target of a `type X = ... | ...` alias. See TableType::name/syntheticName.
     std::optional<std::string> name;
     std::optional<std::string> syntheticName;
+    // Luwu: the type arguments of a generic alias's name (`Result<number>`), as in TableType
+    std::vector<TypeId> instantiatedTypeParams;
+    std::vector<TypePackId> instantiatedTypePackParams;
 };
 
 // `T & U`
@@ -805,6 +808,9 @@ struct IntersectionType
     // Set when this intersection type is the target of a `type X = ... & ...` alias. See TableType::name/syntheticName.
     std::optional<std::string> name;
     std::optional<std::string> syntheticName;
+    // Luwu: the type arguments of a generic alias's name, as in TableType
+    std::vector<TypeId> instantiatedTypeParams;
+    std::vector<TypePackId> instantiatedTypePackParams;
 };
 
 struct LazyType

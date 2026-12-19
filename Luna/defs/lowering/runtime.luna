@@ -81,7 +81,7 @@
               (gen:block
                 (gen:let ([n (:type "TValue") (gen:init-list)])
                   (gen:call :setnvalue (gen:address-of n) (uint-val key))
-                  (gen:build :adr (a64:reg :x2) (gen:address-of n) (gen:call :sizeof n)))))
+                  (gen:build :adr (a64:reg :x2) (gen:address-of n) (gen:call :sizeof n) (gen:cast "size_t" 8)))))
             (gen:block
               (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))
         (gen:build :add (a64:reg :x3) (a64:reg :rBase) (gen:cast "uint16_t" (gen:* (gen:call :vmRegOp ra) (gen:sizeof "TValue"))))
@@ -114,7 +114,7 @@
               (gen:block
                 (gen:let ([n (:type "TValue") (gen:init-list)])
                   (gen:call :setnvalue (gen:address-of n) (uint-val key))
-                  (gen:build :adr (a64:reg :x2) (gen:address-of n) (gen:call :sizeof n)))))
+                  (gen:build :adr (a64:reg :x2) (gen:address-of n) (gen:call :sizeof n) (gen:cast "size_t" 8)))))
             (gen:block
               (gen:assert (gen:! (gen:string "Unsupported instruction form"))))))
         (gen:build :add (a64:reg :x3) (a64:reg :rBase) (gen:cast "uint16_t" (gen:* (gen:call :vmRegOp ra) (gen:sizeof "TValue"))))

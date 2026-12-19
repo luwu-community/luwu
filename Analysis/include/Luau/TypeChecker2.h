@@ -8,6 +8,7 @@
 #include "Luau/NotNull.h"
 #include "Luau/Subtyping.h"
 #include "Luau/Type.h"
+#include "Luau/TypeFunction.h"
 #include "Luau/TypeFwd.h"
 #include "Luau/TypeUtils.h"
 #include "Luau/UnknownVariable.h"
@@ -115,6 +116,7 @@ struct TypeChecker2
     mutable DenseHashMap<const AstExprFunction*, DenseHashSet<const AstLocal*>> initSelfAliases{nullptr};
 
     DenseHashSet<TypeId> seenTypeFunctionInstances{nullptr};
+    TypeFunctionAbsenceCache typeFunctionAbsenceCache;
     // Luwu: see requiredProperties
     DenseHashMap<const TableType*, std::vector<std::string>> requiredPropertiesCache{nullptr};
 
@@ -208,6 +210,8 @@ struct TypeChecker2
     // Every use of an error-typed local, and those reported as an improper use
     std::vector<const AstExprLocal*> noTypeUses;
     DenseHashSet<const AstExprLocal*> noTypeUsesReported{nullptr};
+    // Luwu: `for animal in animals` loop variables reported as a forgotten index or key: their field errors repeat it
+    DenseHashSet<const AstLocal*> forgottenIndexLocals{nullptr};
     // Uses cast to a type (`self :: Class`): the cast gives the value a type, so they get no note
     DenseHashSet<const AstExprLocal*> noTypeUsesCast{nullptr};
     DenseHashMap<const AstLocal*, std::optional<Location>> declarationErrors{nullptr};

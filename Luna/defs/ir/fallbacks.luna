@@ -100,7 +100,11 @@
   (operands [pc :const-uint] [ra :Rn] [loop :block])
   (class :terminator)
   (heap-effects :invalidates-safe-env :may-gc :reenters-vm)
-  (facts (reads (vm-slots ra 3)) (writes (vm-slots ra 3)))
+  (facts
+    (reads (vm-slots ra 3))
+    (writes (vm-slots ra 3))
+    ; calling a function can invalidate stack entries past the range of ra..ra+nresults
+    (clobbers (vm-slots ra :to-top)))
   (dead-store :visit)
   (lowering (lower-fallback-forgprep pc ra loop)))
 

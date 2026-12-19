@@ -8,8 +8,6 @@
 #include "lgc.h"
 
 LUAU_FASTFLAG(LuauCIProto)
-LUAU_FASTFLAG(LuauCodegenFixBufferLenCheck)
-LUAU_FASTFLAG(LuauYieldIter2)
 
 namespace Luau
 {
@@ -2154,6 +2152,7 @@ inline void lowerInstGenerated(IrLoweringX64& lowering, IrInst& inst, uint32_t i
         auto reg_a = OP_A(inst).kind == IrOpKind::Inst ? lowering.regOp(OP_A(inst)) : noreg;
         auto reg_b = OP_B(inst).kind == IrOpKind::Inst ? lowering.regOp(OP_B(inst)) : noreg;
         auto reg_e = !(OP_E(inst).kind == IrOpKind::Undef) ? lowering.regOp(OP_E(inst)) : noreg;
+        bool needs_integer_conversion = !(OP_E(inst).kind == IrOpKind::Undef) && !(OP_B(inst).kind == IrOpKind::Inst && lowering.function.instOp(OP_B(inst)).cmd == IrCmd::NUM_TO_INT && OP_A(lowering.function.instOp(OP_B(inst))) == OP_E(inst));
         auto tmp_xmm = ScopedRegX64(regs);
         auto tmp1 = ScopedRegX64(regs);
         auto tmp2 = ScopedRegX64(regs);
@@ -2166,12 +2165,20 @@ inline void lowerInstGenerated(IrLoweringX64& lowering, IrInst& inst, uint32_t i
             tmp1.alloc(SizeX64::qword);
             tmp2.alloc(SizeX64::dword);
         }
+        else if (needs_integer_conversion)
+        {
+            tmp1.alloc(SizeX64::dword);
+        }
         Label fresh_label;
         if (!(OP_E(inst).kind == IrOpKind::Undef))
         {
-            CODEGEN_ASSERT(getCmdValueKind(lowering.function.instOp(OP_B(inst)).cmd) == IrValueKind::Int);
-            CODEGEN_ASSERT(!producesDirtyHighRegisterBits(lowering.function.instOp(OP_B(inst)).cmd));
-            build.vcvtsi2sd(tmp_xmm.reg, tmp_xmm.reg, reg_b);
+            RegisterX64 integer = reg_b;
+            if (needs_integer_conversion)
+            {
+                integer = dwordReg(tmp1.reg);
+                build.vcvttsd2si(integer, reg_e);
+            }
+            build.vcvtsi2sd(tmp_xmm.reg, tmp_xmm.reg, integer);
             build.vucomisd(tmp_xmm.reg, reg_e);
             lowering.jumpOrAbortOnUndefNoFinalize(ConditionX64::NotZero, OP_F(inst), index, next, fresh_label);
             lowering.jumpOrAbortOnUndefNoFinalize(ConditionX64::Parity, OP_F(inst), index, next, fresh_label);
@@ -2203,8 +2210,8 @@ inline void lowerInstGenerated(IrLoweringX64& lowering, IrInst& inst, uint32_t i
         else if (OP_B(inst).kind == IrOpKind::Constant)
         {
             int const_offset = lowering.intOp(OP_B(inst));
-            int end_offset = FFlag::LuauCodegenFixBufferLenCheck ? max_offset : max_offset - min_offset;
-            if (const_offset < 0 || unsigned(const_offset) + unsigned(end_offset) >= unsigned(INT_MAX))
+            int end_offset = max_offset;
+            if (const_offset < 0 || const_offset + min_offset < 0 || unsigned(const_offset) + unsigned(end_offset) >= unsigned(INT_MAX))
             {
                 lowering.jumpOrAbortOnUndefNoFinalize(ConditionX64::Count, OP_F(inst), index, next, fresh_label);
             }
@@ -3365,21 +3372,11 @@ inline void lowerInstGenerated(IrLoweringX64& lowering, IrInst& inst, uint32_t i
         call_wrap.addArgument(SizeX64::qword, rState);
         call_wrap.addArgument(SizeX64::dword, vmRegOp(OP_A(inst)));
         call_wrap.addArgument(SizeX64::dword, lowering.intOp(OP_B(inst)));
-        if (FFlag::LuauYieldIter2)
-        {
-            call_wrap.call(qword[rNativeContext + offsetof(NativeContext, forgLoopNonTableFallback)]);
-            emitUpdateBase(build);
-            build.test(eax, eax);
-            build.jcc(ConditionX64::Less, lowering.helpers.exitNoContinueVm);
-            build.jcc(ConditionX64::Greater, lowering.labelOp(OP_C(inst)));
-        }
-        else
-        {
-            call_wrap.call(qword[rNativeContext + offsetof(NativeContext, forgLoopNonTableFallback_DEPRECATED)]);
-            emitUpdateBase(build);
-            build.test(al, al);
-            build.jcc(ConditionX64::NotZero, lowering.labelOp(OP_C(inst)));
-        }
+        call_wrap.call(qword[rNativeContext + offsetof(NativeContext, forgLoopNonTableFallback)]);
+        emitUpdateBase(build);
+        build.test(eax, eax);
+        build.jcc(ConditionX64::Less, lowering.helpers.exitNoContinueVm);
+        build.jcc(ConditionX64::Greater, lowering.labelOp(OP_C(inst)));
         lowering.jumpOrFallthrough(lowering.blockOp(OP_D(inst)), next);
         break;
     }

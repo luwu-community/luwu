@@ -278,7 +278,7 @@
                           [temp (gen:method cpp:regs :allocTemp (gen:enum :KindA64 :x))])
                   (gen:block
                     (gen:let ([vec (:type "std::array<uint32_t, 4>") (gen:init-list bits bits bits 0)])
-                      (gen:build :adr temp (gen:method vec :data) (gen:call :sizeof vec))))
+                      (gen:build :adr temp (gen:method vec :data) (gen:call :sizeof vec) (gen:cast "size_t" 4))))
                   (gen:build :ldr (result-reg) (a64:mem temp 0))))))
           (gen:block
             (gen:build :dup_4s (result-reg) (gen:call :castReg (gen:enum :KindA64 :q) (reg-op a)) 0))))]

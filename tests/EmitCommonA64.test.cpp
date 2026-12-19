@@ -21,7 +21,7 @@ TEST_CASE("ThreeDoubleArgumentsPreserveOverlappingSources")
                 CAPTURE(unsigned(x.index));
                 CAPTURE(unsigned(y.index));
                 CAPTURE(unsigned(z.index));
-                AssemblyBuilderA64 build(nullptr, false, 0);
+                AssemblyBuilderA64 build(nullptr, 0);
                 std::array<uint64_t, 32> values, original;
                 for (unsigned i = 0; i < 32; ++i)
                     values[i] = original[i] = 0x1234567800000000ull + i;

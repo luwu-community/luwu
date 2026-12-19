@@ -5,6 +5,7 @@
   (operands [table :pointer] [idx :int])
   (result :pointer)
   (class :value)
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Source table can get collected by a GC assist and table storage metadata can change
   (lowering (lower-get-arr-addr table idx)))
 
 ~ Get pointer (LuaNode) to table node element at the active cached slot index
@@ -15,6 +16,7 @@
   (operands [table :pointer] [pc :const-uint] [c :Kn])
   (result :pointer)
   (class :value)
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Source table can get collected by a GC assist and table storage metadata can change
   (lowering (lower-get-slot-node-addr table pc c)))
 
 ~ Get pointer (LuaNode) to table node element at the main position of the specified key hash
@@ -24,6 +26,7 @@
   (operands [table :pointer] [hash :const-uint])
   (result :pointer)
   (class :value)
+  (flags :deprecated/is-unsafe-to-sink) ; unsafe to sink: Source table can get collected by a GC assist and table storage metadata can change
   (lowering (lower-get-hash-node-addr table hash)))
 
 ~ Try to convert a double number into a table index (int) or jump if it's not an integer

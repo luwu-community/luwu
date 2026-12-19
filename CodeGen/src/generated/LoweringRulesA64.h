@@ -9,8 +9,6 @@
 #include <array>
 
 LUAU_FASTFLAG(LuauCIProto)
-LUAU_FASTFLAG(LuauCodegenFixBufferLenCheck)
-LUAU_FASTFLAG(LuauYieldIter2)
 
 namespace Luau
 {
@@ -1276,7 +1274,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
                 auto temp = regs.allocTemp(KindA64::x);
                 {
                     std::array<uint32_t, 4> vec = {bits, bits, bits, 0};
-                    build.adr(temp, vec.data(), sizeof(vec));
+                    build.adr(temp, vec.data(), sizeof(vec), size_t(4));
                 }
                 build.ldr(inst.regA64, mem(temp, 0));
             }
@@ -1607,8 +1605,6 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         auto& target = lowering.getTargetLabel(OP_F(inst), index, fresh_label);
         if (!(OP_E(inst).kind == IrOpKind::Undef))
         {
-            CODEGEN_ASSERT(getCmdValueKind(lowering.function.instOp(OP_B(inst)).cmd) == IrValueKind::Int);
-            CODEGEN_ASSERT(!producesDirtyHighRegisterBits(lowering.function.instOp(OP_B(inst)).cmd));
             if ((build.features & FeaturesA64::Feature_JSCVT) != 0)
             {
                 build.fjcvtzs(temp_w1, reg_e);
@@ -1616,7 +1612,15 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
             }
             else
             {
-                build.scvtf(temp_d, reg_b);
+                if (OP_B(inst).kind == IrOpKind::Inst && lowering.function.instOp(OP_B(inst)).cmd == IrCmd::NUM_TO_INT && OP_A(lowering.function.instOp(OP_B(inst))) == OP_E(inst))
+                {
+                    build.scvtf(temp_d, reg_b);
+                }
+                else
+                {
+                    build.fcvtzs(temp_w1, reg_e);
+                    build.scvtf(temp_d, temp_w1);
+                }
                 build.fcmp(reg_e, temp_d);
                 build.b(ConditionA64::NotEqual, target);
             }
@@ -1657,9 +1661,9 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         else if (OP_B(inst).kind == IrOpKind::Constant)
         {
             int const_offset = lowering.intOp(OP_B(inst));
-            int end_offset = FFlag::LuauCodegenFixBufferLenCheck ? max_offset : max_offset - min_offset;
-            auto fail_cond = FFlag::LuauCodegenFixBufferLenCheck ? ConditionA64::UnsignedLess : ConditionA64::UnsignedLessEqual;
-            if (const_offset < 0 || unsigned(const_offset) + unsigned(end_offset) >= unsigned(INT_MAX))
+            int end_offset = max_offset;
+            auto fail_cond = ConditionA64::UnsignedLess;
+            if (const_offset < 0 || const_offset + min_offset < 0 || unsigned(const_offset) + unsigned(end_offset) >= unsigned(INT_MAX))
             {
                 build.b(target);
             }
@@ -1937,7 +1941,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
             build.b(ConditionA64::NotEqual, skip);
         }
         regs.freeReg(inst.regA64);
-        size_t spills = regs.spill(index);
+        size_t spills = regs.spill(index, {}, true);
         build.mov(x0, rState);
         build.add(x1, rBase, uint16_t(vmRegOp(OP_A(inst)) * sizeof(TValue)));
         build.add(x2, rBase, uint16_t(vmRegOp(OP_B(inst)) * sizeof(TValue)));
@@ -2446,7 +2450,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
             {
                 TValue n = {};
                 setnvalue(&n, lowering.uintOp(OP_C(inst)));
-                build.adr(x2, &n, sizeof(n));
+                build.adr(x2, &n, sizeof(n), size_t(8));
             }
         }
         else
@@ -2473,7 +2477,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
             {
                 TValue n = {};
                 setnvalue(&n, lowering.uintOp(OP_C(inst)));
-                build.adr(x2, &n, sizeof(n));
+                build.adr(x2, &n, sizeof(n), size_t(8));
             }
         }
         else
@@ -2658,7 +2662,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         build.ldp(temp1, temp2, mem(rGlobalState, offsetof(global_State, GCthreshold)));
         build.cmp(temp1, temp2);
         build.b(ConditionA64::UnsignedGreater, skip);
-        size_t spills = regs.spill(index);
+        size_t spills = regs.spill(index, {}, true);
         build.mov(x0, rState);
         build.mov(w1, 1);
         build.ldr(x2, mem(rNativeContext, offsetof(NativeContext, luaC_step)));
@@ -2679,7 +2683,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         build.add(temp2, rBase, uint16_t(vmRegOp(OP_A(inst)) * sizeof(TValue)));
         build.cmp(temp2, temp1);
         build.b(ConditionA64::UnsignedGreater, skip);
-        size_t spills = regs.spill(index, {temp2});
+        size_t spills = regs.spill(index, {temp2}, true);
         build.mov(x1, temp2);
         build.mov(x0, rState);
         build.ldr(x2, mem(rNativeContext, offsetof(NativeContext, luaF_close)));
@@ -2822,7 +2826,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
             Label skip;
             int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : lowering.tagOp(OP_C(inst));
             lowering.checkObjectBarrierConditions(temp1, temp2, value_2, OP_B(inst), ratag, skip);
-            size_t spills = regs.spill(index, {temp1, value_2});
+            size_t spills = regs.spill(index, {temp1, value_2}, true);
             build.mov(x1, temp1);
             build.mov(x0, rState);
             build.fmov(x2, castReg(KindA64::d, value_2));
@@ -2840,7 +2844,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         int ratag = OP_C(inst).kind == IrOpKind::Undef ? -1 : lowering.tagOp(OP_C(inst));
         lowering.checkObjectBarrierConditions(lowering.regOp(OP_A(inst)), temp, noreg, OP_B(inst), ratag, skip);
         auto reg = lowering.regOp(OP_A(inst));
-        size_t spills = regs.spill(index, {reg});
+        size_t spills = regs.spill(index, {reg}, true);
         build.mov(x1, reg);
         build.mov(x0, rState);
         build.ldr(x2, mem(rBase, vmRegOp(OP_B(inst)) * sizeof(TValue) + offsetof(TValue, value)));
@@ -2857,7 +2861,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         build.ldrb(temp, mem(lowering.regOp(OP_A(inst)), offsetof(GCheader, marked)));
         build.tbz(temp, BLACKBIT, skip);
         auto reg = lowering.regOp(OP_A(inst));
-        size_t spills = regs.spill(index, {reg});
+        size_t spills = regs.spill(index, {reg}, true);
         build.mov(x1, reg);
         build.mov(x0, rState);
         build.add(x2, x1, uint16_t(offsetof(LuaTable, gclist)));
@@ -2875,7 +2879,7 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         lowering.checkObjectBarrierConditions(lowering.regOp(OP_A(inst)), temp, noreg, OP_B(inst), ratag, skip);
         auto reg = lowering.regOp(OP_A(inst));
         auto addr_2 = lowering.tempAddr(OP_B(inst), offsetof(TValue, value));
-        size_t spills = regs.spill(index, {reg});
+        size_t spills = regs.spill(index, {reg}, true);
         build.mov(x1, reg);
         build.mov(x0, rState);
         build.ldr(x2, addr_2);
@@ -3187,22 +3191,12 @@ inline void lowerInstGenerated(IrLoweringA64& lowering, IrInst& inst, uint32_t i
         build.mov(x0, rState);
         build.mov(w1, vmRegOp(OP_A(inst)));
         build.mov(w2, lowering.intOp(OP_B(inst)));
-        if (FFlag::LuauYieldIter2)
-        {
-            build.ldr(x3, mem(rNativeContext, offsetof(NativeContext, forgLoopNonTableFallback)));
-            build.blr(x3);
-            emitUpdateBase(build);
-            build.cmp(w0, uint16_t(0));
-            build.b(ConditionA64::Less, lowering.helpers.exitNoContinueVm);
-            build.b(ConditionA64::Greater, lowering.labelOp(OP_C(inst)));
-        }
-        else
-        {
-            build.ldr(x3, mem(rNativeContext, offsetof(NativeContext, forgLoopNonTableFallback_DEPRECATED)));
-            build.blr(x3);
-            emitUpdateBase(build);
-            build.cbnz(w0, lowering.labelOp(OP_C(inst)));
-        }
+        build.ldr(x3, mem(rNativeContext, offsetof(NativeContext, forgLoopNonTableFallback)));
+        build.blr(x3);
+        emitUpdateBase(build);
+        build.cmp(w0, uint16_t(0));
+        build.b(ConditionA64::Less, lowering.helpers.exitNoContinueVm);
+        build.b(ConditionA64::Greater, lowering.labelOp(OP_C(inst)));
         lowering.jumpOrFallthrough(lowering.blockOp(OP_D(inst)), next);
         break;
     }

@@ -92,19 +92,12 @@
         (gen:build :mov (a64:reg :x0) (a64:reg :rState))
         (gen:build :mov (a64:reg :w1) (gen:call :vmRegOp ra))
         (gen:build :mov (a64:reg :w2) (int-val nvars))
-        (gen:if (gen:name :FFlag::LuauYieldIter2)
-          (gen:block
-            (gen:build :ldr (a64:reg :x3) (a64:mem (a64:reg :rNativeContext) (gen:offsetof :NativeContext.forgLoopNonTableFallback)))
-            (gen:build :blr (a64:reg :x3))
-            (gen:call :emitUpdateBase cpp:build)
-            (gen:build :cmp (a64:reg :w0) (gen:cast "uint16_t" 0))
-            (gen:build :b (gen:enum :ConditionA64 :Less) (gen:field (gen:field cpp:lowering :helpers) :exitNoContinueVm))
-            (gen:build :b (gen:enum :ConditionA64 :Greater) (label-of loop)))
-          (gen:block
-            (gen:build :ldr (a64:reg :x3) (a64:mem (a64:reg :rNativeContext) (gen:offsetof :NativeContext.forgLoopNonTableFallback_DEPRECATED)))
-            (gen:build :blr (a64:reg :x3))
-            (gen:call :emitUpdateBase cpp:build)
-            (gen:build :cbnz (a64:reg :w0) (label-of loop))))
+        (gen:build :ldr (a64:reg :x3) (a64:mem (a64:reg :rNativeContext) (gen:offsetof :NativeContext.forgLoopNonTableFallback)))
+        (gen:build :blr (a64:reg :x3))
+        (gen:call :emitUpdateBase cpp:build)
+        (gen:build :cmp (a64:reg :w0) (gen:cast "uint16_t" 0))
+        (gen:build :b (gen:enum :ConditionA64 :Less) (gen:field (gen:field cpp:lowering :helpers) :exitNoContinueVm))
+        (gen:build :b (gen:enum :ConditionA64 :Greater) (label-of loop))
         (gen:method cpp:lowering :jumpOrFallthrough (block-of exit) cpp:next))]
     [:x64
       (gen:seq
@@ -112,18 +105,11 @@
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :qword) (x64:reg :rState))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :dword) (gen:call :vmRegOp ra))
           (gen:method call-wrap :addArgument (gen:enum :SizeX64 :dword) (int-val nvars))
-          (gen:if (gen:name :FFlag::LuauYieldIter2)
-            (gen:block
-              (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.forgLoopNonTableFallback))))
-              (gen:call :emitUpdateBase cpp:build)
-              (gen:build :test (x64:reg :eax) (x64:reg :eax))
-              (gen:build :jcc (gen:enum :ConditionX64 :Less) (gen:field (gen:field cpp:lowering :helpers) :exitNoContinueVm))
-              (gen:build :jcc (gen:enum :ConditionX64 :Greater) (label-of loop)))
-            (gen:block
-              (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.forgLoopNonTableFallback_DEPRECATED))))
-              (gen:call :emitUpdateBase cpp:build)
-              (gen:build :test (x64:reg :al) (x64:reg :al))
-              (gen:build :jcc (gen:enum :ConditionX64 :NotZero) (label-of loop))))
+          (gen:method call-wrap :call (gen:index (gen:name :qword) (gen:+ (x64:reg :rNativeContext) (gen:offsetof :NativeContext.forgLoopNonTableFallback))))
+          (gen:call :emitUpdateBase cpp:build)
+          (gen:build :test (x64:reg :eax) (x64:reg :eax))
+          (gen:build :jcc (gen:enum :ConditionX64 :Less) (gen:field (gen:field cpp:lowering :helpers) :exitNoContinueVm))
+          (gen:build :jcc (gen:enum :ConditionX64 :Greater) (label-of loop))
           (gen:method cpp:lowering :jumpOrFallthrough (block-of exit) cpp:next)))]))
 
 (define (lower-forgprep-xnext-fallback pc ra target)
