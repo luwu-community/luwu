@@ -20,4 +20,28 @@ const result = try divide(1, 0)
 assert(class.isinstance(result, Err) and string.find(result.error, "division by zero", 1, true))
 assert(double(2) == 4)
 
+-- a table taken back out of the Ok that `try` gives can change, so folding doesn't read it as a constant
+do
+    local s = { x = 1 }
+    local u = (try s).value
+    u.x = 5
+    assert(s.x == 5)
+
+    local m = { f = function() return "original" end }
+    local w = (try m).value
+    w.f = function() return "replaced" end
+    assert(m.f() == "replaced")
+end
+
+-- `function r.value()` writes through a result kept in registers, so the Ok's const member rule applies
+do
+    local t = {}
+    local function write_value()
+        local r = try t
+        function r.value() return 1 end
+    end
+    assert(not pcall(write_value))
+    assert(t.value == nil)
+end
+
 return "OK"

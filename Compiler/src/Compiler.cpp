@@ -7493,8 +7493,9 @@ struct Compiler
         if (!bfid || *bfid != LBF_ASSERT || call->args.size == 0)
             return false;
 
+        // a write in the assert's later arguments has to keep the integer too
         local = matchIntegerTypeTest(call->args.data[0]);
-        return local && writesKeepInteger(body.data + index + 1, body.size - index - 1, local);
+        return local && writesKeepInteger(body.data + index, body.size - index, local);
     }
 
     size_t compileCompareJump(AstExprBinary* expr, bool not_ = false)
@@ -11560,6 +11561,19 @@ struct Compiler
                 if (AstExprLocal* local = index->expr->as<AstExprLocal>())
                     escaped.insert(local->local);
             }
+            // an index write: `r[k] = v`, or a positional `r.1 = v`
+            else if (AstExprIndexExpr* index = var->as<AstExprIndexExpr>())
+            {
+                if (AstExprLocal* local = index->expr->as<AstExprLocal>())
+                    escaped.insert(local->local);
+            }
+        }
+
+        // `function r.value() end` writes through `r` like an assignment
+        bool visit(AstStatFunction* node) override
+        {
+            escapeWrittenThrough(node->name);
+            return true;
         }
     };
 
