@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Types.h"
 
+#include "Facts.h"
+
 #include "Luau/BytecodeBuilder.h"
 
 LUAU_FASTFLAG(LuauIntegerFastcalls)
@@ -8,6 +10,10 @@ LUAU_FASTFLAG(LuwuClasses)
 
 namespace Luau
 {
+
+using Compile::NodeIndex;
+using Compile::NodeMap;
+using Compile::ReplayStep;
 
 static bool isGeneric(AstName name, const AstArray<AstGenericType*>& generics)
 {
@@ -248,11 +254,13 @@ static bool isMatchingGlobalMember(
     return false;
 }
 
-struct TypeMapVisitor : AstVisitor
+// Infers the types of locals and expressions from annotations. The replay goes through the module's numbering: most
+// expressions get their type when the replay leaves them, from their children's types.
+struct TypeMapper
 {
     DenseHashMap<AstExprFunction*, std::string>& functionTypes;
     DenseHashMap<AstLocal*, LuauBytecodeType>& localTypes;
-    DenseHashMap<AstExpr*, LuauBytecodeType>& exprTypes;
+    NodeMap<AstExpr, LuauBytecodeType>& exprTypes;
     const char* hostVectorType = nullptr;
     const DenseHashMap<AstName, uint8_t>& userdataTypes;
     const BuiltinAstTypes& builtinTypes;
@@ -264,31 +272,34 @@ struct TypeMapVisitor : AstVisitor
     DenseHashMap<AstName, AstStatTypeAlias*> typeAliases;
     std::vector<std::pair<AstName, AstStatTypeAlias*>> typeAliasStack;
     DenseHashMap<AstLocal*, const AstType*> resolvedLocals;
-    DenseHashMap<AstExpr*, const AstType*> resolvedExprs;
+    NodeMap<AstExpr, const AstType*> resolvedExprs;
     DenseHashMap<AstLocal*, const AstType*> functionReturnTypes{nullptr};
     // Luwu Classes (rfcs/classes): method functions whose leading `self` param is a class
-    // instance; populated in visit(AstStatClass) before descending into the method bodies.
+    // instance; populated in enterClass before the replay reaches the method bodies.
     DenseHashSet<AstExprFunction*> classMethods{nullptr};
     // Names of the module's declared classes, so a type annotation naming a class (`x: Account`) or a
     // direct constructor call (`Account(...)`) resolves to an object, not the LBC_TYPE_USERDATA guess
     // used for unrecognized type names. Filled by declareClasses before the walk.
     DenseHashSet<AstName> classNames{AstName()};
-    // Generic type parameters of the class whose body is being visited (see visit(AstStatClass)); getType
+    // Generic type parameters of the class whose body is being replayed (see enterClass); getType
     // treats them like a function's own generics.
     DenseHashSet<AstName> classGenerics{AstName()};
     // Maps a declared class's name to its declaration, so a static call (`Account.new(...)`) can find the
     // method's return type. Filled by declareClasses before the walk.
     DenseHashMap<AstName, AstStatClass*> classDecls{AstName()};
     // Filled by trackValues; null when the caller doesn't track values, which leaves every local counted as written. A
-    // written local doesn't take its initializer's type (see visit(AstStatLocal)).
+    // written local doesn't take its initializer's type (see exitLocal).
     const DenseHashMap<AstLocal*, Compile::Variable>* variables = nullptr;
     // May a declared type decide something here? See DebugLuwuCompilerTrustsTypeAnnotations in Compiler.cpp.
     bool trustsTypeAnnotations = false;
+    // The alias stack's height before each open block pushed its aliases
+    std::vector<size_t> aliasStackTops;
 
-    TypeMapVisitor(
+    TypeMapper(
+        const NodeIndex& index,
         DenseHashMap<AstExprFunction*, std::string>& functionTypes,
         DenseHashMap<AstLocal*, LuauBytecodeType>& localTypes,
-        DenseHashMap<AstExpr*, LuauBytecodeType>& exprTypes,
+        NodeMap<AstExpr, LuauBytecodeType>& exprTypes,
         const char* hostVectorType,
         const DenseHashMap<AstName, uint8_t>& userdataTypes,
         const BuiltinAstTypes& builtinTypes,
@@ -309,7 +320,7 @@ struct TypeMapVisitor : AstVisitor
         , bytecode(bytecode)
         , typeAliases(AstName())
         , resolvedLocals(nullptr)
-        , resolvedExprs(nullptr)
+        , resolvedExprs(index)
     {
     }
 
@@ -392,46 +403,83 @@ struct TypeMapVisitor : AstVisitor
         return bty;
     }
 
-    bool visit(AstStatBlock* node) override
+    ReplayStep enter(const NodeIndex& index, uint32_t number, AstNode* parent)
     {
-        size_t aliasStackTop = pushTypeAliases(node);
+        AstNode* node = index.nodeAt(number);
 
-        for (AstStat* stat : node->body)
-            stat->visit(this);
+        // the loop's values are done when the replay reaches its body
+        if (AstStatForIn* loop = parent ? parent->as<AstStatForIn>() : nullptr; loop && loop->body == node)
+            inferForInVars(loop);
 
-        popTypeAliases(aliasStackTop);
+        if (AstExprLocal* local = node->as<AstExprLocal>())
+            enterLocal(local);
+        else if (AstExprCall* call = node->as<AstExprCall>())
+            enterCall(call);
+        else if (AstExprConstantNumber* number = node->as<AstExprConstantNumber>())
+            recordResolvedType(number, &builtinTypes.numberType);
+        else if (AstExprConstantString* string = node->as<AstExprConstantString>())
+            recordResolvedType(string, &builtinTypes.stringType);
+        else if (AstExprConstantBool* boolean = node->as<AstExprConstantBool>())
+            recordResolvedType(boolean, &builtinTypes.booleanType);
+        else if (AstExprConstantInteger* integer = node->as<AstExprConstantInteger>())
+            recordResolvedType(integer, &builtinTypes.integerType);
+        else if (AstExprFunction* function = node->as<AstExprFunction>())
+            enterFunction(function);
+        else if (AstStatBlock* block = node->as<AstStatBlock>())
+            aliasStackTops.push_back(pushTypeAliases(block));
+        // repeat..until scoping rules are such that condition (along with any possible functions declared in it) has aliases from repeat body in scope
+        else if (AstStatRepeat* loop = node->as<AstStatRepeat>())
+            aliasStackTops.push_back(pushTypeAliases(loop->body));
+        else if (AstStatFor* loop = node->as<AstStatFor>())
+            recordResolvedType(loop->var, &builtinTypes.numberType);
+        else if (AstStatLocalFunction* function = node->as<AstStatLocalFunction>())
+            enterLocalFunction(function);
+        else if (AstStatClass* decl = node->as<AstStatClass>())
+            enterClass(decl);
+        else if (AstExprInterpString* string = node->as<AstExprInterpString>())
+        {
+            // the expressions in an interpolated string aren't typed
+            recordResolvedType(string, &builtinTypes.stringType);
+            return ReplayStep::Skip;
+        }
 
-        return false;
+        return ReplayStep::Descend;
     }
 
-    // repeat..until scoping rules are such that condition (along with any possible functions declared in it) has aliases from repeat body in scope
-    bool visit(AstStatRepeat* node) override
+    void exit(const NodeIndex& index, uint32_t number, AstNode* parent)
     {
-        size_t aliasStackTop = pushTypeAliases(node->body);
+        AstNode* node = index.nodeAt(number);
 
-        for (AstStat* stat : node->body->body)
-            stat->visit(this);
-
-        node->condition->visit(this);
-
-        popTypeAliases(aliasStackTop);
-
-        return false;
-    }
-
-    bool visit(AstStatFor* node) override
-    {
-        recordResolvedType(node->var, &builtinTypes.numberType);
-
-        return true; // Let generic visitor step into all expressions
+        if (AstExprIndexName* indexName = node->as<AstExprIndexName>())
+            exitIndexName(indexName);
+        else if (AstExprBinary* binary = node->as<AstExprBinary>())
+            exitBinary(binary);
+        else if (AstExprIndexExpr* indexExpr = node->as<AstExprIndexExpr>())
+            exitIndexExpr(indexExpr);
+        else if (AstExprGroup* group = node->as<AstExprGroup>())
+            exitGroup(group);
+        else if (AstExprUnary* unary = node->as<AstExprUnary>())
+            exitUnary(unary);
+        else if (AstExprTypeAssertion* assertion = node->as<AstExprTypeAssertion>())
+            exitTypeAssertion(assertion);
+        else if (AstExprIfElse* ifElse = node->as<AstExprIfElse>())
+            exitIfElse(ifElse);
+        else if (AstStatLocal* local = node->as<AstStatLocal>())
+            exitLocal(local);
+        else if (node->is<AstStatBlock>() || node->is<AstStatRepeat>())
+        {
+            popTypeAliases(aliasStackTops.back());
+            aliasStackTops.pop_back();
+        }
+        else if (node->is<AstStatClass>())
+        {
+            classGenerics.clear();
+        }
     }
 
     // for...in statement can contain type annotations on locals (we might even infer some for ipairs/pairs/generalized iteration)
-    bool visit(AstStatForIn* node) override
+    void inferForInVars(AstStatForIn* node)
     {
-        for (AstExpr* expr : node->values)
-            expr->visit(this);
-
         // This is similar to how Compiler matches builtin iteration, but we also handle generalized iteration case
         if (node->vars.size == 2 && node->values.size == 1)
         {
@@ -471,13 +519,9 @@ struct TypeMapVisitor : AstVisitor
             if (AstType* annotation = var->annotation)
                 recordResolvedType(var, annotation);
         }
-
-        node->body->visit(this);
-
-        return false;
     }
 
-    bool visit(AstStatLocalFunction* node) override
+    void enterLocalFunction(AstStatLocalFunction* node)
     {
         if (node->func->returnAnnotation != nullptr)
         {
@@ -487,18 +531,14 @@ struct TypeMapVisitor : AstVisitor
                     functionReturnTypes[node->name] = type->typeList.types.data[0];
             }
         }
-
-        return true; // Let generic visitor step into all expressions
     }
 
-    bool visit(AstExprFunction* node) override
+    void enterFunction(AstExprFunction* node)
     {
         std::string type = getFunctionType(node, typeAliases, hostVectorType, userdataTypes, bytecode, classMethods.contains(node), classNames, classGenerics);
 
         if (!type.empty())
             functionTypes[node] = std::move(type);
-
-        return true; // Let generic visitor step into all expressions
     }
 
     // Luwu Classes (rfcs/classes): classes are hoisted, so a class is in scope for the whole module,
@@ -565,9 +605,9 @@ struct TypeMapVisitor : AstVisitor
         return !isGeneric(ref->name, decl->generics) && !isGeneric(ref->name, method->function->generics);
     }
 
-    bool visit(AstStatClass* node) override
+    void enterClass(AstStatClass* node)
     {
-        // Record each method's function so getFunctionType (invoked when we descend into it below)
+        // Record each method's function so getFunctionType (invoked when the replay reaches it)
         // types the leading `self` param as an object. See getFunctionType.
         for (const AstClassMember& member : node->members)
         {
@@ -578,48 +618,14 @@ struct TypeMapVisitor : AstVisitor
             }
         }
 
-        // Descend here rather than returning true, so the class's generics are in scope for exactly its
-        // body: method parameter types, locals inside methods and field default expressions. Classes can
-        // only be declared at module scope, so there is no outer class scope to restore beyond clearing.
+        // The class's generics are in scope for exactly its body: method parameter types, locals inside
+        // methods and field default expressions. Leaving the class clears them. Classes can only be declared
+        // at module scope, so there is no outer class scope to restore.
         for (AstGenericType* generic : node->generics)
             classGenerics.insert(generic->name);
-
-        if (node->primaryConstructor)
-        {
-            for (AstLocal* arg : node->primaryConstructor->args)
-            {
-                if (arg->annotation)
-                    arg->annotation->visit(this);
-            }
-
-            for (AstExpr* argDefault : node->primaryConstructor->argsDefaults)
-            {
-                if (argDefault)
-                    argDefault->visit(this);
-            }
-        }
-
-        for (const AstClassMember& member : node->members)
-        {
-            if (const AstClassProperty* prop = Luau::get_if<AstClassProperty>(&member))
-            {
-                if (prop->ty)
-                    prop->ty->visit(this);
-                if (prop->defaultValue)
-                    prop->defaultValue->visit(this);
-            }
-            else if (const AstClassMethod* method = Luau::get_if<AstClassMethod>(&member))
-            {
-                method->function->visit(this);
-            }
-        }
-
-        classGenerics.clear();
-
-        return false;
     }
 
-    bool visit(AstExprLocal* node) override
+    void enterLocal(AstExprLocal* node)
     {
         AstLocal* local = node->local;
 
@@ -634,15 +640,10 @@ struct TypeMapVisitor : AstVisitor
         {
             localTypes[local] = recordResolvedType(node, *typePtr);
         }
-
-        return false;
     }
 
-    bool visit(AstStatLocal* node) override
+    void exitLocal(AstStatLocal* node)
     {
-        for (AstExpr* expr : node->values)
-            expr->visit(this);
-
         for (size_t i = 0; i < node->vars.size; i++)
         {
             AstLocal* var = node->vars.data[i];
@@ -664,25 +665,16 @@ struct TypeMapVisitor : AstVisitor
                 }
             }
         }
-
-        return false;
     }
 
-    bool visit(AstExprIndexExpr* node) override
+    void exitIndexExpr(AstExprIndexExpr* node)
     {
-        node->expr->visit(this);
-        node->index->visit(this);
-
         if (const AstTableIndexer* indexer = tryGetTableIndexer(node->expr))
             recordResolvedType(node, indexer->resultType);
-
-        return false;
     }
 
-    bool visit(AstExprIndexName* node) override
+    void exitIndexName(AstExprIndexName* node)
     {
-        node->expr->visit(this);
-
         if (const AstType** typePtr = resolvedExprs.find(node->expr))
         {
             if (const AstTypeTable* tableTy = (*typePtr)->as<AstTypeTable>())
@@ -692,7 +684,7 @@ struct TypeMapVisitor : AstVisitor
                     if (prop.name == node->index)
                     {
                         recordResolvedType(node, prop.type);
-                        return false;
+                        return;
                     }
                 }
             }
@@ -705,12 +697,12 @@ struct TypeMapVisitor : AstVisitor
                 if (node->index == "X" || node->index == "Y" || node->index == "Z")
                 {
                     recordResolvedType(node, &builtinTypes.numberType);
-                    return false;
+                    return;
                 }
                 else if (node->index == "x" || node->index == "y" || node->index == "z")
                 {
                     recordResolvedType(node, &builtinTypes.numberType);
-                    return false;
+                    return;
                 }
             }
         }
@@ -718,7 +710,7 @@ struct TypeMapVisitor : AstVisitor
         if (isMatchingGlobalMember(globals, node, "vector", "zero") || isMatchingGlobalMember(globals, node, "vector", "one"))
         {
             recordResolvedType(node, &builtinTypes.vectorType);
-            return false;
+            return;
         }
 
         if (libraryMemberTypeCb)
@@ -751,17 +743,14 @@ struct TypeMapVisitor : AstVisitor
                     }
 
                     exprTypes[node] = ty;
-                    return false;
+                    return;
                 }
             }
         }
-
-        return false;
     }
 
-    bool visit(AstExprUnary* node) override
+    void exitUnary(AstExprUnary* node)
     {
-        node->expr->visit(this);
 
         switch (node->op)
         {
@@ -774,7 +763,7 @@ struct TypeMapVisitor : AstVisitor
             LuauBytecodeType* bcTypePtr = exprTypes.find(node->expr);
 
             if (!typePtr || !bcTypePtr)
-                return false;
+                return;
 
             if (*bcTypePtr == LBC_TYPE_VECTOR)
                 recordResolvedType(node, *typePtr);
@@ -787,37 +776,33 @@ struct TypeMapVisitor : AstVisitor
             recordResolvedType(node, &builtinTypes.numberType);
             break;
         }
-
-        return false;
     }
 
-    bool visit(AstExprBinary* node) override
+    void exitBinary(AstExprBinary* node)
     {
-        node->left->visit(this);
-        node->right->visit(this);
 
         // Comparisons result in a boolean
         if (node->op == AstExprBinary::CompareNe || node->op == AstExprBinary::CompareEq || node->op == AstExprBinary::CompareLt ||
             node->op == AstExprBinary::CompareLe || node->op == AstExprBinary::CompareGt || node->op == AstExprBinary::CompareGe)
         {
             recordResolvedType(node, &builtinTypes.booleanType);
-            return false;
+            return;
         }
 
         if (node->op == AstExprBinary::Concat || node->op == AstExprBinary::And || node->op == AstExprBinary::Or)
-            return false;
+            return;
 
         const AstType** leftTypePtr = resolvedExprs.find(node->left);
         LuauBytecodeType* leftBcTypePtr = exprTypes.find(node->left);
 
         if (!leftTypePtr || !leftBcTypePtr)
-            return false;
+            return;
 
         const AstType** rightTypePtr = resolvedExprs.find(node->right);
         LuauBytecodeType* rightBcTypePtr = exprTypes.find(node->right);
 
         if (!rightTypePtr || !rightBcTypePtr)
-            return false;
+            return;
 
         if (*leftBcTypePtr == LBC_TYPE_VECTOR)
             recordResolvedType(node, *leftTypePtr);
@@ -825,69 +810,23 @@ struct TypeMapVisitor : AstVisitor
             recordResolvedType(node, *rightTypePtr);
         else if (*leftBcTypePtr == LBC_TYPE_NUMBER && *rightBcTypePtr == LBC_TYPE_NUMBER)
             recordResolvedType(node, *leftTypePtr);
-
-        return false;
     }
 
-    bool visit(AstExprGroup* node) override
+    void exitGroup(AstExprGroup* node)
     {
-        node->expr->visit(this);
 
         if (const AstType** typePtr = resolvedExprs.find(node->expr))
             recordResolvedType(node, *typePtr);
-
-        return false;
     }
 
-    bool visit(AstExprTypeAssertion* node) override
+    void exitTypeAssertion(AstExprTypeAssertion* node)
     {
-        node->expr->visit(this);
 
         recordResolvedType(node, node->annotation);
-
-        return false;
     }
 
-    bool visit(AstExprConstantBool* node) override
+    void exitIfElse(AstExprIfElse* node)
     {
-        recordResolvedType(node, &builtinTypes.booleanType);
-
-        return false;
-    }
-
-    bool visit(AstExprConstantNumber* node) override
-    {
-        recordResolvedType(node, &builtinTypes.numberType);
-
-        return false;
-    }
-
-    bool visit(AstExprConstantInteger* node) override
-    {
-        recordResolvedType(node, &builtinTypes.integerType);
-
-        return false;
-    }
-
-    bool visit(AstExprConstantString* node) override
-    {
-        recordResolvedType(node, &builtinTypes.stringType);
-
-        return false;
-    }
-
-    bool visit(AstExprInterpString* node) override
-    {
-        recordResolvedType(node, &builtinTypes.stringType);
-
-        return false;
-    }
-
-    bool visit(AstExprIfElse* node) override
-    {
-        node->condition->visit(this);
-        node->trueExpr->visit(this);
-        node->falseExpr->visit(this);
 
         const AstType** trueTypePtr = resolvedExprs.find(node->trueExpr);
         LuauBytecodeType* trueBcTypePtr = exprTypes.find(node->trueExpr);
@@ -896,11 +835,9 @@ struct TypeMapVisitor : AstVisitor
         // Optimistic check that both expressions are of the same kind, as AstType* cannot be compared
         if (trueTypePtr && trueBcTypePtr && falseBcTypePtr && *trueBcTypePtr == *falseBcTypePtr)
             recordResolvedType(node, *trueTypePtr);
-
-        return false;
     }
 
-    bool visit(AstExprCall* node) override
+    void enterCall(AstExprCall* node)
     {
         if (const int* bfid = builtinCalls.find(node))
         {
@@ -1046,13 +983,13 @@ struct TypeMapVisitor : AstVisitor
             case LBF_INTEGER_CREATE:
             case LBF_BUFFER_READINTEGER:
                 if (!FFlag::LuauIntegerFastcalls)
-                    return true;
+                    return;
                 recordResolvedType(node, &builtinTypes.integerType);
                 break;
 
             case LBF_INTEGER_TONUMBER:
                 if (!FFlag::LuauIntegerFastcalls)
-                    return true;
+                    return;
                 recordResolvedType(node, &builtinTypes.numberType);
                 break;
 
@@ -1066,7 +1003,7 @@ struct TypeMapVisitor : AstVisitor
             case LBF_INTEGER_UGE:
             case LBF_INTEGER_BTEST:
                 if (!FFlag::LuauIntegerFastcalls)
-                    return true;
+                    return;
                 recordResolvedType(node, &builtinTypes.booleanType);
                 break;
             }
@@ -1105,7 +1042,7 @@ struct TypeMapVisitor : AstVisitor
             }
         }
 
-        return true; // Let generic visitor step into all expressions
+        return;
     }
 
     // AstExpr classes that are not covered:
@@ -1117,9 +1054,10 @@ struct TypeMapVisitor : AstVisitor
 };
 
 void buildTypeMap(
+    const Compile::NodeIndex& index,
     DenseHashMap<AstExprFunction*, std::string>& functionTypes,
     DenseHashMap<AstLocal*, LuauBytecodeType>& localTypes,
-    DenseHashMap<AstExpr*, LuauBytecodeType>& exprTypes,
+    NodeMap<AstExpr, LuauBytecodeType>& exprTypes,
     AstNode* root,
     const char* hostVectorType,
     const DenseHashMap<AstName, uint8_t>& userdataTypes,
@@ -1132,16 +1070,16 @@ void buildTypeMap(
     bool trustsTypeAnnotations
 )
 {
-    TypeMapVisitor visitor(
-        functionTypes, localTypes, exprTypes, hostVectorType, userdataTypes, builtinTypes, builtinCalls, globals, libraryMemberTypeCb, bytecode
+    TypeMapper mapper(
+        index, functionTypes, localTypes, exprTypes, hostVectorType, userdataTypes, builtinTypes, builtinCalls, globals, libraryMemberTypeCb, bytecode
     );
-    visitor.variables = variables;
-    visitor.trustsTypeAnnotations = trustsTypeAnnotations;
+    mapper.variables = variables;
+    mapper.trustsTypeAnnotations = trustsTypeAnnotations;
 
     if (AstStatBlock* block = root->as<AstStatBlock>())
-        visitor.declareClasses(block);
+        mapper.declareClasses(block);
 
-    root->visit(&visitor);
+    index.replay(root, mapper);
 }
 
 } // namespace Luau
