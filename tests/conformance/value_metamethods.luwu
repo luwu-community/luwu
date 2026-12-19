@@ -1,0 +1,113 @@
+-- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
+print("testing metamethods on class and trait values")
+
+-- a class value's metamethods take the class as `Self`, and the VM finds them like an object's
+class Registry
+    static names = { "a", "b", "c" }
+
+    static function __iter(Self)
+        local i = 0
+        return function()
+            i += 1
+            return Self.names[i]
+        end
+    end
+
+    static function __len(Self)
+        return #Self.names
+    end
+
+    static function __add(Self, other) return `add {other}` end
+    static function __sub(Self, other) return `sub {other}` end
+    static function __mul(Self, other) return `mul {other}` end
+    static function __div(Self, other) return `div {other}` end
+    static function __idiv(Self, other) return `idiv {other}` end
+    static function __mod(Self, other) return `mod {other}` end
+    static function __pow(Self, other) return `pow {other}` end
+    static function __unm(Self) return "unm" end
+    static function __concat(Self, other) return `concat {other}` end
+    static function __lt(Self, other) return true end
+    static function __le(Self, other) return false end
+    static function __eq(Self, other) return true end
+
+    -- objects keep their own metamethods
+    function __len(self)
+        return 100
+    end
+end
+
+do
+    local seen = {}
+    for name in Registry do
+        table.insert(seen, name)
+    end
+    assert(table.concat(seen) == "abc")
+
+    assert(#Registry == 3)
+    assert(#Registry() == 100)
+    assert(Registry + 1 == "add 1" and Registry - 1 == "sub 1" and Registry * 1 == "mul 1")
+    assert(Registry / 1 == "div 1" and Registry // 1 == "idiv 1" and Registry % 1 == "mod 1" and Registry ^ 1 == "pow 1")
+    assert(-Registry == "unm")
+    assert(Registry .. "x" == "concat x")
+    assert(Registry < Registry and not (Registry <= Registry))
+    assert(Registry == Registry)
+end
+
+-- two different class values compare with an `__eq` they share, and are unequal without one
+class Other
+    static function __eq(Self, other) return true end
+end
+
+class Plain
+end
+
+do
+    assert(Registry ~= Other, "different `__eq` functions don't compare")
+    assert(Plain ~= Other and Plain == Plain)
+end
+
+-- a trait value's metamethods are `own`, passed the trait
+trait Things
+    own function __iter(trait)
+        local items = { "x", "y" }
+        local i = 0
+        return function()
+            i += 1
+            return items[i]
+        end
+    end
+
+    own function __len(trait) return 2 end
+    own function __add(trait, other) return other + 40 end
+    own function __lt(trait, other) return true end
+end
+
+do
+    local seen = {}
+    for item in Things do
+        table.insert(seen, item)
+    end
+    assert(table.concat(seen) == "xy")
+    assert(#Things == 2 and Things + 2 == 42 and Things < Things)
+end
+
+-- a class value without `__iter` can't be iterated, and the error says so
+do
+    local ok, err = pcall(function()
+        local value: any = Plain
+        for _ in value do
+        end
+        return value
+    end)
+    assert(not ok and string.find(tostring(err), "attempt to iterate over a class value", 1, true), tostring(err))
+end
+
+-- calling a class value constructs and calling a trait value runs `__create`, so neither can have its own `__call`
+do
+    local fn, err = loadstring("class C static function __call(Self) end end")
+    assert(fn == nil and string.find(tostring(err), "'__call' can't be 'static': calling a class value constructs an object", 1, true))
+    fn, err = loadstring("trait T own function __call(trait) end end")
+    assert(fn == nil and string.find(tostring(err), "'__call' can't be 'own': calling a trait value runs '__create'", 1, true))
+end
+
+return "OK"
