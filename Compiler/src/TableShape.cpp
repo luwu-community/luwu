@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "TableShape.h"
 
+#include "Facts.h"
+
 namespace Luau
 {
 namespace Compile
@@ -24,8 +26,16 @@ static AstExprTable* getTableHint(AstExpr* expr)
     return nullptr;
 }
 
-struct ShapeVisitor : AstVisitor
+// Predicts the size of tables that start empty from the fields and array items code assigns to them afterwards
+struct TableShapeFacts
 {
+    static constexpr const char* kName = "TableShapeFacts";
+
+    using Handles = NodeKinds<AstStatLocal, AstStatAssign, AstStatFunction, AstStatFor>;
+    using Ignores = Concat<
+        NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction, AstExprGlobal>,
+        Without<OrdinaryNodeKinds, AstStatLocal, AstStatAssign, AstStatFunction, AstStatFor>>;
+
     struct Hasher
     {
         size_t operator()(const std::pair<AstExprTable*, AstName>& p) const
@@ -41,7 +51,7 @@ struct ShapeVisitor : AstVisitor
 
     DenseHashMap<AstLocal*, unsigned int> loops; // iterator => upper bound for 1..k
 
-    ShapeVisitor(DenseHashMap<AstExprTable*, TableShape>& shapes)
+    TableShapeFacts(DenseHashMap<AstExprTable*, TableShape>& shapes)
         : shapes(shapes)
         , tables(nullptr)
         , fields(std::pair<AstExprTable*, AstName>())
@@ -107,51 +117,46 @@ struct ShapeVisitor : AstVisitor
         }
     }
 
-    bool visit(AstStatLocal* node) override
+    void enter(AstStatLocal* node, WalkContext& context)
     {
         // track local -> table association so that we can update table size prediction in assignField
         if (node->vars.size == 1 && node->values.size == 1)
             if (AstExprTable* table = getTableHint(node->values.data[0]); table && table->items.size == 0)
                 tables[node->vars.data[0]] = table;
-
-        return true;
     }
 
-    bool visit(AstStatAssign* node) override
+    void enter(AstStatAssign* node, WalkContext& context)
     {
         for (size_t i = 0; i < node->vars.size; ++i)
             assign(node->vars.data[i]);
-
-        for (size_t i = 0; i < node->values.size; ++i)
-            node->values.data[i]->visit(this);
-
-        return false;
     }
 
-    bool visit(AstStatFunction* node) override
+    void enter(AstStatFunction* node, WalkContext& context)
     {
         assign(node->name);
-        node->func->visit(this);
-
-        return false;
     }
 
-    bool visit(AstStatFor* node) override
+    void enter(AstStatFor* node, WalkContext& context)
     {
         AstExprConstantNumber* from = node->from->as<AstExprConstantNumber>();
         AstExprConstantNumber* to = node->to->as<AstExprConstantNumber>();
 
         if (from && to && from->value == 1.0 && to->value >= 1.0 && to->value <= double(kMaxLoopBound) && !node->step)
             loops[node->var] = unsigned(to->value);
-
-        return true;
     }
+
+    // An unknown node assigns no fields this fact could see; a prediction is only a size hint
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
 };
+
+LUWU_REGISTER_FACT(TableShapeFacts);
 
 void predictTableShapes(DenseHashMap<AstExprTable*, TableShape>& shapes, AstNode* root)
 {
-    ShapeVisitor visitor{shapes};
-    root->visit(&visitor);
+    TableShapeFacts facts{shapes};
+    NodeIndex index;
+    FactsWalk<TableShapeFacts> walk{index, facts};
+    walk.run(root);
 }
 
 } // namespace Compile
