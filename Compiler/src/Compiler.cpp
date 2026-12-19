@@ -3405,6 +3405,28 @@ struct Compiler
         if (expr->args.size > 0 && isExprMultRet(expr->args.data[expr->args.size - 1]) && expr->args.size != primaryConstructor->args.size)
             return false;
 
+        // The initializers have to be worth copying into every construction site, same knob the general
+        // inliner uses. The cost of the whole `__init` body stands in for the initializers, since that
+        // body is exactly the field assignments. Checking the cached cost first keeps a class that's too
+        // expensive from walking its initializers at every construction site.
+        int* cachedCost = classPrimaryInitCost.find(decl);
+        int cost;
+
+        if (cachedCost)
+            cost = *cachedCost;
+        else
+        {
+            uint64_t costModel = modelCost(moduleIndex, (*primaryInitFn)->body, (*primaryInitFn)->args.data, (*primaryInitFn)->args.size, builtins, constants);
+            cost = computeCost(costModel, nullptr, 0);
+            classPrimaryInitCost[decl] = cost;
+        }
+
+        if (cost > FInt::LuauCompileInlineThreshold)
+        {
+            bytecode.addDebugRemark("primary constructor inlining failed: too expensive (cost %d)", cost);
+            return false;
+        }
+
         DenseHashSet<AstLocal*> parameters{nullptr};
 
         for (AstLocal* param : primaryConstructor->args)
@@ -3430,27 +3452,6 @@ struct Compiler
         for (AstExpr* paramDefault : primaryConstructor->argsDefaults)
             if (paramDefault && !isInlinable(paramDefault))
                 return false;
-
-        // ...and it has to be worth copying into every construction site, same knob the general
-        // inliner uses. The cost of the whole `__init` body stands in for the initializers, since that
-        // body is exactly the field assignments.
-        int* cachedCost = classPrimaryInitCost.find(decl);
-        int cost;
-
-        if (cachedCost)
-            cost = *cachedCost;
-        else
-        {
-            uint64_t costModel = modelCost(moduleIndex, (*primaryInitFn)->body, (*primaryInitFn)->args.data, (*primaryInitFn)->args.size, builtins, constants);
-            cost = computeCost(costModel, nullptr, 0);
-            classPrimaryInitCost[decl] = cost;
-        }
-
-        if (cost > FInt::LuauCompileInlineThreshold)
-        {
-            bytecode.addDebugRemark("primary constructor inlining failed: too expensive (cost %d)", cost);
-            return false;
-        }
 
         AstExpr* callee = expr->func;
 
