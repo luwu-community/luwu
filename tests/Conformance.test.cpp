@@ -7174,8 +7174,6 @@ TEST_CASE("AstWalkCoverage")
         Luau::AstExprError::ClassIndex(),
         Luau::AstStatError::ClassIndex(),
         Luau::AstTypeError::ClassIndex(),
-        // No `visit` reaches the `attributes` of functions, classes and declarations. Code reads them from the owner.
-        Luau::AstAttr::ClassIndex(),
     };
 
     std::string missing;

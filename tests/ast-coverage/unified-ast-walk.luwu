@@ -33,6 +33,7 @@ local function each<T>(list: { T }, ...: T): T?
     return (...)
 end
 
+@[deprecated {use = "area"}, native]
 function shape_area(shape: Shape): number
     local area = if shape.kind == "circle" then 3.14 * (shape.radius or 1) ^ 2 else 1
     return -area

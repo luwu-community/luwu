@@ -78,7 +78,11 @@ AstAttr::AstAttr(const Location& location, Type type, AstArray<AstExpr*> args, A
 void AstAttr::visit(AstVisitor* visitor)
 {
     AstEndVisitScope endVisit{visitor, this};
-    visitor->visit(this);
+    if (visitor->visit(this))
+    {
+        for (AstExpr* arg : args)
+            arg->visit(visitor);
+    }
 }
 
 AstAttr::DeprecatedInfo AstAttr::deprecatedInfo() const
@@ -378,6 +382,9 @@ void AstExprFunction::visit(AstVisitor* visitor)
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
+        for (AstAttr* attribute : attributes)
+            attribute->visit(visitor);
+
         for (AstLocal* arg : args)
         {
             if (arg->annotation)
@@ -1250,6 +1257,9 @@ void AstStatDeclareFunction::visit(AstVisitor* visitor)
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
+        for (AstAttr* attribute : attributes)
+            attribute->visit(visitor);
+
         visitTypeList(visitor, params);
         retTypes->visit(visitor);
     }
@@ -1447,6 +1457,9 @@ void AstTypeFunction::visit(AstVisitor* visitor)
     AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
+        for (AstAttr* attribute : attributes)
+            attribute->visit(visitor);
+
         visitTypeList(visitor, argTypes);
         returnTypes->visit(visitor);
     }

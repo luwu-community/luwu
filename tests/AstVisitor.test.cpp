@@ -189,6 +189,27 @@ const char* const kEndVisitSource = R"(
 
 } // namespace
 
+TEST_CASE_FIXTURE(Fixture, "AttributesAndTheirArgumentsAreVisited")
+{
+    AstStatBlock* block = parse(R"(
+        @[deprecated {use = "g"}]
+        local function f() end
+    )");
+
+    AstVisitorTracking v;
+    block->visit(&v);
+
+    // The attribute comes before the function's body, and its argument table before the body too
+    CHECK(v[0]->is<AstStatBlock>());
+    CHECK(v[1]->is<AstStatLocalFunction>());
+    CHECK(v[2]->is<AstExprFunction>());
+    CHECK(v[3]->is<AstAttr>());
+    CHECK(v[4]->is<AstExprTable>());
+    CHECK(v[5]->is<AstExprConstantString>());
+    CHECK(v[6]->is<AstExprConstantString>());
+    CHECK(v[7]->is<AstStatBlock>());
+}
+
 TEST_CASE_FIXTURE(Fixture, "EndVisitPairsWithVisit")
 {
     AstStatBlock* block = parse(kEndVisitSource);
