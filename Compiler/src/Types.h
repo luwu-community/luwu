@@ -11,6 +11,10 @@
 
 namespace Luau
 {
+namespace Compile
+{
+class NodeIndex;
+}
 class BytecodeBuilder;
 
 struct BuiltinAstTypes
@@ -34,6 +38,7 @@ struct BuiltinAstTypes
 };
 
 void buildTypeMap(
+    const Compile::NodeIndex& index,
     DenseHashMap<AstExprFunction*, std::string>& functionTypes,
     DenseHashMap<AstLocal*, LuauBytecodeType>& localTypes,
     DenseHashMap<AstExpr*, LuauBytecodeType>& exprTypes,

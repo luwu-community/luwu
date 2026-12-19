@@ -9113,6 +9113,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     // computes type information for all functions based on type annotations
     if (options.typeInfoLevel >= 1 || options.optimizationLevel >= 2)
         buildTypeMap(
+            compiler.moduleIndex,
             compiler.functionTypes,
             compiler.localTypes,
             compiler.exprTypes,
