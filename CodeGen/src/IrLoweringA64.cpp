@@ -2993,12 +2993,9 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         Label fresh; // used when guard aborts execution or jumps to a VM exit
         Label& target = getTargetLabel(OP_F(inst), index, fresh);
 
-        // Check if we are acting not only as a guard for the size, but as a guard that offset represents an exact integer
+        // Check if we are acting not only as a guard for the size, but as a guard that E represents an exact integer
         if (OP_E(inst).kind != IrOpKind::Undef)
         {
-            CODEGEN_ASSERT(getCmdValueKind(function.instOp(OP_B(inst)).cmd) == IrValueKind::Int);
-            CODEGEN_ASSERT(!producesDirtyHighRegisterBits(function.instOp(OP_B(inst)).cmd)); // Ensure that high register bits are cleared
-
             if ((build.features & Feature_JSCVT) != 0)
             {
                 RegisterA64 temp = tempW1;
@@ -3009,8 +3006,18 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             else
             {
                 RegisterA64 temp = tempD;
+                IrInst* base = function.asInstOp(OP_B(inst));
 
-                build.scvtf(temp, regB);
+                if (base && base->cmd == IrCmd::NUM_TO_INT && OP_A(base) == OP_E(inst))
+                {
+                    build.scvtf(temp, regB);
+                }
+                else
+                {
+                    build.fcvtzs(tempW1, regE);
+                    build.scvtf(temp, tempW1);
+                }
+
                 build.fcmp(regE, temp);
                 build.b(ConditionA64::NotEqual, target);
             }
