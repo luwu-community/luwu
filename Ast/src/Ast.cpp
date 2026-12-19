@@ -901,7 +901,9 @@ void AstExprMatchPattern::visit(AstVisitor* visitor)
     {
         if (alternative.operand)
             alternative.operand->visit(visitor);
-        if (alternative.fields)
+        // The clauses a pattern makes hold its fields' expressions: a visitor that sees the clauses skips the fields instead
+        // of reaching those nodes twice
+        if (alternative.fields && !visitor->visitsPatternClauses())
             visitPatternFields(*alternative.fields, visitor);
     }
 }
