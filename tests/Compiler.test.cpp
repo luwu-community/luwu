@@ -14885,6 +14885,50 @@ TEST_CASE("CompileBudgetStopsCompiling")
     CHECK_EQ(calls, 3);
 }
 
+static int stopPastThreshold(void* context, unsigned long long work)
+{
+    return work > *static_cast<unsigned long long*>(context);
+}
+
+TEST_CASE("CompileBudgetStopDuringExtraEndRetryIsTheReportedError")
+{
+    // The `end` on line 5 closes `f` early, so the parse fails and is retried without that `end`
+    std::string source = R"(
+local function f()
+    if x then
+        print(1)
+    end
+    end
+    print(2)
+end
+)";
+
+    // Stop once the first parse has lexed every token, so the stop lands in the retry
+    Luau::Allocator lexAllocator;
+    Luau::AstNameTable lexNames(lexAllocator);
+    Luau::Lexer lexer(source.data(), source.size(), lexNames);
+    unsigned long long tokens = 0;
+    while (lexer.next().type != Luau::Lexeme::Eof)
+        tokens++;
+
+    unsigned long long threshold = tokens + 2;
+    Luau::CompileBudget budget;
+    budget.callback = stopPastThreshold;
+    budget.context = &threshold;
+    budget.interval = 1;
+
+    Luau::ParseOptions options;
+    options.budget = &budget;
+
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    Luau::ParseResult result = Luau::Parser::parse(source.data(), source.size(), names, allocator, options);
+
+    CHECK(budget.stopped);
+    REQUIRE(!result.errors.empty());
+    CHECK_EQ(result.errors.back().getMessage(), "Parsing was stopped by the embedder");
+}
+
 static int neverStop(void* context, unsigned long long work)
 {
     *static_cast<unsigned long long*>(context) = work;

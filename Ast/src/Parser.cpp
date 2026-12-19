@@ -369,10 +369,15 @@ ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& n
 
     for (size_t i = 0; i < suspects.size() && i < kMaxExtraEndRetries && !result.errors.empty(); i++)
     {
-        if (options.budget && options.budget->stopped)
-            break;
-
         ParseResult recovered = parseOnce(buffer, bufferSize, names, allocator, options, suspects[i], nullptr);
+
+        // Luwu: a budget stop ends the retries, and the stop is the error to report
+        if (options.budget && options.budget->stopped)
+        {
+            result = std::move(recovered);
+            break;
+        }
+
         bool noMoreErrors = recovered.root && recovered.errors.size() <= result.errors.size();
         if (noMoreErrors)
             result = std::move(recovered);
