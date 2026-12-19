@@ -1371,7 +1371,7 @@ static std::string describeIteratee(TypeId iteratee, const AstArray<AstExpr*>& v
     if (throughTable)
     {
         // Luwu Classes (rfcs/classes): an object, class or trait value is named by its declaration.
-        if (luwuNominalKind(iteratee))
+        if (luwuNominalKindOf(iteratee))
             return describeLuwuNominalValue(iteratee);
         const char* kind = tableKind(iteratee);
         std::optional<std::string> name = quote ? quote : iterateeTableName(iteratee);
