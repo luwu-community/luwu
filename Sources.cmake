@@ -86,16 +86,24 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/Compiler.cpp
     Compiler/src/Builtins.cpp
     Compiler/src/BuiltinFolding.cpp
+    Compiler/src/ClassFacts.cpp
     Compiler/src/ConstantFolding.cpp
     Compiler/src/CostModel.cpp
+    Compiler/src/Facts.cpp
+    Compiler/src/FunctionFacts.cpp
+    Compiler/src/LocalFacts.cpp
     Compiler/src/TableShape.cpp
     Compiler/src/Types.cpp
     Compiler/src/ValueTracking.cpp
     Compiler/src/lcode.cpp
     Compiler/src/Builtins.h
     Compiler/src/BuiltinFolding.h
+    Compiler/src/ClassFacts.h
     Compiler/src/ConstantFolding.h
     Compiler/src/CostModel.h
+    Compiler/src/Facts.h
+    Compiler/src/FunctionFacts.h
+    Compiler/src/LocalFacts.h
     Compiler/src/TableShape.h
     Compiler/src/Types.h
     Compiler/src/Utils.h
@@ -544,6 +552,7 @@ if(TARGET Luwu.UnitTest)
         tests/ClassesFixture.h
         tests/CodeAllocator.test.cpp
         tests/Compiler.test.cpp
+        tests/CompilerFacts.test.cpp
         tests/Config.test.cpp
         tests/ConstraintSolver.test.cpp
         tests/ControlFlowGraph.test.cpp
