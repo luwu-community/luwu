@@ -884,11 +884,11 @@ std::string getErrorDefinitionSource()
     return source;
 }
 
-// `Error` is a trait that declares its variants as nested classes, so the library needs nested declarations
+// `Error` is a trait that declares its variants as nested classes, so the library needs traits and nested declarations
 bool resultLibraryEnabled()
 {
-    return FFlag::LuwuClasses && FFlag::LuwuGenericNominals && FFlag::LuwuNonePrimitive && FFlag::LuwuDeclareStatements &&
-           FFlag::DebugLuwuTryExpressions && FFlag::DebugLuwuNestedDeclarations;
+    return FFlag::LuwuClasses && FFlag::LuwuTraits && FFlag::LuwuGenericNominals && FFlag::LuwuNonePrimitive &&
+           FFlag::LuwuDeclareStatements && FFlag::DebugLuwuTryExpressions && FFlag::DebugLuwuNestedDeclarations;
 }
 
 // Luwu bundles: the `bundle` library's functions, and its classes (lcollectionslib.cpp): one per size up to 6, then
