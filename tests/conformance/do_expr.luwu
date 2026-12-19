@@ -842,4 +842,32 @@ do
     assert(t.a == 2)
 end
 
+-- V202: an assert's message is evaluated before the assert runs, so a `do` expression there that rewrites the local the
+-- assert tests ends the class proof, and the code after the assert reads the new object
+class AssertedCat
+    public name = "cat"
+    public function speak(self)
+        return "meow " .. self.name
+    end
+end
+
+class AssertedDog
+    public bark = "woof"
+    public name = 123
+    public function speak(self)
+        return "woof"
+    end
+end
+
+do
+    local function run(c: any)
+        assert(class.isinstance(c, AssertedCat), do c = AssertedDog() give "not a cat")
+        return c.name, c:speak()
+    end
+
+    for _ = 1, 3 do
+        local name, said = run(AssertedCat())
+        assert(name == 123 and said == "woof")
+    end
+end
 return "OK"
