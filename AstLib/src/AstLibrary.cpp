@@ -2865,21 +2865,11 @@ static void addpatternchildren(const AstDestructurePattern* pattern, std::vector
     }
 }
 
-// The children of `node` that AstVisitor doesn't reach but the library builds objects from: a call's explicit type
-// arguments, and the parts of destructuring patterns
+// The children of `node` that AstVisitor doesn't reach but the library builds objects from: the parts of a
+// destructuring declaration's or loop's patterns
 static void addhiddenchildren(AstNode* node, std::vector<AstNode*>& children)
 {
-    if (AstExprCall* call = node->as<AstExprCall>())
-    {
-        for (const AstTypeOrPack& argument : call->typeArguments)
-        {
-            if (argument.type)
-                children.push_back(argument.type);
-            if (argument.typePack)
-                children.push_back(argument.typePack);
-        }
-    }
-    else if (AstStatLocal* local = node->as<AstStatLocal>())
+    if (AstStatLocal* local = node->as<AstStatLocal>())
     {
         addpatternchildren(local->destructure, children);
     }
@@ -2887,11 +2877,6 @@ static void addhiddenchildren(AstNode* node, std::vector<AstNode*>& children)
     {
         for (const AstDestructurePattern* pattern : loop->destructure)
             addpatternchildren(pattern, children);
-    }
-    else if (AstExprMatchPattern* test = node->as<AstExprMatchPattern>())
-    {
-        for (const AstPatternAlternative& alternative : test->alternatives)
-            addpatternchildren(alternative.fields, children);
     }
 }
 
