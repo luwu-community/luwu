@@ -735,6 +735,14 @@ ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& n
     for (size_t i = 0; i < suspects.size() && i < kMaxExtraEndRetries && !result.errors.empty(); i++)
     {
         ParseResult recovered = parseOnce(buffer, bufferSize, names, allocator, options, suspects[i], nullptr);
+
+        // Luwu: a budget stop ends the retries, and the stop is the error to report
+        if (options.budget && options.budget->stopped)
+        {
+            result = std::move(recovered);
+            break;
+        }
+
         bool noMoreErrors = recovered.root && recovered.errors.size() <= result.errors.size();
         if (noMoreErrors)
             result = std::move(recovered);
@@ -843,6 +851,9 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
     // read first lexeme (any hot comments get .header = true)
     LUAU_ASSERT(hotcommentHeader);
     nextLexeme();
+
+    // Luwu: the budget only counts lexemes read inside the parse's try block, where a stop can be caught
+    lexer.setBudget(options.budget);
 
     // all hot comments parsed after the first non-comment lexeme are special in that they don't affect type checking / linting mode
     hotcommentHeader = false;
