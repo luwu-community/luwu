@@ -884,6 +884,7 @@ static void visitPatternFields(const AstDestructurePattern& pattern, AstVisitor*
 
 void AstExprMatchPattern::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (!visitor->visit(this))
         return;
 
@@ -971,6 +972,7 @@ AstExprMatch::AstExprMatch(const Location& location, const AstMatchSubject& subj
 
 void AstExprMatch::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         visitMatch(subject, arms, visitor);
 }
@@ -985,6 +987,7 @@ AstStatMatch::AstStatMatch(const Location& location, const AstMatchSubject& subj
 
 void AstStatMatch::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         visitMatch(subject, arms, visitor);
 }
@@ -1091,6 +1094,7 @@ AstExprDo::AstExprDo(const Location& location, AstStatBlock* body)
 
 void AstExprDo::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         body->visit(visitor);
 }
@@ -1110,6 +1114,7 @@ AstExprTableComprehension::AstExprTableComprehension(
 
 void AstExprTableComprehension::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         loop->visit(visitor);
 }
@@ -1123,6 +1128,7 @@ AstExprPop::AstExprPop(const Location& location, AstExpr* expr)
 
 void AstExprPop::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         expr->visit(visitor);
 }
@@ -1405,6 +1411,7 @@ AstStatGive::AstStatGive(const Location& location, AstExpr* value)
 
 void AstStatGive::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (!visitor->visit(this))
         return;
 
@@ -1423,6 +1430,7 @@ AstStatComprehensionItem::AstStatComprehensionItem(const Location& location, Ast
 
 void AstStatComprehensionItem::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         if (key)
@@ -1638,6 +1646,7 @@ AstStatPush::AstStatPush(const Location& location, AstExpr* target, const Locati
 
 void AstStatPush::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         target->visit(visitor);
