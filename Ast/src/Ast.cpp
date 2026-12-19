@@ -1383,6 +1383,7 @@ void AstStatDeclareExternType::visit(AstVisitor* visitor)
 
         if (indexer)
         {
+            visitAttributes(indexer->attributes, visitor);
             indexer->indexType->visit(visitor);
             indexer->resultType->visit(visitor);
         }
