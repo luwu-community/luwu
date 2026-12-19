@@ -144,7 +144,7 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
         VM_DISPATCH_OP(LOP_APPENDTABLE), VM_DISPATCH_OP(LOP_WRAPRESULT), VM_DISPATCH_OP(LOP_RESULTGET), VM_DISPATCH_OP(LOP_GETQUALIFIED), \
         VM_DISPATCH_OP(LOP_GETPOSITIONAL), VM_DISPATCH_OP(LOP_GETTABLEBUNDLE), VM_DISPATCH_OP(LOP_SETTABLEBUNDLE), VM_DISPATCH_OP(LOP_JUMPXTYPE), \
         VM_DISPATCH_OP(LOP_JUMPXMATCH), VM_DISPATCH_OP(LOP_SETQUALIFIED), VM_DISPATCH_OP(LOP_PUSH), VM_DISPATCH_OP(LOP_POP), \
-        VM_DISPATCH_OP(LOP_OKTEST),
+        VM_DISPATCH_OP(LOP_OKTEST), VM_DISPATCH_OP(LOP_SETPOSITIONAL),
 
 #if defined(__GNUC__) || defined(__clang__)
 #define VM_USE_CGOTO 1
@@ -4449,6 +4449,18 @@ reentry:
                 bool ok = false;
                 VM_PROTECT(ok = luaV_isok(L, rb));
                 setbvalue(VM_REG(LUAU_INSN_A(insn)), ok);
+                VM_NEXT();
+            }
+
+            VM_CASE(LOP_SETPOSITIONAL)
+            {
+                // Luwu Positional Fields (rfcs/classes/positional-fields-pattern-matching-destructuring.md): `x.1 = value`
+                Instruction insn = *pc++;
+                StkId ra = VM_REG(LUAU_INSN_A(insn));
+                StkId rb = VM_REG(LUAU_INSN_B(insn));
+                int c = LUAU_INSN_C(insn);
+
+                VM_PROTECT(luaV_setpositional(L, rb, c, ra));
                 VM_NEXT();
             }
 
