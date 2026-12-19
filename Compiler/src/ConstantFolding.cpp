@@ -555,7 +555,7 @@ static void foldBinary(Constant& result, AstExprBinary::Op op, const Constant& l
     }
 }
 
-static void foldInterpString(Constant& result, AstExprInterpString* expr, DenseHashMap<AstExpr*, Constant>& constants, AstNameTable& stringTable)
+static void foldInterpString(Constant& result, AstExprInterpString* expr, NodeMap<AstExpr, Constant>& constants, AstNameTable& stringTable)
 {
     LUAU_ASSERT(expr->strings.size == expr->expressions.size + 1);
     size_t resultLength = 0;
@@ -828,7 +828,7 @@ std::unique_ptr<ErasedFact> makeTableEscapeFact(TableEscapes& escapes)
 struct ConstantFolder
 {
     const std::vector<bool>& expressionKinds = expressionNodeKinds();
-    DenseHashMap<AstExpr*, Constant>& constants;
+    NodeMap<AstExpr, Constant>& constants;
     DenseHashMap<AstLocal*, Variable>& variables;
     DenseHashMap<AstLocal*, Constant>& locals;
 
@@ -850,7 +850,7 @@ struct ConstantFolder
     LocalConstantChangeLog* localChangeLog = nullptr;
 
     ConstantFolder(
-        DenseHashMap<AstExpr*, Constant>& constants,
+        NodeMap<AstExpr, Constant>& constants,
         DenseHashMap<AstLocal*, Variable>& variables,
         DenseHashMap<AstLocal*, Constant>& locals,
         const DenseHashMap<AstExprCall*, int>* builtins,
@@ -1174,8 +1174,8 @@ struct ConstantFolder
         return result;
     }
 
-    template<typename T>
-    void recordConstant(DenseHashMap<T, Constant>& map, T key, const Constant& value)
+    template<typename Map, typename T>
+    void recordConstant(Map& map, T key, const Constant& value)
     {
         // Upstream 0.749 (LuauCompileConstantRecordFix): table constants are recorded in a separate map, but this map can
         // still hold an older constant for the key, which the table value replaces
@@ -1195,7 +1195,7 @@ struct ConstantFolder
         }
     }
 
-    void logChange(DenseHashMap<AstExpr*, Constant>& map, AstExpr* key, const Constant* existing = nullptr)
+    void logChange(NodeMap<AstExpr, Constant>& map, AstExpr* key, const Constant* existing = nullptr)
     {
         if (!exprChangeLog)
             return;
@@ -1339,7 +1339,7 @@ void buildTableConstantMap(
     }
 }
 
-void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, ExprConstantChangeLog& changes, size_t offset)
+void undoChanges(NodeMap<AstExpr, Constant>& constants, ExprConstantChangeLog& changes, size_t offset)
 {
     LUAU_ASSERT(offset <= changes.size());
 
@@ -1381,7 +1381,7 @@ void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeL
 
 void foldConstants(
     const NodeIndex& index,
-    DenseHashMap<AstExpr*, Constant>& constants,
+    NodeMap<AstExpr, Constant>& constants,
     DenseHashMap<AstLocal*, Variable>& variables,
     DenseHashMap<AstLocal*, Constant>& locals,
     const DenseHashMap<AstExprCall*, int>* builtins,

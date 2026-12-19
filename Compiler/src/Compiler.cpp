@@ -230,14 +230,14 @@ struct Compiler
         , locals(nullptr)
         , globals(AstName())
         , variables(nullptr)
-        , constants(nullptr)
+        , constants(moduleIndex)
         , locstants(nullptr)
         , tableShapes(nullptr)
         , builtins(nullptr)
         , userdataTypes(AstName())
         , functionTypes(nullptr)
         , localTypes(nullptr)
-        , exprTypes(nullptr)
+        , exprTypes(moduleIndex)
         , builtinTypes(options.vectorType)
         , names(names)
         , exportTableLocal(names.getOrAdd("__EXP"), Location(), nullptr, 0, 0, nullptr, true)
@@ -8830,7 +8830,7 @@ struct Compiler
     DenseHashMap<AstLocal*, Local> locals;
     DenseHashMap<AstName, Global> globals;
     DenseHashMap<AstLocal*, Variable> variables;
-    DenseHashMap<AstExpr*, Constant> constants;
+    NodeMap<AstExpr, Constant> constants;
     DenseHashMap<AstLocal*, Constant> locstants;
     DenseHashMap<AstLocal*, TableConstantKind> tableConstants{nullptr};
     DenseHashMap<AstExprTable*, TableShape> tableShapes;
@@ -8838,7 +8838,7 @@ struct Compiler
     DenseHashMap<AstName, uint8_t> userdataTypes;
     DenseHashMap<AstExprFunction*, std::string> functionTypes;
     DenseHashMap<AstLocal*, LuauBytecodeType> localTypes;
-    DenseHashMap<AstExpr*, LuauBytecodeType> exprTypes;
+    NodeMap<AstExpr, LuauBytecodeType> exprTypes;
     DenseHashMap<AstName, AstLocal*> classLocals{AstName{}};
 
     DenseHashMap<AstExprCall*, int> inlineBuiltins{nullptr};

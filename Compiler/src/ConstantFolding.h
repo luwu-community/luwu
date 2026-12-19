@@ -3,6 +3,7 @@
 
 #include "Luau/Compiler.h"
 
+#include "Facts.h"
 #include "ValueTracking.h"
 
 #include <memory>
@@ -69,9 +70,6 @@ struct TableEscapes
     std::vector<AstNode*> unknownNodes;
 };
 
-class ErasedFact;
-class NodeIndex;
-
 std::unique_ptr<ErasedFact> makeTableEscapeFact(TableEscapes& escapes);
 
 // Marks the locals that start as a table literal and never escape as constant tables
@@ -100,12 +98,12 @@ using ExprConstantChangeLog = std::vector<ExprConstantChange>;
 using LocalConstantChangeLog = std::vector<LocalConstantChange>;
 
 // Undoes the changes logged after `offset` and drops them from the log, keeping an enclosing fold's changes
-void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, ExprConstantChangeLog& changes, size_t offset = 0);
+void undoChanges(NodeMap<AstExpr, Constant>& constants, ExprConstantChangeLog& changes, size_t offset = 0);
 void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeLog& changes, size_t offset = 0);
 
 void foldConstants(
     const NodeIndex& index,
-    DenseHashMap<AstExpr*, Constant>& constants,
+    NodeMap<AstExpr, Constant>& constants,
     DenseHashMap<AstLocal*, Variable>& variables,
     DenseHashMap<AstLocal*, Constant>& locals,
     const DenseHashMap<AstExprCall*, int>* builtins,

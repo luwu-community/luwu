@@ -514,6 +514,77 @@ private:
     uint32_t current;
 };
 
+// A map from nodes to the values a compiler pass gives them. A node the index numbered is found by its number, with no
+// hashing. Other nodes, like the ones the compiler synthesizes, go in a hash map. The index must be complete before the
+// first insert, since a node numbered later wouldn't be found.
+template<typename Key, typename Value>
+class NodeMap
+{
+public:
+    explicit NodeMap(const NodeIndex& index)
+        : index(&index)
+    {
+    }
+
+    Value* find(Key* key)
+    {
+        return const_cast<Value*>(static_cast<const NodeMap*>(this)->find(key));
+    }
+
+    const Value* find(Key* key) const
+    {
+        uint32_t number = index->numberOf(key);
+        if (number == kNoNode)
+            return others.find(key);
+
+        if (number >= slots.size() || slots[number] == kNoSlot)
+            return nullptr;
+
+        return &values[slots[number]];
+    }
+
+    bool contains(Key* key) const
+    {
+        return find(key) != nullptr;
+    }
+
+    Value& operator[](Key* key)
+    {
+        uint32_t number = index->numberOf(key);
+        if (number == kNoNode)
+            return others[key];
+
+        if (slots.size() != index->nodes().size())
+        {
+            LUAU_ASSERT(slots.empty());
+            slots.resize(index->nodes().size(), kNoSlot);
+        }
+
+        uint32_t& slot = slots[number];
+        if (slot == kNoSlot)
+        {
+            slot = uint32_t(values.size());
+            values.emplace_back();
+        }
+
+        return values[slot];
+    }
+
+    bool empty() const
+    {
+        return values.empty() && others.empty();
+    }
+
+private:
+    static constexpr uint32_t kNoSlot = ~0u;
+
+    const NodeIndex* index;
+    // Where each numbered node's value is in `values`, by number
+    std::vector<uint32_t> slots;
+    std::vector<Value> values;
+    DenseHashMap<Key*, Value> others{nullptr};
+};
+
 // What a handler can ask about the node it was called for
 class WalkContext
 {

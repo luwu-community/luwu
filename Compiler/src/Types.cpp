@@ -12,6 +12,7 @@ namespace Luau
 {
 
 using Compile::NodeIndex;
+using Compile::NodeMap;
 using Compile::ReplayStep;
 
 static bool isGeneric(AstName name, const AstArray<AstGenericType*>& generics)
@@ -259,7 +260,7 @@ struct TypeMapper
 {
     DenseHashMap<AstExprFunction*, std::string>& functionTypes;
     DenseHashMap<AstLocal*, LuauBytecodeType>& localTypes;
-    DenseHashMap<AstExpr*, LuauBytecodeType>& exprTypes;
+    NodeMap<AstExpr, LuauBytecodeType>& exprTypes;
     const char* hostVectorType = nullptr;
     const DenseHashMap<AstName, uint8_t>& userdataTypes;
     const BuiltinAstTypes& builtinTypes;
@@ -271,7 +272,7 @@ struct TypeMapper
     DenseHashMap<AstName, AstStatTypeAlias*> typeAliases;
     std::vector<std::pair<AstName, AstStatTypeAlias*>> typeAliasStack;
     DenseHashMap<AstLocal*, const AstType*> resolvedLocals;
-    DenseHashMap<AstExpr*, const AstType*> resolvedExprs;
+    NodeMap<AstExpr, const AstType*> resolvedExprs;
     DenseHashMap<AstLocal*, const AstType*> functionReturnTypes{nullptr};
     // Luwu Classes (rfcs/classes): method functions whose leading `self` param is a class
     // instance; populated in enterClass before the replay reaches the method bodies.
@@ -295,9 +296,10 @@ struct TypeMapper
     std::vector<size_t> aliasStackTops;
 
     TypeMapper(
+        const NodeIndex& index,
         DenseHashMap<AstExprFunction*, std::string>& functionTypes,
         DenseHashMap<AstLocal*, LuauBytecodeType>& localTypes,
-        DenseHashMap<AstExpr*, LuauBytecodeType>& exprTypes,
+        NodeMap<AstExpr, LuauBytecodeType>& exprTypes,
         const char* hostVectorType,
         const DenseHashMap<AstName, uint8_t>& userdataTypes,
         const BuiltinAstTypes& builtinTypes,
@@ -318,7 +320,7 @@ struct TypeMapper
         , bytecode(bytecode)
         , typeAliases(AstName())
         , resolvedLocals(nullptr)
-        , resolvedExprs(nullptr)
+        , resolvedExprs(index)
     {
     }
 
@@ -1050,7 +1052,7 @@ void buildTypeMap(
     const Compile::NodeIndex& index,
     DenseHashMap<AstExprFunction*, std::string>& functionTypes,
     DenseHashMap<AstLocal*, LuauBytecodeType>& localTypes,
-    DenseHashMap<AstExpr*, LuauBytecodeType>& exprTypes,
+    NodeMap<AstExpr, LuauBytecodeType>& exprTypes,
     AstNode* root,
     const char* hostVectorType,
     const DenseHashMap<AstName, uint8_t>& userdataTypes,
@@ -1064,7 +1066,7 @@ void buildTypeMap(
 )
 {
     TypeMapper mapper(
-        functionTypes, localTypes, exprTypes, hostVectorType, userdataTypes, builtinTypes, builtinCalls, globals, libraryMemberTypeCb, bytecode
+        index, functionTypes, localTypes, exprTypes, hostVectorType, userdataTypes, builtinTypes, builtinCalls, globals, libraryMemberTypeCb, bytecode
     );
     mapper.variables = variables;
     mapper.trustsTypeAnnotations = trustsTypeAnnotations;

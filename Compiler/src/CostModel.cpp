@@ -104,7 +104,7 @@ struct Cost
 struct CostModel
 {
     const DenseHashMap<AstExprCall*, int>& builtins;
-    const DenseHashMap<AstExpr*, Constant>& constants;
+    const NodeMap<AstExpr, Constant>& constants;
     const std::vector<bool>& expressionKinds = expressionNodeKinds();
 
     // The constant masks of the locals whose value comes from a parameter
@@ -131,7 +131,7 @@ struct CostModel
 
     std::vector<OpenBlock> blocks;
 
-    CostModel(const DenseHashMap<AstExprCall*, int>& builtins, const DenseHashMap<AstExpr*, Constant>& constants)
+    CostModel(const DenseHashMap<AstExprCall*, int>& builtins, const NodeMap<AstExpr, Constant>& constants)
         : builtins(builtins)
         , constants(constants)
     {
@@ -496,7 +496,7 @@ uint64_t modelCost(
     AstLocal* const* vars,
     size_t varCount,
     const DenseHashMap<AstExprCall*, int>& builtins,
-    const DenseHashMap<AstExpr*, Constant>& constants
+    const NodeMap<AstExpr, Constant>& constants
 )
 {
     CostModel model{builtins, constants};
@@ -511,8 +511,8 @@ uint64_t modelCost(
 uint64_t modelCost(AstNode* root, AstLocal* const* vars, size_t varCount)
 {
     DenseHashMap<AstExprCall*, int> builtins{nullptr};
-    DenseHashMap<AstExpr*, Constant> constants{nullptr};
     NodeIndex index;
+    NodeMap<AstExpr, Constant> constants{index};
 
     return modelCost(index, root, vars, varCount, builtins, constants);
 }
