@@ -2597,4 +2597,13 @@ expectpass("lua_getclassname returns the class name, or nothing for other values
     assert(pluginClassName({}) == nil)
 end)
 
+-- a number constant as the class (FASTCALL2K) raises the builtin's error in native code too
+do
+    local function numberclass(value)
+        return class.isinstance(value, 5)
+    end
+    local ok, err = pcall(numberclass, {})
+    assert(not ok and string.find(err, "class expected, got number", 1, true))
+end
+
 return 'OK'
