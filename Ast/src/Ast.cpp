@@ -1985,6 +1985,164 @@ static std::pair<const char*, Location> classMemberName(const AstClassMember& me
     return {method->functionName.value, method->nameLocation};
 }
 
+std::optional<unsigned> classNumericalFieldPosition(AstName name)
+{
+    // the largest position LOP_GETPOSITIONAL reaches is far below this; it only keeps the number from overflowing
+    constexpr unsigned kLargestReadPosition = 100000;
+
+    if (!name.value || name.value[0] < '1' || name.value[0] > '9')
+        return std::nullopt;
+
+    unsigned position = 0;
+    for (const char* c = name.value; *c; ++c)
+    {
+        if (*c < '0' || *c > '9' || position > kLargestReadPosition)
+            return std::nullopt;
+
+        position = position * 10 + unsigned(*c - '0');
+    }
+
+    return position;
+}
+
+bool classParametersWritePositions(const AstClassPrimaryConstructor& ctor)
+{
+    for (const AstClassPrimaryConstructorParamQualifiers& qualifiers : ctor.argsQualifiers)
+        if (qualifiers.positionModifier)
+            return true;
+
+    return false;
+}
+
+std::optional<unsigned> classFieldWrittenPosition(const AstClassProperty& prop)
+{
+    if (std::optional<unsigned> numerical = classNumericalFieldPosition(prop.name))
+        return numerical;
+    if (prop.positionModifier)
+        return prop.positionModifier->position;
+    return std::nullopt;
+}
+
+AstClassPositions::AstClassPositions(const AstStatClass& cls)
+{
+    auto claim = [&](std::vector<AstClassPosition>& list, unsigned position, const AstClassPosition& member)
+    {
+        if (position == 0)
+            return;
+
+        if (list.size() < position)
+            list.resize(position);
+
+        AstClassPosition& slot = list[position - 1];
+        if (slot.name.value)
+            overlaps.push_back({slot, member, position});
+        else
+            slot = member;
+    };
+
+    // a position written on a body field, or spelled by its numerical name
+    auto writtenPosition = [](const AstClassProperty& prop) -> std::optional<std::optional<unsigned>>
+    {
+        if (std::optional<unsigned> numerical = classNumericalFieldPosition(prop.name))
+            return numerical;
+        if (prop.positionModifier)
+            return prop.positionModifier->position;
+        return std::nullopt;
+    };
+
+    auto positionLocation = [](const AstClassProperty& prop)
+    {
+        return prop.positionModifier ? prop.positionModifier->location : prop.nameLocation;
+    };
+
+    // A trait's parameters become fields of the classes implementing it, which have their own constructors and positions
+    const AstClassPrimaryConstructor* ctor = cls.isTrait ? nullptr : cls.primaryConstructor;
+
+    // the object field in the body that restates a parameter
+    auto restatement = [&](AstName name) -> const AstClassProperty*
+    {
+        for (const AstClassMember& member : cls.members)
+            if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->name == name && isObjectField(*prop))
+                return prop;
+        return nullptr;
+    };
+
+    // the parameters whose position comes from their index, claimed after every written position. A list with a
+    // `position(...)` modifier gives none.
+    std::vector<size_t> implicitParameters;
+    bool writesPositions = ctor && classParametersWritePositions(*ctor);
+
+    for (size_t i = 0; ctor && i < ctor->args.size; ++i)
+    {
+        AstLocal* param = ctor->args.data[i];
+        const AstClassProperty* restated = restatement(param->name);
+        AstClassPosition member{param->name, param->location};
+
+        std::optional<std::optional<unsigned>> written;
+        if (std::optional<unsigned> numerical = classNumericalFieldPosition(param->name))
+            written = numerical;
+        else if (i < ctor->argsQualifiers.size && ctor->argsQualifiers.data[i].positionModifier)
+        {
+            const AstClassPositionModifier& modifier = *ctor->argsQualifiers.data[i].positionModifier;
+            written = modifier.position;
+            member.location = modifier.location;
+            member.fromModifier = true;
+        }
+
+        if (restated && restated->positionModifier)
+        {
+            written = restated->positionModifier->position;
+            member.location = restated->positionModifier->location;
+            member.fromModifier = true;
+        }
+
+        if (!written && !writesPositions)
+            implicitParameters.push_back(i);
+        else if (written && *written)
+            claim(objects, **written, member);
+    }
+
+    for (const AstClassMember& member : cls.members)
+    {
+        const AstClassProperty* prop = member.get_if<AstClassProperty>();
+        if (!prop || prop->qualifiedTrait || prop->scopedLocation)
+            continue;
+
+        bool parameterField = false;
+        for (size_t i = 0; ctor && i < ctor->args.size; ++i)
+            parameterField = parameterField || (ctor->args.data[i]->name == prop->name && isObjectField(*prop));
+        if (parameterField)
+            continue;
+
+        std::optional<std::optional<unsigned>> written = writtenPosition(*prop);
+        if (!written || !*written)
+            continue;
+
+        AstClassPosition position{prop->name, positionLocation(*prop), prop->positionModifier.has_value()};
+        uint8_t bits = classPlacementBits(*prop);
+
+        // A trait's own value reads its `own` members, and its classes' values the `classes` ones and the ones it expects
+        // as their own. In a class, `own` and `classes` both mean the class value.
+        bool expected = prop->expectLocation.has_value();
+        bool onValue = cls.isTrait ? (bits & AstClassInherit_Own) && !expected : (bits & (AstClassInherit_Own | AstClassInherit_Classes)) != 0;
+        bool onClassValues = cls.isTrait && ((bits & AstClassInherit_Classes) || (expected && (bits & AstClassInherit_Own)));
+
+        if (onValue)
+            claim(values, **written, position);
+        if (onClassValues)
+            claim(classValues, **written, position);
+        if (bits & AstClassInherit_Objects)
+            claim(objects, **written, position);
+    }
+
+    for (size_t i : implicitParameters)
+    {
+        bool taken = i < objects.size() && objects[i].name.value;
+        if (!taken)
+            claim(objects, unsigned(i + 1), AstClassPosition{ctor->args.data[i]->name, ctor->args.data[i]->location});
+    }
+}
+
 AstClassMemberIndex::AstClassMemberIndex(const AstStatClass& cls)
     : primaryConstructor(cls.primaryConstructor)
 {
