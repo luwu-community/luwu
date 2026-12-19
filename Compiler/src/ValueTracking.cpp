@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "ValueTracking.h"
 
+#include "Facts.h"
+
 #include "Luau/Lexer.h"
 
 namespace Luau
@@ -8,74 +10,133 @@ namespace Luau
 namespace Compile
 {
 
-struct ValueVisitor : AssignmentVisitor
+// Records each local's initial value and whether it's written, and which globals are written
+struct ValueFacts
 {
-    using AssignmentVisitor::visit;
+    static constexpr const char* kName = "ValueFacts";
+
+    using Handles = NodeKinds<AstExprLocal, AstExprGlobal, AstStatLocal, AstStatLocalFunction, AstExprFunction, AstStatClass>;
+    using Ignores = NodeKinds<
+        AstAttr,
+        AstGenericType,
+        AstGenericTypePack,
+        AstExprGroup,
+        AstExprConstantNil,
+        AstExprConstantBool,
+        AstExprConstantNumber,
+        AstExprConstantInteger,
+        AstExprConstantString,
+        AstExprVarargs,
+        AstExprCall,
+        AstExprIndexName,
+        AstExprIndexExpr,
+        AstExprTable,
+        AstExprUnary,
+        AstExprBinary,
+        AstExprTypeAssertion,
+        AstExprIfElse,
+        AstExprInterpString,
+        AstExprInstantiate,
+        AstExprError,
+        AstStatBlock,
+        AstStatIf,
+        AstStatWhile,
+        AstStatRepeat,
+        AstStatBreak,
+        AstStatContinue,
+        AstStatReturn,
+        AstStatExpr,
+        AstStatFor,
+        AstStatForIn,
+        AstStatAssign,
+        AstStatCompoundAssign,
+        AstStatFunction,
+        AstStatTypeAlias,
+        AstStatTypeFunction,
+        AstStatDeclareGlobal,
+        AstStatDeclareFunction,
+        AstStatDeclareExternType,
+        AstStatDeclareClass,
+        AstStatError>;
 
     DenseHashMap<AstName, Global>& globals;
     DenseHashMap<AstLocal*, Variable>& variables;
     DenseHashMap<AstName, AstLocal*>& classLocals;
 
-    ValueVisitor(DenseHashMap<AstName, Global>& globals, DenseHashMap<AstLocal*, Variable>& variables, DenseHashMap<AstName, AstLocal*>& classLocals)
+    // How many class declarations the walk is inside while classes are disabled: nothing in them is recorded
+    size_t disabledClasses = 0;
+    // How many nodes the walk is inside whose kind this fact doesn't know
+    size_t unknownNodes = 0;
+
+    ValueFacts(DenseHashMap<AstName, Global>& globals, DenseHashMap<AstLocal*, Variable>& variables, DenseHashMap<AstName, AstLocal*>& classLocals)
         : globals(globals)
         , variables(variables)
         , classLocals(classLocals)
     {
     }
 
-    void assign(AstExpr* var) override
+    void enter(AstExprLocal* node, WalkContext& context)
     {
-        if (AstExprLocal* lv = var->as<AstExprLocal>())
-        {
-            Variable& variable = variables[lv->local];
-            variable.written = true;
+        // A const local can't be written by any syntax, so an unknown node doesn't write it either
+        bool mayBeWritten = unknownNodes > 0 && !node->local->isConst;
+        bool written = context.isWriteTarget() || mayBeWritten;
+        if (disabledClasses > 0 || !written)
+            return;
 
-            // an upvalue reference is a write from a function nested inside the declaring one, which can
-            // run whenever that function is called -- no region of the declaring function excludes it
-            if (lv->upvalue)
-                variable.writtenByNestedFunction = true;
-        }
-        else if (AstExprGlobal* gv = var->as<AstExprGlobal>())
-        {
-            globals[gv->name] = Global::Written;
-        }
-        else
-        {
-            // we need to be able to track assignments in all expressions, including crazy ones like t[function() t = nil end] = 5
-            var->visit(this);
-        }
+        Variable& variable = variables[node->local];
+        variable.written = true;
+
+        // an upvalue reference is a write from a function nested inside the declaring one, which can
+        // run whenever that function is called -- no region of the declaring function excludes it
+        if (node->upvalue)
+            variable.writtenByNestedFunction = true;
     }
 
-    bool visit(AstStatLocal* node) override
+    void enter(AstExprGlobal* node, WalkContext& context)
     {
+        bool written = context.isWriteTarget() || unknownNodes > 0;
+        if (disabledClasses > 0 || !written)
+            return;
+
+        globals[node->name] = Global::Written;
+    }
+
+    void enter(AstStatLocal* node, WalkContext& context)
+    {
+        if (disabledClasses > 0)
+            return;
+
         for (size_t i = 0; i < node->vars.size && i < node->values.size; ++i)
             variables[node->vars.data[i]].init = node->values.data[i];
 
         for (size_t i = node->values.size; i < node->vars.size; ++i)
             variables[node->vars.data[i]].init = nullptr;
-
-        return true;
     }
 
-    bool visit(AstStatLocalFunction* node) override
+    void enter(AstStatLocalFunction* node, WalkContext& context)
     {
+        if (disabledClasses > 0)
+            return;
+
         variables[node->name].init = node->func;
-
-        return true;
     }
 
-    bool visit(AstExprFunction* node) override
+    void enter(AstExprFunction* node, WalkContext& context)
     {
+        if (disabledClasses > 0)
+            return;
+
         for (AstLocal* arg : node->args)
             variables[arg].init = nullptr;
-
-        return true;
     }
 
-    bool visit(AstStatClass* decl) override
+    void enter(AstStatClass* decl, WalkContext& context)
     {
-        if (!FFlag::LuwuClasses)
-            return false;
+        if (disabledClasses > 0 || !FFlag::LuwuClasses)
+        {
+            disabledClasses++;
+            return;
+        }
 
         // Unlike AstStatLocalFunction, we don't mark this local written just for existing --
         // a class's own hoisting placeholder write is not a real mutation (see
@@ -84,10 +145,26 @@ struct ValueVisitor : AssignmentVisitor
         // `variables` so the entry exists (defaulting to unwritten) for shouldShareClosure's lookup.
         classLocals[decl->name->name] = decl->name;
         (void)variables[decl->name];
+    }
 
-        return true;
+    void exit(AstStatClass* decl, WalkContext& context)
+    {
+        if (disabledClasses > 0)
+            disabledClasses--;
+    }
+
+    // A node kind this fact doesn't know might write any local or global in it, so they all count as written, except
+    // const locals. Upvalues among them count as written by a nested function.
+    void fallback(AstNode* node, WalkContext& context, bool entering)
+    {
+        if (entering)
+            unknownNodes++;
+        else
+            unknownNodes--;
     }
 };
+
+LUWU_REGISTER_FACT(ValueFacts);
 
 void assignMutable(DenseHashMap<AstName, Global>& globals, const AstNameTable& names, const char* const* mutableGlobals)
 {
@@ -100,15 +177,13 @@ void assignMutable(DenseHashMap<AstName, Global>& globals, const AstNameTable& n
                 globals[name] = Global::Mutable;
 }
 
-void trackValues(
+std::unique_ptr<ErasedFact> makeValueFact(
     DenseHashMap<AstName, Global>& globals,
     DenseHashMap<AstLocal*, Variable>& variables,
-    DenseHashMap<AstName, AstLocal*>& classLocals,
-    AstNode* root
+    DenseHashMap<AstName, AstLocal*>& classLocals
 )
 {
-    ValueVisitor visitor{globals, variables, classLocals};
-    root->visit(&visitor);
+    return std::make_unique<ErasedFactOf<ValueFacts>>(globals, variables, classLocals);
 }
 
 } // namespace Compile
