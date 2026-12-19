@@ -26,8 +26,9 @@ namespace
 // The flags the `integer` library needs, in Analysis as in the VM
 struct IntegersFixture : BuiltinsFixture
 {
-    ScopedFastFlag sffs[8] = {
+    ScopedFastFlag sffs[9] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
