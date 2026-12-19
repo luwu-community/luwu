@@ -172,7 +172,7 @@ static BytecodeBuilder::StringRef sref(AstArray<const char> data)
 // the class itself and copied into every new instance, so the class needs no `__defaults` closure at
 // all. Anything else -- a table literal, a call, a concatenation of locals -- has to be re-evaluated
 // on each construction (a `= {}` default must hand out a *fresh* table), and keeps the closure.
-// Deliberately syntactic: this runs in ClassInitDefaultsVisitor, before constant folding, and only
+// Deliberately syntactic: this runs in ClassMemberSynthesis, before constant folding, and only
 // needs to be a subset of what folding will later recognize (see getConstantIndex).
 static bool isConstantClassDefault(AstExpr* expr)
 {
@@ -3725,7 +3725,7 @@ struct Compiler
         const AstClassMethod* init = findClassInit(*decl);
 
         // A primary constructor compiles to a synthesized `__init` that isn't a member of the AST
-        // (see ClassInitDefaultsVisitor::buildPrimaryConstructorInit), but the class the VM builds
+        // (see ClassMemberSynthesis::buildPrimaryConstructorInit), but the class the VM builds
         // does carry it, so construction has to take the same path an explicit `__init` does.
         AstClassPrimaryConstructor* primaryConstructor = (*decl)->primaryConstructor;
         bool hasCustomInit = init != nullptr || primaryConstructor != nullptr;
@@ -8208,8 +8208,9 @@ struct Compiler
     // compileClassDeclaration registers it as a private static member for the POD constructor to call.
     //
     // This must run before functions are compiled (see the `functions` loop in compileOrThrow),
-    // because compileFunction needs these defaults when it compiles `__init`.
-    struct ClassInitDefaultsVisitor : AstVisitor
+    // because compileFunction needs these defaults when it compiles `__init`. compileOrThrow adds the
+    // module's classes in walk order, which is the order the synthesized functions get their Protos in.
+    struct ClassMemberSynthesis
     {
         Allocator& allocator;
         AstNameTable& names;
@@ -8223,7 +8224,7 @@ struct Compiler
         DenseHashSet<AstStatClass*>& classesWithPrivateMembers;
         std::vector<AstExprFunction*>& functionsToCompile;
 
-        ClassInitDefaultsVisitor(
+        ClassMemberSynthesis(
             Allocator& allocator,
             AstNameTable& names,
             DenseHashMap<AstExprFunction*, std::vector<ClassFieldDefault>>& initDefaults,
@@ -8423,7 +8424,7 @@ struct Compiler
             );
         }
 
-        bool visit(AstStatClass* node) override
+        void add(AstStatClass* node)
         {
             std::vector<ClassFieldDefault> defaults;
             std::vector<AstExpr*> propertyDefaultsInOrder; // parallel to property declaration order
@@ -8554,8 +8555,6 @@ struct Compiler
                 podDefaultsFn[node] = fn;
                 functionsToCompile.push_back(fn);
             }
-
-            return true;
         }
     };
 
@@ -8759,29 +8758,29 @@ struct Compiler
     CompileOptions options;
 
     DenseHashMap<AstExprFunction*, Function> functions;
-    // Populated by ClassInitDefaultsVisitor before functions are compiled. See its comment.
+    // Populated by ClassMemberSynthesis before functions are compiled. See its comment.
     DenseHashMap<AstExprFunction*, std::vector<ClassFieldDefault>> classInitFieldDefaults;
-    // Populated by ClassInitDefaultsVisitor; maps a POD class (no custom `__init`) with field
-    // defaults to its synthesized `__defaults` function. See ClassInitDefaultsVisitor's comment.
+    // Populated by ClassMemberSynthesis; maps a POD class (no custom `__init`) with field
+    // defaults to its synthesized `__defaults` function. See ClassMemberSynthesis's comment.
     DenseHashMap<AstStatClass*, AstExprFunction*> classPodDefaultsFn;
-    // Populated by ClassInitDefaultsVisitor; maps a class with a primary constructor to the `__init`
-    // synthesized from it. See ClassInitDefaultsVisitor::buildPrimaryConstructorInit.
+    // Populated by ClassMemberSynthesis; maps a class with a primary constructor to the `__init`
+    // synthesized from it. See ClassMemberSynthesis::buildPrimaryConstructorInit.
     DenseHashMap<AstStatClass*, AstExprFunction*> classPrimaryInitFn;
     // Cost of each primary constructor's `__init` body, computed on first use by
     // tryCompileNewObjectFieldParameters and reused by every other construction site of that class.
     DenseHashMap<AstStatClass*, int> classPrimaryInitCost;
-    // Populated by ClassInitDefaultsVisitor for a POD class whose field defaults are *all* compile-time
+    // Populated by ClassMemberSynthesis for a POD class whose field defaults are *all* compile-time
     // constants: the default expression per instance member in declaration order (an AstExprConstantNil
     // for members with no default). Such a class needs no `__defaults` closure -- compileClassDeclaration
     // serializes these into the class shape instead. See isConstantClassDefault.
     DenseHashMap<AstStatClass*, std::vector<AstExpr*>> classPodConstDefaults;
-    // Populated by ClassInitDefaultsVisitor with the data for a CHECKSELFCLASS check (see
+    // Populated by ClassMemberSynthesis with the data for a CHECKSELFCLASS check (see
     // SelfClassCheck) for every class method that takes `self` as its first parameter
     // (i.e. not a static function). compileFunction emits this as the very first thing in the
     // method's body (see rfcs/classes/classes.md "Runtime checking of `self` for methods"). Must be
     // known before compileFunction runs for that function, same as classInitFieldDefaults above.
     DenseHashMap<AstExprFunction*, SelfClassCheck> classMethodSelfChecks;
-    // Populated by ClassInitDefaultsVisitor; maps each instance method's AstExprFunction to its
+    // Populated by ClassMemberSynthesis; maps each instance method's AstExprFunction to its
     // owning class, for method-call inlining at O2 and proven-receiver checks (see tryResolveMethodCall,
     // provenSelfClass).
     DenseHashMap<AstExprFunction*, AstStatClass*> classMethodOwner{nullptr};
@@ -8820,7 +8819,7 @@ struct Compiler
     };
 
     DenseHashMap<InlineAccessKey, bool, InlineAccessKeyHash> classInlineKeepsPrivateAccess{InlineAccessKey{nullptr, nullptr}};
-    // Populated by ClassInitDefaultsVisitor: class name -> declaration, so a type annotation naming a
+    // Populated by ClassMemberSynthesis: class name -> declaration, so a type annotation naming a
     // class (`p: Particle`, a field `velocity: Vector2`) can be resolved to its AstStatClass for
     // typed-receiver method inlining (see tryResolveMethodCall).
     DenseHashMap<AstName, AstStatClass*> classByName{AstName{}};
@@ -8993,6 +8992,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     moduleFacts.facts.push_back(compiler.localWrites.moduleFact());
     moduleFacts.facts.push_back(compiler.memberWrites.moduleFact());
 
+    TableEscapes tableEscapes;
+    if (options.optimizationLevel >= 1)
+        moduleFacts.facts.push_back(makeTableEscapeFact(tableEscapes));
+
     FactsWalk<ErasedFacts> moduleWalk{compiler.moduleIndex, moduleFacts};
     moduleWalk.run(root);
 
@@ -9003,13 +9006,13 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     }
 
     // Backing storage for AstExprFunction/AstStatBlock/AstStatReturn/AstStatAssign nodes synthesized
-    // by ClassInitDefaultsVisitor (POD classes' `__defaults` functions, and the `__init` a primary
+    // by ClassMemberSynthesis (POD classes' `__defaults` functions, and the `__init` a primary
     // constructor implies); must outlive the `functions` compile loop below.
     Allocator classSynthesisAllocator;
 
     if (FFlag::LuwuClasses)
     {
-        Compiler::ClassInitDefaultsVisitor classInitDefaultsVisitor(
+        Compiler::ClassMemberSynthesis classMemberSynthesis(
             classSynthesisAllocator,
             names,
             compiler.classInitFieldDefaults,
@@ -9022,7 +9025,13 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             compiler.classesWithPrivateMembers,
             functions
         );
-        root->visit(&classInitDefaultsVisitor);
+        compiler.moduleIndex.forEachIn<AstStatClass>(
+            root,
+            [&](AstStatClass* node)
+            {
+                classMemberSynthesis.add(node);
+            }
+        );
 
         // the synthesized `__init` and `__defaults` aren't in the tree, but become class members all the same
         for (auto [decl, fn] : compiler.classPrimaryInitFn)
@@ -9071,7 +9080,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         analyzeBuiltins(compiler.builtins, compiler.globals, compiler.variables, options, compiler.moduleIndex, root, names);
 
         // this pass determines which locals hold constant tables that are never mutated
-        buildTableConstantMap(compiler.tableConstants, compiler.variables, root);
+        buildTableConstantMap(compiler.tableConstants, compiler.variables, tableEscapes, compiler.moduleIndex);
 
         // this pass analyzes constantness of expressions
         foldConstants(

@@ -2,6 +2,7 @@
 #include "ConstantFolding.h"
 
 #include "BuiltinFolding.h"
+#include "Facts.h"
 #include "Utils.h"
 #include "Luau/Bytecode.h"
 #include "Luau/Lexer.h"
@@ -600,16 +601,51 @@ static void foldInterpString(Constant& result, AstExprInterpString* expr, DenseH
     result.valueString = name.value;
 }
 
-// Pass to detect which tables are mutated or 'escape'
-struct TableMutationTracker : AstVisitor
+// Finds the locals whose table may be mutated or 'escape'
+struct TableEscapeFacts
 {
-    const DenseHashMap<AstLocal*, Variable>& variables;
+    static constexpr const char* kName = "TableEscapeFacts";
 
-    DenseHashSet<AstLocal*> escaped{nullptr};
+    using Handles = NodeKinds<
+        AstExprBinary,
+        AstExprIndexExpr,
+        AstExprCall,
+        AstExprTable,
+        AstStatLocal,
+        AstStatAssign,
+        AstStatCompoundAssign,
+        AstStatFunction,
+        AstExprFunction,
+        AstStatForIn,
+        AstStatReturn>;
+    using Ignores = Concat<
+        NodeKinds<AstStatClass, AstStatTypeFunction, AstExprGlobal>,
+        Without<
+            OrdinaryNodeKinds,
+            AstExprBinary,
+            AstExprIndexExpr,
+            AstExprCall,
+            AstExprTable,
+            AstStatLocal,
+            AstStatAssign,
+            AstStatCompoundAssign,
+            AstStatFunction,
+            AstStatForIn,
+            AstStatReturn>>;
 
-    TableMutationTracker(const DenseHashMap<AstLocal*, Variable>& variables)
-        : variables(variables)
+    TableEscapes& escapes;
+
+    explicit TableEscapeFacts(TableEscapes& escapes)
+        : escapes(escapes)
     {
+    }
+
+    // An unknown node might alias or mutate any table local in it. buildTableConstantMap marks them once the walk has
+    // numbered the node's subtree.
+    void fallback(AstNode* node, WalkContext& context, bool entering)
+    {
+        if (entering)
+            escapes.unknownNodes.push_back(node);
     }
 
     void markEscaped(AstExpr* expr)
@@ -618,7 +654,7 @@ struct TableMutationTracker : AstVisitor
         {
             if (AstExprLocal* local = expr->as<AstExprLocal>())
             {
-                escaped.insert(local->local);
+                escapes.escaped.insert(local->local);
                 return;
             }
             else if (AstExprGroup* group = expr->as<AstExprGroup>())
@@ -657,7 +693,7 @@ struct TableMutationTracker : AstVisitor
         }
     }
 
-    // The index of an index expression escapes on its own (visit(AstExprIndexExpr*))
+    // The index of an index expression escapes on its own (enter(AstExprIndexExpr*))
     void markEscapedTableIndex(AstExpr* expr)
     {
         if (AstExprIndexName* idx = expr->as<AstExprIndexName>())
@@ -690,20 +726,18 @@ struct TableMutationTracker : AstVisitor
         markEscaped(rhs);
     }
 
-    bool visit(AstExprBinary* node) override
+    void enter(AstExprBinary* node, WalkContext& context)
     {
         markEscapedBinaryOp(node->left, node->right, node->op);
-        return true;
     }
 
     // Luwu: from upstream's LuauCompileTableFoldFix (0.742), a table used as a key escapes: `__index` or `__newindex` can change it
-    bool visit(AstExprIndexExpr* node) override
+    void enter(AstExprIndexExpr* node, WalkContext& context)
     {
         markEscaped(node->index);
-        return true;
     }
 
-    bool visit(AstExprCall* node) override
+    void enter(AstExprCall* node, WalkContext& context)
     {
         // Values passed in as arguments can escape
         for (AstExpr* arg : node->args)
@@ -712,11 +746,9 @@ struct TableMutationTracker : AstVisitor
         // Table indexed in a self call escapes through 'self'
         if (node->self)
             markEscapedTableIndex(node->func);
-
-        return true;
     }
 
-    bool visit(AstExprTable* node) override
+    void enter(AstExprTable* node, WalkContext& context)
     {
         // Values stored inside a table constructor can escape
         for (const AstExprTable::Item& item : node->items)
@@ -726,20 +758,16 @@ struct TableMutationTracker : AstVisitor
 
             markEscaped(item.value);
         }
-
-        return true;
     }
 
-    bool visit(AstStatLocal* node) override
+    void enter(AstStatLocal* node, WalkContext& context)
     {
         // Aliasing a table reference marks the source as escaped
         for (size_t i = 0; i < node->values.size && i < node->vars.size; ++i)
             markEscaped(node->values.data[i]);
-
-        return true;
     }
 
-    bool visit(AstStatAssign* node) override
+    void enter(AstStatAssign* node, WalkContext& context)
     {
         // RHS values that are table locals are being aliased
         for (AstExpr* rhs : node->values)
@@ -748,55 +776,52 @@ struct TableMutationTracker : AstVisitor
         // LHS index expressions mutate the table being indexed
         for (AstExpr* lhs : node->vars)
             markEscapedTableIndex(lhs);
-
-        return true;
     }
 
-    bool visit(AstStatCompoundAssign* node) override
+    void enter(AstStatCompoundAssign* node, WalkContext& context)
     {
         // LHS index expressions mutate the table
         markEscapedTableIndex(node->var);
         markEscapedBinaryOp(node->var, node->value, node->op);
-        return true;
     }
 
-    bool visit(AstStatFunction* node) override
+    void enter(AstStatFunction* node, WalkContext& context)
     {
         // Adding a method on a table mutates it
         markEscapedTableIndex(node->name);
-        return true;
     }
 
     // Luwu default arguments: a parameter's default is assigned to the parameter, which aliases a table local it names
-    bool visit(AstExprFunction* node) override
+    void enter(AstExprFunction* node, WalkContext& context)
     {
         for (AstExpr* argDefault : node->argsDefaults)
         {
             if (argDefault)
                 markEscaped(argDefault);
         }
-
-        return true;
     }
 
-    bool visit(AstStatForIn* node) override
+    void enter(AstStatForIn* node, WalkContext& context)
     {
         // Iterator state values escape
         for (AstExpr* expr : node->values)
             markEscaped(expr);
-
-        return true;
     }
 
-    bool visit(AstStatReturn* node) override
+    void enter(AstStatReturn* node, WalkContext& context)
     {
         // Returning a table is sometimes safe, but when it's combined with upvalues and local functions, it's very brittle
         for (AstExpr* expr : node->list)
             markEscaped(expr);
-
-        return true;
     }
 };
+
+LUWU_REGISTER_FACT(TableEscapeFacts);
+
+std::unique_ptr<ErasedFact> makeTableEscapeFact(TableEscapes& escapes)
+{
+    return std::make_unique<ErasedFactOf<TableEscapeFacts>>(escapes);
+}
 
 struct ConstantVisitor : AstVisitor
 {
@@ -1255,10 +1280,23 @@ struct ConstantVisitor : AstVisitor
     }
 };
 
-void buildTableConstantMap(DenseHashMap<AstLocal*, TableConstantKind>& result, const DenseHashMap<AstLocal*, Variable>& variables, AstNode* root)
+void buildTableConstantMap(
+    DenseHashMap<AstLocal*, TableConstantKind>& result,
+    const DenseHashMap<AstLocal*, Variable>& variables,
+    TableEscapes& escapes,
+    const NodeIndex& index
+)
 {
-    TableMutationTracker tracker{variables};
-    root->visit(&tracker);
+    for (AstNode* unknown : escapes.unknownNodes)
+    {
+        index.forEachIn<AstExprLocal>(
+            unknown,
+            [&](AstExprLocal* local)
+            {
+                escapes.escaped.insert(local->local);
+            }
+        );
+    }
 
     for (auto& [local, var] : variables)
     {
@@ -1268,7 +1306,7 @@ void buildTableConstantMap(DenseHashMap<AstLocal*, TableConstantKind>& result, c
         if (!var.init || !unwrapExprOfType<AstExprTable>(var.init))
             continue;
 
-        if (!tracker.escaped.contains(local))
+        if (!escapes.escaped.contains(local))
             result[local] = ConstantTable;
     }
 }

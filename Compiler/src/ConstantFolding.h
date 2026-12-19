@@ -5,6 +5,7 @@
 
 #include "ValueTracking.h"
 
+#include <memory>
 #include <vector>
 
 namespace Luau
@@ -60,7 +61,26 @@ enum TableConstantKind
     NotConstant
 };
 
-void buildTableConstantMap(DenseHashMap<AstLocal*, TableConstantKind>& result, const DenseHashMap<AstLocal*, Variable>& variables, AstNode* root);
+// The locals whose table may be mutated or aliased, from the module walk
+struct TableEscapes
+{
+    DenseHashSet<AstLocal*> escaped{nullptr};
+    // Nodes of kinds the walk's fact doesn't know: every local in them escapes
+    std::vector<AstNode*> unknownNodes;
+};
+
+class ErasedFact;
+class NodeIndex;
+
+std::unique_ptr<ErasedFact> makeTableEscapeFact(TableEscapes& escapes);
+
+// Marks the locals that start as a table literal and never escape as constant tables
+void buildTableConstantMap(
+    DenseHashMap<AstLocal*, TableConstantKind>& result,
+    const DenseHashMap<AstLocal*, Variable>& variables,
+    TableEscapes& escapes,
+    const NodeIndex& index
+);
 
 struct ExprConstantChange
 {
