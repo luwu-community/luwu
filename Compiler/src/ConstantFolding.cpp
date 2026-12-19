@@ -721,6 +721,13 @@ struct TableMutationTracker : AstVisitor
         return true;
     }
 
+    // Luwu Try Expressions: code can take `t` back out of the Ok that `try t` gives (`(try t).value`) and change it
+    bool visit(AstExprTry* node) override
+    {
+        markEscaped(node->expr);
+        return true;
+    }
+
     bool visit(AstExprTable* node) override
     {
         // Values stored inside a table constructor can escape
