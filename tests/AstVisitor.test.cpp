@@ -7,6 +7,8 @@
 
 #include <stdexcept>
 
+LUAU_FASTFLAG(LuwuGenericNominals)
+
 using namespace Luau;
 
 namespace
@@ -218,6 +220,70 @@ TEST_CASE_FIXTURE(Fixture, "AttributesAndTheirArgumentsAreVisitedOnRequest")
     CHECK(v[5]->is<AstExprConstantString>());
     CHECK(v[6]->is<AstExprConstantString>());
     CHECK(v[7]->is<AstStatBlock>());
+}
+
+// Luwu unified AST walk: `visit` is the only child list, so a visitor reaches generic parameters and their defaults,
+// a call's type arguments and an extern type's indexer, which upstream's `visit` skips
+TEST_CASE_FIXTURE(Fixture, "VisitReachesGenericsTypeArgumentsAndExternIndexers")
+{
+    ScopedFastFlag genericNominals{FFlag::LuwuGenericNominals, true};
+
+    struct TypeNames : AstVisitor
+    {
+        std::vector<std::string> names;
+
+        bool visit(AstType*) override
+        {
+            return true;
+        }
+
+        bool visit(AstTypePack*) override
+        {
+            return true;
+        }
+
+        bool visit(AstTypeReference* node) override
+        {
+            names.push_back(node->name.value);
+            return true;
+        }
+
+        bool visit(AstGenericType* node) override
+        {
+            names.push_back(std::string("<") + node->name.value + ">");
+            return true;
+        }
+
+        bool visit(AstGenericTypePack* node) override
+        {
+            names.push_back(std::string("<") + node->name.value + "...>");
+            return true;
+        }
+    };
+
+    ParseOptions options;
+    options.allowDeclarationSyntax = true;
+    AstStatBlock* block = parse(
+        R"(
+        local function first<A, B...>(x: A) return x end
+        local n = first<<Arg>>(1)
+        type F = <C>(C) -> C
+        declare function pick<D>(a: D): D
+        declare extern type Box<E = EDefault, G... = ...GDefault> with
+            value: E
+            [Key]: Value
+        end
+    )",
+        options
+    );
+
+    TypeNames visitor;
+    block->visit(&visitor);
+
+    std::vector<std::string> expected = {
+        "<A>", "<B...>", "A", "Arg", "<C>", "C", "C", "<D>", "D", "D", "<E>", "EDefault", "<G...>", "GDefault", "E", "Key", "Value",
+    };
+    CHECK_EQ(visitor.names, expected);
 }
 
 TEST_CASE_FIXTURE(Fixture, "EndVisitPairsWithVisit")
