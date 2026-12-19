@@ -11,6 +11,7 @@
 
 const env = require("@std/env")
 const clang = require("./clang")
+const corpus = require("./corpus")
 const coverage = require("./coverage")
 const emit_cpp = require("./emit_cpp")
 const emit_types = require("./emit_types")
@@ -74,20 +75,28 @@ if #problems > 0 then
 end
 
 const gaps = coverage.gaps(model, tree)
+const corpus_text, corpus_problems = corpus.generate(tree)
 if command == "Check" then
     for _, gap in gaps do
         host.complain(gap:describe())
     end
-    host.exit(if #gaps > 0 then 1 else 0)
+    for _, problem in corpus_problems do
+        host.complain(problem)
+    end
+    host.exit(if #gaps + #corpus_problems > 0 then 1 else 0)
 end
 
 const outputs = {
     [emit_cpp.OUTPUT] = emit_cpp.generate(model, tree),
     [emit_cpp.HEADER] = emit_cpp.generate_header(model, tree),
     [emit_types.OUTPUT] = emit_types.generate(model),
+    [corpus.OUTPUT] = corpus_text,
 }
 for path, text in outputs do
     const status = if host.write(path, text) then "wrote" else "unchanged"
     print(`{status} {path}`)
 end
 print(`{#gaps} C++ fields or classes the schema doesn't cover yet (run check to list them)`)
+for _, problem in corpus_problems do
+    host.complain(problem)
+end

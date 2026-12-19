@@ -7,6 +7,7 @@
 const fs = require("@std/fs")
 const process = require("@std/process")
 const output = require("@std/io/output")
+const luwu = require("@std/luwu")
 
 --- The text of the file at `path`
 export function read(path: string): string
@@ -52,6 +53,11 @@ end
 export function load(path: string): unknown
     const require_data: (path: string) -> unknown = require
     return require_data(path)
+end
+
+--- Whether `source` compiles as a Luwu module with the flags this runtime turns on
+export function compiles(source: string): boolean
+    return typeof(luwu.bytecode(source)) == "buffer"
 end
 
 --- Prints `message` on stderr

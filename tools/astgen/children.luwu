@@ -1,0 +1,190 @@
+--[=[
+    The child positions of the C++ syntax tree's node classes, read from the headers: every field that holds a node,
+    directly (`AstExpr*`, `AstArray<AstStat*>`) or inside a struct the class holds (`AstArray<AstMatchArm>`, the
+    `AstClassMember` variant). `visits` checks that `::visit` reaches each one, and `corpus` puts code in each one.
+]=]
+
+const clang = require("./clang")
+
+--- Children a `::visit` leaves out on purpose, by `Class::field` or by `Class::path` for a field inside a struct the
+--- class holds, with the reason
+export NOT_VISITED: { [string]: string? } = {
+    ["AstExprLocal::local"] = "a local's annotation belongs to its declaration, which visits it",
+    ["AstLocal::shadow"] = "the local this one shadows, which its declaration visits",
+    ["AstIfClause::local"] = "the clause's `declaration` declares it and visits its annotation",
+    ["AstMatchSubject::local"] = "the subject's `declaration` declares it and visits its annotation",
+    ["AstMatchArm::binding"] = "a `case name then` binding takes no annotation or attributes",
+    ["AstPatternAlternative::rest"] = "a pattern's rest binding takes no annotation or attributes",
+    ["AstExprMatchPattern::subject"] = "the local of the `match` subject the pattern tests, which the `match` declares",
+    ["AstExprMatchPattern::alternatives.fields.local"] = "an `is` pattern's bindings take no annotation or attributes",
+    ["AstStatFor::var.attributes"] = "a loop variable takes no attributes (parseBinding without allowAttributes)",
+    ["AstStatForIn::vars.attributes"] = "a loop variable takes no attributes (parseBinding without allowAttributes)",
+    ["AstTypeReference::prefixLocal"] = "the local a type's prefix names, whose declaration visits it",
+    ["AstExprFunction::self"] = "the implicit `self` parameter has no annotation",
+    ["AstStatLocalFunction::name"] = "the function's local has no annotation",
+    ["AstStatClass::name"] = "the class's local has no annotation",
+    ["AstStatClass::initSelf"] = "the object a trait's field defaults initialize has no annotation",
+    ["AstStatClass::outerClass"] = "the class this one is declared in, which visits it",
+    ["AstExprTableComprehension::it"] = "the table being built has no annotation",
+    ["AstExprTableComprehension::item"] = "the item is the last statement of the innermost loop's body, which `loop` reaches",
+    ["AstStatComprehensionItem::givenItems"] = "the items of the `give`s in `value`, which those `give`s visit",
+    ["AstStatFor::whenGuard"] = "the guard is the only statement of `body`",
+    ["AstStatForIn::whenGuard"] = "the guard is a statement of `body`",
+    ["AstStatOkAssign::read"] = "a copy of `var` for Analysis that shares its children",
+    ["AstStatLocal::destructure"] = "the source form of a declaration whose desugared locals hold its nodes",
+    ["AstStatLocal::destructuredFrom"] = "the first local of the same declaration",
+    ["AstStatForIn::destructure"] = "the source form of bindings whose fields are locals at the start of `body`",
+    ["AstStatTypeAlias::destructure"] = "the source form of a declaration whose desugared aliases hold its nodes",
+    ["AstStatTypeAlias::destructuredFrom"] = "the first alias of the same declaration",
+}
+
+--- Node classes with no `::visit` of their own: they have no children, or a subclass visits them
+const ABSTRACT: { [string]: true? } = {
+    AstNode = true,
+    AstExpr = true,
+    AstStat = true,
+    AstType = true,
+    AstTypePack = true,
+}
+
+--- The node classes with a `::visit` of their own, sorted
+export function node_classes(tree: clang.CppTree): { string }
+    const names = {
+        for name in tree.records
+        when tree:derives(name, "AstNode")
+        when not ABSTRACT[name]
+        give name
+    }
+    table.sort(names)
+    return names
+end
+
+--- Whether a field of type `type_text` holds a node, directly or through the fields of a struct it names
+export function holds_node(tree: clang.CppTree, type_text: string, seen: { [string]: true? }): boolean
+    for name in type_text:gmatch("Ast[%w_:]*") do
+        return true if tree:derives(name, "AstNode")
+
+        const alias = tree.aliases[name]
+        if alias and not seen[name] then
+            seen[name] = true
+            return true if holds_node(tree, alias, seen)
+        end
+
+        const record = tree.records[name]
+        if record and not seen[name] then
+            seen[name] = true
+            for _, field in tree:fields_of(name) when holds_node(tree, field.type, seen) do
+                return true
+            end
+        end
+    end
+    return false
+end
+
+--- The node class a field of type `type_text` holds itself (`AstExpr` for `AstArray<AstExpr *>`), or nil when it holds
+--- nodes only through a struct
+export function node_held(tree: clang.CppTree, type_text: string): string?
+    for name in type_text:gmatch("Ast[%w_:]*") when tree:derives(name, "AstNode") do
+        return name
+    end
+    return nil
+end
+
+--- A field holding a node that sits inside a struct a node class holds, with its path from the class (`arms.value`)
+export type NestedField = {
+    path: string,
+    name: string,
+    type: string,
+}
+
+--- Adds the fields in `more` to the end of `found`
+const function append(found: { NestedField }, more: { NestedField })
+    for _, field in more do
+        table.insert(found, field)
+    end
+end
+
+--- The node-holding fields of the structs `type_text` names, aliases followed, each with its path below `prefix`
+export function nested_fields(
+    tree: clang.CppTree,
+    type_text: string,
+    prefix: string,
+    seen: { [string]: true? }
+): { NestedField }
+    const found: { NestedField } = {}
+    for name in type_text:gmatch("Ast[%w_:]*") do
+        continue if seen[name] or tree:derives(name, "AstNode")
+        seen[name] = true
+
+        const alias = tree.aliases[name]
+        if alias then
+            append(found, nested_fields(tree, alias, prefix, seen))
+            continue
+        end
+
+        continue if not tree.records[name]
+        for
+            _, field in tree:fields_of(name)
+            when not NOT_VISITED[`{name}::{field.name}`]
+            when holds_node(tree, field.type, {})
+        do
+            const path = prefix .. field.name
+            table.insert(found, {
+                path = path,
+                name = field.name,
+                type = field.type,
+            })
+            append(found, nested_fields(tree, field.type, path .. ".", seen))
+        end
+    end
+    return found
+end
+
+--- Whether `NOT_VISITED` lists the field at `path` of `cpp`, or a field holding it
+export function left_out(cpp: string, path: string): boolean
+    local prefix = ""
+    for part in path:gmatch("[^.]+") do
+        prefix = if prefix == "" then part else `{prefix}.{part}`
+        return true if NOT_VISITED[`{cpp}::{prefix}`]
+    end
+    return false
+end
+
+--- A position of a node class that holds a node of class `node` itself: `AstExprBinary` `left` holds an `AstExpr`
+export type Slot = {
+    cpp: string,
+    path: string,
+    node: string,
+}
+
+--- Every position of the node class `cpp` that holds a node itself and that `NOT_VISITED` doesn't leave out
+export function slots_of(tree: clang.CppTree, cpp: string): { Slot }
+    const found: { Slot } = {}
+    for
+        _, field in tree:fields_of(cpp)
+        when not left_out(cpp, field.name)
+        when holds_node(tree, field.type, {})
+    do
+        if const node = node_held(tree, field.type) then
+            table.insert(found, {
+                cpp = cpp,
+                path = field.name,
+                node = node,
+            })
+            continue
+        end
+
+        for
+            _, nested in nested_fields(tree, field.type, `{field.name}.`, {})
+            when not left_out(cpp, nested.path)
+            when const node = node_held(tree, nested.type)
+        do
+            table.insert(found, {
+                cpp = cpp,
+                path = nested.path,
+                node = node,
+            })
+        end
+    end
+    return found
+end
