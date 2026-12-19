@@ -30,7 +30,9 @@ end
 
 export class CppTree(
     public const records: { [string]: CppRecord? },
-    public const enums: { [string]: CppEnum? }
+    public const enums: { [string]: CppEnum? },
+    --- each type alias (`using AstClassMember = Variant<...>`), by its qualified name, to the type it names
+    public const aliases: { [string]: string? }
 )
     --- The record named `name`, its bases' fields first
     public function fields_of(self, name: string): { CppField }
@@ -74,7 +76,8 @@ type ClangBase = { type: { qualType: string } }
 --- Collects what it finds while walking the dump
 class Walk(
     public records: { [string]: CppRecord? } = {},
-    public enums: { [string]: CppEnum? } = {}
+    public enums: { [string]: CppEnum? } = {},
+    public aliases: { [string]: string? } = {}
 )
     --- Visits `node` and everything under it. `scope` is the qualified name of the class `node` is declared in, with a
     --- trailing `::`, or "" at namespace level.
@@ -86,6 +89,8 @@ class Walk(
             self:record(node, scope .. name)
         elseif kind == "EnumDecl" and name then
             self:enum(node, scope .. name)
+        elseif (kind == "TypeAliasDecl" or kind == "TypedefDecl") and name and node.type then
+            self.aliases[scope .. name] = node.type.qualType
         else
             for _, child in node.inner or {} do
                 self:visit(child, scope)
@@ -150,5 +155,5 @@ export function read(root: string): CppTree
         const node = json.decode(text) :: ClangNode
         walk:visit(node, "")
     end
-    return CppTree(walk.records, walk.enums)
+    return CppTree(walk.records, walk.enums, walk.aliases)
 end
