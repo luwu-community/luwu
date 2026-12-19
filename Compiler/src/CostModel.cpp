@@ -6,6 +6,7 @@
 #include "Luau/DenseHash.h"
 
 #include "ConstantFolding.h"
+#include "Facts.h"
 #include "Utils.h"
 
 #include <limits.h>
@@ -96,32 +97,287 @@ struct Cost
     }
 };
 
-struct CostVisitor : AstVisitor
+// Models the cost of a function body from the module's numbering. The replay goes through the statements: each adds to
+// the cost of the statement list it's in, and a loop multiplies its body's list. Statements after one that always
+// terminates and a branch a constant condition rules out are skipped. An expression's cost is modeled from the costs of
+// its children, which the numbering lists, so nothing walks the tree.
+struct CostModel
 {
     const DenseHashMap<AstExprCall*, int>& builtins;
-    const DenseHashMap<AstExpr*, Constant>& constants;
+    const NodeMap<AstExpr, Constant>& constants;
+    const std::vector<bool>& expressionKinds = expressionNodeKinds();
 
-    DenseHashMap<AstLocal*, uint64_t> vars;
-    Cost result;
+    // The constant masks of the locals whose value comes from a parameter
+    DenseHashMap<AstLocal*, uint64_t> vars{nullptr};
 
-    CostVisitor(const DenseHashMap<AstExprCall*, int>& builtins, const DenseHashMap<AstExpr*, Constant>& constants)
+    // The cost of each statement list being modeled, the innermost last
+    std::vector<Cost> lists;
+
+    struct OpenLoop
+    {
+        Cost iterCost;
+        int factor;
+    };
+
+    std::vector<OpenLoop> loops;
+
+    struct OpenBlock
+    {
+        // How many of the block's statements were entered
+        size_t entered;
+        // How many of them run: the rest come after one that always terminates
+        size_t reachable;
+    };
+
+    std::vector<OpenBlock> blocks;
+
+    CostModel(const DenseHashMap<AstExprCall*, int>& builtins, const NodeMap<AstExpr, Constant>& constants)
         : builtins(builtins)
         , constants(constants)
-        , vars(nullptr)
     {
+        lists.push_back(Cost());
     }
 
-    Cost model(AstExpr* node)
+    // The statements that model their expressions when they're entered
+    static bool modelsOwnExpressions(AstNode* node)
     {
+        return node->is<AstStatLocal>() || node->is<AstStatAssign>() || node->is<AstStatFor>() || node->is<AstStatForIn>() ||
+               node->is<AstStatWhile>() || node->is<AstStatRepeat>();
+    }
+
+    static bool isLoopBody(AstStatBlock* block, AstNode* parent)
+    {
+        if (!parent)
+            return false;
+        if (AstStatFor* loop = parent->as<AstStatFor>())
+            return loop->body == block;
+        if (AstStatForIn* loop = parent->as<AstStatForIn>())
+            return loop->body == block;
+        if (AstStatWhile* loop = parent->as<AstStatWhile>())
+            return loop->body == block;
+        if (AstStatRepeat* loop = parent->as<AstStatRepeat>())
+            return loop->body == block;
+        return false;
+    }
+
+    // Whether `child` of `node` runs: a constant condition runs one branch and skips the condition
+    bool ifChildRuns(AstStatIf* node, AstNode* child)
+    {
+        if (isConstantFalse(constants, node->condition))
+            return child == node->elsebody;
+
+        if (isConstantTrue(constants, node->condition))
+            return child == node->thenbody;
+
+        return true;
+    }
+
+    void assign(AstExpr* expr)
+    {
+        // variable assignments reset variable mask, so that further uses of this variable aren't discounted
+        // this doesn't work perfectly with backwards control flow like loops, but is good enough for a single pass
+        if (AstExprLocal* lv = expr->as<AstExprLocal>())
+            if (uint64_t* i = vars.find(lv->local))
+                *i = 0;
+    }
+
+    bool getNumber(AstExpr* node, double& result)
+    {
+        if (const Constant* constant = constants.find(node))
+        {
+            if (constant->type == Constant::Type_Number)
+            {
+                result = constant->valueNumber;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    void enterLoop(Cost iterCost, int factor = 3)
+    {
+        loops.push_back({iterCost, factor});
+    }
+
+    void exitLoop(Cost body)
+    {
+        OpenLoop loop = loops.back();
+        loops.pop_back();
+
+        lists.back() = lists.back() + (body + loop.iterCost) * loop.factor;
+    }
+
+    ReplayStep enter(const NodeIndex& index, uint32_t number, AstNode* parent)
+    {
+        AstNode* node = index.nodeAt(number);
+
+        if (parent && !expressionKinds[parent->classIndex])
+        {
+            if (parent->is<AstStatBlock>())
+            {
+                OpenBlock& block = blocks.back();
+                if (block.entered++ >= block.reachable)
+                    return ReplayStep::Skip;
+            }
+            else if (AstStatIf* ifStat = parent->as<AstStatIf>(); ifStat && !ifChildRuns(ifStat, node))
+            {
+                return ReplayStep::Skip;
+            }
+        }
+
+        if (expressionKinds[node->classIndex])
+        {
+            // an expression of a statement that models its own was modeled when the statement was entered
+            if (!parent || !modelsOwnExpressions(parent))
+                lists.back() += model(index, number);
+
+            return ReplayStep::Skip;
+        }
+
+        if (AstStatBlock* block = node->as<AstStatBlock>())
+        {
+            size_t reachable = 0;
+            while (reachable < block->body.size && !alwaysTerminates(constants, block->body.data[reachable]))
+                reachable++;
+
+            // the statement that always terminates still runs
+            blocks.push_back({0, std::min(reachable + 1, block->body.size)});
+
+            if (isLoopBody(block, parent))
+                lists.push_back(Cost());
+        }
+        else if (AstStatIf* ifStat = node->as<AstStatIf>())
+        {
+            // unconditional 'else' may require a jump after the 'if' body
+            // note: this ignores cases when 'then' always terminates and also assumes comparison requires an extra instruction which may be false
+            bool constantCondition = isConstantFalse(constants, ifStat->condition) || isConstantTrue(constants, ifStat->condition);
+            if (!constantCondition)
+                lists.back() += 1 + (ifStat->elsebody && !ifStat->elsebody->is<AstStatIf>());
+        }
+        else if (AstStatLocal* local = node->as<AstStatLocal>())
+        {
+            ChildCursor children{index, number};
+
+            for (size_t i = 0; i < local->values.size; ++i)
+            {
+                Cost arg = model(index, children.take(local->values.data[i]));
+
+                // propagate constant mask from expression through variables
+                if (arg.constant && i < local->vars.size)
+                    vars[local->vars.data[i]] = arg.constant;
+
+                lists.back() += arg;
+            }
+        }
+        else if (AstStatAssign* assignStat = node->as<AstStatAssign>())
+        {
+            for (size_t i = 0; i < assignStat->vars.size; ++i)
+                assign(assignStat->vars.data[i]);
+
+            // the targets come before the values in walk order, so each gets a cursor
+            ChildCursor targets{index, number};
+            ChildCursor values{index, number};
+
+            for (AstExpr* var : assignStat->vars)
+                values.take(var);
+
+            for (size_t i = 0; i < assignStat->vars.size || i < assignStat->values.size; ++i)
+            {
+                Cost ac;
+                if (i < assignStat->vars.size)
+                    ac += model(index, targets.take(assignStat->vars.data[i]));
+                if (i < assignStat->values.size)
+                    ac += model(index, values.take(assignStat->values.data[i]));
+                // local->local or constant->local assignment is not free
+                lists.back() += ac.model == 0 ? Cost(1) : ac;
+            }
+        }
+        else if (AstStatOkAssign* okAssign = node->as<AstStatOkAssign>())
+        {
+            assign(okAssign->var);
+
+            // Luwu ok operators: the test and its jump, and an extra table operation when lhs isn't a local
+            lists.back() += okAssign->var->is<AstExprLocal>() ? 2 : 4;
+        }
+        else if (AstStatCompoundAssign* compound = node->as<AstStatCompoundAssign>())
+        {
+            assign(compound->var);
+
+            // if lhs is not a local, setting it requires an extra table operation
+            lists.back() += compound->var->is<AstExprLocal>() ? 1 : 2;
+        }
+        else if (AstStatFor* loop = node->as<AstStatFor>())
+        {
+            ChildCursor children{index, number};
+            lists.back() += model(index, children.take(loop->from));
+            lists.back() += model(index, children.take(loop->to));
+
+            if (loop->step)
+                lists.back() += model(index, children.take(loop->step));
+
+            int tripCount = -1;
+            double from, to, step = 1;
+
+            if (getNumber(loop->from, from) && getNumber(loop->to, to) && (!loop->step || getNumber(loop->step, step)))
+                tripCount = getTripCount(from, to, step);
+
+            enterLoop(1, tripCount < 0 ? 3 : tripCount);
+        }
+        else if (AstStatForIn* loop = node->as<AstStatForIn>())
+        {
+            ChildCursor children{index, number};
+            for (size_t i = 0; i < loop->values.size; ++i)
+                lists.back() += model(index, children.take(loop->values.data[i]));
+
+            enterLoop(1);
+        }
+        else if (AstStatWhile* loop = node->as<AstStatWhile>())
+        {
+            ChildCursor children{index, number};
+            enterLoop(model(index, children.take(loop->condition)));
+        }
+        else if (AstStatRepeat* loop = node->as<AstStatRepeat>())
+        {
+            // the condition is modeled before the body, so the body's writes don't change it
+            ChildCursor children{index, number};
+            children.take(loop->body);
+            enterLoop(model(index, children.take(loop->condition)));
+        }
+        else if (node->is<AstStatBreak>() || node->is<AstStatContinue>())
+        {
+            lists.back() += 1;
+        }
+
+        return ReplayStep::Descend;
+    }
+
+    void exit(const NodeIndex& index, uint32_t number, AstNode* parent)
+    {
+        AstNode* node = index.nodeAt(number);
+
+        if (AstStatBlock* block = node->as<AstStatBlock>())
+        {
+            blocks.pop_back();
+
+            if (isLoopBody(block, parent))
+            {
+                Cost body = lists.back();
+                lists.pop_back();
+                exitLoop(body);
+            }
+        }
+    }
+
+    Cost model(const NodeIndex& index, uint32_t number)
+    {
+        AstExpr* node = static_cast<AstExpr*>(index.nodeAt(number));
+
         if (const Constant* c = constants.find(node); c && c->type != Constant::Type_Unknown)
             return Cost(0, Cost::kLiteral);
 
-        if (AstExprGroup* expr = node->as<AstExprGroup>())
-        {
-            return model(expr->expr);
-        }
-        else if (node->is<AstExprConstantNil>() || node->is<AstExprConstantBool>() || node->is<AstExprConstantNumber>() ||
-                 node->is<AstExprConstantString>() || node->is<AstExprConstantInteger>())
+        if (node->is<AstExprConstantNil>() || node->is<AstExprConstantBool>() || node->is<AstExprConstantNumber>() ||
+            node->is<AstExprConstantString>() || node->is<AstExprConstantInteger>())
         {
             return Cost(0, Cost::kLiteral);
         }
@@ -139,6 +395,17 @@ struct CostVisitor : AstVisitor
         {
             return 3;
         }
+        else if (node->is<AstExprFunction>())
+        {
+            return 10; // high baseline cost due to allocation
+        }
+
+        ChildCursor children{index, number};
+
+        if (AstExprGroup* expr = node->as<AstExprGroup>())
+        {
+            return model(index, children.take(expr->expr));
+        }
         else if (AstExprCall* expr = node->as<AstExprCall>())
         {
             // builtin cost modeling is different from regular calls because we use FASTCALL to compile these
@@ -149,12 +416,13 @@ struct CostVisitor : AstVisitor
 
             Cost cost = builtin ? 2 : 3;
 
+            uint32_t func = children.take(expr->func);
             if (!builtin)
-                cost += model(expr->func);
+                cost += model(index, func);
 
             for (size_t i = 0; i < expr->args.size; ++i)
             {
-                Cost ac = model(expr->args.data[i]);
+                Cost ac = model(index, children.take(expr->args.data[i]));
                 // for constants/locals we still need to copy them to the argument list
                 cost += ac.model == 0 && !builtinShort ? Cost(1) : ac;
             }
@@ -163,15 +431,12 @@ struct CostVisitor : AstVisitor
         }
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
         {
-            return model(expr->expr) + 1;
+            return model(index, children.take(expr->expr)) + 1;
         }
         else if (AstExprIndexExpr* expr = node->as<AstExprIndexExpr>())
         {
-            return model(expr->expr) + model(expr->index) + 1;
-        }
-        else if (AstExprFunction* expr = node->as<AstExprFunction>())
-        {
-            return 10; // high baseline cost due to allocation
+            Cost object = model(index, children.take(expr->expr));
+            return object + model(index, children.take(expr->index)) + 1;
         }
         else if (AstExprTable* expr = node->as<AstExprTable>())
         {
@@ -182,9 +447,9 @@ struct CostVisitor : AstVisitor
                 const AstExprTable::Item& item = expr->items.data[i];
 
                 if (item.key)
-                    cost += model(item.key);
+                    cost += model(index, children.take(item.key));
 
-                cost += model(item.value);
+                cost += model(index, children.take(item.value));
                 cost += 1;
             }
 
@@ -192,19 +457,22 @@ struct CostVisitor : AstVisitor
         }
         else if (AstExprUnary* expr = node->as<AstExprUnary>())
         {
-            return Cost::fold(model(expr->expr), Cost(0, Cost::kLiteral));
+            return Cost::fold(model(index, children.take(expr->expr)), Cost(0, Cost::kLiteral));
         }
         else if (AstExprBinary* expr = node->as<AstExprBinary>())
         {
-            return Cost::fold(model(expr->left), model(expr->right));
+            Cost left = model(index, children.take(expr->left));
+            return Cost::fold(left, model(index, children.take(expr->right)));
         }
         else if (AstExprTypeAssertion* expr = node->as<AstExprTypeAssertion>())
         {
-            return model(expr->expr);
+            return model(index, children.take(expr->expr));
         }
         else if (AstExprIfElse* expr = node->as<AstExprIfElse>())
         {
-            return model(expr->condition) + model(expr->trueExpr) + model(expr->falseExpr) + 2;
+            Cost condition = model(index, children.take(expr->condition));
+            Cost trueExpr = model(index, children.take(expr->trueExpr));
+            return condition + trueExpr + model(index, children.take(expr->falseExpr)) + 2;
         }
         else if (AstExprInterpString* expr = node->as<AstExprInterpString>())
         {
@@ -212,262 +480,75 @@ struct CostVisitor : AstVisitor
             Cost cost = 3;
 
             for (AstExpr* innerExpression : expr->expressions)
-                cost += model(innerExpression);
+                cost += model(index, children.take(innerExpression));
 
             return cost;
         }
         else if (AstExprInstantiate* expr = node->as<AstExprInstantiate>())
         {
-            return model(expr->expr);
+            return model(index, children.take(expr->expr));
         }
         else if (AstExprSelfClass* expr = node->as<AstExprSelfClass>())
         {
-            return model(expr->classOf);
+            return model(index, children.take(expr->classOf));
         }
         else if (AstExprTry* expr = node->as<AstExprTry>())
         {
             // Luwu try expressions: wrapping the value and jumping over the handler
-            return model(expr->expr) + 3;
+            return model(index, children.take(expr->expr)) + 3;
         }
         // Luwu ok operators: OKTEST and a jump, and a chain's move to its target
         else if (AstExprOkStep* expr = node->as<AstExprOkStep>())
         {
-            return model(expr->expr) + 2;
+            return model(index, children.take(expr->expr)) + 2;
         }
         else if (AstExprOkTest* expr = node->as<AstExprOkTest>())
         {
-            return model(expr->expr) + 1;
+            return model(index, children.take(expr->expr)) + 1;
         }
         else if (AstExprOkChain* expr = node->as<AstExprOkChain>())
         {
-            return model(expr->expr) + 1;
+            return model(index, children.take(expr->expr)) + 1;
         }
         else if (AstExprOkCoalesce* expr = node->as<AstExprOkCoalesce>())
         {
-            return model(expr->left) + model(expr->right) + 2;
+            Cost left = model(index, children.take(expr->left));
+            return left + model(index, children.take(expr->right)) + 2;
         }
         else
         {
-            LUAU_ASSERT(!"Unknown expression type");
-            return {};
+            // An expression kind this model doesn't know costs one for each node in it
+            uint32_t size = index.nodes()[number].exit - number;
+            return Cost(int(std::min(size, 0x7fu)));
         }
-    }
-
-    void assign(AstExpr* expr)
-    {
-        // variable assignments reset variable mask, so that further uses of this variable aren't discounted
-        // this doesn't work perfectly with backwards control flow like loops, but is good enough for a single pass
-        if (AstExprLocal* lv = expr->as<AstExprLocal>())
-            if (uint64_t* i = vars.find(lv->local))
-                *i = 0;
-    }
-
-    void loop(AstStatBlock* body, Cost iterCost, int factor = 3)
-    {
-        Cost before = result;
-
-        result = Cost();
-        body->visit(this);
-
-        result = before + (result + iterCost) * factor;
-    }
-
-    bool visit(AstExpr* node) override
-    {
-        // note: we short-circuit the visitor traversal through any expression trees by returning false
-        // recursive traversal is happening inside model() which makes it easier to get the resulting value of the subexpression
-        result += model(node);
-
-        return false;
-    }
-
-    bool visit(AstStatFor* node) override
-    {
-        result += model(node->from);
-        result += model(node->to);
-
-        if (node->step)
-            result += model(node->step);
-
-        int tripCount = -1;
-        double from, to, step = 1;
-
-        if (getNumber(node->from, from) && getNumber(node->to, to) && (!node->step || getNumber(node->step, step)))
-            tripCount = getTripCount(from, to, step);
-
-        loop(node->body, 1, tripCount < 0 ? 3 : tripCount);
-        return false;
-    }
-
-    bool visit(AstStatForIn* node) override
-    {
-        for (size_t i = 0; i < node->values.size; ++i)
-            result += model(node->values.data[i]);
-
-        loop(node->body, 1);
-        return false;
-    }
-
-    bool visit(AstStatWhile* node) override
-    {
-        Cost condition = model(node->condition);
-
-        loop(node->body, condition);
-        return false;
-    }
-
-    bool visit(AstStatRepeat* node) override
-    {
-        Cost condition = model(node->condition);
-
-        loop(node->body, condition);
-        return false;
-    }
-
-    bool visit(AstStatIf* node) override
-    {
-        if (isConstantFalse(constants, node->condition))
-        {
-            if (node->elsebody)
-                node->elsebody->visit(this);
-            return false;
-        }
-
-        if (isConstantTrue(constants, node->condition))
-        {
-            node->thenbody->visit(this);
-            return false;
-        }
-
-        // unconditional 'else' may require a jump after the 'if' body
-        // note: this ignores cases when 'then' always terminates and also assumes comparison requires an extra instruction which may be false
-        result += 1 + (node->elsebody && !node->elsebody->is<AstStatIf>());
-
-        return true;
-    }
-
-    bool visit(AstStatLocal* node) override
-    {
-        for (size_t i = 0; i < node->values.size; ++i)
-        {
-            Cost arg = model(node->values.data[i]);
-
-            // propagate constant mask from expression through variables
-            if (arg.constant && i < node->vars.size)
-                vars[node->vars.data[i]] = arg.constant;
-
-            result += arg;
-        }
-
-        return false;
-    }
-
-    bool visit(AstStatAssign* node) override
-    {
-        for (size_t i = 0; i < node->vars.size; ++i)
-            assign(node->vars.data[i]);
-
-        for (size_t i = 0; i < node->vars.size || i < node->values.size; ++i)
-        {
-            Cost ac;
-            if (i < node->vars.size)
-                ac += model(node->vars.data[i]);
-            if (i < node->values.size)
-                ac += model(node->values.data[i]);
-            // local->local or constant->local assignment is not free
-            result += ac.model == 0 ? Cost(1) : ac;
-        }
-
-        return false;
-    }
-
-    bool visit(AstStatOkAssign* node) override
-    {
-        assign(node->var);
-
-        // the test and its jump, and an extra table operation when lhs isn't a local
-        result += node->var->is<AstExprLocal>() ? 2 : 4;
-
-        return true;
-    }
-
-    bool visit(AstStatCompoundAssign* node) override
-    {
-        assign(node->var);
-
-        // if lhs is not a local, setting it requires an extra table operation
-        result += node->var->is<AstExprLocal>() ? 1 : 2;
-
-        return true;
-    }
-
-    bool visit(AstStatBreak* node) override
-    {
-        result += 1;
-
-        return false;
-    }
-
-    bool visit(AstStatContinue* node) override
-    {
-        result += 1;
-
-        return false;
-    }
-
-    bool getNumber(AstExpr* node, double& result)
-    {
-        if (const Constant* constant = constants.find(node))
-        {
-            if (constant->type == Constant::Type_Number)
-            {
-                result = constant->valueNumber;
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    bool visit(AstStatBlock* node) override
-    {
-        for (size_t i = 0; i < node->body.size; ++i)
-        {
-            AstStat* stat = node->body.data[i];
-
-            stat->visit(this);
-
-            if (alwaysTerminates(constants, stat))
-                break;
-        }
-
-        return false;
     }
 };
 
 uint64_t modelCost(
+    const NodeIndex& index,
     AstNode* root,
     AstLocal* const* vars,
     size_t varCount,
     const DenseHashMap<AstExprCall*, int>& builtins,
-    const DenseHashMap<AstExpr*, Constant>& constants
+    const NodeMap<AstExpr, Constant>& constants
 )
 {
-    CostVisitor visitor{builtins, constants};
+    CostModel model{builtins, constants};
     for (size_t i = 0; i < varCount && i < 7; ++i)
-        visitor.vars[vars[i]] = 0xffull << (i * 8 + 8);
+        model.vars[vars[i]] = 0xffull << (i * 8 + 8);
 
-    root->visit(&visitor);
+    index.replay(root, model);
 
-    return visitor.result.model;
+    return model.lists.back().model;
 }
 
 uint64_t modelCost(AstNode* root, AstLocal* const* vars, size_t varCount)
 {
     DenseHashMap<AstExprCall*, int> builtins{nullptr};
-    DenseHashMap<AstExpr*, Constant> constants{nullptr};
+    NodeIndex index;
+    NodeMap<AstExpr, Constant> constants{index};
 
-    return modelCost(root, vars, varCount, builtins, constants);
+    return modelCost(index, root, vars, varCount, builtins, constants);
 }
 
 int computeCost(uint64_t model, const bool* varsConst, size_t varCount)
