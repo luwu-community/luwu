@@ -270,4 +270,10 @@ assert(class.name(Outer.List.Argument) == "InvalidArgument")
 assert(not pcall(function() return class.Path(path.classes, path.names) end))
 assert(not pcall(function() path.names[1] = "x" end))
 
+-- extra arguments to class.path stay untouched, and a number isn't taken for a table
+local extra = {}
+local extrapath = class.path(Outer.List.Node, extra, extra)
+assert(#extra == 0 and not table.isfrozen(extra) and extrapath.names ~= extra)
+assert(tostring(class.path(Outer.List.Node, 1, 2)) == "Outer.List.Node")
+
 return "OK"
