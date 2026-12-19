@@ -662,7 +662,8 @@ AstStat* Parser::parseStat()
     if (FFlag::DebugLuwuPoperators && !expr->is<AstExprError>() && popFollows())
         return parseMistakenPushArrow(expr);
 
-    if (expr->is<AstExprCall>())
+    // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `t() <+ x` pushes to a call, which parsePush reports
+    if (expr->is<AstExprCall>() && lexer.current().type != Lexeme::Push)
         return allocator.alloc<AstStatExpr>(expr->location, expr);
 
     // if the next token is , or =, it's an assignment (, means it's an assignment with multiple variables)

@@ -7895,6 +7895,10 @@ TEST_CASE_FIXTURE(Fixture, "push_target_must_be_a_variable_or_a_field")
     ScopedFastFlag poperators{FFlag::DebugLuwuPoperators, true};
 
     matchParseError("(t) <+ 1", "'<+' can only push to a variable or a field");
+    matchParseError("t() <+ 1", "'<+' can only push to a variable or a field", Location{{0, 0}, {0, 3}});
+
+    // a field of a call's result is a target, like `t()[1] = x`
+    parse("t()[1] <+ 1\nt().items <+ 1\n");
 }
 
 TEST_CASE_FIXTURE(Fixture, "push_and_pop_need_their_flag")
