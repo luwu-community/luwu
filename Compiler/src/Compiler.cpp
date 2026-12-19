@@ -1258,7 +1258,7 @@ struct Compiler
         // wrong stamp applies everywhere the proto is used, not just at this call site. For example, a free
         // function's inner closure would get private access to the class it was inlined into, from any caller.
         if (FFlag::LuwuClasses && currentFunction && lexicalClassOf(func) != lexicalClassOf(currentFunction) &&
-            functionContainsNestedFunctions(func))
+            functionContents.hasNestedFunctions(func))
         {
             bytecode.addDebugRemark("inlining failed: nested function would change class ownership");
             refuseEncouragedInline(expr, func, "a function inside it would get another class's private access");
@@ -1900,21 +1900,6 @@ struct Compiler
         return owner ? *owner : nullptr;
     }
 
-    bool functionContainsNestedFunctions(AstExprFunction* func)
-    {
-        if (bool* cached = functionHasNestedFunctions.find(func))
-            return *cached;
-
-        NestedFunctionVisitor visitor;
-        func->body->visit(&visitor);
-
-        for (AstExpr* argDefault : func->argsDefaults)
-            if (argDefault)
-                argDefault->visit(&visitor);
-
-        functionHasNestedFunctions[func] = visitor.found;
-        return visitor.found;
-    }
 
     // Luwu Classes (rfcs/classes): whether the member `name` of `cls` is private: a field (in the class body, or
     // declared by a primary constructor parameter), a method or static, or `__init`, the constructor.
@@ -8274,17 +8259,6 @@ struct Compiler
             hintTemporaryRegType(expr, reg, expectedType, instLength);
     }
 
-    struct NestedFunctionVisitor : AstVisitor
-    {
-        bool found = false;
-
-        bool visit(AstExprFunction* node) override
-        {
-            found = true;
-            return false;
-        }
-    };
-
     // A single `field = defaultExpr` to inline into a class's `__init` prologue.
     struct ClassFieldDefault
     {
@@ -8908,8 +8882,6 @@ struct Compiler
     };
 
     DenseHashMap<InlineAccessKey, bool, InlineAccessKeyHash> classInlineKeepsPrivateAccess{InlineAccessKey{nullptr, nullptr}};
-    // functions whose body (or default arguments) contains a function expression, per function
-    DenseHashMap<AstExprFunction*, bool> functionHasNestedFunctions{nullptr};
     // Populated by ClassInitDefaultsVisitor: class name -> declaration, so a type annotation naming a
     // class (`p: Particle`, a field `velocity: Vector2`) can be resolved to its AstStatClass for
     // typed-receiver method inlining (see tryResolveMethodCall).

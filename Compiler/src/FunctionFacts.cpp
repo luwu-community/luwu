@@ -217,6 +217,8 @@ struct FunctionContentsFact
 
     void enter(AstExprFunction* node, WalkContext& context)
     {
+        markNestedFunction();
+
         bool known = functions.contains(node);
         functions[node];
         frames.push_back({node, !known, false, 0});
@@ -226,6 +228,20 @@ struct FunctionContentsFact
     {
         LUAU_ASSERT(!frames.empty() && frames.back().function == node);
         frames.pop_back();
+    }
+
+    // Marks the function around the walk's position as having a nested function, wherever in it the walk is
+    void markNestedFunction()
+    {
+        if (frames.empty())
+        {
+            if (outside)
+                outside->nestedFunctions = true;
+        }
+        else if (frames.back().records)
+        {
+            functions[frames.back().function].nestedFunctions = true;
+        }
     }
 
     void enter(AstStatBlock* node, WalkContext& context)
@@ -325,6 +341,11 @@ const std::vector<AstExprLocal*>& FunctionContents::upvalueReadsOf(AstExprFuncti
 const std::vector<AstStatReturn*>& FunctionContents::returnsOf(AstExprFunction* func)
 {
     return contentsOf(func).returns;
+}
+
+bool FunctionContents::hasNestedFunctions(AstExprFunction* func)
+{
+    return contentsOf(func).nestedFunctions;
 }
 
 // Collects the non-upvalue local reads and functions in an expression, without entering the functions

@@ -39,10 +39,14 @@ public:
     // The function's return statements that only statements separate from its body, the ones that return from it
     const std::vector<AstStatReturn*>& returnsOf(AstExprFunction* func);
 
+    // Whether a function expression is in the function's body or its parameters' defaults, class members included
+    bool hasNestedFunctions(AstExprFunction* func);
+
     struct Contents
     {
         std::vector<AstExprLocal*> upvalueReads;
         std::vector<AstStatReturn*> returns;
+        bool nestedFunctions = false;
     };
 
 private:
