@@ -65,6 +65,14 @@ struct Lexeme
         BrokenComment,
         BrokenUnicode,
         BrokenInterpDoubleBrace,
+        // Luwu: a line pasted from elsewhere that can't be code, which the parser reports and skips (Lexer::readPastedLine).
+        // A Markdown code fence, then a git merge conflict's `<<<<<<<`, its `|||||||` or `=======`, and its `>>>>>>>`. The
+        // lexeme for `|||||||` or `=======` takes the rest of the conflict through its `>>>>>>>` and is a ConflictMarkerEnd,
+        // so only the first side is parsed.
+        PastedCodeFence,
+        ConflictMarkerStart,
+        ConflictMarker,
+        ConflictMarkerEnd,
         Error,
 
         Reserved_BEGIN,
@@ -247,6 +255,10 @@ private:
     Lexeme readNumber(const Position& start, unsigned int startOffset);
 
     Lexeme readUtf8Error();
+    std::optional<Lexeme::Type> pastedLineType() const;
+    bool conflictMarkerAt(std::size_t at, char ch) const;
+    unsigned int conflictEndOffset() const;
+    bool conflictStartsBefore() const;
     Lexeme readNext();
 
     const char* buffer;
@@ -268,6 +280,20 @@ private:
     bool unicodeNames;
 
     std::vector<BraceType> braceStack;
+
+    // Luwu: the offset of the first `<<<<<<<` line, or bufferSize when there's none. conflictStartsBefore finds it once
+    // instead of rescanning the buffer for every `>>>>>>>` line.
+    mutable std::optional<std::size_t> firstConflictStart;
+
+    // Luwu: the last forward scan for the `>>>>>>>` that ends a conflict (conflictEndOffset). Scans from any offset in
+    // [from, stop] stop at the same line and give the same result.
+    struct ConflictEndScan
+    {
+        std::size_t from = 0;
+        std::size_t stop = 0;
+        unsigned int end = 0;
+    };
+    mutable std::optional<ConflictEndScan> lastConflictEndScan;
 };
 
 inline bool isSpace(char ch)
