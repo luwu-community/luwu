@@ -148,6 +148,24 @@ struct ConcatKinds<NodeKinds<A...>, NodeKinds<B...>, Rest...>
 template<typename... Lists>
 using Concat = typename ConcatKinds<Lists...>::Type;
 
+// Whether the list has the kind `T`
+template<typename T, typename List>
+struct ContainsKind;
+
+template<typename T, typename... Kinds>
+struct ContainsKind<T, NodeKinds<Kinds...>> : std::bool_constant<(std::is_same_v<T, Kinds> || ...)>
+{
+};
+
+// Whether no kind is in both lists
+template<typename A, typename B>
+struct DisjointKinds;
+
+template<typename... A, typename B>
+struct DisjointKinds<NodeKinds<A...>, B> : std::bool_constant<(!ContainsKind<A, B>::value && ...)>
+{
+};
+
 // The name of a node's class, for messages about the walk
 const char* nodeKindName(int classIndex);
 
@@ -373,6 +391,8 @@ private:
 
     static FactTable build()
     {
+        static_assert(DisjointKinds<typename Fact::Handles, typename Fact::Ignores>::value, "a fact both handles and ignores a node kind");
+
         FactTable table;
         size_t size = size_t(gAstRttiIndex) + 1;
         table.classified.resize(size, Classified::Unknown);

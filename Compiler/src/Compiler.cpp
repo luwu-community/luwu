@@ -12,6 +12,7 @@
 #include "Builtins.h"
 #include "ConstantFolding.h"
 #include "CostModel.h"
+#include "FunctionFacts.h"
 #include "TableShape.h"
 #include "Types.h"
 #include "Utils.h"
@@ -8232,93 +8233,6 @@ struct Compiler
             hintTemporaryRegType(expr, reg, expectedType, instLength);
     }
 
-    struct FenvVisitor : AstVisitor
-    {
-        bool& getfenvUsed;
-        bool& setfenvUsed;
-
-        FenvVisitor(bool& getfenvUsed, bool& setfenvUsed)
-            : getfenvUsed(getfenvUsed)
-            , setfenvUsed(setfenvUsed)
-        {
-        }
-
-        bool visit(AstExprGlobal* node) override
-        {
-            if (node->name == "getfenv")
-                getfenvUsed = true;
-            if (node->name == "setfenv")
-                setfenvUsed = true;
-
-            return false;
-        }
-    };
-
-    struct FunctionVisitor : AstVisitor
-    {
-        std::vector<AstExprFunction*>& functions;
-        bool hasTypes = false;
-        bool hasNativeFunction = false;
-
-        FunctionVisitor(std::vector<AstExprFunction*>& functions)
-            : functions(functions)
-        {
-            // preallocate the result; this works around std::vector's inefficient growth policy for small arrays
-            functions.reserve(16);
-        }
-
-        bool visit(AstExprFunction* node) override
-        {
-            // Luwu Function Default Arguments (rfcs/function-default-arguments.md): a function expression in a
-            // default is compiled into this function's prologue, so it has to be added first too
-            for (AstExpr* argDefault : node->argsDefaults)
-                if (argDefault)
-                    argDefault->visit(this);
-
-            node->body->visit(this);
-
-            for (AstLocal* arg : node->args)
-                hasTypes |= arg->annotation != nullptr;
-
-            // this makes sure all functions that are used when compiling this one have been already added to the vector
-            LUAU_ASSERT(functions.end() == std::find(functions.begin(), functions.end(), node));
-            functions.push_back(node);
-
-            if (!hasNativeFunction && node->hasNativeAttribute())
-                hasNativeFunction = true;
-
-            return false;
-        }
-
-        bool visit(AstStatTypeFunction* node) override
-        {
-            return false;
-        }
-
-        // Luwu Classes (rfcs/classes): an explicit `__init` compiles every field default into its
-        // prologue (classInitFieldDefaults), so a function expression in a default is used by `__init`
-        // and has to be added before it: defaults go first, then the methods in declaration order.
-        bool visit(AstStatClass* node) override
-        {
-            if (node->primaryConstructor)
-            {
-                for (AstExpr* argDefault : node->primaryConstructor->argsDefaults)
-                    if (argDefault)
-                        argDefault->visit(this);
-            }
-
-            for (const AstClassMember& member : node->members)
-                if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->defaultValue)
-                    prop->defaultValue->visit(this);
-
-            for (const AstClassMember& member : node->members)
-                if (const AstClassMethod* method = member.get_if<AstClassMethod>())
-                    method->function->visit(this);
-
-            return false;
-        }
-    };
-
     // Luwu Classes (rfcs/classes): records classLexicalOwner -- for every function expression lexically inside a
     // class, that class. This is exactly what luaR_stampownerclass stamps at runtime (a method's proto and all its
     // child protos), as long as inlining never moves a child proto into a different class's tree; see
@@ -9277,10 +9191,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     // gathers all functions with the invariant that all function references are to functions earlier in the list
     // for example, function foo() return function() end end will result in two vector entries, [0] = anonymous and [1] = foo
     std::vector<AstExprFunction*> functions;
-    Compiler::FunctionVisitor functionVisitor(functions);
-    root->visit(&functionVisitor);
+    bool hasNativeFunction = false;
+    gatherFunctions(root, functions, hasNativeFunction);
 
-    if (functionVisitor.hasNativeFunction)
+    if (hasNativeFunction)
         setCompileOptionsForNativeCompilation(options);
 
     Compiler compiler(bytecode, options, names);
@@ -9335,10 +9249,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
     // this visitor tracks calls to getfenv/setfenv and disables some optimizations when they are found
     if (options.optimizationLevel >= 1 && (names.get("getfenv").value || names.get("setfenv").value))
-    {
-        Compiler::FenvVisitor fenvVisitor(compiler.getfenvUsed, compiler.setfenvUsed);
-        root->visit(&fenvVisitor);
-    }
+        findFenvUses(root, compiler.getfenvUsed, compiler.setfenvUsed);
 
     // builtin folding is enabled on optimization level 2 since we can't de-optimize folding at runtime
     if (options.optimizationLevel >= 2 && (!compiler.getfenvUsed && !compiler.setfenvUsed))
