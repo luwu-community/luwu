@@ -11151,6 +11151,19 @@ struct Compiler
                 if (AstExprLocal* local = index->expr->as<AstExprLocal>())
                     escaped.insert(local->local);
             }
+            // an index write: `r[k] = v`, or a positional `r.1 = v`
+            else if (AstExprIndexExpr* index = var->as<AstExprIndexExpr>())
+            {
+                if (AstExprLocal* local = index->expr->as<AstExprLocal>())
+                    escaped.insert(local->local);
+            }
+        }
+
+        // `function r.value() end` writes through `r` like an assignment
+        bool visit(AstStatFunction* node) override
+        {
+            escapeWrittenThrough(node->name);
+            return true;
         }
     };
 

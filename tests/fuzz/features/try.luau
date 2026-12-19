@@ -140,6 +140,27 @@ local function kept(gen: Gen, depth: number): Expr
     end)
 end
 
+--[=[
+    A table taken back out of the `Ok` that `try` wraps it in, changed through that name and read back through its local:
+    `(function() local t = { v = a } local u = (try t).value u.v = b return t.v end)()`. Constant folding must not
+    read `t.v` from its initializer.
+]=]
+local function unwrapped_alias(gen: Gen, depth: number): Expr
+    -- the values are generated inside a function, where nothing can leave the enclosing loop or `do` expression
+    gen.breakable = false
+    gen.giveable = false
+    gen.returnable = false
+    const initial = gen:expr(depth + 1)
+    const written = gen:expr(depth + 1)
+    const t = gen:fresh("t")
+    const u = gen:fresh("u")
+    const code = `(function() local {t} = \{ v = {initial.code} } local {u} = (try {t}).value {u}.v = {written.code} return {t}.v end)()`
+    return core.expr_of(code, function(env)
+        initial.eval(env)
+        return written.eval(env)
+    end)
+end
+
 return {
     name = "try",
     luwu = true,
@@ -149,5 +170,6 @@ return {
         try_or,
         try_pair,
         kept,
+        unwrapped_alias,
     },
 }
