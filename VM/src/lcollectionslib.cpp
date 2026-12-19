@@ -5839,7 +5839,7 @@ static const char* checktextarg(lua_State* L, int idx, const char* argument, siz
     {
         char functionname[96];
         runningfunction(L, functionname, sizeof(functionname));
-        raiseunexpectedtype(L, functionname, argument, given ? value : luaO_nilobject, "string or Text");
+        raiseinvalidtype(L, functionname, argument, given ? value : luaO_nilobject, "string or Text");
     }
 
     TString* ts = tsvalue(value);
@@ -7062,13 +7062,13 @@ static int textfrom(lua_State* L)
         LuauStorage* storage = luaR_storage(objectvalue(value));
         bool holdsbytes = !storage || (storage->elementtag == LUAR_STORAGE_INTEGER && storage->elementenum == IntegerMode_U8);
         if (!holdsbytes)
-            raiseunexpectedtype(L, "Text.from", "bytes", value, "string, buffer or Vec of u8 integers");
+            raiseinvalidtype(L, "Text.from", "bytes", value, "string, buffer or Vec of u8 integers");
         size = storage ? storage->count : 0;
         data = storage ? reinterpret_cast<const char*>(storage->items) : "";
     }
     else
     {
-        raiseunexpectedtype(L, "Text.from", "bytes", lua_gettop(L) >= 1 ? value : luaO_nilobject, "string, buffer or Vec of u8 integers");
+        raiseinvalidtype(L, "Text.from", "bytes", lua_gettop(L) >= 1 ? value : luaO_nilobject, "string, buffer or Vec of u8 integers");
     }
 
     size_t invalid = Luau::Unicode::findInvalidUtf8(data, size);
