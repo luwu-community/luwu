@@ -1,6 +1,7 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/UnknownVariable.h"
 
+#include "Luau/BuiltinDefinitions.h"
 #include "Luau/Typos.h"
 #include "Luau/StringUtils.h"
 
@@ -489,6 +490,11 @@ UnknownSymbol unknownVariableError(
 {
     UnknownVariableExplanation explanation = explainer.explain(use, globals);
     UnknownSymbol error{use->name.value, UnknownSymbol::Binding};
+    if (explanation.unbound == UnknownSymbol::Unbound::NotDefined)
+    {
+        for (const char* flag : disabledBuiltinFlags(use->name.value))
+            error.disabledFlags.emplace_back(flag);
+    }
     error.unbound = explanation.unbound;
     error.meant = std::move(explanation.meant);
     error.definition = explanation.definition;
@@ -527,6 +533,9 @@ std::optional<UnknownSymbol> misspelledLocalError(UnknownVariableExplainer& expl
 
 std::string unknownVariableMessage(const UnknownSymbol& error)
 {
+    if (!error.disabledFlags.empty())
+        return disabledBuiltinMessage(error.name, error.disabledFlags, error.showHelp);
+
     const std::string name = "'" + error.name + "'";
     const std::string definedOn = error.definition ? std::to_string(error.definition->begin.line + 1) : "";
     switch (error.unbound)
