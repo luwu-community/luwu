@@ -11348,7 +11348,12 @@ end
 // under another member name
 TEST_CASE_FIXTURE(Fixture, "nested_class_declarations_take_another_member_name")
 {
-    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+    ScopedFastFlag flags[4]{
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
+        {FFlag::LuwuGenericNominals, true}
+    };
 
     AstStatBlock* block = parse(R"(
 trait Error
