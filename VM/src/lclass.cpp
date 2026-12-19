@@ -119,6 +119,8 @@ LuauClass* luaR_newclass(
     classdef->qualified = NULL;
     classdef->positionalmembers = NULL;
     classdef->numberofpositional = -1;
+    classdef->outerclass = NULL;
+    classdef->membername = NULL;
 
     classdef->offsettomember = luaM_newarray(L, classdef->numberofallmembers, TString*, classdef->memcat);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
@@ -948,12 +950,32 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
 {
     const TValue* offset = scoped ? luaR_qualifiedoffset(classdef, name) : luaR_classvalueoffset(classdef, name);
     LUAU_ASSERT(!ttisnil(offset));
+
+    // Luwu Traits (rfcs/classes/traits.md): the class value can read a function of the same name (staticshadows), and then
+    // the field is the member only objects read: a nested class placed `inherit(objects)`
+    const bool readsfield = (classdef->memberflags[uint32_t(nvalue(offset))] & LBC_CLASSMEMBER_FIELD) != 0;
+    if (!scoped && !readsfield)
+        offset = luaH_getstr(classdef->memberstooffset, name);
+
     uint32_t offsetint = uint32_t(nvalue(offset));
     LUAU_ASSERT(offsetint >= classdef->numberofinstancemembers && (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_FIELD));
 
     TValue* slot = &classdef->staticmembers[offsetint - classdef->numberofinstancemembers];
     setobj(L, slot, value);
     luaC_barrier(L, classdef, value);
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member holds a class or trait declared in this one's body
+    if (classdef->memberflags[offsetint] & LBC_CLASSMEMBER_NESTED)
+    {
+        LUAU_ASSERT(ttisclass(value));
+        LuauClass* nested = classvalue(value);
+        // a class is a constant of the chunk that declares it, so running the chunk again gives it the same outer class
+        LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
+        nested->outerclass = classdef;
+        luaC_objbarrier(L, nested, classdef);
+        nested->membername = name;
+        luaC_objbarrier(L, nested, name);
+    }
 }
 
 void luaR_setclassfield(lua_State* L, LuauClass* classdef, const TValue* key, const Closure* cl, uint32_t offset, const TValue* value)
