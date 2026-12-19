@@ -5396,11 +5396,11 @@ bool TypeChecker2::checkPositionalElement(AstExprIndexExpr* indexExpr)
     if (const UnionType* union_ = get<UnionType>(exprType))
     {
         for (TypeId option : union_)
-            options.push_back(follow(option));
+            options.push_back(positionalObjectType(option));
     }
     else
     {
-        options.push_back(exprType);
+        options.push_back(positionalObjectType(exprType));
     }
 
     visit(indexExpr->expr, ValueContext::RValue);
