@@ -895,7 +895,8 @@ void AstExprMatchPattern::visit(AstVisitor* visitor)
         return;
     }
 
-    if (value)
+    // A pattern with a subject reads its value from it, and a clause declares the subject with the value
+    if (value && !(subject && visitor->visitsPatternClauses()))
         value->visit(visitor);
     for (const AstPatternAlternative& alternative : alternatives)
     {
