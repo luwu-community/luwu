@@ -4600,7 +4600,7 @@ struct Compiler
         AstExprCall* call =
             synthesizedNodes.alloc<AstExprCall>(expr->location, function, callArgs, /* self= */ false, noTypeArguments, expr->argLocation);
 
-        analyzeBuiltins(builtins, globals, variables, options, call, names);
+        analyzeBuiltins(builtins, globals, variables, options, moduleIndex, call, names);
         stringMethodCalls[expr] = call;
         return call;
     }
