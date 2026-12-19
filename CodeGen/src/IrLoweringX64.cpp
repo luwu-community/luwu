@@ -2616,6 +2616,13 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
         // Determine which registers we will need
         bool hasIntegerCheck = OP_E(inst).kind != IrOpKind::Undef;
         bool needsExtendedBoundsRegs = OP_B(inst).kind == IrOpKind::Inst && !(accessSize == 1 && minOffset == 0);
+        bool needsIntegerConversion = false;
+
+        if (hasIntegerCheck)
+        {
+            IrInst* base = function.asInstOp(OP_B(inst));
+            needsIntegerConversion = !base || base->cmd != IrCmd::NUM_TO_INT || OP_A(base) != OP_E(inst);
+        }
 
         // For jumps to exit sync blocks to work, we need the same register allocation state at each potential taken branch
         RegisterX64 regA = OP_A(inst).kind == IrOpKind::Inst ? regOp(OP_A(inst)) : noreg;
@@ -2634,17 +2641,25 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
             tmp1.alloc(SizeX64::qword);
             tmp2.alloc(SizeX64::dword);
         }
+        else if (needsIntegerConversion)
+        {
+            tmp1.alloc(SizeX64::dword);
+        }
 
         Label fresh;
 
-        // Check if we are acting not only as a guard for the size, but as a guard that offset represents an exact integer
+        // Check if we are acting not only as a guard for the size, but as a guard that E represents an exact integer
         if (hasIntegerCheck)
         {
-            CODEGEN_ASSERT(getCmdValueKind(function.instOp(OP_B(inst)).cmd) == IrValueKind::Int);
-            CODEGEN_ASSERT(!producesDirtyHighRegisterBits(function.instOp(OP_B(inst)).cmd)); // Ensure that high register bits are cleared
+            RegisterX64 integer = regB;
 
-            // Convert integer back to double
-            build.vcvtsi2sd(tmpXmm.reg, tmpXmm.reg, regB);
+            if (needsIntegerConversion)
+            {
+                integer = dwordReg(tmp1.reg);
+                build.vcvttsd2si(integer, regE);
+            }
+
+            build.vcvtsi2sd(tmpXmm.reg, tmpXmm.reg, integer);
 
             build.vucomisd(tmpXmm.reg, regE); // Sets ZF=1 if equal or NaN, PF=1 on NaN
 
