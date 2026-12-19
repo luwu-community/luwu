@@ -997,16 +997,15 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "react_use_state_partial_annotation")
         local x, setX = useState(0)
     )"));
 
-    // BasicStateAction is a named type alias referenced (not expanded) in the parameter position;
-    // UnionType doesn't track instantiated generic args the way TableType does, so the `<number>`
-    // instantiation doesn't show here - a known, accepted limitation.
-    CHECK_EQ("(BasicStateAction) -> ()", toString(requireType("setV")));
+    // Luwu: BasicStateAction is a union alias referenced (not expanded) in the parameter position, and it's printed with
+    // its type arguments
+    CHECK_EQ("(BasicStateAction<number>) -> ()", toString(requireType("setV")));
 
     CHECK_EQ("number?", toString(requireType("w")));
-    CHECK_EQ("(BasicStateAction) -> ()", toString(requireType("setW")));
+    CHECK_EQ("(BasicStateAction<number?>) -> ()", toString(requireType("setW")));
 
     CHECK_EQ("number", toString(requireType("x")));
-    CHECK_EQ("(BasicStateAction) -> ()", toString(requireType("setX")));
+    CHECK_EQ("(BasicStateAction<number>) -> ()", toString(requireType("setX")));
 }
 
 TEST_SUITE_END();

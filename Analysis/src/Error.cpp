@@ -1534,6 +1534,11 @@ struct ErrorConverter
         return message;
     }
 
+    std::string operator()(const LoopVariableMistake& e) const
+    {
+        return e.message;
+    }
+
     std::string operator()(const NoTypeUse& e) const
     {
         Helpifier helpifier{e.showHelp};
@@ -1997,6 +2002,16 @@ bool Typo::operator==(const Typo& rhs) const
 bool UnreachableCodeUse::operator==(const UnreachableCodeUse& rhs) const
 {
     return use == rhs.use && name == rhs.name && reason == rhs.reason && showHelp == rhs.showHelp;
+}
+
+bool LoopVariableMistake::Fix::operator==(const Fix& rhs) const
+{
+    return title == rhs.title && range == rhs.range && replacement == rhs.replacement;
+}
+
+bool LoopVariableMistake::operator==(const LoopVariableMistake& rhs) const
+{
+    return message == rhs.message && fix == rhs.fix;
 }
 
 bool NoTypeUse::operator==(const NoTypeUse& rhs) const
@@ -2604,6 +2619,9 @@ void copyError(T& e, TypeArena& destArena, CloneState& cloneState)
     {
     }
     else if constexpr (std::is_same_v<T, DocSyntaxError>)
+    {
+    }
+    else if constexpr (std::is_same_v<T, LoopVariableMistake>)
     {
     }
     else if constexpr (std::is_same_v<T, UninitializableClassField>)
