@@ -1293,7 +1293,17 @@ std::optional<std::string> describeOptionalOperands(TypeId left, std::optional<T
 
 bool isInsideClassDeclaration(const ExternType* cls, const ModuleName& moduleName, const Location& location)
 {
-    return cls->definitionLocation && cls->definitionModuleName == moduleName && cls->definitionLocation->encloses(location);
+    if (!cls->definitionLocation || cls->definitionModuleName != moduleName || !cls->definitionLocation->encloses(location))
+        return false;
+
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a class nested in this one reads none of its private members
+    for (const Location& nested : cls->nestedDefinitionLocations)
+    {
+        if (nested.encloses(location))
+            return false;
+    }
+
+    return true;
 }
 
 static const char* luwuNominalKindOfExternType(const ExternType* etv)
@@ -1360,12 +1370,18 @@ std::string describeLuwuNominalValue(TypeId ty)
     return "an object of class '" + toString(ty) + "'";
 }
 
-std::string luwuNominalCheckSuggestion(const std::string& declarationName, bool isTrait)
+std::string nominalPath(const ExternType& etv)
 {
-    if (isTrait)
-        return "to check whether a value implements '" + declarationName + "', use 'class.implements(value, " + declarationName + ")'";
+    return etv.path.empty() ? etv.name : etv.path;
+}
 
-    return "to check whether a value is an object of class '" + declarationName + "', use 'class.isinstance(value, " + declarationName + ")'";
+std::string luwuNominalCheckSuggestion(const ExternType& declaration, bool isTrait)
+{
+    const std::string path = nominalPath(declaration);
+    if (isTrait)
+        return "to check whether a value implements '" + declaration.name + "', use 'class.implements(value, " + path + ")'";
+
+    return "to check whether a value is an object of class '" + declaration.name + "', use 'class.isinstance(value, " + path + ")'";
 }
 
 void applyDeprecatedAttribute(Property& prop, const AstArray<AstAttr*>& attributes)
