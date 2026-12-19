@@ -1603,6 +1603,7 @@ struct Compiler
         size_t localChangeSize = localChanges.size();
 
         foldConstants(
+            moduleIndex,
             constants,
             variables,
             locstants,
@@ -2665,6 +2666,7 @@ struct Compiler
             for (AstExpr* defaultValue : func->argsDefaults)
                 if (defaultValue)
                     foldConstants(
+                        moduleIndex,
                         constants,
                         variables,
                         locstants,
@@ -2704,6 +2706,7 @@ struct Compiler
 
         // fold constant values updated above into expressions in the function body, recording changes for undo
         foldConstants(
+            moduleIndex,
             constants,
             variables,
             locstants,
@@ -7126,6 +7129,7 @@ struct Compiler
             locstants[var].valueNumber = iv == 0 ? from : from + iv * step;
 
             foldConstants(
+                moduleIndex,
                 constants,
                 variables,
                 locstants,
@@ -9070,6 +9074,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
         // this pass analyzes constantness of expressions
         foldConstants(
+            compiler.moduleIndex,
             compiler.constants,
             compiler.variables,
             compiler.locstants,

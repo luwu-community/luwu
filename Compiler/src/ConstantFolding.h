@@ -104,6 +104,7 @@ void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, ExprConstantChange
 void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeLog& changes, size_t offset = 0);
 
 void foldConstants(
+    const NodeIndex& index,
     DenseHashMap<AstExpr*, Constant>& constants,
     DenseHashMap<AstLocal*, Variable>& variables,
     DenseHashMap<AstLocal*, Constant>& locals,

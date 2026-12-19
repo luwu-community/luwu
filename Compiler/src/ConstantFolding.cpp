@@ -823,8 +823,11 @@ std::unique_ptr<ErasedFact> makeTableEscapeFact(TableEscapes& escapes)
     return std::make_unique<ErasedFactOf<TableEscapeFacts>>(escapes);
 }
 
-struct ConstantVisitor : AstVisitor
+// Folds constants from the module's numbering. The replay goes through the statements, and analyze() folds each
+// expression from its children's numbers. A function's body is replayed when analyze() reaches the function.
+struct ConstantFolder
 {
+    const std::vector<bool>& expressionKinds = expressionNodeKinds();
     DenseHashMap<AstExpr*, Constant>& constants;
     DenseHashMap<AstLocal*, Variable>& variables;
     DenseHashMap<AstLocal*, Constant>& locals;
@@ -846,7 +849,7 @@ struct ConstantVisitor : AstVisitor
     ExprConstantChangeLog* exprChangeLog = nullptr;
     LocalConstantChangeLog* localChangeLog = nullptr;
 
-    ConstantVisitor(
+    ConstantFolder(
         DenseHashMap<AstExpr*, Constant>& constants,
         DenseHashMap<AstLocal*, Variable>& variables,
         DenseHashMap<AstLocal*, Constant>& locals,
@@ -875,14 +878,17 @@ struct ConstantVisitor : AstVisitor
         wasEmpty = constants.empty() && locals.empty();
     }
 
-    Constant analyze(AstExpr* node)
+    Constant analyze(const NodeIndex& index, uint32_t number)
     {
+        AstExpr* node = static_cast<AstExpr*>(index.nodeAt(number));
+        ChildCursor children{index, number};
+
         Constant result;
         result.type = Constant::Type_Unknown;
 
         if (AstExprGroup* expr = node->as<AstExprGroup>())
         {
-            result = analyze(expr->expr);
+            result = analyze(index, children.take(expr->expr));
         }
         else if (node->is<AstExprConstantNil>())
         {
@@ -926,7 +932,7 @@ struct ConstantVisitor : AstVisitor
         }
         else if (AstExprCall* expr = node->as<AstExprCall>())
         {
-            analyze(expr->func);
+            analyze(index, children.take(expr->func));
 
             const int* bfid = builtins ? builtins->find(expr) : nullptr;
 
@@ -940,7 +946,7 @@ struct ConstantVisitor : AstVisitor
 
                 for (size_t i = 0; i < expr->args.size; ++i)
                 {
-                    Constant ac = analyze(expr->args.data[i]);
+                    Constant ac = analyze(index, children.take(expr->args.data[i]));
 
                     if (ac.type == Constant::Type_Unknown || ac.type == Constant::Type_Table)
                         canFold = false;
@@ -959,12 +965,12 @@ struct ConstantVisitor : AstVisitor
             else
             {
                 for (size_t i = 0; i < expr->args.size; ++i)
-                    analyze(expr->args.data[i]);
+                    analyze(index, children.take(expr->args.data[i]));
             }
         }
         else if (AstExprIndexName* expr = node->as<AstExprIndexName>())
         {
-            Constant value = analyze(expr->expr);
+            Constant value = analyze(index, children.take(expr->expr));
             if (value.type == Constant::Type_Table)
             {
                 LUAU_ASSERT(value.valueTable < constantTables.size());
@@ -1053,8 +1059,8 @@ struct ConstantVisitor : AstVisitor
         }
         else if (AstExprIndexExpr* expr = node->as<AstExprIndexExpr>())
         {
-            Constant indexVal = analyze(expr->index);
-            Constant tableVal = analyze(expr->expr);
+            Constant indexVal = analyze(index, children.take(expr->index));
+            Constant tableVal = analyze(index, children.take(expr->expr));
 
             if (tableVal.type == Constant::Type_Table && indexVal.type == Constant::Type_String)
             {
@@ -1071,7 +1077,7 @@ struct ConstantVisitor : AstVisitor
         else if (AstExprFunction* expr = node->as<AstExprFunction>())
         {
             // this is necessary to propagate constant information in all child functions
-            expr->body->visit(this);
+            index.replay(expr->body, *this);
         }
         else if (AstExprTable* expr = node->as<AstExprTable>())
         {
@@ -1081,11 +1087,11 @@ struct ConstantVisitor : AstVisitor
             {
                 const AstExprTable::Item& item = expr->items.data[i];
 
-                Constant valueVal = analyze(item.value);
+                Constant valueVal = analyze(index, children.take(item.value));
 
                 if (item.key)
                 {
-                    Constant keyVal = analyze(item.key);
+                    Constant keyVal = analyze(index, children.take(item.key));
 
                     if (keyVal.type == Constant::Type_String && valueVal.type != Constant::Type_Unknown && valueVal.type != Constant::Type_Table &&
                         keyVal.stringLength != 0)
@@ -1107,15 +1113,15 @@ struct ConstantVisitor : AstVisitor
         }
         else if (AstExprUnary* expr = node->as<AstExprUnary>())
         {
-            Constant arg = analyze(expr->expr);
+            Constant arg = analyze(index, children.take(expr->expr));
 
             if (arg.type != Constant::Type_Unknown)
                 foldUnary(result, expr->op, arg);
         }
         else if (AstExprBinary* expr = node->as<AstExprBinary>())
         {
-            Constant la = analyze(expr->left);
-            Constant ra = analyze(expr->right);
+            Constant la = analyze(index, children.take(expr->left));
+            Constant ra = analyze(index, children.take(expr->right));
 
             // note: ra doesn't need to be constant to fold and/or
             if (la.type != Constant::Type_Unknown)
@@ -1123,15 +1129,15 @@ struct ConstantVisitor : AstVisitor
         }
         else if (AstExprTypeAssertion* expr = node->as<AstExprTypeAssertion>())
         {
-            Constant arg = analyze(expr->expr);
+            Constant arg = analyze(index, children.take(expr->expr));
 
             result = arg;
         }
         else if (AstExprIfElse* expr = node->as<AstExprIfElse>())
         {
-            Constant cond = analyze(expr->condition);
-            Constant trueExpr = analyze(expr->trueExpr);
-            Constant falseExpr = analyze(expr->falseExpr);
+            Constant cond = analyze(index, children.take(expr->condition));
+            Constant trueExpr = analyze(index, children.take(expr->trueExpr));
+            Constant falseExpr = analyze(index, children.take(expr->falseExpr));
 
             if (cond.type != Constant::Type_Unknown)
                 result = cond.isTruthful() ? trueExpr : falseExpr;
@@ -1140,7 +1146,7 @@ struct ConstantVisitor : AstVisitor
         {
             bool onlyConstantSubExpr = true;
             for (AstExpr* expression : expr->expressions)
-                if (analyze(expression).type != Constant::Type_String)
+                if (analyze(index, children.take(expression)).type != Constant::Type_String)
                     onlyConstantSubExpr = false;
 
             if (onlyConstantSubExpr)
@@ -1148,11 +1154,19 @@ struct ConstantVisitor : AstVisitor
         }
         else if (AstExprInstantiate* expr = node->as<AstExprInstantiate>())
         {
-            result = analyze(expr->expr);
+            result = analyze(index, children.take(expr->expr));
         }
         else
         {
-            LUAU_ASSERT(!"Unknown expression type");
+            // An expression kind this pass doesn't know folds to nothing, but the code in it is still folded
+            uint32_t exit = index.nodes()[number].exit;
+            for (uint32_t child = index.firstChild(number); child < exit; child = index.nextChild(number, child))
+            {
+                if (expressionKinds[index.nodeAt(child)->classIndex])
+                    analyze(index, child);
+                else
+                    index.replay(index.nodeAt(child), *this);
+            }
         }
 
         recordConstant(constants, node, result);
@@ -1220,22 +1234,38 @@ struct ConstantVisitor : AstVisitor
         }
     }
 
-    bool visit(AstExpr* node) override
+    ReplayStep enter(const NodeIndex& index, uint32_t number, AstNode* parent)
     {
-        // note: we short-circuit the visitor traversal through any expression trees by returning false
-        // recursive traversal is happening inside analyze() which makes it easier to get the resulting value of the subexpression
-        analyze(node);
+        AstNode* node = index.nodeAt(number);
 
-        return false;
+        // note: we short-circuit the traversal through any expression trees by skipping them
+        // recursive traversal is happening inside analyze() which makes it easier to get the resulting value of the subexpression
+        if (expressionKinds[node->classIndex])
+        {
+            analyze(index, number);
+            return ReplayStep::Skip;
+        }
+
+        if (AstStatLocal* local = node->as<AstStatLocal>())
+        {
+            foldLocal(index, number, local);
+            return ReplayStep::Skip;
+        }
+
+        return ReplayStep::Descend;
     }
 
-    bool visit(AstStatLocal* node) override
+    void exit(const NodeIndex& index, uint32_t number, AstNode* parent) {}
+
+    void foldLocal(const NodeIndex& index, uint32_t number, AstStatLocal* node)
     {
+        ChildCursor children{index, number};
+
         // all values that align wrt indexing are simple - we just match them 1-1
         for (size_t i = 0; i < node->vars.size && i < node->values.size; ++i)
         {
             AstExpr* rhs = node->values.data[i];
-            Constant arg = analyze(rhs);
+            Constant arg = analyze(index, children.take(rhs));
 
             if (arg.type == Constant::Type_Table)
             {
@@ -1273,10 +1303,8 @@ struct ConstantVisitor : AstVisitor
             // we can have more values than variables; in this case we still need to analyze them to make sure we do constant propagation inside
             // them
             for (size_t i = node->vars.size; i < node->values.size; ++i)
-                analyze(node->values.data[i]);
+                analyze(index, children.take(node->values.data[i]));
         }
-
-        return false;
     }
 };
 
@@ -1352,6 +1380,7 @@ void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeL
 }
 
 void foldConstants(
+    const NodeIndex& index,
     DenseHashMap<AstExpr*, Constant>& constants,
     DenseHashMap<AstLocal*, Variable>& variables,
     DenseHashMap<AstLocal*, Constant>& locals,
@@ -1366,7 +1395,7 @@ void foldConstants(
     LocalConstantChangeLog* localChangeLog
 )
 {
-    ConstantVisitor visitor{
+    ConstantFolder folder{
         constants,
         variables,
         locals,
@@ -1379,7 +1408,7 @@ void foldConstants(
         exprChangeLog,
         localChangeLog
     };
-    root->visit(&visitor);
+    index.replay(root, folder);
 }
 
 } // namespace Compile
