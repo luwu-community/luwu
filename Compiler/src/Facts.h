@@ -8,7 +8,6 @@
 #include <memory>
 #include <stdint.h>
 #include <string>
-#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -430,7 +429,8 @@ struct HasExit<Fact, T, std::void_t<decltype(std::declval<Fact&>().exit(std::dec
 template<typename Fact>
 struct FactTable
 {
-    using Handler = void (*)(Fact&, AstNode*, WalkContext&);
+    // Takes the fact as `void*` so one walk's table can hold the handlers of facts of every type
+    using Handler = void (*)(void*, AstNode*, WalkContext&);
 
     std::vector<Classified> classified;
     std::vector<Handler> enter;
@@ -444,15 +444,15 @@ struct FactTable
 
 private:
     template<typename T>
-    static void enterThunk(Fact& fact, AstNode* node, WalkContext& context)
+    static void enterThunk(void* fact, AstNode* node, WalkContext& context)
     {
-        fact.enter(static_cast<T*>(node), context);
+        static_cast<Fact*>(fact)->enter(static_cast<T*>(node), context);
     }
 
     template<typename T>
-    static void exitThunk(Fact& fact, AstNode* node, WalkContext& context)
+    static void exitThunk(void* fact, AstNode* node, WalkContext& context)
     {
-        fact.exit(static_cast<T*>(node), context);
+        static_cast<Fact*>(fact)->exit(static_cast<T*>(node), context);
     }
 
     template<typename T>
@@ -510,13 +510,17 @@ struct ChildCollector : AstVisitor
 {
     AstNode* parent = nullptr;
     std::vector<AstNode*> children;
+    // Leaves out type annotations when set: no fact in the walk looks at them
+    const std::vector<bool>* skippedKinds = nullptr;
 
     bool visit(AstNode* node) override
     {
         if (node == parent)
             return true;
 
-        children.push_back(node);
+        bool skipped = skippedKinds && (*skippedKinds)[node->classIndex];
+        if (!skipped)
+            children.push_back(node);
         return false;
     }
 
@@ -531,32 +535,26 @@ struct ChildCollector : AstVisitor
     }
 };
 
-// Calls `fact`'s handler for `context.node()`. A node kind the fact doesn't classify is logged and goes to its `fallback`,
-// on entry and on exit, which treats the node and its subtree conservatively.
-template<typename Fact>
-void dispatch(Fact& fact, WalkContext& context, bool entering)
+// One handler a fact registered for a node kind
+struct Handler
 {
-    if (!SeesTypes<Fact>::value && context.inType())
-        return;
+    void* fact;
+    void (*call)(void* fact, AstNode* node, WalkContext& context);
+    // Whether it runs for code in type annotations
+    bool seesTypes;
+};
 
-    const FactTable<Fact>& table = FactTable<Fact>::get();
-    AstNode* node = context.node();
-    int index = node->classIndex;
+template<typename Fact>
+void fallbackEnter(void* fact, AstNode* node, WalkContext& context)
+{
+    recordFactsFallback(Fact::kName, node);
+    static_cast<Fact*>(fact)->fallback(node, context, true);
+}
 
-    switch (table.classified[index])
-    {
-    case Classified::Handled:
-        if (auto handler = entering ? table.enter[index] : table.exit[index])
-            handler(fact, node, context);
-        break;
-    case Classified::Ignored:
-        break;
-    case Classified::Unknown:
-        if (entering)
-            recordFactsFallback(Fact::kName, node);
-        fact.fallback(node, context, entering);
-        break;
-    }
+template<typename Fact>
+void fallbackExit(void* fact, AstNode* node, WalkContext& context)
+{
+    static_cast<Fact*>(fact)->fallback(node, context, false);
 }
 
 } // namespace detail
@@ -597,13 +595,58 @@ bool registerFact(const RegisteredFact& fact);
 #define LUWU_REGISTER_FACT_AS(Id, Fact) \
     static const bool registered##Id = ::Luau::Compile::registerFact({Fact::kName, &::Luau::Compile::classifiesEveryNodeKind<Fact>})
 
-// A fact whose type the walk doesn't know, so facts defined in several files can share one walk. Each costs a virtual
-// call per node.
+// The handlers of every fact in a walk, by node kind. A node kind only runs the handlers of the facts that handle it, so
+// a node no fact cares about costs no fact code. A kind a fact doesn't classify runs that fact's fallback.
+class DispatchTable
+{
+public:
+    DispatchTable()
+        : enter(size_t(gAstRttiIndex) + 1)
+        , exit(size_t(gAstRttiIndex) + 1)
+    {
+    }
+
+    template<typename Fact>
+    void add(Fact& fact)
+    {
+        const detail::FactTable<Fact>& table = detail::FactTable<Fact>::get();
+        bool factSeesTypes = detail::SeesTypes<Fact>::value;
+        seesTypes |= factSeesTypes;
+
+        for (int index = 1; index <= gAstRttiIndex; ++index)
+        {
+            switch (table.classified[index])
+            {
+            case detail::Classified::Handled:
+                if (table.enter[index])
+                    enter[index].push_back({&fact, table.enter[index], factSeesTypes});
+                if (table.exit[index])
+                    exit[index].push_back({&fact, table.exit[index], factSeesTypes});
+                break;
+            case detail::Classified::Ignored:
+                break;
+            case detail::Classified::Unknown:
+                enter[index].push_back({&fact, &detail::fallbackEnter<Fact>, factSeesTypes});
+                exit[index].push_back({&fact, &detail::fallbackExit<Fact>, factSeesTypes});
+                break;
+            }
+        }
+    }
+
+    // By class index
+    std::vector<std::vector<detail::Handler>> enter;
+    std::vector<std::vector<detail::Handler>> exit;
+    // Whether any fact looks at type annotations; when none does, the walk doesn't enter them
+    bool seesTypes = false;
+};
+
+// A fact whose type the code running the walk doesn't know, so facts defined in several files can share one walk. It adds
+// its handlers to the walk's table once and costs nothing per node.
 class ErasedFact
 {
 public:
     virtual ~ErasedFact() = default;
-    virtual void dispatch(WalkContext& context, bool entering) = 0;
+    virtual void addTo(DispatchTable& table) = 0;
 };
 
 template<typename Fact>
@@ -616,9 +659,9 @@ public:
     {
     }
 
-    void dispatch(WalkContext& context, bool entering) override
+    void addTo(DispatchTable& table) override
     {
-        detail::dispatch(fact, context, entering);
+        table.add(fact);
     }
 
     Fact fact;
@@ -633,26 +676,33 @@ struct ErasedFacts
 namespace detail
 {
 
-inline void dispatch(ErasedFacts& erased, WalkContext& context, bool entering)
+template<typename Fact>
+void addToTable(DispatchTable& table, Fact& fact)
+{
+    table.add(fact);
+}
+
+inline void addToTable(DispatchTable& table, ErasedFacts& erased)
 {
     for (const std::unique_ptr<ErasedFact>& fact : erased.facts)
-        fact->dispatch(context, entering);
+        fact->addTo(table);
 }
 
 } // namespace detail
 
-// Walks a tree once and calls every fact's handlers. Children come from each node's `visit`, so the walk reaches exactly
-// what `AstVisitor` reaches (types included), and it's iterative, so no tree is too deep for it.
+// Walks a tree once and calls the facts' handlers for the node kinds they handle. Children come from each node's `visit`,
+// so the walk reaches what `AstVisitor` reaches; type annotations only when a fact looks at them. It's iterative, so no
+// tree is too deep for it.
 template<typename... Facts>
 class FactsWalk
 {
 public:
     FactsWalk(NodeIndex& index, Facts&... facts)
         : index(index)
-        , facts(facts...)
         , context(index)
         , typeKinds(detail::typeNodeKinds())
     {
+        (detail::addToTable(table, facts), ...);
     }
 
     void run(AstNode* root)
@@ -669,6 +719,8 @@ public:
         pending.push_back({root, kNoNode, kNoNode});
 
         detail::ChildCollector collector;
+        if (!table.seesTypes)
+            collector.skippedKinds = &typeKinds;
 
         while (!pending.empty())
         {
@@ -696,6 +748,15 @@ public:
     }
 
 private:
+    void call(const std::vector<detail::Handler>& handlers, AstNode* node)
+    {
+        for (const detail::Handler& handler : handlers)
+        {
+            if (handler.seesTypes || !context.inType())
+                handler.call(handler.fact, node, context);
+        }
+    }
+
     void enter(AstNode* node, uint32_t number)
     {
         if (typeKinds[node->classIndex])
@@ -703,13 +764,7 @@ private:
 
         context.current = node;
         context.currentNumber = number;
-        std::apply(
-            [this](Facts&... fact)
-            {
-                (detail::dispatch(fact, context, true), ...);
-            },
-            facts
-        );
+        call(table.enter[node->classIndex], node);
 
         if (AstExprFunction* function = node->as<AstExprFunction>())
             context.functions.push_back(function);
@@ -726,20 +781,14 @@ private:
         index.close(number);
         context.current = node;
         context.currentNumber = number;
-        std::apply(
-            [this](Facts&... fact)
-            {
-                (detail::dispatch(fact, context, false), ...);
-            },
-            facts
-        );
+        call(table.exit[node->classIndex], node);
 
         if (typeKinds[node->classIndex])
             context.typeDepth--;
     }
 
     NodeIndex& index;
-    std::tuple<Facts&...> facts;
+    DispatchTable table;
     WalkContext context;
     const std::vector<bool>& typeKinds;
 };

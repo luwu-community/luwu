@@ -63,6 +63,12 @@ void NodeIndex::buildLookups() const
     if (lookupsBuilt)
         return;
 
+    // Sized once: the map holds every node, and growing it rehashes each one several times
+    size_t buckets = 16;
+    while (buckets * 3 / 4 <= walked.size())
+        buckets *= 2;
+    numbers = DenseHashMap<AstNode*, uint32_t>(nullptr, buckets);
+
     byKind.resize(size_t(gAstRttiIndex) + 1);
     for (uint32_t number = 0; number < walked.size(); ++number)
     {
@@ -120,7 +126,6 @@ namespace
 struct NumberingOnly
 {
     static constexpr const char* kName = "NumberingOnly";
-    static constexpr bool kSeesTypes = true;
 
     using Handles = NodeKinds<>;
     using Ignores = AllNodeKinds;

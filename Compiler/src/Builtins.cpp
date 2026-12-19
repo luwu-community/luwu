@@ -400,13 +400,8 @@ static int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& op
 }
 
 // Finds the calls to builtin functions the compiler can call directly
-struct BuiltinFacts
+struct BuiltinCalls
 {
-    static constexpr const char* kName = "BuiltinFacts";
-
-    using Handles = NodeKinds<AstExprCall>;
-    using Ignores = Concat<NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction, AstExprGlobal>, Without<OrdinaryNodeKinds, AstExprCall>>;
-
     DenseHashMap<AstExprCall*, int>& result;
     std::array<bool, 256> builtinIsDisabled;
 
@@ -416,7 +411,7 @@ struct BuiltinFacts
     const CompileOptions& options;
     const AstNameTable& names;
 
-    BuiltinFacts(
+    BuiltinCalls(
         DenseHashMap<AstExprCall*, int>& result,
         const DenseHashMap<AstName, Global>& globals,
         const DenseHashMap<AstLocal*, Variable>& variables,
@@ -462,7 +457,7 @@ struct BuiltinFacts
         }
     }
 
-    void enter(AstExprCall* node, WalkContext& context)
+    void record(AstExprCall* node)
     {
         Builtin builtin = node->self ? Builtin() : getBuiltin(node->func, globals, variables);
         if (builtin.empty())
@@ -480,26 +475,26 @@ struct BuiltinFacts
         if (bfid >= 0)
             result[node] = bfid;
     }
-
-    // A call is the only node a builtin call can be, and every call is classified
-    void fallback(AstNode* node, WalkContext& context, bool entering) {}
 };
-
-LUWU_REGISTER_FACT(BuiltinFacts);
 
 void analyzeBuiltins(
     DenseHashMap<AstExprCall*, int>& result,
     const DenseHashMap<AstName, Global>& globals,
     const DenseHashMap<AstLocal*, Variable>& variables,
     const CompileOptions& options,
+    const NodeIndex& index,
     AstNode* root,
     const AstNameTable& names
 )
 {
-    BuiltinFacts facts{result, globals, variables, options, names};
-    NodeIndex index;
-    FactsWalk<BuiltinFacts> walk{index, facts};
-    walk.run(root);
+    BuiltinCalls calls{result, globals, variables, options, names};
+    index.forEachIn<AstExprCall>(
+        root,
+        [&](AstExprCall* call)
+        {
+            calls.record(call);
+        }
+    );
 }
 
 BuiltinInfo getBuiltinInfo(int bfid)

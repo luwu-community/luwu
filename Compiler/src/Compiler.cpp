@@ -1487,52 +1487,49 @@ struct Compiler
     }
 
     // Luwu: counts the direct calls to each function (see isOnlyCallSite), after the passes getFunctionExpr reads
-    struct CallSites
+    void countCallSites(AstStatBlock* root)
     {
-        static constexpr const char* kName = "CallSites";
+        moduleIndex.forEachIn<AstExprCall>(
+            root,
+            [&](AstExprCall* call)
+            {
+                countCallSite(call);
+            }
+        );
 
-        using Handles = NodeKinds<AstExprCall, AstExprLocal>;
-        using Ignores = Concat<NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction, AstExprGlobal>, Without<OrdinaryNodeKinds, AstExprCall, AstExprLocal>>;
+        moduleIndex.forEachIn<AstExprLocal>(
+            root,
+            [&](AstExprLocal* node)
+            {
+                localReads[node->local]++;
+            }
+        );
+    }
 
-        Compiler* self;
+    // Luwu: counts a direct call to a function the compiler can identify (see isOnlyCallSite)
+    void countCallSite(AstExprCall* node)
+    {
+        // a method call counts for every method of its name (encouragedCallSites)
+        if (AstExprIndexName* method = node->self ? node->func->as<AstExprIndexName>() : nullptr)
+            methodCallSites[method->index]++;
 
-        explicit CallSites(Compiler* self)
-            : self(self)
-        {
-        }
+        AstExprFunction* func = node->self ? nullptr : getFunctionExpr(node->func);
 
-        void enter(AstExprCall* node, WalkContext& context)
-        {
-            // a method call counts for every method of its name (encouragedCallSites)
-            if (AstExprIndexName* method = node->self ? node->func->as<AstExprIndexName>() : nullptr)
-                self->methodCallSites[method->index]++;
+        // a class's static function, `Cls.f(...)`
+        AstExprIndexName* member = node->self ? nullptr : node->func->as<AstExprIndexName>();
+        AstStatClass* cls = member && FFlag::LuwuClasses ? classBindingOf(member->expr) : nullptr;
+        if (!func && cls)
+            func = findStaticFunction(cls, member->index);
 
-            AstExprFunction* func = node->self ? nullptr : self->getFunctionExpr(node->func);
+        if (!func)
+            return;
 
-            // a class's static function, `Cls.f(...)`
-            AstExprIndexName* member = node->self ? nullptr : node->func->as<AstExprIndexName>();
-            AstStatClass* cls = member && FFlag::LuwuClasses ? self->classBindingOf(member->expr) : nullptr;
-            if (!func && cls)
-                func = self->findStaticFunction(cls, member->index);
+        directCallSites[func]++;
 
-            if (!func)
-                return;
-
-            self->directCallSites[func]++;
-
-            // a callee reached any other way (a constant table's field, a cast) may be used elsewhere
-            AstExprLocal* callee = node->func->as<AstExprLocal>();
-            self->onlyCallSiteCallees[func] = callee ? callee->local : nullptr;
-        }
-
-        void enter(AstExprLocal* node, WalkContext& context)
-        {
-            self->localReads[node->local]++;
-        }
-
-        // Calls and reads in an unknown node are still found below it
-        void fallback(AstNode* node, WalkContext& context, bool entering) {}
-    };
+        // a callee reached any other way (a constant table's field, a cast) may be used elsewhere
+        AstExprLocal* callee = node->func->as<AstExprLocal>();
+        onlyCallSiteCallees[func] = callee ? callee->local : nullptr;
+    }
 
     // Luwu pretty bytecode dumps: the instructions of an inlined call, its arguments included, sit under the call
     struct InlinedCallDumpScope
@@ -2695,7 +2692,7 @@ struct Compiler
         }
 
         // this pass tracks which calls are builtins and can be compiled more efficiently
-        analyzeBuiltins(inlineBuiltins, globals, variables, options, func->body, names);
+        analyzeBuiltins(inlineBuiltins, globals, variables, options, moduleIndex, func->body, names);
 
         // If we found new builtins, apply them, but record which expressions we changed so we can undo later
         if (!inlineBuiltins.empty())
@@ -8935,8 +8932,6 @@ static void setCompileOptionsForNativeCompilation(CompileOptions& options)
     options.typeInfoLevel = 1;
 }
 
-LUWU_REGISTER_FACT_AS(CallSites, Compiler::CallSites);
-
 void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, AstNameTable& names, const CompileOptions& inputOptions)
 {
     LUAU_TIMETRACE_SCOPE("compileOrThrow", "Compiler");
@@ -9073,7 +9068,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     if (options.optimizationLevel >= 1)
     {
         // this pass tracks which calls are builtins and can be compiled more efficiently
-        analyzeBuiltins(compiler.builtins, compiler.globals, compiler.variables, options, root, names);
+        analyzeBuiltins(compiler.builtins, compiler.globals, compiler.variables, options, compiler.moduleIndex, root, names);
 
         // this pass determines which locals hold constant tables that are never mutated
         buildTableConstantMap(compiler.tableConstants, compiler.variables, root);
@@ -9099,10 +9094,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     // Luwu: counts each function's direct calls for inlining (Compiler::isOnlyCallSite)
     if (options.optimizationLevel >= 2)
     {
-        Compiler::CallSites callSites(&compiler);
-        NodeIndex index;
-        FactsWalk<Compiler::CallSites> walk{index, callSites};
-        walk.run(root);
+        compiler.countCallSites(root);
     }
 
     if (const char* const* ptr = options.userdataTypes)
