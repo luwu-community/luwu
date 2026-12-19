@@ -123,7 +123,15 @@ struct FindCyclicTypes final : TypeVisitor
             return false;
 
         if (utv.name || utv.syntheticName)
+        {
+            for (TypeId itp : utv.instantiatedTypeParams)
+                traverse(itp);
+
+            for (TypePackId itp : utv.instantiatedTypePackParams)
+                traverse(itp);
+
             return exhaustive;
+        }
 
         return true;
     }
@@ -1567,6 +1575,7 @@ struct TypeStringifier
 
             state.recordAliasReference(*uv.name, ty);
             state.emitAndRecordSpan(*uv.name, ty);
+            stringify(uv.instantiatedTypeParams, uv.instantiatedTypePackParams);
             return;
         }
 
@@ -1575,6 +1584,7 @@ struct TypeStringifier
             state.result.invalid = true;
             state.recordAliasReference(*uv.syntheticName, ty);
             state.emitAndRecordSpan(*uv.syntheticName, ty);
+            stringify(uv.instantiatedTypeParams, uv.instantiatedTypePackParams);
             return;
         }
 
@@ -1787,6 +1797,7 @@ struct TypeStringifier
 
             state.recordAliasReference(*uv.name, ty);
             state.emitAndRecordSpan(*uv.name, ty);
+            stringify(uv.instantiatedTypeParams, uv.instantiatedTypePackParams);
             return;
         }
 
@@ -1795,6 +1806,7 @@ struct TypeStringifier
             state.result.invalid = true;
             state.recordAliasReference(*uv.syntheticName, ty);
             state.emitAndRecordSpan(*uv.syntheticName, ty);
+            stringify(uv.instantiatedTypeParams, uv.instantiatedTypePackParams);
             return;
         }
 
