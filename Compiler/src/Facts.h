@@ -328,8 +328,11 @@ public:
         uint32_t exit = walked[number].exit;
         for (auto it = std::lower_bound(numbersOfKind.begin(), numbersOfKind.end(), number); it != numbersOfKind.end() && *it < exit; ++it)
         {
-            if (!walked[*it].inType)
-                f(static_cast<T*>(walked[*it].node));
+            if (walked[*it].inType)
+                continue;
+
+            spendCompileBudget(budget, walked[*it].node->location);
+            f(static_cast<T*>(walked[*it].node));
         }
     }
 
@@ -358,6 +361,8 @@ public:
                 i = current.exit;
                 continue;
             }
+
+            spendCompileBudget(budget, current.node->location);
 
             bool target = i != number && isWriteTarget(walked[current.parent].node, current.node);
             i = f(current.node, target) ? i + 1 : current.exit;
@@ -461,7 +466,7 @@ public:
     void close(uint32_t number);
     void clear();
 
-    // Every node a walk numbers or a replay enters spends a unit of it, and the indexes made from this one share it
+    // Every node a walk numbers, a replay enters or a forEachIn or forEachNodeIn reaches spends a unit of it, and the indexes made from this one share it
     CompileBudget* budget = nullptr;
 
 private:
