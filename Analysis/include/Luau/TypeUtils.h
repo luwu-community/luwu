@@ -485,10 +485,16 @@ const char* luwuNominalKind(TypeId ty);
 std::string describeLuwuNominalValue(TypeId ty);
 
 /**
+ * Luwu Nested Declarations (rfcs/nested-declarations.md): how code refers to a class or trait: its name, or its path when
+ * it's nested (`List.Node`).
+ */
+std::string nominalPath(const ExternType& etv);
+
+/**
  * Luwu Classes (rfcs/classes): the check to use instead of comparing with a class or trait (`obj == Cat`,
  * `typeof(obj) == "Cat"`): `class.isinstance(value, Cat)`, or `class.implements(value, Named)` for a trait.
  */
-std::string luwuNominalCheckSuggestion(const std::string& declarationName, bool isTrait);
+std::string luwuNominalCheckSuggestion(const ExternType& declaration, bool isTrait);
 
 /**
  * Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): marks `prop` deprecated when the
