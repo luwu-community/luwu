@@ -7630,6 +7630,13 @@ struct EveryNodeVisitor : Luau::AstVisitor
 {
     std::vector<Luau::AstNode*> nodes;
 
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): the walk reaches the clauses a pattern makes, so this
+    // visitor does too
+    bool visitsPatternClauses() const override
+    {
+        return true;
+    }
+
     bool visit(Luau::AstAttr* node) override
     {
         nodes.push_back(node);
