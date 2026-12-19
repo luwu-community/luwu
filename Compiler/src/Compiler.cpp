@@ -10301,24 +10301,17 @@ struct Compiler
     }
 
     // Luwu collections: whether `body` reads or writes `local`
-    static bool mentionsLocal(AstStat* body, AstLocal* local)
+    bool mentionsLocal(AstStat* body, AstLocal* local)
     {
-        struct Visitor : AstVisitor
-        {
-            AstLocal* local = nullptr;
-            bool found = false;
-
-            bool visit(AstExprLocal* node) override
+        bool found = false;
+        moduleIndex.forEachIn<AstExprLocal>(
+            body,
+            [&](AstExprLocal* node)
             {
                 found = found || node->local == local;
-                return !found;
             }
-        };
-
-        Visitor visitor;
-        visitor.local = local;
-        body->visit(&visitor);
-        return visitor.found;
+        );
+        return found;
     }
 
     // Luwu collections: `for i, v in bundle.Pair(a, b)`, and `for i, v in { a, b }` with up to four plain items,
