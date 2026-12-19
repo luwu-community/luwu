@@ -341,4 +341,8 @@ ModulePtr check(
     std::function<void(const ModuleName&, std::string)> writeJsonLog
 );
 
+// Luwu: parses a definition source the way loadDefinitionFile does, with its comments, for reading the doc comments of
+// a module registerBuiltinGlobals declared (GlobalTypes::builtinModules)
+SourceModule parseDefinitionSource(const ModuleName& name, std::string_view source);
+
 } // namespace Luau
