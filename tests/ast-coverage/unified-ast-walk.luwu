@@ -1,0 +1,68 @@
+-- The AstWalkCoverage corpus for master's syntax. The test parses every file in this folder and fails when some AST
+-- node kind appears in none of them. A branch that adds syntax adds its own file named after the branch.
+
+type Pair<T, U...> = { first: T, rest: (U...) -> () }
+type Shape = { kind: "circle" | "square", radius: number? } & { visible: true | false }
+type Callback = (number, ...string) -> (boolean, ...number)
+type Grouped = (string)
+type Pack<T...> = () -> T...
+type Explicit = Pack<(number, string)>
+
+type function identity(t)
+    return t
+end
+
+const limit: number = 10
+local count, name = 0, "corpus"
+local integer = 42i
+local copied: typeof(count) = count :: number
+
+@native
+local function add(a: number, b: number): number
+    return a + b
+end
+
+local function each<T>(list: { T }, ...: T): T?
+    for index, value in list do
+        if index > limit then
+            break
+        elseif value == nil then
+            continue
+        end
+    end
+    return (...)
+end
+
+function shape_area(shape: Shape): number
+    local area = if shape.kind == "circle" then 3.14 * (shape.radius or 1) ^ 2 else 1
+    return -area
+end
+
+class Point(public x: number, public y: number)
+    public function length(self): number
+        return math.sqrt(self.x * self.x + self.y * self.y)
+    end
+end
+
+local t = { 1, two = 2, [3] = `three {count}`, nil, true }
+t.two = add(1, 2)
+t[1] += 1
+count -= 1
+
+while count < 0 do
+    count += 1
+end
+
+repeat
+    count -= 1
+until count <= 0
+
+for i = 1, 3, 1 do
+    print(i, name, i * 2)
+end
+
+if not copied then
+    print(each<<number>>({ 1 }), Point(1, 2):length(), shape_area, integer)
+end
+
+export const answer = 42
