@@ -1635,6 +1635,11 @@ class AstVisitor
 public:
     virtual ~AstVisitor() {}
 
+    // Luwu unified AST walk: runs after a node's children, for every node whose `visit` was called, including when it
+    // returned false. A visitor that needs context ("inside class X") pushes it in `visit` and pops it here instead of
+    // walking the children by hand. It doesn't run while an exception unwinds the walk.
+    virtual void endVisit(class AstNode*) {}
+
     virtual bool visit(class AstNode*)
     {
         return true;
