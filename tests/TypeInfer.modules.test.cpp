@@ -1834,6 +1834,32 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "destructured_types_report_what_the_module_do
     CHECK(get<IncorrectGenericParameterCount>(result.errors[1]));
 }
 
+// A position or a computed key names no type, so it declares no alias
+TEST_CASE_FIXTURE(BuiltinsFixture, "destructured_types_without_a_name_are_syntax_errors")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    fileResolver.source["game/A"] = R"(
+        export type Box = { value: number }
+        return {}
+    )";
+
+    fileResolver.source["game/B"] = R"(
+        local A = require(game.A)
+        type .{5} = A
+        type .{[1]} = A
+        type .{5 as Five, [1] as One, Box} = A
+        local b: Box = { value = 1 }
+    )";
+
+    getFrontend().check("game/A");
+    CheckResult result = getFrontend().check("game/B");
+
+    LUAU_REQUIRE_ERRORS(result);
+    for (const TypeError& error : result.errors)
+        CHECK(get<SyntaxError>(error));
+}
+
 // Luwu never-returning calls: a required module's function declared to return `never` ends a code path, and a call
 // through another of its functions doesn't
 TEST_CASE_FIXTURE(BuiltinsFixture, "a_required_modules_never_returning_function_ends_a_code_path")
