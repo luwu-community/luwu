@@ -10612,6 +10612,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "some_and_ok_are_symbols")
 {
     ScopedFastFlag flags[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::DebugLuwuSymbols, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::DebugLuwuTryExpressions, true},
