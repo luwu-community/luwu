@@ -17,6 +17,7 @@
 #include "Luau/NeverReturns.h"
 #include "Luau/Normalize.h"
 #include "Luau/OverloadResolver.h"
+#include "Luau/PrettyPrinter.h"
 #include "Luau/Subtyping.h"
 #include "Luau/TimeTrace.h"
 #include "Luau/ToString.h"
@@ -1361,10 +1362,18 @@ static std::string countOfValues(size_t count)
     return std::to_string(count) + " values";
 }
 
-// Luwu: loop variable `i` as written, for quoting in a suggestion. None when it can't be quoted.
+// Luwu: loop variable `i` as written, for quoting in a suggestion: its pattern when it has one (Luwu Destructuring,
+// rfcs/destructuring.md). None for a pattern written over several lines, which doesn't fit in a message.
 static std::optional<std::string> loopVariableSource(AstStatForIn* forIn, size_t i)
 {
-    return std::string(forIn->vars.data[i]->name.value);
+    if (i >= forIn->destructure.size || !forIn->destructure.data[i])
+        return std::string(forIn->vars.data[i]->name.value);
+
+    const AstDestructurePattern& pattern = *forIn->destructure.data[i];
+    bool oneLine = !pattern.location || pattern.local->location.begin.line == pattern.location->end.line;
+    if (!oneLine)
+        return std::nullopt;
+    return toString(pattern);
 }
 
 // Luwu: the loop's variables as written, without the ones `dropped` marks. None when one of them can't be quoted.
@@ -1384,11 +1393,18 @@ static std::optional<std::string> keptLoopVariables(AstStatForIn* forIn, const s
     return kept;
 }
 
-// Luwu: where loop variable `i` is written, its annotation included
+// Luwu: where loop variable `i` is written, its annotation included. A pattern (Luwu Destructuring,
+// rfcs/destructuring.md) starts at its name, or at its `.` when it has none.
 static Location loopVariableSpan(AstStatForIn* forIn, size_t i)
 {
     AstLocal* var = forIn->vars.data[i];
     Location span = var->location;
+    const AstDestructurePattern* pattern = i < forIn->destructure.size ? forIn->destructure.data[i] : nullptr;
+    if (pattern && pattern->location)
+    {
+        bool named = var->name != kDestructuredLocalName;
+        span = Location{named ? var->location.begin : pattern->location->begin, pattern->location->end};
+    }
     if (var->annotation)
         span.end = var->annotation->location.end;
     return span;
