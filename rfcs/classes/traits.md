@@ -1,4 +1,4 @@
-# Feature name
+# Traits
 
 Status: Implemented (Flagged)
 
