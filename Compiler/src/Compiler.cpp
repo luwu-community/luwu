@@ -1212,6 +1212,8 @@ struct Compiler
         const char* receiverKnownBy = nullptr
     )
     {
+        spendBudget(expr->location);
+
         Function* fi = functions.find(func);
         LUAU_ASSERT(fi);
 
@@ -7122,6 +7124,8 @@ struct Compiler
 
         for (int iv = 0; iv < tripCount; ++iv)
         {
+            spendBudget(stat->location);
+
             // we need to re-fold constants in the loop body with the new value; this reuses computed constant values elsewhere in the tree
             locstants[var].type = Constant::Type_Number;
             // Luwu: from upstream's LuauCompileLoopUnrollNegativeZero (0.747). The first iteration keeps `from` exactly: `-0 + 0 * step`
@@ -7612,8 +7616,16 @@ struct Compiler
         compileAssign(var, reg, stat->name);
     }
 
+    // Luwu: spends a unit of the embedder's budget (CompileBudget) and raises a CompileError when it asks to stop
+    void spendBudget(const Location& location)
+    {
+        if (options.budget && options.budget->spend())
+            CompileError::raise(location, "Compiling was stopped by the embedder");
+    }
+
     void compileStat(AstStat* node)
     {
+        spendBudget(node->location);
         setDebugLine(node);
 
         if (options.coverageLevel >= 1 && needsCoverage(node))
@@ -9171,6 +9183,8 @@ static ParseOptions compileParseOptions(const CompileOptions& options, const Par
     ParseOptions result = parseOptions;
     if (options.language != int(Language::Luwu))
         result.language = Language(options.language);
+    if (options.budget)
+        result.budget = options.budget;
     return result;
 }
 

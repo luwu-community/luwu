@@ -75,6 +75,9 @@ struct CompileOptions
 
     // Luwu: the language the source is written in, a Luau::Language (see luwu_CompileOptions::language)
     int language = 0;
+
+    // Luwu: stops parsing and compiling when the embedder's callback asks; see CompileBudget
+    CompileBudget* budget = nullptr;
 };
 
 class CompileError : public std::exception

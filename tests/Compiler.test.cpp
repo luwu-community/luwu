@@ -1,7 +1,9 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Luau/Compiler.h"
 #include "Luau/BytecodeBuilder.h"
+#include "Luau/Parser.h"
 #include "Luau/StringUtils.h"
+#include "luacode.h"
 
 #include "ScopedFlags.h"
 
@@ -14828,4 +14830,93 @@ TEST_CASE("InlineOnlyCallSiteSkipsClassFieldDefaults")
     // both constructions call `__init`
     std::string main = bcb.dumpFunction(bcb.getFunctionCount() - 1);
     CHECK_EQ(countCalls(main), 2);
+}
+
+// Luwu: CompileBudget's callback, set through luwu_CompileOptions::budget
+static int stopAfter2000Units(void* context, unsigned long long work)
+{
+    ++*static_cast<int*>(context);
+    return work >= 2000;
+}
+
+TEST_CASE("CompileBudgetStopsParsing")
+{
+    std::string source;
+    for (int i = 0; i < 1000; ++i)
+        source += "local x = 1 + 2\n";
+
+    int calls = 0;
+    luwu_CompileOptions options;
+    luwu_init_compile_options(&options);
+    options.budget = stopAfter2000Units;
+    options.budgetContext = &calls;
+
+    size_t size = 0;
+    char* bytecode = luwu_compile(source.data(), source.size(), &options, &size);
+    std::string result(bytecode, size);
+    free(bytecode);
+
+    CHECK_EQ(result[0], 0);
+    CHECK_NE(result.find("Parsing was stopped by the embedder"), std::string::npos);
+    CHECK_EQ(calls, 3);
+}
+
+TEST_CASE("CompileBudgetStopsCompiling")
+{
+    std::string source;
+    for (int i = 0; i < 3000; ++i)
+        source += "print(1)\n";
+
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    Luau::ParseResult parsed = Luau::Parser::parse(source.data(), source.size(), names, allocator);
+    REQUIRE(parsed.errors.empty());
+
+    int calls = 0;
+    Luau::CompileBudget budget;
+    budget.callback = stopAfter2000Units;
+    budget.context = &calls;
+    Luau::CompileOptions options;
+    options.budget = &budget;
+
+    Luau::BytecodeBuilder bcb;
+    CHECK_THROWS_WITH_AS(Luau::compileOrThrow(bcb, parsed, names, options), "Compiling was stopped by the embedder", Luau::CompileError);
+    CHECK(budget.stopped);
+    CHECK_EQ(calls, 3);
+}
+
+static int neverStop(void* context, unsigned long long work)
+{
+    *static_cast<unsigned long long*>(context) = work;
+    return 0;
+}
+
+TEST_CASE("CompileBudgetThatNeverStopsChangesNothing")
+{
+    const char* source = R"(
+local function add(a, b)
+    return a + b
+end
+local t = {}
+for i = 1, 4 do
+    t[i] = add(i, 1)
+end
+return t
+)";
+
+    unsigned long long lastWork = 0;
+    Luau::CompileBudget budget;
+    budget.callback = neverStop;
+    budget.context = &lastWork;
+    budget.interval = 1;
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    std::string unbudgeted = Luau::compile(source, options);
+    options.budget = &budget;
+    std::string budgeted = Luau::compile(source, options);
+
+    CHECK_EQ(budgeted, unbudgeted);
+    CHECK_EQ(lastWork, budget.work);
+    CHECK_GT(budget.work, 40);
 }
