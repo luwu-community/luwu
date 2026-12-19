@@ -632,11 +632,13 @@ struct TableEscapeFacts
         AstStatGive,
         AstStatComprehensionItem,
         AstExprTry,
-        AstStatOkAssign>;
+        AstStatOkAssign,
+        AstStatPush>;
     using Ignores = Concat<
         NodeKinds<AstStatTypeFunction, AstExprGlobal>,
         Without<
             OrdinaryNodeKinds,
+            AstStatPush,
             AstStatGive,
             AstStatComprehensionItem,
             AstExprTry,
@@ -798,6 +800,14 @@ struct TableEscapeFacts
         // Table indexed in a self call escapes through 'self'
         if (node->self)
             markEscapedTableIndex(node->func);
+    }
+
+    // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `target <+ values` changes the target and stores the values in it
+    void enter(AstStatPush* node, WalkContext& context)
+    {
+        markEscaped(node->target);
+        for (AstExpr* value : node->values)
+            markEscaped(value);
     }
 
     // Luwu Try Expressions: code can take `t` back out of the Ok that `try t` gives (`(try t).value`) and change it
@@ -1315,7 +1325,7 @@ struct ConstantFolder
         else if (AstExprPop* expr = node->as<AstExprPop>())
         {
             // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): a pop mutates its container, so it's never a constant
-            analyze(expr->expr);
+            analyze(index, children.take(expr->expr));
         }
         else if (AstExprTry* expr = node->as<AstExprTry>())
         {
