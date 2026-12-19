@@ -12260,3 +12260,66 @@ TEST_CASE_FIXTURE(Fixture, "comment_attributes_typewriting")
 
 // TODO unit tests for various parse errors.
 TEST_SUITE_END();
+
+// Luwu Do Expressions (rfcs/control-flow/do-expressions.md), Pattern Matching (rfcs/control-flow/pattern-matching.md):
+// declarations stay top-level statements when they're written in a `do` expression or a `match` arm
+TEST_CASE_FIXTURE(Fixture, "declarations_inside_control_flow_expressions_are_errors")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuauExportValueSyntax, true},
+    };
+
+    matchParseError(
+        R"(
+            local y = do
+                class Q end
+                give 1
+        )",
+        "Cannot declare class 'Q' inside another statement or expression"
+    );
+
+    matchParseError(
+        R"(
+            local v = 1
+            match v
+            case is 1 then
+                class Q end
+            else
+            end
+        )",
+        "Cannot declare class 'Q' inside another statement or expression"
+    );
+
+    matchParseError(
+        R"(
+            local y = do
+                trait T end
+                give 1
+        )",
+        "Cannot declare trait 'T' inside another statement or expression"
+    );
+
+    matchParseError(
+        R"(
+            local y = do
+                export z = 1
+                give 2
+        )",
+        "'export' may only be applied to top-level statements"
+    );
+
+    matchParseError(
+        R"(
+            class C
+                public x = do
+                    return 1
+            end
+        )",
+        "A default value can't 'return': it runs before the function's body does"
+    );
+}
+
