@@ -773,6 +773,8 @@ static int class_path(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TCLASS);
     LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+    // the two lists go in slots 2 and 3, where extra arguments would be
+    lua_settop(L, 1);
     lua_checkstack(L, 4);
 
     // a class's outer class is set once, by the class it's declared in, so the chain has no cycles
