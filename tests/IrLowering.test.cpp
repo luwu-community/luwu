@@ -5321,7 +5321,7 @@ bb_bytecode_1:
   %9 = ADD_NUM %8, 8
   %17 = LOAD_POINTER R0
   %19 = NUM_TO_INT %9
-  CHECK_BUFFER_LEN %17, %19, -8i, 4i, %9, bb_exit_6
+  CHECK_BUFFER_LEN %17, %19, -8i, 4i, %8, bb_exit_6
    ; exit sync: R6, {%9}
   %21 = LOAD_BUFFER_DATA %17
   %22 = BUFFER_READI32 %21, %19, tbuffer
@@ -5552,7 +5552,7 @@ bb_bytecode_1:
   %9 = SUB_NUM %8, 8
   %17 = LOAD_POINTER R0
   %19 = NUM_TO_INT %9
-  CHECK_BUFFER_LEN %17, %19, 0i, 12i, %9, bb_exit_6
+  CHECK_BUFFER_LEN %17, %19, 0i, 12i, %8, bb_exit_6
    ; exit sync: R6, {%9}
   %21 = LOAD_BUFFER_DATA %17
   %22 = BUFFER_READI32 %21, %19, tbuffer
@@ -5722,7 +5722,7 @@ bb_bytecode_1:
   %74 = BUFFER_READU8 %29, %27, tbuffer
   BUFFER_WRITEI8 %29, %27, %74, tbuffer
   %113 = LOAD_POINTER R2
-  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %11, bb_exit_21
+  CHECK_BUFFER_LEN %113, %27, 0i, 2i, %10, bb_exit_21
    ; exit sync: R8, R5, {%11}
   %117 = LOAD_BUFFER_DATA %113
   %118 = BUFFER_READI8 %117, %27, tbuffer
@@ -5808,7 +5808,7 @@ bb_bytecode_1:
   %9 = MUL_NUM %8, 4
   %17 = LOAD_POINTER R0
   %19 = NUM_TO_INT %9
-  CHECK_BUFFER_LEN %17, %19, 0i, 12i, %9, bb_exit_6
+  CHECK_BUFFER_LEN %17, %19, 0i, 12i, %8, bb_exit_6
    ; exit sync: R6, {%9}
   %21 = LOAD_BUFFER_DATA %17
   %22 = BUFFER_READI32 %21, %19, tbuffer
