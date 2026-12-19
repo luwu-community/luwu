@@ -11,6 +11,7 @@
 #include "ludata.h"
 #include "lbuffer.h"
 #include "lclass.h"
+#include "lsymbol.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -30,9 +31,13 @@ static void validateobjref(global_State* g, GCObject* f, GCObject* t)
 
 static void validateref(global_State* g, GCObject* f, TValue* v)
 {
+    // Luwu Symbols (rfcs/symbols.md): a live object's symbols keep their declarations registered
+    if (ttissymbol(v) && !isdead(g, f))
+        LUAU_ASSERT(unsigned(symbolid(v)) < unsigned(g->symbolcount) && g->symbols[symbolid(v)].name);
+
     if (iscollectable(v))
     {
-        LUAU_ASSERT(ttype(v) == gcvalue(v)->gch.tt);
+        LUAU_ASSERT(gcheadertag(v) == gcvalue(v)->gch.tt);
         validateobjref(g, f, gcvalue(v));
     }
 }
@@ -61,6 +66,8 @@ static void validatetable(global_State* g, LuaTable* h)
             TValue k = {};
             k.tt = gkey(n)->tt;
             k.value = gkey(n)->value;
+            // Luwu Symbols (rfcs/symbols.md): a symbol key's `extra` holds the tag of the object it points at
+            memcpy(k.extra, gkey(n)->extra, sizeof(k.extra));
 
             validateref(g, obj2gco(h), &k);
             validateref(g, obj2gco(h), gval(n));
