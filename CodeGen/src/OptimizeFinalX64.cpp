@@ -56,7 +56,13 @@ static bool hasDefinitionInRange(IrFunction& function, int targetReg, uint32_t s
     DefinitionVisitor visitor{targetReg};
 
     for (uint32_t instIdx = start; instIdx < end && !visitor.matched; instIdx++)
+    {
         visitVmRegDefsUses(visitor, function, function.instructions[instIdx]);
+
+        // DSE hints can materialize to write to this register
+        if (const StoreLocationHint* hint = function.findStoreLocationHint(instIdx))
+            visitor.def(hint->op);
+    }
 
     return visitor.matched;
 }

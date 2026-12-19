@@ -741,6 +741,96 @@ static int class_name(lua_State* L)
     return 1;
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path`, how code reaches a class: the classes from the
+// outermost to it, and the names code uses for them (the outermost class's name, then each member name). `tostring` joins
+// the names (`Foo.List.Node`). Only class.path constructs one.
+enum ClassPathField
+{
+    kPathClasses,
+    kPathNames,
+};
+
+static int classpath_init(lua_State* L)
+{
+    luaL_error(L, "class.Path can't be constructed; get one from class.path");
+}
+
+static LuauClass* classpathclass(lua_State* L)
+{
+    return L->global->builtinclasses[LUWU_BUILTIN_CLASSPATH];
+}
+
+// tostring(path): the names joined with `.`, `Foo.List.Node`
+static int classpath_tostring(lua_State* L)
+{
+    LuauObject* path = luaR_checknativeself(L, classpathclass(L), "__tostring");
+    lua_settop(L, 1);
+    luaA_pushvalue(L, &luaR_members(path)[kPathNames]);
+    int count = lua_objlen(L, 2);
+
+    luaL_Strbuf buffer;
+    luaL_buffinit(L, &buffer);
+    for (int i = 1; i <= count; i++)
+    {
+        if (i > 1)
+            luaL_addchar(&buffer, '.');
+        lua_rawgeti(L, 2, i);
+        luaL_addvalue(&buffer);
+    }
+    luaL_pushresult(&buffer);
+    return 1;
+}
+
+static const luaR_NativeMember kClassPathMembers[] = {
+    {"classes", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"names", nullptr, LBC_CLASSMEMBER_CONST, nullptr},
+    {"__tostring", classpath_tostring, 0, nullptr},
+};
+
+// class.path(C) -> a class.Path from the outermost class or trait C is nested in to C
+static int class_path(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TCLASS);
+    LuauClass* lclass = classvalue(luaA_toobject(L, 1));
+    lua_checkstack(L, 4);
+
+    // a class's outer class is set once, by the class it's declared in, so the chain has no cycles
+    int depth = 0;
+    for (const LuauClass* c = lclass; c; c = c->outerclass)
+        depth++;
+
+    lua_createtable(L, depth, 0);
+    lua_createtable(L, depth, 0);
+    int index = depth;
+    for (LuauClass* c = lclass; c; c = c->outerclass, index--)
+    {
+        luaA_pushclass(L, c);
+        lua_rawseti(L, 2, index);
+
+        // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class is reached by its member name, which
+        // `own const Argument = class InvalidArgument` makes differ from its name
+        LUAU_ASSERT(!c->outerclass || c->membername);
+        TString* name = c->outerclass ? c->membername : c->name;
+        lua_pushlstring(L, getstr(name), name->len);
+        lua_rawseti(L, 3, index);
+    }
+    lua_setreadonly(L, 2, true);
+    lua_setreadonly(L, 3, true);
+
+    LuauObject* path = luaR_newobjectuninit(L, classpathclass(L));
+    TValue* fields = luaR_members(path);
+    for (uint32_t i = 0; i < path->numberofmembers; i++)
+        setnilvalue(&fields[i]);
+    setobjectvalue(L, L->top, path);
+    incr_top(L);
+
+    setobj2class(L, &fields[kPathClasses], luaA_toobject(L, 2));
+    luaC_barrier(L, path, luaA_toobject(L, 2));
+    setobj2class(L, &fields[kPathNames], luaA_toobject(L, 3));
+    luaC_barrier(L, path, luaA_toobject(L, 3));
+    return 1;
+}
+
 // Luwu Nested Declarations (rfcs/nested-declarations.md): class.parent(C) -> the class or trait C is declared in, or nil
 static int class_parent(lua_State* L)
 {
@@ -860,6 +950,15 @@ int luaopen_class(lua_State* L)
         lua_setfield(L, -2, "parent");
         lua_pushcfunction(L, class_children, "children");
         lua_setfield(L, -2, "children");
+
+        LuauClass* classpath =
+            luaR_newnativeclass(L, "ClassPath", kClassPathMembers, int(sizeof(kClassPathMembers) / sizeof(kClassPathMembers[0])), classpath_init);
+        classpath->memberflags[classpath->initoffset] |= LBC_CLASSMEMBER_PRIVATE;
+        classpath->hasprivatemembers = true;
+        L->global->builtinclasses[LUWU_BUILTIN_CLASSPATH] = classpath;
+        lua_setfield(L, -2, "Path");
+        lua_pushcfunction(L, class_path, "path");
+        lua_setfield(L, -2, "path");
     }
 
     return 1;

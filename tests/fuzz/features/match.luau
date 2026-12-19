@@ -192,6 +192,27 @@ local function is_operator(gen: Gen, depth: number): Expr
     end)
 end
 
+--[=[
+    A table a binding pattern changes through its name, read back through the table's local:
+    `(function() local t = { v = a } match t case u then u.v = b end return t.v end)()`. The binding aliases the table,
+    so constant folding must not read `t.v` from its initializer.
+]=]
+local function binding_alias(gen: Gen, depth: number): Expr
+    -- the values are generated inside a function, where nothing can leave the enclosing loop or `do` expression
+    gen.breakable = false
+    gen.giveable = false
+    gen.returnable = false
+    const initial = gen:expr(depth + 1)
+    const written = gen:expr(depth + 1)
+    const t = gen:fresh("t")
+    const u = gen:fresh("m")
+    const code = `(function() local {t} = \{ v = {initial.code} } match {t} case {u} then {u}.v = {written.code} end return {t}.v end)()`
+    return core.expr_of(code, function(env)
+        initial.eval(env)
+        return written.eval(env)
+    end)
+end
+
 return {
     name = "match",
     luwu = true,
@@ -200,6 +221,7 @@ return {
         match_expression,
         match_expression,
         is_operator,
+        binding_alias,
     },
     statements = {
         match_statement,

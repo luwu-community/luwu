@@ -5861,6 +5861,21 @@ TEST_CASE("NestedDeclarations")
     runConformance("nested_declarations.luwu");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): private access survives inlining, which only -O2 does
+TEST_CASE("TraitsPrivateInlining")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("traits_private_inlining.luwu", nullptr, nullptr, nullptr, &copts);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): every metamethod but `__call` works on class and trait values like on objects
 TEST_CASE("ValueMetamethods")
 {
@@ -6037,6 +6052,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         {FFlag::LuauAllowGlobalDeclarationToBeCalledClass, true},
         {FFlag::LuauIntegerType2, true},
         {FFlag::DebugLuwuIntegers, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuUnicodeText, true},
     };
 
@@ -6047,11 +6063,19 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
 
     const Luau::TableType* library = Luau::get<Luau::TableType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "collections")));
     REQUIRE(library);
-    const Luau::TableType* errors = Luau::get<Luau::TableType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "Error")));
+    // `Error` is a trait whose `own const` members are its variants and `Context`
+    const Luau::ExternType* errors = Luau::get<Luau::ExternType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "Error")));
     REQUIRE(errors);
     const Luau::TableType* integers = Luau::get<Luau::TableType>(Luau::follow(Luau::getGlobalBinding(frontend.globals, "integer")));
     REQUIRE(integers);
     const auto& bundleTypes = frontend.globals.globalScope->importedTypeBindings["bundle"];
+    auto declaredErrorMember = [&](const std::string& name) -> std::optional<Luau::TypeId>
+    {
+        auto member = errors->props().find(name);
+        if (member == errors->props().end() || !member->second.readTy)
+            return std::nullopt;
+        return member->second.readTy;
+    };
 
     StateRef state(luaL_newstate(), lua_close);
     luaL_openlibs(state.get());
@@ -6078,10 +6102,11 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
             continue;
         }
 
-        // Luwu class reflection (rfcs/classes): `class.Member` is the `class` module's export
-        if (kind == LUWU_BUILTIN_CLASSMEMBER)
+        // Luwu class reflection (rfcs/classes): `class.Member` and `class.Path` are the `class` module's exports
+        if (kind == LUWU_BUILTIN_CLASSMEMBER || kind == LUWU_BUILTIN_CLASSPATH)
         {
-            std::optional<Luau::TypeFun> declaredType = frontend.globals.globalScope->lookupImportedType("class", "Member");
+            const char* exported = kind == LUWU_BUILTIN_CLASSMEMBER ? "Member" : "Path";
+            std::optional<Luau::TypeFun> declaredType = frontend.globals.globalScope->lookupImportedType("class", exported);
             REQUIRE(declaredType);
             CHECK_EQ(declaredObjectMembers(declaredType->type), vmClassMembers(classdef));
             continue;
@@ -6094,7 +6119,7 @@ TEST_CASE("BuiltinClassDeclarationsMatchTheVm")
         if (isGlobal)
             declared = Luau::getGlobalBinding(frontend.globals, name.c_str());
         else if (inError)
-            declared = declaredClassValue(errors, name.substr(strlen("Error.")));
+            declared = declaredErrorMember(name);
         else if (kind == LUWU_BUILTIN_INTEGERMODE)
             declared = declaredClassValue(integers, name);
         else
@@ -6145,6 +6170,7 @@ TEST_CASE("SerializationJson")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuSerialization, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
@@ -6258,6 +6284,7 @@ TEST_CASE("SerializationLuwon")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuSerialization, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
@@ -6304,6 +6331,7 @@ TEST_CASE("TryExpressions")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         // an `Error.Context`'s argument can be a `.(name, position)` bundle
         {FFlag::DebugLuwuBundles, true},
     };
@@ -6329,6 +6357,7 @@ TEST_CASE("Integers")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuIntegers, true},
@@ -6350,9 +6379,15 @@ TEST_CASE("IntegerPatterns")
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuBundles, true},
         {FFlag::DebugLuwuIntegers, true},
+        {FFlag::LuwuDoExpr, true},
     };
 
     runConformance("integer_patterns.luwu");
+
+    // only -O2 proves an asserted integer
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("integer_patterns.luwu", nullptr, nullptr, nullptr, &copts);
 }
 
 TEST_CASE("IntegersInterrupt")
@@ -6361,6 +6396,7 @@ TEST_CASE("IntegersInterrupt")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuBuiltinClasses, true},
         {FFlag::DebugLuwuIntegers, true},
     };
@@ -6472,6 +6508,7 @@ TEST_CASE("OkOperators")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuOkOperators, true},
     };
 
@@ -6533,6 +6570,7 @@ TEST_CASE("OptionAndResult")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuRuntimeTypesLibrary, true},
     };
 
@@ -6550,6 +6588,7 @@ TEST_CASE("OptionAndResultSymbols")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuRuntimeTypesLibrary, true},
         {FFlag::DebugLuwuSymbols, true},
     };
@@ -7067,6 +7106,7 @@ TEST_CASE("OptionAndResultCApi")
         {FFlag::LuwuClasses, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     StateRef globalState(luaL_newstate(), lua_close);
@@ -10288,6 +10328,11 @@ TEST_CASE("TableComprehensions")
     };
 
     runConformance("table_comprehensions.luwu");
+
+    // only -O2 folds a comprehension into constants
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("table_comprehensions.luwu", nullptr, nullptr, nullptr, &copts);
 }
 
 // Luwu Symbols (rfcs/symbols.md): `is` patterns on symbols
@@ -10321,6 +10366,27 @@ TEST_CASE("MatchExpressions")
     };
 
     runConformance("match.luwu");
+}
+
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's field reads keep private access checked
+// through inlining, which only -O2 does, and in constructor code
+TEST_CASE("MatchPrivatePatterns")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::DebugLuwuMatchExpressions, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDoExpr, true},
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuNonePrimitive, true},
+        {FFlag::LuwuDestructuring, true},
+    };
+
+    runConformance("match_private_patterns.luwu");
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("match_private_patterns.luwu", nullptr, nullptr, nullptr, &copts);
 }
 
 TEST_CASE("PushPopOperators")

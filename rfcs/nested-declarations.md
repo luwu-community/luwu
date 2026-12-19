@@ -169,6 +169,24 @@ A nested class takes an access specifier and counts as a member for the all-or-n
 every class a module declares. A nested class can only be declared in a class body at the top level of a module, never in a
 function or a control-flow block, like every class.
 
+You can declare a nested class or trait under another member name by writing the member like a field whose value is the
+declaration. The member name is all that changes: the class's name is still the one written after `class`, so
+`class.name` and hovers say `InvalidArgument`, while code reaches the class as `Error.Argument`:
+
+```luwu
+trait Error
+    own const Argument = class InvalidArgument(public value: unknown)
+    end
+end
+
+local wrong = Error.Argument(5)
+```
+
+The placement has to be written: without it, `Argument = class ...` would read like a field in each object. This is the
+only place a class declaration can follow `=`.
+
+A class's name never includes the classes it's nested in: error messages and hovers print `Node`, not `List.Node`.
+
 **Private means private.** Nesting gives no private access in either direction: `List`'s code can't read `List.Cache`'s private
 fields, `List.Cache`'s code can't read `List`'s, and two classes nested in `List` can't read each other's. An `internal` access
 specifier for members shared across a class and the classes nested in it is planned, but not designed yet.

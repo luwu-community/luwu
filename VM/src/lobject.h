@@ -1012,6 +1012,10 @@ typedef struct LuauClass
     // outer class gets it as a member (LBC_CLASSMEMBER_NESTED), for `class.parent`. NULL for a class declared at the top
     // level. Nesting gives no private access either way.
     struct LuauClass* outerclass;
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): the member of `outerclass` that holds this class, for
+    // `class.path`. It differs from the class's name when `as` renames it (`class InvalidArgument as Argument`). NULL
+    // with `outerclass`.
+    TString* membername;
 
 } LuauClass;
 

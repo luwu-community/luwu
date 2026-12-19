@@ -2371,6 +2371,13 @@ struct Compiler
         {
         }
 
+        // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's clauses read fields of the subject
+        // (`x is B {secret}`), so the private-access checks in subclasses have to see them
+        bool visitsPatternClauses() const override
+        {
+            return true;
+        }
+
         virtual bool callsKnownMethod(AstExprCall* call)
         {
             return false;
@@ -2614,7 +2621,12 @@ struct Compiler
 
         bool visit(AstExprIndexName* node) override
         {
-            checkNamedAccess(node->expr, node->index, node);
+            // Luwu Traits (rfcs/classes/traits.md): a qualified read (`obj:Trait.name`) can reach a trait's private member,
+            // which a class member of the same name doesn't tell apart
+            if (node->qualifiedTrait)
+                keeps = false;
+            else
+                checkNamedAccess(node->expr, node->index, node);
             return true;
         }
 
@@ -3716,7 +3728,9 @@ struct Compiler
 
         bool visit(AstExprIndexName* node) override
         {
-            if (checksPrivacy && isPrivateToEither(node->index))
+            // Luwu Traits (rfcs/classes/traits.md): a qualified read (`p:Trait.name`) can reach a trait's private member,
+            // which a class member of the same name doesn't tell apart
+            if (checksPrivacy && (node->qualifiedTrait || isPrivateToEither(node->index)))
                 inlinable = false;
 
             return true;
@@ -4543,7 +4557,7 @@ struct Compiler
     // concatenation of proven strings and number constants, and a local holding one of those: initialized with one and never
     // written, or checked by `type(x) == "string"` around the code being compiled. Under `--!trust`, a `string` annotation
     // counts too.
-    bool isProvenString(AstExpr* expr, int depth = 0)
+    bool isProvenString(AstExpr* expr, int depth = 0, bool viaInit = false)
     {
         if (depth > kMaxStringProofDepth)
             return false;
@@ -4555,12 +4569,12 @@ struct Compiler
             return true;
 
         if (AstExprTypeAssertion* assertion = expr->as<AstExprTypeAssertion>())
-            return (trustsTypeAnnotations() && isStringAnnotation(assertion->annotation)) || isProvenString(assertion->expr, depth + 1);
+            return (trustsTypeAnnotations() && isStringAnnotation(assertion->annotation)) || isProvenString(assertion->expr, depth + 1, viaInit);
 
         if (AstExprBinary* binary = expr->as<AstExprBinary>(); binary && binary->op == AstExprBinary::Concat)
         {
-            bool leftIsString = isProvenString(binary->left, depth + 1) || isNumberConstant(binary->left);
-            bool rightIsString = isProvenString(binary->right, depth + 1) || isNumberConstant(binary->right);
+            bool leftIsString = isProvenString(binary->left, depth + 1, viaInit) || isNumberConstant(binary->left);
+            bool rightIsString = isProvenString(binary->right, depth + 1, viaInit) || isNumberConstant(binary->right);
             return leftIsString && rightIsString;
         }
 
@@ -4569,7 +4583,7 @@ struct Compiler
             if (call->self)
             {
                 AstExprIndexName* method = call->func->as<AstExprIndexName>();
-                return method && returnsString(method->index) && isProvenString(method->expr, depth + 1);
+                return method && returnsString(method->index) && isProvenString(method->expr, depth + 1, viaInit);
             }
 
             Builtin builtin = getBuiltin(call->func, globals, variables);
@@ -4580,14 +4594,15 @@ struct Compiler
 
         if (AstExprLocal* le = expr->as<AstExprLocal>())
         {
-            if (isFrameLocal(le) && isStringProvenLocal(le->local))
+            // a region proof holds where the use is, not where an initializer that mentions the local ran
+            if (!viaInit && isFrameLocal(le) && isStringProvenLocal(le->local))
                 return true;
 
             if (trustsTypeAnnotations() && isStringAnnotation(le->local->annotation))
                 return true;
 
             const Variable* v = variables.find(le->local);
-            return v && !v->written && v->init && isProvenString(v->init, depth + 1);
+            return v && !v->written && v->init && isProvenString(v->init, depth + 1, true);
         }
 
         return false;
@@ -6688,7 +6703,7 @@ struct Compiler
         for (size_t i = 0; nestedClasses && i < nestedClasses->size(); ++i)
         {
             const NestedClassMember& nested = (*nestedClasses)[i];
-            int32_t nameCid = bytecode.addConstantString(sref(AstName(nested.decl->declaredName())));
+            int32_t nameCid = bytecode.addConstantString(sref(AstName(nested.decl->memberName())));
             checkConstant(nameCid, nested.decl->name->location);
             nestedClassNames.push_back(nameCid);
 
@@ -8072,7 +8087,7 @@ struct Compiler
         if (AstExpr* check = orLeaveCheck(stat))
         {
             AstLocal* local = matchTypeStringCheck(check);
-            if (!local || bodyWritesLocal(body, index + 1, local))
+            if (!local || bodyWritesLocal(body, index, local))
                 return nullptr;
 
             return local;
@@ -8084,8 +8099,9 @@ struct Compiler
         if (!bfid || *bfid != LBF_ASSERT || call->args.size == 0)
             return nullptr;
 
+        // a write in the assert's later arguments ends the proof too
         AstLocal* local = matchTypeStringCheck(call->args.data[0]);
-        if (!local || bodyWritesLocal(body, index + 1, local))
+        if (!local || bodyWritesLocal(body, index, local))
             return nullptr;
 
         return local;
@@ -8608,8 +8624,9 @@ struct Compiler
         if (!bfid || *bfid != LBF_ASSERT || call->args.size == 0)
             return false;
 
+        // a write in the assert's later arguments has to keep the integer too
         local = matchIntegerTypeTest(call->args.data[0]);
-        return local && writesKeepInteger(body.data + index + 1, body.size - index - 1, local);
+        return local && writesKeepInteger(body.data + index, body.size - index, local);
     }
 
     size_t compileCompareJump(AstExprBinary* expr, bool not_ = false)
@@ -9858,7 +9875,8 @@ struct Compiler
             // the first item keeps `from` exactly: `-0 + 0 * step` would be +0
             locstants[var].valueNumber = iv == 0 ? from : from + iv * step;
 
-            // the first fold records what it changes, so the state before the comprehension can be restored
+            // every fold records what it changes, so the state before the comprehension can be restored: a later item can
+            // give a constant to a node the first one left unknown
             foldConstants(
                 constants,
                 variables,
@@ -9870,8 +9888,8 @@ struct Compiler
                 range,
                 names,
                 tableConstants,
-                iv == 0 ? &foldExprChanges : nullptr,
-                iv == 0 ? &foldLocalChanges : nullptr
+                &foldExprChanges,
+                &foldLocalChanges
             );
 
             bool skipped = false;
@@ -14361,6 +14379,19 @@ struct Compiler
                 if (AstExprLocal* local = index->expr->as<AstExprLocal>())
                     escaped.insert(local->local);
             }
+            // an index write: `r[k] = v`, or a positional `r.1 = v`
+            else if (AstExprIndexExpr* index = var->as<AstExprIndexExpr>())
+            {
+                if (AstExprLocal* local = index->expr->as<AstExprLocal>())
+                    escaped.insert(local->local);
+            }
+        }
+
+        // `function r.value() end` writes through `r` like an assignment
+        bool visit(AstStatFunction* node) override
+        {
+            escapeWrittenThrough(node->name);
+            return true;
         }
     };
 
@@ -14417,6 +14448,11 @@ struct Compiler
                         argDefault->visit(this);
             }
 
+            // Luwu Traits (rfcs/classes/traits.md): construction compiles the `implements` arguments too (compileTraitInit)
+            for (const AstClassTraitRef& ref : node->implements)
+                for (AstExpr* arg : ref.args)
+                    arg->visit(this);
+
             for (const AstClassMember& member : node->members)
                 if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->defaultValue)
                     prop->defaultValue->visit(this);
@@ -14455,10 +14491,17 @@ struct Compiler
                         argDefault->visit(this);
             }
 
+            // Luwu Traits (rfcs/classes/traits.md): the constructor computes the `implements` arguments and each object's
+            // scoped values too, so their functions are the constructor's children
+            for (const AstClassTraitRef& ref : node->implements)
+                for (AstExpr* arg : ref.args)
+                    arg->visit(this);
+
             // a field on the class value gets its value in the enclosing function, not in the class's code
             for (const AstClassMember& member : node->members)
             {
-                if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->defaultValue && isObjectField(*prop))
+                const AstClassProperty* prop = member.get_if<AstClassProperty>();
+                if (prop && prop->defaultValue && (isObjectField(*prop) || isScopedObjectValue(*prop)))
                     prop->defaultValue->visit(this);
                 else if (const AstClassMethod* method = member.get_if<AstClassMethod>())
                     method->function->visit(this);

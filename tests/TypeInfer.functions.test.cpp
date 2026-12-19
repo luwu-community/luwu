@@ -2848,6 +2848,46 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "recursive_returns_join_whichever_return_come
     CHECK_EQ("(number) -> number", toString(requireType("recursive_first")));
 }
 
+// Return inference reduces a type function that waits on a return slot with the slot's lower bound. Here the lower bound
+// leads back to the slot itself, which gives the reduction nothing new, and checking has to stop instead of looping.
+TEST_CASE_FIXTURE(BuiltinsFixture, "a_return_slot_bounded_by_itself_doesnt_loop_the_solver")
+{
+    ScopedFastFlag sff{FFlag::DebugLuauForceOldSolver, false};
+
+    CheckResult result = check(R"(
+        --!strict
+        function i(p, q)
+            if f % 2 then
+                return function()
+                    local function d()
+                        x = (x + 3) % 9
+                    end
+                end
+            end
+            a = {
+                k = (function()
+                    local m = p
+                    do
+                        if 0 then
+                            v = tostring(m)
+                            v = tostring(m)
+                        end
+                    end
+                end)(1)({
+                    function()
+                        local function h()
+                            c = (5 + p) % 9
+                        end
+                    end,
+                }),
+            }
+            return p
+        end
+    )");
+
+    LUAU_REQUIRE_ERRORS(result);
+}
+
 // A static method that calls itself through its class joins its returns like any function. The recursive `return` can
 // dispatch before the others (here, while `C.make`'s result is still waiting on the class), and the return slot must not
 // be generalized until every `return` is in.

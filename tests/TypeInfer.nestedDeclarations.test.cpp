@@ -8,11 +8,13 @@
 #include "Typewriter.h"
 
 #include "Luau/Error.h"
+#include "Luau/TypeUtils.h"
 #include "ScopedFlags.h"
 #include "doctest.h"
 
 using namespace Luau;
 
+LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(LuwuGenericNominals)
@@ -303,9 +305,68 @@ print(value, cache, fromObject)
     // private means private: neither the nested class nor the outer one reads the other's private fields
     LUAU_REQUIRE_ERROR_COUNT(4, result);
     CHECK_EQ(toString(result.errors[0]), "Field 'count' of class 'List' is private; accessing it here will raise a runtime error");
-    CHECK_EQ(toString(result.errors[1]), "Field 'size' of class 'List.Cache' is private; accessing it here will raise a runtime error");
+    CHECK_EQ(toString(result.errors[1]), "Field 'size' of class 'Cache' is private; accessing it here will raise a runtime error");
     CHECK_EQ(toString(result.errors[2]), "Class 'Cache' of class 'List' is private; using it here will raise a runtime error");
     CHECK_EQ(result.errors[3].location.begin.line, 29);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class's type prints its name without the path, and the
+// path is kept for code written for it
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_print_their_name_without_the_path")
+{
+    CheckResult result = check(R"(
+class List
+    class Node(public value: number)
+    end
+end
+
+local node = List.Node(5)
+local s: string = node
+local k: string = List.Node
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    for (const TypeError& error : result.errors)
+    {
+        CHECK(get<TypeMismatch>(error));
+        const std::string message = toString(error);
+        CHECK(message.find("Node") != std::string::npos);
+        CHECK(message.find("List.Node") == std::string::npos);
+    }
+
+    TypeId nodeType = requireType("node");
+    const ExternType* node = get<ExternType>(follow(nodeType));
+    REQUIRE(node);
+    CHECK_EQ(node->name, "Node");
+    CHECK_EQ(nominalPath(*node), "List.Node");
+    CHECK(luwuNominalCheckSuggestion(*node, /* isTrait= */ false).find("class.isinstance(value, List.Node)") != std::string::npos);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `own const Name = class GroupName` only names the member that holds
+// a nested class. The class's name is the one written after `class`.
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "nested_classes_under_another_member_name")
+{
+    CheckResult result = check(R"(
+trait Group
+    own const Name = class GroupName(public value: number)
+    end
+end
+
+local named: Group.Name = Group.Name(5)
+local value: number = named.value
+local s: string = named
+local unknown = Group.GroupName
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(2, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK(toString(result.errors[0]).find("GroupName") != std::string::npos);
+    CHECK_EQ(result.errors[1].location.begin.line, 9);
+
+    const ExternType* named = get<ExternType>(follow(requireType("named")));
+    REQUIRE(named);
+    CHECK_EQ(named->name, "GroupName");
+    CHECK_EQ(nominalPath(*named), "Group.Name");
 }
 
 // Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class with a written placement and no `const` can be
@@ -444,10 +505,42 @@ class List
 end
 local parent: (class | trait)? = class.parent(List.Node)
 local children: { class | trait } = class.children(List, true)
-print(parent, children)
+local path: class.Path = class.path(List.Node)
+local classes: { class | trait } = path.classes
+local names: { string } = path.names
+print(parent, children, tostring(path), classes, names)
     )");
 
     LUAU_REQUIRE_NO_ERRORS(result);
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a declared trait in a definition file holds nested classes, which
+// are its members and member types
+TEST_CASE_FIXTURE(NestedDeclarationsFixture, "declared_traits_hold_nested_classes")
+{
+    ScopedFastFlag declareStatements{FFlag::LuwuDeclareStatements, true};
+
+    LoadDefinitionFileResult loaded = loadDefinition(R"(
+declare trait Failure
+    class Context<T = unknown>
+        public const value: T?
+    end
+    class NotFound<T = unknown>(public const context = Failure.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+    end
+end
+    )");
+    REQUIRE(loaded.success);
+
+    CheckResult result = check(R"(
+local missing: Failure.NotFound<number> = Failure.NotFound(Failure.Context { value = 5 }, "gone")
+local value: number? = missing.context and missing.context.value
+local s: string = missing
+    )");
+
+    LUAU_REQUIRE_ERROR_COUNT(1, result);
+    CHECK(get<TypeMismatch>(result.errors[0]));
+    CHECK_EQ(result.errors[0].location.begin.line, 3);
 }
 
 TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_nested_declarations")
@@ -467,6 +560,9 @@ TEST_CASE_FIXTURE(NestedDeclarationsFixture, "typing_nested_declarations")
     );
     checkTypewriting(
         *this, "", "trait Shape\n    inherit(classes) class Point(x: number)\n        label = \"\"\n    end\nend", kTypewriterAfter
+    );
+    checkTypewriting(
+        *this, "", "trait Shape\n    own const Point = class ShapePoint(x: number)\n        label = \"\"\n    end\nend", kTypewriterAfter
     );
 }
 

@@ -17,6 +17,7 @@ LUAU_FASTFLAG(LuwuNonePrimitive)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(DebugLuwuTryExpressions)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuDoExpr)
 LUAU_FASTFLAG(DebugLuwuMatchExpressions)
 LUAU_FASTINT(LuauRecursionLimit)
@@ -530,6 +531,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_values_whose_ok_is_
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuOkOperators, true},
     };
 
@@ -565,6 +567,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "the_ok_test_narrows_both_ways")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::DebugLuwuOkOperators, true},
     };
 

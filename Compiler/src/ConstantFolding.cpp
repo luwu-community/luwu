@@ -613,6 +613,13 @@ static void foldInterpString(Constant& result, AstExprInterpString* expr, DenseH
 // Pass to detect which tables are mutated or 'escape'
 struct TableMutationTracker : AstVisitor
 {
+    // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a pattern's clause can bind the subject (`case u then`),
+    // which aliases a table local the subject names
+    bool visitsPatternClauses() const override
+    {
+        return true;
+    }
+
     const DenseHashMap<AstLocal*, Variable>& variables;
 
     DenseHashSet<AstLocal*> escaped{nullptr};
@@ -741,6 +748,13 @@ struct TableMutationTracker : AstVisitor
         if (node->self)
             markEscapedTableIndex(node->func);
 
+        return true;
+    }
+
+    // Luwu Try Expressions: code can take `t` back out of the Ok that `try t` gives (`(try t).value`) and change it
+    bool visit(AstExprTry* node) override
+    {
+        markEscaped(node->expr);
         return true;
     }
 
@@ -1482,6 +1496,10 @@ void buildTableConstantMap(DenseHashMap<AstLocal*, TableConstantKind>& result, c
             continue;
 
         if (!var.init || !unwrapExprOfType<AstExprTable>(var.init))
+            continue;
+
+        // Luwu Export Values (rfcs/export-values.md): other modules can change an exported table's contents
+        if (local->isExported)
             continue;
 
         if (!tracker.escaped.contains(local))

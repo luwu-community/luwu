@@ -521,13 +521,32 @@ static std::string nestedDeclarationEntries()
         return "";
 
     return "    parent: @checked (c: class | trait) -> (class | trait)?,\n"
-           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n";
+           "    children: @checked (c: class | trait, include_private: boolean?) -> { class | trait },\n"
+           "    path: @checked (c: class | trait) -> Path,\n"
+           "    Path: class<Path>,\n";
+}
+
+// Luwu Nested Declarations (rfcs/nested-declarations.md): `class.Path`, which `class.path` gives (lclasslib.cpp). The VM
+// makes them, and its constructor is private. Empty without the feature.
+static std::string nestedDeclarationTypes()
+{
+    if (!FFlag::DebugLuwuNestedDeclarations)
+        return "";
+
+    return R"CLASS_SRC(
+class type Path(
+    public const classes: { class | trait },
+    public const names: { string }
+)
+    public function __tostring(self): string
+end
+)CLASS_SRC";
 }
 
 // The `class` library's entries with traits, without its closing brace
 static std::string classTraitsEntries()
 {
-    return kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
+    return nestedDeclarationTypes() + kBuiltinDefinitionClassTraitsSrc + nestedDeclarationEntries();
 }
 
 // Luwu opaque values: the trait the VM builds in luaopen_class, which the `class` module exports
@@ -757,194 +776,162 @@ declare function todo(message: string?): never
 // of its own whose types are `Error.NotIndexable` and the others. The Conformance test
 // `BuiltinClassDeclarationsMatchTheVm` checks them against the VM's classes.
 static const char* const kBuiltinDefinitionErrorSrc = R"BUILTIN_SRC(
--- what an error is about: the function, the argument (a name, a position or both as `.(name, position)`), its value
--- and a label that follows the value in messages, like "bytes"
-class type Context<T = unknown>
-    public const functionname: string?
-    public const argument: (bundle.Bundle2<string, number> | string | number)?
-    public const value: T?
-    public const label: string?
-end
+declare trait Error
+    -- what an error is about: the function, the argument (a name, a position or both as `.(name, position)`), its value
+    -- and a label that follows the value in messages, like "bytes"
+    class Context<T = unknown>
+        public const functionname: string?
+        public const argument: (bundle.Bundle2<string, number> | string | number)?
+        public const value: T?
+        public const label: string?
+    end
 
-class type Runtime(public const kind: string, public const message: string)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class Runtime(public const kind: string, public const message: string)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type NotIndexable(public const name: string?, public const kind: string?, public const indexed: unknown, public const index: unknown)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class NotIndexable(public const name: string?, public const kind: string?, public const indexed: unknown, public const index: unknown)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type InvalidKey(public const indexed: unknown, public const key: unknown)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class InvalidKey(public const indexed: unknown, public const key: unknown)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type NotCallable(public const name: string?, public const kind: string?, public const called: unknown)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class NotCallable(public const name: string?, public const kind: string?, public const called: unknown)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class InvalidOperation(public const operator: string, public const left: unknown, public const right: unknown)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type MissingMember(public const object: unknown, public const name: string)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class MissingMember(public const object: unknown, public const name: string)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type ReadOnly(public const target: unknown, public const name: string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class ReadOnly(public const target: unknown, public const name: string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type DivisionByZero<T = unknown>(public const context = Context<T>?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class DivisionByZero<T = unknown>(public const context = Error.Context<T>?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type NotYieldable
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class NotYieldable
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type StackOverflow
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class StackOverflow
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type InvalidArgument<T = unknown>(public const context = Context<T>?, public const expected = string?, public const reason = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class InvalidArgument<T = unknown>(public const context = Error.Context<T>?, public const expected = string?, public const reason = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type UnexpectedType<T = unknown>(public const context = Context<T>?, public const expected = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class InvalidType<T = unknown>(public const context = Error.Context<T>?, public const expected = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type AssertionFailed(public const message: string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class AssertionFailed(public const message: string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type Overflow<T, Info = nil>(public const context = Context<T>?, public const info = Info)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class Overflow<T, Info = nil>(public const context = Error.Context<T>?, public const info = Info)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type Underflow<T, Info = nil>(public const context = Context<T>?, public const info = Info)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class Underflow<T, Info = nil>(public const context = Error.Context<T>?, public const info = Info)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type CannotBeParsed<T = unknown>(public const context = Context<T>?, public const message = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class CannotBeParsed<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type UnexpectedFloat<T = number>(public const context = Context<T>?, public const expected = string?)
-    public function __tostring(self): string
-end
+    class UnexpectedFloat<T = number>(public const context = Error.Context<T>?, public const expected = string?)
+        public function __tostring(self): string
+    end
 
-class type NaN<T = number>(public const context = Context<T>?, public const expected = string?)
-    public function __tostring(self): string
-end
+    class NaN<T = number>(public const context = Error.Context<T>?, public const expected = string?)
+        public function __tostring(self): string
+    end
 
-class type Infinite<T = number>(public const context = Context<T>?, public const expected = string?)
-    public function __tostring(self): string
-end
+    class Infinite<T = number>(public const context = Error.Context<T>?, public const expected = string?)
+        public function __tostring(self): string
+    end
 
-class type Negative<T = number>(public const context = Context<T>?, public const expected = string?)
-    public function __tostring(self): string
-end
+    class Negative<T = number>(public const context = Error.Context<T>?, public const expected = string?)
+        public function __tostring(self): string
+    end
 
-class type Positive<T = number>(public const context = Context<T>?, public const expected = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class Positive<T = number>(public const context = Error.Context<T>?, public const expected = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type Unreachable(public const message: string, public const invariants: unknown)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class Unreachable(public const message: string, public const invariants: unknown)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type Unimplemented<T = unknown>(public const context = Context<T>?, public const message = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class Unimplemented<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type Unsupported<T = unknown>(public const context = Context<T>?, public const message = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class Unsupported<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type NotFound<T = unknown>(public const context = Context<T>?, public const message = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class NotFound<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type AlreadyExists<T = unknown>(public const context = Context<T>?, public const message = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class AlreadyExists<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type PermissionDenied<T = unknown>(public const context = Context<T>?, public const message = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class PermissionDenied<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type OutOfRange<T>(public const context = Context<T>?, public const min = T?, public const max = T?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class OutOfRange<T>(public const context = Error.Context<T>?, public const min = T?, public const max = T?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type InvalidState<T = unknown>(public const context = Context<T>?, public const message = string?)
-    public function __tostring(self): string
-    private const __ok: false
-end
+    class InvalidState<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 
-class type TimedOut<T = unknown>(public const context = Context<T>?, public const message = string?)
-    public function __tostring(self): string
-    private const __ok: false
+    class TimedOut<T = unknown>(public const context = Error.Context<T>?, public const message = string?)
+        public function __tostring(self): string
+        private const __ok: false
+    end
 end
-
-declare Error: {
-    read Context: class<Context>,
-    read Runtime: class<Runtime>,
-    read NotIndexable: class<NotIndexable>,
-    read InvalidKey: class<InvalidKey>,
-    read NotCallable: class<NotCallable>,
-    read InvalidOperation: class<InvalidOperation>,
-    read MissingMember: class<MissingMember>,
-    read ReadOnly: class<ReadOnly>,
-    read DivisionByZero: class<DivisionByZero>,
-    read NotYieldable: class<NotYieldable>,
-    read StackOverflow: class<StackOverflow>,
-    read InvalidArgument: class<InvalidArgument>,
-    read UnexpectedType: class<UnexpectedType>,
-    read AssertionFailed: class<AssertionFailed>,
-    read Overflow: class<Overflow>,
-    read Underflow: class<Underflow>,
-    read CannotBeParsed: class<CannotBeParsed>,
-    read UnexpectedFloat: class<UnexpectedFloat>,
-    read NaN: class<NaN>,
-    read Infinite: class<Infinite>,
-    read Negative: class<Negative>,
-    read Positive: class<Positive>,
-    read Unreachable: class<Unreachable>,
-    read Unimplemented: class<Unimplemented>,
-    read Unsupported: class<Unsupported>,
-    read NotFound: class<NotFound>,
-    read AlreadyExists: class<AlreadyExists>,
-    read PermissionDenied: class<PermissionDenied>,
-    read OutOfRange: class<OutOfRange>,
-    read InvalidState: class<InvalidState>,
-    read TimedOut: class<TimedOut>,
-}
 )BUILTIN_SRC";
 
 
@@ -1152,7 +1139,8 @@ std::string getBuiltinDefinitionSource(bool classLibraryModule)
     // Luwu class reflection (rfcs/classes): `Member` holds an `Option`, so it and the class library come after it
     if (classes && classReflectionEnabled() && !classLibraryModule)
     {
-        result += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc;
+        result += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc +
+                  nestedDeclarationEntries();
         if (luauClassCompat())
             result += kBuiltinDefinitionClassSrcClassof;
         result += kBuiltinDefinitionClassTraitsEnd;
@@ -1375,7 +1363,7 @@ bool classReflectionEnabled()
 bool resultLibraryEnabled()
 {
     return FFlag::LuwuClasses && FFlag::LuwuGenericNominals && FFlag::LuwuNonePrimitive && FFlag::LuwuDeclareStatements &&
-           FFlag::DebugLuwuTryExpressions;
+           FFlag::DebugLuwuTryExpressions && FFlag::DebugLuwuNestedDeclarations;
 }
 
 // Luwu bundles: the `bundle` library's functions, and its classes (lcollectionslib.cpp): one per size up to 6, then
@@ -1605,7 +1593,7 @@ std::string getClassDefinitionSource()
 {
     std::string source = kBuiltinDefinitionOpaqueSrc;
     if (classReflectionEnabled())
-        source += std::string(kBuiltinDefinitionClassMemberSrc) + kBuiltinDefinitionClassReflectionSrc + nestedDeclarationEntries();
+        source += std::string(kBuiltinDefinitionClassMemberSrc) + nestedDeclarationTypes() + kBuiltinDefinitionClassReflectionSrc + nestedDeclarationEntries();
     else
         source += classTraitsEntries();
 

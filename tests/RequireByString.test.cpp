@@ -1120,6 +1120,14 @@ TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportNestedTable")
     assertOutputContainsAll({"true"});
 }
 
+TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportMutatedTable")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
+    std::string path = getLuauDirectory(PathType::Relative) + "/tests/require/without_config/export_keyword/require_export_mutated_table";
+    runProtectedRequire(path);
+    assertOutputContainsAll({"true"});
+}
+
 TEST_CASE_FIXTURE(ReplWithPathFixture, "RequireExportShadowing")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};

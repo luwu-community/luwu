@@ -16,6 +16,7 @@ LUAU_FASTFLAG(DebugLuwuSymbols)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuwuIntegers)
 LUAU_FASTFLAG(DebugLuwuSerialization)
+LUAU_FASTFLAG(DebugLuwuNestedDeclarations)
 LUAU_FASTFLAG(LuwuGenericNominals)
 LUAU_FASTFLAG(DebugLuwuBuiltinClasses)
 #include <algorithm>
@@ -6511,6 +6512,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsResultGlobalsInLuauFiles")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     fileResolver.source["game/a"] = R"(
@@ -6542,6 +6544,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsIntegerLibraryInLuauFiles"
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
         {FFlag::LuauIntegerType2, true},
         {FFlag::DebugLuwuIntegers, true},
     };
@@ -6572,6 +6575,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "LuwuOnlyApiReportsErrorGlobalsInLuauFiles")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     fileResolver.source["game/a"] = R"(
@@ -6627,6 +6631,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsPointAtUnreachableAndTodo")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     LintResult result = lint(R"(
@@ -6680,6 +6685,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ErrorStringsOnlyInLuwuModules")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     fileResolver.source["game/a"] = R"(
@@ -6699,6 +6705,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_unreachable_and_todo")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     const char* before = "local function check(ok: boolean)\n    if not ok then\n        ";
@@ -6715,6 +6722,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "TodoSilencesUnusedBindingsItCanSee")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     LintResult result = lint(R"(
@@ -6825,6 +6833,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "TodoListsEveryTodoWhenAskedFor")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     const char* source = R"(
@@ -6858,6 +6867,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "typing_a_todo_stub")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     const char* before = "--!lint Todo\nlocal function report(xs: { number })\n    ";
@@ -6975,6 +6985,8 @@ return removed, frozen, shadowed, owner, check
     // Luwu Nested Declarations (rfcs/nested-declarations.md)
     CHECK(isLuwuOnlyMember("class", "parent"));
     CHECK(isLuwuOnlyMember("class", "children"));
+    CHECK(isLuwuOnlyMember("class", "path"));
+    CHECK(isLuwuOnlyMember("class", "Path"));
 
     // Luwu class reflection (rfcs/classes)
     CHECK(isLuwuOnlyMember("class", "member"));
@@ -8167,6 +8179,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "UncaughtErrors")
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
         {FFlag::DebugLuwuTryExpressions, true},
+        {FFlag::DebugLuwuNestedDeclarations, true},
     };
 
     LintResult result = lint(R"(

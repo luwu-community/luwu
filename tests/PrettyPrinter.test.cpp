@@ -2168,6 +2168,20 @@ end
     CHECK_EQ(code, prettyPrint(code, {}, true).code);
 }
 
+// Luwu Nested Declarations (rfcs/nested-declarations.md): a nested class under another member name
+TEST_CASE("nested_class_under_another_member_name")
+{
+    ScopedFastFlag flags[3]{{FFlag::LuwuClasses, true}, {FFlag::LuwuTraits, true}, {FFlag::DebugLuwuNestedDeclarations, true}};
+
+    std::string code = R"(
+trait Error
+    public own const Argument = class InvalidArgument<T>(value: T)
+    end
+end
+    )";
+    CHECK_EQ(code, prettyPrint(code, {}, true).code);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): `Self` prints as written, whether it's the class or a trait method's `class.of(self)`
 TEST_CASE("self_class_values_print_as_written")
 {

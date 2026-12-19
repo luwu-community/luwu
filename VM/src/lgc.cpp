@@ -569,6 +569,8 @@ static void traverseclass(global_State* g, LuauClass* classdef)
         markobject(g, classdef->listedneeds);
     if (classdef->outerclass)
         markobject(g, classdef->outerclass);
+    if (classdef->membername)
+        stringmark(classdef->membername);
 }
 
 static void traverseobject(global_State* g, LuauObject* object)

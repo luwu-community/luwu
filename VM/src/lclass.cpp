@@ -140,6 +140,7 @@ LuauClass* luaR_newclass(
     classdef->isbuiltin = false;
     classdef->isopaque = false;
     classdef->outerclass = NULL;
+    classdef->membername = NULL;
 
     classdef->offsettomember = luaM_newarray(L, classdef->numberofallmembers, TString*, classdef->memcat);
     for (uint32_t i = 0; i < classdef->numberofallmembers; i++)
@@ -1245,6 +1246,8 @@ void luaR_addclassfield(lua_State* L, LuauClass* classdef, TString* name, const 
         LUAU_ASSERT(!nested->outerclass || nested->outerclass == classdef);
         nested->outerclass = classdef;
         luaC_objbarrier(L, nested, classdef);
+        nested->membername = name;
+        luaC_objbarrier(L, nested, name);
     }
 }
 
@@ -4749,11 +4752,31 @@ int luaR_falsemember(lua_State* L)
     return 0;
 }
 
+// Adds how code reaches `classdef` to `b`: its outer classes' names, then its member name (`Error.NotFound`)
+static void luaR_addclasspath(luaL_Strbuf* b, const LuauClass* classdef)
+{
+    if (!classdef->outerclass)
+    {
+        luaL_addstring(b, getstr(classdef->name));
+        return;
+    }
+
+    // a class's outer class is set once, by the class it's declared in, so the chain has no cycles
+    luaR_addclasspath(b, classdef->outerclass);
+    luaL_addchar(b, '.');
+    luaL_addstring(b, getstr(classdef->membername));
+}
+
 int luaR_builtinclasstostring(lua_State* L)
 {
     // the class value's metatable only calls it with that class
     LUAU_ASSERT(L->top > L->base && ttisclass(L->base));
-    lua_pushfstring(L, "builtin class %s", getstr(classvalue(L->base)->name));
+    // Luwu Nested Declarations (rfcs/nested-declarations.md): a builtin class nested in another prints with its path
+    luaL_Strbuf b;
+    luaL_buffinit(L, &b);
+    luaL_addstring(&b, "builtin class ");
+    luaR_addclasspath(&b, classvalue(L->base));
+    luaL_pushresult(&b);
     return 1;
 }
 

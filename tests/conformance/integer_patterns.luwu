@@ -112,4 +112,13 @@ do
     assert(kind(2.5) == "other" and arm("x") == "other")
 end
 
+-- a write in an assert's later arguments keeps the value from being proven an integer
+local fake = setmetatable({}, { __index = { band = function(self, m) return "a", "b" end } })
+local function assertedInteger(x)
+    assert(type(x) == "integer", do x = fake give "not an integer")
+    return x:band(1)
+end
+local first, second = assertedInteger(7int)
+assert(first == "a" and second == "b")
+
 return "OK"

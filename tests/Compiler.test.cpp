@@ -10839,6 +10839,15 @@ TEST_CASE("StringMethodsProvenByOrLeave")
 
     for (const auto& [method, function] : kSameAsFunctionForm)
         CHECK_MESSAGE(compileFunction0(method) == compileFunction0(function), method);
+
+    // a write to `s` in the proving statement happens after the check and ends the proof
+    const char* kStaysMethodCall[] = {
+        R"(local s, ok = ... s, ok = 5, type(s) == "string" or return 0 return s:upper())",
+        R"(local s = ... assert(type(s) == "string", do s = 5 give "m") return s:upper())",
+    };
+
+    for (const char* source : kStaysMethodCall)
+        CHECK_MESSAGE(compileFunction0(source).find("NAMECALL") != std::string::npos, source);
 }
 
 TEST_CASE("StringMethodsOnTrustedStringAnnotations")

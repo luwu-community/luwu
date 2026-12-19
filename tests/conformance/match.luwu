@@ -619,4 +619,21 @@ do
     assert(named() == 4)
 end
 
+-- a binding pattern aliases its subject, so writes through the binding reach a table local folding would read
+do
+    local t = { x = 1 }
+    match t
+    case u then
+        u.x = 5
+    end
+    assert(t.x == 5)
+
+    local m = { f = function() return "original" end }
+    match m
+    case u then
+        u.f = function() return "replaced" end
+    end
+    assert(m.f() == "replaced")
+end
+
 return "OK"
