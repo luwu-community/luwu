@@ -150,7 +150,7 @@ static void generateDocumentationSymbols(TypeId ty, const std::string& rootName)
     }
     else if (ExternType* etv = getMutable<ExternType>(ty))
     {
-        for (auto& [name, prop] : etv->props)
+        for (auto& [name, prop] : etv->props())
         {
             std::string n;
             n.reserve(rootName.size() + 1 + name.size());
@@ -1284,7 +1284,13 @@ void Frontend::checkBuildQueueItem(BuildQueueItem& item)
     ErrorVec parseErrors;
 
     for (const ParseError& pe : sourceModule.parseErrors)
+    {
         parseErrors.emplace_back(pe.getLocation(), moduleInfo.name, SyntaxError{pe.what()});
+
+        // Luwu: a parse error's note follows it like a type error's
+        if (const std::optional<ParseError::Note>& note = pe.getNote())
+            module->notes.push_back({note->location, note->message, pe.getLocation()});
+    }
     module->errors.insert(module->errors.begin(), parseErrors.begin(), parseErrors.end());
 
     moduleInfo.module = module;
