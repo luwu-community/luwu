@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Luau/Ast.h"
+#include "Luau/DenseHash.h"
 
 #include <vector>
 
@@ -17,6 +18,40 @@ void gatherFunctions(AstNode* root, std::vector<AstExprFunction*>& functions, bo
 
 // Whether the code reads the globals `getfenv` and `setfenv`, which disable some optimizations
 void findFenvUses(AstNode* root, bool& getfenvUsed, bool& setfenvUsed);
+
+// Each function's reads of upvalues in its body, in walk order. Reads in a nested function belong to that function, and
+// reads in a class's field defaults belong to the functions the defaults compile into.
+class FunctionUpvalueReads
+{
+public:
+    // The module's statements. The walk happens the first time a function's reads are asked for.
+    explicit FunctionUpvalueReads(AstStatBlock* root)
+        : root(root)
+    {
+    }
+
+    // The function's reads. A function the module doesn't have, like one the compiler synthesized, is walked on its
+    // own. The main function, whose body is the module, reads no upvalues.
+    const std::vector<AstExprLocal*>& readsOf(AstExprFunction* func);
+
+private:
+    void gather(AstNode* node);
+
+    AstStatBlock* root;
+    bool gathered = false;
+    DenseHashMap<AstExprFunction*, std::vector<AstExprLocal*>> reads{nullptr};
+    std::vector<AstExprLocal*> none;
+};
+
+// A local read in an expression or a function the expression creates, without looking inside the function
+struct DirectLocalUse
+{
+    AstExprLocal* read = nullptr;
+    AstExprFunction* function = nullptr;
+};
+
+// The reads of non-upvalue locals and the functions directly in `expr`, in walk order
+void findDirectLocalUses(AstExpr* expr, std::vector<DirectLocalUse>& uses);
 
 } // namespace Compile
 } // namespace Luau

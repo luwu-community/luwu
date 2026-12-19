@@ -7904,30 +7904,61 @@ struct Compiler
 
     void validateContinueUntil(AstStat* cont, AstExpr* condition, AstStatBlock* body, size_t start)
     {
-        UndefinedLocalVisitor visitor(this);
+        DenseHashSet<AstLocal*> skipped{nullptr};
 
         for (size_t i = start; i < body->body.size; ++i)
         {
             if (AstStatLocal* stat = body->body.data[i]->as<AstStatLocal>())
             {
                 for (AstLocal* local : stat->vars)
-                    visitor.locals.insert(local);
+                    skipped.insert(local);
             }
             else if (AstStatLocalFunction* stat = body->body.data[i]->as<AstStatLocalFunction>())
             {
-                visitor.locals.insert(stat->name);
+                skipped.insert(stat->name);
             }
         }
 
-        condition->visit(&visitor);
+        std::vector<DirectLocalUse> uses;
+        findDirectLocalUses(condition, uses);
 
-        if (visitor.undef)
+        AstLocal* undef = nullptr;
+        for (const DirectLocalUse& use : uses)
+        {
+            undef = use.read ? firstSkipped(skipped, use.read->local) : firstSkippedUpvalue(skipped, use.function);
+            if (undef)
+                break;
+        }
+
+        if (undef)
             CompileError::raise(
                 condition->location,
                 "Local %s used in the repeat..until condition is undefined because continue statement on line %d jumps over it",
-                visitor.undef->name.value,
+                undef->name.value,
                 cont->location.begin.line + 1
             );
+    }
+
+    static AstLocal* firstSkipped(const DenseHashSet<AstLocal*>& skipped, AstLocal* local)
+    {
+        return skipped.contains(local) ? local : nullptr;
+    }
+
+    // The first local `func` captures from the function around it that the `continue` skipped
+    AstLocal* firstSkippedUpvalue(const DenseHashSet<AstLocal*>& skipped, AstExprFunction* func)
+    {
+        const Function* f = functions.find(func);
+        LUAU_ASSERT(f);
+
+        for (AstLocal* uv : f->upvals)
+        {
+            LUAU_ASSERT(uv->functionDepth < func->functionDepth);
+
+            if (uv->functionDepth == func->functionDepth - 1 && skipped.contains(uv))
+                return uv;
+        }
+
+        return nullptr;
     }
 
     void preallocateHoistedClasses(AstStatBlock* body)
@@ -7948,11 +7979,11 @@ struct Compiler
 
     void gatherConstUpvals(AstExprFunction* func)
     {
-        ConstUpvalueVisitor visitor(this);
-        func->body->visit(&visitor);
-
-        for (AstLocal* local : visitor.upvals)
-            getUpval(local);
+        for (AstExprLocal* read : upvalueReads.readsOf(func))
+        {
+            if (isConstant(read))
+                getUpval(read->local);
+        }
     }
 
     void pushLocal(AstLocal* local, uint8_t reg, uint32_t allocpc)
@@ -8614,84 +8645,6 @@ struct Compiler
         }
     };
 
-    struct UndefinedLocalVisitor : AstVisitor
-    {
-        UndefinedLocalVisitor(Compiler* self)
-            : self(self)
-            , undef(nullptr)
-            , locals(nullptr)
-        {
-        }
-
-        void check(AstLocal* local)
-        {
-            if (!undef && locals.contains(local))
-                undef = local;
-        }
-
-        bool visit(AstExprLocal* node) override
-        {
-            if (!node->upvalue)
-                check(node->local);
-
-            return false;
-        }
-
-        bool visit(AstExprFunction* node) override
-        {
-            const Function* f = self->functions.find(node);
-            LUAU_ASSERT(f);
-
-            for (AstLocal* uv : f->upvals)
-            {
-                LUAU_ASSERT(uv->functionDepth < node->functionDepth);
-
-                if (uv->functionDepth == node->functionDepth - 1)
-                    check(uv);
-            }
-
-            return false;
-        }
-
-        Compiler* self;
-        AstLocal* undef;
-        DenseHashSet<AstLocal*> locals;
-    };
-
-    struct ConstUpvalueVisitor : AstVisitor
-    {
-        ConstUpvalueVisitor(Compiler* self)
-            : self(self)
-        {
-        }
-
-        bool visit(AstExprLocal* node) override
-        {
-            if (node->upvalue && self->isConstant(node))
-            {
-                upvals.push_back(node->local);
-            }
-
-            return false;
-        }
-
-        bool visit(AstExprFunction* node) override
-        {
-            // short-circuits the traversal to make it faster
-            return false;
-        }
-
-        // Luwu Classes (rfcs/classes): a class's field defaults and members compile into functions of their own, so their
-        // upvalue reads aren't this function's. A class is only declared in the main function, which has no upvalues.
-        bool visit(AstStatClass* node) override
-        {
-            return false;
-        }
-
-        Compiler* self;
-        std::vector<AstLocal*> upvals;
-    };
-
     enum class ReturnKind
     {
         None,       // No returns in the function
@@ -8926,6 +8879,9 @@ struct Compiler
     // The class whose `Proto::ownerclass` stamp each function gets at runtime: every function lexically inside a
     // class (methods, statics, synthesized `__init`/`__defaults`, and anything nested in them; innermost class wins).
     DenseHashMap<AstExprFunction*, AstStatClass*> classLexicalOwner{nullptr};
+
+    // The upvalues each function reads, for gatherConstUpvals; compileOrThrow points it at the module
+    FunctionUpvalueReads upvalueReads{nullptr};
     // tryResolveMethodCall's cache of classInlinedBodyKeepsPrivateAccess, per method and class whose private
     // members it was checked against
     struct InlineAccessKey
@@ -9238,6 +9194,8 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             &compiler.variables,
             compiler.trustsTypeAnnotations()
         );
+
+    compiler.upvalueReads = FunctionUpvalueReads(root);
 
     for (AstExprFunction* expr : functions)
     {

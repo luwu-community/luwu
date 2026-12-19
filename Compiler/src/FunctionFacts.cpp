@@ -214,5 +214,154 @@ void findFenvUses(AstNode* root, bool& getfenvUsed, bool& setfenvUsed)
     setfenvUsed = uses.setfenvUsed;
 }
 
+// Collects the upvalue reads of each function's body
+struct UpvalueReadsFact
+{
+    static constexpr const char* kName = "UpvalueReadsFact";
+
+    using Handles = NodeKinds<AstExprLocal, AstExprFunction, AstStatClass, AstStatBlock>;
+    using Ignores = Concat<NodeKinds<AstExprGlobal, AstStatTypeFunction>, Without<FunctionAndGlobalIgnores, AstStatBlock, AstExprLocal>>;
+
+    struct Frame
+    {
+        AstExprFunction* function;
+        // Whether the walk is in the function's body, past its parameters' defaults
+        bool inBody;
+        // How many classes the walk is inside in this function: their field defaults compile into other functions
+        size_t classes;
+        // False for a function an earlier walk recorded already
+        bool records;
+    };
+
+    DenseHashMap<AstExprFunction*, std::vector<AstExprLocal*>>& reads;
+    std::vector<Frame> frames;
+
+    explicit UpvalueReadsFact(DenseHashMap<AstExprFunction*, std::vector<AstExprLocal*>>& reads)
+        : reads(reads)
+    {
+    }
+
+    void enter(AstExprFunction* node, WalkContext& context)
+    {
+        bool known = reads.contains(node);
+        frames.push_back({node, false, 0, !known});
+        reads[node];
+    }
+
+    void exit(AstExprFunction* node, WalkContext& context)
+    {
+        LUAU_ASSERT(!frames.empty() && frames.back().function == node);
+        frames.pop_back();
+    }
+
+    void enter(AstStatBlock* node, WalkContext& context)
+    {
+        if (!frames.empty() && frames.back().function->body == node)
+            frames.back().inBody = true;
+    }
+
+    void enter(AstStatClass* node, WalkContext& context)
+    {
+        if (!frames.empty())
+            frames.back().classes++;
+    }
+
+    void exit(AstStatClass* node, WalkContext& context)
+    {
+        if (!frames.empty())
+            frames.back().classes--;
+    }
+
+    void enter(AstExprLocal* node, WalkContext& context)
+    {
+        if (!node->upvalue || frames.empty())
+            return;
+
+        Frame& frame = frames.back();
+        if (frame.records && frame.inBody && frame.classes == 0)
+            reads[frame.function].push_back(node);
+    }
+
+    // Reads in an unknown node are still reads of the function around it
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
+};
+
+LUWU_REGISTER_FACT(UpvalueReadsFact);
+
+void FunctionUpvalueReads::gather(AstNode* root)
+{
+    UpvalueReadsFact fact{reads};
+    NodeIndex index;
+    FactsWalk<UpvalueReadsFact> walk{index, fact};
+    walk.run(root);
+}
+
+const std::vector<AstExprLocal*>& FunctionUpvalueReads::readsOf(AstExprFunction* func)
+{
+    if (func->body == root)
+        return none;
+
+    if (!gathered)
+    {
+        gather(root);
+        gathered = true;
+    }
+
+    if (const std::vector<AstExprLocal*>* known = reads.find(func))
+        return *known;
+
+    gather(func);
+    return reads[func];
+}
+
+// Collects the non-upvalue local reads and functions in an expression, without entering the functions
+struct DirectLocalUsesFact
+{
+    static constexpr const char* kName = "DirectLocalUsesFact";
+
+    using Handles = NodeKinds<AstExprLocal, AstExprFunction>;
+    using Ignores = Concat<NodeKinds<AstExprGlobal, AstStatClass, AstStatTypeFunction>, Without<FunctionAndGlobalIgnores, AstExprLocal>>;
+
+    std::vector<DirectLocalUse>& uses;
+    // How many functions the walk is inside
+    size_t functions = 0;
+
+    explicit DirectLocalUsesFact(std::vector<DirectLocalUse>& uses)
+        : uses(uses)
+    {
+    }
+
+    void enter(AstExprLocal* node, WalkContext& context)
+    {
+        if (functions == 0 && !node->upvalue)
+            uses.push_back({node, nullptr});
+    }
+
+    void enter(AstExprFunction* node, WalkContext& context)
+    {
+        if (functions == 0)
+            uses.push_back({nullptr, node});
+        functions++;
+    }
+
+    void exit(AstExprFunction* node, WalkContext& context)
+    {
+        functions--;
+    }
+
+    // An unknown node's local reads are still found below it
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
+};
+
+LUWU_REGISTER_FACT(DirectLocalUsesFact);
+
+void findDirectLocalUses(AstExpr* expr, std::vector<DirectLocalUse>& uses)
+{
+    DirectLocalUsesFact fact{uses};
+    NodeIndex index;
+    FactsWalk<DirectLocalUsesFact> walk{index, fact};
+    walk.run(expr);
+}
+
 } // namespace Compile
 } // namespace Luau

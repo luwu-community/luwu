@@ -166,6 +166,28 @@ struct DisjointKinds<NodeKinds<A...>, B> : std::bool_constant<(!ContainsKind<A, 
 {
 };
 
+// `List` without `Removed...`: `Without<SomeIgnores, AstExprLocal>` for a fact that handles locals and ignores the rest of
+// a shared list. Build ignore lists from explicit lists like that, never from every node kind, so a new kind still falls
+// back in every fact until someone classifies it.
+template<typename List, typename... Removed>
+struct WithoutKinds;
+
+template<typename... Removed>
+struct WithoutKinds<NodeKinds<>, Removed...>
+{
+    using Type = NodeKinds<>;
+};
+
+template<typename First, typename... Rest, typename... Removed>
+struct WithoutKinds<NodeKinds<First, Rest...>, Removed...>
+{
+    using Tail = typename WithoutKinds<NodeKinds<Rest...>, Removed...>::Type;
+    using Type = std::conditional_t<(std::is_same_v<First, Removed> || ...), Tail, Concat<NodeKinds<First>, Tail>>;
+};
+
+template<typename List, typename... Removed>
+using Without = typename WithoutKinds<List, Removed...>::Type;
+
 // The name of a node's class, for messages about the walk
 const char* nodeKindName(int classIndex);
 
