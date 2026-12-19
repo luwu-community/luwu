@@ -877,4 +877,25 @@ end
 
 assert(exitRestoresTag() == 5535)
 
+-- typeof(x) compared after x is reassigned tests the type x had when typeof ran
+local function typeofbeforewrite(x, y)
+  local t = typeof(x)
+  x = y
+  if t == "number" then
+    return "number"
+  end
+  return "other"
+end
+
+local function typeofbeforewriteresult(x, y)
+  local t = typeof(x)
+  x = y
+  return t == "number"
+end
+
+assert(typeofbeforewrite(1, "s") == "number")
+assert(typeofbeforewrite("s", 1) == "other")
+assert(typeofbeforewriteresult(1, "s") == true)
+assert(typeofbeforewriteresult("s", 1) == false)
+
 return('OK')
