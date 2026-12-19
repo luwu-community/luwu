@@ -12953,24 +12953,17 @@ struct Compiler
     }
 
     // Luwu collections: whether `body` reads or writes `local`
-    static bool mentionsLocal(AstStat* body, AstLocal* local)
+    bool mentionsLocal(AstStat* body, AstLocal* local)
     {
-        struct Visitor : AstVisitor
-        {
-            AstLocal* local = nullptr;
-            bool found = false;
-
-            bool visit(AstExprLocal* node) override
+        bool found = false;
+        moduleIndex.forEachIn<AstExprLocal>(
+            body,
+            [&](AstExprLocal* node)
             {
                 found = found || node->local == local;
-                return !found;
             }
-        };
-
-        Visitor visitor;
-        visitor.local = local;
-        body->visit(&visitor);
-        return visitor.found;
+        );
+        return found;
     }
 
     // Luwu collections: `for i, v in bundle.Pair(a, b)`, and `for i, v in { a, b }` with up to four plain items,
@@ -14147,46 +14140,101 @@ struct Compiler
     // `r.module`, `r.line` or `r.traceback`, used as `r:ok()`, `r:err()` or `r:expect()` (tryResultMethodCall), or tested
     // with `class.isinstance(r, Ok)` (tryResultVariantTest). Such a result needs no object: its registers hold all of it.
     // Any other use of the local (passing it, a method call, writing through it, a closure capturing it) needs the object.
-    struct TryResultLocalsVisitor : AstVisitor
+    // It replays the module index, and a read that doesn't escape is a subtree it skips.
+    struct TryResultLocals
     {
         Compiler& compiler;
         DenseHashSet<AstLocal*> candidates{nullptr};
         DenseHashSet<AstLocal*> escaped{nullptr};
 
-        explicit TryResultLocalsVisitor(Compiler& compiler)
+        explicit TryResultLocals(Compiler& compiler)
             : compiler(compiler)
         {
         }
 
-        bool visit(AstStatLocal* node) override
+        ReplayStep enter(const NodeIndex& index, uint32_t number, AstNode* parent)
         {
-            bool plain = node->vars.size == 1 && node->values.size == 1 && !node->vars.data[0]->annotation;
-            if (plain && node->values.data[0]->is<AstExprTry>())
-                candidates.insert(node->vars.data[0]);
-            return true;
+            AstNode* node = index.nodeAt(number);
+            if (parent && (skipsChild(parent, node) || skipsMatchSubject(parent, node)))
+                return ReplayStep::Skip;
+
+            if (AstExprMatchPattern* pattern = node->as<AstExprMatchPattern>())
+                return enterPattern(pattern);
+
+            if (AstStatLocal* local = node->as<AstStatLocal>())
+            {
+                bool plain = local->vars.size == 1 && local->values.size == 1 && !local->vars.data[0]->annotation;
+                if (plain && local->values.data[0]->is<AstExprTry>())
+                    candidates.insert(local->vars.data[0]);
+            }
+            else if (AstExprIndexName* read = node->as<AstExprIndexName>())
+            {
+                // the local itself isn't entered, so it doesn't count as escaping
+                AstExprLocal* local = read->expr->as<AstExprLocal>();
+                bool fieldRead = local && !local->upvalue && read->op == '.' && tryResultField(read->index) >= 0;
+                if (fieldRead)
+                    return ReplayStep::Skip;
+            }
+            // Luwu try expressions: an element of a positional pattern, at most the four a result has (compileTryResultPositional)
+            else if (AstExprIndexExpr* read = node->as<AstExprIndexExpr>())
+            {
+                // the local itself isn't entered, so it doesn't count as escaping
+                AstExprLocal* local = read->expr->as<AstExprLocal>();
+                AstExprConstantNumber* position = read->index->as<AstExprConstantNumber>();
+                bool element = read->positional && local && !local->upvalue && position && position->value <= kTryResultRegisters - 1;
+                if (element)
+                    return ReplayStep::Skip;
+            }
+            else if (AstExprCall* call = node->as<AstExprCall>())
+            {
+                // the class names a builtin, so it reads no local, and the tested local doesn't escape
+                AstExprLocal* local = nullptr;
+                if (compiler.tryResultVariantTest(call, local))
+                    return ReplayStep::Skip;
+            }
+            else if (AstExprLocal* local = node->as<AstExprLocal>())
+            {
+                escaped.insert(local->local);
+            }
+            else if (AstStatAssign* assign = node->as<AstStatAssign>())
+            {
+                for (AstExpr* var : assign->vars)
+                    escapeWrittenThrough(var);
+            }
+            else if (AstStatCompoundAssign* assign = node->as<AstStatCompoundAssign>())
+            {
+                escapeWrittenThrough(assign->var);
+            }
+            // `function r.value() end` writes through `r` like an assignment
+            else if (AstStatFunction* function = node->as<AstStatFunction>())
+            {
+                escapeWrittenThrough(function->name);
+            }
+            // Luwu ok operators: `r.value ?= v` writes through `r` like an assignment
+            else if (AstStatOkAssign* assign = node->as<AstStatOkAssign>())
+            {
+                escapeWrittenThrough(assign->var);
+            }
+
+            return ReplayStep::Descend;
         }
 
-        bool visit(AstExprIndexName* node) override
-        {
-            AstExprLocal* local = node->expr->as<AstExprLocal>();
-            bool fieldRead = local && !local->upvalue && node->op == '.' && tryResultField(node->index) >= 0;
+        void exit(const NodeIndex&, uint32_t, AstNode*) {}
 
-            // the local itself isn't visited, so it doesn't count as escaping
-            return !fieldRead;
-        }
-
-        // the bindings a pattern makes read the result by position
-        bool visitsPatternClauses() const override
+        // A method call on a result reads its arguments but not the local it's called on
+        bool skipsChild(AstNode* parent, AstNode* node)
         {
-            return true;
+            AstExprCall* call = parent->as<AstExprCall>();
+            AstExprLocal* local = nullptr;
+            return call && node == call->func && tryResultMethodCall(call, local);
         }
 
         // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `r is Ok(value)` reads its flag, so the result
         // doesn't escape when every alternative is `Ok` or `Err`. Any other pattern needs the result's object, and a
-        // `case` arm's subject isn't read anywhere the visitor goes, so it's marked here.
-        bool visit(AstExprMatchPattern* node) override
+        // `case` arm's subject isn't read anywhere the replay goes, so it's marked here.
+        ReplayStep enterPattern(AstExprMatchPattern* pattern)
         {
-            for (const AstPatternAlternative& alternative : node->alternatives)
+            for (const AstPatternAlternative& alternative : pattern->alternatives)
             {
                 bool variant = alternative.kind == AstPatternAlternative::Class && compiler.builtinResultVariant(alternative.operand);
                 // a pattern nested in the variant's fields (`Ok(_ is string)`) reads the field from the result's object
@@ -14194,98 +14242,32 @@ struct Compiler
                 if (variant && !nested)
                     continue;
 
-                if (node->subject)
-                    escaped.insert(node->subject);
-                return true;
+                if (pattern->subject)
+                    escaped.insert(pattern->subject);
+                return ReplayStep::Descend;
             }
 
-            AstExprLocal* local = node->value ? node->value->as<AstExprLocal>() : nullptr;
-            return !(local && !local->upvalue);
-        }
-
-        bool visit(AstExprMatch* node) override
-        {
-            visitMatch(node->subject, node->arms);
-            return false;
-        }
-
-        bool visit(AstStatMatch* node) override
-        {
-            visitMatch(node->subject, node->arms);
-            return false;
+            AstExprLocal* local = pattern->value ? pattern->value->as<AstExprLocal>() : nullptr;
+            return local && !local->upvalue ? ReplayStep::Skip : ReplayStep::Descend;
         }
 
         // Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): `match r` with no declaration tests `r` itself in
         // every arm, so only the arms' patterns and bindings decide whether it escapes
-        void visitMatch(const AstMatchSubject& subject, const AstArray<AstMatchArm>& arms)
+        static bool skipsMatchSubject(AstNode* parent, AstNode* node)
         {
-            AstExprLocal* local = subject.declaration ? nullptr : subject.value->as<AstExprLocal>();
-            if (subject.declaration)
-                subject.declaration->visit(this);
-            else if (!local || local->upvalue)
-                subject.value->visit(this);
+            const AstMatchSubject* subject = nullptr;
+            if (AstExprMatch* match = parent->as<AstExprMatch>())
+                subject = &match->subject;
+            else if (AstStatMatch* match = parent->as<AstStatMatch>())
+                subject = &match->subject;
 
-            for (const AstMatchArm& arm : arms)
-            {
-                arm.visitCondition(this);
-                if (arm.value)
-                    arm.value->visit(this);
-                if (arm.body)
-                    arm.body->visit(this);
-            }
-        }
-
-        bool visit(AstExprCall* node) override
-        {
-            // the class names a builtin, so it reads no local, and the tested local doesn't escape
-            AstExprLocal* local = nullptr;
-            if (compiler.tryResultVariantTest(node, local))
+            if (!subject || subject->declaration || node != subject->value)
                 return false;
 
-            if (!tryResultMethodCall(node, local))
-                return true;
-
-            // the local itself isn't visited, so it doesn't count as escaping
-            for (AstExpr* arg : node->args)
-                arg->visit(this);
-            return false;
+            AstExprLocal* local = subject->value->as<AstExprLocal>();
+            return local && !local->upvalue;
         }
 
-        bool visit(AstExprLocal* node) override
-        {
-            escaped.insert(node->local);
-            return false;
-        }
-
-        // Luwu try expressions: an element of a positional pattern, at most the four a result has (compileTryResultPositional)
-        bool visit(AstExprIndexExpr* node) override
-        {
-            AstExprLocal* local = node->expr->as<AstExprLocal>();
-            AstExprConstantNumber* position = node->index->as<AstExprConstantNumber>();
-            bool element = node->positional && local && !local->upvalue && position && position->value <= kTryResultRegisters - 1;
-
-            // the local itself isn't visited, so it doesn't count as escaping
-            return !element;
-        }
-
-        bool visit(AstStatAssign* node) override
-        {
-            for (AstExpr* var : node->vars)
-                escapeWrittenThrough(var);
-            return true;
-        }
-
-        bool visit(AstStatCompoundAssign* node) override
-        {
-            escapeWrittenThrough(node->var);
-            return true;
-        }
-
-        bool visit(AstStatOkAssign* node) override
-        {
-            escapeWrittenThrough(node->var);
-            return true;
-        }
 
         void escapeWrittenThrough(AstExpr* var)
         {
@@ -14300,13 +14282,6 @@ struct Compiler
                 if (AstExprLocal* local = index->expr->as<AstExprLocal>())
                     escaped.insert(local->local);
             }
-        }
-
-        // `function r.value() end` writes through `r` like an assignment
-        bool visit(AstStatFunction* node) override
-        {
-            escapeWrittenThrough(node->name);
-            return true;
         }
     };
 
@@ -15378,7 +15353,7 @@ struct Compiler
     bool getfenvUsed = false;
     bool setfenvUsed = false;
 
-    // Luwu try expressions: locals whose `try` result is kept in registers (TryResultLocalsVisitor)
+    // Luwu try expressions: locals whose `try` result is kept in registers (TryResultLocals)
     DenseHashSet<AstLocal*> tryResultLocals{nullptr};
 
     std::vector<AstLocal*> localStack;
@@ -15786,13 +15761,13 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         // Luwu try expressions: needs `variables` and `builtins`
         if (FFlag::DebugLuwuTryExpressions)
         {
-            Compiler::TryResultLocalsVisitor visitor(compiler);
-            root->visit(&visitor);
-            for (AstLocal* local : visitor.candidates)
+            Compiler::TryResultLocals finder(compiler);
+            compiler.moduleIndex.replay(root, finder);
+            for (AstLocal* local : finder.candidates)
             {
                 const Variable* variable = compiler.variables.find(local);
                 bool written = variable && variable->written;
-                if (!written && !local->isExported && !visitor.escaped.contains(local))
+                if (!written && !local->isExported && !finder.escaped.contains(local))
                     compiler.tryResultLocals.insert(local);
             }
         }

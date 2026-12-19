@@ -3806,6 +3806,40 @@ return f, g, h
     CHECK_EQ(warnings[2].text, "Bind this position in the pattern as 'name': 'case c is Cat(name, age)'");
 }
 
+// Luwu Pattern Matching (rfcs/control-flow/pattern-matching.md): a name an `is` pattern binds twice shadows its first
+// binding
+TEST_CASE_FIXTURE(Fixture, "a_name_bound_twice_in_an_is_pattern_shadows")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuIfLocal, true},
+        {FFlag::LuwuDestructuring, true},
+        {FFlag::DebugLuwuMatchExpressions, true},
+    };
+
+    LintResult result = lint(R"(
+class P(public a: number, public b: number) end
+local function f(x: P)
+    if x is P(a, a) then
+        print(a)
+    end
+    if x is P {a, b as a} then
+        print(a)
+    end
+    return match x
+        case is P(c, c) then c
+        else 0
+end
+return f
+)");
+
+    std::vector<LintWarning> shadows = warningsWithCode(result, LintWarning::Code_LocalShadow);
+    REQUIRE_EQ(shadows.size(), 3);
+    CHECK_EQ(shadows[0].text, "Variable 'a' shadows previous declaration at line 4");
+    CHECK_EQ(shadows[1].text, "Variable 'a' shadows previous declaration at line 7");
+    CHECK_EQ(shadows[2].text, "Variable 'c' shadows previous declaration at line 11");
+}
+
 // Luwu Traits (rfcs/classes/traits.md): a pattern a keyword spells reads better as the keyword, and the default as nothing
 TEST_CASE_FIXTURE(Fixture, "PlacementKeyword")
 {
@@ -5152,6 +5186,36 @@ f({})
     REQUIRE_EQ(result.warnings.size(), 1);
     CHECK_EQ(result.warnings[0].code, LintWarning::Code_LocalUnused);
     CHECK_EQ(result.warnings[0].text, "Variable 'unused' is never used; prefix with '_' to silence");
+}
+
+// Luwu Destructuring (rfcs/destructuring.md): a name a pattern binds twice shadows its first binding
+TEST_CASE_FIXTURE(Fixture, "a_name_bound_twice_in_a_pattern_shadows")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    LintResult result = lint(R"(
+local function f(t, list)
+    local .{a, a} = t
+    local .(b, b) = t
+    for _, .{c, c} in list do
+        print(c)
+    end
+    return a, b
+end
+f({}, {})
+)");
+
+    std::vector<LintWarning> shadows;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code == LintWarning::Code_LocalShadow)
+            shadows.push_back(warning);
+    }
+
+    REQUIRE_EQ(shadows.size(), 3);
+    CHECK_EQ(shadows[0].text, "Variable 'a' shadows previous declaration at line 3");
+    CHECK_EQ(shadows[1].text, "Variable 'b' shadows previous declaration at line 4");
+    CHECK_EQ(shadows[2].text, "Variable 'c' shadows previous declaration at line 5");
 }
 
 // A local holding a class read from a module also binds the class's type, so a type naming it uses it

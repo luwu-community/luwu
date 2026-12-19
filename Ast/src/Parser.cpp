@@ -1488,8 +1488,9 @@ AstStat* Parser::parseStat()
     if (FFlag::LuwuDoExpr && !expr->is<AstExprError>() && lexer.current().type == '~')
         return parseOrLeaveStatement(expr, errorsBeforeExpr);
 
+    // Luwu Push and Pop Operators (rfcs/push-pop-operators.md): `t() <+ x` pushes to a call, which parsePush reports.
     // Luwu ok operators: `f() ? v` is one statement, handled with `x ? v` below
-    if (expr->is<AstExprCall>() && !okCoalesceFollows())
+    if (expr->is<AstExprCall>() && lexer.current().type != Lexeme::Push && !okCoalesceFollows())
     {
         reportStatementAttributes(commentAttributes);
         return allocator.alloc<AstStatExpr>(expr->location, expr);
