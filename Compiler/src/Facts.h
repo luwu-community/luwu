@@ -123,6 +123,52 @@ using TypeNodeKinds = NodeKinds<
     AstTypePackVariadic,
     AstTypePackGeneric>;
 
+// Every node kind but types, functions, classes, type functions and globals: the kinds most facts ignore or take a few
+// handled kinds out of with `Without`. A new node kind doesn't go in this list without checking every fact that uses it.
+using OrdinaryNodeKinds = NodeKinds<
+    AstAttr,
+    AstGenericType,
+    AstGenericTypePack,
+    AstExprGroup,
+    AstExprConstantNil,
+    AstExprConstantBool,
+    AstExprConstantNumber,
+    AstExprConstantInteger,
+    AstExprConstantString,
+    AstExprLocal,
+    AstExprVarargs,
+    AstExprCall,
+    AstExprIndexName,
+    AstExprIndexExpr,
+    AstExprTable,
+    AstExprUnary,
+    AstExprBinary,
+    AstExprTypeAssertion,
+    AstExprIfElse,
+    AstExprInterpString,
+    AstExprInstantiate,
+    AstExprError,
+    AstStatBlock,
+    AstStatIf,
+    AstStatWhile,
+    AstStatRepeat,
+    AstStatBreak,
+    AstStatContinue,
+    AstStatReturn,
+    AstStatExpr,
+    AstStatLocal,
+    AstStatFor,
+    AstStatForIn,
+    AstStatAssign,
+    AstStatCompoundAssign,
+    AstStatFunction,
+    AstStatLocalFunction,
+    AstStatTypeAlias,
+    AstStatDeclareGlobal,
+    AstStatDeclareFunction,
+    AstStatDeclareExternType,
+    AstStatError>;
+
 // Joins node kind lists: `Concat<A, B>` lists the kinds of both
 template<typename... Lists>
 struct ConcatKinds;
@@ -512,8 +558,11 @@ const std::vector<RegisteredFact>& registeredFacts();
 bool registerFact(const RegisteredFact& fact);
 
 // Put this after a fact's definition, at namespace scope
-#define LUWU_REGISTER_FACT(Fact) \
-    static const bool registered##Fact = ::Luau::Compile::registerFact({Fact::kName, &::Luau::Compile::classifiesEveryNodeKind<Fact>})
+#define LUWU_REGISTER_FACT(Fact) LUWU_REGISTER_FACT_AS(Fact, Fact)
+
+// For a fact nested in a class: `LUWU_REGISTER_FACT_AS(CallSites, Compiler::CallSites)`
+#define LUWU_REGISTER_FACT_AS(Id, Fact) \
+    static const bool registered##Id = ::Luau::Compile::registerFact({Fact::kName, &::Luau::Compile::classifiesEveryNodeKind<Fact>})
 
 // Walks a tree once and calls every fact's handlers. Children come from each node's `visit`, so the walk reaches exactly
 // what `AstVisitor` reaches (types included), and it's iterative, so no tree is too deep for it.

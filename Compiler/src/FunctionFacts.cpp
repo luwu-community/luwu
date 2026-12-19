@@ -12,51 +12,6 @@ namespace Luau
 namespace Compile
 {
 
-// Every node kind but functions, classes, type functions and globals
-using FunctionAndGlobalIgnores = NodeKinds<
-    AstAttr,
-    AstGenericType,
-    AstGenericTypePack,
-    AstExprGroup,
-    AstExprConstantNil,
-    AstExprConstantBool,
-    AstExprConstantNumber,
-    AstExprConstantInteger,
-    AstExprConstantString,
-    AstExprLocal,
-    AstExprVarargs,
-    AstExprCall,
-    AstExprIndexName,
-    AstExprIndexExpr,
-    AstExprTable,
-    AstExprUnary,
-    AstExprBinary,
-    AstExprTypeAssertion,
-    AstExprIfElse,
-    AstExprInterpString,
-    AstExprInstantiate,
-    AstExprError,
-    AstStatBlock,
-    AstStatIf,
-    AstStatWhile,
-    AstStatRepeat,
-    AstStatBreak,
-    AstStatContinue,
-    AstStatReturn,
-    AstStatExpr,
-    AstStatLocal,
-    AstStatFor,
-    AstStatForIn,
-    AstStatAssign,
-    AstStatCompoundAssign,
-    AstStatFunction,
-    AstStatLocalFunction,
-    AstStatTypeAlias,
-    AstStatDeclareGlobal,
-    AstStatDeclareFunction,
-    AstStatDeclareExternType,
-    AstStatError>;
-
 // The order functions are compiled in: a function is added when the walk leaves it, after every function inside it.
 // Type function bodies aren't compiled, so nothing in them is added.
 struct FunctionOrder
@@ -64,7 +19,7 @@ struct FunctionOrder
     static constexpr const char* kName = "FunctionOrder";
 
     using Handles = NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction>;
-    using Ignores = Concat<NodeKinds<AstExprGlobal>, FunctionAndGlobalIgnores>;
+    using Ignores = Concat<NodeKinds<AstExprGlobal>, OrdinaryNodeKinds>;
 
     // Luwu Classes (rfcs/classes): an explicit `__init` compiles every field default into its prologue
     // (classInitFieldDefaults), so a function expression in a default is used by `__init` and has to be added before
@@ -184,7 +139,7 @@ struct FenvUses
     static constexpr const char* kName = "FenvUses";
 
     using Handles = NodeKinds<AstExprGlobal>;
-    using Ignores = Concat<NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction>, FunctionAndGlobalIgnores>;
+    using Ignores = Concat<NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction>, OrdinaryNodeKinds>;
 
     bool getfenvUsed = false;
     bool setfenvUsed = false;
@@ -214,38 +169,57 @@ void findFenvUses(AstNode* root, bool& getfenvUsed, bool& setfenvUsed)
     setfenvUsed = uses.setfenvUsed;
 }
 
-// Collects the upvalue reads of each function's body
-struct UpvalueReadsFact
+// Collects what each function's body has, for FunctionContents
+struct FunctionContentsFact
 {
-    static constexpr const char* kName = "UpvalueReadsFact";
+    static constexpr const char* kName = "FunctionContentsFact";
 
-    using Handles = NodeKinds<AstExprLocal, AstExprFunction, AstStatClass, AstStatBlock>;
-    using Ignores = Concat<NodeKinds<AstExprGlobal, AstStatTypeFunction>, Without<FunctionAndGlobalIgnores, AstStatBlock, AstExprLocal>>;
+    using Handles = NodeKinds<AstExprLocal, AstExprFunction, AstStatClass, AstStatBlock, AstStatReturn>;
+    using Ignores = Concat<NodeKinds<AstExprGlobal, AstStatTypeFunction>, Without<OrdinaryNodeKinds, AstStatBlock, AstExprLocal, AstStatReturn>>;
+
+    using Contents = FunctionContents::Contents;
 
     struct Frame
     {
         AstExprFunction* function;
+        // False for a function an earlier walk recorded
+        bool records;
         // Whether the walk is in the function's body, past its parameters' defaults
         bool inBody;
         // How many classes the walk is inside in this function: their field defaults compile into other functions
         size_t classes;
-        // False for a function an earlier walk recorded already
-        bool records;
     };
 
-    DenseHashMap<AstExprFunction*, std::vector<AstExprLocal*>>& reads;
+    DenseHashMap<AstExprFunction*, Contents>& functions;
+    // Where the contents of code outside every function go, or null when the walk starts inside a function
+    Contents* outside;
+    // How many classes the walk is inside outside every function
+    size_t outsideClasses = 0;
     std::vector<Frame> frames;
 
-    explicit UpvalueReadsFact(DenseHashMap<AstExprFunction*, std::vector<AstExprLocal*>>& reads)
-        : reads(reads)
+    FunctionContentsFact(DenseHashMap<AstExprFunction*, Contents>& functions, Contents* outside)
+        : functions(functions)
+        , outside(outside)
     {
+    }
+
+    // The contents of the function the walk is in; null for a function an earlier walk recorded
+    Contents* current()
+    {
+        if (frames.empty())
+            return outsideClasses == 0 ? outside : nullptr;
+
+        // Looked up each time: inserting a function can move the map's entries
+        Frame& frame = frames.back();
+        bool recording = frame.records && frame.inBody && frame.classes == 0;
+        return recording ? &functions[frame.function] : nullptr;
     }
 
     void enter(AstExprFunction* node, WalkContext& context)
     {
-        bool known = reads.contains(node);
-        frames.push_back({node, false, 0, !known});
-        reads[node];
+        bool known = functions.contains(node);
+        functions[node];
+        frames.push_back({node, !known, false, 0});
     }
 
     void exit(AstExprFunction* node, WalkContext& context)
@@ -262,56 +236,95 @@ struct UpvalueReadsFact
 
     void enter(AstStatClass* node, WalkContext& context)
     {
-        if (!frames.empty())
+        if (frames.empty())
+            outsideClasses++;
+        else
             frames.back().classes++;
     }
 
     void exit(AstStatClass* node, WalkContext& context)
     {
-        if (!frames.empty())
+        if (frames.empty())
+            outsideClasses--;
+        else
             frames.back().classes--;
     }
 
     void enter(AstExprLocal* node, WalkContext& context)
     {
-        if (!node->upvalue || frames.empty())
+        if (!node->upvalue)
             return;
 
-        Frame& frame = frames.back();
-        if (frame.records && frame.inBody && frame.classes == 0)
-            reads[frame.function].push_back(node);
+        if (Contents* contents = current())
+            contents->upvalueReads.push_back(node);
     }
 
-    // Reads in an unknown node are still reads of the function around it
+    void enter(AstStatReturn* node, WalkContext& context)
+    {
+        if (!returnsFromFunction(context))
+            return;
+
+        if (Contents* contents = current())
+            contents->returns.push_back(node);
+    }
+
+    // Whether only statements separate the return from the function around it. A return in an expression that holds
+    // statements doesn't return from the function.
+    static bool returnsFromFunction(WalkContext& context)
+    {
+        const std::vector<WalkedNode>& nodes = context.index.nodes();
+        for (uint32_t number = nodes[context.number()].parent; number != kNoNode; number = nodes[number].parent)
+        {
+            AstNode* ancestor = nodes[number].node;
+            if (ancestor->is<AstExprFunction>())
+                return true;
+            if (ancestor->asExpr())
+                return false;
+        }
+        return true;
+    }
+
+    // An unknown node's contents are still found below it. A return under an unknown expression doesn't count, since
+    // returnsFromFunction stops at any expression.
     void fallback(AstNode* node, WalkContext& context, bool entering) {}
 };
 
-LUWU_REGISTER_FACT(UpvalueReadsFact);
+LUWU_REGISTER_FACT(FunctionContentsFact);
 
-void FunctionUpvalueReads::gather(AstNode* root)
+void FunctionContents::gather(AstNode* node)
 {
-    UpvalueReadsFact fact{reads};
+    FunctionContentsFact fact{functions, node == root ? &main : nullptr};
     NodeIndex index;
-    FactsWalk<UpvalueReadsFact> walk{index, fact};
-    walk.run(root);
+    FactsWalk<FunctionContentsFact> walk{index, fact};
+    walk.run(node);
 }
 
-const std::vector<AstExprLocal*>& FunctionUpvalueReads::readsOf(AstExprFunction* func)
+const FunctionContents::Contents& FunctionContents::contentsOf(AstExprFunction* func)
 {
-    if (func->body == root)
-        return none;
-
     if (!gathered)
     {
         gather(root);
         gathered = true;
     }
 
-    if (const std::vector<AstExprLocal*>* known = reads.find(func))
+    if (func->body == root)
+        return main;
+
+    if (const Contents* known = functions.find(func))
         return *known;
 
     gather(func);
-    return reads[func];
+    return functions[func];
+}
+
+const std::vector<AstExprLocal*>& FunctionContents::upvalueReadsOf(AstExprFunction* func)
+{
+    return contentsOf(func).upvalueReads;
+}
+
+const std::vector<AstStatReturn*>& FunctionContents::returnsOf(AstExprFunction* func)
+{
+    return contentsOf(func).returns;
 }
 
 // Collects the non-upvalue local reads and functions in an expression, without entering the functions
@@ -320,7 +333,7 @@ struct DirectLocalUsesFact
     static constexpr const char* kName = "DirectLocalUsesFact";
 
     using Handles = NodeKinds<AstExprLocal, AstExprFunction>;
-    using Ignores = Concat<NodeKinds<AstExprGlobal, AstStatClass, AstStatTypeFunction>, Without<FunctionAndGlobalIgnores, AstExprLocal>>;
+    using Ignores = Concat<NodeKinds<AstExprGlobal, AstStatClass, AstStatTypeFunction>, Without<OrdinaryNodeKinds, AstExprLocal>>;
 
     std::vector<DirectLocalUse>& uses;
     // How many functions the walk is inside

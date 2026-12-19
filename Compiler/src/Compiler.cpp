@@ -13,6 +13,7 @@
 #include "ClassFacts.h"
 #include "ConstantFolding.h"
 #include "CostModel.h"
+#include "Facts.h"
 #include "FunctionFacts.h"
 #include "TableShape.h"
 #include "Types.h"
@@ -761,11 +762,13 @@ struct Compiler
             // track functions that only ever return a single value so that we can convert multret calls to fixedret calls
             if (alwaysTerminates(func->body))
             {
-                ReturnVisitor returnVisitor(this, func);
-                stat->visit(&returnVisitor);
-                f.returnsOne = returnVisitor.returnsOne;
-                f.returnKind = returnVisitor.returnKind;
-                f.returnLocal = returnVisitor.returnLocal;
+                ReturnAnalysis returns(this, func);
+                for (AstStatReturn* ret : functionContents.returnsOf(func))
+                    returns.add(ret);
+
+                f.returnsOne = returns.returnsOne;
+                f.returnKind = returns.returnKind;
+                f.returnLocal = returns.returnLocal;
 
                 if (f.returnLocal)
                 {
@@ -1483,16 +1486,21 @@ struct Compiler
     }
 
     // Luwu: counts the direct calls to each function (see isOnlyCallSite), after the passes getFunctionExpr reads
-    struct CallSiteVisitor : AstVisitor
+    struct CallSites
     {
+        static constexpr const char* kName = "CallSites";
+
+        using Handles = NodeKinds<AstExprCall, AstExprLocal>;
+        using Ignores = Concat<NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction, AstExprGlobal>, Without<OrdinaryNodeKinds, AstExprCall, AstExprLocal>>;
+
         Compiler* self;
 
-        explicit CallSiteVisitor(Compiler* self)
+        explicit CallSites(Compiler* self)
             : self(self)
         {
         }
 
-        bool visit(AstExprCall* node) override
+        void enter(AstExprCall* node, WalkContext& context)
         {
             // a method call counts for every method of its name (encouragedCallSites)
             if (AstExprIndexName* method = node->self ? node->func->as<AstExprIndexName>() : nullptr)
@@ -1507,21 +1515,22 @@ struct Compiler
                 func = self->findStaticFunction(cls, member->index);
 
             if (!func)
-                return true;
+                return;
 
             self->directCallSites[func]++;
 
             // a callee reached any other way (a constant table's field, a cast) may be used elsewhere
             AstExprLocal* callee = node->func->as<AstExprLocal>();
             self->onlyCallSiteCallees[func] = callee ? callee->local : nullptr;
-            return true;
         }
 
-        bool visit(AstExprLocal* node) override
+        void enter(AstExprLocal* node, WalkContext& context)
         {
             self->localReads[node->local]++;
-            return true;
         }
+
+        // Calls and reads in an unknown node are still found below it
+        void fallback(AstNode* node, WalkContext& context, bool entering) {}
     };
 
     // Luwu pretty bytecode dumps: the instructions of an inlined call, its arguments included, sit under the call
@@ -7979,7 +7988,7 @@ struct Compiler
 
     void gatherConstUpvals(AstExprFunction* func)
     {
-        for (AstExprLocal* read : upvalueReads.readsOf(func))
+        for (AstExprLocal* read : functionContents.upvalueReadsOf(func))
         {
             if (isConstant(read))
                 getUpval(read->local);
@@ -8655,7 +8664,8 @@ struct Compiler
         Unknown // Function has multiple conflicting return kinds or return targets (for Parameter/Local)
     };
 
-    struct ReturnVisitor : AstVisitor
+    // What a function's returns return, from FunctionContents::returnsOf
+    struct ReturnAnalysis
     {
         Compiler* self = nullptr;
         AstExprFunction* func = nullptr;
@@ -8664,15 +8674,10 @@ struct Compiler
         ReturnKind returnKind = ReturnKind::None;
         AstLocal* returnLocal = nullptr; // For Parameter/Local ReturnKind
 
-        ReturnVisitor(Compiler* self, AstExprFunction* func)
+        ReturnAnalysis(Compiler* self, AstExprFunction* func)
             : self(self)
             , func(func)
         {
-        }
-
-        bool visit(AstExpr* expr) override
-        {
-            return false;
         }
 
         // Luwu: ported from upstream 0.736's LuauCompileMoveElision (see compileExprAutoTemp)
@@ -8690,14 +8695,14 @@ struct Compiler
             }
         }
 
-        bool visit(AstStatReturn* stat) override
+        void add(AstStatReturn* stat)
         {
             if (stat->list.size != 1 || self->isExprMultRet(stat->list.data[0]))
             {
                 returnsOne = false;
                 returnKind = ReturnKind::Unknown;
                 returnLocal = nullptr;
-                return false;
+                return;
             }
 
             AstExprLocal* exprLocal = unwrapExprOfType<AstExprLocal>(stat->list.data[0]);
@@ -8705,7 +8710,7 @@ struct Compiler
             if (!exprLocal || exprLocal->upvalue)
             {
                 merge(ReturnKind::Expression, nullptr);
-                return false;
+                return;
             }
 
             ReturnKind kind = ReturnKind::Local;
@@ -8720,7 +8725,6 @@ struct Compiler
             }
 
             merge(kind, exprLocal->local);
-            return false;
         }
     };
 
@@ -8880,8 +8884,8 @@ struct Compiler
     // class (methods, statics, synthesized `__init`/`__defaults`, and anything nested in them; innermost class wins).
     DenseHashMap<AstExprFunction*, AstStatClass*> classLexicalOwner{nullptr};
 
-    // The upvalues each function reads, for gatherConstUpvals; compileOrThrow points it at the module
-    FunctionUpvalueReads upvalueReads{nullptr};
+    // What each function's body has, for gatherConstUpvals and the return analysis; compileOrThrow points it at the module
+    FunctionContents functionContents{nullptr};
     // tryResolveMethodCall's cache of classInlinedBodyKeepsPrivateAccess, per method and class whose private
     // members it was checked against
     struct InlineAccessKey
@@ -9017,6 +9021,8 @@ static void setCompileOptionsForNativeCompilation(CompileOptions& options)
     options.optimizationLevel = 2; // note: this might be removed in the future in favor of --!optimize
     options.typeInfoLevel = 1;
 }
+
+LUWU_REGISTER_FACT_AS(CallSites, Compiler::CallSites);
 
 void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, AstNameTable& names, const CompileOptions& inputOptions)
 {
@@ -9160,8 +9166,10 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     // Luwu: counts each function's direct calls for inlining (Compiler::isOnlyCallSite)
     if (options.optimizationLevel >= 2)
     {
-        Compiler::CallSiteVisitor callSiteVisitor(&compiler);
-        root->visit(&callSiteVisitor);
+        Compiler::CallSites callSites(&compiler);
+        NodeIndex index;
+        FactsWalk<Compiler::CallSites> walk{index, callSites};
+        walk.run(root);
     }
 
     if (const char* const* ptr = options.userdataTypes)
@@ -9195,7 +9203,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             compiler.trustsTypeAnnotations()
         );
 
-    compiler.upvalueReads = FunctionUpvalueReads(root);
+    compiler.functionContents = FunctionContents(root);
 
     for (AstExprFunction* expr : functions)
     {

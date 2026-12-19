@@ -19,28 +19,42 @@ void gatherFunctions(AstNode* root, std::vector<AstExprFunction*>& functions, bo
 // Whether the code reads the globals `getfenv` and `setfenv`, which disable some optimizations
 void findFenvUses(AstNode* root, bool& getfenvUsed, bool& setfenvUsed);
 
-// Each function's reads of upvalues in its body, in walk order. Reads in a nested function belong to that function, and
-// reads in a class's field defaults belong to the functions the defaults compile into.
-class FunctionUpvalueReads
+// What each function's body has: its reads of upvalues and its return statements, in walk order. What a nested
+// function has belongs to that function, and reads in a class's field defaults belong to the functions the defaults
+// compile into.
+class FunctionContents
 {
 public:
-    // The module's statements. The walk happens the first time a function's reads are asked for.
-    explicit FunctionUpvalueReads(AstStatBlock* root)
+    // The module's statements. The walk happens the first time a function's contents are asked for.
+    explicit FunctionContents(AstStatBlock* root)
         : root(root)
     {
     }
 
-    // The function's reads. A function the module doesn't have, like one the compiler synthesized, is walked on its
-    // own. The main function, whose body is the module, reads no upvalues.
-    const std::vector<AstExprLocal*>& readsOf(AstExprFunction* func);
+    // The lists below stay valid only until the next call: asking about a function the module doesn't have adds it.
+
+    // The function's reads of upvalues.
+    const std::vector<AstExprLocal*>& upvalueReadsOf(AstExprFunction* func);
+
+    // The function's return statements that only statements separate from its body, the ones that return from it
+    const std::vector<AstStatReturn*>& returnsOf(AstExprFunction* func);
+
+    struct Contents
+    {
+        std::vector<AstExprLocal*> upvalueReads;
+        std::vector<AstStatReturn*> returns;
+    };
 
 private:
+    // A function the module doesn't have, like one the compiler synthesized, is walked on its own
+    const Contents& contentsOf(AstExprFunction* func);
     void gather(AstNode* node);
 
     AstStatBlock* root;
     bool gathered = false;
-    DenseHashMap<AstExprFunction*, std::vector<AstExprLocal*>> reads{nullptr};
-    std::vector<AstExprLocal*> none;
+    DenseHashMap<AstExprFunction*, Contents> functions{nullptr};
+    // The main function's, from the module walk
+    Contents main;
 };
 
 // A local read in an expression or a function the expression creates, without looking inside the function
