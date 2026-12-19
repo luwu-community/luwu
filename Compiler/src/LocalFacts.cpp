@@ -74,5 +74,77 @@ bool LocalWrites::writesIn(const NodeIndex& index, AstNode* node, AstLocal* loca
     return it != positions->end() && *it < exit;
 }
 
+// Records the walk number of every member write target
+struct MemberWritesFact
+{
+    static constexpr const char* kName = "MemberWritesFact";
+
+    using Handles = NodeKinds<AstExprIndexName, AstExprIndexExpr>;
+    using Ignores = Concat<NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction, AstExprGlobal>, Without<OrdinaryNodeKinds, AstExprIndexName, AstExprIndexExpr>>;
+
+    std::vector<MemberWrites::Write>& writes;
+
+    explicit MemberWritesFact(std::vector<MemberWrites::Write>& writes)
+        : writes(writes)
+    {
+    }
+
+    void enter(AstExprIndexName* node, WalkContext& context)
+    {
+        if (context.isWriteTarget())
+            writes.push_back({context.number(), node});
+    }
+
+    void enter(AstExprIndexExpr* node, WalkContext& context)
+    {
+        if (context.isWriteTarget())
+            writes.push_back({context.number(), node});
+    }
+
+    // Only index expressions write members, and every index expression is classified
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
+};
+
+LUWU_REGISTER_FACT(MemberWritesFact);
+
+std::unique_ptr<ErasedFact> MemberWrites::moduleFact()
+{
+    return std::make_unique<ErasedFactOf<MemberWritesFact>>(writes);
+}
+
+std::vector<AstExpr*> MemberWrites::writesIn(const NodeIndex& index, AstNode* node) const
+{
+    std::vector<AstExpr*> targets;
+
+    uint32_t number = index.numberOf(node);
+    if (number == kNoNode)
+    {
+        std::vector<Write> subtreeWrites;
+        MemberWritesFact fact{subtreeWrites};
+        NodeIndex subtreeIndex;
+        FactsWalk<MemberWritesFact> walk{subtreeIndex, fact};
+        walk.run(node);
+
+        for (const Write& write : subtreeWrites)
+            targets.push_back(write.target);
+        return targets;
+    }
+
+    uint32_t exit = index.nodes()[number].exit;
+    auto first = std::lower_bound(
+        writes.begin(),
+        writes.end(),
+        number,
+        [](const Write& write, uint32_t value)
+        {
+            return write.number < value;
+        }
+    );
+
+    for (auto it = first; it != writes.end() && it->number < exit; ++it)
+        targets.push_back(it->target);
+    return targets;
+}
+
 } // namespace Compile
 } // namespace Luau

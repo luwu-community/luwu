@@ -32,5 +32,28 @@ private:
     DenseHashMap<AstLocal*, std::vector<uint32_t>> writes{nullptr};
 };
 
+// The member writes in the module, in walk order: targets like `t.x` and `t[k]` of `a, b = ...` and `x += v`, and names
+// like `t.f` of `function t.f() end`
+class MemberWrites
+{
+public:
+    // The fact that records the module's member writes, for a walk of the module that other facts share
+    std::unique_ptr<ErasedFact> moduleFact();
+
+    // The member write targets in `node` or its subtree. `index` is the module's numbering; a node it doesn't have, like
+    // one the compiler synthesized, is walked on its own.
+    std::vector<AstExpr*> writesIn(const NodeIndex& index, AstNode* node) const;
+
+private:
+    struct Write
+    {
+        uint32_t number;
+        AstExpr* target;
+    };
+
+    friend struct MemberWritesFact;
+    std::vector<Write> writes;
+};
+
 } // namespace Compile
 } // namespace Luau

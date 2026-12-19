@@ -1966,43 +1966,21 @@ struct Compiler
 
     // Luwu Classes (rfcs/classes): might `func`'s body write a `const` field of `cls`? A write with a runtime key
     // might.
-    struct ConstFieldWriteVisitor : AssignmentVisitor
+    bool bodyMayWriteConstMember(AstExprFunction* func, AstStatClass* cls)
     {
-        using AssignmentVisitor::visit;
-
-        Compiler* self;
-        AstStatClass* cls;
+        // Every target is looked at even after a match: getConstantStringKey adds the key to the name table
         bool found = false;
-
-        ConstFieldWriteVisitor(Compiler* self, AstStatClass* cls)
-            : self(self)
-            , cls(cls)
-        {
-        }
-
-        void assign(AstExpr* var) override
+        for (AstExpr* target : memberWrites.writesIn(moduleIndex, func))
         {
             AstName key;
 
-            if (AstExprIndexName* idx = var->as<AstExprIndexName>())
-                found |= self->classMemberIsConst(cls, idx->index);
-            else if (AstExprIndexExpr* idx = var->as<AstExprIndexExpr>())
-                found |= !self->getConstantStringKey(idx->index, key) || self->classMemberIsConst(cls, key);
-
-            var->visit(this);
+            if (AstExprIndexName* idx = target->as<AstExprIndexName>())
+                found |= classMemberIsConst(cls, idx->index);
+            else if (AstExprIndexExpr* idx = target->as<AstExprIndexExpr>())
+                found |= !getConstantStringKey(idx->index, key) || classMemberIsConst(cls, key);
         }
-    };
 
-    bool bodyMayWriteConstMember(AstExprFunction* func, AstStatClass* cls)
-    {
-        ConstFieldWriteVisitor visitor(this, cls);
-        func->body->visit(&visitor);
-
-        for (AstExpr* argDefault : func->argsDefaults)
-            if (argDefault)
-                argDefault->visit(&visitor);
-
-        return visitor.found;
+        return found;
     }
 
     bool classConstructorIsPrivate(AstStatClass* cls)
@@ -8845,6 +8823,8 @@ struct Compiler
     NodeIndex moduleIndex;
     // Where each local is written, for the proofs that a region doesn't write one
     LocalWrites localWrites;
+    // The member writes, for whether an inlined body may write a const field
+    MemberWrites memberWrites;
     // tryResolveMethodCall's cache of classInlinedBodyKeepsPrivateAccess, per method and class whose private
     // members it was checked against
     struct InlineAccessKey
@@ -9040,6 +9020,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     moduleFacts.facts.push_back(makeTableShapeFact(tableShapes));
     moduleFacts.facts.push_back(compiler.functionContents.moduleFact());
     moduleFacts.facts.push_back(compiler.localWrites.moduleFact());
+    moduleFacts.facts.push_back(compiler.memberWrites.moduleFact());
 
     FactsWalk<ErasedFacts> moduleWalk{compiler.moduleIndex, moduleFacts};
     moduleWalk.run(root);
