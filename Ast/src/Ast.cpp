@@ -459,6 +459,9 @@ void AstExprFunction::visit(AstVisitor* visitor)
         if (returnAnnotation)
             returnAnnotation->visit(visitor);
 
+        if (errorHint)
+            errorHint->visit(visitor);
+
         body->visit(visitor);
     }
 }
@@ -995,6 +998,20 @@ void AstExprSelfClass::visit(AstVisitor* visitor)
         classOf->visit(visitor);
 }
 
+AstExprTry::AstExprTry(const Location& location, const Location& tryLocation, AstExpr* expr)
+    : AstExpr(ClassIndex(), location)
+    , tryLocation(tryLocation)
+    , expr(expr)
+{
+}
+
+void AstExprTry::visit(AstVisitor* visitor)
+{
+    AstEndVisitScope endVisit{visitor, this};
+    if (visitor->visit(this))
+        expr->visit(visitor);
+}
+
 AstExprInstantiate::AstExprInstantiate(const Location& location, AstExpr* expr, AstArray<AstTypeOrPack> types)
     : AstExpr(ClassIndex(), location)
     , expr(expr)
@@ -1491,6 +1508,9 @@ void AstStatTypeAlias::visit(AstVisitor* visitor)
         visitGenerics(generics, genericPacks, visitor);
 
         type->visit(visitor);
+
+        if (errorHint)
+            errorHint->visit(visitor);
     }
 }
 
@@ -2027,6 +2047,8 @@ void AstStatDeclareFunction::visit(AstVisitor* visitor)
 
         visitTypeList(visitor, params);
         retTypes->visit(visitor);
+        if (errorHint)
+            errorHint->visit(visitor);
     }
 }
 
@@ -2165,6 +2187,9 @@ void AstStatDeclareClass::visit(AstVisitor* visitor)
 
             if (function->returnAnnotation)
                 function->returnAnnotation->visit(visitor);
+
+            if (function->errorHint)
+                function->errorHint->visit(visitor);
         }
     }
 }
@@ -2348,6 +2373,8 @@ void AstTypeFunction::visit(AstVisitor* visitor)
 
         visitTypeList(visitor, argTypes);
         returnTypes->visit(visitor);
+        if (errorHint)
+            errorHint->visit(visitor);
     }
 }
 
