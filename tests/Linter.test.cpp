@@ -3329,6 +3329,36 @@ f({})
     CHECK_EQ(result.warnings[0].text, "Variable 'unused' is never used; prefix with '_' to silence");
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): a name a pattern binds twice shadows its first binding
+TEST_CASE_FIXTURE(Fixture, "a_name_bound_twice_in_a_pattern_shadows")
+{
+    ScopedFastFlag luwuDestructuring{FFlag::LuwuDestructuring, true};
+
+    LintResult result = lint(R"(
+local function f(t, list)
+    local .{a, a} = t
+    local .(b, b) = t
+    for _, .{c, c} in list do
+        print(c)
+    end
+    return a, b
+end
+f({}, {})
+)");
+
+    std::vector<LintWarning> shadows;
+    for (const LintWarning& warning : result.warnings)
+    {
+        if (warning.code == LintWarning::Code_LocalShadow)
+            shadows.push_back(warning);
+    }
+
+    REQUIRE_EQ(shadows.size(), 3);
+    CHECK_EQ(shadows[0].text, "Variable 'a' shadows previous declaration at line 3");
+    CHECK_EQ(shadows[1].text, "Variable 'b' shadows previous declaration at line 4");
+    CHECK_EQ(shadows[2].text, "Variable 'c' shadows previous declaration at line 5");
+}
+
 // A local holding a class read from a module also binds the class's type, so a type naming it uses it
 TEST_CASE_FIXTURE(Fixture, "locals_read_from_a_field_are_used_by_types_naming_them")
 {
