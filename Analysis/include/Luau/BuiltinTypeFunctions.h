@@ -53,6 +53,9 @@ struct BuiltinTypeFunctions
     // Luwu Integers (rfcs/integers.md): `integer<T>` when `T` isn't known yet where it's written
     TypeFunction integerFunc;
     TypeFunction classFunc;
+    // Luwu Symbols (rfcs/symbols.md): `typevalue<T>` is the type of the value that describes T at runtime, what a
+    // container of T holds in `v.type`
+    TypeFunction typevalueFunc;
 
     TypeFunction weakoptionalFunc;
     // Luwu: `unlessnever<refined, fallback, tests...>` is `refined`, or `fallback` when `refined` is uninhabited
