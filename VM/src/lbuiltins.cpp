@@ -26,7 +26,6 @@
 #endif
 #endif
 
-LUAU_FASTFLAGVARIABLE(LuauMathRoundNegZero)
 LUAU_FASTFLAG(LuauCIProto)
 
 // luauF functions implement FASTCALL instruction that performs a direct execution of some builtin functions from the VM
@@ -47,6 +46,14 @@ static bool numtoint(double n, int& result)
 
     result = int(n);
     return true;
+}
+
+// Luwu: `n` converted to int the way x86-64's cvttsd2si converts it, which is what native code uses: NaN and anything
+// outside int's range give INT_MIN. Upstream casts with int(), which is undefined behavior for those values.
+static int numtointwrapped(double n)
+{
+    int result;
+    return numtoint(n, result) ? result : INT_MIN;
 }
 
 static int luauF_assert(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
@@ -231,7 +238,7 @@ static int luauF_ldexp(lua_State* L, StkId res, TValue* arg0, int nresults, StkI
     {
         double a1 = nvalue(arg0);
         double a2 = nvalue(args);
-        setnvalue(res, ldexp(a1, int(a2)));
+        setnvalue(res, ldexp(a1, numtointwrapped(a2)));
         return 1;
     }
 
@@ -450,7 +457,7 @@ static int luauF_arshift(lua_State* L, StkId res, TValue* arg0, int nresults, St
 
         unsigned u;
         luai_num2unsigned(u, a1);
-        int s = int(a2);
+        int s = numtointwrapped(a2);
 
         // note: we only specialize fast-path that doesn't require further conditionals (negative shifts and shifts greater or equal to bit width can
         // be handled generically)
@@ -622,7 +629,7 @@ static int luauF_extract(lua_State* L, StkId res, TValue* arg0, int nresults, St
 
         unsigned n;
         luai_num2unsigned(n, a1);
-        int f = int(a2);
+        int f = numtointwrapped(a2);
 
         if (nparams == 2)
         {
@@ -638,9 +645,9 @@ static int luauF_extract(lua_State* L, StkId res, TValue* arg0, int nresults, St
         else if (ttisnumber(args + 1))
         {
             double a3 = nvalue(args + 1);
-            int w = int(a3);
+            int w = numtointwrapped(a3);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            if (f >= 0 && w > 0 && w <= 32 - f)
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
                 uint32_t r = (n >> f) & m;
@@ -663,13 +670,13 @@ static int luauF_lrotate(lua_State* L, StkId res, TValue* arg0, int nresults, St
 
         unsigned u;
         luai_num2unsigned(u, a1);
-        int s = int(a2);
+        int s = numtointwrapped(a2);
 
         // MSVC doesn't recognize the rotate form that is UB-safe
 #ifdef _MSC_VER
         uint32_t r = _rotl(u, s);
 #else
-        uint32_t r = (u << (s & 31)) | (u >> ((32 - s) & 31));
+        uint32_t r = (u << (s & 31)) | (u >> ((32u - unsigned(s)) & 31));
 #endif
 
         setnvalue(res, double(r));
@@ -688,7 +695,7 @@ static int luauF_lshift(lua_State* L, StkId res, TValue* arg0, int nresults, Stk
 
         unsigned u;
         luai_num2unsigned(u, a1);
-        int s = int(a2);
+        int s = numtointwrapped(a2);
 
         // note: we only specialize fast-path that doesn't require further conditionals (negative shifts and shifts greater or equal to bit width can
         // be handled generically)
@@ -715,7 +722,7 @@ static int luauF_replace(lua_State* L, StkId res, TValue* arg0, int nresults, St
         unsigned n, v;
         luai_num2unsigned(n, a1);
         luai_num2unsigned(v, a2);
-        int f = int(a3);
+        int f = numtointwrapped(a3);
 
         if (nparams == 3)
         {
@@ -731,9 +738,9 @@ static int luauF_replace(lua_State* L, StkId res, TValue* arg0, int nresults, St
         else if (ttisnumber(args + 2))
         {
             double a4 = nvalue(args + 2);
-            int w = int(a4);
+            int w = numtointwrapped(a4);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            if (f >= 0 && w > 0 && w <= 32 - f)
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
                 uint32_t r = (n & ~(m << f)) | ((v & m) << f);
@@ -756,13 +763,13 @@ static int luauF_rrotate(lua_State* L, StkId res, TValue* arg0, int nresults, St
 
         unsigned u;
         luai_num2unsigned(u, a1);
-        int s = int(a2);
+        int s = numtointwrapped(a2);
 
         // MSVC doesn't recognize the rotate form that is UB-safe
 #ifdef _MSC_VER
         uint32_t r = _rotr(u, s);
 #else
-        uint32_t r = (u >> (s & 31)) | (u << ((32 - s) & 31));
+        uint32_t r = (u >> (s & 31)) | (u << ((32u - unsigned(s)) & 31));
 #endif
 
         setnvalue(res, double(r));
@@ -781,7 +788,7 @@ static int luauF_rshift(lua_State* L, StkId res, TValue* arg0, int nresults, Stk
 
         unsigned u;
         luai_num2unsigned(u, a1);
-        int s = int(a2);
+        int s = numtointwrapped(a2);
 
         // note: we only specialize fast-path that doesn't require further conditionals (negative shifts and shifts greater or equal to bit width can
         // be handled generically)
@@ -2634,35 +2641,20 @@ LUAU_TARGET_SSE41 static int luauF_ceil_sse41(lua_State* L, StkId res, TValue* a
 
 LUAU_TARGET_SSE41 static int luauF_round_sse41(lua_State* L, StkId res, TValue* arg0, int nresults, StkId args, int nparams)
 {
-    if (FFlag::LuauMathRoundNegZero)
+    if (nparams >= 1 && nresults <= 1 && ttisnumber(arg0))
     {
-        if (nparams >= 1 && nresults <= 1 && ttisnumber(arg0))
-        {
-            double a1 = nvalue(arg0);
-            // roundsd only supports bankers rounding natively, so we need to emulate rounding by using truncation
-            // offset is prevfloat(0.5), which is important so that we round prevfloat(0.5) to 0.
-            const double offset = 0.49999999999999994;
+        double a1 = nvalue(arg0);
+        // roundsd only supports bankers rounding natively, so we need to emulate rounding by using truncation
+        // offset is prevfloat(0.5), which is important so that we round prevfloat(0.5) to 0.
+        const double offset = 0.49999999999999994;
 
-            __m128d va1 = _mm_set_sd(a1);
-            __m128d sign = _mm_and_pd(va1, _mm_set_sd(-0.0));
-            __m128d off = _mm_or_pd(_mm_set_sd(offset), sign);
-            __m128d sum = _mm_add_sd(va1, off);
-            __m128d result = _mm_round_sd(sum, sum, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
-            setnvalue(res, _mm_cvtsd_f64(result));
-            return 1;
-        }
-    }
-    else
-    {
-        if (nparams >= 1 && nresults <= 1 && ttisnumber(arg0))
-        {
-            double a1 = nvalue(arg0);
-            // roundsd only supports bankers rounding natively, so we need to emulate rounding by using truncation
-            // offset is prevfloat(0.5), which is important so that we round prevfloat(0.5) to 0.
-            const double offset = 0.49999999999999994;
-            setnvalue(res, roundsd_sse41<_MM_FROUND_TO_ZERO>(a1 + (a1 < 0 ? -offset : offset)));
-            return 1;
-        }
+        __m128d va1 = _mm_set_sd(a1);
+        __m128d sign = _mm_and_pd(va1, _mm_set_sd(-0.0));
+        __m128d off = _mm_or_pd(_mm_set_sd(offset), sign);
+        __m128d sum = _mm_add_sd(va1, off);
+        __m128d result = _mm_round_sd(sum, sum, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+        setnvalue(res, _mm_cvtsd_f64(result));
+        return 1;
     }
 
     return -1;
