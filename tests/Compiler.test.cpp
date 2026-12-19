@@ -14920,3 +14920,28 @@ return t
     CHECK_EQ(lastWork, budget.work);
     CHECK_GT(budget.work, 40);
 }
+
+TEST_CASE("CompileBudgetCountsEveryNodeTheFactsWalkReaches")
+{
+    // a single statement, so only the facts walk's nodes can spend 2000 units
+    std::string source = "local t = {";
+    for (int i = 0; i < 3000; ++i)
+        source += "1, ";
+    source += "}\n";
+
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    Luau::ParseResult parsed = Luau::Parser::parse(source.data(), source.size(), names, allocator);
+    REQUIRE(parsed.errors.empty());
+
+    int calls = 0;
+    Luau::CompileBudget budget;
+    budget.callback = stopAfter2000Units;
+    budget.context = &calls;
+    Luau::CompileOptions options;
+    options.budget = &budget;
+
+    Luau::BytecodeBuilder bcb;
+    CHECK_THROWS_WITH_AS(Luau::compileOrThrow(bcb, parsed, names, options), "Compiling was stopped by the embedder", Luau::CompileError);
+    CHECK_EQ(calls, 3);
+}

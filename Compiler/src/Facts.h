@@ -3,6 +3,7 @@
 
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
+#include "Luau/ParseOptions.h"
 
 #include <algorithm>
 #include <memory>
@@ -20,6 +21,15 @@ namespace Luau
 {
 namespace Compile
 {
+
+LUAU_NORETURN void raiseCompileBudgetStop(const Location& location);
+
+// Spends a unit of the embedder's budget and raises the CompileError that stops the compile when it asks to stop
+inline void spendCompileBudget(CompileBudget* budget, const Location& location)
+{
+    if (budget && budget->spend())
+        raiseCompileBudgetStop(location);
+}
 
 template<typename... Kinds>
 struct NodeKinds
@@ -333,6 +343,7 @@ public:
         if (number == kNoNode)
         {
             NodeIndex subtree;
+            subtree.budget = budget;
             subtree.numberSubtree(root);
             subtree.forEachNodeIn(root, f);
             return;
@@ -365,6 +376,7 @@ public:
         if (number == kNoNode)
         {
             NodeIndex subtree;
+            subtree.budget = budget;
             subtree.numberSubtree(root);
             subtree.replay(root, visitor);
             return;
@@ -399,6 +411,8 @@ public:
                 i = current.exit;
                 continue;
             }
+
+            spendCompileBudget(budget, current.node->location);
 
             AstNode* parent = open.empty() ? nullptr : open.back().node;
             switch (visitor.enter(*this, i, parent))
@@ -446,6 +460,9 @@ public:
     uint32_t add(AstNode* node, uint32_t parent, bool inType);
     void close(uint32_t number);
     void clear();
+
+    // Every node a walk numbers or a replay enters spends a unit of it, and the indexes made from this one share it
+    CompileBudget* budget = nullptr;
 
 private:
     std::vector<WalkedNode> walked;
@@ -1011,6 +1028,8 @@ public:
                 leave(item.node, item.number);
                 continue;
             }
+
+            spendCompileBudget(index.budget, item.node->location);
 
             bool inType = context.typeDepth > 0 || typeKinds[item.node->classIndex];
             uint32_t number = index.add(item.node, item.parent, inType);

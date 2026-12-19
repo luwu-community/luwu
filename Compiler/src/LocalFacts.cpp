@@ -60,6 +60,7 @@ bool LocalWrites::writesIn(const NodeIndex& index, AstNode* node, AstLocal* loca
         DenseHashMap<AstLocal*, std::vector<uint32_t>> subtreeWrites{nullptr};
         LocalWritesFact fact{subtreeWrites};
         NodeIndex subtreeIndex;
+        subtreeIndex.budget = index.budget;
         FactsWalk<LocalWritesFact> walk{subtreeIndex, fact};
         walk.run(node);
         return subtreeWrites.contains(local);
@@ -122,6 +123,7 @@ std::vector<AstExpr*> MemberWrites::writesIn(const NodeIndex& index, AstNode* no
         std::vector<Write> subtreeWrites;
         MemberWritesFact fact{subtreeWrites};
         NodeIndex subtreeIndex;
+        subtreeIndex.budget = index.budget;
         FactsWalk<MemberWritesFact> walk{subtreeIndex, fact};
         walk.run(node);
 

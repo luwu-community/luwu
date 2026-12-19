@@ -7619,8 +7619,7 @@ struct Compiler
     // Luwu: spends a unit of the embedder's budget (CompileBudget) and raises a CompileError when it asks to stop
     void spendBudget(const Location& location)
     {
-        if (options.budget && options.budget->spend())
-            CompileError::raise(location, "Compiling was stopped by the embedder");
+        spendCompileBudget(options.budget, location);
     }
 
     void compileStat(AstStat* node)
@@ -8971,6 +8970,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     Compiler compiler(bytecode, options, names);
     compiler.trustTypeAnnotations = trustTypeAnnotations;
     compiler.nativeModule = (mainFlags & LPF_NATIVE_MODULE) != 0;
+    compiler.moduleIndex.budget = options.budget;
 
     // since access to some global objects may result in values that change over time, we block imports from non-readonly tables
     assignMutable(compiler.globals, names, options.mutableGlobals);

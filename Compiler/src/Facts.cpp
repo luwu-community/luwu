@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Facts.h"
 
+#include "Luau/Compiler.h"
+
 #include <algorithm>
 #include <mutex>
 
@@ -8,6 +10,11 @@ namespace Luau
 {
 namespace Compile
 {
+
+void raiseCompileBudgetStop(const Location& location)
+{
+    CompileError::raise(location, "Compiling was stopped by the embedder");
+}
 
 namespace
 {
