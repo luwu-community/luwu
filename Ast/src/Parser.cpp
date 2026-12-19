@@ -857,6 +857,14 @@ ParseResult Parser::parse(const char* buffer, size_t bufferSize, AstNameTable& n
     for (size_t i = 0; i < suspects.size() && i < kMaxExtraEndRetries && !result.errors.empty(); i++)
     {
         ParseResult recovered = parseOnce(buffer, bufferSize, names, allocator, options, suspects[i], nullptr);
+
+        // Luwu: a budget stop ends the retries, and the stop is the error to report
+        if (options.budget && options.budget->stopped)
+        {
+            result = std::move(recovered);
+            break;
+        }
+
         bool noMoreErrors = recovered.root && recovered.errors.size() <= result.errors.size();
         if (noMoreErrors)
             result = std::move(recovered);
@@ -998,6 +1006,9 @@ Parser::Parser(const char* buffer, size_t bufferSize, AstNameTable& names, Alloc
     // read first lexeme (any hot comments get .header = true)
     LUAU_ASSERT(hotcommentHeader);
     nextLexeme();
+
+    // Luwu: the budget only counts lexemes read inside the parse's try block, where a stop can be caught
+    lexer.setBudget(options.budget);
 
     // all hot comments parsed after the first non-comment lexeme are special in that they don't affect type checking / linting mode
     hotcommentHeader = false;
@@ -4731,6 +4742,13 @@ AstStat* Parser::parseTypeDestructuring(const Location& start, bool exported, co
 
         if (field.target.annotation)
             report(field.target.annotation->location, "A destructured type takes no annotation: 'type .{A, B} = module'");
+
+        // A position (`5`), a computed key (`[k]`) or an element of `.(A)` or `.[A]` names no type to read
+        if (!field.key.name.value)
+        {
+            report(field.key.location, "A type destructuring reads each type by its name: 'type .{A, B} = module'");
+            continue;
+        }
 
         // `key as .{...}` has no name of its own; the key names the type
         Name name = field.target.name ? *field.target.name : field.key;

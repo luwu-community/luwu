@@ -12,6 +12,8 @@
 namespace Luau
 {
 
+struct CompileBudget;
+
 struct Lexeme
 {
     enum Type
@@ -184,6 +186,8 @@ public:
 
     void setSkipComments(bool skip);
     void setReadNames(bool read);
+    // Luwu: every token lexed spends a unit of `budget`, and copies of the lexer share it. A stop raises a ParseError.
+    void setBudget(CompileBudget* budget);
     // Luwu Unicode Identifiers (rfcs/unicode-identifiers.md): names may use XID_Start and XID_Continue characters.
     void setUnicodeNames(bool allow);
 
@@ -285,6 +289,8 @@ private:
     bool unicodeNames;
 
     std::vector<BraceType> braceStack;
+
+    CompileBudget* budget = nullptr;
 
     // Luwu: the offset of the first `<<<<<<<` line, or bufferSize when there's none. conflictStartsBefore finds it once
     // instead of rescanning the buffer for every `>>>>>>>` line.

@@ -41,11 +41,15 @@ Builtin getBuiltin(AstExpr* node, const DenseHashMap<AstName, Global>& globals, 
 // they make up (`typeof(value) == "u8"`), which no AstExprCall in the source names.
 int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& options);
 
+class NodeIndex;
+
+// Finds the calls to builtins in `root` from the calls `index` lists, without walking it
 void analyzeBuiltins(
     DenseHashMap<AstExprCall*, int>& result,
     const DenseHashMap<AstName, Global>& globals,
     const DenseHashMap<AstLocal*, Variable>& variables,
     const CompileOptions& options,
+    const NodeIndex& index,
     AstNode* root,
     const AstNameTable& names
 );

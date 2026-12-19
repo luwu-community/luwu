@@ -4,6 +4,8 @@
 #include "Luau/Allocator.h"
 #include "Luau/Common.h"
 #include "Luau/Confusables.h"
+#include "Luau/ParseOptions.h"
+#include "Luau/ParseResult.h"
 #include "Luau/StringUtils.h"
 #include "Luau/Unicode.h"
 
@@ -384,6 +386,11 @@ void Lexer::setReadNames(bool read)
     readNames = read;
 }
 
+void Lexer::setBudget(CompileBudget* newBudget)
+{
+    budget = newBudget;
+}
+
 const Lexeme& Lexer::next()
 {
     return next(this->skipComments, true);
@@ -403,6 +410,9 @@ const Lexeme& Lexer::next(bool skipComments, bool updatePrevLocation)
 
         lexeme = readNext();
         updatePrevLocation = false;
+
+        if (budget && budget->spend())
+            ParseError::raise(lexeme.location, "Parsing was stopped by the embedder");
     } while (skipComments && (lexeme.type == Lexeme::Comment || lexeme.type == Lexeme::BlockComment));
 
     return lexeme;

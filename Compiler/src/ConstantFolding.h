@@ -3,8 +3,10 @@
 
 #include "Luau/Compiler.h"
 
+#include "Facts.h"
 #include "ValueTracking.h"
 
+#include <memory>
 #include <vector>
 
 namespace Luau
@@ -61,7 +63,23 @@ enum TableConstantKind
     NotConstant
 };
 
-void buildTableConstantMap(DenseHashMap<AstLocal*, TableConstantKind>& result, const DenseHashMap<AstLocal*, Variable>& variables, AstNode* root);
+// The locals whose table may be mutated or aliased, from the module walk
+struct TableEscapes
+{
+    DenseHashSet<AstLocal*> escaped{nullptr};
+    // Nodes of kinds the walk's fact doesn't know: every local in them escapes
+    std::vector<AstNode*> unknownNodes;
+};
+
+std::unique_ptr<ErasedFact> makeTableEscapeFact(TableEscapes& escapes);
+
+// Marks the locals that start as a table literal and never escape as constant tables
+void buildTableConstantMap(
+    DenseHashMap<AstLocal*, TableConstantKind>& result,
+    const DenseHashMap<AstLocal*, Variable>& variables,
+    TableEscapes& escapes,
+    const NodeIndex& index
+);
 
 struct ExprConstantChange
 {
@@ -86,11 +104,12 @@ using ExprConstantChangeLog = std::vector<ExprConstantChange>;
 using LocalConstantChangeLog = std::vector<LocalConstantChange>;
 
 // Undoes the changes logged after `offset` and drops them from the log, keeping an enclosing fold's changes
-void undoChanges(DenseHashMap<AstExpr*, Constant>& constants, ExprConstantChangeLog& changes, size_t offset = 0);
+void undoChanges(NodeMap<AstExpr, Constant>& constants, ExprConstantChangeLog& changes, size_t offset = 0);
 void undoChanges(DenseHashMap<AstLocal*, Constant>& locals, LocalConstantChangeLog& changes, size_t offset = 0);
 
 void foldConstants(
-    DenseHashMap<AstExpr*, Constant>& constants,
+    const NodeIndex& index,
+    NodeMap<AstExpr, Constant>& constants,
     DenseHashMap<AstLocal*, Variable>& variables,
     DenseHashMap<AstLocal*, Constant>& locals,
     const DenseHashMap<AstExprCall*, int>* builtins,

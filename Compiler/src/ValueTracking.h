@@ -4,6 +4,8 @@
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 
+#include <memory>
+
 namespace Luau
 {
 class AstNameTable;
@@ -40,59 +42,14 @@ struct Variable
     bool writtenByNestedFunction = false;
 };
 
-// Visits every statement that writes a variable and hands each written target to `assign`: `x = v`,
-// every target of `a, b = ...`, `x += v`, and `function x() end`. The assigned values, and a function
-// statement's function, are visited as usual; a target is visited only if `assign` does it.
-//
-// Luwu Classes (rfcs/classes): trackValues and the compiler's `class.isinstance` proof regions both
-// ask "does this write local X", and share this one definition of a write so the two cannot disagree.
-// Upstream has these visits inline in trackValues' visitor.
-struct AssignmentVisitor : AstVisitor
-{
-    virtual void assign(AstExpr* var) = 0;
-
-    bool visit(AstStatAssign* node) override
-    {
-        for (AstExpr* var : node->vars)
-            assign(var);
-
-        for (AstExpr* value : node->values)
-            value->visit(this);
-
-        return false;
-    }
-
-    bool visit(AstStatCompoundAssign* node) override
-    {
-        assign(node->var);
-        node->value->visit(this);
-
-        return false;
-    }
-
-    bool visit(AstStatOkAssign* node) override
-    {
-        assign(node->var);
-        node->value->visit(this);
-
-        return false;
-    }
-
-    bool visit(AstStatFunction* node) override
-    {
-        assign(node->name);
-        node->func->visit(this);
-
-        return false;
-    }
-};
-
 void assignMutable(DenseHashMap<AstName, Global>& globals, const AstNameTable& names, const char* const* mutableGlobals);
-void trackValues(
+class ErasedFact;
+
+// Analyzes mutability of locals and globals and associates locals with their initial values
+std::unique_ptr<ErasedFact> makeValueFact(
     DenseHashMap<AstName, Global>& globals,
     DenseHashMap<AstLocal*, Variable>& variables,
-    DenseHashMap<AstName, AstLocal*>& classLocals,
-    AstNode* root
+    DenseHashMap<AstName, AstLocal*>& classLocals
 );
 
 inline Global getGlobalState(const DenseHashMap<AstName, Global>& globals, AstName name)

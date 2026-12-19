@@ -34,6 +34,34 @@ enum class Language
     Lua = 2,
 };
 
+// Luwu: lets an embedder stop parsing or compiling source that takes too long. The parser spends one unit of work per
+// token it lexes (lookahead included), and the compiler spends one per statement, inlined call and unrolled loop
+// iteration. Every `interval` units the parser or compiler calls `callback` with the work spent so far. A nonzero
+// result stops parsing with a parse error or compiling with a compile error. The callback must return normally: a
+// longjmp or a foreign exception (a Rust panic) through the parser's or compiler's frames is undefined behavior.
+struct CompileBudget
+{
+    int (*callback)(void* context, unsigned long long work) = nullptr;
+    void* context = nullptr;
+    unsigned long long interval = 1024;
+
+    unsigned long long work = 0;
+    unsigned long long nextCheck = 0;
+    bool stopped = false;
+
+    // Returns true once the callback has asked to stop
+    bool spend(unsigned long long units = 1)
+    {
+        work += units;
+        if (work >= nextCheck && !stopped)
+        {
+            nextCheck = work + interval;
+            stopped = callback && callback(context, work) != 0;
+        }
+        return stopped;
+    }
+};
+
 struct ParseOptions
 {
     bool allowDeclarationSyntax = false;
@@ -50,6 +78,8 @@ struct ParseOptions
     bool analysisErrors = false;
     // Luwu object notation: everything outside the notation is a parse error in this `.luwon` data file.
     bool luwon = false;
+    // Luwu: stops the parse when the embedder's callback asks; see CompileBudget
+    CompileBudget* budget = nullptr;
 };
 
 } // namespace Luau
