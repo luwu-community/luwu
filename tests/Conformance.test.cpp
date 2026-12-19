@@ -4758,6 +4758,21 @@ TEST_CASE("Traits")
     runConformance("traits.luwu");
 }
 
+// Luwu Traits (rfcs/classes/traits.md): private access survives inlining, which only -O2 does
+TEST_CASE("TraitsPrivateInlining")
+{
+    ScopedFastFlag sffs[] = {
+        {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
+        {FFlag::LuwuDefaultArguments, true},
+        {FFlag::LuwuNonePrimitive, true},
+    };
+
+    luwu_CompileOptions copts = defaultOptions();
+    copts.optimizationLevel = 2;
+    runConformance("traits_private_inlining.luwu", nullptr, nullptr, nullptr, &copts);
+}
+
 // Luwu Traits (rfcs/classes/traits.md): every metamethod but `__call` works on class and trait values like on objects
 TEST_CASE("ValueMetamethods")
 {

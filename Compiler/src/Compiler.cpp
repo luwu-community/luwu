@@ -2523,7 +2523,12 @@ struct Compiler
 
         bool visit(AstExprIndexName* node) override
         {
-            checkNamedAccess(node->expr, node->index, node);
+            // Luwu Traits (rfcs/classes/traits.md): a qualified read (`obj:Trait.name`) can reach a trait's private member,
+            // which a class member of the same name doesn't tell apart
+            if (node->qualifiedTrait)
+                keeps = false;
+            else
+                checkNamedAccess(node->expr, node->index, node);
             return true;
         }
 
@@ -3622,7 +3627,9 @@ struct Compiler
 
         bool visit(AstExprIndexName* node) override
         {
-            if (checksPrivacy && isPrivateToEither(node->index))
+            // Luwu Traits (rfcs/classes/traits.md): a qualified read (`p:Trait.name`) can reach a trait's private member,
+            // which a class member of the same name doesn't tell apart
+            if (checksPrivacy && (node->qualifiedTrait || isPrivateToEither(node->index)))
                 inlinable = false;
 
             return true;
@@ -11560,6 +11567,11 @@ struct Compiler
                         argDefault->visit(this);
             }
 
+            // Luwu Traits (rfcs/classes/traits.md): construction compiles the `implements` arguments too (compileTraitInit)
+            for (const AstClassTraitRef& ref : node->implements)
+                for (AstExpr* arg : ref.args)
+                    arg->visit(this);
+
             for (const AstClassMember& member : node->members)
                 if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->defaultValue)
                     prop->defaultValue->visit(this);
@@ -11598,10 +11610,17 @@ struct Compiler
                         argDefault->visit(this);
             }
 
+            // Luwu Traits (rfcs/classes/traits.md): the constructor computes the `implements` arguments and each object's
+            // scoped values too, so their functions are the constructor's children
+            for (const AstClassTraitRef& ref : node->implements)
+                for (AstExpr* arg : ref.args)
+                    arg->visit(this);
+
             // a field on the class value gets its value in the enclosing function, not in the class's code
             for (const AstClassMember& member : node->members)
             {
-                if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->defaultValue && isObjectField(*prop))
+                const AstClassProperty* prop = member.get_if<AstClassProperty>();
+                if (prop && prop->defaultValue && (isObjectField(*prop) || isScopedObjectValue(*prop)))
                     prop->defaultValue->visit(this);
                 else if (const AstClassMethod* method = member.get_if<AstClassMethod>())
                     method->function->visit(this);
