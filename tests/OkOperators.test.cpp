@@ -11,6 +11,7 @@
 
 using namespace Luau;
 
+LUAU_FASTFLAG(LuwuTraits)
 LUAU_FASTFLAG(DebugLuwuOkOperators)
 LUAU_FASTFLAG(LuwuClasses)
 LUAU_FASTFLAG(LuwuNonePrimitive)
@@ -527,6 +528,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "ok_operators_narrow_away_values_whose_ok_is_
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
@@ -563,6 +565,7 @@ TEST_CASE_FIXTURE(BuiltinsFixture, "the_ok_test_narrows_both_ways")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        {FFlag::LuwuTraits, true},
         {FFlag::LuwuGenericNominals, true},
         {FFlag::LuwuNonePrimitive, true},
         {FFlag::LuwuDeclareStatements, true},
