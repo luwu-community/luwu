@@ -1,8 +1,9 @@
 -- This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 print("testing the runtime types library")
 
--- each primitive type has one value, distinct from the others
-assert(type(types.number) == "userdata")
+-- each primitive type has one value, distinct from the others: a symbol named after it
+assert(type(types.number) == "symbol" and tostring(types.number) == "types.number")
+assert(tostring(types["nil"]) == "types.nil")
 assert(types.number == types.number)
 assert(types.number ~= types.string)
 assert(types["function"] ~= types.userdata)
