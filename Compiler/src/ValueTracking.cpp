@@ -176,17 +176,13 @@ void assignMutable(DenseHashMap<AstName, Global>& globals, const AstNameTable& n
                 globals[name] = Global::Mutable;
 }
 
-void trackValues(
+std::unique_ptr<ErasedFact> makeValueFact(
     DenseHashMap<AstName, Global>& globals,
     DenseHashMap<AstLocal*, Variable>& variables,
-    DenseHashMap<AstName, AstLocal*>& classLocals,
-    AstNode* root
+    DenseHashMap<AstName, AstLocal*>& classLocals
 )
 {
-    ValueFacts values{globals, variables, classLocals};
-    NodeIndex index;
-    FactsWalk<ValueFacts> walk{index, values};
-    walk.run(root);
+    return std::make_unique<ErasedFactOf<ValueFacts>>(globals, variables, classLocals);
 }
 
 } // namespace Compile

@@ -8860,6 +8860,9 @@ struct Compiler
 
     // What each function's body has, for gatherConstUpvals and the return analysis; compileOrThrow points it at the module
     FunctionContents functionContents{nullptr};
+
+    // The module's nodes in walk order, from compileOrThrow's walk of the module
+    NodeIndex moduleIndex;
     // tryResolveMethodCall's cache of classInlinedBodyKeepsPrivateAccess, per method and class whose private
     // members it was checked against
     struct InlineAccessKey
@@ -9030,14 +9033,39 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
     // for example, function foo() return function() end end will result in two vector entries, [0] = anonymous and [1] = foo
     std::vector<AstExprFunction*> functions;
     bool hasNativeFunction = false;
-    gatherFunctions(root, functions, hasNativeFunction);
-
-    if (hasNativeFunction)
-        setCompileOptionsForNativeCompilation(options);
 
     Compiler compiler(bytecode, options, names);
     compiler.trustTypeAnnotations = trustTypeAnnotations;
     compiler.nativeModule = (mainFlags & LPF_NATIVE_MODULE) != 0;
+
+    // since access to some global objects may result in values that change over time, we block imports from non-readonly tables
+    assignMutable(compiler.globals, names, options.mutableGlobals);
+
+    // Luwu unified AST walk: one walk of the module fills every fact that doesn't depend on another fact's results.
+    // Facts whose results only some options use fill local maps, which are kept below when the options use them.
+    DenseHashSet<AstName> shadowingTypeNames{AstName{}};
+    DenseHashMap<AstExprTable*, TableShape> tableShapes{nullptr};
+    bool getfenvUsed = false;
+    bool setfenvUsed = false;
+    compiler.functionContents = FunctionContents(root);
+
+    ErasedFacts moduleFacts;
+    moduleFacts.facts.push_back(makeFunctionOrderFact(functions, hasNativeFunction));
+    moduleFacts.facts.push_back(makeClassLexicalOwnersFact(compiler.classLexicalOwner));
+    moduleFacts.facts.push_back(makeShadowingTypeNamesFact(shadowingTypeNames));
+    moduleFacts.facts.push_back(makeValueFact(compiler.globals, compiler.variables, compiler.classLocals));
+    moduleFacts.facts.push_back(makeFenvUsesFact(getfenvUsed, setfenvUsed));
+    moduleFacts.facts.push_back(makeTableShapeFact(tableShapes));
+    moduleFacts.facts.push_back(compiler.functionContents.moduleFact());
+
+    FactsWalk<ErasedFacts> moduleWalk{compiler.moduleIndex, moduleFacts};
+    moduleWalk.run(root);
+
+    if (hasNativeFunction)
+    {
+        setCompileOptionsForNativeCompilation(options);
+        compiler.options = options;
+    }
 
     // Backing storage for AstExprFunction/AstStatBlock/AstStatReturn/AstStatAssign nodes synthesized
     // by ClassInitDefaultsVisitor (POD classes' `__defaults` functions, and the `__init` a primary
@@ -9061,8 +9089,6 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         );
         root->visit(&classInitDefaultsVisitor);
 
-        findClassLexicalOwners(root, compiler.classLexicalOwner);
-
         // the synthesized `__init` and `__defaults` aren't in the tree, but become class members all the same
         for (auto [decl, fn] : compiler.classPrimaryInitFn)
             compiler.classLexicalOwner[fn] = decl;
@@ -9072,20 +9098,15 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
 
         // a class named by an annotation matters only when annotations are acted on
         if (compiler.trustsTypeAnnotations())
-        {
-            findShadowingTypeNames(root, compiler.typeNamesShadowingClasses);
-        }
+            compiler.typeNamesShadowingClasses = std::move(shadowingTypeNames);
     }
 
-    // since access to some global objects may result in values that change over time, we block imports from non-readonly tables
-    assignMutable(compiler.globals, names, options.mutableGlobals);
-
-    // this pass analyzes mutability of locals/globals and associates locals with their initial values
-    trackValues(compiler.globals, compiler.variables, compiler.classLocals, root);
-
-    // this visitor tracks calls to getfenv/setfenv and disables some optimizations when they are found
+    // calls to getfenv/setfenv disable some optimizations
     if (options.optimizationLevel >= 1 && (names.get("getfenv").value || names.get("setfenv").value))
-        findFenvUses(root, compiler.getfenvUsed, compiler.setfenvUsed);
+    {
+        compiler.getfenvUsed = getfenvUsed;
+        compiler.setfenvUsed = setfenvUsed;
+    }
 
     // builtin folding is enabled on optimization level 2 since we can't de-optimize folding at runtime
     if (options.optimizationLevel >= 2 && (!compiler.getfenvUsed && !compiler.setfenvUsed))
@@ -9131,8 +9152,8 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             compiler.tableConstants
         );
 
-        // this pass analyzes table assignments to estimate table shapes for initially empty tables
-        predictTableShapes(compiler.tableShapes, root);
+        // table assignments estimate table shapes for initially empty tables
+        compiler.tableShapes = std::move(tableShapes);
     }
 
     // Luwu: counts each function's direct calls for inlining (Compiler::isOnlyCallSite)
@@ -9174,8 +9195,6 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
             &compiler.variables,
             compiler.trustsTypeAnnotations()
         );
-
-    compiler.functionContents = FunctionContents(root);
 
     for (AstExprFunction* expr : functions)
     {

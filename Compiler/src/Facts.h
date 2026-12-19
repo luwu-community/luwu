@@ -4,6 +4,7 @@
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 
+#include <memory>
 #include <stdint.h>
 #include <string>
 #include <tuple>
@@ -280,9 +281,13 @@ public:
 
 private:
     std::vector<WalkedNode> walked;
-    DenseHashMap<AstNode*, uint32_t> numbers{nullptr};
+    // Builds `numbers` and `byKind` the first time a query needs them, so a walk nobody queries only fills `walked`
+    void buildLookups() const;
+
+    mutable bool lookupsBuilt = false;
+    mutable DenseHashMap<AstNode*, uint32_t> numbers{nullptr};
     // The numbers of the nodes of each class, ascending: byKind[classIndex]
-    std::vector<std::vector<uint32_t>> byKind;
+    mutable std::vector<std::vector<uint32_t>> byKind;
 };
 
 // What a handler can ask about the node it was called for
@@ -564,6 +569,50 @@ bool registerFact(const RegisteredFact& fact);
 #define LUWU_REGISTER_FACT_AS(Id, Fact) \
     static const bool registered##Id = ::Luau::Compile::registerFact({Fact::kName, &::Luau::Compile::classifiesEveryNodeKind<Fact>})
 
+// A fact whose type the walk doesn't know, so facts defined in several files can share one walk. Each costs a virtual
+// call per node.
+class ErasedFact
+{
+public:
+    virtual ~ErasedFact() = default;
+    virtual void dispatch(WalkContext& context, bool entering) = 0;
+};
+
+template<typename Fact>
+class ErasedFactOf : public ErasedFact
+{
+public:
+    template<typename... Args>
+    explicit ErasedFactOf(Args&&... args)
+        : fact(std::forward<Args>(args)...)
+    {
+    }
+
+    void dispatch(WalkContext& context, bool entering) override
+    {
+        detail::dispatch(fact, context, entering);
+    }
+
+    Fact fact;
+};
+
+// Facts from several files, walked together
+struct ErasedFacts
+{
+    std::vector<std::unique_ptr<ErasedFact>> facts;
+};
+
+namespace detail
+{
+
+inline void dispatch(ErasedFacts& erased, WalkContext& context, bool entering)
+{
+    for (const std::unique_ptr<ErasedFact>& fact : erased.facts)
+        fact->dispatch(context, entering);
+}
+
+} // namespace detail
+
 // Walks a tree once and calls every fact's handlers. Children come from each node's `visit`, so the walk reaches exactly
 // what `AstVisitor` reaches (types included), and it's iterative, so no tree is too deep for it.
 template<typename... Facts>
@@ -574,6 +623,7 @@ public:
         : index(index)
         , facts(facts...)
         , context(index)
+        , typeKinds(detail::typeNodeKinds())
     {
     }
 
@@ -619,7 +669,7 @@ public:
 private:
     void enter(AstNode* node, uint32_t number)
     {
-        if (detail::typeNodeKinds()[node->classIndex])
+        if (typeKinds[node->classIndex])
             context.typeDepth++;
 
         context.current = node;
@@ -655,13 +705,14 @@ private:
             facts
         );
 
-        if (detail::typeNodeKinds()[node->classIndex])
+        if (typeKinds[node->classIndex])
             context.typeDepth--;
     }
 
     NodeIndex& index;
     std::tuple<Facts&...> facts;
     WalkContext context;
+    const std::vector<bool>& typeKinds;
 };
 
 } // namespace Compile

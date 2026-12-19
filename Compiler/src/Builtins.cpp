@@ -1,6 +1,8 @@
 // This file is part of the Luwu programming language and is licensed under MIT License; see LICENSE.txt for details
 #include "Builtins.h"
 
+#include "Facts.h"
+
 #include "Luau/Bytecode.h"
 #include "Luau/Compiler.h"
 #include "Luau/Lexer.h"
@@ -397,8 +399,14 @@ static int getBuiltinFunctionId(const Builtin& builtin, const CompileOptions& op
     return -1;
 }
 
-struct BuiltinVisitor : AstVisitor
+// Finds the calls to builtin functions the compiler can call directly
+struct BuiltinFacts
 {
+    static constexpr const char* kName = "BuiltinFacts";
+
+    using Handles = NodeKinds<AstExprCall>;
+    using Ignores = Concat<NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction, AstExprGlobal>, Without<OrdinaryNodeKinds, AstExprCall>>;
+
     DenseHashMap<AstExprCall*, int>& result;
     std::array<bool, 256> builtinIsDisabled;
 
@@ -408,7 +416,7 @@ struct BuiltinVisitor : AstVisitor
     const CompileOptions& options;
     const AstNameTable& names;
 
-    BuiltinVisitor(
+    BuiltinFacts(
         DenseHashMap<AstExprCall*, int>& result,
         const DenseHashMap<AstName, Global>& globals,
         const DenseHashMap<AstLocal*, Variable>& variables,
@@ -454,11 +462,11 @@ struct BuiltinVisitor : AstVisitor
         }
     }
 
-    bool visit(AstExprCall* node) override
+    void enter(AstExprCall* node, WalkContext& context)
     {
         Builtin builtin = node->self ? Builtin() : getBuiltin(node->func, globals, variables);
         if (builtin.empty())
-            return true;
+            return;
 
         int bfid = getBuiltinFunctionId(builtin, options);
 
@@ -471,10 +479,13 @@ struct BuiltinVisitor : AstVisitor
 
         if (bfid >= 0)
             result[node] = bfid;
-
-        return true; // propagate to nested calls
     }
+
+    // A call is the only node a builtin call can be, and every call is classified
+    void fallback(AstNode* node, WalkContext& context, bool entering) {}
 };
+
+LUWU_REGISTER_FACT(BuiltinFacts);
 
 void analyzeBuiltins(
     DenseHashMap<AstExprCall*, int>& result,
@@ -485,8 +496,10 @@ void analyzeBuiltins(
     const AstNameTable& names
 )
 {
-    BuiltinVisitor visitor{result, globals, variables, options, names};
-    root->visit(&visitor);
+    BuiltinFacts facts{result, globals, variables, options, names};
+    NodeIndex index;
+    FactsWalk<BuiltinFacts> walk{index, facts};
+    walk.run(root);
 }
 
 BuiltinInfo getBuiltinInfo(int bfid)

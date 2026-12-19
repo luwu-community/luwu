@@ -4,6 +4,7 @@
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 
+#include <memory>
 #include <vector>
 
 namespace Luau
@@ -11,13 +12,15 @@ namespace Luau
 namespace Compile
 {
 
+class ErasedFact;
+
 // The functions to compile, in an order where every function comes after the functions it creates. For example,
 // `function foo() return function() end end` gives [0] = the anonymous function and [1] = foo. Sets
 // `hasNativeFunction` when one of them has the `@native` attribute.
-void gatherFunctions(AstNode* root, std::vector<AstExprFunction*>& functions, bool& hasNativeFunction);
+std::unique_ptr<ErasedFact> makeFunctionOrderFact(std::vector<AstExprFunction*>& functions, bool& hasNativeFunction);
 
 // Whether the code reads the globals `getfenv` and `setfenv`, which disable some optimizations
-void findFenvUses(AstNode* root, bool& getfenvUsed, bool& setfenvUsed);
+std::unique_ptr<ErasedFact> makeFenvUsesFact(bool& getfenvUsed, bool& setfenvUsed);
 
 // What each function's body has: its reads of upvalues and its return statements, in walk order. What a nested
 // function has belongs to that function, and reads in a class's field defaults belong to the functions the defaults
@@ -41,6 +44,10 @@ public:
 
     // Whether a function expression is in the function's body or its parameters' defaults, class members included
     bool hasNestedFunctions(AstExprFunction* func);
+
+    // The fact that records the module's functions, for a walk of the module that other facts share. Without it, the
+    // first question walks the module.
+    std::unique_ptr<ErasedFact> moduleFact();
 
     struct Contents
     {

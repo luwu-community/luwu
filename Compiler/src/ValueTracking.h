@@ -4,6 +4,8 @@
 #include "Luau/Ast.h"
 #include "Luau/DenseHash.h"
 
+#include <memory>
+
 namespace Luau
 {
 class AstNameTable;
@@ -80,11 +82,13 @@ struct AssignmentVisitor : AstVisitor
 };
 
 void assignMutable(DenseHashMap<AstName, Global>& globals, const AstNameTable& names, const char* const* mutableGlobals);
-void trackValues(
+class ErasedFact;
+
+// Analyzes mutability of locals and globals and associates locals with their initial values
+std::unique_ptr<ErasedFact> makeValueFact(
     DenseHashMap<AstName, Global>& globals,
     DenseHashMap<AstLocal*, Variable>& variables,
-    DenseHashMap<AstName, AstLocal*>& classLocals,
-    AstNode* root
+    DenseHashMap<AstName, AstLocal*>& classLocals
 );
 
 inline Global getGlobalState(const DenseHashMap<AstName, Global>& globals, AstName name)

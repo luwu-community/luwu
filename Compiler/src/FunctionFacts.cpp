@@ -33,7 +33,7 @@ struct FunctionOrder
     };
 
     std::vector<AstExprFunction*>& functions;
-    bool hasNativeFunction = false;
+    bool& hasNativeFunction;
 
     std::vector<ClassFrame> classes;
     // Where a finished function goes: `functions`, or the method buffer of the class the function is a method of
@@ -43,8 +43,9 @@ struct FunctionOrder
     // How many nodes of unknown kinds the walk is inside: functions in them are still added, in walk order
     size_t unknownNodes = 0;
 
-    explicit FunctionOrder(std::vector<AstExprFunction*>& functions)
+    FunctionOrder(std::vector<AstExprFunction*>& functions, bool& hasNativeFunction)
         : functions(functions)
+        , hasNativeFunction(hasNativeFunction)
     {
         // preallocate the result; this works around std::vector's inefficient growth policy for small arrays
         functions.reserve(16);
@@ -122,15 +123,9 @@ struct FunctionOrder
 
 LUWU_REGISTER_FACT(FunctionOrder);
 
-void gatherFunctions(AstNode* root, std::vector<AstExprFunction*>& functions, bool& hasNativeFunction)
+std::unique_ptr<ErasedFact> makeFunctionOrderFact(std::vector<AstExprFunction*>& functions, bool& hasNativeFunction)
 {
-    FunctionOrder order{functions};
-    NodeIndex index;
-    FactsWalk<FunctionOrder> walk{index, order};
-    walk.run(root);
-
-    LUAU_ASSERT(order.classes.empty() && order.targets.size() == 1);
-    hasNativeFunction = order.hasNativeFunction;
+    return std::make_unique<ErasedFactOf<FunctionOrder>>(functions, hasNativeFunction);
 }
 
 // Records whether the code reads `getfenv` or `setfenv`
@@ -141,8 +136,14 @@ struct FenvUses
     using Handles = NodeKinds<AstExprGlobal>;
     using Ignores = Concat<NodeKinds<AstExprFunction, AstStatClass, AstStatTypeFunction>, OrdinaryNodeKinds>;
 
-    bool getfenvUsed = false;
-    bool setfenvUsed = false;
+    bool& getfenvUsed;
+    bool& setfenvUsed;
+
+    FenvUses(bool& getfenvUsed, bool& setfenvUsed)
+        : getfenvUsed(getfenvUsed)
+        , setfenvUsed(setfenvUsed)
+    {
+    }
 
     void enter(AstExprGlobal* node, WalkContext& context)
     {
@@ -158,15 +159,9 @@ struct FenvUses
 
 LUWU_REGISTER_FACT(FenvUses);
 
-void findFenvUses(AstNode* root, bool& getfenvUsed, bool& setfenvUsed)
+std::unique_ptr<ErasedFact> makeFenvUsesFact(bool& getfenvUsed, bool& setfenvUsed)
 {
-    FenvUses uses;
-    NodeIndex index;
-    FactsWalk<FenvUses> walk{index, uses};
-    walk.run(root);
-
-    getfenvUsed = uses.getfenvUsed;
-    setfenvUsed = uses.setfenvUsed;
+    return std::make_unique<ErasedFactOf<FenvUses>>(getfenvUsed, setfenvUsed);
 }
 
 // Collects what each function's body has, for FunctionContents
@@ -346,6 +341,13 @@ const std::vector<AstStatReturn*>& FunctionContents::returnsOf(AstExprFunction* 
 bool FunctionContents::hasNestedFunctions(AstExprFunction* func)
 {
     return contentsOf(func).nestedFunctions;
+}
+
+std::unique_ptr<ErasedFact> FunctionContents::moduleFact()
+{
+    LUAU_ASSERT(!gathered);
+    gathered = true;
+    return std::make_unique<ErasedFactOf<FunctionContentsFact>>(functions, &main);
 }
 
 // Collects the non-upvalue local reads and functions in an expression, without entering the functions

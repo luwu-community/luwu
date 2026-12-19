@@ -92,14 +92,6 @@ struct ClassLexicalOwners
 
 LUWU_REGISTER_FACT(ClassLexicalOwners);
 
-void findClassLexicalOwners(AstNode* root, DenseHashMap<AstExprFunction*, AstStatClass*>& owners)
-{
-    ClassLexicalOwners fact{owners};
-    NodeIndex index;
-    FactsWalk<ClassLexicalOwners> walk{index, fact};
-    walk.run(root);
-}
-
 // Every name a type alias, type function or generic parameter declares. Generic parameters of function types count
 // wherever the function type is written.
 struct ShadowingTypeNames
@@ -170,12 +162,14 @@ struct ShadowingTypeNames
 
 LUWU_REGISTER_FACT(ShadowingTypeNames);
 
-void findShadowingTypeNames(AstNode* root, DenseHashSet<AstName>& typeNames)
+std::unique_ptr<ErasedFact> makeClassLexicalOwnersFact(DenseHashMap<AstExprFunction*, AstStatClass*>& owners)
 {
-    ShadowingTypeNames fact{typeNames};
-    NodeIndex index;
-    FactsWalk<ShadowingTypeNames> walk{index, fact};
-    walk.run(root);
+    return std::make_unique<ErasedFactOf<ClassLexicalOwners>>(owners);
+}
+
+std::unique_ptr<ErasedFact> makeShadowingTypeNamesFact(DenseHashSet<AstName>& typeNames)
+{
+    return std::make_unique<ErasedFactOf<ShadowingTypeNames>>(typeNames);
 }
 
 } // namespace Compile

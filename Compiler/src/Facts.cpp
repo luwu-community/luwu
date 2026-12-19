@@ -58,14 +58,35 @@ const char* nodeKindName(int classIndex)
     return names[classIndex];
 }
 
+void NodeIndex::buildLookups() const
+{
+    if (lookupsBuilt)
+        return;
+
+    byKind.resize(size_t(gAstRttiIndex) + 1);
+    for (uint32_t number = 0; number < walked.size(); ++number)
+    {
+        AstNode* node = walked[number].node;
+
+        // A node reached twice would be numbered twice, and every range question about it would be wrong
+        LUAU_ASSERT(!numbers.contains(node));
+        numbers[node] = number;
+        byKind[node->classIndex].push_back(number);
+    }
+
+    lookupsBuilt = true;
+}
+
 uint32_t NodeIndex::numberOf(AstNode* node) const
 {
+    buildLookups();
     const uint32_t* number = numbers.find(node);
     return number ? *number : kNoNode;
 }
 
 bool NodeIndex::any(int classIndex, uint32_t begin, uint32_t end) const
 {
+    buildLookups();
     if (classIndex <= 0 || size_t(classIndex) >= byKind.size())
         return false;
 
@@ -87,16 +108,8 @@ bool NodeIndex::contains(AstNode* outer, AstNode* inner) const
 uint32_t NodeIndex::add(AstNode* node, uint32_t parent)
 {
     uint32_t number = uint32_t(walked.size());
+    LUAU_ASSERT(!lookupsBuilt);
     walked.push_back({node, kNoNode, parent});
-
-    // A node reached twice would be numbered twice, and every range question about it would be wrong
-    LUAU_ASSERT(!numbers.contains(node));
-    numbers[node] = number;
-
-    if (byKind.size() <= size_t(node->classIndex))
-        byKind.resize(size_t(gAstRttiIndex) + 1);
-    byKind[node->classIndex].push_back(number);
-
     return number;
 }
 
@@ -111,6 +124,7 @@ void NodeIndex::clear()
     walked.clear();
     numbers.clear();
     byKind.clear();
+    lookupsBuilt = false;
 }
 
 AstNode* WalkContext::parent() const

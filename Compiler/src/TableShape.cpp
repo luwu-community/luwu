@@ -151,12 +151,9 @@ struct TableShapeFacts
 
 LUWU_REGISTER_FACT(TableShapeFacts);
 
-void predictTableShapes(DenseHashMap<AstExprTable*, TableShape>& shapes, AstNode* root)
+std::unique_ptr<ErasedFact> makeTableShapeFact(DenseHashMap<AstExprTable*, TableShape>& shapes)
 {
-    TableShapeFacts facts{shapes};
-    NodeIndex index;
-    FactsWalk<TableShapeFacts> walk{index, facts};
-    walk.run(root);
+    return std::make_unique<ErasedFactOf<TableShapeFacts>>(shapes);
 }
 
 } // namespace Compile
