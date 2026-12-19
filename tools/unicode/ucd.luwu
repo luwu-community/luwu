@@ -1,0 +1,163 @@
+--[=[
+    Readers for the Unicode Character Database files the tables come from.
+
+    Every reader takes the folder holding the UCD files and gives plain maps keyed by codepoint. A codepoint
+    missing from a map has the property's default value.
+]=]
+
+const fs = require("@std/fs")
+
+--- A map from codepoint to a property value.
+export type PropertyMap<V> = { [number]: V? }
+
+--- A sequence of codepoints, such as a full case mapping or a decomposition.
+export type Codepoints = { number }
+
+--- What UnicodeData.txt says about one codepoint.
+export type CharacterData = {
+    general_category: string,
+    combining_class: number,
+    --- the decomposition mapping's codepoints, without recursion
+    decomposition: Codepoints?,
+    --- true when the decomposition has a `<tag>`, which makes it a compatibility decomposition
+    compatibility: boolean,
+    simple_upper: number?,
+    simple_lower: number?,
+}
+
+--- The full case mappings of one codepoint from SpecialCasing.txt. Conditional mappings aren't included.
+export type SpecialCasing = {
+    lower: Codepoints,
+    upper: Codepoints,
+}
+
+--- One codepoint's case folding from CaseFolding.txt.
+export type CaseFolding = {
+    --- the `C` or `S` mapping
+    simple: number?,
+    --- the `C` or `F` mapping
+    full: Codepoints?,
+    --- the `T` mapping, which Turkish and Azerbaijani use instead
+    turkic: number?,
+}
+
+--- The lines of a UCD file with comments and blank lines removed, each split into its trimmed fields.
+const function records(path: string): { { string } }
+    const text = fs.readfile(path)
+    return {
+        for _, raw_line in string.split(text, "\n")
+        when const line = (string.gsub(raw_line, "#.*$", ""))
+        when line:trim() ~= ""
+        give {
+            for _, field in string.split(line, ";")
+            give field:trim()
+        }
+    }
+end
+
+--- The first and last codepoint of a field like `0041` or `0041..005A`.
+const function code_range(field: string): (number, number)
+    const first, last = string.match(field, "^(%x+)%.%.(%x+)$")
+    if first and last then
+        return tonumber(first, 16) :: number, tonumber(last, 16) :: number
+    end
+
+    const code = tonumber(field, 16) :: number
+    return code, code
+end
+
+--- The codepoints of a space-separated field like `0044 0307`.
+const function codepoints(field: string): Codepoints
+    return {
+        for _, hex in string.split(field, " ")
+        when hex ~= ""
+        give tonumber(hex, 16) :: number
+    }
+end
+
+--[=[
+    Reads a property file such as PropList.txt, DerivedCoreProperties.txt or GraphemeBreakProperty.txt.
+
+    `property` picks the lines whose second field matches. When `value_field` is given, the map holds that field
+    (InCB's `Linker`, `Consonant` or `Extend`), and `true` otherwise.
+]=]
+export function property(path: string, property: string, value_field: number?): PropertyMap<string | true>
+    const map: PropertyMap<string | true> = {}
+    for _, fields in records(path) when fields[2] == property do
+        const first, last = code_range(fields[1])
+        const value: string | true = if value_field then fields[value_field] else true
+        for code = first, last do
+            map[code] = value
+        end
+    end
+    return map
+end
+
+--- Reads a file whose second field is the value, like GraphemeBreakProperty.txt.
+export function values(path: string): PropertyMap<string>
+    const map: PropertyMap<string> = {}
+    for _, fields in records(path) do
+        const first, last = code_range(fields[1])
+        for code = first, last do
+            map[code] = fields[2]
+        end
+    end
+    return map
+end
+
+--- Reads UnicodeData.txt. Ranges such as CJK ideographs have no mappings, so only their first and last entries appear.
+export function unicode_data(path: string): PropertyMap<CharacterData>
+    const map: PropertyMap<CharacterData> = {}
+    for _, fields in records(path) do
+        const code = tonumber(fields[1], 16) :: number
+        const decomposition_field = fields[6]
+        const tag = string.match(decomposition_field, "^<[^>]+>%s*")
+        const decomposition_codes = if tag then decomposition_field:sub(#tag + 1) else decomposition_field
+
+        map[code] = {
+            general_category = fields[3],
+            combining_class = tonumber(fields[4]) :: number,
+            decomposition = if decomposition_codes ~= "" then codepoints(decomposition_codes) else nil,
+            compatibility = tag ~= nil,
+            simple_upper = tonumber(fields[13], 16),
+            simple_lower = tonumber(fields[14], 16),
+        }
+    end
+    return map
+end
+
+--- Reads the unconditional entries of SpecialCasing.txt. The conditional ones are written by hand in Unicode.cpp.
+export function special_casing(path: string): PropertyMap<SpecialCasing>
+    const map: PropertyMap<SpecialCasing> = {}
+    for _, fields in records(path) when (fields[5] or "") == "" do
+        map[tonumber(fields[1], 16) :: number] = {
+            lower = codepoints(fields[2]),
+            upper = codepoints(fields[4]),
+        }
+    end
+    return map
+end
+
+--- Reads CaseFolding.txt.
+export function case_folding(path: string): PropertyMap<CaseFolding>
+    const map: PropertyMap<CaseFolding> = {}
+    for _, fields in records(path) do
+        const code = tonumber(fields[1], 16) :: number
+        const folding = map[code] or {}
+        const mapping = codepoints(fields[3])
+        const status = fields[2]
+
+        if status == "C" then
+            folding.simple = mapping[1]
+            folding.full = mapping
+        elseif status == "S" then
+            folding.simple = mapping[1]
+        elseif status == "F" then
+            folding.full = mapping
+        elseif status == "T" then
+            folding.turkic = mapping[1]
+        end
+        map[code] = folding
+    end
+    return map
+end
