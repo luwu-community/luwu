@@ -79,6 +79,7 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuExternTypeGenericMethods", FlagPreset::New},
     {"LuwuGenericNominals", FlagPreset::New},
     {"LuwuIfLocal", FlagPreset::New},
+    {"LuwuInLuwuDocs", FlagPreset::New},
     {"LuwuNoinlineAttribute", FlagPreset::New},
     {"LuwuOctalLiterals", FlagPreset::New},
     {"LuwuStringExtensions", FlagPreset::New},
@@ -86,7 +87,6 @@ const FlagPresetEntry kEntries[] = {
     {"LuwuTableComprehensions", FlagPreset::New},
     {"LuwuTableFunctionFields", FlagPreset::New},
     {"LuwuTraits", FlagPreset::New},
-    {"LuwuInLuwuDocs", FlagPreset::New},
     {"LuwuMathExtensions", FlagPreset::New},
 
     // The DebugLuwu flags the rest of the language needs
