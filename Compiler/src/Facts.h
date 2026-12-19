@@ -84,6 +84,7 @@ struct NodeKinds
     X(AstStatDeclareGlobal) \
     X(AstStatDeclareFunction) \
     X(AstStatDeclareExternType) \
+    X(AstStatDeclareClass) \
     X(AstStatError) \
     X(AstTypeReference) \
     X(AstTypeTable) \
@@ -178,6 +179,7 @@ using OrdinaryNodeKinds = NodeKinds<
     AstStatDeclareGlobal,
     AstStatDeclareFunction,
     AstStatDeclareExternType,
+    AstStatDeclareClass,
     AstStatError>;
 
 // Joins node kind lists: `Concat<A, B>` lists the kinds of both
@@ -816,6 +818,12 @@ struct ChildCollector : AstVisitor
         if (!skipped)
             children.push_back(node);
         return false;
+    }
+
+    // The walk numbers an attribute but not its arguments: they're data, not code (AstVisitor::visit(AstAttr*))
+    bool collect(AstAttr* node)
+    {
+        return node == parent ? false : collect(static_cast<AstNode*>(node));
     }
 
     bool visit(AstNode* node) override

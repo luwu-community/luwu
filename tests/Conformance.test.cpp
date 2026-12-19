@@ -81,6 +81,7 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(DebugLuauForceOldSolver)
 LUAU_FASTFLAG(LuauCodegenBufferInteger)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuAttributesEverywhere)
 LUAU_FASTFLAG(DebugLuwuCompilerTrustsTypeAnnotations)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
@@ -4745,6 +4746,8 @@ TEST_CASE("Classes")
 {
     ScopedFastFlag sffs[] = {
         {FFlag::LuwuClasses, true},
+        // class fields and primary constructor parameters carry attributes
+        {FFlag::LuwuAttributesEverywhere, true},
         // a primary constructor's parameter defaults are function parameter defaults
         {FFlag::LuwuDefaultArguments, true},
         {FFlag::LuwuNonePrimitive, true},
@@ -7047,10 +7050,16 @@ TEST_CASE("CompilerFactsNeverFallBack")
     checkNoFactsFallbacks(fallbacks);
 }
 
-// Visits every node, type annotations included
+// Visits every node, type annotations included, and attributes without their arguments as the compiler's facts do
 struct EveryNodeVisitor : Luau::AstVisitor
 {
     std::vector<Luau::AstNode*> nodes;
+
+    bool visit(Luau::AstAttr* node) override
+    {
+        nodes.push_back(node);
+        return false;
+    }
 
     bool visit(Luau::AstNode* node) override
     {
@@ -7134,7 +7143,7 @@ TEST_CASE("AstWalkCoverage")
             INFO(file << ":" << error.getLocation().begin.line + 1 << ": " << error.getMessage());
             CHECK(false);
         }
-        REQUIRE(walked.result.root);
+        REQUIRE(walked.result.errors.empty());
 
         EveryNodeVisitor visitor;
         walked.result.root->visit(&visitor);

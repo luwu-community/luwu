@@ -19,6 +19,9 @@ LUAU_DYNAMIC_FASTINT(LuauSubtypingRecursionLimit)
 
 LUAU_FASTINT(LuauTypeInferRecursionLimit)
 LUAU_FASTFLAG(LuwuClasses)
+LUAU_FASTFLAG(LuwuAttributesEverywhere)
+LUAU_FASTFLAG(LuwuNoinlineAttribute)
+LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauExportValueTypecheck)
 LUAU_FASTFLAG(LuwuTableDiscard)
@@ -5119,6 +5122,96 @@ TEST_CASE_FIXTURE(ACFixture, "autocomplete_suggest_hot_comments")
     CHECK(ac.entryMap.count("native"));
     CHECK(ac.entryMap.count("nolint"));
     CHECK(ac.entryMap.count("optimize"));
+    // Luwu: every directive the linter knows
+    CHECK(ac.entryMap.count("lint"));
+    CHECK(ac.entryMap.count("trust"));
+}
+
+// Luwu: after `--!nolint` or `--!lint`, the lint names, without the ones the directive already lists
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_lint_names_in_comment_directives")
+{
+    check("--!nolint @1");
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("LocalUnused"), 1);
+    CHECK_EQ(ac.entryMap.count("All"), 1);
+    CHECK_EQ(ac.entryMap.count("strict"), 0);
+    CHECK_EQ(ac.context, AutocompleteContext::HotComment);
+
+    check("--!nolint LocalUnused Loc@1");
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("LocalUnused"), 0);
+    CHECK_EQ(ac.entryMap.count("LocalShadow"), 1);
+
+    check("--!lint @1");
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("LocalUnused"), 1);
+    CHECK_EQ(ac.entryMap.count("All"), 0);
+
+    check("--!optimize @1");
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.size(), 3);
+    CHECK_EQ(ac.entryMap.count("2"), 1);
+
+    check("--!strict @1");
+    ac = autocomplete('1');
+    CHECK(ac.entryMap.empty());
+}
+
+// Luwu: a Luau or Lua module isn't offered what Luwu adds to a library (the LuwuOnlyApi lint's members)
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_leaves_luwu_only_members_out_of_luau_modules")
+{
+    ScopedFastFlag tableDiscard{FFlag::LuwuTableDiscard, true};
+
+    check("local t = table.@1");
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("discard"), 1);
+
+    configResolver.defaultConfig.language = Language::Luau;
+    check("local t = table.@1");
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("discard"), 0);
+    CHECK_EQ(ac.entryMap.count("insert"), 1);
+}
+
+// Luwu: inside `--@[nolint(...)]`, the comment form Luau and Lua files can write, the lint names not listed yet
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_lint_names_in_attribute_comments")
+{
+    check("--\\@[nolint(LocalShadow, @1");
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.context, AutocompleteContext::HotComment);
+    CHECK_EQ(ac.entryMap.count("LocalUnused"), 1);
+    CHECK_EQ(ac.entryMap.count("LocalShadow"), 0);
+    // directive names belong after `--!`, not here
+    CHECK_EQ(ac.entryMap.count("strict"), 0);
+}
+
+// Luwu: inside `@[nolint(...)]` and `@[lint(...)]`, the lint names, without the ones the attribute already lists
+TEST_CASE_FIXTURE(ACFixture, "autocomplete_lint_names_in_lint_attributes")
+{
+    check(R"(
+        \@[nolint(@1)]
+        local function f() end
+    )");
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("LocalUnused"), 1);
+    CHECK_EQ(ac.entryMap.count("local"), 0);
+    CHECK_EQ(ac.context, AutocompleteContext::Keyword);
+
+    check(R"(
+        \@[lint(LocalUnused, Loc@1)]
+        local function f() end
+    )");
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("LocalUnused"), 0);
+    CHECK_EQ(ac.entryMap.count("LocalShadow"), 1);
+
+    check(R"(
+        \@[nolint(LocalShadow, @1)]
+        function g() end
+    )");
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("LocalShadow"), 0);
+    CHECK_EQ(ac.entryMap.count("LocalUnused"), 1);
 }
 
 TEST_CASE_FIXTURE(ACFixture, "autocomplete_method_in_unfinished_repeat_body_eof")
@@ -5185,6 +5278,247 @@ TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_deprecated_attribute")
     CHECK_EQ(ac.entryMap.count("deprecated"), 1);
     CHECK_EQ(ac.entryMap.count("checked"), 1);
     CHECK_EQ(ac.entryMap.count("native"), 1);
+}
+
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_attribute_beyond_functions")
+{
+    ScopedFastFlag betterAttributes{FFlag::LuwuAttributesEverywhere, true};
+
+    // A local: only the attributes that allow this position are offered, so the function-only ones
+    // are absent rather than suggested and then rejected by the parser.
+    check(R"(
+        \@dep@1
+        local x = 1
+    )");
+
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("deprecated"), 1);
+    CHECK_EQ(ac.entryMap.count("native"), 0);
+    CHECK_EQ(ac.entryMap.count("checked"), 0);
+
+    // A type alias.
+    check(R"(
+        \@dep@1
+        type X = number
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("deprecated"), 1);
+    CHECK_EQ(ac.entryMap.count("native"), 0);
+
+    // A field of a table type.
+    check(R"(
+        type X = {
+            \@dep@1 foo: number,
+        }
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("deprecated"), 1);
+    CHECK_EQ(ac.entryMap.count("native"), 0);
+
+    // An entry of a table constructor.
+    check(R"(
+        local t = {
+            \@dep@1 foo = 1,
+        }
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("deprecated"), 1);
+
+    // A function parameter.
+    check(R"(
+        local function f(\@dep@1 a) return a end
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("deprecated"), 1);
+    CHECK_EQ(ac.entryMap.count("native"), 0);
+
+    // A function still offers the function-only attributes.
+    check(R"(
+        \@dep@1
+        local function f() end
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("deprecated"), 1);
+    CHECK_EQ(ac.entryMap.count("native"), 1);
+    CHECK_EQ(ac.entryMap.count("checked"), 1);
+}
+
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_attribute_argument_fields")
+{
+    // Inside the braces, the fields @deprecated takes.
+    check(R"(
+        \@[deprecated { @1 }]
+        function foo() end
+    )");
+
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("use"), 1);
+    CHECK_EQ(ac.entryMap.count("reason"), 1);
+    CHECK_EQ(ac.entryMap.count("local"), 0);
+    CHECK_EQ(ac.context, AutocompleteContext::Property);
+
+    // A field name part of the way written.
+    check(R"(
+        \@[deprecated { us@1 }]
+        function foo() end
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("use"), 1);
+    CHECK_EQ(ac.entryMap.count("reason"), 1);
+
+    // A field already written is not offered again.
+    check(R"(
+        \@[deprecated { use = "bar", @1 }]
+        function foo() end
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("use"), 0);
+    CHECK_EQ(ac.entryMap.count("reason"), 1);
+
+    // Inside a field's value there is nothing to offer, rather than the statement completions of the
+    // function the attribute is on.
+    check(R"(
+        \@[deprecated { use = "ba@1" }]
+        function foo() end
+    )");
+
+    ac = autocomplete('1');
+    CHECK(ac.entryMap.empty());
+}
+
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_attribute_argument_fields_beyond_functions")
+{
+    ScopedFastFlag attributesEverywhere{FFlag::LuwuAttributesEverywhere, true};
+
+    check(R"(
+        \@[deprecated { @1 }]
+        local x = 1
+    )");
+
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("use"), 1);
+    CHECK_EQ(ac.entryMap.count("reason"), 1);
+
+    check(R"(
+        local t = {
+            \@[deprecated { @1 }] foo = 1,
+        }
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("use"), 1);
+    CHECK_EQ(ac.entryMap.count("reason"), 1);
+}
+
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_offers_noinline_on_functions_the_compiler_can_inline")
+{
+    ScopedFastFlag noinline{FFlag::LuwuNoinlineAttribute, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+
+    check(R"(
+        \@[no@1]
+        local function f() end
+    )");
+
+    auto ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("noinline"), 1);
+    CHECK_EQ(ac.entryMap.count("native"), 1);
+
+    check(R"(
+        local f = \@[no@1] function() end
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("noinline"), 1);
+
+    check(R"(
+        class Size
+            \@[no@1]
+            function grow(self) end
+        end
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("noinline"), 1);
+
+    // A global function is never resolved at its calls, so it can't be inlined
+    check(R"(
+        \@[no@1]
+        function f() end
+    )");
+
+    ac = autocomplete('1');
+    CHECK_EQ(ac.entryMap.count("noinline"), 0);
+    CHECK_EQ(ac.entryMap.count("native"), 1);
+}
+
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_attribute_without_required_arguments_inserts_its_name")
+{
+    check(R"(
+        \@dep@1
+        function foo() end
+    )");
+
+    auto ac = autocomplete('1');
+    REQUIRE(ac.entryMap.count("deprecated"));
+    CHECK(!ac.entryMap["deprecated"].insertText);
+}
+
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_attribute_inserts_its_required_arguments")
+{
+    // `@[lint]` has to name the lints it turns on, and a `@[nolint]` that names none is linted against
+    check(R"(
+        \@[li@1]
+        function foo() end
+    )");
+
+    auto ac = autocomplete('1');
+    REQUIRE(ac.entryMap.count("lint"));
+    CHECK_EQ(ac.entryMap["lint"].insertText, "lint()");
+    REQUIRE(ac.entryMap.count("nolint"));
+    CHECK_EQ(ac.entryMap["nolint"].insertText, "nolint()");
+    REQUIRE(ac.entryMap.count("native"));
+    CHECK(!ac.entryMap["native"].insertText);
+
+    // Only a `@[...]` list takes arguments
+    check(R"(
+        \@li@1
+        function foo() end
+    )");
+
+    ac = autocomplete('1');
+    REQUIRE(ac.entryMap.count("lint"));
+    CHECK_EQ(ac.entryMap["lint"].insertText, "[lint()]");
+}
+
+TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_inline_attribute_inserts_its_reason")
+{
+    ScopedFastFlag encourageInline{FFlag::DebugLuwuEncourageInline, true};
+
+    check(R"(
+        \@[inl@1]
+        local function f() end
+    )");
+
+    auto ac = autocomplete('1');
+    REQUIRE(ac.entryMap.count("inline"));
+    CHECK_EQ(ac.entryMap["inline"].insertText, "inline(\"why this function should be inlined\")");
+
+    check(R"(
+        \@inl@1
+        local function f() end
+    )");
+
+    ac = autocomplete('1');
+    REQUIRE(ac.entryMap.count("inline"));
+    CHECK_EQ(ac.entryMap["inline"].insertText, "[inline(\"why this function should be inlined\")]");
 }
 
 TEST_CASE_FIXTURE(ACBuiltinsFixture, "autocomplete_empty_braced_attribute")

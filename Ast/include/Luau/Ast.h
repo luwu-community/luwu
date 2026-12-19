@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <string.h>
 #include <stdint.h>
@@ -71,39 +72,6 @@ class AstTypePack;
 class AstAttr;
 class AstExprTable;
 
-struct AstLocal
-{
-    AstName name;
-    Location location;
-    AstLocal* shadow;
-    size_t functionDepth;
-    size_t loopDepth;
-    bool isConst;
-    // exported is only a property set after construction
-    bool isExported = false;
-
-    AstType* annotation;
-
-    AstLocal(
-        const AstName& name,
-        const Location& location,
-        AstLocal* shadow,
-        size_t functionDepth,
-        size_t loopDepth,
-        AstType* annotation,
-        bool isConst = false
-    )
-        : name(name)
-        , location(location)
-        , shadow(shadow)
-        , functionDepth(functionDepth)
-        , loopDepth(loopDepth)
-        , isConst(isConst)
-        , annotation(annotation)
-    {
-    }
-};
-
 template<typename T>
 struct AstArray
 {
@@ -128,6 +96,43 @@ struct AstArray
     std::reverse_iterator<const T*> rend() const
     {
         return std::make_reverse_iterator(begin());
+    }
+};
+
+struct AstLocal
+{
+    AstName name;
+    Location location;
+    AstLocal* shadow;
+    size_t functionDepth;
+    size_t loopDepth;
+    bool isConst;
+    // exported is only a property set after construction
+    bool isExported = false;
+
+    AstType* annotation;
+
+    // Attributes written above this binding, e.g. `function f(@deprecated a)`. Only a function
+    // parameter can carry them today; every other binding leaves this empty.
+    AstArray<AstAttr*> attributes{nullptr, 0};
+
+    AstLocal(
+        const AstName& name,
+        const Location& location,
+        AstLocal* shadow,
+        size_t functionDepth,
+        size_t loopDepth,
+        AstType* annotation,
+        bool isConst = false
+    )
+        : name(name)
+        , location(location)
+        , shadow(shadow)
+        , functionDepth(functionDepth)
+        , loopDepth(loopDepth)
+        , isConst(isConst)
+        , annotation(annotation)
+    {
     }
 };
 
@@ -234,11 +239,79 @@ public:
         Checked,
         Native,
         Deprecated,
-        DebugNoinline,
+        // Luwu @noinline (rfcs/noinline-attribute.md): upstream's `DebugNoinline` (`@debugnoinline`), shipped as
+        // `@noinline`.
+        Noinline,
+        // Luwu: `@[nolint(Name, ...)]` turns lints off inside the function, class or field it is written on, and
+        // `@[lint(Name, ...)]` turns them back on. Without names, all of them.
+        Nolint,
+        Lint,
+        // Luwu: `@nodiscard` or `@[nodiscard("reason")]` on a function: calling it without using its result is a mistake
+        Nodiscard,
         // Luwu: `@[inline(reason)]`, which asks the compiler to inline every call it can (DebugLuwuEncourageInline)
         Inline,
         Unknown
     };
+
+    // The syntactic positions an attribute may be written on. These are bit flags so that an
+    // attribute's registration can name the whole set it allows as one value, while parsing one
+    // particular position passes a single flag. Adding an attribute is then a row in the parser's
+    // registry table rather than a check written out at each position that has to be kept in sync.
+    enum class Context : unsigned
+    {
+        None = 0,
+        Function = 1 << 0,
+        Local = 1 << 1,
+        TypeAlias = 1 << 2,
+        TableField = 1 << 3,
+        TableTypeField = 1 << 4,
+        TableIndexer = 1 << 5,
+        Class = 1 << 6,
+        ClassField = 1 << 7,
+        Parameter = 1 << 8,
+        Assignment = 1 << 9,
+        // A function the compiler can resolve at a call site and therefore inline: a local or const
+        // function, a class method, or a function expression bound to one of those. A global
+        // `function f()` is not one -- a global is never resolved statically -- and neither is a
+        // declared function or a function type, which have no body at all.
+        InlinableFunction = 1 << 10,
+
+        AnyFunction = Function | InlinableFunction,
+
+        // A class member's attributes are parsed before its `function` keyword or field name, so
+        // they are checked against both and pinned down once the member kind is known.
+        ClassMember = InlinableFunction | ClassField,
+
+        // Likewise for a table type's entries: `{ @deprecated x: T }` and `{ @deprecated [K]: V }`
+        // are told apart only after the attributes have been consumed.
+        TableTypeMember = TableTypeField | TableIndexer,
+
+        // A table constructor's entry: `{ @deprecated x = 1 }` attributes the entry, but in a list
+        // entry `{ @native function() end }` they belong to the function.
+        TableEntry = TableField | InlinableFunction,
+
+        // Every position a statement-level attribute could still turn out to be. Attributes are
+        // parsed before the statement that follows them is known, so they are checked against this
+        // set first and against the exact position once the statement has been identified.
+        Statement = AnyFunction | Local | TypeAlias | Class | Assignment,
+
+        Any = AnyFunction | Local | TypeAlias | TableField | TableTypeField | TableIndexer | Class | ClassField | Parameter | Assignment,
+    };
+
+    // Is `one` (a single position) a member of `set` (an attribute's allowed positions)?
+    static constexpr bool contextAllows(Context set, Context one)
+    {
+        return (static_cast<unsigned>(set) & static_cast<unsigned>(one)) != 0;
+    }
+
+    // True for exactly one position, false for None and for a set like Statement. A set means the
+    // position isn't settled yet, so it is checked where it gets pinned down rather than at parse
+    // time -- otherwise the diagnostic has no single position to name, and would be reported twice.
+    static constexpr bool isSingleContext(Context context)
+    {
+        unsigned bits = static_cast<unsigned>(context);
+        return bits != 0 && (bits & (bits - 1)) == 0;
+    }
 
     struct DeprecatedInfo
     {
@@ -262,7 +335,34 @@ public:
     Type type;
     AstArray<AstExpr*> args;
     AstName name;
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): written as a `--@[...]` comment. It means
+    // the same as an attribute in the code, but the pretty printer doesn't print it.
+    bool comment = false;
+    // Written as `@name` instead of in a `@[...]` list. Only the list form takes arguments.
+    bool bare = false;
 };
+
+// The `@deprecated` attribute's payload, or nullopt when the array has no `@deprecated`.
+std::optional<AstAttr::DeprecatedInfo> findDeprecatedInfo(const AstArray<AstAttr*>& attributes);
+
+// One attribute as the parser knows it. Defined next to the parser's registry, which is the single
+// place an attribute is declared, so anything that needs to enumerate attributes -- autocomplete
+// above all -- stays correct when one is added.
+struct AttributeInfo
+{
+    const char* name;
+    AstAttr::Type type;
+    AstAttr::Context allowedContexts;
+    // The record fields the attribute takes as `@[name { field = ... }]`, ending in nullptr; nullptr for an
+    // attribute that takes no arguments.
+    const char* const* argumentFields;
+    // The arguments the attribute can't be written without, as an editor inserts them after its name
+    // (`("reason")`); nullptr when it needs none.
+    const char* requiredArguments;
+};
+
+// Every attribute this build accepts, including flag-gated ones whose flag is currently on.
+std::vector<AttributeInfo> getKnownAttributes();
 
 class AstExpr : public AstNode
 {
@@ -594,6 +694,9 @@ public:
 
         AstExpr* key; // can be nullptr!
         AstExpr* value;
+
+        // Attributes written above the entry, e.g. `{ @deprecated cat = "meow" }`.
+        AstArray<AstAttr*> attributes{nullptr, 0};
     };
 
     AstExprTable(const Location& location, const AstArray<Item>& items);
@@ -921,8 +1024,16 @@ public:
     bool isExported = false;
 
     // Location of the leading `const` or `local` keyword token only.
+    // Luwu: none on an exported local without one, `export value = y`, which is const.
     std::optional<Location> keywordLocation;
     std::optional<Location> equalsSignLocation;
+
+    // Attributes written above this declaration, e.g. `@deprecated`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
+
+    // Luwu Export Values (rfcs/export-values.md): set for `export local x = v`, a parse error that still declares a const
+    // export. `keywordLocation` is then the `local` keyword.
+    bool exportWrittenAsLocal = false;
 };
 
 class AstStatFor : public AstStat
@@ -1001,6 +1112,9 @@ public:
 
     AstArray<AstExpr*> vars;
     AstArray<AstExpr*> values;
+
+    // Attributes written above this declaration, e.g. `@deprecated`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 class AstStatCompoundAssign : public AstStat
@@ -1089,6 +1203,9 @@ public:
 
     // Location of the leading 'type' keyword token only.
     Location typeLocation;
+
+    // Attributes written above this declaration, e.g. `@deprecated`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 class AstStatTypeFunction : public AstStat
@@ -1131,6 +1248,8 @@ public:
 
     AstName name;
     Location nameLocation;
+    // Luwu Declare Statements (rfcs/declare-statements.md): null for `declare name`, which takes its type from the
+    // environment. Upstream requires one.
     AstType* type;
 
     // Location of the leading 'declare' keyword token only.
@@ -1235,9 +1354,13 @@ struct AstClassProperty
     bool isConst = false;
     // Location of the `const` keyword; nullopt when isConst is false.
     std::optional<Location> constLocation = std::nullopt;
-    // Location of the `=` token; nullopt when defaultValue is nullptr.
+    // Location of the `=` token; nullopt when defaultValue is nullptr, except in a declared class, where
+    // `name = T` has one and no defaultValue (see AstStatDeclareClass).
     std::optional<Location> equalsLocation = std::nullopt;
     AstExpr* defaultValue = nullptr;
+    // Attributes written above the field, e.g. `@deprecated`. A method's attributes live on its
+    // AstExprFunction instead, since that is where a function's attributes already are.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 struct AstClassMethod
@@ -1264,6 +1387,9 @@ struct AstClassPrimaryConstructorParamQualifiers
     // Location of the `const` modifier; nullopt when the parameter's field is not const.
     std::optional<Location> constLocation = std::nullopt;
     bool isConst = false;
+    // Luwu Declare Statements (rfcs/declare-statements.md): the `=` of `name = T` in a declared class's primary
+    // constructor, where the parameter's type is its annotation and it has a default.
+    std::optional<Location> declaredDefaultLocation = std::nullopt;
 };
 
 // Luwu Classes (rfcs/classes): the primary constructor of a class, `class Cat(name: string, age = 0)`.
@@ -1319,6 +1445,31 @@ public:
 
     // Location of the leading 'class' keyword token only (not 'export').
     Location keywordLocation;
+
+    // Attributes written above this declaration, e.g. `@deprecated`. Empty when there are none.
+    AstArray<AstAttr*> attributes{nullptr, 0};
+};
+
+// Luwu Declare Statements (rfcs/declare-statements.md): `[export] declare class`, a class that exists at runtime but
+// whose implementation the type checker doesn't see (an embedder's class compiled into its binary, say), and
+// `[export] class type`, the type alone. `declare class Name` is followed by the global holding it,
+// `declare Name: class<Name>`. Its shape is
+// parsed with the class grammar, minus implementations: methods are signatures and `name = T` is a field or primary
+// constructor parameter of type T that has a default. The shape is never a statement of its own, and this node's
+// visit only walks its type annotations, so nothing treats a declared class as a class it can compile or run.
+class AstStatDeclareClass : public AstStat
+{
+public:
+    LUAU_RTTI(AstStatDeclareClass)
+
+    AstStatDeclareClass(const Location& location, AstStatClass* shape, std::optional<Location> declareLocation);
+
+    void visit(AstVisitor* visitor) override;
+
+    AstStatClass* shape;
+
+    // Location of the leading 'declare' keyword token only. Unset for `class type Name`, which declares no value.
+    std::optional<Location> declareLocation;
 };
 
 struct AstTableIndexer
@@ -1329,6 +1480,9 @@ struct AstTableIndexer
 
     AstTableAccess access = AstTableAccess::ReadWrite;
     std::optional<Location> accessLocation;
+    // Attributes written above the indexer, e.g. `{ @deprecated [string]: number }`. An array-like
+    // table type `{T}` desugars to an indexer, so its attributes land here too.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 class AstStatDeclareExternType : public AstStat
@@ -1366,6 +1520,16 @@ public:
     Location classLocation;
     // Location of the 'extends' keyword token only; nullopt when there's no superclass clause.
     std::optional<Location> extendsLocation;
+
+    // Luwu Declare Statements (rfcs/declare-statements.md): `export declare extern type`. Outside definition files
+    // an extern type is scoped like a type alias, so only an exported one is visible to a module that requires this
+    // one. The `export` and `with` keywords' locations; `with` is optional there.
+    std::optional<Location> exportLocation;
+    std::optional<Location> withLocation;
+    // Luwu: the type's name, which the statement's location no longer starts at, and the supertype's name, which an
+    // error about the supertype underlines instead of the whole declaration.
+    Location nameLocation;
+    std::optional<Location> superNameLocation;
 };
 
 class AstType : public AstNode
@@ -1416,6 +1580,9 @@ struct AstTableProp
     AstType* type;
     AstTableAccess access = AstTableAccess::ReadWrite;
     std::optional<Location> accessLocation;
+    // Attributes written above the field, e.g. `{ @deprecated x: number }`. A raw allocation of
+    // AstTableProp entries (TypeAttach makes one) must construct each entry in place.
+    AstArray<AstAttr*> attributes{nullptr, 0};
 };
 
 class AstTypeTable : public AstType
@@ -1652,9 +1819,14 @@ public:
         return true;
     }
 
-    virtual bool visit(class AstAttr* node)
+    // Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): upstream forwards to
+    // visit(AstNode*), but never reaches here because nodes don't visit their attributes. Luwu's nodes do,
+    // so this returns false: an attribute's arguments are data, not code, and a visitor that typechecks,
+    // compiles or lints expressions must not see them. A visitor that looks for what is at a position
+    // overrides this to return true.
+    virtual bool visit(class AstAttr*)
     {
-        return visit(static_cast<AstNode*>(node));
+        return false;
     }
 
     virtual bool visit(class AstGenericType* node)
@@ -1844,6 +2016,10 @@ public:
         return visit(static_cast<AstStat*>(node));
     }
     virtual bool visit(class AstStatDeclareExternType* node)
+    {
+        return visit(static_cast<AstStat*>(node));
+    }
+    virtual bool visit(class AstStatDeclareClass* node)
     {
         return visit(static_cast<AstStat*>(node));
     }

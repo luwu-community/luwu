@@ -59,7 +59,7 @@ LUAU_FASTINTVARIABLE(LuwuCompileEncouragedInlineLimit, 256)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAGVARIABLE(LuauCompileStringInterpTargetTop)
-LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAGVARIABLE(LuwuExportedClassIsNilWorkaround)
@@ -482,8 +482,14 @@ struct Compiler
         if (tableCid < 0)
             CompileError::raise(locNode->location, "Exceeded constant limit; simplify the code to compile");
 
-        uint32_t iid = BytecodeBuilder::getImportId(tableCid, freezeCid);
-        int32_t cid = bytecode.addImport(iid);
+        // GETIMPORT encodes each constant index in 10 bits; past that, read `table.freeze` with a global lookup
+        int32_t cid = -1;
+        uint32_t iid = 0;
+        if (tableCid < 1024 && freezeCid < 1024)
+        {
+            iid = BytecodeBuilder::getImportId(tableCid, freezeCid);
+            cid = bytecode.addImport(iid);
+        }
 
         if (cid >= 0 && cid < 32768)
         {
@@ -492,7 +498,10 @@ struct Compiler
         }
         else
         {
-            CompileError::raise(locNode->location, "Exceeded constant limit; simplify the code to compile");
+            bytecode.emitABC(LOP_GETGLOBAL, freezeReg, 0, uint8_t(BytecodeBuilder::getStringHash(sref(tableName))));
+            bytecode.emitAux(tableCid);
+            bytecode.emitABC(LOP_GETTABLEKS, freezeReg, freezeReg, uint8_t(BytecodeBuilder::getStringHash(sref(freezeName))));
+            bytecode.emitAux(freezeCid);
         }
 
         bytecode.emitABC(LOP_MOVE, uint8_t(freezeReg + 1), tableReg, 0);
@@ -728,8 +737,12 @@ struct Compiler
         if (func->hasNativeAttribute())
             protoflags |= LPF_NATIVE_FUNCTION;
 
+        // Luwu @noinline (rfcs/noinline-attribute.md): upstream marks every function without multret or fenv use
+        // LPF_INLINABLE, for a native-code inliner to read. A `@noinline` function is left unmarked so that
+        // inliner honors the attribute too.
+        const bool isNoinline = FFlag::LuwuNoinlineAttribute && func->hasAttribute(AstAttr::Type::Noinline);
         // A function that calls require can't be inlined: require resolves paths from the chunk of the function that calls it
-        bool isInlinable = !hasMultiRet && !hasRequire && !getfenvUsed && !setfenvUsed;
+        bool isInlinable = !hasMultiRet && !hasRequire && !getfenvUsed && !setfenvUsed && !isNoinline;
         uint64_t costModel = 0;
         if (isInlinable && upvals.empty())
         {
@@ -749,14 +762,7 @@ struct Compiler
         // record information for inlining
         if (options.optimizationLevel >= 2 && !func->vararg && !func->self && !getfenvUsed && !setfenvUsed)
         {
-            if (FFlag::DebugLuauNoInline && func->hasAttribute(AstAttr::Type::DebugNoinline))
-            {
-                f.canInline = false;
-            }
-            else
-            {
-                f.canInline = true;
-            }
+            f.canInline = !isNoinline;
             f.stackSize = stackSize;
             f.costModel = costModel == 0 ? modelCost(moduleIndex, func->body, func->args.data, func->args.size, builtins, constants) : costModel;
 
@@ -1182,7 +1188,7 @@ struct Compiler
             return "it's declared with ':' outside a class";
         if (getfenvUsed || setfenvUsed)
             return "the module uses getfenv or setfenv";
-        return "it's also marked @debugnoinline";
+        return "it's also marked @noinline";
     }
 
     void reportInlineTooExpensive(AstExprFunction* func, int inlinedCost, int inlineProfit)
@@ -1879,6 +1885,24 @@ struct Compiler
         }
 
         return func->debugname.value ? func->debugname.value : "<anonymous>";
+    }
+
+    // Luwu @noinline (rfcs/noinline-attribute.md): the remark for a call that `@noinline` kept from inlining. False
+    // when the callee isn't marked.
+    bool remarkNoinline(AstExprFunction* func)
+    {
+        if (!FFlag::LuwuNoinlineAttribute || !func->hasAttribute(AstAttr::Type::Noinline))
+            return false;
+
+        const char* owner = nullptr;
+        char separator = 0;
+        const char* name = describeInlineTarget(func, owner, separator);
+
+        if (owner)
+            bytecode.addDebugRemark("inlining failed: %s%c%s is marked @noinline", owner, separator, name);
+        else
+            bytecode.addDebugRemark("inlining failed: %s is marked @noinline", name);
+        return true;
     }
 
     // May this compilation act on a type annotation nothing verified? Only when the file says so with
@@ -3829,7 +3853,7 @@ struct Compiler
                 return;
 
             // add a debug remark for cases when we didn't even call tryCompileInlinedCall
-            if (func && !(fi && fi->canInline))
+            if (func && !(fi && fi->canInline) && !remarkNoinline(func))
             {
                 refuseEncouragedInline(expr, func, whyNeverInlined(func, fi != nullptr));
 
@@ -3857,7 +3881,10 @@ struct Compiler
                 Function* fi = functions.find(sfunc);
 
                 if (!(fi && fi->canInline))
+                {
+                    remarkNoinline(sfunc);
                     refuseEncouragedInline(expr, sfunc, whyNeverInlined(sfunc, fi != nullptr));
+                }
 
                 if (fi && fi->canInline &&
                     tryCompileInlinedCall(
@@ -3901,6 +3928,9 @@ struct Compiler
                         /* receiverKnownBy= */ trusted ? "trusted" : "proven"
                     ))
                     return;
+
+                if (fi && !fi->canInline)
+                    remarkNoinline(mfunc);
             }
         }
 
@@ -7819,6 +7849,11 @@ struct Compiler
         {
             // do nothing
         }
+        else if (isDeclaration(node))
+        {
+            // Luwu Declare Statements (rfcs/declare-statements.md): a declaration only tells the type checker what
+            // exists at runtime.
+        }
         else if (FFlag::LuwuClasses && node->is<AstStatClass>())
         {
             compileClassDeclaration(node->as<AstStatClass>());
@@ -8170,9 +8205,17 @@ struct Compiler
             bytecode.setDebugLine(node->location.end.line + 1);
     }
 
+    static bool isDeclaration(AstNode* node)
+    {
+        return node->is<AstStatDeclareGlobal>() || node->is<AstStatDeclareFunction>() || node->is<AstStatDeclareExternType>() ||
+               node->is<AstStatDeclareClass>();
+    }
+
     bool needsCoverage(AstNode* node)
     {
-        return !node->is<AstStatBlock>() && !node->is<AstStatTypeAlias>();
+        // Luwu Declare Statements (rfcs/declare-statements.md): a declaration compiles to nothing, so there is nothing
+        // to cover.
+        return !node->is<AstStatBlock>() && !node->is<AstStatTypeAlias>() && !isDeclaration(node);
     }
 
     void hintTemporaryRegType(AstExpr* expr, int reg, LuauBytecodeType expectedType, int instLength)

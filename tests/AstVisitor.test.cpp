@@ -189,17 +189,27 @@ const char* const kEndVisitSource = R"(
 
 } // namespace
 
-TEST_CASE_FIXTURE(Fixture, "AttributesAndTheirArgumentsAreVisited")
+// Luwu Attributes (rfcs/attributes-for-types-variables-fields-classes.md): a visitor that opts in sees attributes
+// and their arguments before the function's body
+TEST_CASE_FIXTURE(Fixture, "AttributesAndTheirArgumentsAreVisitedOnRequest")
 {
+    struct AttributeTracking : AstVisitorTracking
+    {
+        using AstVisitorTracking::visit;
+        bool visit(AstAttr* node) override
+        {
+            return visit(static_cast<AstNode*>(node));
+        }
+    };
+
     AstStatBlock* block = parse(R"(
         @[deprecated {use = "g"}]
         local function f() end
     )");
 
-    AstVisitorTracking v;
+    AttributeTracking v;
     block->visit(&v);
 
-    // The attribute comes before the function's body, and its argument table before the body too
     CHECK(v[0]->is<AstStatBlock>());
     CHECK(v[1]->is<AstStatLocalFunction>());
     CHECK(v[2]->is<AstExprFunction>());

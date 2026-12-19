@@ -51,6 +51,7 @@ using ClassFactIgnores = NodeKinds<
     AstStatDeclareGlobal,
     AstStatDeclareFunction,
     AstStatDeclareExternType,
+    AstStatDeclareClass,
     AstStatError>;
 
 // The innermost class each function is lexically inside

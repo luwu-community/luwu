@@ -1334,6 +1334,10 @@ void buildTableConstantMap(
         if (!var.init || !unwrapExprOfType<AstExprTable>(var.init))
             continue;
 
+        // Luwu Export Values (rfcs/export-values.md): other modules can change an exported table's contents
+        if (local->isExported)
+            continue;
+
         if (!escapes.escaped.contains(local))
             result[local] = ConstantTable;
     }

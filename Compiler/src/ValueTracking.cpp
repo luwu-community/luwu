@@ -56,6 +56,7 @@ struct ValueFacts
         AstStatDeclareGlobal,
         AstStatDeclareFunction,
         AstStatDeclareExternType,
+        AstStatDeclareClass,
         AstStatError>;
 
     DenseHashMap<AstName, Global>& globals;

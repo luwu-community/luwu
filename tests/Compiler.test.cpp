@@ -32,9 +32,10 @@ LUAU_FASTFLAG(LuauIntegerType2)
 LUAU_FASTFLAG(LuauIntegerFastcalls)
 LUAU_FASTFLAG(LuauIntegerBufferFastcalls)
 LUAU_FASTFLAG(LuauCompileStringInterpTargetTop)
+LUAU_FASTFLAG(LuwuDeclareStatements)
 LUAU_FASTFLAG(LuauExportValueSyntax)
 LUAU_FASTFLAG(LuwuExportedClassIsNilWorkaround)
-LUAU_FASTFLAG(DebugLuauNoInline)
+LUAU_FASTFLAG(LuwuNoinlineAttribute)
 LUAU_FASTFLAG(DebugLuwuEncourageInline)
 LUAU_FASTFLAG(LuwuDefaultArguments)
 LUAU_FASTFLAG(LuwuClasses)
@@ -13160,14 +13161,14 @@ RETURN R0 1
 )");
 }
 
-TEST_CASE("DebugNoInline")
+TEST_CASE("NoinlineAttribute")
 {
-    ScopedFastFlag noInline{FFlag::DebugLuauNoInline, true};
+    ScopedFastFlag noInline{FFlag::LuwuNoinlineAttribute, true};
 
     CHECK_EQ(
         "\n" + compileFunction(
                    R"(
-@debugnoinline
+@noinline
 local function foo()
     return 42
 end
@@ -13189,7 +13190,7 @@ RETURN R1 1
     CHECK_EQ(
         "\n" + compileFunction(
                    R"(
-@debugnoinline
+@noinline
 local function foo(a, b, c)
     if a then
         return b
@@ -13215,6 +13216,138 @@ CALL R1 -1 1
 RETURN R1 1
 )"
     );
+}
+
+TEST_CASE("NoinlineStaticFunctionExplainsItselfInRemarks")
+{
+    ScopedFastFlag noInline{FFlag::LuwuNoinlineAttribute, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+
+    std::string remarks = compileWithRemarks(R"(
+class Size
+    @noinline
+    function double(n: number): number
+        return n * 2
+    end
+end
+
+return Size.double(2)
+)");
+
+    CHECK_MESSAGE(remarks.find("inlining failed: Size.double is marked @noinline") != std::string::npos, remarks);
+}
+
+TEST_CASE("NoinlineAttributeExplainsItselfInRemarks")
+{
+    ScopedFastFlag noInline{FFlag::LuwuNoinlineAttribute, true};
+    ScopedFastFlag classes{FFlag::LuwuClasses, true};
+
+    std::string remarks = compileWithRemarks(R"(
+@noinline
+local function foo()
+    return 42
+end
+
+class Cat
+    @noinline
+    function meow(self)
+        return 1
+    end
+end
+
+local cat = Cat()
+return foo(), cat:meow()
+)");
+
+    CHECK(remarks.find("inlining failed: foo is marked @noinline") != std::string::npos);
+    CHECK(remarks.find("inlining failed: Cat:meow is marked @noinline") != std::string::npos);
+}
+
+TEST_CASE("NoinlineAttributeIsNotMarkedInlinable")
+{
+    ScopedFastFlag sff{FFlag::LuwuNoinlineAttribute, true};
+
+    Luau::BytecodeBuilder bcb;
+    Luau::CompileOptions options;
+    options.optimizationLevel = 2;
+    Luau::compileOrThrow(
+        bcb,
+        R"(
+local function plain(x) return x end
+
+@noinline
+local function kept(x) return x end
+
+-- reading `plain` keeps its body, which is stubbed once inlining compiles every call to it
+return plain(1) + kept(2), plain
+)",
+        options
+    );
+
+    // A function's serialized header is maxstacksize, numparams, numupvalues and isvararg, then its
+    // proto flags.
+    constexpr size_t kProtoFlagsOffset = 4;
+
+    std::string plain = bcb.getFunctionData(0);
+    std::string kept = bcb.getFunctionData(1);
+    REQUIRE(plain.size() > kProtoFlagsOffset);
+    REQUIRE(kept.size() > kProtoFlagsOffset);
+
+    CHECK((uint8_t(plain[kProtoFlagsOffset]) & LPF_INLINABLE) != 0);
+    CHECK((uint8_t(kept[kProtoFlagsOffset]) & LPF_INLINABLE) == 0);
+}
+
+TEST_CASE("NoinlineAttributeInEveryInlinablePosition")
+{
+    ScopedFastFlag sffs[] = {{FFlag::LuwuNoinlineAttribute, true}, {FFlag::LuwuClasses, true}};
+
+    // Each position rfcs/noinline-attribute.md allows, written once without the attribute to show the
+    // call really inlines there, and once with it to show it no longer does. A class method goes through
+    // its own inlining path (tryResolveMethodCall), so it is not covered by the local function case.
+    struct InlinableForm
+    {
+        const char* name;
+        const char* before;
+        const char* after;
+    };
+    const InlinableForm forms[] = {
+        {"const function", "", "const function callee(x)\n    return x * 2\nend\n"},
+        {"function expression", "local callee = ", "function(x)\n    return x * 2\nend\n"},
+    };
+
+    // `use` is function 1: the callee compiles first, then `use`, then the main chunk.
+    auto callSurvives = [](const std::string& source)
+    {
+        Luau::BytecodeBuilder bcb;
+        bcb.setDumpFlags(Luau::BytecodeBuilder::Dump_Code);
+
+        Luau::CompileOptions options;
+        options.optimizationLevel = 2;
+        Luau::compileOrThrow(bcb, source, options);
+
+        return bcb.dumpFunction(1).find("CALL") != std::string::npos;
+    };
+
+    for (const InlinableForm& form : forms)
+    {
+        CAPTURE(form.name);
+
+        const std::string use = "\nfunction use(n)\n    local r = callee(n)\n    return r\nend\n";
+        CHECK_FALSE(callSurvives(std::string(form.before) + form.after + use));
+        CHECK(callSurvives(std::string(form.before) + "@noinline " + form.after + use));
+    }
+
+    // The receiver is constructed right here, so `cat:meow()` resolves to Cat.meow and inlines.
+    auto methodSource = [](const char* attribute)
+    {
+        return std::string("class Cat\n    public name: string\n\n    ") + attribute +
+               "public function meow(self): string\n        return self.name\n    end\nend\n\n"
+               "function use(n: string)\n    local cat = Cat(n)\n    local r = cat:meow()\n    return r\nend\n";
+    };
+
+    CAPTURE("class method");
+    CHECK_FALSE(callSurvives(methodSource("")));
+    CHECK(callSurvives(methodSource("@noinline ")));
 }
 
 TEST_CASE("FoldConstTableProps")
@@ -13780,13 +13913,14 @@ L0: RETURN R0 0
     );
 }
 
-TEST_CASE("ExportLocalBytecode")
+// Luwu: exports are always const (`export x = 5`); upstream's `export local` is an error, so its reassignment case is gone
+TEST_CASE("ExportBytecode")
 {
     ScopedFastFlag sffs[] = {{FFlag::LuauExportValueSyntax, true}};
 
-    // basic exported local: value is stored into the export table, then table is frozen and returned
+    // basic export: value is stored into the export table, then table is frozen and returned
     CHECK_EQ(
-        "\n" + compileFunction0("export local x = 5"),
+        "\n" + compileFunction0("export x = 5"),
         R"(
 LOADN R0 5
 NEWTABLE R1 0 0
@@ -13798,9 +13932,9 @@ RETURN R2 1
 )"
     );
 
-    // multiple exported locals are all stored into the same export table
+    // multiple exports are all stored into the same export table
     CHECK_EQ(
-        "\n" + compileFunction0("export local x = 5\nexport local y = 10"),
+        "\n" + compileFunction0("export x = 5\nexport y = 10"),
         R"(
 LOADN R0 5
 NEWTABLE R1 0 0
@@ -13814,21 +13948,16 @@ RETURN R3 1
 )"
     );
 
-    // reassigning an exported local updates the export table
-    CHECK_EQ(
-        "\n" + compileFunction0("export local x = 5\nx = 10"),
-        R"(
-LOADN R0 5
-NEWTABLE R1 0 0
-SETTABLEKS R0 R1 K0 ['x']
-LOADN R2 10
-SETTABLEKS R2 R1 K0 ['x']
-GETIMPORT R2 3 [table.freeze]
-MOVE R3 R1
-CALL R2 1 1
-RETURN R2 1
-)"
-    );
+    // past GETIMPORT's 10-bit constant indices, `table.freeze` is read with a global lookup
+    std::string manyConstants = "local names = {";
+    for (int i = 0; i < 1100; ++i)
+        manyConstants += "'k" + std::to_string(i) + "', ";
+    manyConstants += "}\nexport x = #names";
+
+    std::string bytecode = compileFunction0(manyConstants.c_str());
+    CHECK(bytecode.find("GETIMPORT") == std::string::npos);
+    CHECK(bytecode.find("GETGLOBAL") != std::string::npos);
+    CHECK(bytecode.find("['freeze']") != std::string::npos);
 }
 
 TEST_CASE("ExportSyntaxRegression")
@@ -13847,7 +13976,7 @@ TEST_CASE("ExportSyntaxRegression")
             end
         end
 
-        export local test3 = function()
+        export test3 = function()
            for _ in _, test3 do
            end
         end
@@ -14029,6 +14158,24 @@ ADD R3 R4 R2
 RETURN R3 1
 )"
     );
+}
+
+TEST_CASE("DeclaredClassesCompileToNothing")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+
+    CHECK_EQ("\n" + compileFunction0Coverage(R"(
+class type Path(raw: string)
+    function join(self, other: string): Path
+end
+print(Path)
+)", 2), "\n" + compileFunction0Coverage(R"(
+
+
+
+print(Path)
+)", 2));
 }
 
 TEST_CASE("LuwuSyntaxInALuauModuleDoesNotCompile")
@@ -14243,6 +14390,26 @@ R0: object [argument]
 R1: class [argument]
 )");
     }
+}
+
+TEST_CASE("DeclareStatementsCompileToNothing")
+{
+    ScopedFastFlag luwuDeclareStatements{FFlag::LuwuDeclareStatements, true};
+
+    // Coverage level 2 would give each statement its own COVERAGE instruction
+    CHECK_EQ("\n" + compileFunction0Coverage(R"(
+declare x: number
+do
+    declare function f(n: number): string
+end
+print(f(x))
+)", 2), "\n" + compileFunction0Coverage(R"(
+
+
+
+
+print(f(x))
+)", 2));
 }
 
 TEST_CASE("InlinedMethodRemarkSaysHowTheReceiverWasKnown")
@@ -14637,8 +14804,8 @@ TEST_CASE("InlineOnlyCallSiteRegardlessOfCost")
                          "end\n";
     CHECK_EQ(countCalls(compileFunction(native, 1, 2)), 1);
 
-    ScopedFastFlag noInline{FFlag::DebugLuauNoInline, true};
-    const char* optedOut = "@debugnoinline\n"
+    ScopedFastFlag noInline{FFlag::LuwuNoinlineAttribute, true};
+    const char* optedOut = "@noinline\n"
                            "local function big(t)\n" LUWU_EXPENSIVE_BODY "end\n"
                            "local function main(t)\n"
                            "    big(t)\n"

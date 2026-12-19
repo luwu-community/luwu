@@ -8,6 +8,10 @@ type Grouped = (string)
 type Pack<T...> = () -> T...
 type Explicit = Pack<(number, string)>
 
+declare class Declared
+    public value: number
+end
+
 type function identity(t)
     return t
 end
@@ -66,4 +70,4 @@ if not copied then
     print(each<<number>>({ 1 }), Point(1, 2):length(), shape_area, integer)
 end
 
-export const answer = 42
+export answer = 42
