@@ -12471,34 +12471,8 @@ struct Compiler
     // the sizes differ. Gives of nested `do` expressions belong to those, except the shorthand's (`x or give v`).
     unsigned bundleSizeOfGives(AstExprDo* expr)
     {
-        struct GiveVisitor : AstVisitor
-        {
-            AstExprDo* root;
-            std::vector<AstStatGive*> gives;
-
-            bool visit(AstExprDo* node) override
-            {
-                return node == root || node->shorthand;
-            }
-
-            bool visit(AstExprFunction* node) override
-            {
-                return false;
-            }
-
-            bool visit(AstStatGive* node) override
-            {
-                gives.push_back(node);
-                return false;
-            }
-        };
-
-        GiveVisitor visitor;
-        visitor.root = expr;
-        expr->visit(&visitor);
-
         unsigned size = 0;
-        for (AstStatGive* give : visitor.gives)
+        for (AstStatGive* give : expr->gives())
         {
             unsigned giveSize = bundleConstructionSize(give->value);
             if (giveSize == 0 || (size != 0 && giveSize != size))
