@@ -71,6 +71,7 @@ inline bool isNonTerminatingJump(IrCmd cmd)
     case IrCmd::CHECK_SYMBOL_CLASS:
     case IrCmd::CHECK_STORAGE:
     case IrCmd::CHECK_STORAGE_ELEMENT:
+    case IrCmd::TEXT_PUSH:
     case IrCmd::CHECK_CLASS_FIELDS_CONSTRUCTIBLE:
     case IrCmd::CHECK_CLASS_ALLOCATABLE:
     case IrCmd::TRY_OBJECT_MEMBER_ADDR:

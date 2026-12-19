@@ -732,24 +732,44 @@ AstExprMatchPattern::AstExprMatchPattern(
 {
 }
 
+// Luwu Destructuring (rfcs/destructuring.md): the expressions and nested patterns in a pattern's fields
+static void visitPatternFields(const AstDestructurePattern& pattern, AstVisitor* visitor)
+{
+    for (const AstDestructureField& field : pattern.fields)
+    {
+        if (field.keyExpr)
+            field.keyExpr->visit(visitor);
+        visitPatternFields(field.target, visitor);
+    }
+
+    if (pattern.test)
+        pattern.test->visit(visitor);
+}
+
 void AstExprMatchPattern::visit(AstVisitor* visitor)
 {
     AstEndVisitScope endVisit{visitor, this};
     if (!visitor->visit(this))
         return;
 
-    if (visitor->visitsPatternChecks())
+    // a pattern nested in a field of several alternatives has no plain-code meaning of its own
+    if (visitor->visitsPatternChecks() && checked)
     {
         checked->visit(visitor);
         return;
     }
 
-    if (value)
+    // A pattern with a subject reads its value from it, and a clause declares the subject with the value
+    if (value && !(subject && visitor->visitsPatternClauses()))
         value->visit(visitor);
     for (const AstPatternAlternative& alternative : alternatives)
     {
         if (alternative.operand)
             alternative.operand->visit(visitor);
+        // The clauses a pattern makes hold its fields' expressions: a visitor that sees the clauses skips the fields instead
+        // of reaching those nodes twice
+        if (alternative.fields && !visitor->visitsPatternClauses())
+            visitPatternFields(*alternative.fields, visitor);
     }
 }
 
@@ -910,8 +930,17 @@ AstExprBinary* asLeaveEitherWay(AstExpr* expr)
     return left && left->op == AstExprBinary::And ? left : nullptr;
 }
 
+AstExprOkCoalesce* asOkLeave(AstExpr* expr)
+{
+    AstExprOkCoalesce* coalesce = expr->as<AstExprOkCoalesce>();
+    return coalesce && asLeave(coalesce->right) ? coalesce : nullptr;
+}
+
 bool isLeaveStatement(AstExpr* expr)
 {
+    if (asOkLeave(expr))
+        return true;
+
     AstExprBinary* binary = expr->as<AstExprBinary>();
     while (binary && (binary->op == AstExprBinary::Or || binary->op == AstExprBinary::And))
     {
@@ -966,6 +995,7 @@ AstExprPop::AstExprPop(const Location& location, AstExpr* expr)
 
 void AstExprPop::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
         expr->visit(visitor);
 }
@@ -1483,6 +1513,7 @@ AstStatPush::AstStatPush(const Location& location, AstExpr* target, const Locati
 
 void AstStatPush::visit(AstVisitor* visitor)
 {
+    AstEndVisitScope endVisit{visitor, this};
     if (visitor->visit(this))
     {
         target->visit(visitor);
