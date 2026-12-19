@@ -12,6 +12,8 @@
 namespace Luau
 {
 
+struct CompileBudget;
+
 struct Lexeme
 {
     enum Type
@@ -167,6 +169,8 @@ public:
 
     void setSkipComments(bool skip);
     void setReadNames(bool read);
+    // Luwu: every token lexed spends a unit of `budget`, and copies of the lexer share it. A stop raises a ParseError.
+    void setBudget(CompileBudget* budget);
 
     const Location& previousLocation() const
     {
@@ -254,6 +258,8 @@ private:
     bool readNames;
 
     std::vector<BraceType> braceStack;
+
+    CompileBudget* budget = nullptr;
 };
 
 inline bool isSpace(char ch)
