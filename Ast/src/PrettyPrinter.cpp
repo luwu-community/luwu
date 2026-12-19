@@ -3022,4 +3022,17 @@ PrettyPrintResult prettyPrint(std::string_view source, ParseOptions options, boo
     return PrettyPrintResult{prettyPrint(*parseResult.root, parseResult.cstNodeMap)};
 }
 
+std::string toString(const AstDestructurePattern& pattern)
+{
+    bool named = pattern.local->name != kDestructuredLocalName;
+
+    StringWriter writer;
+    writer.pos = named || !pattern.location ? pattern.local->location.begin : pattern.location->begin;
+
+    Printer printer(writer, CstNodeMap{nullptr});
+    printer.visualizeDestructuring(pattern);
+
+    return writer.str();
+}
+
 } // namespace Luau

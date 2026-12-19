@@ -21,9 +21,9 @@ namespace CodeGen
 {
 
 // Result-producing instructions that pass !hasSideEffects but are still unsafe to sink into ExitSync blocks
-static bool isUnsafeToSink(IrCmd cmd)
+static bool isUnsafeToSink(IrInst& inst)
 {
-    switch (cmd)
+    switch (inst.cmd)
     {
     // VM register reads: STORE_TAG/STORE_DOUBLE/STORE_TVALUE/etc. to the same VM register
     case IrCmd::LOAD_TAG:
@@ -49,6 +49,7 @@ static bool isUnsafeToSink(IrCmd cmd)
     case IrCmd::GET_UPVALUE:
 
     // Reads table array metadata: TABLE_SETNUM can grow the array and change the length
+    // Table can also get collected by a GC assist
     case IrCmd::TABLE_LEN:
 
     // Reads VM register: STORE_TAG/STORE_TVALUE/etc. to the same VM register
@@ -68,6 +69,20 @@ static bool isUnsafeToSink(IrCmd cmd)
     case IrCmd::TRY_CLASS_MEMBER_ADDR:
     case IrCmd::TRY_OBJECT_NAMECALL_ADDR:
         return true;
+
+    // Source string can get collected by a GC assist
+    case IrCmd::STRING_LEN:
+        return true;
+
+    // Source table can get collected by a GC assist and table storage metadata can change
+    case IrCmd::GET_ARR_ADDR:
+    case IrCmd::GET_SLOT_NODE_ADDR:
+    case IrCmd::GET_HASH_NODE_ADDR:
+        return true;
+
+    // Source closure that is not the current execution function can get collected by a GC assist
+    case IrCmd::GET_CLOSURE_UPVAL_ADDR:
+        return OP_A(inst).kind != IrOpKind::Undef;
     default:
         return false;
     }
@@ -264,6 +279,17 @@ struct RemoveDeadStoreState
         regInfo.valueInstIdx = ~0u;
         regInfo.tvalueInstIdx = ~0u;
         regInfo.maybeGco = false;
+    }
+
+    void setKnownTag(uint8_t reg, uint8_t tag)
+    {
+        if (function.cfg.captured.regs.test(reg))
+            return;
+
+        StoreRegInfo& regInfo = info[reg];
+        regInfo.knownTag = tag;
+        regInfo.maybeGco = isGCO(tag);
+        hasGcoToClear |= regInfo.maybeGco;
     }
 
     // Marks pending stores as non-propagating to prevent moving their uses into VM exit blocks
@@ -1306,11 +1332,42 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         // visitVmRegDefsUses considers adjustment as the fast call register definition point, but for dead store removal, we count the actual writes
         break;
 
+    case IrCmd::FASTCALL:
+    {
+        visitVmRegDefsUses(state, function, inst);
+
+        int startReg = vmRegOp(OP_B(inst));
+        int nresults = function.intOp(OP_D(inst));
+
+        // Keep in sync with OptimizeConstProp
+        switch (LuauBuiltinFunction(function.uintOp(OP_A(inst))))
+        {
+        case LBF_MATH_MODF:
+        case LBF_MATH_FREXP:
+            if (nresults >= 1)
+                state.setKnownTag(startReg, LUA_TNUMBER);
+            if (nresults >= 2)
+                state.setKnownTag(startReg + 1, LUA_TNUMBER);
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+
+    case IrCmd::DO_LEN:
+        if (state.hasGcoToClear)
+            state.flushGcoRegs();
+
+        visitVmRegDefsUses(state, function, inst);
+
+        state.setKnownTag(vmRegOp(OP_A(inst)), LUA_TNUMBER);
+        break;
+
         // This group of instructions can trigger GC assist internally
         // For GC to work correctly, all values containing a GCO have to be stored on stack - otherwise a live reference might be missed
     case IrCmd::CMP_ANY:
     case IrCmd::DO_ARITH:
-    case IrCmd::DO_LEN:
     case IrCmd::GET_TABLE:
     case IrCmd::SET_TABLE:
     case IrCmd::GET_CACHED_IMPORT:
@@ -1361,6 +1418,23 @@ static void markDeadStoresInInst(RemoveDeadStoreState& state, IrBuilder& build, 
         CODEGEN_ASSERT(!isNonTerminatingJump(inst.cmd));
 
         visitVmRegDefsUses(state, function, inst);
+        break;
+    }
+
+    // Calling a function can invalidate stack entries past the range of Ra..Ra+nresults
+    switch (inst.cmd)
+    {
+    case IrCmd::CALL:
+        state.defVarargs(vmRegOp(OP_A(inst)));
+        break;
+    case IrCmd::INVOKE_FASTCALL:
+    case IrCmd::FALLBACK_FORGPREP:
+        state.defVarargs(vmRegOp(OP_B(inst)));
+        break;
+    case IrCmd::FORGLOOP_FALLBACK:
+        state.defVarargs(vmRegOp(OP_A(inst)) + 2);
+        break;
+    default:
         break;
     }
 
@@ -1613,7 +1687,7 @@ static void generateVmExitBlocks(IrBuilder& build, const std::vector<uint32_t>& 
         IrInst& inst = function.instructions[instIdx];
         uint32_t* exitInstUseCount = exitInstUseCounts.find(instIdx);
 
-        if (exitInstUseCount && inst.useCount == *exitInstUseCount && !hasSideEffects(inst.cmd) && !isUnsafeToSink(inst.cmd))
+        if (exitInstUseCount && inst.useCount == *exitInstUseCount && !hasSideEffects(inst.cmd) && !isUnsafeToSink(inst))
         {
             exitSyncPrivateInst.insert(instIdx);
             visitArguments(inst, recordExitUse);
