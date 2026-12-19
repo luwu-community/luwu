@@ -734,7 +734,7 @@ struct Compiler
         if (isInlinable && upvals.empty())
         {
             protoflags |= LPF_INLINABLE;
-            costModel = modelCost(func->body, func->args.data, func->args.size, builtins, constants);
+            costModel = modelCost(moduleIndex, func->body, func->args.data, func->args.size, builtins, constants);
         }
 
         uint32_t instructionCount = uint32_t(bytecode.getInstructionCount());
@@ -758,7 +758,7 @@ struct Compiler
                 f.canInline = true;
             }
             f.stackSize = stackSize;
-            f.costModel = costModel == 0 ? modelCost(func->body, func->args.data, func->args.size, builtins, constants) : costModel;
+            f.costModel = costModel == 0 ? modelCost(moduleIndex, func->body, func->args.data, func->args.size, builtins, constants) : costModel;
 
             // track functions that only ever return a single value so that we can convert multret calls to fixedret calls
             if (alwaysTerminates(func->body))
@@ -1618,7 +1618,7 @@ struct Compiler
         );
 
         // model the cost of the function evaluated with current constants
-        uint64_t cost = modelCost(func->body, func->args.data, func->args.size, builtins, constants);
+        uint64_t cost = modelCost(moduleIndex, func->body, func->args.data, func->args.size, builtins, constants);
 
         // clean up constant state for future inlining attempts
         for (size_t i = 0; i < func->args.size; ++i)
@@ -3436,7 +3436,7 @@ struct Compiler
             cost = *cachedCost;
         else
         {
-            uint64_t costModel = modelCost((*primaryInitFn)->body, (*primaryInitFn)->args.data, (*primaryInitFn)->args.size, builtins, constants);
+            uint64_t costModel = modelCost(moduleIndex, (*primaryInitFn)->body, (*primaryInitFn)->args.data, (*primaryInitFn)->args.size, builtins, constants);
             cost = computeCost(costModel, nullptr, 0);
             classPrimaryInitCost[decl] = cost;
         }
@@ -7077,7 +7077,7 @@ struct Compiler
         }
 
         AstLocal* var = stat->var;
-        uint64_t costModel = modelCost(stat->body, &var, 1, builtins, constants);
+        uint64_t costModel = modelCost(moduleIndex, stat->body, &var, 1, builtins, constants);
 
         // we use a dynamic cost threshold that's based on the fixed limit boosted by the cost advantage we gain due to unrolling
         bool varc = true;

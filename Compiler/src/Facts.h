@@ -238,6 +238,9 @@ using Without = typename WithoutKinds<List, Removed...>::Type;
 // The name of a node's class, for messages about the walk
 const char* nodeKindName(int classIndex);
 
+// Whether each node class is an expression, by class index: a check without `asExpr`'s virtual call
+const std::vector<bool>& expressionNodeKinds();
+
 // Whether `parent` writes its child `node`: a target of `a, b = ...` or `x += v`, or the name of `function x() end`
 bool isWriteTarget(AstNode* parent, AstNode* node);
 
@@ -254,6 +257,17 @@ struct WalkedNode
 };
 
 constexpr uint32_t kNoNode = ~0u;
+
+// What a replay's `enter` says to do with a node (NodeIndex::replay)
+enum class ReplayStep : uint8_t
+{
+    // Go into the node's children, then call `exit`
+    Descend,
+    // Skip the node's children and call `exit` right away
+    Leaf,
+    // Skip the node and its children without calling `exit`
+    Skip,
+};
 
 // The walk's numbering, kept after the walk so facts and codegen can ask about ranges
 class NodeIndex
@@ -339,6 +353,92 @@ public:
         }
     }
 
+    // Calls `visitor.enter(index, number, parent)` and `visitor.exit(index, number, parent)` for each node in `root`'s
+    // subtree, `root` included, in walk order, leaving out code in type annotations. `enter` returns a ReplayStep.
+    // `parent` is nullptr for `root`. The numbering stands in for the tree, so nothing is walked. An analysis that has
+    // to skip code, like dead branches or nested functions, replays instead of being a fact. A node this index doesn't
+    // have is numbered on its own first, and `index` is then that numbering.
+    template<typename V>
+    void replay(AstNode* root, V& visitor) const
+    {
+        uint32_t number = numberOf(root);
+        if (number == kNoNode)
+        {
+            NodeIndex subtree;
+            subtree.numberSubtree(root);
+            subtree.replay(root, visitor);
+            return;
+        }
+
+        struct Open
+        {
+            AstNode* node;
+            uint32_t number;
+            uint32_t exit;
+        };
+
+        // The entered nodes whose exit hasn't run yet. The last one is the parent of the next node entered.
+        std::vector<Open> open;
+        uint32_t end = walked[number].exit;
+
+        auto leave = [&]()
+        {
+            uint32_t leaving = open.back().number;
+            open.pop_back();
+            visitor.exit(*this, leaving, open.empty() ? nullptr : open.back().node);
+        };
+
+        for (uint32_t i = number; i < end;)
+        {
+            while (!open.empty() && open.back().exit <= i)
+                leave();
+
+            const WalkedNode& current = walked[i];
+            if (current.inType)
+            {
+                i = current.exit;
+                continue;
+            }
+
+            AstNode* parent = open.empty() ? nullptr : open.back().node;
+            switch (visitor.enter(*this, i, parent))
+            {
+            case ReplayStep::Descend:
+                open.push_back({current.node, i, current.exit});
+                i++;
+                break;
+            case ReplayStep::Leaf:
+                visitor.exit(*this, i, parent);
+                i = current.exit;
+                break;
+            case ReplayStep::Skip:
+                i = current.exit;
+                break;
+            }
+        }
+
+        while (!open.empty())
+            leave();
+    }
+
+    // The first child of node `number` that isn't a type annotation, or the node's exit when it has none. With
+    // nextChild, this lists a node's children in walk order: the order its `visit` reaches them in.
+    uint32_t firstChild(uint32_t number) const
+    {
+        return skipTypes(number + 1, walked[number].exit);
+    }
+
+    // The child after `child` of node `parent`, or the parent's exit after the last one
+    uint32_t nextChild(uint32_t parent, uint32_t child) const
+    {
+        return skipTypes(walked[child].exit, walked[parent].exit);
+    }
+
+    AstNode* nodeAt(uint32_t number) const
+    {
+        return walked[number].node;
+    }
+
     // Numbers `root`'s subtree into this empty index without running any fact
     void numberSubtree(AstNode* root);
 
@@ -350,6 +450,13 @@ public:
 private:
     std::vector<WalkedNode> walked;
     bool stampsNodes;
+
+    uint32_t skipTypes(uint32_t child, uint32_t end) const
+    {
+        while (child < end && walked[child].inType)
+            child = walked[child].exit;
+        return child;
+    }
 
     // Whether `numberOf` reads the nodes' stamps: the index stamps nodes and every number fits in a stamp
     bool readsStamps() const
@@ -367,6 +474,44 @@ private:
     mutable DenseHashMap<AstNode*, uint32_t> numbers{nullptr};
     // The numbers of the nodes of each class, ascending: byKind[classIndex]
     mutable std::vector<std::vector<uint32_t>> byKind;
+};
+
+// Goes through a node's children in walk order. An analysis that names a child by its field asks for it with `take`,
+// which costs nothing when the children come in the order the analysis expects them.
+class ChildCursor
+{
+public:
+    ChildCursor(const NodeIndex& index, uint32_t parent)
+        : index(index)
+        , parent(parent)
+        , end(index.nodes()[parent].exit)
+        , current(index.firstChild(parent))
+    {
+    }
+
+    // The number of `child`, which should be the next child
+    LUAU_FORCEINLINE uint32_t take(AstNode* child)
+    {
+        uint32_t number = current;
+        if (LUAU_UNLIKELY(number >= end || index.nodeAt(number) != child))
+            number = find(child);
+
+        current = index.nextChild(parent, number);
+        return number;
+    }
+
+private:
+    LUAU_NOINLINE uint32_t find(AstNode* child) const
+    {
+        uint32_t number = index.numberOf(child);
+        LUAU_ASSERT(number != kNoNode);
+        return number;
+    }
+
+    const NodeIndex& index;
+    uint32_t parent;
+    uint32_t end;
+    uint32_t current;
 };
 
 // What a handler can ask about the node it was called for

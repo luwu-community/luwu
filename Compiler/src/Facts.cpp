@@ -50,6 +50,19 @@ const std::vector<bool>& typeNodeKinds()
 
 } // namespace detail
 
+const std::vector<bool>& expressionNodeKinds()
+{
+    static const std::vector<bool> kinds = []
+    {
+        std::vector<bool> result(size_t(gAstRttiIndex) + 1, false);
+#define LUWU_MARK_EXPRESSION_KIND(Class) result[Class::ClassIndex()] = std::is_base_of_v<AstExpr, Class>;
+        LUWU_AST_NODE_KINDS(LUWU_MARK_EXPRESSION_KIND)
+#undef LUWU_MARK_EXPRESSION_KIND
+        return result;
+    }();
+    return kinds;
+}
+
 const char* nodeKindName(int classIndex)
 {
     static const std::vector<const char*> names = buildNodeKindNames();

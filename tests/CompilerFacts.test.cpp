@@ -372,4 +372,148 @@ TEST_CASE("FactsWalkHandlesDeepTrees")
     CHECK(index.nodes().back().node->is<AstExprConstantNumber>());
 }
 
+// Records a replay's calls, skipping blocks and stopping at functions
+struct RecordingReplay
+{
+    std::vector<std::pair<AstNode*, bool>> events;
+
+    ReplayStep enter(const NodeIndex& index, uint32_t number, AstNode* parent)
+    {
+        AstNode* node = index.nodeAt(number);
+        if (parent)
+            CHECK(index.numberOf(parent) == index.nodes()[number].parent);
+
+        if (node->is<AstStatBlock>() && parent)
+            return ReplayStep::Skip;
+
+        events.push_back({node, true});
+        return node->is<AstExprFunction>() ? ReplayStep::Leaf : ReplayStep::Descend;
+    }
+
+    void exit(const NodeIndex& index, uint32_t number, AstNode* parent)
+    {
+        events.push_back({index.nodeAt(number), false});
+    }
+};
+
+TEST_CASE_FIXTURE(Fixture, "NodeIndexReplaysWithoutWhatEnterSkips")
+{
+    AstStatBlock* block = parse("local a = 1 do local b = a end local f = function() return a end");
+
+    NodeIndex index;
+    EveryNodeFact fact;
+    FactsWalk<EveryNodeFact> walk{index, fact};
+    walk.run(block);
+
+    RecordingReplay replay;
+    index.replay(block, replay);
+
+    // A skipped node gets no calls, and a leaf's exit comes right after its enter
+    for (const auto& [node, entering] : replay.events)
+        CHECK(!(node->is<AstStatBlock>() && node != block));
+
+    bool functionLeft = false;
+    for (size_t i = 0; i + 1 < replay.events.size(); ++i)
+    {
+        if (replay.events[i].first->is<AstExprFunction>() && replay.events[i].second)
+        {
+            CHECK(replay.events[i + 1].first == replay.events[i].first);
+            CHECK(!replay.events[i + 1].second);
+            functionLeft = true;
+        }
+    }
+    CHECK(functionLeft);
+
+    // Every enter is matched by an exit, innermost first
+    std::vector<AstNode*> open;
+    for (const auto& [node, entering] : replay.events)
+    {
+        if (entering)
+        {
+            open.push_back(node);
+            continue;
+        }
+
+        REQUIRE(!open.empty());
+        CHECK(open.back() == node);
+        open.pop_back();
+    }
+    CHECK(open.empty());
+    CHECK(replay.events.back().first == block);
+}
+
+TEST_CASE_FIXTURE(Fixture, "ChildCursorFindsChildrenInAnyOrder")
+{
+    AstStatBlock* block = parse("local t, k = {}, 1 local v = t[k]");
+
+    NodeIndex index;
+    EveryNodeFact fact;
+    FactsWalk<EveryNodeFact> walk{index, fact};
+    walk.run(block);
+
+    AstStatLocal* local = block->body.data[1]->as<AstStatLocal>();
+    REQUIRE(local);
+    AstExprIndexExpr* indexExpr = local->values.data[0]->as<AstExprIndexExpr>();
+    REQUIRE(indexExpr);
+
+    uint32_t number = index.numberOf(indexExpr);
+
+    ChildCursor inOrder{index, number};
+    CHECK(inOrder.take(indexExpr->expr) == index.numberOf(indexExpr->expr));
+    CHECK(inOrder.take(indexExpr->index) == index.numberOf(indexExpr->index));
+
+    ChildCursor reversed{index, number};
+    CHECK(reversed.take(indexExpr->index) == index.numberOf(indexExpr->index));
+    CHECK(reversed.take(indexExpr->expr) == index.numberOf(indexExpr->expr));
+}
+
+TEST_CASE_FIXTURE(Fixture, "StampingIndexNumbersNodesItWalked")
+{
+    AstStatBlock* block = parse("local a = 1 a = a + 1");
+
+    NodeIndex index{/* stampsNodes= */ true};
+    EveryNodeFact fact;
+    FactsWalk<EveryNodeFact> walk{index, fact};
+    walk.run(block);
+
+    for (uint32_t i = 0; i < index.nodes().size(); ++i)
+        CHECK(index.numberOf(index.nodes()[i].node) == i);
+
+    // A node the walk didn't reach has no number, even one with another walk's stamp
+    Allocator allocator;
+    AstExprConstantNil* outside = allocator.alloc<AstExprConstantNil>(Location());
+    CHECK(index.numberOf(outside) == kNoNode);
+
+    outside->walkNumber = 1;
+    CHECK(index.numberOf(outside) == kNoNode);
+}
+
+TEST_CASE_FIXTURE(Fixture, "ForEachNodeInKnowsWriteTargetsAndSkipsChildren")
+{
+    AstStatBlock* block = parse("local t = {} t.x = function() return t.y end");
+
+    NodeIndex index;
+    EveryNodeFact fact;
+    FactsWalk<EveryNodeFact> walk{index, fact};
+    walk.run(block);
+
+    std::vector<AstExprIndexName*> targets;
+    std::vector<AstExprIndexName*> reads;
+    index.forEachNodeIn(
+        block,
+        [&](AstNode* node, bool isWriteTarget)
+        {
+            if (AstExprIndexName* indexName = node->as<AstExprIndexName>())
+                (isWriteTarget ? targets : reads).push_back(indexName);
+
+            // `t.y` is inside the function, so skipping the function's children leaves it out
+            return !node->is<AstExprFunction>();
+        }
+    );
+
+    REQUIRE(targets.size() == 1);
+    CHECK(targets[0]->index == "x");
+    CHECK(reads.empty());
+}
+
 TEST_SUITE_END();
