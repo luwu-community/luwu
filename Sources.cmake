@@ -83,6 +83,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/Compiler.cpp
     Compiler/src/Builtins.cpp
     Compiler/src/BuiltinFolding.cpp
+    Compiler/src/ClassFacts.cpp
     Compiler/src/ConstantFolding.cpp
     Compiler/src/CostModel.cpp
     Compiler/src/Facts.cpp
@@ -93,6 +94,7 @@ target_sources(Luwu.Compiler PRIVATE
     Compiler/src/lcode.cpp
     Compiler/src/Builtins.h
     Compiler/src/BuiltinFolding.h
+    Compiler/src/ClassFacts.h
     Compiler/src/ConstantFolding.h
     Compiler/src/CostModel.h
     Compiler/src/Facts.h

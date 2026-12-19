@@ -10,6 +10,7 @@
 #include "Luau/TimeTrace.h"
 
 #include "Builtins.h"
+#include "ClassFacts.h"
 #include "ConstantFolding.h"
 #include "CostModel.h"
 #include "FunctionFacts.h"
@@ -8233,103 +8234,6 @@ struct Compiler
             hintTemporaryRegType(expr, reg, expectedType, instLength);
     }
 
-    // Luwu Classes (rfcs/classes): records classLexicalOwner -- for every function expression lexically inside a
-    // class, that class. This is exactly what luaR_stampownerclass stamps at runtime (a method's proto and all its
-    // child protos), as long as inlining never moves a child proto into a different class's tree; see
-    // tryCompileInlinedCall.
-    struct ClassLexicalOwnerVisitor : AstVisitor
-    {
-        DenseHashMap<AstExprFunction*, AstStatClass*>& owners;
-        AstStatClass* current = nullptr;
-
-        explicit ClassLexicalOwnerVisitor(DenseHashMap<AstExprFunction*, AstStatClass*>& owners)
-            : owners(owners)
-        {
-        }
-
-        bool visit(AstStatClass* node) override
-        {
-            AstStatClass* outer = current;
-            current = node;
-
-            if (node->primaryConstructor)
-            {
-                for (AstExpr* argDefault : node->primaryConstructor->argsDefaults)
-                    if (argDefault)
-                        argDefault->visit(this);
-            }
-
-            for (const AstClassMember& member : node->members)
-            {
-                if (const AstClassProperty* prop = member.get_if<AstClassProperty>(); prop && prop->defaultValue)
-                    prop->defaultValue->visit(this);
-                else if (const AstClassMethod* method = member.get_if<AstClassMethod>())
-                    method->function->visit(this);
-            }
-
-            current = outer;
-            return false;
-        }
-
-        bool visit(AstExprFunction* node) override
-        {
-            if (current)
-                owners[node] = current;
-
-            return true;
-        }
-    };
-
-    // Luwu Classes (rfcs/classes): collects every type name a scope can declare -- type aliases, type
-    // functions and generic parameters -- for classFromType, which has no scopes and must not resolve a
-    // name one of these may shadow.
-    struct ShadowingTypeNameVisitor : AstVisitor
-    {
-        DenseHashSet<AstName>& typeNames;
-
-        explicit ShadowingTypeNameVisitor(DenseHashSet<AstName>& typeNames)
-            : typeNames(typeNames)
-        {
-        }
-
-        void addGenerics(const AstArray<AstGenericType*>& generics)
-        {
-            for (AstGenericType* generic : generics)
-                typeNames.insert(generic->name);
-        }
-
-        bool visit(AstStatTypeAlias* node) override
-        {
-            typeNames.insert(node->name);
-            addGenerics(node->generics);
-            return true;
-        }
-
-        bool visit(AstStatTypeFunction* node) override
-        {
-            typeNames.insert(node->name);
-            return true;
-        }
-
-        bool visit(AstStatClass* node) override
-        {
-            addGenerics(node->generics);
-            return true;
-        }
-
-        bool visit(AstExprFunction* node) override
-        {
-            addGenerics(node->generics);
-            return true;
-        }
-
-        bool visit(AstTypeFunction* node) override
-        {
-            addGenerics(node->generics);
-            return true;
-        }
-    };
-
     struct NestedFunctionVisitor : AstVisitor
     {
         bool found = false;
@@ -9050,7 +8954,7 @@ struct Compiler
     // class (`p: Particle`, a field `velocity: Vector2`) can be resolved to its AstStatClass for
     // typed-receiver method inlining (see tryResolveMethodCall).
     DenseHashMap<AstName, AstStatClass*> classByName{AstName{}};
-    // Populated by ShadowingTypeNameVisitor when annotations are trusted; see classFromType.
+    // Populated by findShadowingTypeNames when annotations are trusted; see classFromType.
     DenseHashSet<AstName> typeNamesShadowingClasses{AstName{}};
     // Luwu Classes (rfcs/classes): locals proven to be exact instances of a class by the enclosing
     // `class.isinstance` branch being compiled (see compileStatIf / provenIsinstanceClass)
@@ -9223,8 +9127,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         );
         root->visit(&classInitDefaultsVisitor);
 
-        Compiler::ClassLexicalOwnerVisitor classLexicalOwnerVisitor(compiler.classLexicalOwner);
-        root->visit(&classLexicalOwnerVisitor);
+        findClassLexicalOwners(root, compiler.classLexicalOwner);
 
         // the synthesized `__init` and `__defaults` aren't in the tree, but become class members all the same
         for (auto [decl, fn] : compiler.classPrimaryInitFn)
@@ -9236,8 +9139,7 @@ void compileOrThrow(BytecodeBuilder& bytecode, const ParseResult& parseResult, A
         // a class named by an annotation matters only when annotations are acted on
         if (compiler.trustsTypeAnnotations())
         {
-            Compiler::ShadowingTypeNameVisitor shadowingTypeNameVisitor(compiler.typeNamesShadowingClasses);
-            root->visit(&shadowingTypeNameVisitor);
+            findShadowingTypeNames(root, compiler.typeNamesShadowingClasses);
         }
     }
 

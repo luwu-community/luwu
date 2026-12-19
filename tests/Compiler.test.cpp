@@ -12370,6 +12370,32 @@ end
     CHECK(compileFunction(source, 6, 2).find("NAMECALL") == std::string::npos);
 }
 
+TEST_CASE("ClassAnnotationResolutionSeesGenericsInNestedFunctionTypes")
+{
+    ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
+    ScopedFastFlag trustAnnotations{FFlag::DebugLuwuCompilerTrustsTypeAnnotations, true};
+
+    // A generic parameter of a function type declares a type name wherever the function type is written, inside a
+    // table type included, so `Node` may be shadowed and the annotation doesn't name the class
+    const char* source = R"(--!trust
+class Node(public v: number)
+    public function get(self)
+        return self.v
+    end
+end
+
+type Holder = { make: <Node>(Node) -> number }
+
+function direct(x: Node)
+    local r = x:get()
+    return r
+end
+)";
+
+    // 0 is Node's `get`, 1 is direct
+    CHECK(compileFunction(source, 1, 2).find("NAMECALL") != std::string::npos);
+}
+
 TEST_CASE("ClassUnfusedAssertIsinstanceProvesNothing")
 {
     ScopedFastFlag luwuClasses{FFlag::LuwuClasses, true};
